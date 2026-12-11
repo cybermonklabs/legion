@@ -61,60 +61,12 @@ if [ -n "$go_workspace_proxy" ]; then
 fi
 
 if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
+  # The checkout this test reads: runfiles link its files, .bazelrc among them. The same
+  # publisher a workflow step runs as `bazel run //bazel/tools:publish_bun_checkout` publishes
+  # missing members and verifies an existing install before the test runs.
   root=$(dirname "$(readlink -f "$runfiles/_main/.bazelrc")")
-  deps=$(dirname "$(readlink -f "$LEGION_BUN_CHECKOUT_INSTALL")")
-  mapfile -t members < "$deps/members.txt"
-  # Serialize publication and verification, never overwrite an existing install.
-  # Keep generated paths outside the checkout so source walks cannot read them.
-  lock=$(printf '%s' "$root" | sha256sum)
-  exec 9>"$root/../.bun-checkout-${lock%% *}.lock"
-  flock 9
-  while IFS= read -r workspace; do
-    [ -n "$workspace" ] || continue
-    expected=false
-    for member in "${members[@]}"; do
-      [ "$member" != "$workspace/node_modules" ] || expected=true
-    done
-    if [ "$expected" = false ] &&
-      { [ -e "$root/$workspace/node_modules" ] || [ -L "$root/$workspace/node_modules" ]; }; then
-      echo "with-tools.sh: undeclared dependency install at $root/$workspace/node_modules; refusing to run and leaving it untouched" >&2
-      exit 2
-    fi
-  done < "$deps/workspaces.txt"
-  missing=false
-  had_existing=false
-  for member in "${members[@]}"; do
-    if [ ! -e "$root/$member" ] && [ ! -L "$root/$member" ]; then
-      missing=true
-    else
-      had_existing=true
-    fi
-  done
-  if [ "$missing" = true ]; then
-    staged=$(mktemp -d "$root/../.bun-checkout.XXXXXX")
-    trap 'rm -rf -- "$staged"' EXIT
-    LC_ALL=C TAR_OPTIONS= tar -xpf "$LEGION_BUN_CHECKOUT_INSTALL" -C "$staged"
-    for member in "${members[@]}"; do
-      if [ ! -e "$root/$member" ] && [ ! -L "$root/$member" ]; then
-        mv -T -- "$staged/$member" "$root/$member"
-      fi
-    done
-    rm -rf -- "$staged"
-    trap - EXIT
-  fi
-  if [ "$had_existing" = true ]; then
-    # A marker cannot prove an existing install's contents. Re-archive all declared
-    # trees with the repository rule's canonical metadata, including extra entries,
-    # symlinks, modes and file bytes. A stale or modified install is never executed.
-    actual=$(LC_ALL=C TAR_OPTIONS= tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner \
-      -cf - -C "$root" -- "${members[@]}" | sha256sum)
-    read -r expected < "$deps/install.sha256"
-    if [ "${actual%% *}" != "$expected" ]; then
-      echo "with-tools.sh: checkout node_modules differ from the declared Bun install; refusing to run and leaving existing files untouched. Use a clean checkout or move your install aside." >&2
-      exit 2
-    fi
-  fi
-  exec 9>&-
+  bash "${LEGION_BUN_CHECKOUT_TOOL:?bun_checkout names its publisher in LEGION_BUN_CHECKOUT_TOOL}" \
+    publish "$LEGION_BUN_CHECKOUT_INSTALL" "$root"
 fi
 
 exec "$@"

@@ -23,6 +23,27 @@ A Bazel at another version is not there and cannot be downloaded there:
 set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
 In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`skills/legion-worker/references/tools.md`).
 
+## Optional servers for a target
+
+The Go `go_test` macro accepts `services = ["postgres"]`, `["postgres_pg_stat"]`, `["nats"]`, `["nats_core"]` or `["seaweedfs"]`, including combinations.
+The shell and Bun macros accept the same service names, with the alias and environment rules described under "Non-Go targets that own their services" below.
+`bazel/go/services.bzl` maps each name to its server and the environment variables its tests read.
+The macros wrap an opted-in target in a `rules_itest` `service_test`.
+They wait for its health checks before the test starts and stop its servers when the target ends.
+
+An opted-in `go_test` runs its generated `_inner` and `_run` targets only through that wrapper.
+The selectors exclude those generated targets, which carry `manual`.
+An empty `services` list keeps the existing rule and service route.
+
+`bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 16 and PgBouncer archives.
+`bazel/seaweedfs:weed` supplies checksum-pinned SeaweedFS.
+Cipher's `storetest` can read `BROKER_TEST_POSTGRES` as the runfiles path of `//bazel/postgres:bin_postgres`, with `//bazel/postgres:postgres` in `data`.
+Without that variable, its own-server helper keeps the host `pg_config`/`PATH` lookup.
+
+Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedfs:weed`, with that label in `data`.
+It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
+Without either opt-in, `tests3` keeps its container route.
+
 ## Declared tools and service inputs
 
 `//bazel/tools:defs.bzl` exports `tool_attributes(names)`, returning `data` and `env` for a target.
@@ -35,9 +56,14 @@ The tool names are `bun`, `bun_checkout`, `go`, `go_workspace` and `postgresql`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
 
-- `bun_checkout` declares `//:bun_install_inputs` and `@bun_checkout//:install`, a deterministic archive of the existing frozen, script-free `@bun_deps` install with its member list and SHA-256.
-  The wrapper publishes missing dependency trees under a checkout-specific lock and verifies every installed tree against that archive before executing the test.
+- `bun_checkout` declares `//:bun_install_inputs`, `@bun_checkout//:install` and the shared `bazel/tools/bun-checkout.sh` helper.
+  The repository rule delegates archive creation to the helper's `archive` command.
+  It archives the existing frozen, script-free `@bun_deps` install with sorted members and fixed mtimes and owners; the repository rule writes its member list and SHA-256 beside it.
+  The wrapper delegates to the helper's `publish` command, which publishes missing dependency trees under a checkout-specific lock and verifies every installed tree against that archive before executing the test.
   Verification includes file bytes, modes, links and extra entries; a stale or modified developer install is refused, not trusted or overwritten.
+  An undeclared workspace `node_modules` is also refused.
+  A workflow whose earlier steps read `node_modules` runs `bazel run //bazel/tools:publish_bun_checkout` first.
+  That entry delegates to the same `publish` command for the checkout it runs from and applies the same refusal rules.
 
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
   The wrapper puts it first on `PATH` and sets its `GOROOT`.

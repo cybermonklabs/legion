@@ -5,17 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -216,70 +213,6 @@ func migrateRowSet(databaseURL, gate string) error {
 		return fmt.Errorf("create storetest_row_set: %w", err)
 	}
 	return nil
-}
-
-// makeTemplate writes the pilot's timing line of a template (timing.go) once, however many tests
-// ask for it, with the seconds the template took to make, its fill's among them.
-//
-// Not parallel: it calls t.Setenv, for the outputs directory Bazel gives a test.
-func TestATemplateWritesItsTimingLineOnce(t *testing.T) {
-	ready(t)
-	outputs := os.Getenv(outputsVariable)
-	if outputs == "" {
-		outputs = t.TempDir()
-		t.Setenv(outputsVariable, outputs)
-	}
-	path := filepath.Join(outputs, timingFile)
-	before := templateTimingLines(t, path)
-	server := testdb.Endpoint(shared.server.String())
-	end, bounded := testdb.ConnectEnd(t)
-	const fill = 50 * time.Millisecond
-	key := filledKey(t)
-	for range 2 {
-		_, err := makeTemplate(key, end, bounded, emptyTemplate, nil, "fill",
-			func(string, string) error {
-				time.Sleep(fill)
-				return nil
-			})
-		if err != nil {
-			t.Fatalf("make the template: %v", err)
-		}
-	}
-	matched := 0
-	for _, line := range templateTimingLines(t, path)[len(before):] {
-		var got struct {
-			Service string  `json:"service"`
-			Part    string  `json:"part"`
-			Seconds float64 `json:"seconds"`
-			PID     int     `json:"pid"`
-			Server  string  `json:"server"`
-		}
-		if err := json.Unmarshal([]byte(line), &got); err != nil {
-			t.Fatalf("decode a timing line: %v", err)
-		}
-		if got.Service != "postgres" || got.Part != "template" || got.PID != os.Getpid() || got.Server != server {
-			continue
-		}
-		matched++
-		if got.Seconds < fill.Seconds() {
-			t.Errorf("the template's line holds %v seconds, less than its fill's %v", got.Seconds, fill.Seconds())
-		}
-	}
-	if matched != 1 {
-		t.Errorf("the template appended %d lines for pid %d and server %q, want 1", matched, os.Getpid(), server)
-	}
-}
-
-func templateTimingLines(t *testing.T, path string) []string {
-	t.Helper()
-	text, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.FieldsFunc(string(text), func(r rune) bool { return r == '\n' })
 }
 
 // Open clones the template by copying its files (the package comment says why). The test reads

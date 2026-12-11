@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// The template part of a test target's start, for the services pilot: one JSON object
+// The template part of a test target's start: one JSON object
 // {"service": "postgres", "part": "template", "seconds": …, "pid": …} on a line of its own,
 // appended to services-start.jsonl in the directory where Bazel keeps a test's undeclared outputs
 // ($TEST_UNDECLARED_OUTPUTS_DIR, which each CI job's bazel-bep-* artifact keeps), and written

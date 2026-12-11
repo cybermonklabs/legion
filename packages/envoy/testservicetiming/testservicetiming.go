@@ -1,14 +1,13 @@
 // Package testservicetiming appends the start of a server that a test runs as a process of its
 // own (a PostgreSQL, NATS, PgBouncer or SeaweedFS the test starts itself, not one that svcinit or
-// rules_itest starts for it, nor a server embedded in the test process) to the timing file of the
-// services pilot: each part is one JSON object {"service": …, "part": …, "seconds": …, "pid": …} on a
-// line of its own, appended to services-start.jsonl in the directory where Bazel keeps a test's
-// undeclared outputs ($TEST_UNDECLARED_OUTPUTS_DIR, which each CI job's bazel-bep-* artifact
-// keeps), and written nowhere when that directory is not set, as under a plain go test. The
-// embedded NATS server (internal/testnats), the Postgres templates (storetest) and the Postgres
-// launcher (bazel/postgres/pg_server.sh) write their own parts to the same file in the same shape;
-// the parts of this package are process-start, process-ready and process-prepare, which the
-// reader keeps apart from theirs.
+// rules_itest starts for it, nor a server embedded in the test process) to a timing file: each
+// part is one JSON object {"service": …, "part": …, "seconds": …, "pid": …} on a line of its own,
+// appended to services-start.jsonl in the directory where Bazel keeps a test's undeclared outputs
+// ($TEST_UNDECLARED_OUTPUTS_DIR, which each CI job's bazel-bep-* artifact keeps), and written
+// nowhere when that directory is not set, as under a plain go test. The embedded NATS server
+// (internal/testnats), the Postgres templates (storetest) and the Postgres launcher
+// (bazel/postgres/pg_server.sh) write their own parts to the same file in the same shape.
+// This package writes process-start, process-ready and process-prepare.
 //
 // pid is the managed startup command's: the server's own where the test starts the server, and a
 // launcher's where the test starts a launcher that starts the server, so the parts name the
@@ -49,7 +48,7 @@ func Server(key string) Option {
 // server's start began (its own initdb, copy or configuration included, where the test makes them
 // before the start), to started, where the start of its command returned; and process-ready, from
 // started to ready, the first pass of the test's own readiness check. The two spans do not
-// overlap, so the reader adds both to the target's start. Call it once for each start, once its
+// overlap, so together they are the server's whole start. Call it once for each start, once its
 // readiness check has passed: a start that failed has no ready part, and a restart is a start of
 // its own. Both lines go in one write, so the file never holds one without the other, whatever
 // else writes it at the same time. It answers why it could not append them.
@@ -63,7 +62,7 @@ func Process(service string, pid int, began, started, ready time.Time, opts ...O
 // Preparation appends process-prepare, from began to ended: work that a test binary does once,
 // outside any one server's start, for the servers it starts afterwards, such as the untouched
 // data directory that initdb makes for the broker's storetest and that each server's start then
-// copies. No process-start holds it, so the reader adds it once. It answers why it could not
+// copies. No process-start holds it, so it counts once for the binary. It answers why it could not
 // append it.
 func Preparation(service string, pid int, began, ended time.Time) error {
 	return appendParts(service, pid, nil, span{"process-prepare", ended.Sub(began)})

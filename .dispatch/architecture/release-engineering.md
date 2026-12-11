@@ -1,7 +1,7 @@
 ---
 title: Release engineering
 parent: legion
-paths: [BUILD.bazel, .github/workflows, .github/scripts, .github/ci-images.yaml, .github/actions/install-crane, bazel/ci_tools.bzl, packages/dispatch/BUILD.bazel, packages/envoy/internal/tests3/BUILD.bazel]
+paths: [BUILD.bazel, .github/workflows, .github/scripts, .github/ci-images.yaml, .github/actions/install-crane, .github/actions/setup-bazel, .bazelrc, MODULE.bazel, MODULE.bazel.lock, bazel/ci_tools.bzl, bazel/bun, bazel/go, bazel/sh, bazel/nats, bazel/postgres, bazel/seaweedfs, bazel/tools, bazel/patches, tools/testservices/seaweedready, packages/dispatch/BUILD.bazel, packages/envoy/internal/tests3/BUILD.bazel]
 ---
 
 # Browser shard execution and reports
@@ -31,3 +31,18 @@ Their three existing shard units register all eighteen labels with the shared pa
 Ordinary lane conditions, rows and retry policies are unchanged.
 All eighteen targets explicitly retain `external`; declarations and a registered guard are not evidence that any target has a complete matching daily-main pair.
 Each target needs its own matching pair in this declared configuration before a later eligibility change.
+
+# Optional test services
+
+The Go, shell and Bun test macros accept an optional `services` list.
+`bazel/go/services.bzl` maps PostgreSQL, JetStream and core-only NATS, and SeaweedFS service names to their rules and test environment variables.
+`bazel/postgres` and `bazel/seaweedfs` use checksum-pinned archives declared through `MODULE.bazel`.
+`bazel/nats` uses the existing Bazel-built standalone NATS fixture.
+`tools/testservices/seaweedready` provides the SeaweedFS health check.
+`bazel/patches` holds the `rules_itest` process-state race fix.
+
+An opted-in target runs through `rules_itest` after its servers pass their health checks.
+The selectors exclude its generated manual targets.
+The shell and Bun wrappers also accept `service_aliases` and preserve caller tags, including `external`.
+An empty `services` list keeps the existing rule and route.
+These interfaces do not by themselves move a target off job services or make its results reusable.

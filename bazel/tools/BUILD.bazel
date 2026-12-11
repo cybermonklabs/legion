@@ -9,6 +9,26 @@ sh_binary(
     visibility = ["//visibility:public"],
 )
 
+# The declared Bun install's archive form and publisher: the bun_checkout tool's runfile, which
+# with-tools.sh runs, and the repository rule's archiver.
+exports_files(
+    ["bun-checkout.sh"],
+    visibility = ["//visibility:public"],
+)
+
+# `bazel run //bazel/tools:publish_bun_checkout` publishes @bun_checkout into the checkout it is
+# run from, before a workflow's other steps read node_modules.
+sh_binary(
+    name = "publish_bun_checkout",
+    srcs = ["bun-checkout.sh"],
+    args = [
+        "publish",
+        "$(rlocationpath @bun_checkout//:install)",
+    ],
+    data = ["@bun_checkout//:install"],
+    visibility = ["//visibility:public"],
+)
+
 go_sdk_tool(
     name = "go",
     visibility = ["//visibility:public"],

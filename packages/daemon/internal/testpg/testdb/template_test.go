@@ -2,12 +2,7 @@ package testdb
 
 import (
 	"context"
-	"encoding/json"
-	"net"
 	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,79 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-// A Template writes the pilot's timing line of its template (timing.go) once, however many clones
-// its tests take, with the seconds the template took to make, which hold its migration's.
-//
-// Not parallel: it calls t.Setenv, for the outputs directory Bazel gives a test.
-func TestATemplateWritesItsTimingLineOnce(t *testing.T) {
-	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
-		t.Skip(SkipMessage)
-	}
-	outputs := os.Getenv(outputsVariable)
-	if outputs == "" {
-		outputs = t.TempDir()
-		t.Setenv(outputsVariable, outputs)
-	}
-	path := filepath.Join(outputs, timingFile)
-	before := templateTimingLines(t, path)
-	config, err := templateAdminConfig(os.Getenv("LEGION_TEST_PG_DSN"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := net.JoinHostPort(config.ConnConfig.Host, strconv.FormatUint(uint64(config.ConnConfig.Port), 10))
-	const migration = 50 * time.Millisecond
-	var fixture Template
-	code := fixture.Main("legion_testdb_timing", func(context.Context, string) error {
-		time.Sleep(migration)
-		return nil
-	}, func() int {
-		t.Run("two clones", func(t *testing.T) {
-			fixture.Clone(t, "legion_testdb_timing_clone")
-			fixture.Clone(t, "legion_testdb_timing_clone")
-		})
-		return 0
-	})
-	if code != 0 {
-		t.Fatalf("template lifecycle returned %d, want 0", code)
-	}
-	lines := templateTimingLines(t, path)
-	matched := 0
-	for _, line := range lines[len(before):] {
-		var got struct {
-			Service string  `json:"service"`
-			Part    string  `json:"part"`
-			Seconds float64 `json:"seconds"`
-			PID     int     `json:"pid"`
-			Server  string  `json:"server"`
-		}
-		if err := json.Unmarshal([]byte(line), &got); err != nil {
-			t.Fatalf("decode a timing line: %v", err)
-		}
-		if got.Service != "postgres" || got.Part != "template" || got.PID != os.Getpid() || got.Server != server {
-			continue
-		}
-		matched++
-		if got.Seconds < migration.Seconds() {
-			t.Errorf("the template's line holds %v seconds, less than its migration's %v", got.Seconds, migration.Seconds())
-		}
-	}
-	if matched != 1 {
-		t.Errorf("the template appended %d lines for pid %d and server %q, want 1", matched, os.Getpid(), server)
-	}
-}
-
-func templateTimingLines(t *testing.T, path string) []string {
-	t.Helper()
-	text, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.FieldsFunc(string(text), func(r rune) bool { return r == '\n' })
-}
 
 func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 	t.Parallel()

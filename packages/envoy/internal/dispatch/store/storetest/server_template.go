@@ -552,7 +552,7 @@ var openConn struct {
 // stderr, naming the server by the host and port of the URL alone: `storetest: Open's template
 // <name> on <host:port> found in <d>`, `… made in <d>`, or `storetest: Open's template on
 // <host:port> could not be made after <d>: <error>`. After a successful make it appends the
-// pilot's timing line (timing.go), with the time it took, and answers why it could not. A template
+// template's timing line (timing.go), with the time it took, and answers why it could not. A template
 // it found has no timing line: another resolve paid for its making.
 func resolveOpen(end time.Time, bounded bool) (string, error) {
 	return resolveOpenTiming(end, bounded, true)
