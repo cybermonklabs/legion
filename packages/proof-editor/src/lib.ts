@@ -844,8 +844,9 @@ async function theConstruction(
           : { mode: "none" },
       })
     )
-    // A link that opens a marked run is written back as the same words, and a mark over no words
-    // is written as nothing, in what the serializer writes (./without-empty-texts.ts).
+    // A link that opens a marked run is written back as the same words, a mark over no words is
+    // written as nothing, and so is a mark whose delimiter run cannot open or close beside U+000B
+    // or U+0085, in what the serializer writes (./without-empty-texts.ts).
     .use(withoutEmptyTextsPlugin)
     // A letter outside the Basic Multilingual Plane beside a run is one character reference in
     // what the serializer writes (./whole-character-references.ts).

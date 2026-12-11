@@ -27,11 +27,12 @@ import {
 
 const CLOSE = "</span>";
 
-/** Whether `written` ends in a backslash that escapes the character after it: an odd run. */
-function endsInAnEscape(written: string): boolean {
-  let at = written.length;
+/** Whether `written`, up to its code unit `end`, ends in a backslash that escapes the character
+ *  after it: an odd run. */
+export function endsInAnEscape(written: string, end = written.length): boolean {
+  let at = end;
   while (at > 0 && written.charCodeAt(at - 1) === 92 /* \ */) at--;
-  return (written.length - at) % 2 === 1;
+  return (end - at) % 2 === 1;
 }
 
 /**

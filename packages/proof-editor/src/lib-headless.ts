@@ -208,7 +208,8 @@ export async function createHeadlessProof(
       join: [nonInterruptingSublistJoin],
     } as RemarkStringifyOptions)
     // After remark-stringify, whose writer it wraps, so a link that opens a marked run is written
-    // back as the same words (./without-empty-texts.ts).
+    // back as the same words, a mark over no words is written as nothing, and so is a mark whose
+    // delimiter run cannot open or close beside U+000B or U+0085 (./without-empty-texts.ts).
     .use(remarkWithoutEmptyTexts)
     // A letter outside the Basic Multilingual Plane beside a run is one character reference
     // (./whole-character-references.ts).

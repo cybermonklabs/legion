@@ -99,7 +99,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 32. `src/lib-headless.ts`'s markdown writer (`serializeProcessor`) installs `remarkWithoutEmptyTexts` from `./without-empty-texts` after `remarkStringify`, with a comment saying why, so the headless engine writes a link that opens a marked run back as the same words.
     `src/lib.ts` uses that module's `withoutEmptyTextsPlugin` right after `milkdownRemarkPlugins`, with a comment naming the module, so the live editor's writer does too.
-    In both writers the pass also drops a strong, emphasis or strikethrough that holds nothing once its empty texts are gone, so a mark over no words is written as nothing.
+    In both writers the pass also drops a strong, emphasis or strikethrough that holds nothing once its empty texts are gone, so a mark over no words is written as nothing, and, through legion's own `./undelimitable-marks`, it writes a strong, emphasis or strikethrough whose delimiter run cannot open or close beside U+000B or U+0085 as no mark, and the other marks of such a paragraph with one marker for touching marks of one type and nested so that no junction of their runs stands beside either character, since neither character can be written as a reference that both readers decode as itself.
 
 33. The order of each file's `import` and `export … from` declarations, of the names each one lists, and the blank lines between them, as Biome's assist (`organizeImports`) sets it.
 

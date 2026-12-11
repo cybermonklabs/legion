@@ -627,7 +627,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +603,288 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +603,289 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -883,8 +883,9 @@
 +          : { mode: "none" },
 +      })
 +    )
-+    // A link that opens a marked run is written back as the same words, and a mark over no words
-+    // is written as nothing, in what the serializer writes (./without-empty-texts.ts).
++    // A link that opens a marked run is written back as the same words, a mark over no words is
++    // written as nothing, and so is a mark whose delimiter run cannot open or close beside U+000B
++    // or U+0085, in what the serializer writes (./without-empty-texts.ts).
 +    .use(withoutEmptyTextsPlugin)
 +    // A letter outside the Basic Multilingual Plane beside a run is one character reference in
 +    // what the serializer writes (./whole-character-references.ts).
@@ -935,7 +936,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +894,117 @@ export async function createProofEditor(
+@@ -304,49 +895,117 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -1064,7 +1065,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +1012,218 @@ export async function createProofEditor(
+@@ -354,91 +1013,218 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1326,7 +1327,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1233,147 @@ export async function createProofEditor(
+@@ -448,16 +1234,147 @@ export async function createProofEditor(
        }
        return null;
      },

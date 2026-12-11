@@ -80,7 +80,7 @@
    serializeMarkdown(doc: ProseMirrorNode): string;
  }
  
-@@ -59,85 +63,156 @@ export interface HeadlessProofOptions {
+@@ -59,85 +63,157 @@ export interface HeadlessProofOptions {
    blockId?: BlockIdGenerator;
    /** Typed block schema fetched from the document service before construction. */
    blockSchema?: BlockSchema;
@@ -295,7 +295,8 @@
 +      join: [nonInterruptingSublistJoin],
 +    } as RemarkStringifyOptions)
 +    // After remark-stringify, whose writer it wraps, so a link that opens a marked run is written
-+    // back as the same words (./without-empty-texts.ts).
++    // back as the same words, a mark over no words is written as nothing, and so is a mark whose
++    // delimiter run cannot open or close beside U+000B or U+0085 (./without-empty-texts.ts).
 +    .use(remarkWithoutEmptyTexts)
 +    // A letter outside the Basic Multilingual Plane beside a run is one character reference
 +    // (./whole-character-references.ts).
@@ -303,7 +304,7 @@
    const serializer = SerializerState.create(
      schema as never,
      serializeProcessor as never
-@@ -150,18 +225,19 @@ export async function createHeadlessProof(
+@@ -150,18 +226,19 @@ export async function createHeadlessProof(
    return { schema, parseMarkdown, serializeMarkdown };
  }
  

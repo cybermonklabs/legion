@@ -112,12 +112,14 @@
 
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
 import {
+  asciiPunctuation,
   markdownLineEndingOrSpace,
   unicodePunctuation,
   unicodeWhitespace,
 } from "micromark-util-character";
 import { decodeNumericCharacterReference } from "micromark-util-decode-numeric-character-reference";
 import { indexIn, type Parent, type Phrasing } from "./hard-break-before-html.js";
+import { endsInAnEscape } from "./proof-mark-writer.js";
 
 declare module "mdast-util-to-markdown" {
   interface ConstructNameMap {
@@ -129,6 +131,9 @@ declare module "mdast-util-to-markdown" {
 
 /** A strong or emphasis node, the two marks whose run may be `*`. */
 type StrongOrEmphasis = Extract<Phrasing, { type: "strong" | "emphasis" }>;
+
+/** A text node. */
+type TextNode = Parameters<typeof defaultHandlers.text>[0];
 
 /** Which of the two characters beside a delimiter run are written as references. */
 interface EncodeSides {
@@ -148,7 +153,7 @@ type Kind = "whitespace" | "punctuation" | "other";
  *  `classifyCharacter` (micromark-util-classify-character), which `encodeInfo` calls too, sorts
  *  it. The engine reads code units, so it sees one half of a character outside the Basic
  *  Multilingual Plane, which is neither whitespace nor punctuation. */
-function engineKind(code: number): Kind {
+export function engineKind(code: number): Kind {
   if (code > 0xffff) return "other";
   if (markdownLineEndingOrSpace(code) || unicodeWhitespace(code)) return "whitespace";
   return unicodePunctuation(code) ? "punctuation" : "other";
@@ -257,26 +262,29 @@ function lastCodePoint(text: string): number {
   return codePointBefore(text, text.length);
 }
 
+/** The first character of `text`, NaN where it is empty: the whole character where `text` starts
+ *  with a surrogate pair. */
+function firstCodePoint(text: string): number {
+  return text.codePointAt(0) ?? Number.NaN;
+}
+
 /** `code` as the hexadecimal character reference mdast-util-to-markdown writes. */
 function characterReference(code: number): string {
   return `&#x${code.toString(16).toUpperCase()};`;
-}
-
-/** Whether a character written as a reference at the code unit `from` of `words` follows a
- *  backslash that no other backslash escapes, which would escape the reference's `&`. */
-function followsUnpairedBackslash(words: string, from: number): boolean {
-  let backslashes = 0;
-  while (words.charCodeAt(from - backslashes - 1) === 0x5c) backslashes++;
-  return backslashes % 2 === 1;
 }
 
 /** `words` with the character `code` that starts at its code unit `from` written as a reference,
  *  and a backslash right before it that no other backslash escapes written as `\\`, which reads as
  *  one backslash: as it is, it would escape the reference's `&` (`\&#x71;` reads as `&#x71;`). */
 function withReference(words: string, from: number, code: number): string {
-  const paired = followsUnpairedBackslash(words, from) ? "\\" : "";
+  const paired = endsInAnEscape(words, from) ? "\\" : "";
   const width = code > 0xffff ? 2 : 1;
   return words.slice(0, from) + paired + characterReference(code) + words.slice(from + width);
+}
+
+/** `words` with their last character, `code`, written as a reference (`withReference`). */
+function withReferenceAtEnd(words: string, code: number): string {
+  return withReference(words, words.length - (code > 0xffff ? 2 : 1), code);
 }
 
 /** A high surrogate written as it is and its low surrogate written as `containerPhrasing`'s
@@ -323,7 +331,7 @@ interface DelimiterRun {
  *  `_` with a letter inside as one, so the run forms never between two letters. A paragraph's
  *  edge (NaN) is whitespace to the rule. A `_` on either side joins the run into a longer one, so
  *  the run stands beside none. */
-function underscoreForms(outside: number, inside: number): boolean {
+export function underscoreForms(outside: number, inside: number): boolean {
   if (outside === 0x5f || inside === 0x5f) return false;
   const kind = (code: number, kindOf: (code: number) => Kind): Kind =>
     Number.isNaN(code) ? "whitespace" : kindOf(code);
@@ -344,11 +352,16 @@ function heldWithStar(node: StrongOrEmphasis, parent: Parent, state: State, info
 }
 
 /** The child right before `parent`'s child at `index` where it is a strong or emphasis whose
- *  writing, which `info.before` ends, ends in a run of `*`, as one held with `_` does where it was
- *  written with `*`; else undefined. */
-function starredBefore(parent: Parent, index: number, info: Info): StrongOrEmphasis | undefined {
+ *  writing, which `info.before` ends, ends in a run of `marker`, as one held with `_` ends in a run
+ *  of `*` where it was written with `*`; else undefined. */
+function markedBefore(
+  parent: Parent,
+  index: number,
+  info: Info,
+  marker: "*" | "_"
+): StrongOrEmphasis | undefined {
   const prior = parent.children[index - 1];
-  return isStrongOrEmphasis(prior) && info.before.endsWith("*") ? prior : undefined;
+  return isStrongOrEmphasis(prior) && info.before.endsWith(marker) ? prior : undefined;
 }
 
 /** The child right after `parent`'s child at `index`, this child being written with `*`, where it
@@ -374,10 +387,28 @@ function starredAfter(
     return undefined;
   }
   const beyond = parent.children[index + 2];
-  const after = beyond?.type === "text" ? (beyond.value.codePointAt(0) ?? Number.NaN) : Number.NaN;
+  const after = beyond?.type === "text" ? firstCodePoint(beyond.value) : Number.NaN;
   return yieldsUnderscore(parent, index + 1, state, info) ||
     underscoreBlockedBeside(0x2a, underscoreEdge(next, "start")) ||
     underscoreBlockedBeside(after, underscoreEdge(next, "end"))
+    ? next
+    : undefined;
+}
+
+/** The child right after `parent`'s child at `index` where it is a strong or emphasis held with
+ *  `_` that must keep `_` beside the child after it, a mark of its own kind held with `*`
+ *  (`underscoreBeforeOwnKind`); else undefined. Where this child is written with `_` too, the two
+ *  runs of `_` join into one. */
+function underscoredAfter(
+  parent: Parent,
+  index: number,
+  state: State,
+  info: Info
+): StrongOrEmphasis | undefined {
+  const next = parent.children[index + 1];
+  return isStrongOrEmphasis(next) &&
+    !heldWithStar(next, parent, state, info) &&
+    underscoreBeforeOwnKind(parent, index + 1, state, info)
     ? next
     : undefined;
 }
@@ -410,7 +441,7 @@ function underscoreEdge(node: StrongOrEmphasis, edge: Edge): number {
   if (isStrongOrEmphasis(child)) return 0x5f;
   if (child.type === "delete") return 0x7e;
   if (child.type !== "text") return PUNCTUATION_EDGE;
-  return edge === "start" ? (child.value.codePointAt(0) ?? Number.NaN) : lastCodePoint(child.value);
+  return edge === "start" ? firstCodePoint(child.value) : lastCodePoint(child.value);
 }
 
 /** Whether the run of `_` that joins the closing run of one mark written with `_` to the opening
@@ -446,12 +477,10 @@ function underscoreBeforeOwnKind(parent: Parent, index: number, state: State, in
  *  would join the two runs of `_` does not turn (`underscoreJoinTurns`): it is written with `*`. */
 function yieldsUnderscore(parent: Parent, index: number, state: State, info: Info): boolean {
   const node = parent.children[index];
-  const next = parent.children[index + 1];
+  if (!isStrongOrEmphasis(node)) return false;
+  const next = underscoredAfter(parent, index, state, info);
   return (
-    isStrongOrEmphasis(node) &&
-    isStrongOrEmphasis(next) &&
-    !heldWithStar(next, parent, state, info) &&
-    underscoreBeforeOwnKind(parent, index + 1, state, info) &&
+    next !== undefined &&
     !underscoreJoinTurns(underscoreEdge(node, "end"), underscoreEdge(next, "start"))
   );
 }
@@ -461,7 +490,7 @@ function yieldsUnderscore(parent: Parent, index: number, state: State, info: Inf
  * `_` cannot open or close where it stands, keeps `_`; `words` are its words as written. Beside a
  * mark of its own kind written with `*` it must: their runs of `*` would join into one that turns
  * between no two characters, by CommonMark's rule of three. Otherwise it keeps `_` where a strong
- * or emphasis written with `*` touches it, right before it (`starredBefore`) or right after it,
+ * or emphasis written with `*` touches it, right before it (`markedBefore`) or right after it,
  * held with `*`, save where a character beside one of its runs keeps a run of `_` from forming
  * there (`underscoreBlockedBeside`), and where its run of `_` would join a neighbour's into one
  * that does not turn (`underscoreJoinTurns`): after a mark written with `_`, as its writing, which
@@ -477,18 +506,17 @@ function keepsUnderscore(
   info: Info,
   words: string
 ): boolean {
-  const prior = starredBefore(parent, index, info);
+  const prior = markedBefore(parent, index, info, "*");
   if (prior?.type === node.type || underscoreBeforeOwnKind(parent, index, state, info)) return true;
   if (
-    underscoreBlockedBeside(lastCodePoint(info.before), words.codePointAt(0) ?? Number.NaN) ||
-    underscoreBlockedBeside(info.after.codePointAt(0) ?? Number.NaN, lastCodePoint(words))
+    underscoreBlockedBeside(lastCodePoint(info.before), firstCodePoint(words)) ||
+    underscoreBlockedBeside(firstCodePoint(info.after), lastCodePoint(words))
   ) {
     return false;
   }
-  const before = parent.children[index - 1];
+  const before = markedBefore(parent, index, info, "_");
   if (
-    isStrongOrEmphasis(before) &&
-    info.before.endsWith("_") &&
+    before !== undefined &&
     !underscoreJoinTurns(underscoreEdge(before, "end"), underscoreEdge(node, "start"))
   ) {
     return false;
@@ -511,7 +539,7 @@ function edgeChild(node: StrongOrEmphasis, edge: Edge): Phrasing | undefined {
 /** Stands for the edge of a node other than text, strong, emphasis and strikethrough, which is
  *  written with punctuation there: a code span's backtick, a link's or an image's brackets,
  *  parentheses and angle brackets, inline HTML's angle brackets, a span mark's tags. */
-const PUNCTUATION_EDGE = 0x21;
+export const PUNCTUATION_EDGE = 0x21;
 
 /**
  * The character beyond a run of `*` at the `edge` of `node`'s words, `node` being written with
@@ -539,7 +567,7 @@ function beyondRun(
   if (child.type === "delete") return 0x7e;
   if (child.type !== "text") return PUNCTUATION_EDGE;
   const { value } = child;
-  const code = edge === "start" ? (value.codePointAt(0) ?? Number.NaN) : lastCodePoint(value);
+  const code = edge === "start" ? firstCodePoint(value) : lastCodePoint(value);
   return value.length > (code > 0xffff ? 2 : 1) ||
     punctuationToBoth(code) ||
     decodesAsReplacement(code)
@@ -590,7 +618,7 @@ function nestedStarRuns(
 interface JoinedRunReference {
   readonly from: number;
   readonly code: number;
-  readonly nested: Phrasing | undefined;
+  readonly nested: TextNode | undefined;
 }
 
 /**
@@ -705,14 +733,14 @@ function attentionHandler({ construct, length, marker }: DelimiterRun): Handle &
     info: Info
   ): string => {
     const outsideBefore = lastCodePoint(info.before);
-    const outsideAfter = info.after.codePointAt(0) ?? Number.NaN;
+    const outsideAfter = firstCodePoint(info.after);
     const index = parent === undefined ? -1 : indexIn(parent, node, state);
     let char = marker(node, parent, state, info);
     let runs = written(node, state, info, char);
     if (char === "_") {
       const words = runs[1];
       if (
-        underscoreForms(outsideBefore, words.codePointAt(0) ?? Number.NaN) &&
+        underscoreForms(outsideBefore, firstCodePoint(words)) &&
         underscoreForms(outsideAfter, lastCodePoint(words))
       ) {
         state.attentionEncodeSurroundingInfo = { after: false, before: false };
@@ -733,40 +761,33 @@ function attentionHandler({ construct, length, marker }: DelimiterRun): Handle &
     // (`underscoreJoinTurns`): the character on this mark's side of it is written as a reference
     // where it is not punctuation to both readers.
     if (char === "_" && parent !== undefined && index >= 0) {
-      const prior = parent.children[index - 1];
-      const head = between.codePointAt(0) ?? Number.NaN;
-      if (isStrongOrEmphasis(prior) && info.before.endsWith("_") && turnsByReference(head)) {
+      const head = firstCodePoint(between);
+      if (markedBefore(parent, index, info, "_") !== undefined && turnsByReference(head)) {
         between = withReference(between, 0, head);
       }
-      const next = parent.children[index + 1];
       const tail = lastCodePoint(between);
-      if (
-        isStrongOrEmphasis(next) &&
-        !heldWithStar(next, parent, state, info) &&
-        underscoreBeforeOwnKind(parent, index + 1, state, info) &&
-        turnsByReference(tail)
-      ) {
-        between = withReference(between, between.length - (tail > 0xffff ? 2 : 1), tail);
+      if (underscoredAfter(parent, index, state, info) !== undefined && turnsByReference(tail)) {
+        between = withReferenceAtEnd(between, tail);
       }
     }
     // A joined run's reference goes first: where it is the words' only character, it stands at
     // the other run too, which the rule below then judges beside it.
     if (char === "*" && parent !== undefined && index >= 0) {
       const joined: [StrongOrEmphasis, StrongOrEmphasis, Edge][] = [];
-      const prior = starredBefore(parent, index, info);
+      const prior = markedBefore(parent, index, info, "*");
       if (prior !== undefined) joined.push([prior, node, "start"]);
       const next = starredAfter(parent, index, state, info);
       if (next !== undefined) joined.push([node, next, "end"]);
-      const nested = joined.flatMap(([first, second, edge]) => {
-        const text = joinedRunReference(first, second, between, edge, state, info)?.nested;
-        return text === undefined || referencedEdges[edge].has(text) ? [] : [{ text, edge }];
+      const holders = joined.flatMap(([first, second, edge]) => {
+        const holder = joinedRunReference(first, second, between, edge, state, info)?.nested;
+        return holder === undefined || referencedEdges[edge].has(holder) ? [] : [{ holder, edge }];
       });
-      if (nested.length > 0) {
-        for (const { text, edge } of nested) referencedEdges[edge].add(text);
+      if (holders.length > 0) {
+        for (const { holder, edge } of holders) referencedEdges[edge].add(holder);
         try {
           [before, between, after] = written(node, state, info, char);
         } finally {
-          for (const { text, edge } of nested) referencedEdges[edge].delete(text);
+          for (const { holder, edge } of holders) referencedEdges[edge].delete(holder);
         }
       }
       for (const [first, second, edge] of joined) {
@@ -776,14 +797,12 @@ function attentionHandler({ construct, length, marker }: DelimiterRun): Handle &
         }
       }
     }
-    const head = between.codePointAt(0) ?? Number.NaN;
+    const head = firstCodePoint(between);
     const open = encodeSides(outsideBefore, head, char);
     if (open.inside) between = withReference(between, 0, head);
     const tail = lastCodePoint(between);
     const close = encodeSides(outsideAfter, tail, char);
-    if (close.inside) {
-      between = withReference(between, between.length - (tail > 0xffff ? 2 : 1), tail);
-    }
+    if (close.inside) between = withReferenceAtEnd(between, tail);
     state.attentionEncodeSurroundingInfo = { after: close.outside, before: open.outside };
     return before + between + after;
   };
@@ -808,16 +827,10 @@ const HELD_MARKER = { strong: heldMarker("strong"), emphasis: heldMarker("emphas
 /** The text nodes whose first or last character the writing of a mark's words under way writes
  *  as a reference: the character beyond a joined run inside a strong or emphasis nested at that
  *  edge of the words (`joinedRunReference`). */
-const referencedEdges: Readonly<Record<Edge, WeakSet<Phrasing>>> = {
+const referencedEdges: Readonly<Record<Edge, WeakSet<TextNode>>> = {
   start: new WeakSet(),
   end: new WeakSet(),
 };
-
-/** A text node. */
-type TextNode = Parameters<typeof defaultHandlers.text>[0];
-
-/** ASCII punctuation, the characters a backslash before them escapes. */
-const ASCII_PUNCTUATION = /[!-/:-@[-`{-~]/;
 
 /** Whether the strong, emphasis or strikethrough `next`, `parent`'s child right after a text whose
  *  writing ends in `before`, asks for that character to be written as a reference
@@ -855,26 +868,26 @@ function text(node: TextNode, parent: Parent | undefined, state: State, info: In
   if (value.startsWith("\uFEFF") && index === 0 && info.now.line === 1 && info.now.column === 1) {
     value = withReference(value, 0, 0xfeff);
   }
-  const first = node.value.codePointAt(0) ?? Number.NaN;
+  const first = firstCodePoint(node.value);
   if (referencedEdges.start.has(node) && value.codePointAt(0) === first) {
     value = withReference(value, 0, first);
   }
   const last = lastCodePoint(node.value);
   if (referencedEdges.end.has(node) && lastCodePoint(value) === last) {
-    value = withReference(value, value.length - (last > 0xffff ? 2 : 1), last);
+    value = withReferenceAtEnd(value, last);
   }
   const next = parent?.children[index + 1];
   const end = lastCodePoint(value);
   if (
     parent === undefined ||
-    (next?.type !== "strong" && next?.type !== "emphasis" && next?.type !== "delete") ||
+    (!isStrongOrEmphasis(next) && next?.type !== "delete") ||
     Number.isNaN(end) ||
-    ASCII_PUNCTUATION.test(String.fromCodePoint(end))
+    (end <= 0xffff && asciiPunctuation(end))
   ) {
     return value;
   }
   const at = value.length - (end > 0xffff ? 2 : 1);
-  return followsUnpairedBackslash(value, at) &&
+  return endsInAnEscape(value, at) &&
     asksForCharacterBefore(next, parent, state, info, value.slice(-1))
     ? `${value.slice(0, at)}\\${value.slice(at)}`
     : value;

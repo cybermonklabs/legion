@@ -52,6 +52,22 @@
  * the characters beside the joined run so that it closes the first mark and opens the second for
  * both readers. Milkdown's writer moves a U+0020 at a mark's edge out of the mark, so a row whose
  * mark holds one there reads back with the space outside it.
+ *
+ * `marks whose run cannot open or close beside U+000B or U+0085 are written as no mark` holds the
+ * writer to the rule of `src/undelimitable-marks.ts`: neither character can be written as a
+ * reference, so a strong, emphasis or strikethrough whose run would stand where a reader cannot
+ * open or close it beside one is written as no mark, its text kept and every other mark kept. Its
+ * rows are five generated trees that hold such a mark, the same trees Go's
+ * `TestAMarkWhoseRunCannotOpenOrCloseBesideU000BOrU0085IsWrittenAsNoMark`
+ * (`pmdoc/render_readback_test.go`) holds Go's writer to; one row for each of the rule's four
+ * conditions (the words start or end with the character, or U+0085 stands right before words that
+ * start, or right after words that end, with whitespace or punctuation) and each of the two
+ * characters it applies to, and a control for each condition where the mark is kept; and nine
+ * more generated trees in which the browser writers write a run otherwise than Go's writer: two
+ * touching marks of one type with two markers, a mark the writer must open outside a link or
+ * outside another mark so that no junction of its runs stands beside the character, a run of `*`
+ * closing after an escaped `_` or opening before a strikethrough's `~~` right beside U+0085, and
+ * marks that go where the runs the writer writes beside U+0085 fail.
  */
 
 import { beforeAll, expect, test } from "bun:test";
@@ -96,10 +112,14 @@ const { fixtures }: { readonly fixtures: readonly Fixture[] } = JSON.parse(
 
 /** A run of a paragraph of `tests/fixtures/inline-writer-trees.json` or
  *  `tests/fixtures/inline-touching-edges.json`: its text, and its marks, each by its schema type
- *  and, for strong and emphasis, the marker it is held with. */
+ *  and, for strong and emphasis, the marker it is held with, and, for a link, its address. */
 interface TreeRun {
   readonly text: string;
-  readonly marks: readonly { readonly type: string; readonly marker?: string }[];
+  readonly marks: readonly {
+    readonly type: string;
+    readonly marker?: string;
+    readonly href?: string;
+  }[];
 }
 
 /** The block a fixture's paragraph stands in where it is not the document's own: a bullet list's
@@ -179,7 +199,8 @@ function plainNodes(text: string): DocumentJSON[] {
 }
 
 /** `runs` as a document of one paragraph, standing in `block` where one is given: each run a text
- *  node under its marks, a strong or emphasis mark held with its marker. */
+ *  node under its marks, a strong or emphasis mark held with its marker, a link with its
+ *  address. */
 function paragraphDocument(runs: readonly TreeRun[], block?: Block): DocumentJSON {
   const content = runs.map(
     ({ text, marks }): DocumentJSON =>
@@ -188,9 +209,10 @@ function paragraphDocument(runs: readonly TreeRun[], block?: Block): DocumentJSO
         : {
             type: "text",
             text,
-            marks: marks.map(({ type, marker }) =>
-              marker === undefined ? { type } : { type, attrs: { marker } }
-            ),
+            marks: marks.map(({ type, marker, href }) => {
+              if (marker !== undefined) return { type, attrs: { marker } };
+              return href === undefined ? { type } : { type, attrs: { href } };
+            }),
           }
   );
   const wrapped = (block === undefined ? [] : BLOCK_PATH[block]).reduceRight(
@@ -288,8 +310,16 @@ function readingOf(doc: ProseMirrorNode, block?: Block): Reading | string {
     }
     text += value;
   });
-  marks.sort(([one, from], [other, start]) => from - start || one.localeCompare(other));
+  marks.sort(byStartThenName);
   return { text, marks };
+}
+
+/** The order of a reading's marks: by start, then by name. */
+function byStartThenName(
+  [one, from]: readonly [string, number, number],
+  [other, start]: readonly [string, number, number]
+): number {
+  return from - start || one.localeCompare(other);
 }
 
 let engine: HeadlessProofEditor;
@@ -478,4 +508,354 @@ test("touching and nested marks keep their marks at any junction", () => {
   // runs of `*` touch, the readers join them into one, which must close the first mark and open
   // the second.
   expectRowsReadBack(touchingEdges, "the touching and nested marks");
+});
+
+/** A run of plain text. */
+function plain(text: string): TreeRun {
+  return { text, marks: [] };
+}
+
+const STRONG_STAR = { type: "strong", marker: "*" };
+const STRONG_UNDERSCORE = { type: "strong", marker: "_" };
+const EMPHASIS_STAR = { type: "emphasis", marker: "*" };
+const EMPHASIS_UNDERSCORE = { type: "emphasis", marker: "_" };
+const STRIKETHROUGH = { type: "strike_through" };
+const LINK = { type: "link", href: "http://e.x" };
+
+/** A paragraph of `marks whose run cannot open or close beside U+000B or U+0085 are written as no
+ *  mark`: its name, the block it stands in where that is not the document, its runs as the editor
+ *  holds them, and its marks over its text in code points, touching marks of one type as one mark:
+ *  those the rule keeps, and those it drops. */
+interface UndelimitableRow {
+  readonly name: string;
+  readonly block?: Block;
+  readonly runs: readonly TreeRun[];
+  readonly kept: Reading["marks"];
+  readonly dropped: Reading["marks"];
+}
+
+const UNDELIMITABLE_ROWS: readonly UndelimitableRow[] = [
+  // The generated trees, by their generator names. `!Zed` and U+000B, `Mid` and `*` under strong
+  // held with `_`, the second part also under emphasis: the emphasis opens at U+000B (1).
+  {
+    name: "C end S_>E_ ['U+0021', 'none', 'U+000B', 'U+002A']",
+    runs: [
+      plain("x"),
+      { text: "!Zed", marks: [STRONG_UNDERSCORE] },
+      { text: "\u000bMid*", marks: [EMPHASIS_UNDERSCORE, STRONG_UNDERSCORE] },
+      plain("y"),
+    ],
+    kept: [["strong", 1, 10]],
+    dropped: [["emphasis", 5, 10]],
+  },
+  // A ZWJ sequence and `a` under emphasis, then U+00A0, `b` and U+000B under emphasis and strong,
+  // then `c` and U+2003 under emphasis: the strong closes at U+000B (2).
+  {
+    name: "C mid E_>S* ['U+1F469U+200DU+1F4BB', 'U+00A0', 'U+000B', 'U+2003']",
+    runs: [
+      plain("x"),
+      { text: "\u{1f469}\u200d\u{1f4bb}a", marks: [EMPHASIS_UNDERSCORE] },
+      { text: "\u00a0b\u000b", marks: [EMPHASIS_UNDERSCORE, STRONG_STAR] },
+      { text: "c\u2003", marks: [EMPHASIS_UNDERSCORE] },
+      plain("y"),
+    ],
+    kept: [["emphasis", 1, 10]],
+    dropped: [["strong", 5, 8]],
+  },
+  // The same with `~`, `b` and `7` under the strong and `c` and U+000B at the emphasis's end: the
+  // emphasis closes at U+000B (2).
+  {
+    name: "C mid E_>S* ['U+1F469U+200DU+1F4BB', 'U+007E', 'U+0037', 'U+000B']",
+    runs: [
+      plain("x"),
+      { text: "\u{1f469}\u200d\u{1f4bb}a", marks: [EMPHASIS_UNDERSCORE] },
+      { text: "~b7", marks: [EMPHASIS_UNDERSCORE, STRONG_STAR] },
+      { text: "c\u000b", marks: [EMPHASIS_UNDERSCORE] },
+      plain("y"),
+    ],
+    kept: [["strong", 5, 8]],
+    dropped: [["emphasis", 1, 10]],
+  },
+  // U+1F600, `Zed` and U+0085 under strong and emphasis, then U+0085, `Mid` and U+2003 under the
+  // strong: the emphasis closes at U+0085 (2).
+  {
+    name: "C start S*>E_ ['U+1F600', 'U+0085', 'U+0085', 'U+2003']",
+    runs: [
+      plain("x"),
+      { text: "\u{1f600}Zed\u0085", marks: [EMPHASIS_UNDERSCORE, STRONG_STAR] },
+      { text: "\u0085Mid\u2003", marks: [STRONG_STAR] },
+      plain("y"),
+    ],
+    kept: [["strong", 1, 11]],
+    dropped: [["emphasis", 1, 6]],
+  },
+  // Plain `b`, then strikethrough over `` `Z `` under emphasis held with `*`, two tabs under
+  // emphasis held with `_` and strong, U+0085 and `Z\` under strong: the emphasis, one mark over
+  // `` `Z `` and the tabs, closes after a tab and right before U+0085 (4).
+  {
+    name: "F 5378",
+    runs: [
+      plain("b"),
+      { text: "`Z", marks: [EMPHASIS_STAR, STRIKETHROUGH] },
+      { text: "\t\t", marks: [EMPHASIS_UNDERSCORE, STRONG_STAR, STRIKETHROUGH] },
+      { text: "\u0085", marks: [STRONG_STAR, STRIKETHROUGH] },
+      { text: "Z\\", marks: [STRONG_STAR, STRIKETHROUGH] },
+    ],
+    kept: [
+      ["strike_through", 1, 8],
+      ["strong", 3, 8],
+    ],
+    dropped: [["emphasis", 1, 5]],
+  },
+  // Each condition with each character it applies to: (1) the words start with the character.
+  {
+    name: "1, U+000B: strong over U+000B and Zed",
+    runs: [plain("x"), { text: "\u000bZed", marks: [STRONG_STAR] }, plain("y")],
+    kept: [],
+    dropped: [["strong", 1, 5]],
+  },
+  {
+    name: "1, U+0085: emphasis over U+0085 and Zed",
+    runs: [plain("x"), { text: "\u0085Zed", marks: [EMPHASIS_STAR] }, plain("y")],
+    kept: [],
+    dropped: [["emphasis", 1, 5]],
+  },
+  // (2) The words end with the character.
+  {
+    name: "2, U+000B: strikethrough over Zed and U+000B",
+    runs: [plain("x"), { text: "Zed\u000b", marks: [STRIKETHROUGH] }, plain("y")],
+    kept: [],
+    dropped: [["strike_through", 1, 5]],
+  },
+  {
+    name: "2, U+0085: strong over Zed and U+0085",
+    runs: [plain("x"), { text: "Zed\u0085", marks: [STRONG_STAR] }, plain("y")],
+    kept: [],
+    dropped: [["strong", 1, 5]],
+  },
+  // (3) U+0085 right before words that start with punctuation, and (4) right after words that end
+  // with whitespace.
+  {
+    name: "3, U+0085: emphasis over !Zed after U+0085",
+    runs: [plain("x\u0085"), { text: "!Zed", marks: [EMPHASIS_STAR] }, plain("y")],
+    kept: [],
+    dropped: [["emphasis", 2, 6]],
+  },
+  {
+    name: "4, U+0085: strikethrough over Zed and U+00A0 before U+0085",
+    runs: [plain("x"), { text: "Zed\u00a0", marks: [STRIKETHROUGH] }, plain("\u0085y")],
+    kept: [],
+    dropped: [["strike_through", 1, 5]],
+  },
+  // The controls, each mark kept: U+000B right before the opening run (1, 3) or right after the
+  // closing run (2, 4) is whitespace to both readers, and U+0085 beside a letter inside the run
+  // lets micromark open (3) or close (4) it.
+  {
+    name: "control 1: strong over !Zed after U+000B",
+    runs: [plain("x\u000b"), { text: "!Zed", marks: [STRONG_STAR] }, plain("y")],
+    kept: [["strong", 2, 6]],
+    dropped: [],
+  },
+  {
+    name: "control 2: strikethrough over Zed! before U+000B",
+    runs: [plain("x"), { text: "Zed!", marks: [STRIKETHROUGH] }, plain("\u000by")],
+    kept: [["strike_through", 1, 5]],
+    dropped: [],
+  },
+  {
+    name: "control 3: emphasis over Zed after U+0085",
+    runs: [plain("x\u0085"), { text: "Zed", marks: [EMPHASIS_STAR] }, plain("y")],
+    kept: [["emphasis", 2, 5]],
+    dropped: [],
+  },
+  {
+    name: "control 4: strong over Zed before U+0085",
+    runs: [plain("x"), { text: "Zed", marks: [STRONG_STAR] }, plain("\u0085y")],
+    kept: [["strong", 1, 4]],
+    dropped: [],
+  },
+  // Marks no run of which, as the writer writes it, stands where a reader cannot open or close it,
+  // each kept, from the generated trees. A strong held with `*` over `Zed` touching a strong held
+  // with `_` over U+000B and `Mid`: one strong to the readers, whose junction, written as two runs,
+  // would stand beside U+000B, so the writer writes both with one marker.
+  {
+    name: "A S*|S_ none|U+000B",
+    runs: [
+      plain("x"),
+      { text: "Zed", marks: [STRONG_STAR] },
+      { text: "\u000bMid", marks: [STRONG_UNDERSCORE] },
+      plain("y"),
+    ],
+    kept: [["strong", 1, 8]],
+    dropped: [],
+  },
+  // A link over `Zed` and U+3000 under strong held with `*`, then U+0085 and `Mid` under strong held
+  // with `_`: the strong stands outside the link, so no run of it stands at U+0085.
+  {
+    name: "D link-partial S*|S_ U+3000|U+0085",
+    runs: [
+      plain("x"),
+      { text: "Zed\u3000", marks: [LINK, STRONG_STAR] },
+      { text: "\u0085Mid", marks: [STRONG_UNDERSCORE] },
+      plain("y"),
+    ],
+    kept: [
+      ["link", 1, 5],
+      ["strong", 1, 9],
+    ],
+    dropped: [],
+  },
+  // Emphasis over `&` and `Zed*`, strong over `Zed*`, U+000B, `Mid` and `!`: the strong stands
+  // outside the emphasis, so it is not closed and opened again at U+000B.
+  {
+    name: "C whole-end S_>E* ['U+0026', 'U+002A', 'U+000B', 'U+0021']",
+    runs: [
+      plain("x"),
+      { text: "&", marks: [EMPHASIS_STAR] },
+      { text: "Zed*", marks: [EMPHASIS_STAR, STRONG_UNDERSCORE] },
+      { text: "\u000bMid!", marks: [STRONG_UNDERSCORE] },
+      plain("y"),
+    ],
+    kept: [
+      ["emphasis", 1, 6],
+      ["strong", 2, 11],
+    ],
+    dropped: [],
+  },
+  // Strong over `7Zed_` right before U+0085: its closing run of `*` stands after the escaped `_`,
+  // after which micromark closes it.
+  {
+    name: "C whole-start E*>S* ['U+0037', 'U+005F', 'U+0085', 'U+0026']",
+    runs: [
+      plain("x"),
+      { text: "7Zed_", marks: [EMPHASIS_STAR, STRONG_STAR] },
+      { text: "\u0085Mid&", marks: [EMPHASIS_STAR] },
+      { text: "&Q", marks: [STRONG_STAR] },
+      plain("y"),
+    ],
+    kept: [
+      ["emphasis", 1, 11],
+      ["strong", 1, 6],
+      ["strong", 11, 13],
+    ],
+    dropped: [],
+  },
+  // Strong and strikethrough opening right after U+0085 before a backslash: the strong's run of
+  // `*` stands outside, before the strikethrough's `~~`, before which micromark opens it, and the
+  // `~~` stands between the `*` and the escaped backslash, punctuation on both sides.
+  {
+    name: "F 84",
+    runs: [
+      plain("x!"),
+      plain("\u3000\u0085"),
+      { text: "\\", marks: [STRONG_STAR, STRIKETHROUGH] },
+      { text: "\\", marks: [STRONG_STAR] },
+      { text: "\u{1f600}b", marks: [EMPHASIS_STAR, STRONG_STAR] },
+    ],
+    kept: [
+      ["strike_through", 4, 5],
+      ["strong", 4, 8],
+      ["emphasis", 6, 8],
+    ],
+    dropped: [],
+  },
+  // In a list item, strong over `q_` right before U+0085: its closing run stands after the escaped
+  // `_`.
+  {
+    name: "F 2709",
+    block: "list_item",
+    runs: [plain("x!"), { text: "q_", marks: [STRONG_STAR] }, plain("\u0085\\"), plain("!y")],
+    kept: [["strong", 2, 4]],
+    dropped: [],
+  },
+  // Marks that go where the runs the writer would write fail, from the generated trees. In a
+  // quote, emphasis and strong held with `_` over U+FEFF, U+000B and `a` right after U+0085, a
+  // byte-order mark being whitespace to micromark: both go, and the strikethroughs stay.
+  {
+    name: "F 4940",
+    block: "blockquote",
+    runs: [
+      { text: "\u00a0b", marks: [STRIKETHROUGH] },
+      plain("7\u0085"),
+      { text: "\ufeff\u000ba", marks: [EMPHASIS_UNDERSCORE, STRONG_UNDERSCORE] },
+      { text: "Z", marks: [STRONG_UNDERSCORE] },
+      { text: "\t", marks: [STRIKETHROUGH] },
+      plain("?"),
+    ],
+    kept: [
+      ["strike_through", 0, 2],
+      ["strike_through", 8, 9],
+    ],
+    dropped: [
+      ["emphasis", 4, 7],
+      ["strong", 4, 8],
+    ],
+  },
+  // In a quote, emphasis and strong over U+00A0 right before U+0085, a strikethrough opening at
+  // U+0085, and emphasis over a backslash right after it: all go; the strong over U+FEFF and `a`
+  // stays.
+  {
+    name: "F 5354",
+    block: "blockquote",
+    runs: [
+      { text: "\u00a0", marks: [EMPHASIS_STAR, STRONG_UNDERSCORE] },
+      { text: "\u0085", marks: [STRIKETHROUGH] },
+      { text: "\\", marks: [EMPHASIS_STAR, STRIKETHROUGH] },
+      { text: "\ufeffa", marks: [EMPHASIS_STAR, STRONG_STAR, STRIKETHROUGH] },
+    ],
+    kept: [["strong", 3, 5]],
+    dropped: [
+      ["emphasis", 0, 1],
+      ["strong", 0, 1],
+      ["strike_through", 1, 5],
+      ["emphasis", 2, 5],
+    ],
+  },
+  // A strikethrough over `a` and U+0085 goes; the emphasis held with `_` over `qb*` and with `*`
+  // over `&c`, one emphasis to the readers, right after U+0085, stays, written with one marker.
+  {
+    name: "B ['D', 'E_', 'E*'] ['U+0085', 'U+0071', 'U+002A', 'U+0026']",
+    runs: [
+      plain("x"),
+      { text: "a\u0085", marks: [STRIKETHROUGH] },
+      { text: "qb*", marks: [EMPHASIS_UNDERSCORE] },
+      { text: "&c", marks: [EMPHASIS_STAR] },
+      plain("y"),
+    ],
+    kept: [["emphasis", 3, 8]],
+    dropped: [["strike_through", 1, 3]],
+  },
+];
+
+test("marks whose run cannot open or close beside U+000B or U+0085 are written as no mark", () => {
+  // Each row built as the document. Its tree first reads as its text with every mark, kept and
+  // dropped, so the writer is held only to the paragraph it is given; then the engine must read
+  // the headless writer's Markdown as the text exactly, with each mark the rule keeps at its type
+  // and range and no mark it drops.
+  const rows = UNDELIMITABLE_ROWS.map(({ name, block, runs, kept, dropped }) => {
+    const text = runs.map((run) => run.text).join("");
+    return {
+      name,
+      block,
+      doc: documentFromJSON(engine.schema, paragraphDocument(runs, block)),
+      tree: { text, marks: [...kept, ...dropped].sort(byStartThenName) },
+      kept: { text, marks: kept },
+    };
+  });
+
+  const inputs = rows.flatMap(({ name, block, doc, tree }) => {
+    const reading = readingOf(doc, block);
+    return Bun.deepEquals(reading, tree, true) ? [] : [{ name, reading }];
+  });
+  expect(inputs, "the input trees that are not their rows' text and marks").toEqual([]);
+
+  const misread = rows.flatMap(({ name, block, doc, kept }) => {
+    const written = engine.serializeMarkdown(doc);
+    const reading = readingOf(engine.parseMarkdown(written), block);
+    return Bun.deepEquals(reading, kept, true) ? [] : [{ name, written, reading }];
+  });
+  expect(
+    misread,
+    "the headless writings the engine reads otherwise than their text with the marks the rule keeps"
+  ).toEqual([]);
 });
