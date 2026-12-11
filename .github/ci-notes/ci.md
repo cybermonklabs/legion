@@ -3317,7 +3317,7 @@ An unset or unreadable named baseline fails the test; no other baseline replaces
 The target holds the committed OpenAPI entries in its data so a generated-contract change reaches it, without module-wide or whole-tree data.
 Its checkout and history reads make it an external test: Bazel reuses compiled outputs, never an earlier verdict over history.
 
-An API removal must add its exact versioned operation or schema field to `packages/envoy/internal/dispatch/api/api_retirements_test.go` in the same change, with the public requirement authorizing it and its proving check; the comparison accepts only that removal, and the entry may go once the baseline no longer holds its target.
+An API removal adds an entry for each versioned operation, whole component schema or schema field it removes to `packages/envoy/internal/dispatch/api/api_retirements_test.go` in the same change, with the public requirement authorizing it and its proving check; the comparison accepts only those removals, and an entry may go once the baseline no longer holds its target.
 
 ## The race lane: what it runs, why it is three jobs, and what is not in it
 

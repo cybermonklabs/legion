@@ -32,8 +32,8 @@ import (
 // schema, a field or a query parameter it no longer declares, a field that is no longer required,
 // and any of them whose shape moved. A route, a schema or a field added since the fork point is
 // no regression and is not read.
-// Only an exact apiRetirements entry permits an operation or field removal; it never excuses
-// a change to anything that remains.
+// Only an exact apiRetirements entry permits an operation, schema or field removal; it never
+// excuses a change to anything that remains.
 //
 // Three moves are no regression. One is a field that now names the values it takes, as an `enum`
 // over the type it had, where the fork point named none, in a schema this build answers and never
@@ -163,6 +163,7 @@ func TestAPIRetirementsPermitOnlyTheExactListedRemoval(t *testing.T) {
 			adjacent := path + "/{id}"
 			listedOperation := apiRetirementTarget{version: version, operation: "GET " + path}
 			listedField := apiRetirementTarget{version: version, schema: "Widget", field: "old"}
+			listedSchema := apiRetirementTarget{version: version, schema: "Widget"}
 			list := func(target apiRetirementTarget) apiRetirementList {
 				return apiRetirementList{target: {
 					requirement: "the fixture's API retirement requirement",
@@ -173,8 +174,8 @@ func TestAPIRetirementsPermitOnlyTheExactListedRemoval(t *testing.T) {
 			if version == apiV1 {
 				otherVersion = apiV2
 			}
-			wrongOperationVersion, wrongFieldVersion := listedOperation, listedField
-			wrongOperationVersion.version, wrongFieldVersion.version = otherVersion, otherVersion
+			wrongOperationVersion, wrongFieldVersion, wrongSchemaVersion := listedOperation, listedField, listedSchema
+			wrongOperationVersion.version, wrongFieldVersion.version, wrongSchemaVersion.version = otherVersion, otherVersion, otherVersion
 			removeOperation := func(method, path string) func(servedDocument, map[string]bool) {
 				return func(now servedDocument, table map[string]bool) {
 					delete(now.paths[path], method)
@@ -228,7 +229,7 @@ func TestAPIRetirementsPermitOnlyTheExactListedRemoval(t *testing.T) {
 					current := now.paths[path]["get"]
 					current.body = `{"type":"string"}`
 					now.paths[path]["get"] = current
-				}, failures: []string{"GET " + path + " took the body none at the fork point and takes "}},
+				}, failures: []string{"GET " + path + ` took the body  at the fork point and takes {"type":"string"} now`}},
 				{name: "surviving operation parameter", retirements: list(listedOperation), move: func(now servedDocument, _ map[string]bool) {
 					delete(now.paths[path]["get"].parameters, "query q")
 				}, failures: []string{"GET " + path + " took the parameter query q at the fork point and takes it no longer"}},
@@ -255,6 +256,16 @@ func TestAPIRetirementsPermitOnlyTheExactListedRemoval(t *testing.T) {
 				{name: "whole schema", retirements: list(listedField), move: func(now servedDocument, _ map[string]bool) {
 					delete(now.schemas, "Widget")
 				}, failures: []string{"the schema Widget was declared at the fork point and is declared no longer"}},
+				{name: "listed whole schema", retirements: list(listedSchema), move: func(now servedDocument, _ map[string]bool) {
+					delete(now.schemas, "Widget")
+				}},
+				{name: "another schema version", retirements: list(wrongSchemaVersion), move: func(now servedDocument, _ map[string]bool) {
+					delete(now.schemas, "Widget")
+				}, failures: []string{"the schema Widget was declared at the fork point and is declared no longer"}},
+				{name: "schema entry cannot retire one of its fields", retirements: list(listedSchema), move: removeField("Widget", "old"), failures: missingField("Widget", "old")},
+				{name: "schema entry cannot retire another schema", retirements: list(listedSchema), move: func(now servedDocument, _ map[string]bool) {
+					delete(now.schemas, "Other")
+				}, failures: []string{"the schema Other was declared at the fork point and is declared no longer"}},
 				{name: "operation entry cannot retire a field", retirements: list(listedOperation), move: removeField("Widget", "old"), failures: missingField("Widget", "old")},
 				{name: "field entry cannot retire an operation", retirements: list(listedField), move: removeOperation("get", path), failures: missingOperation("get", path)},
 				{name: "missing requirement", retirements: apiRetirementList{listedField: {check: "the proving check"}}, move: removeField("Widget", "old"), failures: missingField("Widget", "old")},
@@ -661,7 +672,9 @@ func compareSchemas(t *testing.T, version apiVersion, base, now servedDocument, 
 		declared := base.schemas[name]
 		answered, held := now.schemas[name]
 		if !held {
-			failures = append(failures, fmt.Sprintf("the schema %s was declared at the fork point and is declared no longer", name))
+			if !retirements.permits(apiRetirementTarget{version: version, schema: name}) {
+				failures = append(failures, fmt.Sprintf("the schema %s was declared at the fork point and is declared no longer", name))
+			}
 			continue
 		}
 		if len(declared.properties) == 0 && declared.whole != answered.whole {
