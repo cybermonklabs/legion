@@ -373,7 +373,7 @@ CI's multiprocess job runs it on the harness's own Postgres instead, with the di
 
 ```bash
 cd packages/dispatch
-DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 \
+DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215 \
   DISPATCH_E2E_PG_STALL_DIR="$(mktemp -d)" bun run e2e:multiprocess
 ```
 
@@ -626,6 +626,94 @@ server for every row of its stack, so the project sets `default: false`, `worker
 `ask-card-pictures` runs `e2e/ask-card-pictures.e2e.ts`, the ask card's 25 pictures, and only
 where the command names it (above, after the harness inputs).
 `bun run e2e:install` installs all three browsers.
+
+## Module-loading timing evidence
+
+`e2e/module-timing.ts`, which `e2e/playwright.config.ts` imports, and `e2e/tools/module-timing-preload.cjs`:
+GitHub Actions (`GITHUB_ACTIONS=true`) and local opt-in (`DISPATCH_E2E_MODULE_TIMING=1`) enable the same observation collector.
+The shard and alone commands, the sign-in command of the `e2e_multiprocess` target in `packages/dispatch/BUILD.bazel`, `e2e:multiprocess:run`, `e2e:embedder:run` and the visual Node command preload it before Playwright binds its loader exports.
+Their activation is scoped to the Playwright command and preserves caller Node options.
+The visual launcher forwards the five execution identity fields and a separate CI-provenance flag without changing Playwright's metadata or color handling through `GITHUB_ACTIONS`.
+Actual parsed list mode never starts an invocation; `--list` as an option value or after `--` remains a row run.
+A config-only import or an unrelated preloaded Node/Bun process creates no timing directory, handoff, exit handler or output.
+The config import is a late fallback for a Playwright command without the preload, such as the nightly re-record invocation `DISPATCH_E2E_STUB_RECORD=1 bunx playwright test --config e2e/playwright.config.ts --project=stub --project=stub-phone` in `.github/workflows/dispatch-browser-nightly.yaml`.
+Late records explicitly report the unobserved earlier config graph and complete `loadTestFile` call counts; the reader refuses them.
+
+The source boundaries are Playwright 1.64.1's `configLoader.loadConfigFromFile` (driver) or `deserializeConfig` (worker), and every `testLoader.loadTestFile` call, from entry through awaited settlement.
+The latter includes cached returns, dependency collection and `requireOrImport`'s final `nextTask`, not merely Node's inner import span.
+The collector also encloses global-hook and reporter imports through `transform.requireOrImport`, global setup and teardown execution, returned setup cleanup, worker-fixture `teardownScope("worker")`, and custom reporter `onEnd`/`onExit`.
+Setup and teardown have separate buckets; nested measured spans are not added twice.
+Worker cleanup uses its own teardown slot even when called during a failed row.
+The worker's `_runTest` envelope marks row-time imports as non-billable; before/after-all hooks, whose timeout slots are outside the reported row duration, explicitly leave that envelope.
+Other loads outside an observed boundary retain an `outside` classification, not an invented zero.
+A file configured for both global setup and global teardown has an ambiguous lifecycle role at the import boundary.
+The collector leaves its import and callbacks unwrapped, records an explicit gap, and the reader refuses the invocation as unknown rather than assigning a misleading setup or teardown cost.
+Playwright still executes the configured hooks; complete lifecycle evidence requires distinct setup and teardown modules.
+
+An outer `module.registerHooks` observer records project-file resolution, loading, first-load membership and containing span in each process, including the config and its static graph.
+It registers after Playwright installs its synchronous transform hook, before the config graph loads.
+Hooks establish membership and cache provenance, not parse/evaluation timers or additional billable costs.
+Each process records its own Node version, bootstrap-derived role, pid, indexes at observation time, invocation, explicit CI/local provenance, and the transform cache's initial file digests and integrity state; the reader refuses a process whose invocation or CI identity differs from the block's.
+Observed cache reads distinguish valid SHA-1-header hits, misses, invalid entries and unreadable entries; a load with no observed cache lookup explicitly says `unobserved`.
+Serialized compilation-cache transfers identify the runner's entries handed to a worker, including entries outside that worker's configured cache directory; their contents are checked only when Playwright actually reads them.
+Neither module caching nor the transform cache is cleared, warmed, disabled or rewritten by the collector.
+Every `loadTestFile` call has a per-file, per-process ordinal and a final count, including reuse of a worker for multiple groups.
+
+The collector observes and decides nothing: each Playwright call it wraps runs exactly once and keeps its own result, error or rejection, and the process keeps its exit.
+A failed observer read or write, at a process start, a span, a module hook, the hashing of a cache read, a fork, or the exit-time collection, cleanup and output, is caught and kept as a gap, and the reader refuses the invocation as unknown; evidence a failure kept from being written at all is missing or truncated, which the reader refuses too.
+The driver reads the worker ledgers and removes their directory before it records its own completion and prints the block.
+A worker closes its ledger before it appends its completion in a write of its own, and when that write fails it leaves an incomplete marker, which the driver reports as a gap.
+
+The driver prints `DISPATCH_E2E_MODULE_TIMING_BEGIN` and the invocation's identity, protocol version 3, before work.
+Workers persist starts, completions and hook events synchronously; at exit the driver prints them in stderr, leaving reporter stdout unchanged.
+A `CONTEXT` line names one process identity: its role, pid, Node version, worker and parallel indexes (a worker's are null until Playwright assigns them, and a change of index is a new context), and the invocation and CI identity that process observed.
+A `MANIFEST` line holds one distinct transform-cache state a process started in, once however many processes started in it, named by the SHA-256 of its entries.
+The `RECORD` and `OBSERVATION` lines name their context, and a process start names its manifest; the `END` footer holds the SHA-256 of the header and every payload, each followed by LF, and the count of each kind.
+A frame is a line that begins with `DISPATCH_E2E_MODULE_TIMING_` as it was written, or after one GitHub Actions envelope and its one space (`<timestamp> `, or `gh run view --log`'s `<job>\t<step>\t<timestamp> `), with ANSI codes, a trailing CR, and one U+FEFF at the line's start or just before its `<timestamp>` removed.
+The marker anywhere else, as in quoted JSON metadata or after an indentation, is ordinary output; an unknown kind at the start of a message is malformed framing.
+CI browser runs through `.github/actions/bazel-test` retain each target's complete output, whether it passes or fails.
+In `.github/workflows/dispatch-browser.yaml`, calls that pass `ci-ok-changes` use this action for the Bazel browser targets.
+Download the job's `bazel-bep-<job>-<unit>-<leg>` artifact.
+Each complete log is at `testlogs/<package>/<target>/test.log`, for example `testlogs/packages/dispatch/e2e_multiprocess/test.log`.
+With `--test_output=errors` in `.bazelrc`, a passing target's output is absent from the GitHub job log.
+A failed target's complete log appears there.
+
+For the full-lane `e2e_multiprocess` target, download `bazel-bep-dispatch-browser-multiprocess-1`.
+The two cross-build targets run through the `bazel-test` action in `.github/workflows/ci-job-dispatch-two-builds.yaml`.
+Their complete logs are in `bazel-bep-dispatch-two-builds-browser-1`.
+
+The call in `.github/workflows/dispatch-browser-nightly.yaml` passes no `ci-ok-changes`.
+Its by-name `bazel test --config=ci` steps upload no BEP artifact and retain no passing target's `test.log`.
+Native browser commands outside Bazel print their output in the GitHub job log.
+The `ask-card` job's `bun run e2e:ask-card:run` command has no early preload and remains outside complete collector coverage.
+
+The Bazel browser targets with an early timing preload inherit five CI identity fields through `env_inherit` in `packages/dispatch/BUILD.bazel`.
+The fields are `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`, `RUNNER_NAME` and `GITHUB_SHA`.
+They come from the real Bazel client environment.
+The `.bazelrc` CI configuration passes `CI` and `GITHUB_ACTIONS`, but not the five identity fields.
+
+The sequence ledger, worker-fork inventory, process completions, span pairs, module-load pairs and final counts make missing or killed imports unknown rather than empty successful observations.
+The five CI identity fields must all be non-empty when CI provenance is claimed; only explicit local provenance accepts an all-null identity.
+`bun e2e/tools/module-timing-records.ts <log-file>` validates one whole raw or timestamp-prefixed log and prints every invocation as JSON.
+Use a retained target `test.log` or a complete job log that contains the timing block.
+One invalid invocation, unknown frame kind, or unknown or redefined context or manifest anywhere in the log fails the whole read.
+Its JSON gives each record and observation the `role`, `pid`, `nodeVersion`, `workerIndex` and `parallelIndex` of its context and its own `seq`, and each process start the `cacheEntries` of its manifest; the invocation's `argv`, `ci` and `provenance` are the block's own.
+It refuses missing, late, malformed, partial, gapped, checksum-corrupt and overlapping billable evidence.
+Monotonic timestamps share one machine's clock, not a wall-clock epoch.
+Each span start and its record carry `entryResources`, read just before `entryNs`, and each record carries `exitResources`, read just after `exitNs`.
+Only those resource snapshots are outside the timestamps: span-start persistence, load-hook observations and cache hashing still run inside the measured interval.
+A snapshot's `atNs` is read first, on that monotonic nanosecond clock; `cpuUserUs` and `cpuSystemUs` are the whole process's cumulative user and system CPU microseconds (`process.cpuUsage()`); `eventLoop` holds the main thread's cumulative `idleMs` and `activeMs` milliseconds (`performance.eventLoopUtilization()` from `node:perf_hooks`), or is `null` before that loop starts, while Node reports zeros.
+Exit minus entry is a span's CPU and event-loop time; summed over billable spans only, as wall time is, no nested span counts twice, and an entry `eventLoop` of `null` leaves that span's idle time unknown.
+CPU time includes every thread of the process, so it is not capped at the span's wall time and can exceed it; its resolution is the kernel's, and under gVisor it can advance in 10 ms steps.
+Event-loop idle time is the main thread waiting for I/O or a timer: it shows that other main-thread work could run during an await, not that the process was idle.
+The reader refuses a missing, negative or non-finite counter, a non-integer CPU counter, an entry snapshot after `entryNs` or an exit snapshot before `exitNs`, a counter that decreases from entry to exit, and a span start whose entry snapshot differs from its record's.
+These counters attribute no span's cost to parsing, compilation, garbage collection or any other cause.
+The collector requires Node's synchronous `registerHooks` and Playwright's synchronous transform loader; unsupported loaders remain unknown.
+`bun test e2e/__tests__/module-timing-collector.test.ts`, `e2e/__tests__/module-timing-reader.test.ts` and `e2e/__tests__/module-timing-observer.test.ts` prove the mechanism without browsers: lifecycle and row witnesses, cache, failed, killed and replacement workers, activation modes, the reader's refusals and framing, and observer-only IO failures.
+Each `describe` starts only the fixture runs its rows read.
+`MODULE_TIMING_PROOF_DIR` retains each subprocess's raw logs, witnesses and metadata, as `<group>.<run>.*`, outside the test's temporary-directory cleanup.
+
+The collector's timings guide which setup to cut; they decide no merge.
 
 ## The Playwright configuration
 
