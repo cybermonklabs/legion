@@ -41,7 +41,7 @@ const (
 // claim.RoleArchitect.
 const RequesterPerson claim.Role = "person"
 
-// DefectClosedByPerson is the withdrawal reason of each defect still open when a person's done
+// DefectClosedByPerson is the withdrawal reason of each defect a person's done ended when it
 // closed its issue (CloseDefectsByPerson): the person's word ended it, and no change carried it.
 const DefectClosedByPerson = "closed_by_person"
 
@@ -50,9 +50,11 @@ const DefectClosedByPerson = "closed_by_person"
 // for a reason the daemon read. Head is the head of the pull request the role saw the defect at,
 // for a reported defect. Check is the block id of the check it is about: always for a check's
 // reason, and where the role named one for a reported defect. Result is the id of the deciding
-// result of a check's reason. CarriedBy is the generation of the change that carries it, 0 for
-// none yet. MergedAt is when that change merged, WithdrawnAt when a withdrawal ended it, with its
-// reason.
+// result of a check's reason. Person is the person who asked for a request of a person
+// (DefectKindRequest, RequesterPerson): the Dispatch id of the user whose own event asked, and
+// empty where the door named no person, the operator's grant among them, and on every other row.
+// CarriedBy is the generation of the change that carries it, 0 for none yet. MergedAt is when that
+// change merged, WithdrawnAt when a withdrawal ended it, with its reason.
 type Defect struct {
 	ID             int64
 	Issue          string
@@ -63,6 +65,7 @@ type Defect struct {
 	Head           string
 	Check          string
 	Result         string
+	Person         string
 	ReportedAt     time.Time
 	CarriedBy      uint64
 	MergedAt       *time.Time
@@ -75,10 +78,10 @@ type Defect struct {
 func (d Defect) Open() bool { return d.WithdrawnAt == nil && d.MergedAt == nil }
 
 // CheckRead is one read of Dispatch's states of an issue's checks, as the close read stores it:
-// the generation it was read for, the moment its row began its first Dispatch call (ReadAt), and
-// what Dispatch answered, kept as the read's fact carried it (Answer: the results, the issue's
-// children and the Verification document's approval). A read that failed has no answer and says
-// why (Failure). RecordedAt is when the read was stored.
+// the issue generation captured before its first Dispatch call, the moment that call began
+// (ReadAt), and what Dispatch answered, kept as the read's fact carried it (Answer: the results,
+// the issue's children and the Verification document's approval). A read that failed has no
+// answer and says why (Failure). RecordedAt is when the read was stored.
 type CheckRead struct {
 	Issue      string
 	Generation uint64
@@ -88,7 +91,7 @@ type CheckRead struct {
 	RecordedAt time.Time
 }
 
-const defectColumns = `id, issue, generation, kind, text, role, head, check_block, result_id, reported_at, coalesce(carried_by, 0),
+const defectColumns = `id, issue, generation, kind, text, role, head, check_block, result_id, person, reported_at, coalesce(carried_by, 0),
 	merged_at, withdrawn_at, withdraw_reason`
 
 // openDefect selects a defect that still holds: no withdrawal ended it and no merged change
@@ -105,12 +108,14 @@ func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int
 		return 0, fmt.Errorf("record a defect of %s: it says when it was reported", defect.Issue)
 	case defect.Generation > maxInt64 || defect.CarriedBy > maxInt64:
 		return 0, fmt.Errorf("record a defect of %s: generation %d or %d does not fit a bigint", defect.Issue, defect.Generation, defect.CarriedBy)
+	case defect.Person != "" && (defect.Kind != DefectKindRequest || defect.Role != RequesterPerson):
+		return 0, fmt.Errorf("record a %s defect of %s: only a request of a person names the person who asked", defect.Kind, defect.Issue)
 	}
 	var id int64
-	if err := tx.QueryRow(ctx, `insert into defects (issue, generation, kind, text, role, head, check_block, result_id, reported_at, carried_by)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10::bigint, 0)) returning id`,
+	if err := tx.QueryRow(ctx, `insert into defects (issue, generation, kind, text, role, head, check_block, result_id, person, reported_at, carried_by)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11::bigint, 0)) returning id`,
 		defect.Issue, int64(defect.Generation), string(defect.Kind), defect.Text, string(defect.Role), defect.Head, defect.Check,
-		defect.Result, defect.ReportedAt, int64(defect.CarriedBy)).Scan(&id); err != nil {
+		defect.Result, defect.Person, defect.ReportedAt, int64(defect.CarriedBy)).Scan(&id); err != nil {
 		return 0, fmt.Errorf("record a %s defect of %s: %w", defect.Kind, defect.Issue, err)
 	}
 	return id, nil
@@ -158,8 +163,8 @@ func (s *Postgres) Defect(ctx context.Context, tx pgx.Tx, issue string, id int64
 	return &defect, nil
 }
 
-func (s *Postgres) ClearWaitWithdrawals(ctx context.Context, tx pgx.Tx, issue string, shown []WaitWithdrawal) error {
-	if len(shown) == 0 {
+func (s *Postgres) ClearWaitShown(ctx context.Context, tx pgx.Tx, issue string, shown StoredWait) error {
+	if len(shown.Withdrawn) == 0 && shown.Ended == nil {
 		return nil
 	}
 	var encoded []byte
@@ -176,11 +181,17 @@ func (s *Postgres) ClearWaitWithdrawals(ctx context.Context, tx pgx.Tx, issue st
 	if err := json.Unmarshal(encoded, &wait); err != nil {
 		return fmt.Errorf("read the stored wait of %s: %w", issue, err)
 	}
-	before := len(wait.Withdrawn)
+	held := len(wait.Withdrawn)
 	wait.Withdrawn = slices.DeleteFunc(wait.Withdrawn, func(withdrawn WaitWithdrawal) bool {
-		return slices.ContainsFunc(shown, func(said WaitWithdrawal) bool { return said.ID == withdrawn.ID && said.At.Equal(withdrawn.At) })
+		return slices.ContainsFunc(shown.Withdrawn, func(said WaitWithdrawal) bool { return said.ID == withdrawn.ID && said.At.Equal(withdrawn.At) })
 	})
-	if len(wait.Withdrawn) == before {
+	changed := len(wait.Withdrawn) != held
+	if said, ended := shown.Ended, wait.Ended; said != nil && ended != nil &&
+		ended.Generation == said.Generation && ended.PullRequest == said.PullRequest && ended.At.Equal(said.At) {
+		wait.Ended = nil
+		changed = true
+	}
+	if !changed {
 		return nil
 	}
 	cleared, err := json.Marshal(wait)
@@ -233,13 +244,25 @@ func (s *Postgres) MergeDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 	return nil
 }
 
-func (s *Postgres) CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue string, at time.Time) (int64, error) {
-	tag, err := tx.Exec(ctx, `update defects set withdrawn_at = $2, withdraw_reason = $3
-		where issue = $1 and `+openDefect, issue, at, DefectClosedByPerson)
+func (s *Postgres) CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue, person string, at time.Time) ([]int64, []Defect, error) {
+	rows, err := tx.Query(ctx, `update defects set withdrawn_at = $3, withdraw_reason = $4
+		where issue = $1 and `+openDefect+`
+		and (kind <> $5 or role <> $6 or ($2 <> '' and person in ('', $2)))
+		returning id`,
+		issue, person, at, DefectClosedByPerson, string(DefectKindRequest), string(RequesterPerson))
 	if err != nil {
-		return 0, fmt.Errorf("mark the open defects of %s closed by a person: %w", issue, err)
+		return nil, nil, fmt.Errorf("mark the open defects of %s closed by a person: %w", issue, err)
 	}
-	return tag.RowsAffected(), nil
+	ended, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, nil, fmt.Errorf("mark the open defects of %s closed by a person: %w", issue, err)
+	}
+	slices.Sort(ended)
+	left, err := s.OpenDefects(ctx, tx, issue)
+	if err != nil {
+		return nil, nil, err
+	}
+	return ended, left, nil
 }
 
 func scanDefect(row scanner) (Defect, error) {
@@ -247,7 +270,7 @@ func scanDefect(row scanner) (Defect, error) {
 	var generation, carriedBy int64
 	var kind, role string
 	if err := row.Scan(&defect.ID, &defect.Issue, &generation, &kind, &defect.Text, &role, &defect.Head, &defect.Check, &defect.Result,
-		&defect.ReportedAt, &carriedBy, &defect.MergedAt, &defect.WithdrawnAt, &defect.WithdrawReason); err != nil {
+		&defect.Person, &defect.ReportedAt, &carriedBy, &defect.MergedAt, &defect.WithdrawnAt, &defect.WithdrawReason); err != nil {
 		return Defect{}, err
 	}
 	if generation < 0 || carriedBy < 0 {

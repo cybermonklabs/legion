@@ -13,6 +13,7 @@ go_library(
         "design_news_told.go",
         "fleet_alerts.go",
         "idle.go",
+        "inflight.go",
         "issue_pod_disks.go",
         "issue_release.go",
         "issue_suspend.go",

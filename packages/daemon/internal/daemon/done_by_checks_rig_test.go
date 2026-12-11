@@ -122,6 +122,10 @@ type doneByChecksIssueSpec struct {
 type doneByChecksRig struct {
 	*stepRecordsRig
 	standIn *doneByChecksGitHub
+	// controllerSession and controllerSecret are the project's registered controller's
+	// (registerController): its session holds the controller's role at the listener, and its
+	// registration secret mints the grant its requests take.
+	controllerSession, controllerSecret string
 }
 
 // newDoneByChecksRig is the rig of one issue, ACME-1, with doneByChecksVerification as its
@@ -240,7 +244,8 @@ func (r *doneByChecksRig) mergedBeforeTheBoot(issue doneByChecksIssueSpec) {
 // with it. The listener then names that session the controller role's live holder, as it does once
 // the controller claims the role, so a notice for the controller is published there (the outbox's
 // controllerNotice) rather than kept waiting. No controller process runs: what the daemon publishes
-// for it is read from the listener (controllerNotices).
+// for it is read from the listener (controllerNotices), and its requests are the rig's own, with the
+// grant its registration secret mints (controllerRequest).
 func (r *doneByChecksRig) registerController() {
 	t := r.t
 	t.Helper()
@@ -252,10 +257,10 @@ func (r *doneByChecksRig) registerController() {
 	if err := json.Unmarshal(body, &capability); err != nil {
 		t.Fatalf("decode the controller's boot secret %s: %v", body, err)
 	}
-	session := "ses_controller_" + randomSuffix(t)
+	r.controllerSession = "ses_controller_" + randomSuffix(t)
 	status, body = r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: capability.Secret, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: session, PluginContract: api.DaemonAPIVersion(),
+		BootToken: capability.Secret, SessionID: r.controllerSession, OmpSessionFile: "/sessions/" + r.controllerSession + ".jsonl",
+		AgentID: r.controllerSession, PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register the controller = %d %s, want 200", status, body)
@@ -264,8 +269,9 @@ func (r *doneByChecksRig) registerController() {
 	if err := json.Unmarshal(body, &registered); err != nil {
 		t.Fatalf("decode the controller's registration %s: %v", body, err)
 	}
-	r.notices.holds(string(claim.ControllerToken(r.project)), session)
-	t.Logf("the project's controller is registered as %s (claim %s) and holds its role at the listener", session, registered.ClaimToken)
+	r.controllerSecret = registered.Secret
+	r.notices.holds(string(claim.ControllerToken(r.project)), r.controllerSession)
+	t.Logf("the project's controller is registered as %s (claim %s) and holds its role at the listener", r.controllerSession, registered.ClaimToken)
 }
 
 // madeIssue is an issue of the run as Dispatch made it (makeIssue), with the id of its spec, which
@@ -1409,6 +1415,8 @@ type doneByChecksGitHub struct {
 	pulls  map[int]*doneByChecksPullRequest
 	opened []int
 	runs   map[string][]map[string]any // check runs by head SHA
+	// seenRequests is each request the stand-in was sent, in order, as its caller, method and path.
+	seenRequests []string
 }
 
 type doneByChecksGitHubOptions struct {
@@ -1470,6 +1478,9 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 		routes.HandleFunc("POST /graphql", g.graphql)
 		g.requests = &rigGitHubRequests{}
 		handle = func(w http.ResponseWriter, r *http.Request) {
+			g.mu.Lock()
+			g.seenRequests = append(g.seenRequests, standInCaller(r)+" "+r.Method+" "+r.URL.Path)
+			g.mu.Unlock()
 			answered := &doneByChecksStatus{ResponseWriter: w, status: http.StatusOK}
 			routes.ServeHTTP(answered, r)
 			t.Logf("github stand-in: %s %s %s answered %d", standInCaller(r), r.Method, r.URL.RequestURI(), answered.status)
@@ -1504,6 +1515,14 @@ func (g *doneByChecksGitHub) logRequests() {
 	}
 	g.t.Logf("github stand-in: %d requests, %d answered by a route, %d with no route, each answered 404: %s",
 		g.requests.served+len(g.requests.unserved), g.requests.served, len(g.requests.unserved), strings.Join(g.requests.unserved, "; "))
+}
+
+// requestsSince is each request the stand-in was sent after the first from, as its caller, method
+// and path, and the count it holds now, which a later call names as its from.
+func (g *doneByChecksGitHub) requestsSince(from int) ([]string, int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.seenRequests[from:]), len(g.seenRequests)
 }
 
 // repository is GET /repos/{repo}: its name, its default branch, and its node id, which the move

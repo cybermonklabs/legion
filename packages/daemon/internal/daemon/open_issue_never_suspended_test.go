@@ -29,13 +29,14 @@ import (
 // An open issue's claims are stopped by nothing but the exceptions
 // TestOpenIssueSuspensionInvariantKeepsTheExceptions enumerates, and an issue whose pod is still
 // working takes none of them. This drives the durable workflow and outbox through phase changes,
-// an awaiting-person hand-back and answer, two child re-entries, boot/tick reconciliation, and a
-// pass of the idle tick with release on: no suspend, no issue-suspend, no step stop and no idle
-// release may appear at any layer. The release (INFRA-945) and the owner's stop of a task are the
-// two exceptions that act on an issue still in the workflow, so they are the ones this case has to
-// keep out, and each is told from every other stop by its own kind and op: an `issue_release` row
-// and `supervise` rows whose op is `release`, and a `supervise` row whose op is `step_stop`,
-// against the `issue_suspend` row and the `suspend` op of a stop that ends a claim's phase.
+// an awaiting-person hand-back and answer, a child's re-entry and a merged child's next change,
+// boot/tick reconciliation, and a pass of the idle tick with release on: no suspend, no
+// issue-suspend, no step stop and no idle release may appear at any layer. The release (INFRA-945)
+// and the owner's stop of a task are the two exceptions that act on an issue still in the
+// workflow, so they are the ones this case has to keep out, and each is told from every other stop
+// by its own kind and op: an `issue_release` row and `supervise` rows whose op is `release`, and a
+// `supervise` row whose op is `step_stop`, against the `issue_suspend` row and the `suspend` op of
+// a stop that ends a claim's phase.
 func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	t.Parallel()
 	const (
@@ -211,8 +212,22 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	putOutboxIssue(t, pool, records, runningIssue)
 	working(tester, "running-task", phase.Testing)
 	working(implementer, "check-task", "")
+	// The check names the run it opened in, as every check workflow's openCheck opens does
+	// (Generation and OpenedGeneration): a check of no generation is one an older binary opened,
+	// which no close of an earlier run's checks takes (workflow's ofRunBefore).
 	check := openCheck(issues[4], "merged")
+	check.Generation, check.OpenedGeneration = issues[4].Generation, issues[4].Generation
 	putProductionCheck(t, pool, records, check)
+	// The check is of the child's merge, which the record keeps whole (its final head and base): the
+	// todo on the merged child starts its next change at once, which closes the open check not_run
+	// and stops no claim (D6 and D17 of the done-by-checks plan).
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := records.PutMergeSnapshot(ctx, tx, checking, record.Merge{Number: check.Number, Head: "head-42", SHA: check.MergeSHA,
+			Base: "main", Repo: check.Repo, MergedAt: time.Now().Add(-time.Hour)})
+		return err
+	}); err != nil {
+		t.Fatalf("record the merge of %s: %v", checking, err)
+	}
 
 	apply("forward", intake.HandoffComplete{Issue: forward, Role: claim.RolePlanner, Claim: "forward-planner", Generation: 1, Summary: "planned", HandoffRecord: "forward-plan", HandoffVersion: 1})
 	apply("backward", intake.BackwardMove{Issue: backward, Requester: claim.RoleImplementer, To: phase.Implementing, Reason: "rework"})
@@ -220,8 +235,11 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 
 	apply("running-reentry", intake.DispatchIssue{Key: running, ResolvedRepo: "acme/widgets", Seq: 20, Type: "issue.updated", Status: "todo", Title: "running", Parent: root, Rank: "D"})
 	apply("check-reentry", intake.DispatchIssue{Key: checking, ResolvedRepo: "acme/widgets", Seq: 21, Type: "issue.updated", Status: "todo", Title: "checking", Parent: root, Rank: "E"})
-	if got := readProductionCheck(t, pool, records, checking); !got.Open() || got.Looks != check.Looks || !got.LookOpen || got.CurrentLookID() != check.LookID {
-		t.Fatalf("production check after re-entry = %+v, want it open at look %d with its look and its look id: a check outlives a re-entry", got, check.Looks)
+	// The todo on the merged child is a request that starts its next change, which closes the check
+	// not_run (D6); a re-entry, which keeps the check open through the new run, takes a child whose
+	// work never merged.
+	if got := readProductionCheck(t, pool, records, checking); got.Open() || got.Outcome != record.CheckNotRun {
+		t.Fatalf("production check after the merged child's request = %+v, want closed not_run", got)
 	}
 	assertOpen("child re-entry")
 

@@ -374,7 +374,7 @@ func TestEveryDispatchReadDecodesEachPriorityField(t *testing.T) {
 			"detail read": detailFact(t, readHTTPBody(t, "detail-acme-1549.json")),
 		}
 		for _, raw := range resolvedEventLog(t, "acme-1549-after-0.json") {
-			if typ := eventType(t, raw); isIssueEvent(typ) {
+			if typ := eventType(t, raw); IsIssueEvent(typ) {
 				facts[typ] = decodeIssueEvent(t, raw)
 			}
 		}
@@ -511,7 +511,7 @@ func TestAnIssuePayloadWithADueDateDecodesAsWithoutIt(t *testing.T) {
 		decoded := map[string]int{}
 		for _, raw := range resolvedEventLog(t, file) {
 			typ := eventType(t, raw)
-			if !isIssueEvent(typ) {
+			if !IsIssueEvent(typ) {
 				continue
 			}
 			decoded[typ]++

@@ -326,10 +326,9 @@ type overrides struct {
 	// own check.
 	checkLaunch func(context.Context, supervise.Claim) error
 	// holdOutbox answers whether the workflow's outbox leaves row unrun for now (outbox.hold):
-	// the row is put back, due again a moment later, and runs on the first claim the hook lets
-	// through. A test holds the rows of one kind — a gate seed, a pending-basis seed — until it
-	// has done what it needs done before them, and releases them by answering false. nil, in
-	// production, holds nothing.
+	// the listed row is deferred before claim without acquiring a lease, and is checked again
+	// when due. A test holds selected rows until it has done what it needs done before them,
+	// and releases them by answering false. nil, in production, holds nothing.
 	holdOutbox func(record.OutboxRow) bool
 	// beforeStartTask runs on a start row's lane once the start has asked the claim's machine to
 	// bring the claim back and before it hands the claim the task the row carries (the outbox's
@@ -1562,10 +1561,12 @@ func daemonBrokerClient(cfg config.Config, why string, getenv func(string) strin
 // which hands the call the transport's own error, so the call fails as it would without it
 // (cipherclient.SetTransport). Those clients are a trade's at the secrets broker and the ones
 // cipherclient.MachineIdentity hands its pool and github-actions identities for their exchanges,
-// so a caller calls it before it reads its identity. The two processes of legion that trade at the
-// broker call it: the daemon, for its broker credential (daemonBrokerClient, with tlsTimeouts),
-// and `legion controller start`, for its check of the controller's (cmd/legion's
-// controllerDispatchBroker); every other process of legion keeps cipherclient's default.
+// so a caller calls it before it reads its identity. Two of the three processes of legion that
+// trade at the broker call it: the daemon, for its broker credential (daemonBrokerClient, with
+// tlsTimeouts), and `legion controller start`, for its check of the controller's (cmd/legion's
+// controllerDispatchBroker). The third, `legion reopened-report` on its `dispatch_token_broker`
+// route (cmd/legion's reopenedReportBroker), keeps cipherclient's default and records none: the
+// report writes nothing anywhere. Every other process of legion keeps that default too.
 func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
 	cipherclient.SetTransport(tlstimeout.Transport(http.DefaultTransport, r))
 }

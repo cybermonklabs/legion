@@ -397,11 +397,25 @@ func deref(value *string) string {
 // them, so a refusal says only that the read is stale: the caller reads the issue again and decides
 // from what it then shows (the outbox's status row), or answers its own caller so (the routes that
 // write a status for a caller). It returns the issue as Dispatch answers the write: as the write
-// left it, at the sequence of the event the write made (issue.updated, or issue.closed for done).
-// Dispatch appends that event for every status it is sent, the issue's own status included.
+// left it, at the sequence of the last event the write made on the issue (issue.updated, or
+// issue.closed for done, and the release of a claim the close ends). Dispatch appends that event
+// for every status it is sent, the issue's own status included.
 func (c *HTTPClient) SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error) {
+	return c.setStatus(ctx, issue, status, "")
+}
+
+// SetStatusAtKeyed is SetStatusAt under key (IdempotencyKeyHeader), the same body sent under the
+// same key on every retry of one write, so Dispatch's keyed layer settles the write: the error,
+// nil included, reads as a Verdict (VerdictOf), and a 2xx that names no key back is answered as an
+// *Error whose verdict is Unsettled.
+func (c *HTTPClient) SetStatusAtKeyed(ctx context.Context, issue Issue, status, key string) (Issue, error) {
+	return c.setStatus(ctx, issue, status, key)
+}
+
+// setStatus is the PATCH of SetStatusAt and SetStatusAtKeyed, under key, "" for none.
+func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key string) (Issue, error) {
 	var response issueResponse
-	if err := c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), daemonWrite{
+	if err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), key, daemonWrite{
 		Status:           status,
 		ExpectedSequence: issue.LastSeq,
 		Actor:            c.actor(issue.Key),

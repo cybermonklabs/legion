@@ -1254,14 +1254,15 @@ func (p *rigReport) write(name string) string {
 }
 
 // names says what a request addresses: an issue, a project or a document of P or Q, or something
-// that belongs to no issue — a session's own conversation, a direct message, the caller itself.
+// that belongs to no issue — a session's own conversation, a direct message, the caller itself. A
+// route of each version of the API names its object the same way: PutRoleHolders writes
+// /api/v2/issues/{key}/role-holder-session-set, an issue's route as much as /api/v1/issues/{key}.
 func (r *dispatchBrokerRig) names(record proxyRecord) string {
 	route, _, _ := strings.Cut(record.Route, "?")
-	rest, ok := strings.CutPrefix(route, "/api/v1/")
-	if !ok {
-		rest = strings.TrimPrefix(route, "/api/v2/")
+	if versioned, ok := strings.CutPrefix(route, "/api/v"); ok {
+		_, route, _ = strings.Cut(versioned, "/")
 	}
-	parts := strings.Split(rest, "/")
+	parts := strings.Split(route, "/")
 	switch {
 	case len(parts) >= 2 && parts[0] == "issues":
 		project, _, _ := strings.Cut(parts[1], "-")
@@ -1835,10 +1836,13 @@ func daemonPlan() dispatch.PlanWrite {
 }
 
 // daemonScript is K4's script through the daemon's client: one call of each method of
-// internal/dispatch's HTTPClient, its writes and every read, Whoami among them, on the
-// daemon's issue of P.
-// The document UploadArtifact writes is named for the run, as the role
-// scripts' documents are, so each run's upload is a first upload, which names no token.
+// internal/dispatch's HTTPClient, its writes and every read, Whoami among them, on the daemon's
+// issue of P. SetStatusAtKeyed writes the status SetStatusAt wrote again, under a key of its own at
+// the sequence of the read after that write, as a route's own status write is sent (internal/api's
+// ownWriteKey). SetStatusMarked writes it once more, marked with a fresh UUID at the sequence of
+// the read after the keyed write, as the outbox sends the todo that starts a next change. The
+// document UploadArtifact writes is named for the run, as the role scripts' documents are, so each
+// run's upload is a first upload, which names no token.
 // ArtifactToken reads that document's whole-document token by the slug the upload answered, and
 // UploadArtifactOver writes the document again over that token, as the close_wait_publish row
 // writes close-wait.md (outbox_close_wait.go). The step record PutStep writes is a fresh one at
@@ -1893,6 +1897,11 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("SetStatusAt", false, func() error { _, err := client.SetStatusAt(ctx, issue, "in_progress"); return err })
+	call("IssueRow", true, readIssue)
+	call("SetStatusAtKeyed", false, func() error {
+		_, err := client.SetStatusAtKeyed(ctx, issue, "in_progress", "legion:set_status:"+issueKey+":"+uuid.NewString())
+		return err
+	})
 	call("IssueRow", true, readIssue)
 	call("SetStatusMarked", false, func() error {
 		_, err := client.SetStatusMarked(ctx, issue, "in_progress", uuid.NewString(), 0)

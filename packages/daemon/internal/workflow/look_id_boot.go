@@ -29,19 +29,19 @@ import (
 // start queued still ends it. The new task takes the place of the old one,
 // which gives no look id, or one that is not the current look's, and so never holds (supervise's
 // queue and its send), and the old start row finishes at its fence for the same reason (the
-// outbox's checkLookHolds). The start row of a look whose issue runs again finishes there too,
-// since no look runs while the run holds the issue. A start row so marked that meets a hold of the
-// operator's or the controller's waits for the resume, as a phase start does, and does not end the
-// look (the outbox's start executor).
+// outbox's checkLookHolds). An ordinary rerun's old look finishes there too. A bound reassessment
+// of the current next change may deliver its repaired task. A start row so marked that meets a
+// hold of the operator's or the controller's waits for the resume, as a phase start does, and does
+// not end the look (the outbox's start executor).
 //
-// An open look that has an id of its own, of an issue whose work does not run again
-// (record.RunsAgain: one out of the workflow or waiting in verifying), gets a new id and the same
+// An open look that has an id of its own, of an issue whose work does not run again or whose
+// current change it reassesses (record.ProductionCheck.Reassesses), gets a new id and the same
 // start row where a task of that look gives no look id or another one, as
 // lookTaskGivesAnotherID reads the tasks of the look. After a rollback the release before can
 // leave such a task: a delivery it writes, or a start row whose look id the way back took off
 // (docs/kubernetes.md, "Rolling back the release whose look report gives its look id", says
 // how). The send drops such a task and the fence finishes such a row unrun, so the look would end
-// at its bound with no task of this release. A look whose issue runs again keeps its id: its
+// at its bound with no task of this release. An ordinary rerun's old look keeps its id: its
 // checking role can hold that id from the look's task and report with it while the run holds the
 // issue (decision 7 of dispatch://INFRA-3518). Its leave, however it reaches the record (the
 // listing's reconcile after this pass among them), closes its check as not run
@@ -79,18 +79,20 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 			continue
 		}
 		generation := false
-		if opened := bootGeneration(*issue); check.OpenedGeneration == 0 && opened != 0 {
-			check.OpenedGeneration, generation = opened, true
-			generations++
-			e.logOnCommit(ctx, "workflow: the boot gave an open production check the generation it opened at", "issue", issue.Key,
-				"mergeCommit", check.MergeSHA, "openedGeneration", opened, "generation", issue.Generation, "runsAgain", record.RunsAgain(*issue))
+		if check.OpenedGeneration == 0 {
+			if opened := bootGeneration(*issue, check); opened != 0 {
+				check.OpenedGeneration, generation = opened, true
+				generations++
+				e.logOnCommit(ctx, "workflow: the boot gave an open production check the generation it opened at", "issue", issue.Key,
+					"mergeCommit", check.MergeSHA, "openedGeneration", opened, "generation", issue.Generation, "runsAgain", record.RunsAgain(*issue))
+			}
 		}
 		reissue, why := false, ""
 		switch {
 		case !check.LookOpen || check.Looks <= 0:
 		case check.CurrentLookID() == "":
 			reissue, why = true, "the look has no look id of its own"
-		case !record.RunsAgain(*issue):
+		case !record.RunsAgain(*issue) || check.Reassesses(*issue):
 			if reissue, err = e.lookTaskGivesAnotherID(ctx, tx, issue, &check); err != nil {
 				return 0, 0, err
 			}
@@ -184,16 +186,17 @@ func (e *Engine) lookTaskGivesAnotherID(ctx context.Context, tx pgx.Tx, issue *r
 // issue as the record holds it (RepairOpenChecks). An older binary opened a check only at a done
 // and closed a child's check at its re-entry, and the way back (docs/kubernetes.md, "Rolling back
 // the release whose look report gives its look id") closes the open checks of the children that
-// run again. So an issue whose work runs again (record.RunsAgain) holds such a check only as a
-// root an older binary re-admitted after the check's merge: it gets its generation less one, which
-// is below the generation it runs at however many times it was re-admitted, so its leave with no
+// run again. Outside a bound reassessment (record.ProductionCheck.Reassesses), an issue whose work
+// runs again holds such a check as a root re-admitted after its merge: it gets generation less one,
+// which is below the generation it runs at however many times it was re-admitted, so its leave with no
 // merge closes the check (ranAgain). An issue whose work does not run again, one out of the
 // workflow or waiting in verifying, gets its own generation: a child's such check is the check of
 // its last merge, and a root that an older binary re-admitted and that then left with no merge
 // keeps its check open, as that binary left it, and closes it at its next run that leaves with no
 // merge. 0 for an issue at no generation, which leaves the check with none.
-func bootGeneration(issue record.Issue) uint64 {
-	if record.RunsAgain(issue) && issue.Generation > 0 {
+// A bound reassessment already names this change's generation and keeps it across recovery.
+func bootGeneration(issue record.Issue, check record.ProductionCheck) uint64 {
+	if record.RunsAgain(issue) && !check.Reassesses(issue) && issue.Generation > 0 {
 		return issue.Generation - 1
 	}
 	return issue.Generation

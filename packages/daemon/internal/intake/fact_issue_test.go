@@ -25,6 +25,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"CloseChecksRead":           CloseChecksRead{Issue: issue},
 		"MergeSnapshotRead":         MergeSnapshotRead{Issue: issue},
 		"MergeRead":                 MergeRead{Issue: issue},
+		"MergeUnread":               MergeUnread{Issue: issue},
 		"ConflictConfirmDone":       ConflictConfirmDone{Issue: issue},
 		"ForwardMergeComputed":      ForwardMergeComputed{Issue: issue},
 		"PullRequestLinkReadDone":   PullRequestLinkReadDone{Issue: issue},

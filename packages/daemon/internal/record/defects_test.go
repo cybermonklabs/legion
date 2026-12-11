@@ -111,11 +111,12 @@ func TestADefectRoundTrips(t *testing.T) {
 	}
 }
 
-// ClearWaitWithdrawals takes out of the stored wait only the withdrawals a stored version already
-// said, matched by id and time, and leaves the rest of the wait whole. A wait holds three
-// withdrawals: one shown by its id and its time goes, one shown by its id at another time stays,
-// and one named in no shown withdrawal stays; the wait's entry and its checks are untouched.
-func TestClearWaitWithdrawalsRemovesOnlyTheShownWithdrawals(t *testing.T) {
+// ClearWaitShown, given a shown wait that holds only withdrawals, takes out of the stored wait
+// only the withdrawals a stored version already said, matched by id and time, and leaves the rest
+// of the wait whole. A wait holds three withdrawals: one shown by its id and its time goes, one
+// shown by its id at another time stays, and one named in no shown withdrawal stays; the wait's
+// entry and its checks are untouched.
+func TestClearWaitShownRemovesOnlyTheShownWithdrawals(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -139,7 +140,7 @@ func TestClearWaitWithdrawalsRemovesOnlyTheShownWithdrawals(t *testing.T) {
 		must(t, err)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.ClearWaitWithdrawals(ctx, tx, issue.Key, []WaitWithdrawal{{ID: 1, At: first}, {ID: 2, At: third}}))
+		must(t, records.ClearWaitShown(ctx, tx, issue.Key, StoredWait{Withdrawn: []WaitWithdrawal{{ID: 1, At: first}, {ID: 2, At: third}}}))
 	})
 	var got StoredWait
 	inTx(t, st, func(tx pgx.Tx) {
@@ -166,7 +167,8 @@ func TestClearWaitWithdrawalsRemovesOnlyTheShownWithdrawals(t *testing.T) {
 // then is ended as closed by that person, with the moment of the done: a reported defect and a
 // check's reason alike. A defect a withdrawal already ended keeps its own reason and time, one a
 // merged change carried stays merged and not withdrawn, and another issue's defects stay open.
-// The answer counts the defects the done ended, so a second done ends none.
+// The answer names the defects the done ended and the rows it left open, none here, so a second
+// done ends none.
 func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -188,10 +190,19 @@ func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssue(ctx, tx, issue))
 		must(t, records.PutIssue(ctx, tx, other))
-		for name, defect := range map[string]Defect{"reported": reported, "failed": failed, "withdrawn": withdrawn, "merged": merged, "others": others} {
-			id, err := records.PutDefect(ctx, tx, defect)
+		for _, row := range []struct {
+			name   string
+			defect Defect
+		}{
+			{"reported", reported},
+			{"failed", failed},
+			{"withdrawn", withdrawn},
+			{"merged", merged},
+			{"others", others},
+		} {
+			id, err := records.PutDefect(ctx, tx, row.defect)
 			must(t, err)
-			ids[name] = id
+			ids[row.name] = id
 		}
 	})
 	withdrawnAt, mergedAt, doneAt := at.Add(time.Hour), at.Add(2*time.Hour), at.Add(3*time.Hour)
@@ -204,12 +215,13 @@ func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 	})
 
 	inTx(t, st, func(tx pgx.Tx) {
-		closed, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, doneAt)
-		if err != nil || closed != 2 {
-			t.Fatalf("the person's done ended %d defects, %v, want the 2 still open: the reported defect and the check's reason", closed, err)
+		ended, left, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, "alice", doneAt)
+		if want := []int64{ids["reported"], ids["failed"]}; err != nil || !reflect.DeepEqual(ended, want) || len(left) != 0 {
+			t.Fatalf("the person's done ended %v and left %+v open, %v, want the 2 still open ended, %v, and none left: the reported defect and the check's reason",
+				ended, left, err, want)
 		}
-		if again, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, doneAt.Add(time.Minute)); err != nil || again != 0 {
-			t.Fatalf("a second done ended %d defects, %v, want none", again, err)
+		if again, left, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, "alice", doneAt.Add(time.Minute)); err != nil || len(again) != 0 || len(left) != 0 {
+			t.Fatalf("a second done ended %v and left %+v open, %v, want none of either", again, left, err)
 		}
 	})
 
@@ -245,6 +257,88 @@ func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 			t.Fatalf("the open defects of %s = %+v, want its one defect still open", other.Key, open)
 		}
 	})
+}
+
+// A request of a person keeps who asked (Defect.Person), and a done ends it with no pull request
+// only where the done's person is that asker, or any person where the request names nobody. A
+// session's done the workflow takes as a person's move (person empty) ends neither, and another
+// person's done leaves the named one open. A request of the controller ends on any done, a
+// session's among them, as before. Only a request of a person may name a person. Each done
+// answers the requests it ended and the requests of a person it left open.
+func TestAPersonsDoneEndsARequestOfAPersonOnlyAsItsAsker(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
+	issue := issueFixture("ACME-1")
+	request := func(role claim.Role, person, text string) Defect {
+		return Defect{Issue: issue.Key, Generation: 3, Kind: DefectKindRequest, Text: text, Role: role, Person: person, ReportedAt: at}
+	}
+	ids := map[string]int64{}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		for _, row := range []struct {
+			name   string
+			defect Defect
+		}{
+			{"named", request(RequesterPerson, "alice", "alice asked")},
+			{"unnamed", request(RequesterPerson, "", "the listing asked")},
+			{"controller", request(claim.RoleController, "", "the controller asked")},
+		} {
+			id, err := records.PutDefect(ctx, tx, row.defect)
+			must(t, err)
+			ids[row.name] = id
+		}
+		if _, err := records.PutDefect(ctx, tx, request(claim.RoleController, "alice", "the controller asked for alice")); err == nil {
+			t.Fatalf("a request of the controller that names a person was recorded, want it refused")
+		}
+		open, err := records.OpenDefects(ctx, tx, issue.Key)
+		must(t, err)
+		if len(open) != 3 || open[0].ID != ids["named"] || open[0].Person != "alice" || open[1].Person != "" || open[2].Person != "" {
+			t.Fatalf("the open requests = %+v, want the three with alice kept on the first alone", open)
+		}
+	})
+	openOnes := func() []int64 {
+		t.Helper()
+		var ids []int64
+		inTx(t, st, func(tx pgx.Tx) {
+			open, err := records.OpenDefects(ctx, tx, issue.Key)
+			must(t, err)
+			for _, defect := range open {
+				ids = append(ids, defect.ID)
+			}
+		})
+		return ids
+	}
+	for _, step := range []struct {
+		name, person string
+		ends         []int64
+		open         []int64
+	}{
+		{name: "a session's done", ends: []int64{ids["controller"]}, open: []int64{ids["named"], ids["unnamed"]}},
+		{name: "another person's done", person: "bob", ends: []int64{ids["unnamed"]}, open: []int64{ids["named"]}},
+		{name: "the asker's own done", person: "alice", ends: []int64{ids["named"]}},
+	} {
+		inTx(t, st, func(tx pgx.Tx) {
+			ended, left, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, step.person, at.Add(time.Hour))
+			if err != nil || !reflect.DeepEqual(ended, step.ends) {
+				t.Fatalf("%s ended the requests %v, %v, want %v", step.name, ended, err, step.ends)
+			}
+			var leftIDs []int64
+			for _, request := range left {
+				if request.Kind != DefectKindRequest || request.Role != RequesterPerson || !request.Open() {
+					t.Fatalf("%s left %+v open, want only open requests of a person", step.name, request)
+				}
+				leftIDs = append(leftIDs, request.ID)
+			}
+			if !reflect.DeepEqual(leftIDs, step.open) {
+				t.Fatalf("%s left the requests %v open, want %v", step.name, leftIDs, step.open)
+			}
+		})
+		if got := openOnes(); !reflect.DeepEqual(got, step.open) {
+			t.Fatalf("the open requests after %s = %v, want %v", step.name, got, step.open)
+		}
+	}
 }
 
 // A read of the checks' states is the issue's newest read: a later read replaces it, and a read

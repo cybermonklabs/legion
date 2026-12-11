@@ -2338,8 +2338,9 @@ decide again, and run the command with the new `last_seq`. An issue of another D
 refused with `403 ISSUE_OF_ANOTHER_PROJECT`, and nothing is written.
 
 A root on the backlog or in icebox stops its tree: its agents are suspended and the slots
-its issues held go to the next issues in line. `todo` admits a labelled root again, as a new
-generation that starts from its architect.
+its issues held go to the next issues in line. `todo` admits a labelled root again: as one next
+change of it where its work merged, and as a new generation that starts from its architect where its
+work never merged ([The close](/legion/legion/concepts/#the-close)).
 
 ## Confirm the release of a pod no reader can read
 

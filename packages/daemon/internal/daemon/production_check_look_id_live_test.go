@@ -2436,8 +2436,9 @@ func (r *lookIDLive) rootMergesAgain() {
 }
 
 // childParked is the first half of part 10: the child of part 8, its check open after a pending
-// report, and a twin child set back to todo the same way with no open check, each moved to
-// backlog before any merge of its new run (parked).
+// report, and a twin child with no open check. A person's backlog confirms that the closed twin's
+// work never merged before its todo runs it again; each is then moved to backlog before any merge
+// of its new run (parked).
 func (r *lookIDLive) childParked() {
 	var twin string
 	f, tester, _ := r.firstLook("task ends with its look part 10, a child", func(f *lookIDFixture) {
@@ -2447,6 +2448,7 @@ func (r *lookIDLive) childParked() {
 	})
 	read, ended := r.lateTurnAcrossTheRerun(f, tester)
 	r.pendingFromThatSession(f, tester, read, ended, false, true)
+	f.awaitMoved(f.move(twin, "backlog"))
 	f.rerun(twin)
 	r.parked(f, "child", twin)
 }
@@ -2687,12 +2689,14 @@ func (f *lookIDFixture) rerun(key string) {
 }
 
 // reopenTwinRoot takes the twin root, seeded implementing on an open pull request, out of the
-// workflow with no merge — a person's done, which lingers its tree and opens no check — and back in
-// inside that linger, a person's todo, which re-admits it (rerun): a root reopened inside its linger
-// with no open check.
+// workflow with no merge — a person's done, which lingers its tree and opens no check — then
+// records a person's backlog, confirming that its work never merged (workflow's
+// closedHistoryMove). Its todo then takes today's re-admission inside that linger (rerun), with
+// no open check.
 func (f *lookIDFixture) reopenTwinRoot(twin string) {
 	f.t.Helper()
 	f.awaitMoved(f.move(twin, "done"))
+	f.awaitMoved(f.move(twin, "backlog"))
 	f.rerun(twin)
 	f.r.note("the twin root %s left with no merge and was reopened inside its tree's linger, with no check", twin)
 }

@@ -918,6 +918,11 @@ func mergedIntoTheRootsBranch(t *testing.T) (*pgxpool.Pool, func(id string, fact
 // it kept only the clock. So its merge history shows another row and no merge, and a next change
 // of it, were the request for new work to open one, starts at no branch (nextChangeStartAt) and
 // its branch row starts from no merge (record.IssueBranchOf), never from the other issue's branch.
+//
+// That history is PARTIAL, no positive evidence of a merge, so a todo on the closed child waits for
+// its merge read unless a person confirmed that its work never merged (RouteRequest). The fixture
+// gives that confirmation before the todo (record.Store.ConfirmNeverMerged), as a person's backlog
+// of the closed child does, so this test proves the never-merged rerun path (ReenterChild).
 func TestAStackedChildRunAgainIsNotReadAsMerged(t *testing.T) {
 	t.Parallel()
 	const root, child = "ACME-0", "ACME-1"
@@ -947,6 +952,9 @@ func TestAStackedChildRunAgainIsNotReadAsMerged(t *testing.T) {
 		return err
 	})
 	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-0", LatestVersion: 1, ApprovedVersion: &approved})
+	// A person's confirmation that the child's work never merged lets the todo below take today's
+	// rerun rather than wait for its merge read.
+	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().ConfirmNeverMerged(t.Context(), tx, child) })
 
 	if result := apply("person-todo", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
 		Title: "child", Parent: root, Rank: "B"}); result.Refusal != nil {

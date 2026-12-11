@@ -1377,10 +1377,10 @@ func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) 
 		LastWakeKind: "check wake", LastWakeDetail: "the tester's own wake", LastWakeAt: &lastWoke,
 		WakeAt: &wakeAt, Last: true, FailedLooks: 1,
 		LookID: "LOOKIDOFLOOKTWOOFTHECHECK", LookIDLook: 2, LookIDOpenedAt: opened, OpenedGeneration: 5,
-		// relook_seq and generation are read into their own fields and compared by
-		// sameProductionCheck, so each must stand apart from the other and from zero: a swap of the
-		// two, here or in scanProductionCheck, reads this check back wrong.
-		RelookSeq: 9, Generation: 7,
+		// relook_seq, result_floor and generation are read into their own fields and compared by
+		// sameProductionCheck, so each must stand apart from the others and from zero: a swap of
+		// any two, here or in scanProductionCheck, reads this check back wrong.
+		RelookSeq: 9, ResultFloor: 13, Generation: 7,
 	}
 	// done still owes the close-wait-no-result judgement of two closes, each with its own time,
 	// outcome, generation, merge commit and entry into verifying, and neither at the close the check
@@ -1438,6 +1438,35 @@ func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) 
 			t.Fatalf("open production checks of %s = %+v, want none: its one check is closed", other.Key, ofOther)
 		}
 	})
+	// A floor only rises: a write of a copy that holds a lower floor, as one read before a report
+	// would, keeps the stored floor, and every other field it writes stands. fresh, which no
+	// closing report reached, reads 0, the unknown floor of a row an older release wrote.
+	stale := woken
+	stale.ResultFloor, stale.FailedLooks = 4, 2
+	raised := fresh
+	raised.ResultFloor = 21
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutProductionCheck(ctx, tx, stale))
+		must(t, records.PutProductionCheck(ctx, tx, raised))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		kept := stale
+		kept.ResultFloor = woken.ResultFloor
+		for _, want := range []ProductionCheck{kept, raised} {
+			got, err := records.ProductionCheckAt(ctx, tx, want.Issue, want.OpenedAt)
+			must(t, err)
+			if !sameProductionCheck(got, want) {
+				t.Fatalf("production check of %s after a write of floor %d = %+v, want %+v", want.Issue, want.ResultFloor, got, want)
+			}
+		}
+	})
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		negative := fresh
+		negative.ResultFloor = -1
+		return records.PutProductionCheck(ctx, tx, negative)
+	}); err == nil || !strings.Contains(err.Error(), "result floor -1 is negative") {
+		t.Fatalf("PutProductionCheck with a negative result floor = %v, want it refused before the write", err)
+	}
 	refused := done
 	refused.Outcome = "shrug"
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return records.PutProductionCheck(ctx, tx, refused) }); err == nil || !strings.Contains(err.Error(), "check constraint") {
@@ -1453,7 +1482,8 @@ func sameProductionCheck(got *ProductionCheck, want ProductionCheck) bool {
 		sameInstant(got.WakeAt, want.WakeAt) && got.Last == want.Last &&
 		sameInstant(got.ClosedAt, want.ClosedAt) && got.Outcome == want.Outcome && got.FailedLooks == want.FailedLooks &&
 		got.LookID == want.LookID && got.LookIDLook == want.LookIDLook && got.LookIDOpenedAt.Equal(want.LookIDOpenedAt) &&
-		got.OpenedGeneration == want.OpenedGeneration && got.RelookSeq == want.RelookSeq && got.Generation == want.Generation && got.Task == want.Task &&
+		got.OpenedGeneration == want.OpenedGeneration && got.RelookSeq == want.RelookSeq && got.ResultFloor == want.ResultFloor &&
+		got.Generation == want.Generation && got.Task == want.Task &&
 		slices.EqualFunc(got.OwedCloses, want.OwedCloses, func(got, want OwedClose) bool {
 			return got.ClosedAt.Equal(want.ClosedAt) && got.Outcome == want.Outcome && got.Generation == want.Generation &&
 				got.MergeSHA == want.MergeSHA && got.Entered.Equal(want.Entered)

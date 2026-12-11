@@ -248,10 +248,10 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 			_, err = tx.Exec(ctx, "update issues set close_wait = $2 where key = $1", key, encoded)
 			must(t, err)
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.ClearWaitWithdrawals(ctx, tx, key, []WaitWithdrawal{{ID: 1, At: at}}))
+			must(t, store.ClearWaitShown(ctx, tx, key, StoredWait{Withdrawn: []WaitWithdrawal{{ID: 1, At: at}}}))
 		}, marks: true},
 		{name: "control: the wait cleared of an issue with no record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.ClearWaitWithdrawals(ctx, tx, "LEGION-999", []WaitWithdrawal{{ID: 1, At: at}}))
+			must(t, store.ClearWaitShown(ctx, tx, "LEGION-999", StoredWait{Withdrawn: []WaitWithdrawal{{ID: 1, At: at}}}))
 		}},
 		{name: "control: the repository backfill, outside any fact",
 			seed: sql(`update issues set github_repo = '' where key = 'LEGION-310'`),

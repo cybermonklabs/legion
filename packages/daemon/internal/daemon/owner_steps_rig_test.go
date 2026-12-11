@@ -53,8 +53,8 @@ const (
 // each created with a spec, seeds the daemon's store of proof with each issue at admitted with no
 // design gate and no pull request (seedAdmitted), boots the daemon at Dispatch and registers each
 // tree's architect. Nothing of an issue starts until its gate opens (firstStep). The walk's steps act
-// on the first issue until on moves them.
-func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project) *ownerStepsRig {
+// on the first issue until on moves them. configure sets optional fixture overrides before boot.
+func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, configure ...func(*ownerStepsRig)) *ownerStepsRig {
 	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
 	// project, so the run's project is a short one of its own.
@@ -93,6 +93,9 @@ func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 		r.issues = append(r.issues, walkIssue{key: created.Key, title: walkTitles[place], number: int(number) + 1 + place})
 		r.on(created.Key)
 		r.seedAdmitted(created.Rank, created.LastSeq)
+	}
+	for _, setup := range configure {
+		setup(r)
 	}
 	r.boot()
 	for _, issue := range r.issues {
@@ -321,10 +324,16 @@ func (r *ownerStepsRig) launchesOfRole(role claim.Role) []string {
 // run <run>`, in key order.
 func (r *ownerStepsRig) stepStarts() []string {
 	r.t.Helper()
+	return r.stepStartsOf(r.key)
+}
+
+// stepStartsOf reads the persistent step starts of key in key order.
+func (r *ownerStepsRig) stepStartsOf(key string) []string {
+	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select task, kind, place, starts, run from step_starts where issue = $1
-		order by task, kind, place`, r.key)
+		order by task, kind, place`, key)
 	if err != nil {
-		r.t.Fatalf("read the step starts of %s: %v", r.key, err)
+		r.t.Fatalf("read the step starts of %s: %v", key, err)
 	}
 	defer rows.Close()
 	var all []string

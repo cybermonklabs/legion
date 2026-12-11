@@ -78,7 +78,12 @@ type admissionIssuesLive struct {
 	acceptingPR int
 	// architect is the root's architect session, registered once over the daemon's own routes.
 	architect *admissionIssuesArchitect
-	// seq numbers the check settlements this run publishes, so each carries a snapshot of its own.
+	// seq is the Dispatch sequence of the newest issue event this run published (publishStatus).
+	// It starts at 1, the last_seq the Dispatch stand-in answers for every issue
+	// (liveDispatch.issueBody), so every event lies past the reading a route's status write was
+	// fenced on, as Dispatch's fence puts the event of that write: an event of the issue at or
+	// below that reading is none of the write's, and leaves its row to hold the issue's later
+	// events (intake's PendingOwnWrite).
 	seq int
 }
 
@@ -123,7 +128,7 @@ func newAdmissionIssuesLive(t *testing.T) *admissionIssuesLive {
 	r := &admissionIssuesLive{
 		liveProof: proof, rt: rt, built: &built{},
 		root: proof.cfg.Project + "-1", childOne: proof.cfg.Project + "-2", childTwo: proof.cfg.Project + "-3",
-		accepting: proof.cfg.Project + "-4", acceptingPR: int(number) + 1,
+		accepting: proof.cfg.Project + "-4", acceptingPR: int(number) + 1, seq: 1,
 	}
 	r.seedTrees()
 	o := fakeRuntime(r.rt, r.built)

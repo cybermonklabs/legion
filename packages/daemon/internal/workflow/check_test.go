@@ -1321,11 +1321,18 @@ func checkClosedNotRun(t *testing.T, rig checkRig) {
 }
 
 // reenterChild sets childCheckRig's done child LEGION-209 back to todo under its live root, which
-// holds its slot: the child's new run is its generation 8, at admitted (ReenterChild).
+// holds its slot: the child's new run is its generation 8, at admitted (ReenterChild). The child's
+// work merged (#43), so a todo event on it starts its next change (D17) instead: this drives
+// ReenterChild itself, the re-entry that a person's confirmed rerun of never-merged work and a
+// stranded child at its root's promotion take.
 func reenterChild(t *testing.T, rig checkRig) {
 	t.Helper()
 	seedSlot(t, rig.pool, record.Slot{Issue: "LEGION-208", Index: 0})
-	rig.apply("todo", intake.DispatchIssue{Key: "LEGION-209", Seq: 3, Type: "issue.updated", Status: "todo", Title: "child", Parent: "LEGION-208", Rank: "V"})
+	child := issueRecord(t, rig.pool, "LEGION-209")
+	applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.engine.ReenterChild(ctx, tx, *child, intake.DispatchIssue{Key: "LEGION-209", Seq: 3, Type: "issue.updated", Status: "todo",
+			Title: "child", Parent: "LEGION-208", Rank: "V"})
+	})
 }
 
 // mergeRerun is the new run of the re-entered child LEGION-209 reaching merging on

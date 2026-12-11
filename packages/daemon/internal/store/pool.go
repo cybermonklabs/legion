@@ -196,6 +196,9 @@ type Pool struct {
 	maxConns int
 	// factTurn holds the one turn this pool gives at a time to a fact (FactTurn).
 	factTurn chan struct{}
+	// inFlight counts this daemon's own status writes while their writers' calls are active
+	// (InFlight).
+	inFlight InFlight
 	// log is where the pool's refusals (logRefusal) and Transact's lines about a commit over the
 	// pool (logOf) are written, and nil writes them to the process's default logger, as the
 	// daemon's are. A test that reads those lines gives its own pool a logger of its own, so it
@@ -207,14 +210,24 @@ type Pool struct {
 
 // NewPool wraps an open pgx pool. The daemon's own pool is opened by Open; a test that builds a
 // pool of its own wraps it here, so that it exercises what this type adds to any pool it wraps:
-// the guard (ErrNestedAcquire), the argument rule (storableArgs) and the fact turn (FactTurn). The
-// codec rule, which is what makes a string storable, belongs to the pgx pool instead: it runs only
-// on a pool built from PoolConfig (testpg.ClonePool's is), and a pool built without it sends a NUL,
-// an invalid byte or a \u0000 escape to the server as pgx's own codecs write it, and the server
-// refuses the write.
+// the guard (ErrNestedAcquire), the argument rule (storableArgs), the fact turn (FactTurn) and
+// this daemon's in-flight writes (InFlight). The codec rule, which makes a string storable, belongs
+// to the pgx pool instead: it runs only on a pool built from PoolConfig (testpg.ClonePool's is), and
+// a pool built without it sends a NUL, an invalid byte or a \u0000 escape to the server as pgx's own
+// codecs write it, and the server refuses the write.
 func NewPool(pool *pgxpool.Pool) *Pool {
 	return &Pool{pool: pool, maxConns: int(pool.Config().MaxConns), factTurn: make(chan struct{}, 1),
 		refused: refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}}
+}
+
+// InFlight is this daemon's registry of its own status writes whose writers' calls are still
+// active: a writer holds its write's operation from before it records the write's row until it has
+// kept what Dispatch's answer settled, or until its call ends without an answer (InFlight.Begin).
+// It does not hold every write whose outcome is unsettled: a write whose call ended with no answer
+// that settles it leaves the registry, and its row alone keeps it unresolved. The API, outbox and
+// fact handling share it through this pool.
+func (p *Pool) InFlight() *InFlight {
+	return &p.inFlight
 }
 
 // logger is the pool's log (Pool.log), the process's default logger where it has none.

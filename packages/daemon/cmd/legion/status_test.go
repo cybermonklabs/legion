@@ -230,6 +230,7 @@ func TestIssueStatusSendsTheSequenceItIsGiven(t *testing.T) {
 	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
 	t.Run("--sequence 7", func(t *testing.T) {
 		d := newControllerDaemon(t)
+		d.dispatch.standsAt("LEGSMOKE-3", 7)
 		code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "7")
 		if code != 0 || errb != "" {
 			t.Fatalf("legion issue status --sequence 7 = %d, stderr %q; want 0", code, errb)

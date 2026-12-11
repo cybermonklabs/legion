@@ -331,9 +331,10 @@ type Issue struct {
 	// never did. It outlives the phase, which the late-completion guard needs: it refuses a
 	// completion of a phase whose entry was raised before this moment (workflow's leftItsPhase).
 	ChildrenWaitedAt *time.Time
-	// MembersOwed says that a re-admission started this root's generation and its tree has not yet
-	// run in it, so the members that re-admission left mid-phase, and the members reopened at done,
-	// are still to be brought back (dispatch://INFRA-5471). admit's readmit sets it. It is cleared
+	// MembersOwed says that a re-admission, or the next change a request started, started this
+	// root's generation and its tree has not yet run in it, so the members left mid-phase, and the
+	// members reopened at done, are still to be brought back (dispatch://INFRA-5471). admit's
+	// readmit and continueChange set it. It is cleared
 	// in three places. Two bring the members back in the same transaction (admit's
 	// returnOwedMembers): the root's promotion from the waiting line, and the first admission pass
 	// that finds its tree running before any promotion while the root is still handed to Legion
@@ -342,9 +343,9 @@ type Issue struct {
 	// the members back and never names the column (admit's promotedByEarlierRelease). It clears
 	// that mark and starts nothing. A root whose label a person takes off while it waits stops
 	// being a queued root and keeps the mark until the label returns. While the mark stands, a
-	// tree whose lifecycle is not open under the workflow keeps
-	// its root queued whatever the gate says (ran).
-	// It is false on a child's row and on every root no re-admission started. Only Store.OweMembers
+	// tree whose lifecycle is not open under the workflow, and a root on the next change a request
+	// started (OnNextChange) whatever its lifecycle, keep the root queued whatever the gate says (ran).
+	// It is false on a child's row and on every root neither started. Only Store.OweMembers
 	// and Store.ClearMembersOwed write it, and PutIssue keeps the stored value, as it does for
 	// released_for_wait_at: every write site that records the root holds a copy read before its own
 	// fact, and a copy read before the clear would otherwise owe the members a second return.
@@ -397,7 +398,9 @@ type Issue struct {
 	// tells the controller only where it is set.
 	ClosedOnChecksAt *time.Time
 	// NextChange is the generation of the next change of the issue that is open: one that started
-	// and has neither merged nor ended with no pull request. It is 0 while none is open.
+	// and has neither merged, nor ended with no pull request, nor been ended by a person's done
+	// (workflow's personClosedPast). It is 0 while none is open. A park during a change leaves it
+	// set, and a request for new work takes it as ended (workflow's StartRequestedChange).
 	NextChange uint64
 	// NextChangeFollows is the number of the merged pull request the issue's newest next change
 	// started from: Merge's number at that start (workflow's StartNextChange), 0 where none
@@ -471,6 +474,11 @@ type Issue struct {
 	// its own, and every write site that records the issue holds a copy read before its own fact,
 	// which would otherwise write the entry away or write an older one back.
 	ClaimLeft *ClaimLeft
+	// MergeReadWaits says that a request for new work on the issue waits for its merge read: a
+	// merge_read outbox row of the issue stands (Store.PendingMergeRead). It is read beside the
+	// record and never written by PutIssue. Such a root is no queued root (QueuedRoot), since its
+	// record stands at done and nothing of its tree may open before the read places it.
+	MergeReadWaits bool
 }
 
 // Merge is one merge of an issue's work as the record keeps it: the pull request's number, the
@@ -2966,9 +2974,24 @@ type ProductionCheck struct {
 	ClosedAt       *time.Time
 	Outcome        CheckOutcome
 	FailedLooks    int
-	// RelookSeq is the Dispatch sequence of the event that opened the check's newest look after a
-	// close not_run, 0 for none: a redelivered event of that sequence opens no second look.
+	// RelookSeq is the Dispatch sequence of the newest result event the check spent, 0 for none,
+	// so a redelivered event of that sequence, or of an earlier one, opens no look. Above 0 it
+	// marks a check a result opened or reopened, the term by which ReplacedAssessment tells a
+	// result-triggered assessment of the followed pull request.
 	RelookSeq int64
+	// ResultFloor is the report prefix of the check's newest closing report: the Dispatch sequence
+	// its issue's event log had reached when the report route read it (dispatch.Issue.LastSeq),
+	// after the checking agent's acknowledged result writes and before the report was applied
+	// (intake.CheckReport.ResultFloor). A fail report carries one, and so does a last-look pending
+	// report that closes a retained-merge assessment as not_run. Each such report raises it and
+	// none lowers it. A result event of the check's issue at or below the floor of any check of
+	// the merge an open next change retained was recorded before such a report, so it requests no
+	// assessment (workflow's reassessAfterResult); one above it may, once. The floor is a causal
+	// prefix, not the moment of the local close: a result another writer committed after the read
+	// and before the close lands above it. 0 is unknown: a check no such report closed, a row of
+	// an older release, or a report of an older fact, which fences nothing. It is not RelookSeq,
+	// which counts the events a check spent and marks a result-opened assessment.
+	ResultFloor int64
 	// Generation is the issue generation the check belongs to. A hand-over that carries the
 	// run moves its checks to the new generation but preserves OpenedGeneration. Zero binds
 	// no generation: a check opened before this column runs as it did then but never meets
@@ -3036,6 +3059,60 @@ func (c ProductionCheck) OfMerge(merge Merge) bool {
 // waits on an opening that nothing makes.
 func (c ProductionCheck) CountsFor(generation uint64, merge Merge) bool {
 	return c.Generation != 0 && c.Generation == generation && c.OfMerge(merge)
+}
+
+// Reassesses says whether this check assesses a carried production failure of the current change.
+// A check row alone grants no delivery rights: the stored change must name a failure at its merge.
+func (c ProductionCheck) Reassesses(issue Issue) bool {
+	return len(c.ReassessmentReasons(issue)) > 0
+}
+
+// ReassessmentReasons reads the carried failures from the change's durable stored wait.
+// The workflow writes that wait with each carry and withdrawal, in the same transaction.
+// Unknown generations, merges and failure identities cannot authorize an assessment. The merge
+// the change follows is named by its repository and its number (nextChangeFollows), so a linked merge
+// of another repository that shares the number authorizes nothing.
+func (c ProductionCheck) ReassessmentReasons(issue Issue) []WaitReason {
+	if !OnNextChange(issue) || c.Issue != issue.Key || !issue.nextChangeFollows(issue.Merge.Repo, issue.Merge.Number) ||
+		c.Number != issue.Merge.Number || !strings.EqualFold(c.Repo, issue.Merge.Repo) ||
+		!c.CountsFor(issue.Generation, issue.Merge) || !sameCommit(c.MergeSHA, issue.Merge.SHA) {
+		return nil
+	}
+	// Decode only the carry: other stored-wait sections can contain many unrelated checks.
+	var wait struct {
+		NextChange *WaitChange `json:"nextChange"`
+	}
+	if json.Unmarshal(issue.CloseWait, &wait) != nil || wait.NextChange == nil ||
+		wait.NextChange.Generation != issue.NextChange {
+		return nil
+	}
+	reasons := wait.NextChange.Reasons[:0]
+	for _, reason := range wait.NextChange.Reasons {
+		if reason.ID > 0 && reason.Kind == DefectKindProduction && sameCommit(reason.Head, c.MergeSHA) {
+			reasons = append(reasons, reason)
+		}
+	}
+	return reasons
+}
+
+// ReplacedAssessment identifies a result-triggered assessment of the merge a next change
+// followed, after that generation has merged a different pull request. NextChangeFollows
+// survives the change's end. No ordinary merge check of that generation is of the followed
+// pull request: its merge predates the generation. RelookSeq proves the result trigger.
+// The row keeps its actual outcome, but nothing schedules or counts it for the new merge.
+// Both the check's pull request and the newer merge are judged against the followed merge by
+// repository and number (nextChangeFollows).
+func (c ProductionCheck) ReplacedAssessment(issue Issue) bool {
+	return c.Issue == issue.Key && c.Generation != 0 && c.Generation == issue.Generation && c.RelookSeq > 0 &&
+		issue.NextChangeFollows != 0 && issue.nextChangeFollows(c.Repo, c.Number) &&
+		issue.Merge.Number != 0 && !issue.nextChangeFollows(issue.Merge.Repo, issue.Merge.Number)
+}
+
+// nextChangeFollows says whether repo and number name the merge issue's newest next change follows
+// (NextChangeFollows, NextChangeFollowsRepo): a pull request is named by both, and the repository
+// is compared without case.
+func (issue Issue) nextChangeFollows(repo string, number int) bool {
+	return issue.NextChangeFollows != 0 && number == issue.NextChangeFollows && strings.EqualFold(repo, issue.NextChangeFollowsRepo)
 }
 
 // ID is the check instance's identity as an event id spells it: OpenedAt as microseconds since
@@ -4412,6 +4489,57 @@ type Store interface {
 	// CompleteMergeSnapshot that writes and every clear of a generation take it as well, and
 	// PutIssue keeps it.
 	ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx, key string) (bool, error)
+	// PendingMergeRead is issue's standing merge_read row, locked until the transaction ends, nil
+	// for none: the request that waits for its merge read.
+	PendingMergeRead(ctx context.Context, tx pgx.Tx, issue string) (*PendingMergeRead, error)
+	// QueueMergeRead queues read as its issue's one merge_read row where none stands, and answers
+	// whether it queued one.
+	QueueMergeRead(ctx context.Context, tx pgx.Tx, read MergeRead, now time.Time) (bool, error)
+	// TakeOverMergeRead writes a later request's asker, text and person over issue's standing
+	// merge_read row, so it takes over the request that waits. Its caller has read that the row
+	// stands, and judges whose request may take it over.
+	TakeOverMergeRead(ctx context.Context, tx pgx.Tx, issue string, requester claim.Role, request, person string) error
+	// RefreshMergeRead asks issue's standing merge_read row for one read of the issue's links, due at
+	// now, and answers whether one stood.
+	RefreshMergeRead(ctx context.Context, tx pgx.Tx, issue string, now time.Time) (bool, error)
+	// CancelMergeRead deletes issue's standing merge_read row, where one stands.
+	CancelMergeRead(ctx context.Context, tx pgx.Tx, issue string) error
+	// UnreadMergeReads is each standing merge_read row of project whose read ended unread or
+	// stopped, by issue.
+	UnreadMergeReads(ctx context.Context, tx pgx.Tx, project string) ([]PendingMergeRead, error)
+	// MarkMergeUnreadTold records at as the moment the controller was last told of merge_read row
+	// id's empty read (MergeRead.ToldAt).
+	MarkMergeUnreadTold(ctx context.Context, tx pgx.Tx, id int64, at time.Time) error
+	// RecordOwnWriteAsker records asker, a status write the daemon is about to make in Dispatch
+	// fenced on its reading and who asked for it, before that write goes, where no row stands at
+	// that reading of the issue, and answers the row that holds the reading and whether this call
+	// recorded it. A row that stands is answered as it is and never written over, whatever its age:
+	// its write may land, so its asker stands until Dispatch refuses that write, the issue's
+	// Dispatch event log shows that the write never landed (intake's SettleOwnWrites), an
+	// acceptance's set-back cannot be queued so its request is never sent, or a real event of the
+	// issue past the reading takes it. A row another transaction commits while the insert waits on
+	// it is answered as the zero row, which is no write's own (OwnWriteAsker.SameWrite).
+	RecordOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker) (OwnWriteAsker, bool, error)
+	// DropOwnWriteAsker deletes asker's row, by its issue, reading and operation, where it stands,
+	// once its write is known never to land, so no event of it comes: Dispatch refused that very
+	// write, the issue's Dispatch event log shows that it never landed, or its request was never
+	// sent. A row of another operation at the reading is left.
+	DropOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker) error
+	// LandOwnWriteAsker keeps on asker's row, by its issue, reading and operation, where it stands,
+	// landedSeq: the sequence of the write's last event on the issue as Dispatch answered the write,
+	// which must lie past the reading. Every event of the write then lies between the two.
+	LandOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker, landedSeq int64) error
+	// OwnWriteAskersBelow is every row of issue recorded at a reading below seq, lowest reading
+	// first: the writes whose events, where they landed, lie below a fact at seq.
+	OwnWriteAskersBelow(ctx context.Context, tx pgx.Tx, issue string, seq int64) ([]OwnWriteAsker, error)
+	// OwnWriteAskerIssues is each issue that holds a row of a write a caller asked for (a
+	// Requester), in key order: the issues a listing must not move past such a write's event.
+	OwnWriteAskerIssues(ctx context.Context, tx pgx.Tx) ([]string, error)
+	// TakeOwnWriteAsker deletes every asker of issue recorded at a reading below seq, the sequence
+	// of a real event of issue, and answers the one of the highest reading, nil where none stood.
+	// The fact path takes them only once no earlier caller's write among them may still hold an
+	// event below seq that the daemon has not applied (intake's PendingOwnWrite).
+	TakeOwnWriteAsker(ctx context.Context, tx pgx.Tx, issue string, seq int64) (*OwnWriteAsker, error)
 	// PutDefect records a reason of a next change of the issue (Defect) and answers its id.
 	PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error)
 	// OpenDefects is every defect of issue that no withdrawal ended and no merged change carried,
@@ -4424,13 +4552,16 @@ type Store interface {
 	// Defect is the defect id of issue, of any kind and whether or not it holds still, nil where
 	// issue holds no defect of that id: the one read that tells a withdrawal what it would end.
 	Defect(ctx context.Context, tx pgx.Tx, issue string, id int64) (*Defect, error)
-	// ClearWaitWithdrawals takes out of issue's stored wait (issues.close_wait, StoredWait.Withdrawn)
-	// each withdrawal of shown, matched by its defect and its time: the withdrawals a version of
-	// close-wait.md that Dispatch took said, so the next version does not say them again. A
-	// withdrawal the wait gained since that version was rendered stays. The caller holds the lock
-	// the workflow writes the wait under (treelifecycle.Serialize), so no write of it falls between
-	// this read and this write.
-	ClearWaitWithdrawals(ctx context.Context, tx pgx.Tx, issue string, shown []WaitWithdrawal) error
+	// ClearWaitShown takes out of issue's stored wait (issues.close_wait) what shown, the wait a
+	// version of close-wait.md that Dispatch took rendered, said once, so the next version does not
+	// say it again: each withdrawal of shown (StoredWait.Withdrawn), matched by its defect and its
+	// time, and the end of a change shown said (StoredWait.Ended) where the wait still holds that
+	// end. The wait holds each until then, so a write of the wait between the withdrawal or the end
+	// and that upload loses it from no version, and a withdrawal or an end the wait gained since
+	// that version was rendered stays. It writes the wait only where it takes something out. The
+	// caller holds the lock the workflow writes the wait under (treelifecycle.Serialize), so no
+	// write of it falls between this read and this write.
+	ClearWaitShown(ctx context.Context, tx pgx.Tx, issue string, shown StoredWait) error
 	// WithdrawDefect ends the open reported defect or request id of issue with reason, at at. It
 	// answers false where issue holds no such row: none of that id, a check's or a production
 	// check's reason, one already withdrawn, or one a merged change carried. The reason is
@@ -4442,9 +4573,14 @@ type Store interface {
 	// MergeDefects marks each open defect of issue that generation carries as merged at at: the
 	// change that carried it merged, so it holds the close no more.
 	MergeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error
-	// CloseDefectsByPerson ends each open defect of issue, of any kind, as closed by a person
-	// (DefectClosedByPerson) at at: a person's done closed the issue. It answers how many it ended.
-	CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue string, at time.Time) (int64, error)
+	// CloseDefectsByPerson ends, as closed by a person (DefectClosedByPerson) at at, each open
+	// defect of issue that a done whose person is person (empty for a session's done the workflow
+	// takes as a person's move) ends: a request of a person only where person is the one it names,
+	// or any person where it names none, and every other defect whoever closed. A person's done
+	// closed the issue. It is the one statement of who ends what on a done. It answers the ids of
+	// the defects it ended, in order, and the rows it left open, oldest first: each open request of
+	// a person this done did not end.
+	CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue, person string, at time.Time) ([]int64, []Defect, error)
 	// PutCheckRead stores read as the issue's newest read of the checks' states, where no read of a
 	// later moment stands. It answers whether it was stored.
 	PutCheckRead(ctx context.Context, tx pgx.Tx, read CheckRead) (bool, error)
@@ -4818,8 +4954,9 @@ type Store interface {
 	// re-admission of the tree's own root, which ends the generation those rows and marks were of
 	// (admit's releaseTreeSlots).
 	ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string) ([]string, error)
-	// OweMembers sets Issue.MembersOwed on the root key: its re-admission has started a generation
-	// whose members are still to be brought back (admit's readmit).
+	// OweMembers sets Issue.MembersOwed on the root key: its re-admission, or the next change a
+	// request started, has started a generation whose members are still to be brought back (admit's
+	// readmit and continueChange).
 	OweMembers(ctx context.Context, tx pgx.Tx, key string) error
 	// ClearMembersOwed sets Issue.MembersOwed back to false on the root key: its members came back
 	// with its promotion, or with the pass that found its tree running first.
@@ -5797,12 +5934,12 @@ func PhaseHolds(issue *Issue, queuedFor phase.Phase, generation uint64) bool {
 // LookHolds says whether a production check look's task (look, lookID) still holds against issue
 // and check: lookFails finds no reason. It holds while the issue and check exist, the check is
 // open, it is the check look names (NamedBy), look is its current look (Looks) and is open
-// (LookOpen), the issue's work does not run again (RunsAgain: the issue is out of the workflow, or
-// waits in verifying for the checks of its goal), and lookID is non-empty and equal to
+// (LookOpen), the issue's work does not run again unless this is its retained-merge reassessment
+// (Reassesses), and lookID is non-empty and equal to
 // check.CurrentLookID(). A delivery carrying no look id — one an older daemon queued — never
 // holds. It is the one definition of that question: the daemon answers supervise's Deps.LookHolds
-// with it (daemon's workflowRuntime.lookHolds, through ReadLookHolds). It formats no reason, so a
-// look that does not hold costs no allocation here.
+// with it (daemon's workflowRuntime.lookHolds, through ReadLookHolds). It formats no reason.
+// Only a bound next change reads its stored failure binding.
 func LookHolds(issue *Issue, check *ProductionCheck, look supervise.CheckLook, lookID string) bool {
 	return lookFails(issue, check, look, lookID) == lookHoldsNoFailure
 }
@@ -5845,7 +5982,7 @@ func lookFails(issue *Issue, check *ProductionCheck, look supervise.CheckLook, l
 		return lookNoIssue
 	case check == nil:
 		return lookNoCheck
-	case RunsAgain(*issue):
+	case RunsAgain(*issue) && !check.Reassesses(*issue):
 		return lookIssueRunsAgain
 	case !check.Open():
 		return lookCheckClosed

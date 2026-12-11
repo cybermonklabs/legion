@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
@@ -30,8 +29,13 @@ type ChangePlace struct {
 	Parent *string
 	// WaitsSince is when the issue's close waits from (Issue.CloseWaitSince): nil carries the
 	// moment the merge set, which every reason after a merge does, and a time is the moment a
-	// request applied (D1).
+	// request applied (D1). A request with no WaitsSince waits from the moment it starts the change.
 	WaitsSince *time.Time
+	// Request is the request for new work that starts the change (D17), nil for a change a reason
+	// after a merge starts, and nil for one that carries the request its door kept instead
+	// (KeepRequest, StartRequestedChange). StartNextChange writes its row (requestRow) and the
+	// change carries it as its reason. The only other writer of a request row is KeepRequest.
+	Request *Request
 }
 
 // ChangeInPlace is the placement of a change that starts where the issue already stands: its own
@@ -41,31 +45,34 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 }
 
 // StartNextChange is the one transition of new work on an issue whose work merged (D7): the next
-// generation of that issue, at admitted with its gate kept, carrying reasons. Its one caller is
-// the judge of the close (startChangeIfDue), for a reason found after the merge, which starts the
-// change where the issue stands (ChangeInPlace).
+// generation of that issue, at admitted with its gate kept, carrying reasons. Its callers are the
+// judge of the close (startChangeIfDue), for a reason found after the merge, which starts the
+// change where the issue stands (ChangeInPlace), and each door of a request for new work, through
+// StartRequestedChange, each of which decides place first.
 //
-// In order: an open production check of the issue is closed as not run, with no claim retirement
-// and no IssueSuspend, since the change's own roles work in that pod; the reasons are marked as
-// carried by the new generation, so the merge of this change ends them and no later reason starts
-// a second change for them; the record takes its next generation in place, at admitted with the
-// status todo, the merge snapshot, the mark of the close on checks and the count of changes
-// carried, and the merge its branch starts from is written beside it
-// (record.Store.PutNextChangeStart); the generation's facts are cleared with the gate kept
-// (record.Store.ClearChangeGeneration), so the change asks no person to approve the design again,
-// and that clear keeps the newest merge of the set as the snapshot (D6), by its own rule at one
-// merge time; the merge the change follows, by its repository and its number
-// (Issue.NextChangeFollowsRepo and NextChangeFollows), is the snapshot that clear kept, read back
-// after it and written in the same transaction (followKeptMerge); the read of each link of the
-// issue is queued, as after any clear of a generation (rereadLinks, dispatch://INFRA-5910 D3): the
-// clear deleted each pull request of the generation that is not open, a linked one's included,
-// and the marks of the links' reads; and the owning architect is told. An open retro of no phase
-// of the run before, the retro beside the merge that goes on while the issue verifies, ends
-// stopped there, by the next change's start (EndOpenRetro, with the cause
-// record.RetroEndNextChange), as a todo that takes the issue into a new run ends it (with the
-// cause record.RetroEndTodo), before the clear: the change is new work of a new generation, whose
-// issue takes no task of that retro (record.RetroTaskHolds), so it does not stay open beside the
-// change until its bound.
+// In order: each open production check of a run before the change is closed as not run
+// (closeOpenChecksBefore), with no claim retirement and no IssueSuspend, since the change's own
+// roles work in that pod. A closed check of the issue's merge that names no generation, as one that
+// closed under an older binary does, stays as it is: it counts for no generation
+// (record.ProductionCheck.CountsFor), so the change's end with no pull request still opens the
+// check of the change's own generation (endChange). Then the reasons are marked as carried by the
+// new generation, so the merge of this change ends them and no later reason starts a second change
+// for them; the record takes its next generation in place, at admitted with the status todo, the
+// merge snapshot, the mark of the close on checks and the count of changes carried, and the merge
+// its branch starts from is written beside it (record.Store.PutNextChangeStart); the generation's
+// facts are cleared with the gate kept (record.Store.ClearChangeGeneration), so the change asks no
+// person to approve the design again, and that clear keeps the newest merge of the set as the
+// snapshot (D6), by its own rule at one merge time; the merge the change follows, by its repository
+// and its number (Issue.NextChangeFollowsRepo and NextChangeFollows), is the snapshot that clear
+// kept, read back after it and written in the same transaction (followKeptMerge); the read of each
+// link of the issue is queued, as after any clear of a generation (rereadLinks): the clear deleted
+// each pull request of the generation that is not open, a linked one's included, and the marks of
+// the links' reads; and the owning architect is told. An open retro of no phase of the run before,
+// after its close or beside its merge, ends stopped by the next change's start (EndOpenRetro,
+// with the cause record.RetroEndNextChange), as a todo that takes the issue into a new run ends it
+// (with the cause record.RetroEndTodo), before the clear: the change is new work of a new
+// generation, whose issue takes no task of that retro (record.RetroTaskHolds), so it does not stay
+// open beside the change until its bound.
 //
 // It raises the issue's own generation and never its tree's, so a root's next change keeps each
 // member's queued idle release, its suspension and its design-news credits, and leaves the tree's
@@ -74,38 +81,60 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 //
 // The one hard guard, which is no count: a next change never starts while another one of the same
 // issue is open (Issue.NextChange).
-func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Issue, reasons []record.Defect, place ChangePlace) error {
+//
+// It answers the record it started as its first write left it, nil where the guard started nothing.
+// The clear after that write can keep another merge of the set as the snapshot, and the merge the
+// change follows is written after the clear (followKeptMerge), so a caller that needs either reads
+// the record again.
+func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Issue, reasons []record.Defect, place ChangePlace) (*record.Issue, error) {
 	if record.OnNextChange(issue) {
 		e.logOnCommit(ctx, "workflow: no next change starts while one of the issue is open", "issue", issue.Key,
 			"generation", issue.Generation, "open", issue.NextChange)
-		return nil
+		return nil, nil
 	}
 	now := e.now()
-	next := issue.Generation + 1
+	next := nextGeneration(issue)
 	if err := e.closeOpenChecksBefore(ctx, tx, issue.Key, next, ""); err != nil {
-		return err
+		return nil, err
+	}
+	// A request is a reason of its own kind, written here or kept by its door until this change
+	// starts (KeepRequest), and carried by the change it starts, so the checks that passed before
+	// cannot end the change before its owner takes a turn. It keeps the person who asked
+	// (Request.Person), whose own done alone ends it with no pull request (personClosedPast).
+	if place.Request != nil {
+		request := requestRow(issue, *place.Request, now)
+		var err error
+		if request.ID, err = e.store.PutDefect(ctx, tx, request); err != nil {
+			return nil, err
+		}
+		reasons = append(slices.Clone(reasons), request)
+		if place.WaitsSince == nil {
+			place.WaitsSince = &now
+		}
 	}
 	ids := make([]int64, 0, len(reasons))
 	for _, reason := range reasons {
 		ids = append(ids, reason.ID)
 	}
 	if err := e.store.CarryDefects(ctx, tx, issue.Key, next, ids); err != nil {
-		return err
+		return nil, err
 	}
 	// The todo is the row of its own kind, record.NextChangeStatusRow (nextChangeStatus), observed
 	// at the status the record holds now, before the field below moves it. The outbox commits a
 	// UUID of the row before it sends the write, and Dispatch stores that UUID on the write's own
 	// event, so dispatchIssue matches the event by it and records it with no move, however far
-	// the record has gone on by the time the event comes back.
+	// the record has gone on by the time the event comes back. An echo with no UUID, the write a
+	// Dispatch that does not serve the marked route takes on PATCH, takes the path of any todo, where
+	// a child whose change runs keeps that change (ReenterChild's keepNextChange).
 	if err := e.nextChangeStatus(ctx, tx, issue); err != nil {
-		return err
+		return nil, err
 	}
 	// The merge the change's branch starts from is read here, on the run the change leaves, before
 	// the clear below deletes that run's rows. PutIssue leaves the start merge of a recorded issue
 	// as it stands, so it is written by a writer of its own once the record is.
 	start, err := e.branchStartOf(ctx, tx, issue)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	started := issue
 	started.NextChangeStart = start
@@ -126,47 +155,57 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	// version says, so the reasons are carried above before it is read.
 	view, err := e.closeWait(ctx, tx, started)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	old, err := storedWaitOf(issue)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	stored := e.waitOf(started, view, old, now)
 	if err := putStoredWait(&started, stored); err != nil {
-		return err
+		return nil, err
 	}
 	if err := e.WriteIssue(ctx, tx, started); err != nil {
-		return err
+		return nil, err
 	}
 	if err := e.store.PutNextChangeStart(ctx, tx, started.Key, start); err != nil {
-		return err
+		return nil, err
 	}
 	if err := e.store.MarkIssueMoved(ctx, tx, started.Key, now); err != nil {
-		return err
+		return nil, err
 	}
 	if err := e.EndOpenRetro(ctx, tx, started, record.RetroEndNextChange); err != nil {
-		return err
+		return nil, err
 	}
 	if err := e.store.ClearChangeGeneration(ctx, tx, started.Key, issue.Generation); err != nil {
-		return err
+		return nil, err
 	}
 	if err := e.followKeptMerge(ctx, tx, started.Key); err != nil {
-		return err
+		return nil, err
 	}
 	if err := e.rereadLinks(ctx, tx, started.Key); err != nil {
-		return err
+		return nil, err
 	}
 	if err := e.publishWait(ctx, tx, started); err != nil {
-		return err
+		return nil, err
 	}
 	e.logOnCommit(ctx, "workflow: the next change of an issue starts", "issue", started.Key, "tree", started.Tree,
 		"generation", next, "changes", started.NextChanges, "reasons", ids)
 	if err := e.notice(ctx, tx, started.Key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect,
 		Reason: nextChangeReason(started, reasons)}); err != nil {
-		return err
+		return nil, err
 	}
-	return e.tellChangeCount(ctx, tx, started, reasons)
+	if err := e.tellChangeCount(ctx, tx, started, reasons); err != nil {
+		return nil, err
+	}
+	return &started, nil
+}
+
+// nextGeneration is the generation a next change of issue starts at. StartNextChange raises the
+// issue to it, and StartRequestedChange reads it for the requests the change carries on
+// (requestedChangeReasons), so both work it out in this one place.
+func nextGeneration(issue record.Issue) uint64 {
+	return issue.Generation + 1
 }
 
 // followKeptMerge records, on the record of key as the start of its next change left it, the
@@ -211,13 +250,24 @@ func (e *Engine) nextChangeStatus(ctx context.Context, tx pgx.Tx, issue record.I
 }
 
 // nextChangeReason is the next-change notice: the change's generation, each reason it carries and
-// where the work stands now. Each sentence holds at most 25 words and no semicolon.
+// where the work stands now, and, where a request is among the reasons, the instruction of D17 to
+// the owner (requestInstruction). Each sentence holds at most 25 words and no semicolon.
 func nextChangeReason(issue record.Issue, reasons []record.Defect) string {
 	text := fmt.Sprintf("The next change of %s started as generation %d, on its own branch with its approved design kept.", issue.Key, issue.Generation)
 	if named := reasonLines(reasons); len(named) > 0 {
-		return text + " It carries these reasons:" + bulleted(named) + "\nIt waits in the admission line for a slot."
+		text += " It carries these reasons:" + bulleted(named) + "\nIt waits in the admission line for a slot."
+	} else {
+		text += " It waits in the admission line for a slot."
 	}
-	return text + " It waits in the admission line for a slot."
+	if carriesRequest(reasons) {
+		text += "\n" + requestInstruction
+	}
+	return text
+}
+
+// carriesRequest says whether reasons hold a request for new work (record.DefectKindRequest).
+func carriesRequest(reasons []record.Defect) bool {
+	return slices.ContainsFunc(reasons, func(reason record.Defect) bool { return reason.Kind == record.DefectKindRequest })
 }
 
 // reasonLines is one line for each reason of a change: its id, its kind and what it says.
@@ -447,14 +497,17 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 		e.sameRepository(pr.Repo, issue.NextChangeFollowsRepo), nil
 }
 
-// changeResolved says whether each reason the issue's open change carries is resolved (D7, B08):
-// a check's reason by that check passing in a fresh read of the generation (waitsInRead: a check
-// with no result or an unknown answer has not passed, so it resolves nothing), a reported defect
-// or a request by a withdrawal that ended it, and a production reason by the check this end opens.
-// The other terms of the close are not asked: the open change, the superseded check and the check
-// not yet opened hold nothing here.
+// changeResolved says whether each reason the issue's open change carries is resolved (D7, B08),
+// which only a counted read of the issue's own generation decides (record.CloseWait.Unread: a
+// counted read exists, answered, began after the newest entry into verifying and holds the newest
+// merge for each check). A read begun before the change started is of the generation the change
+// replaced, so even a change whose every reason was withdrawn still waits for a read of its own.
+// A check's reason is resolved by that check passing in that read (waitsInRead: a check with no
+// result or an unknown answer has not passed, so it resolves nothing), a reported defect or a
+// request by a withdrawal that ended it, and a production reason by a fresh production assessment
+// at the retained merge. A results read is not a production assessment.
 func changeResolved(issue record.Issue, view closeView) bool {
-	if view.wait.Unread {
+	if view.wait.Unread || view.facts.Read.Generation != issue.Generation {
 		return false
 	}
 	for _, defect := range view.facts.Defects {
@@ -463,6 +516,9 @@ func changeResolved(issue record.Issue, view closeView) bool {
 		}
 		switch defect.Kind {
 		case record.DefectKindProduction:
+			if !productionRecovered(issue, defect, view.facts.Production, view.facts.Read.ReadAt) {
+				return false
+			}
 		case record.DefectKindCheck:
 			if waitsInRead(view, defect.Check) {
 				return false
@@ -472,6 +528,27 @@ func changeResolved(issue record.Issue, view closeView) bool {
 		}
 	}
 	return true
+}
+
+// productionRecovered reads only the newest assessment bound to this carried failure.
+// Its opening must follow the failure, and a results read must follow its report.
+// Missing legacy identity is not evidence of recovery; a normal corrective merge remains valid.
+func productionRecovered(issue record.Issue, defect record.Defect, checks []record.ProductionCheck, readAt time.Time) bool {
+	for i := range slices.Backward(checks) {
+		check := checks[i]
+		reasons := check.ReassessmentReasons(issue)
+		if len(reasons) == 0 {
+			continue
+		}
+		if !slices.ContainsFunc(reasons, func(reason record.WaitReason) bool { return reason.ID == defect.ID }) ||
+			check.ClosedAt != nil && readAt.Before(*check.ClosedAt) {
+			return false
+		}
+		return defect.Head != "" && check.OfMerge(record.Merge{SHA: defect.Head}) &&
+			defect.Generation < issue.Generation && check.OpenedAt.After(defect.ReportedAt) &&
+			!check.Open() && check.Outcome == record.CheckRecorded
+	}
+	return false
 }
 
 // endChange ends the issue's open next change with no pull request, once each reason it carries
@@ -632,18 +709,26 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return false, err
 	}
-	return true, e.StartNextChange(ctx, tx, *issue, reasons, ChangeInPlace(*issue))
+	started, err := e.StartNextChange(ctx, tx, *issue, reasons, ChangeInPlace(*issue))
+	return started != nil, err
 }
 
 // judgeOpenChange is the judge of an issue whose next change is open (Issue.NextChange), which
 // stands in a phase of that change and not in verifying: a read of its checks, a withdrawal and a
-// result's event reach it. A check now failed is recorded as a reason (recordCheckReasons) and
-// joins the change where the change has not passed its last step, so the change's work takes it;
-// one that comes later waits for the change after it. Where the change opened no pull request of
-// its own and each reason it carries is resolved, the change ends (endChange). Otherwise the
-// stored wait is written again, with the withdrawals a version has still to say (waitOf carries
-// them, and this one's are appended), and close-wait.md's row is queued where it changed.
+// result's event reach it. It judges no change of an issue at done (worksOpenChange), whatever read
+// lands then. Otherwise a check now failed is recorded as a reason (recordCheckReasons) and joins
+// the change where the change has not passed its last step, so the change's work takes it; one that
+// comes later waits for the change after it. Where the change opened no pull request of its own and
+// each reason it carries is resolved, the change ends (endChange). Otherwise its wait is stored as
+// the close's is (storeWait), which reads the checks again on the backoff after a read that did not
+// decide: the change ends only at a fresh read (changeResolved), and no other event need come to
+// read them.
 func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
+	if !worksOpenChange(issue) {
+		e.logOnCommit(ctx, "workflow: an issue at done works no change, so its open change is not judged", "issue", issue.Key,
+			"phase", issue.Phase, "status", issue.Status, "generation", issue.Generation, "change", issue.NextChange)
+		return nil
+	}
 	view, err := e.closeWait(ctx, tx, issue)
 	if err != nil {
 		return err
@@ -668,31 +753,7 @@ func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if none && changeResolved(issue, view) {
 		return e.endChange(ctx, tx, issue, withdrawn)
 	}
-	old, err := storedWaitOf(issue)
-	if err != nil {
-		return err
-	}
-	stored := e.waitOf(issue, view, old, e.now())
-	stored.Withdrawn = append(stored.Withdrawn, withdrawn...)
-	if err := e.tellAtOnce(ctx, tx, issue, old, stored, view.wait); err != nil {
-		return err
-	}
-	before, err := json.Marshal(old)
-	if err != nil {
-		return err
-	}
-	after, err := json.Marshal(stored)
-	if err != nil {
-		return err
-	}
-	if string(before) == string(after) {
-		return nil
-	}
-	issue.CloseWait = after
-	if err := e.WriteIssue(ctx, tx, issue); err != nil {
-		return err
-	}
-	return e.publishWait(ctx, tx, issue)
+	return e.storeWait(ctx, tx, issue, view, withdrawn)
 }
 
 // joinReasons is reasons joining the issue's open change, which has not passed its last step
@@ -839,7 +900,13 @@ func nextChangeStartAt(issue record.Issue) *record.StartAt {
 // whose pull request is of the issue's own repository and merged into no other issue's branch,
 // with its own merge (mergeOf), zero where that run merged nothing there. The snapshot can be a
 // linked merge of another repository, whose base and head name another repository's branch and
-// commit, so the branch, which stands in the issue's own repository, never starts from it.
+// commit, so the branch, which stands in the issue's own repository, never starts from it. Where no
+// row of the record names the snapshot's merge, no merge of the run counts and the snapshot is the
+// merge the change follows: a request for new work on a closed issue whose merge its merge history
+// or its merge read found (RouteRequest, mergeRead), and a later change of an issue whose earlier
+// change's clear deleted the merged row and kept its merge as the snapshot (record's
+// ClearChangeGeneration). The branch starts from it where it is of the issue's own repository, a
+// snapshot that names no repository among them.
 func (e *Engine) branchStartOf(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.Merge, error) {
 	merges, snapshot, err := e.mergesOfRun(ctx, tx, issue, "the start of a next change")
 	if err != nil {
@@ -855,6 +922,9 @@ func (e *Engine) branchStartOf(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 	}
 	if newest == nil {
+		if snapshot == nil && issue.Merge.Merged() && (issue.Merge.Repo == "" || e.sameRepository(issue.Merge.Repo, issue.Repo)) {
+			return record.Merge{Number: issue.Merge.Number, Base: issue.Merge.Base, Head: issue.Merge.Head}, nil
+		}
 		return record.Merge{}, nil
 	}
 	merge := e.mergeOf(issue, *newest)

@@ -1,10 +1,12 @@
 // A run that started before the release of the retro beside the merge keeps the retro before the
-// merge, and every run that starts after it walks the retro beside the merge. The store is the one
-// the release before leaves: every embedded migration below the one that keeps the line on the
-// run's record (retroLineMigration), applied by hand, and the record of three issues on the default
-// steps written in that schema's columns with plain SQL. The branch's own migrations then run on
-// it, as a deploy runs them, and the whole daemon of the branch boots on it (stepRecordsRig's boot)
-// over the real Dispatch of this package's tests.
+// merge.
+// Every run that starts after it walks the retro beside the merge, including a next change that
+// keeps its approved design gate.
+// The store is the one the release before leaves: every embedded migration below the one that
+// keeps the line on the run's record (retroLineMigration), applied by hand, and the record of three
+// issues on the default steps written in that schema's columns with plain SQL.
+// The branch's own migrations then run on it, as a deploy runs them, and the whole daemon of the
+// branch boots on it (stepRecordsRig's boot) over the real Dispatch of this package's tests.
 package daemon
 
 import (
@@ -56,10 +58,14 @@ type retroLineRig struct {
 // completion moves its issue into merging, where the merger starts: a's in the session the release
 // before recorded, and b's once the start that release queued has been delivered, as that retro.
 // c's sign-off comes first, so the line each run's record gives is read at a sign-off before any
-// retro ends. After them an issue admitted after the boot, d, and c's next run, which a person's
-// todo starts after c's merge, each walk the retro beside the merge (walkBesideTheMerge). Each
-// run's record says which line it walked (runWalked), and no answer of the daemon's state names a
-// phase LEGION_WORKFLOW_PHASES does not hold (phase.All, watchPhaseWords).
+// retro ends.
+// After them an issue admitted after the boot, d, walks the retro beside the merge
+// (walkBesideTheMerge).
+// A person's todo after c's merge starts c's next change at generation 2 with its approved gate kept.
+// Admission promotes it straight to planning without another register_gate.
+// That change walks the retro beside the merge too.
+// Each run's record says which line it walked (runWalked), and no answer of the daemon's state names
+// a phase LEGION_WORKFLOW_PHASES does not hold (phase.All, watchPhaseWords).
 func TestARunOfTheReleaseBeforeKeepsTheRetroBeforeTheMerge(t *testing.T) {
 	t.Parallel()
 	r := newRetroLineRig(t)
@@ -104,7 +110,7 @@ func TestARunOfTheReleaseBeforeKeepsTheRetroBeforeTheMerge(t *testing.T) {
 	r.walkBesideTheMerge(d, rating, nil)
 
 	r.on(r.c.key)
-	implementers := r.nextRun(r.c, r.number+2)
+	implementers := r.nextChange(r.c, r.number+2)
 	r.walkBesideTheMerge(r.c.key, rating, func() { r.comesBack(r.c, claim.RoleImplementer, implementers) })
 
 	for _, run := range []struct {
@@ -284,18 +290,29 @@ func (r *retroLineRig) admitted(title string, number int) string {
 	return created.Key
 }
 
-// nextRun is a person setting issue, done after its merge, todo once its linger has closed its
-// tree: the daemon re-admits it at generation 2 and resumes its architect in its session
-// (comesBack), whose register_gate opens its gate again (openGate), and the run, one of this
-// release, starts at planning on pull request number, which GitHub lists open, updated after the
-// re-admission cleared the pull request of the run before. It answers how many launches the
-// implementer's claim had before the run, which the planner's pass relaunches.
-func (r *retroLineRig) nextRun(issue *inFlightIssue, number int) int {
-	r.t.Helper()
+// nextChange is a person's todo on issue, done after its merge, once its linger has closed its tree.
+// The request starts its one next change at generation 2 with its approved spec and version kept.
+// Admission promotes it straight to planning and resumes its architect in its session (comesBack).
+// The change walks the retro beside the merge without another register_gate.
+// It runs on pull request number, which GitHub lists open on the same branch after the change's
+// clear of the merged pull request of the run before.
+// It answers how many launches the implementer's claim had before the change, which the planner's
+// pass relaunches.
+func (r *retroLineRig) nextChange(issue *inFlightIssue, number int) int {
+	t := r.t
+	t.Helper()
 	r.waitLingerEnded(1)
 	architects, implementers := len(launchesOf(r.rt, r.tokenOf(issue.key, claim.RoleArchitect))), len(launchesOf(r.rt, r.tokenOf(issue.key, claim.RoleImplementer)))
 	r.todoAgain()
-	r.waitStands(issue.key, 2, phase.Admitted)
+	r.waitStands(issue.key, 2, phase.Planning)
+	if row := recordOf(t, r.st.Pool(), r.records, issue.key); row.Generation != 2 || row.NextChange != 2 || row.NextChanges != 1 {
+		t.Fatalf("%s stands at generation %d with next change %d of %d started, want generation 2, its first next change",
+			issue.key, row.Generation, row.NextChange, row.NextChanges)
+	}
+	if gate := r.issue(issue.key).DesignGate; gate == nil || gate.ArtifactID != r.specs[issue.key] || gate.CurrentVersion != 1 ||
+		gate.ApprovedVersion == nil || *gate.ApprovedVersion != 1 {
+		t.Fatalf("%s's design gate = %+v, want version 1 of %s kept approved", issue.key, gate, r.specs[issue.key])
+	}
 	r.comesBack(issue, claim.RoleArchitect, architects)
 	r.onTodaysLine(false)
 	r.number = number
@@ -304,9 +321,8 @@ func (r *retroLineRig) nextRun(issue *inFlightIssue, number int) int {
 			r.issues[place].number = number
 		}
 	}
-	// GitHub dates an update to the second, and the re-admission's clear is before now.
+	// GitHub dates an update to the second, and the change's clear is before now.
 	r.github.openAt("legion/"+issue.key, number, time.Now().Add(time.Second))
-	r.openGate(issue.key)
 	return implementers
 }
 

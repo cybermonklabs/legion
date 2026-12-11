@@ -83,6 +83,11 @@ func (d *claimReleaseDispatch) ReleaseClaim(_ context.Context, key string) error
 	return d.answer(len(d.released) - 1)
 }
 
+// SetStatusAtKeyed is this stand-in's own SetStatusAt too, for the same reason SetStatusAt is.
+func (d *claimReleaseDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
 // SetStatusAt is the write the outbox's status row makes in this release (record.StatusWrite's
 // fence). Without it the embedded stand-in's own SetStatusAt would take the write, and this
 // stand-in's statusWrites would show none.

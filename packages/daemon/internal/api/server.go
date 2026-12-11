@@ -228,7 +228,8 @@ type Options struct {
 	// Pool is the daemon's guarded pool: the routes open their transactions on it, and a route
 	// that asks it for a second connection while it holds one is refused at that call
 	// (store.ErrNestedAcquire), which is why every route's context is marked where the mux is
-	// built (NewServer).
+	// built (NewServer). It also carries this daemon's in-flight own writes, shared by the API,
+	// outbox and fact handling.
 	Pool     *store.Pool
 	Handlers []intake.Handler
 	// PrepareRepository readies what the workflow reads in memory of a Dispatch issue's repository

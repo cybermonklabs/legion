@@ -107,7 +107,7 @@ var legionCommands = [][]string{
 	{"probe-boot"},
 	{"controller"}, {"controller", "start"},
 	{"intake"}, {"intake", "replay"}, {"intake", "discard"},
-	{"merge-history-report"},
+	{"merge-history-report"}, {"reopened-report"},
 	{"tree-waits"},
 }
 

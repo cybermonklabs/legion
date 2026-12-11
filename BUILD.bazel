@@ -773,6 +773,7 @@ filegroup(
         "//packages/daemon/internal/record:all_files",
         "//packages/daemon/internal/redact:all_files",
         "//packages/daemon/internal/registry:all_files",
+        "//packages/daemon/internal/reopenreport:all_files",
         "//packages/daemon/internal/repocache:all_files",
         "//packages/daemon/internal/repocache/fakegcs:all_files",
         "//packages/daemon/internal/repocache/fakegcs/cmd/fakegcs:all_files",

@@ -193,7 +193,8 @@ func startTheNextChange(t *testing.T, h *harness, handlers []intake.Handler) {
 		if issue == nil {
 			return fmt.Errorf("%s is not recorded", statusRoot)
 		}
-		return engine.StartNextChange(ctx, tx, *issue, nil, workflow.ChangeInPlace(*issue))
+		_, err = engine.StartNextChange(ctx, tx, *issue, nil, workflow.ChangeInPlace(*issue))
+		return err
 	}); err != nil {
 		t.Fatalf("start the next change of %s: %v", statusRoot, err)
 	}

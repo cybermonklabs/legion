@@ -93,10 +93,12 @@ func (m *memoryController) RegisterController(_ context.Context, _ string, gener
 
 // statusWrites is Dispatch as the issue status route reaches it: every status it was asked to
 // set, as `<issue>=<status>`, and in sequences the sequence of the reading each of those writes
-// was fenced on, in the same order. An issue standsAt placed at a last_seq refuses a write fenced
-// on any other sequence with ISSUE_CHANGED and keeps none of it, as Dispatch does. Any other
-// Dispatch call is a test failure: a read-back fails t (IssueEvent), and every other call panics
-// on the embedded nil Client.
+// was fenced on, in the same order. Each issue stands at a last_seq (standsAt; the issues these
+// tests write start where statusWritesAtTheirReadings places them), the sequence a read answers,
+// and a write fenced on any other sequence is refused ISSUE_CHANGED and keeps none of it, as
+// Dispatch does. An issue placed nowhere is one Dispatch does not have. Any other Dispatch call is
+// a test failure: a read-back fails t (IssueEvent), and every other call panics on the embedded
+// nil Client.
 type statusWrites struct {
 	dispatch.Client
 	mu        sync.Mutex
@@ -110,6 +112,12 @@ func (s *statusWrites) IssueEvent(_ context.Context, key string, id int64) (json
 	return dispatchtest.NoStoredEvents(s.t, "statusWrites", key, id)
 }
 
+// statusWritesAtTheirReadings is the Dispatch every controller daemon of these tests starts with:
+// LEGSMOKE-3 at last_seq 5 and DEMO-1 at last_seq 3, the sequences the operator read each at.
+func statusWritesAtTheirReadings(t testing.TB) *statusWrites {
+	return &statusWrites{t: t, lastSeq: map[string]int64{"LEGSMOKE-3": 5, "DEMO-1": 3}}
+}
+
 // standsAt has Dispatch hold issue at lastSeq from here on.
 func (s *statusWrites) standsAt(issue string, lastSeq int64) {
 	s.mu.Lock()
@@ -120,10 +128,20 @@ func (s *statusWrites) standsAt(issue string, lastSeq int64) {
 	s.lastSeq[issue] = lastSeq
 }
 
-func (s *statusWrites) SetStatusAt(_ context.Context, reading dispatch.Issue, status string) (dispatch.Issue, error) {
+func (s *statusWrites) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if at, ok := s.lastSeq[reading.Key]; ok && reading.LastSeq != at {
+	at, ok := s.lastSeq[key]
+	if !ok {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "issue not found"}
+	}
+	return dispatch.Issue{Key: key, LastSeq: at}, nil
+}
+
+func (s *statusWrites) SetStatusAtKeyed(_ context.Context, reading dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if at := s.lastSeq[reading.Key]; reading.LastSeq != at {
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "the issue changed since the sequence you read"}
 	}
 	s.writes = append(s.writes, reading.Key+"="+status)
@@ -280,7 +298,7 @@ func (fixedStateSource) Claim(context.Context, pgx.Tx, legionclaim.Token) (super
 // and Dispatch, on a loopback port, with every request that reached it recorded.
 func newControllerDaemonWithOptions(t *testing.T, opts controllerDaemonOptions) *controllerDaemon {
 	t.Helper()
-	d := &controllerDaemon{t: t, controller: &memoryController{}, dispatch: &statusWrites{t: t}}
+	d := &controllerDaemon{t: t, controller: &memoryController{}, dispatch: statusWritesAtTheirReadings(t)}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Project: controllerProject, OperatorToken: controllerOperatorToken, Controller: d.controller,
 		Steps: opts.steps, WatchedWorkflows: opts.watched, Dispatch: d.dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),

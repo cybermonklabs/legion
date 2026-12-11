@@ -262,6 +262,9 @@ func (d *blockingDispatch) ListChildren(context.Context, string) ([]dispatch.Iss
 func (d *blockingDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return d.issue, nil
 }
+func (d *blockingDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
 func (d *blockingDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	d.writes++
@@ -488,6 +491,9 @@ func (d *refusingDispatch) IssueRow(_ context.Context, key string) (dispatch.Iss
 	d.reads++
 	return dispatch.Issue{Key: key, Status: d.status}, nil
 }
+func (d *refusingDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
 func (d *refusingDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
 	if refusal, refused := d.refuse[status]; refused {
 		return dispatch.Issue{}, fmt.Errorf("set Dispatch status %s: %w", status, refusal)
@@ -574,6 +580,9 @@ func (d *boardDispatch) ListChildren(context.Context, string) ([]dispatch.IssueS
 }
 func (d *boardDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	return dispatch.Issue{Key: key, Status: d.status}, nil
+}
+func (d *boardDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 func (d *boardDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
 	if d.failures > 0 {
@@ -1103,6 +1112,10 @@ type refusedOnceDispatch struct {
 	reread   dispatch.Issue
 	refusals int
 	at       int64
+}
+
+func (d *refusedOnceDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 
 func (d *refusedOnceDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {

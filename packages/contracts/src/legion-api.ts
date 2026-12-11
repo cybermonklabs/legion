@@ -3294,10 +3294,23 @@ export const LegionHandoffCompleteRequest = z
 
 /** `api.IssueStatusRequest`, the controller's explicit board-status write. `expectedSequence` is
  * the Dispatch `last_seq` of the caller's reading of the issue, the reading the status was decided
- * on, and the daemon writes the status at that sequence. It answers `409 ISSUE_CHANGED`, writing
- * nothing, when the issue changed in Dispatch since that reading, and refuses an issue of another
- * Dispatch project before any write (`403 ISSUE_OF_ANOTHER_PROJECT`). A request with no
- * `expectedSequence`, or one below 1, is refused `400 MISSING_FIELD`. */
+ * on, and the daemon writes the status at that sequence. It answers `409 ISSUE_CHANGED` when the
+ * issue changed in Dispatch since that reading: writing nothing where the daemon knows the write
+ * did not land, and as a write that may have landed where Dispatch's answer left it unsettled
+ * (below), so a `409 ISSUE_CHANGED` does not always mean that nothing was written. It refuses an
+ * issue of another Dispatch project before any write (`403 ISSUE_OF_ANOTHER_PROJECT`). A request
+ * with no `expectedSequence`, or one below 1, is refused `400 MISSING_FIELD`. It answers
+ * `500 RECORD_UNAVAILABLE`, writing nothing, where the daemon could not record who asked for the
+ * write before it, and a `502` with the read's code, or `DISPATCH_FAILED` where it names none,
+ * writing nothing, where its read of the issue before the write fails. Every answer that leaves
+ * the write unsettled, a lost answer among them, is answered as a write that may have landed: with
+ * Dispatch's code, or `DISPATCH_FAILED` where it names none, `409` for an `ISSUE_CHANGED` and
+ * `502` otherwise, in a text that says the write may have landed and tells the caller to read the
+ * issue again before deciding again. Among them are the `502`s that carry Dispatch's own code where
+ * Dispatch answered the write under its key with one: `KEY_IN_FLIGHT` while an earlier request
+ * under the key still runs, `KEY_REUSED` where the key names another request, and `KEY_COMMITTED`
+ * where an earlier request under the key committed, which does not show whether the status was
+ * written. */
 export const LegionIssueStatusRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
@@ -3437,7 +3450,14 @@ export const LegionGateRegisterRequest = z.strictObject({
   reason: nonEmptyString.optional(),
 });
 
-/** `api.WaveReleaseRequest`, the architect's selected child issues. */
+/** `api.WaveReleaseRequest`, the architect's selected child issues. Its write of `todo` on a child
+ * answers as `LegionIssueStatusRequest`'s does where it is not made or not known to be made:
+ * `500 RECORD_UNAVAILABLE`, writing nothing, where it is not made, and, where Dispatch's answer
+ * leaves it unsettled, so that it may have landed, Dispatch's code, or `DISPATCH_FAILED` where it
+ * names none: `409 ISSUE_CHANGED` for an `ISSUE_CHANGED`, so that `409` does not always mean that
+ * nothing was written, and a `502` otherwise, `KEY_IN_FLIGHT`, `KEY_REUSED` and `KEY_COMMITTED`
+ * among them. Such an answer says the write may have landed, names each child the request wrote
+ * `todo` before it, and tells the architect to read the child again before deciding again. */
 export const LegionWaveReleaseRequest = z.strictObject({
   grantId: nonEmptyString,
   issues: z.array(nonEmptyString),
@@ -3537,7 +3557,13 @@ export const LegionRootCloseRequest = z.strictObject({
 
 /** `api.ChildRequest`, an architect's rerun_child of one issue it owns: any child of its tree for
  * the tree root's architect, and only an issue under its own issue for a child's own architect
- * (`ISSUE_NOT_OWNED` otherwise). */
+ * (`ISSUE_NOT_OWNED` otherwise). Its write of `todo` answers as `LegionIssueStatusRequest`'s does
+ * where it is not made or not known to be made: `500 RECORD_UNAVAILABLE`, writing nothing, where
+ * it is not made, and, where Dispatch's answer leaves it unsettled, so that it may have landed,
+ * Dispatch's code, or `DISPATCH_FAILED` where it names none: `409 ISSUE_CHANGED` for an
+ * `ISSUE_CHANGED`, so that `409` does not always mean that nothing was written, and a `502`
+ * otherwise, `KEY_IN_FLIGHT`, `KEY_REUSED` and `KEY_COMMITTED` among them. Such an answer says the
+ * write may have landed and tells the architect to read the child again before deciding again. */
 export const LegionChildRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

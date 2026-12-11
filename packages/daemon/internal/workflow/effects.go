@@ -826,13 +826,15 @@ func (e *Engine) startStandingStep(ctx context.Context, tx pgx.Tx, s TaskScope) 
 // The claim's state is read in the transaction, and no row carries a mark that asks for the
 // revive: an older daemon's strict decoder refuses an outbox row with a field it does not know
 // (record.DecodeOutboxPayload), and a row it refuses fails every read of its role's runs
-// (record.Store.RoleRuns), each admission pass of the issue among them. So the start is the plain
-// one (childArchitectStart), with no phase, task, entry, slot mark or kept decisions. The read is
-// stable: a failed claim stays failed until something starts it, and a start already queued with
-// no phase or with the phase issue now stands in is that start (architectStartQueued) — the one
-// the child's first phase start queues whatever the claim's state (gateOpened), or an earlier
-// phase start's the outbox has not run yet — so no second start is queued beside it. An issue
-// whose key makes no claim token has no claim to revive (ownArchitectRun).
+// (record.Store.RoleRuns), each admission pass of the issue among them. So the start is a child's
+// architect's own (childArchitectStart), with no phase, entry, slot mark or kept decisions, and
+// with a task only where the child's open next change carries a request for new work: the
+// request's (requestedTask). The read is stable: a failed claim stays failed until something
+// starts it, and a start already queued with no phase or with the phase issue now stands in is
+// that start (architectStartQueued) — the one the child's first phase start queues whatever the
+// claim's state (gateOpened), or an earlier phase start's the outbox has not run yet — so no
+// second start is queued beside it. An issue whose key makes no claim token has no claim to
+// revive (ownArchitectRun).
 func (e *Engine) reviveArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	run, child, err := e.ownArchitectRun(ctx, tx, issue)
 	if err != nil || !child {
@@ -844,7 +846,11 @@ func (e *Engine) reviveArchitect(ctx context.Context, tx pgx.Tx, issue record.Is
 	if architectStartQueued(run, issue.Phase) {
 		return nil
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, childArchitectStart(issue)); err != nil {
+	start, err := e.childArchitectStart(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a child's phase start starts its failed architect again", "issue", issue.Key, "tree", issue.Tree, "phase", issue.Phase)
@@ -882,9 +888,8 @@ func architectStartQueued(run record.RoleRun, current phase.Phase) bool {
 	return queuedStartActs(run, 0, "") || queuedStartActs(run, 0, current)
 }
 
-// childArchitectStart is the plain start of issue's own architect, with no phase, task, entry, slot
-// mark or kept decisions: its catch-up at its launch's ready is its first instruction
-// (claimReady). A child's first phase start queues it (gateOpened), and so does its next phase
+// childArchitectStart is the start of issue's own architect, with no phase, entry, slot mark or
+// kept decisions. A child's first phase start queues it (gateOpened), and so does its next phase
 // start while the claim has failed (reviveArchitect). The restart of a failed owner at its
 // acceptance queues it too, a root's architect among them (restartFailedOwner): that start is
 // the claim's retry, and the root's catch-up at the ready tells it its acceptance. A root
@@ -897,9 +902,24 @@ func architectStartQueued(run record.RoleRun, current phase.Phase) bool {
 // that reaches the claim resets the hour of the claim's failed launches: the claim takes it there
 // whatever its state, a running claim's included (supervise.Machine.TakeReadmission), so these
 // later starts of the workflow's leave the failures counted since.
-func childArchitectStart(issue record.Issue) record.SuperviseRequest {
-	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: issue.GenerationOf("start", claim.RoleArchitect),
+//
+// Every start through this function, the restart at acceptance included, carries the request's
+// instruction as its task (D17, requestedTask) while the issue's open next change carries a
+// request for new work, read in the caller's transaction (changeCarriesRequest). That task names
+// none of the change's reasons: the first start of the change's phase names each. Otherwise the
+// start carries no task, and its catch-up at its launch's ready is its first instruction
+// (claimReady).
+func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.SuperviseRequest, error) {
+	requested, err := changeCarriesRequest(ctx, tx, e.store, issue)
+	if err != nil {
+		return record.SuperviseRequest{}, err
+	}
+	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: issue.GenerationOf("start", claim.RoleArchitect),
 		Readmission: issue.Readmitted()}
+	if requested {
+		start.Task = requestedTask(issue)
+	}
+	return start, nil
 }
 
 // restart starts the phase worker of a phase entry the issue never left: the architect's or the

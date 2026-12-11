@@ -2678,12 +2678,39 @@ func (w *workflowRuntime) prepareObserved(ctx context.Context, issue intake.Disp
 
 // prepareIssue is prepareRepository, preparing an admission event from Dispatch's current view, and
 // reading other roots' chains again, only when observe is set: release_children's child is that
-// view already.
+// view already. It first applies, in order, the Dispatch events of an earlier status write a
+// caller asked for that the event would pass over (catchUpOwnWrites), so the event comes after
+// them as it did in Dispatch.
 func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, observe bool) (intake.DispatchIssue, error) {
-	recorded, err := w.recordOf(ctx, issue.Key)
-	if err != nil {
-		return issue, err
+	var recorded *record.Issue
+	var pending *intake.OwnWritePending
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if recorded, err = w.records.Issue(ctx, tx, issue.Key); err != nil {
+			return err
+		}
+		pending, err = intake.PendingOwnWrite(ctx, tx, w.pool.InFlight(), issue)
+		return err
+	}); err != nil {
+		return issue, fmt.Errorf("read the record of %s: %w", issue.Key, err)
 	}
+	if pending != nil {
+		if err := w.catchUpOwnWrites(ctx, issue.Key, pending, func(ctx context.Context, tx pgx.Tx) (*intake.OwnWritePending, error) {
+			return intake.PendingOwnWrite(ctx, tx, w.pool.InFlight(), issue)
+		}); err != nil {
+			return issue, err
+		}
+		var err error
+		if recorded, err = w.recordOf(ctx, issue.Key); err != nil {
+			return issue, err
+		}
+	}
+	return w.prepareIssueOn(ctx, issue, recorded, observe)
+}
+
+// prepareIssueOn is prepareIssue's preparation of issue once recorded is its record as it stands.
+func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (intake.DispatchIssue, error) {
+	var err error
 	if recorded != nil {
 		prepared, owesFollow := w.prepareRecorded(ctx, issue, recorded, false, nil)
 		if owesFollow {

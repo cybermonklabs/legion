@@ -137,15 +137,19 @@ type statusRecorder struct {
 	foreignOpen map[string][]dispatch.ForeignChild
 	acceptances []string
 	// lostAnswer, when set, is the answer of an acceptance write the fake took all the same, as a
-	// write whose answer was lost on its way back (a timeout, a body cut short); and writeBackErr,
+	// write whose answer was lost on its way back (a timeout, a body cut short), and
+	// lostStatusAnswer the same for a keyed status write (SetStatusAtKeyed); and writeBackErr,
 	// when set, is the answer of every write fenced on a sequence that is no acceptance write, an
 	// acceptance's write back.
-	lostAnswer   error
-	writeBackErr error
+	lostAnswer       error
+	lostStatusAnswer error
+	writeBackErr     error
 	// keys is each key the fake's keyed layer holds with its first run's answer, and keyedRuns
-	// how many keyed requests ran (SetAcceptanceStatus).
-	keys      map[string]keyedAnswer
-	keyedRuns int
+	// how many keyed requests ran (SetAcceptanceStatus). statusKeys is the key of every keyed
+	// status write sent (SetStatusAtKeyed), in order, a repeat under a key included.
+	keys       map[string]keyedAnswer
+	keyedRuns  int
+	statusKeys []string
 	// acceptanceCalls is every acceptance write sent, in order, and beforeAcceptance, when set,
 	// is asked of each before the fake's own keyed layer, with how many were sent so far: one it
 	// handles is answered as it says.
@@ -305,6 +309,57 @@ func (r *statusRecorder) SetStatusAt(_ context.Context, reading dispatch.Issue, 
 		return dispatch.Issue{}, err
 	}
 	return r.write(reading.Key, status), nil
+}
+
+// SetStatusAtKeyed is SetStatusAt under key, as Dispatch's keyed layer answers it. A key the fake
+// holds answers its first run's answer again, replayed, and runs nothing. Otherwise the write runs
+// as SetStatusAt runs it, its before act and writeBackErr first; r.err, Dispatch's trouble, answers
+// it unstored, naming nothing back, but for a handler's coded 4xx, which is the key's stored answer;
+// and every answer of a write that ran, ISSUE_CHANGED and a landed write alike, is stored and names
+// the key back.
+func (r *statusRecorder) SetStatusAtKeyed(_ context.Context, reading dispatch.Issue, status, key string) (dispatch.Issue, error) {
+	r.statusKeys = append(r.statusKeys, key)
+	if held, ok := r.keys[key]; ok {
+		var refusal *dispatch.Error
+		if errors.As(held.err, &refusal) {
+			replayed := *refusal
+			replayed.Replayed = true
+			return dispatch.Issue{}, &replayed
+		}
+		return held.issue, nil
+	}
+	r.actBefore(reading.Key)
+	if r.writeBackErr != nil {
+		return dispatch.Issue{}, r.writeBackErr
+	}
+	store := func(written dispatch.Issue, err error) (dispatch.Issue, error) {
+		if r.keys == nil {
+			r.keys = map[string]keyedAnswer{}
+		}
+		var refusal *dispatch.Error
+		if errors.As(err, &refusal) {
+			echoed := *refusal
+			echoed.Echoed = true
+			err = &echoed
+		}
+		r.keys[key] = keyedAnswer{issue: written, err: err}
+		return written, err
+	}
+	if r.err != nil {
+		var refusal *dispatch.Error
+		if errors.As(r.err, &refusal) && refusal.Code != "" && refusal.Status/100 == 4 {
+			return store(dispatch.Issue{}, refusal)
+		}
+		return dispatch.Issue{}, r.err
+	}
+	if err := r.changedSince(reading); err != nil {
+		return store(dispatch.Issue{}, err)
+	}
+	written, err := store(r.write(reading.Key, status), nil)
+	if r.lostStatusAnswer != nil {
+		return dispatch.Issue{}, r.lostStatusAnswer
+	}
+	return written, err
 }
 
 // SetStatusMarked is this fake's own SetStatusAt too: the marked write is a status write.

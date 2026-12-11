@@ -408,11 +408,12 @@ const (
 // the boot's repair of an owner a release before left failed (ownersAcceptanceRepair) call it. The
 // owner's owner-step waits for its claim, and nothing else starts that claim while the issue waits
 // in accepting, so the daemon starts it again at once, in the caller's transaction. The start is
-// the plain one of an issue's own architect (childArchitectStart), which a start already queued
-// stands for (architectStartQueued); it retries the claim with fresh budgets
-// (supervise.RequestRetry), in the session it recorded, or a fresh one where no store holds it any
-// more. The owner is told its acceptance again when it runs again in a session no owner-step of
-// the step's run reached (claimReady's owedOwnersStep and toldThisSession).
+// the one of an issue's own architect (childArchitectStart), with the request's task while the open
+// next change carries one (requestedTask), which a start already queued stands for
+// (architectStartQueued); it retries the claim with fresh budgets (supervise.RequestRetry), in the
+// session it recorded, or a fresh one where no store holds it any more. The owner is told its
+// acceptance again when it runs again in a session no owner-step of the step's run reached
+// (claimReady's owedOwnersStep and toldThisSession).
 //
 // No count of restarts stops it: the claim reaches failed only after supervise's own attempts, so
 // each restart is one more set of those attempts, and whoever is told of each failure stops an
@@ -448,7 +449,11 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if architectStartQueued(run, issue.Phase) {
 		return ownerStartQueued, nil
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, childArchitectStart(issue)); err != nil {
+	start, err := e.childArchitectStart(ctx, tx, issue)
+	if err != nil {
+		return ownerLeft, err
+	}
+	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 		return ownerLeft, err
 	}
 	e.logOnCommit(ctx, "workflow: the owner of an acceptance whose claim failed starts again", "issue", issue.Key, "tree", issue.Tree)

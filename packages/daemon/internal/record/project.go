@@ -150,25 +150,25 @@ func InWorkflow(issue Issue) bool {
 // RunsAgain says whether an issue's work runs again: it is in the workflow (InWorkflow) and not
 // waiting in verifying for the checks of its goal. It is the production check's "runs again": an
 // issue in verifying has merged its work and no role works the wait, so its looks run there, and
-// a look is deferred only while its issue runs again with its check open: a root reopened inside
-// its linger, or a done child set back to todo (workflow's ReenterChild). A next change's start
-// closes the open check as not run (workflow's StartNextChange), so no look waits for a next
-// change. The production check's readers (workflow's check.go, the outbox's checkLookHolds) and a
-// claim's failure (workflow's claimFailed) read it.
+// ordinary looks are deferred while a root reopened inside its linger or a done child set back
+// to todo runs again. A next change closes the earlier run's open check as not run, but may open
+// its own retained-merge reassessment (ProductionCheck.Reassesses) beside its phase work.
+// Readers that admit those looks use that distinction without weakening this predicate.
+// Look cleanup still leaves the running issue's claims and pod alone.
 func RunsAgain(issue Issue) bool {
 	return InWorkflow(issue) && issue.Phase != phase.Verifying
 }
 
 // OnNextChange says whether the generation an issue stands on is a next change of it: one the
-// judge of its close started after its work merged (Issue.NextChange, workflow's
-// StartNextChange), still open. The branch row of such a generation starts from the newest merge
-// of the run it left in the issue's own repository (Issue.NextChangeStart, IssueBranchOf), from
-// none where that run merged nothing there, and while such a merge stands each start of a phase
-// worker moves the working copy to that branch until a start there has run
-// (Issue.BranchStartedGeneration, workflow's started), its first step takes no
-// plan of an earlier generation (workflow's planFirstStep), and neither the hold under an accepted
-// ancestor nor another tree's release takes it (acceptedAncestorHolding, workflow's
-// closedTreesMember).
+// judge of its close started after its work merged, or one a request for new work started once its
+// work merged (Issue.NextChange, workflow's StartNextChange and StartRequestedChange), still open.
+// The branch row of such a generation starts from the newest merge of the run it left in the
+// issue's own repository (Issue.NextChangeStart, IssueBranchOf), from none where that run merged
+// nothing there, and while such a merge stands each start of a phase worker moves the working copy
+// to that branch until a start there has run (Issue.BranchStartedGeneration, workflow's started),
+// its first step takes no plan of an earlier generation (workflow's planFirstStep), and neither the
+// hold under an accepted ancestor nor another tree's release takes it (acceptedAncestorHolding,
+// workflow's closedTreesMember).
 func OnNextChange(issue Issue) bool {
 	return issue.NextChange != 0 && issue.NextChange == issue.Generation
 }
@@ -178,12 +178,12 @@ func OnNextChange(issue Issue) bool {
 //
 // A carry of a check's reason or of a production check's (DefectKindCheck, DefectKindProduction)
 // always holds, whatever generation the issue stands at since. The change that carried such a
-// reason answered it: by its merge, by its end with no pull request on the check's pass or on the
-// production check its end opens (workflow's changeResolved), or, where a re-admission ended it,
-// by the re-run, whose merge the checks read again. A check that fails again is a reason of its
-// own, by its new deciding result (workflow's recordCheckReasons), and the production check of the
-// newest merge answers a production reason. So a carried reason of these kinds is never a reason
-// again.
+// reason answered it: by its corrective merge, by its end with no pull request after a check's
+// pass or a fresh retained-merge production assessment (workflow's changeResolved), or, where a
+// re-admission ended it, by the re-run, whose merge the checks read again. A check that fails
+// again is a reason of its own, by its new deciding result (workflow's recordCheckReasons).
+// A corrective merge gets its own production check and replaces only the retained assessment.
+// Such carried reasons never become reasons again.
 //
 // A reported defect and a request (DefectKindDefect, DefectKindRequest) hold the close until a
 // merged change carries them or a withdrawal ends them, and no read answers them. So a carry of
@@ -2005,16 +2005,16 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 //
 // A member of a tree whose root waits for its promotion takes no first phase before that
 // promotion opens the tree (unopened). Such a root's gate is shut, and the gate's own
-// hold holds the member, but in two cases: a re-admitted root whose tree has no lifecycle open
-// under the workflow, whose gate says nothing until its promotion (ran), and a root another tree
-// handed over with an open gate. A root whose label a person took off
-// while its re-admission still owes its members their return takes no first phase of its own
-// either: nothing hands its tree to the daemon, so the admission pass brings no member back
-// (MembersReturnOwed), and a first phase would start its work ahead of them. A marked root that
-// is still handed over is not held here: the pass brings its members back before the line is
-// judged, and a root that pass passes over for the promotion's hold (admit's heldKeys) is offered
-// its first phase here and stopped by the promotion loop through the same hold, so the candidates
-// behind it keep waiting.
+// hold holds the member, but in three cases: a re-admitted root whose tree has no lifecycle open
+// under the workflow and a root on the next change a request started, which keeps the gate its
+// generation before opened (D17), whose gates say nothing until their promotion (ran), and a root
+// another tree handed over with an open gate. A root whose label a person took off while its
+// members are still owed their return takes no first phase of its own either: nothing hands its
+// tree to the daemon, so the admission pass brings no member back (MembersReturnOwed), and a first
+// phase would start its work ahead of them. A marked root that is still handed over is not held
+// here: the pass brings its members back before the line is judged, and a root that pass passes
+// over for the promotion's hold (admit's heldKeys) is offered its first phase here and stopped by
+// the promotion loop through the same hold, so the candidates behind it keep waiting.
 //
 // A child an unfinished Dispatch issue holds where it stands (LineFacts.Held) waits for that
 // issue, not for a slot: offered one it would take it from an issue that can work, and its own
@@ -2097,13 +2097,18 @@ func queuedRoots(issues []Issue, facts LineFacts) []Issue {
 // The tree's lifecycle does not answer this alone, though it is what says the tree is live
 // (liveRoots): a lifecycle that stands open says the tree once opened, not that this generation
 // of the root is running, and a root whose tree ran and ended queues again with that row still
-// standing until its cleanup confirms. It is read in one case only, which ran states: a
-// re-admitted root whose members are still owed their return. The slot does not answer it
+// standing until its cleanup confirms. It is read in one case only, which ran states: a root
+// whose members are still owed their return. The slot does not answer it
 // either: a root arriving from another tree in a phase that keeps a slot may carry the row it
 // held there while the tree of its own has still to be opened, which Waiting's queued-root loop
 // states at the skip it guards.
+//
+// A root whose request for new work waits for its merge read (Issue.MergeReadWaits) is no queued
+// root either: its record stands at done with the status todo, which the read's apply keys on, and
+// a promotion would open its tree at done on nothing. The read's answer or a person's confirmation
+// places it first (D17).
 func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || ran(issue, lifecycle, gate) {
+	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.MergeReadWaits || ran(issue, lifecycle, gate) {
 		return false
 	}
 	return !issue.AwaitingPerson() && issue.Status == "todo"
@@ -2117,15 +2122,25 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 // while its architect revises the design and its own first phase waits in the line as a member
 // of its tree (LineFirstPhase).
 // A re-admission clears the gate with the rest of the generation, so a tree Legion takes back
-// queues again as a root that never ran, which is what it is.
+// queues again as a root that never ran, which is what it is. A next change keeps the gate (D17),
+// which the paragraph below answers for.
 //
-// The gate says nothing of a root whose re-admission still owes its members their return
-// (Issue.MembersOwed) while its tree's lifecycle is not open under the workflow: its cleanup
-// reserved or confirmed, as after a linger that ended, or no lifecycle at all. Such a tree has
-// nothing open to run in, and only the promotion opens its next epoch, so the root stays queued
-// whatever its gate says, and that promotion brings the members back (dispatch://INFRA-5471). A
-// re-admission inside the linger finds the lifecycle open, and the gate's opening makes that tree
-// run at once (MembersReturnOwed).
+// The gate says nothing of a root whose members are still owed their return (Issue.MembersOwed)
+// in two cases, and the root stays queued whatever its gate says, so that its promotion opens its
+// tree, starts its architect (admit's LineQueuedRoot branch) and brings the members back
+// (admit's returnOwedMembers). One is a tree whose lifecycle is not open under the workflow: its
+// cleanup reserved or confirmed, as after a linger that ended, or no lifecycle at all. Such a
+// tree has nothing open to run in, and only the promotion opens its next epoch
+// (dispatch://INFRA-5471). The other is a root on the next change a request started (OnNextChange,
+// admit's continueChange, the one writer of the mark that leaves a change open: a re-admission
+// ends any), whatever its lifecycle says. That change keeps the gate the generation before it
+// opened, so the gate says nothing of the change's own generation. A request inside the linger,
+// or after its expiry and before a tree_close row reserved the cleanup, finds the lifecycle open
+// and the root's architect suspended by the linger. Read as running, the tree would start the
+// root's first phase and never that architect: only the promotion starts it
+// (workflow's StartPromotedArchitect). A re-admission inside the linger finds the lifecycle open,
+// and the opening of the gate it cleared is its new generation's own, so that opening makes the
+// tree run at once (MembersReturnOwed).
 //
 // The one record that carries a run and has still to run here is a root that has just arrived
 // from another tree with the phase it ran there (Issue.HandedOverFrom): that run belonged to the
@@ -2137,7 +2152,7 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 // it here again and promote it a second time, starting its merger over a merge that has already
 // been made.
 func ran(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	gateSaysRan := gate.EverOpened() && !(issue.MembersOwed && !lifecycle.OpenUnderWorkflow())
+	gateSaysRan := gate.EverOpened() && !(issue.MembersOwed && (!lifecycle.OpenUnderWorkflow() || OnNextChange(issue)))
 	return issue.HandedOverFrom == "" && (issue.CarriesRun() || gateSaysRan)
 }
 

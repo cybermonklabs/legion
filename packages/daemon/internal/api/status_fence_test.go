@@ -42,7 +42,9 @@ type fencedDispatch struct {
 	h *harness
 	// move is a person's move of the issue to status, made between the controller's reading at
 	// sequence 10 and the write: the fake's lands as the write begins (statusRecorder.before), the
-	// wire's before the request, which carries the reading the controller made before it.
+	// wire's as the PATCH arrives, before Dispatch's fence reads it (wireDispatch.before): both
+	// after the route's own read of the issue, and before the write, which carries the reading the
+	// controller made before it.
 	move func(key, status string)
 	// shows is the issue as Dispatch shows it now.
 	shows func(key string) dispatch.Issue
@@ -71,7 +73,7 @@ var fencedRows = []fencedRow{
 	{"the wire", func(t *testing.T) fencedDispatch {
 		wire := newWireDispatch(t, childOfStatusRoot(fencedIssue, "todo", 10))
 		h, _, _ := statusHarnessOver(t, func(*statusRecorder) dispatch.Client { return wire.client() })
-		return fencedDispatch{h: h, move: wire.moved, shows: wire.shows, sent: wire.sentSequences}
+		return fencedDispatch{h: h, move: wire.movedAtWrite, shows: wire.shows, sent: wire.sentSequences}
 	}},
 }
 
@@ -250,13 +252,14 @@ func TestAStatusWriteWithNoSequenceIsRefusedUnfenced(t *testing.T) {
 		name     string
 		route    statusWriteRoute
 		grant    credential.Grant
+		asker    claim.Role
 		sequence int64
 		want     statusCall
 	}{
-		{name: "set_status's write at sequence 0", route: setStatusRoute, grant: credential.Grant{Controller: true, Session: controllerSession},
+		{name: "set_status's write at sequence 0", route: setStatusRoute, grant: credential.Grant{Controller: true, Session: controllerSession}, asker: claim.RoleController,
 			want: statusCall{route: "set_status", issue: statusChild, status: "backlog", caller: "controller session " + controllerSession}},
-		{name: "rerun_child's write at sequence -2", route: rerunChildRoute, grant: credential.Grant{Role: claim.RoleArchitect, Claim: "architect-token"}, sequence: -2,
-			want: statusCall{route: "rerun_child", issue: statusChild, status: "todo", caller: "architect claim architect-token", sequence: -2}},
+		{name: "rerun_child's write at sequence -2", route: rerunChildRoute, grant: credential.Grant{Role: claim.RoleArchitect, Claim: "architect-token"}, asker: claim.RoleArchitect,
+			sequence: -2, want: statusCall{route: "rerun_child", issue: statusChild, status: "todo", caller: "architect claim architect-token", sequence: -2}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			h, _, statuses := statusHarness(t)
@@ -264,7 +267,7 @@ func TestAStatusWriteWithNoSequenceIsRefusedUnfenced(t *testing.T) {
 			shown := statuses.issues[row.want.issue]
 			answer := httptest.NewRecorder()
 			reading := dispatch.Issue{Key: row.want.issue, Status: shown.Status, LastSeq: row.sequence}
-			if _, ok := s.setDispatchStatus(answer, httptest.NewRequest(http.MethodPost, "/", nil), row.route, callerOf(row.grant), reading, row.want.status); ok {
+			if _, ok := s.setDispatchStatus(answer, httptest.NewRequest(http.MethodPost, "/", nil), row.route, callerOf(row.grant), reading, row.want.status, row.asker, ""); ok {
 				t.Fatalf("the writer took the write at sequence %d, want it refused", row.sequence)
 			}
 			unfenced(t, h, statuses, answer, row.want, shown)
@@ -384,6 +387,62 @@ func TestReleaseChildrenOverAMoveAfterItsReadIsRefusedIssueChanged(t *testing.T)
 	})
 }
 
+// A release that wrote its first child before a held row refuses its second child still discloses
+// the first write in its 409. Only the second child has no status request or new intent: the
+// daemon fences its earlier writer without changing its row or asker. The same-wave retry guidance
+// and the accounting of earlier writes are shared with Dispatch's sequence refusal.
+func TestReleaseChildrenDisclosesAnEarlierWriteWhenAHeldChildRefusesTheWave(t *testing.T) {
+	h, statuses := releaseHarness(t, true)
+	statuses.issues[firstReleased] = childOfStatusRoot(firstReleased, "backlog", 6)
+	statuses.issues[secondReleased] = childOfStatusRoot(secondReleased, "backlog", 8)
+	standing := record.OwnWriteAsker{Issue: secondReleased, ReadingSeq: 8, Status: "icebox", Requester: record.RequesterPerson,
+		Person: "operator", Operation: "legion:set_status:" + secondReleased}
+	standingAsker(t, h, standing)
+	before := askerRowsWhole(t, h, secondReleased)
+	architect := newLiveClaim(t, h, releaseRoot, claim.RoleArchitect)
+	recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
+		"grantId": architect.grant(t), "issues": []string{firstReleased, secondReleased},
+	}, nil)
+	text := refused(t, recorder, http.StatusConflict, "ISSUE_CHANGED")
+	if !strings.Contains(text, "wrote "+firstReleased+" todo") || !strings.Contains(text, "those writes stand") {
+		t.Errorf("the refusal says %q, want it to disclose %s's earlier successful write and that it stands", text, firstReleased)
+	}
+	if !strings.Contains(text, "holds "+secondReleased) || !strings.Contains(text, "for "+secondReleased+" at that reading") {
+		t.Errorf("the refusal says %q, want the held reading and no-status-request/no-new-intent statement scoped to %s", text, secondReleased)
+	}
+	if strings.Contains(text, secondReleased+" changed in Dispatch") {
+		t.Errorf("the refusal says %q, but the daemon's held row, not a change in Dispatch, refused %s", text, secondReleased)
+	}
+	if !strings.Contains(text, "release_children again") || !strings.Contains(text, "same wave") {
+		t.Errorf("the refusal says %q, want the release's same-wave retry guidance", text)
+	}
+	if want := []statusWrite{{issue: firstReleased, status: "todo", seq: 6}}; !slices.Equal(statuses.writes, want) || len(statuses.statusKeys) != 1 {
+		t.Fatalf("Dispatch took the writes %+v under keys %q, want only %s's status request", statuses.writes, statuses.statusKeys, firstReleased)
+	}
+	if got := statuses.issues[firstReleased]; got.Status != "todo" || got.LastSeq != 7 {
+		t.Errorf("Dispatch shows %s as %+v, want the first child's successful todo standing at 7", firstReleased, got)
+	}
+	if got := statuses.issues[secondReleased]; got.Status != "backlog" {
+		t.Errorf("Dispatch shows %s as %+v, want its status left at backlog: no status was written to it", secondReleased, got)
+	}
+	if after := askerRowsWhole(t, h, secondReleased); !slices.Equal(after, before) {
+		t.Errorf("the second child's rows after the refusal = %q, want its original asker and operation, %q", after, before)
+	}
+	if want := []string{"PostMessage " + secondReleased}; !slices.Equal(statuses.taken, want) {
+		t.Errorf("Dispatch's other writes = %q, want only the second child's held-write fence, %q", statuses.taken, want)
+	}
+	if got := recordedChild(t, h, secondReleased); got != nil {
+		t.Errorf("the refused child's record = %+v, want none", got)
+	}
+	var requests int
+	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from defects where issue = $1 and kind = 'request'`, secondReleased).Scan(&requests); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 0 {
+		t.Errorf("the refused child has %d request rows, want none", requests)
+	}
+}
+
 // queuedRoot has key queue in admission as a root of its own, as a labelled issue does before a
 // person makes it a child of a live tree: the harness's live tree and another tree's issue at work
 // hold both of admission's slots, so key waits in the line, never started, which is what the
@@ -498,14 +557,17 @@ func TestRerunChildAfterACommentOnTheChildLands(t *testing.T) {
 // a fake's SetStatusAt cannot show: GET /api/v2/issues/<KEY>?exclude=artifacts, the issue row read,
 // answers the issue it holds, and PATCH /api/v1/issues/<KEY> answers 409 ISSUE_CHANGED where the
 // body's expected_sequence is absent or is not the issue's last_seq, and otherwise the issue as the
-// write left it, its sequence moved on by the write's one event. It keeps the expected_sequence each
-// PATCH carried, -1 for one that carried none. It holds its state under its own lock, since its
-// handler runs on the server's goroutines.
+// write left it, its sequence moved on by the write's one event. Every PATCH answer names the
+// request's Idempotency-Key back, as Dispatch's keyed layer does. It keeps the expected_sequence each
+// PATCH carried, -1 for one that carried none, and runs before's move of an issue as a PATCH of it
+// arrives, before its fence. It holds its state under its own lock, since its handler runs on the
+// server's goroutines.
 type wireDispatch struct {
 	server *httptest.Server
 	mu     sync.Mutex
 	issues map[string]dispatch.Issue
 	sent   []int64
+	before map[string]string
 }
 
 func newWireDispatch(t *testing.T, issues ...dispatch.Issue) *wireDispatch {
@@ -536,6 +598,14 @@ func (d *wireDispatch) serve(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		wireAnswer(w, http.StatusOK, wireIssue(issue))
 	case http.MethodPatch:
+		if idempotency := r.Header.Get(dispatch.IdempotencyKeyHeader); idempotency != "" {
+			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotency)
+		}
+		if status, ok := d.before[key]; ok {
+			delete(d.before, key)
+			issue.Status, issue.LastSeq = status, issue.LastSeq+1
+			d.issues[key] = issue
+		}
 		body, err := io.ReadAll(r.Body)
 		var write struct {
 			Status           string `json:"status"`
@@ -583,13 +653,15 @@ func (d *wireDispatch) client() *dispatch.HTTPClient {
 	return dispatch.New(d.server.URL, nil)
 }
 
-// moved is a person's move of key to status: the one event it makes moves the sequence on by one.
-func (d *wireDispatch) moved(key, status string) {
+// movedAtWrite is a person's move of key to status that lands as the next PATCH of key arrives,
+// before Dispatch's fence reads the issue: a move after the route's read and before its write.
+func (d *wireDispatch) movedAtWrite(key, status string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	issue := d.issues[key]
-	issue.Status, issue.LastSeq = status, issue.LastSeq+1
-	d.issues[key] = issue
+	if d.before == nil {
+		d.before = map[string]string{}
+	}
+	d.before[key] = status
 }
 
 // shows is key as this Dispatch holds it now.

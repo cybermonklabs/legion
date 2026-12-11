@@ -1137,11 +1137,15 @@ export function createLegionTool(deps: {
         "The daemon writes each child's status at its own reading of that child, and a release whose child moved in Dispatch " +
         "after that reading is refused at that child (ISSUE_CHANGED, naming it and the children written before it): the " +
         "children written before it stand; read the child again and call the same wave again. " +
+        "An answer to a release can also say that the write of a child may have landed: a 409 ISSUE_CHANGED or a 502. " +
+        "Then read that child again before you decide again. " +
         "A rerun_child of a child of another Dispatch project is refused and writes nothing (ISSUE_OF_ANOTHER_PROJECT): that " +
         "child is another project's. A rerun_child is refused with ISSUE_CHANGED, writing nothing, in two cases. When the child " +
         "moved in Dispatch after the daemon read it: read the child again and call rerun_child again. When Dispatch shows a " +
         "status the daemon has not taken yet (the refusal names both statuses): call rerun_child again once the daemon has " +
         "taken that move; the same call is refused this way while Dispatch's status and the daemon's record differ. " +
+        "An answer to a rerun_child can also say that the write may have landed: a 409 ISSUE_CHANGED or a 502. " +
+        "Then read the child again before you decide again. " +
         "The controller's read_state with no field returns a summary of the daemon's whole state — the project, the pause " +
         "that stands or the last one ended, admission, how many wakes the daemon's pacing holds and when the next is due, how " +
         "many give-ups each intake consumer has open and the newest stream sequence among them, each " +
@@ -1155,7 +1159,9 @@ export function createLegionTool(deps: {
         "that read fails, the issue's last_seq in dispatch api --path '/api/v1/issues?project=<PROJECT>'. The daemon writes the " +
         "status at that sequence, and refuses it, writing nothing, when that sequence is not the issue's last_seq: the issue " +
         "changed after your reading, or the number is not one of the issue's (ISSUE_CHANGED). Read the issue again, decide " +
-        "again, and call with the new last_seq. After three ISSUE_CHANGED answers " +
+        "again, and call with the new last_seq. " +
+        "An answer to a set_status can also say that the write may have landed: a 409 ISSUE_CHANGED or a 502. " +
+        "Then read the issue again before you decide again. After three ISSUE_CHANGED answers " +
         "for one issue in one turn, leave the issue to the next wake and say so in your reply. The daemon refuses an issue of " +
         "another Dispatch project before any write (ISSUE_OF_ANOTHER_PROJECT). " +
         "With set_status, the controller moves an issue to backlog or icebox only when a person asked for that move, or when the work is done, folded into another issue or no longer needed, and cites that reason in a comment on the issue. " +

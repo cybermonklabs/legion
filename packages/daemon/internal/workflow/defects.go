@@ -136,11 +136,16 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 // record.RequesterPerson) is refused DEFECT_REQUEST_OF_A_PERSON: only that person ends it with no
 // pull request, by setting the issue done. Otherwise the defect ends with the reason, and the
 // stored wait names the withdrawal once, in the version close-wait.md writes for it; in verifying
-// that is the close's own judgement (judgeCloseNoting), since a withdrawal is an event the close is
-// judged on again. That judgement reads the newest read, which the withdrawn reason held, and the
-// production check opens only at a read with no reason waiting (openCheckAtRead), so a withdrawal
-// in verifying also asks for a read of the checks now: without it the withdrawal of the last
-// defect left the issue waiting for whatever event read its checks next.
+// that is the close's own judgement (judgeCloseNoting), and on an open next change the change's
+// (judgeOpenChange), since a withdrawal is an event each is judged on again. That judgement reads
+// the newest read of the checks, which came before the withdrawal: the production check opens only
+// when a read lands with no reason waiting (openCheckAtRead, which closeChecksRead alone runs), and
+// the change ends with no pull request only at a fresh read (changeResolved). So where the checks
+// are judged (checksJudged), the withdrawal also asks for a read of them now (askCloseRead), whose
+// landing judges the close or the change again (closeChecksRead), and the withdrawal of the last
+// reason waits for no other event. On an issue at done the withdrawal asks for no read and judges
+// no change (worksOpenChange); where the issue holds a stored wait, that wait names the withdrawal
+// among its withdrawals (waitNamesDefects).
 func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.DefectWithdrawal) (intake.Result, error) {
 	issue, refusal, err := e.defectIssue(ctx, tx, fact.Issue, "this withdrawal changed nothing")
 	if err != nil || refusal != nil {
@@ -173,7 +178,7 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 		return intake.Result{Defect: &intake.DefectAnswer{Defect: defect.ID, State: intake.DefectWithdrawn}}, nil
 	case defect.Kind == record.DefectKindRequest && defect.Role == record.RequesterPerson:
 		return refused("DEFECT_REQUEST_OF_A_PERSON", fmt.Sprintf(
-			"defect %d of %s is a person's request for new work. Only that person ends it with no pull request, so ask them to set %s to done. This withdrawal changed nothing.",
+			"Request %d of %s is a person's request for new work. Only that person ends it with no pull request, so ask them to set %s to done. This withdrawal changed nothing.",
 			defect.ID, issue.Key, issue.Key)), nil
 	}
 	now := e.now()
@@ -185,12 +190,12 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 	if !ended {
 		return intake.Result{}, fmt.Errorf("withdraw defect %d of %s: the record read it open and ended none", defect.ID, issue.Key)
 	}
-	if err := e.waitNamesDefects(ctx, tx, issue, []record.WaitWithdrawal{{ID: defect.ID, Text: defect.Text, Reason: reason, At: now}}); err != nil {
+	if err := e.waitNamesDefects(ctx, tx, issue, []record.WaitWithdrawal{{ID: defect.ID, Kind: defect.Kind, Text: defect.Text, Reason: reason, At: now}}); err != nil {
 		return intake.Result{}, err
 	}
 	if after, err := e.store.Issue(ctx, tx, issue.Key); err != nil {
 		return intake.Result{}, err
-	} else if after != nil && after.Phase == phase.Verifying {
+	} else if after != nil && checksJudged(*after) {
 		if err := e.askCloseRead(ctx, tx, *after); err != nil {
 			return intake.Result{}, err
 		}
@@ -260,14 +265,17 @@ func (e *Engine) ownsBySignOff(ctx context.Context, tx pgx.Tx, architect claim.T
 // defects with every other term. Before the merge, in retro or merging or held from either, it
 // replaces the stored wait's defects alone, keeping whatever an earlier entry into verifying left:
 // nothing else of the close is read before the merge. Elsewhere it writes nothing, unless the
-// issue holds a stored wait already, which then stops naming a withdrawn defect.
+// issue holds a stored wait already, an issue at done with its change still open included
+// (worksOpenChange): that wait then names a withdrawn defect among its withdrawals, no longer among
+// the defects it waits for.
 func (e *Engine) waitNamesDefects(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
 	if issue.Phase == phase.Verifying {
 		return e.judgeCloseNoting(ctx, tx, issue, withdrawn)
 	}
 	// An open next change ends with no pull request once each reason it carries is resolved, a
-	// reported defect by its withdrawal, so a report or a withdrawal judges the change (D7).
-	if record.OnNextChange(issue) {
+	// reported defect by its withdrawal, so a report or a withdrawal judges the change it works
+	// (D7).
+	if worksOpenChange(issue) {
 		return e.judgeOpenChange(ctx, tx, issue, withdrawn)
 	}
 	if !record.StandsIn(issue, phase.Retro, phase.Merging) && len(issue.CloseWait) == 0 {

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The tests of the event of a next change's own todo write (record.NextChangeStatusRow) with the
@@ -395,25 +394,6 @@ func routeTodo(seq int64, requester claim.Role) intake.DispatchIssue {
 	return fact
 }
 
-// reentered is what main gives a todo that re-enters the child under its running root at
-// generation 3 by a fact at sequence 4, and admission's pass that promotes it at once into planning
-// again: the child at generation 3 with no change and no count of changes, in planning with
-// in_progress, Dispatch's todo at 4, readmitted as readmitted says, and the rows the re-entry and
-// the start queue.
-func reentered(readmitted string) changeMoveOutcome {
-	return changeMoveOutcome{generation: 3, phase: phase.Planning, status: "in_progress", shown: "todo", seq: 4, tree: ncwRoot, readmitted: readmitted,
-		queued: []string{
-			ncwChild + " design_gates_publish",
-			noticeRow(ncwChild, workflow.ChildReenteredNotice(ncwChild, ncwRoot)),
-			ncwChild + " issue_branch",
-			superviseRow(ncwChild, "start", claim.RoleArchitect, "", 3, false),
-			statusRow(ncwChild, record.OrdinaryStatusWrite("in_progress", "todo", "")),
-			ncwChild + " plan_record",
-			superviseRow(ncwChild, "start", claim.RolePlanner, phase.Planning, 3, true),
-			noticeRow(ncwChild, workflow.ChildStartedNotice(ncwChild, ncwRoot, phase.Planning, nil)),
-		}}
-}
-
 // readmittedRoot is what main gives a todo that re-admits key at generation 3 by its event at seq,
 // as a root of its own tree, which admission's pass promotes at once: admitted on its slot with
 // in_progress, its architect started with its task, the change and its earlier suspends as before
@@ -428,23 +408,83 @@ func readmittedRoot(key string, seq int64, suspended ...string) changeMoveOutcom
 		)}
 }
 
-// Every other todo of an issue on its next change acts as it does on main, whether or not the store
+// keptChange is what a todo at seq gives a child whose next change runs in its live tree (the
+// workflow's keepNextChange, in ReenterChild). before is the child's outcome before the todo. The
+// child stands as it stood: at its generation, on its change, in its phase and its tree, with its
+// re-admission. Dispatch's todo at seq is recorded, and the one row queued writes the change's
+// status back over the todo. No re-entry notice, start or new generation is queued.
+func keptChange(key string, before changeMoveOutcome, seq int64) changeMoveOutcome {
+	kept := before
+	kept.shown, kept.seq = "todo", seq
+	kept.queued = []string{statusRow(key, record.ReassertStatusWrite(before.status, "todo", seq))}
+	return kept
+}
+
+// requestedChange is what a todo at seq gives key, a root whose work merged that a person parked
+// while its next change 2 was open: the todo is a request for new work on a closed issue whose work
+// merged, so it starts one next change of the root, its second, at generation 3, and no new run of
+// its tree (the workflow's RouteRequest and StartRequestedChange, from admission's door). The
+// change carries the request as its reason request, which names a person as who asked and no
+// person by name, since the event names no actor (the workflow's RequestOf). Its approved design is
+// kept, so admission's pass promotes it at once into planning with in_progress: the next-change
+// notice tells the architect, the architect starts on the tree's run 1 with the request's task, the
+// planner starts on the change, and the move out of admitted is told with no role.
+func requestedChange(key string, seq, request int64) changeMoveOutcome {
+	reason := fmt.Sprintf("The next change of %s started as generation 3, on its own branch with its approved design kept. It carries these reasons:\n"+
+		"- %d (request) person set %s to todo (issue.updated, Dispatch sequence %d)\nIt waits in the admission line for a slot.\n", key, request, key, seq) +
+		"This issue's work merged, and a request for new work started this change. " +
+		"Read what the request asks: the comment that begins `Reopened after an early close:`, or else the reason that whoever asked wrote on the issue. " +
+		"Before this change ends, write that work as checks of the Verification document that run after the merge. " +
+		"A request of the controller or of an architect ends with no pull request when you withdraw it with evidence that the work is done. " +
+		"A request of a person ends with no pull request only when that person sets the issue to `done`, so ask them. " +
+		"This change's first phase does not wait for that edit."
+	return changeMoveOutcome{generation: 3, nextChange: 3, changes: 2, phase: phase.Planning, status: "in_progress", shown: "todo", seq: seq, tree: key,
+		readmitted: "0@0", queued: []string{
+			noticeRow(key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect, Reason: reason}),
+			statusRow(key, record.OrdinaryStatusWrite("in_progress", "todo", "")),
+			key + " issue_branch",
+			superviseRow(key, "start", claim.RoleArchitect, "", 1, true),
+			key + " issue_branch",
+			key + " plan_record",
+			superviseRow(key, "start", claim.RolePlanner, phase.Planning, 3, true),
+			noticeRow(key, record.Notice{Kind: "phase-finished"}),
+		}}
+}
+
+// phases is key's phase rows (record.Store.Phases): a run that entered a phase again holds one
+// more.
+func (r *ncwRig) phases(key string) []record.PhaseRow {
+	r.t.Helper()
+	var rows []record.PhaseRow
+	inTx(r.t, r.pool, func(tx pgx.Tx) {
+		var err error
+		if rows, err = record.NewStore().Phases(context.Background(), tx, key); err != nil {
+			r.t.Fatalf("read the phase rows of %s: %v", key, err)
+		}
+	})
+	return rows
+}
+
+// Every other todo of an issue on its next change takes its own path, whether or not the store
 // keeps an open identity of the change's own todo write: none of them carries a write id, so the
-// workflow takes each down its own path. Each move runs twice, with no identity and with one, and
-// gives main's result by value, which the comments name:
+// workflow takes each down the path a todo with no write id takes. Each move runs twice, with no
+// identity and with one, and gives its result by value, which the comments name:
 //
-//   - a person's todo after admission's promotion re-enters the child at generation 3;
+//   - a person's todo after admission's promotion asks for the work the child's running change does
+//     already, so the child keeps that change (keptChange): its generation, its change, its phase,
+//     its status, its hold, its gates and its phase rows, with one write of its status back over
+//     the todo and no re-entry;
 //   - the controller's set_status todo and an architect's rerun_child, each with the route's own
-//     fact before its event and with its event before the route's fact: whichever comes first
-//     re-enters the child at generation 3, and the other finds its sequence applied. An event that
-//     comes first names no requester, so the re-entry is a re-admission, as main's is; rerun_child's
-//     own fact names its architect, whose re-run is none;
+//     fact before its event and with its event before the route's fact: whichever comes first keeps
+//     the change as the person's todo does, and the other finds its sequence applied;
 //   - the hand-over of the child of a closed tree (record.HandOverStatusWrite), with its fence,
 //     while the change's own todo row has not finished: the child is re-admitted as a root of its
-//     own at generation 3;
-//   - a person's hand-over (record.PersonHandoverStatusWrite) of a root a person parked on its next
-//     change, which dropped the change's todo row after its identity was kept, as a row dropped
-//     mid-send leaves it: the root is re-admitted at generation 3.
+//     own at generation 3, as on main;
+//   - a person's hand-over (record.PersonHandoverStatusWrite) of a root whose work merged, which a
+//     person parked on its next change, which dropped the change's todo row after its identity was
+//     kept, as a row dropped mid-send leaves it: the hand-over's todo is a request for new work on a
+//     closed issue whose work merged, so it starts the root's next change 3, its second, carrying
+//     the request, and no new run of its tree (requestedChange).
 func TestEveryOtherTodoOfAnIssueOnItsNextChangeActsAsOnMain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -454,61 +494,79 @@ func TestEveryOtherTodoOfAnIssueOnItsNextChangeActsAsOnMain(t *testing.T) {
 		// newest row before the move.
 		setup func(r *ncwRig) int64
 		move  func(r *ncwRig)
-		want  changeMoveOutcome
+		// want is the move's outcome, or, where kept is set, keptChange of the outcome before it.
+		want changeMoveOutcome
+		kept bool
 	}{
 		{name: "person-todo", key: ncwChild, setup: promotedChild,
-			move: func(r *ncwRig) { r.apply("dispatch", childTodo(4, false)) }, want: reentered("3@4")},
+			move: func(r *ncwRig) { r.apply("dispatch", childTodo(4, false)) }, kept: true},
 		{name: "set-status fact then event", key: ncwChild, setup: promotedChild,
 			move: func(r *ncwRig) {
 				r.apply("api", routeTodo(4, claim.RoleController))
 				r.apply("dispatch", childTodo(4, true))
-			}, want: reentered("3@4")},
+			}, kept: true},
 		{name: "set-status event then fact", key: ncwChild, setup: promotedChild,
 			move: func(r *ncwRig) {
 				r.apply("dispatch", childTodo(4, true))
 				r.apply("api", routeTodo(4, claim.RoleController))
-			}, want: reentered("3@4")},
+			}, kept: true},
 		{name: "rerun-child fact then event", key: ncwChild, setup: promotedChild,
 			move: func(r *ncwRig) {
 				r.apply("api", routeTodo(4, claim.RoleArchitect))
 				r.apply("dispatch", childTodo(4, true))
-			}, want: reentered("0@0")},
+			}, kept: true},
 		{name: "rerun-child event then fact", key: ncwChild, setup: promotedChild,
 			move: func(r *ncwRig) {
 				r.apply("dispatch", childTodo(4, true))
 				r.apply("api", routeTodo(4, claim.RoleArchitect))
-			}, want: reentered("3@4")},
+			}, kept: true},
 		{name: "hand-over", key: ncwChild, setup: func(r *ncwRig) int64 {
 			r.childOnChange()
-			apply(r.t, r.pool, r.admission, "root-backlog", rcMove(ncwRoot, "", "backlog", 2, true), r.admission.engine)
-			apply(r.t, r.pool, r.admission, "root-done", rcMove(ncwRoot, "", record.DoneStatus, 3, true), r.admission.engine)
+			apply(r.t, r.pool, r.admission, "root-backlog", mnwMove(ncwRoot, "", "backlog", 2, "person"), r.admission.engine)
+			apply(r.t, r.pool, r.admission, "root-done", mnwMove(ncwRoot, "", record.DoneStatus, 3, "person"), r.admission.engine)
 			rcApply(r.t, r.pool, r.admission, "linger", intake.LingerExpired{Issue: ncwRoot, Generation: 1})
 			r.handOverWaits()
 			return r.lastRow()
 		}, move: func(r *ncwRig) {
-			apply(r.t, r.pool, r.admission, "child-handed-over", rcMove(ncwChild, ncwRoot, "todo", 10, false), r.admission.engine)
+			handover := mnwMove(ncwChild, ncwRoot, "todo", 10, "")
+			handover.DaemonActor = true
+			apply(r.t, r.pool, r.admission, "child-handed-over", handover, r.admission.engine)
 		}, want: readmittedRoot(ncwChild, 10, suspendsOf(ncwChild, 2)...)},
 		{name: "person-handover", key: ncwRoot, setup: func(r *ncwRig) int64 {
 			r.rootOnChange()
-			apply(r.t, r.pool, r.admission, "root-backlog", rcMove(ncwRoot, "", "backlog", 2, true), r.admission.engine)
+			apply(r.t, r.pool, r.admission, "root-backlog", mnwMove(ncwRoot, "", "backlog", 2, "person"), r.admission.engine)
 			if rows := r.nextChangeRows(ncwRoot); rows != 0 {
 				r.t.Fatalf("%s holds %d next change todo rows after its park, want none: the park drops its status writes", ncwRoot, rows)
 			}
 			return r.lastRow()
 		}, move: func(r *ncwRig) {
-			apply(r.t, r.pool, r.admission, "root-handed-over", rcMove(ncwRoot, "", "todo", 3, false), r.admission.engine)
-		}, want: readmittedRoot(ncwRoot, 3)},
+			handover := mnwMove(ncwRoot, "", "todo", 3, "")
+			handover.DaemonActor = true
+			apply(r.t, r.pool, r.admission, "root-handed-over", handover, r.admission.engine)
+		}, want: requestedChange(ncwRoot, 3, 2)},
 	} {
 		for _, identity := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/%s", tc.name, map[bool]string{false: "no identity", true: "an open identity"}[identity]), func(t *testing.T) {
 				t.Parallel()
 				r := newNCWRig(t, identity)
 				mark := tc.setup(r)
+				want, standing, phases := tc.want, r.standing(tc.key), r.phases(tc.key)
+				if tc.kept {
+					want = keptChange(tc.key, r.outcome(tc.key, mark), 4)
+				}
 
 				tc.move(r)
 
-				if got := r.outcome(tc.key, mark); !reflect.DeepEqual(got, tc.want) {
-					t.Fatalf("%s after the move = %+v\nwant main's %+v", tc.key, got, tc.want)
+				if got := r.outcome(tc.key, mark); !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s after the move = %+v\nwant %+v", tc.key, got, want)
+				}
+				if tc.kept {
+					if after := r.standing(tc.key); !reflect.DeepEqual(after, standing) {
+						t.Fatalf("%s after the move = %+v, want it on its change as it stood, %+v", tc.key, after, standing)
+					}
+					if after := r.phases(tc.key); !reflect.DeepEqual(after, phases) {
+						t.Fatalf("the phase rows of %s after the move = %+v, want them as they stood, %+v", tc.key, after, phases)
+					}
 				}
 				if identity && r.matchedAt(r.write) != 0 {
 					t.Fatalf("the identity %s is matched at %d after the move, want it open: the move is not its write", r.write, r.matchedAt(r.write))
@@ -712,18 +770,21 @@ func childParked(seq int64) changeMoveOutcome {
 // sequence, is someone else's, so its preparation names no write on the listed fact although the
 // store keeps an open identity of the change's own todo write: a person's todo, a person's backlog,
 // and Dispatch at the promotion's in_progress because the change's own todo never landed (its
-// fence failed, and the identity stays open until the sweep). Each listing acts as on main, by
-// value: the person's todo re-enters the child at generation 3, which admission's pass promotes
-// into planning again; the backlog takes it out of the workflow; the in_progress is recorded as
-// what Dispatch shows, and nothing else moves. The identity stays open.
+// fence failed, and the identity stays open until the sweep). Each listing gives its result by
+// value: the person's todo asks for the work the child's running change does already, so the child
+// keeps that change with its phase rows, and one write sets its status back over the todo
+// (keptChange); the backlog takes it out of the workflow, as on main; the in_progress is recorded
+// as what Dispatch shows, and nothing else moves, as on main. The identity stays open.
 func TestABootListingOfALaterTodoActsAsOnMain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		listed intake.DispatchIssue
-		want   changeMoveOutcome
+		// want is the listing's outcome, or, where kept is set, keptChange of the outcome before it.
+		want changeMoveOutcome
+		kept bool
 	}{
-		{name: "a person's todo", listed: listedChild("todo", 4, "B1", "", 0), want: reentered("3@4")},
+		{name: "a person's todo", listed: listedChild("todo", 4, "B1", "", 0), kept: true},
 		{name: "a person's backlog", listed: listedChild("backlog", 4, "B1", "", 0), want: childParked(4)},
 		{name: "the write never landed", listed: listedChild("in_progress", 2, "B1", "", 0), want: changeMoveOutcome{generation: 2, nextChange: 2, changes: 1,
 			phase: phase.Planning, status: "in_progress", shown: "in_progress", seq: 2, tree: ncwRoot, readmitted: "0@0", queued: []string{}}},
@@ -734,11 +795,23 @@ func TestABootListingOfALaterTodoActsAsOnMain(t *testing.T) {
 			r.childOnChange()
 			r.promote(ncwChild)
 			mark := r.lastRow()
+			want, standing, phases := tc.want, r.standing(ncwChild), r.phases(ncwChild)
+			if tc.kept {
+				want = keptChange(ncwChild, r.outcome(ncwChild, mark), 4)
+			}
 
 			r.reconcile(tc.listed)
 
-			if got := r.outcome(ncwChild, mark); !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("%s after the listing = %+v\nwant main's %+v", ncwChild, got, tc.want)
+			if got := r.outcome(ncwChild, mark); !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s after the listing = %+v\nwant %+v", ncwChild, got, want)
+			}
+			if tc.kept {
+				if after := r.standing(ncwChild); !reflect.DeepEqual(after, standing) {
+					t.Fatalf("%s after the listing = %+v, want it on its change as it stood, %+v", ncwChild, after, standing)
+				}
+				if after := r.phases(ncwChild); !reflect.DeepEqual(after, phases) {
+					t.Fatalf("the phase rows of %s after the listing = %+v, want them as they stood, %+v", ncwChild, after, phases)
+				}
 			}
 			if got := r.matchedAt(r.write); got != 0 {
 				t.Fatalf("the identity %s is matched at %d after the listing, want it open", r.write, got)

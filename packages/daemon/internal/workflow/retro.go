@@ -701,13 +701,17 @@ func (e *Engine) retroBoundEnded(ctx context.Context, tx pgx.Tx, fact intake.Ret
 // with the child's record at the generation it leaves. So it reads no generation of issue and
 // ends whatever retro of no phase is open. A todo (record.RetroEndTodo) takes the issue into a new
 // run, as a child's re-entry (ReenterChild) and admission's re-admission (admit's readmit) each
-// do, and the closed run's retro ends there, as the task of an open production check's look does
-// (RetireOpenLook). The start of a next change (record.RetroEndNextChange, StartNextChange) takes
-// the issue into its next generation, which takes no task of the retro beside the merge that went
-// on while the issue verified (record.RetroTaskHolds), and that retro ends there. Its step row
-// ends stopped at the fact's settle. The end then takes the path every end of a retro of no phase
-// takes (finishRetroAfterClose), which stops no claim of the issue and takes no pod of it at
-// either cause: those are the new run's.
+// do, and the closed run's retro ends there. So does the task of an open production check's look,
+// by one of two paths: a re-entry and a re-admission end it with the check left open
+// (RetireOpenLook), and a next change closes the check as not run, which ends it
+// (StartNextChange, markCheckClosed, retireLook). The start of a next change
+// (record.RetroEndNextChange, StartNextChange) takes the issue into its next generation, which
+// takes no task of an earlier run's retro (record.RetroTaskHolds): the retro beside the merge that
+// went on while the issue verified, or the retro after the close when a request starts the change
+// at done, and that retro ends there. Its step row ends stopped at the fact's
+// settle. The end then takes the path every end of a retro of no phase takes
+// (finishRetroAfterClose), which stops no claim of the issue and takes no pod of it at either
+// cause: those are the new run's.
 //
 // What the tree the ended row names kept for its retros is decided there by that tree's own state,
 // whatever issue's record says now (stopTreeAfterRetro). A child of a tree that lingers or is past
