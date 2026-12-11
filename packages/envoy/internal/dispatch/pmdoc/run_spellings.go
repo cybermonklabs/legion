@@ -589,7 +589,7 @@ func delimiterBesidePunctuation(nodes []*Node, escapePipes bool) bool {
 
 // letterBesideDelimiter reports whether a flanking spelling can write a character of nodes as a
 // reference (writeInlineNodes' flankFirst and flankLast): a text's first character, not
-// flankingNeutral, after a text under a delimiter mark that carries every delimiter and code mark
+// outsideNeutral, after a text under a delimiter mark that carries every delimiter and code mark
 // it does, so that the marks it closes there are the text's alone; or its last such character
 // before a text so, which opens a delimiter run before whitespace, punctuation, a link or code.
 // Where there is none, each flanking spelling writes the run as the spelling without flanking does.
@@ -598,10 +598,10 @@ func letterBesideDelimiter(nodes []*Node) bool {
 		if node.Type != "text" {
 			continue
 		}
-		if index > 0 && closesOrOpensDelimiterBeside(nodes[index-1], node) && !flankingNeutral(firstRune(node.Text)) {
+		if index > 0 && closesOrOpensDelimiterBeside(nodes[index-1], node) && !outsideNeutral(firstRune(node.Text)) {
 			return true
 		}
-		if index+1 < len(nodes) && closesOrOpensDelimiterBeside(nodes[index+1], node) && !flankingNeutral(lastRune(node.Text)) &&
+		if index+1 < len(nodes) && closesOrOpensDelimiterBeside(nodes[index+1], node) && !outsideNeutral(lastRune(node.Text)) &&
 			(edgeNeutral(firstRune(nodes[index+1].Text)) || HasMark(nodes[index+1], "link") || HasMark(nodes[index+1], "inlineCode")) {
 			return true
 		}
@@ -637,6 +637,26 @@ func hasDelimiterMark(marks []Mark) bool {
 // parser classifies it: a delimiter run beside it inside needs another such character outside.
 func flankingNeutral(char rune) bool {
 	return util.IsPunctRune(char) || util.IsSpaceRune(char)
+}
+
+// outsideNeutral reports whether char, written as it is right outside a delimiter run, is
+// whitespace or punctuation to both readers: flankingNeutral, and inside the Basic Multilingual
+// Plane. The browser editor's engine classifies UTF-16 code units, so a character outside that
+// plane is a surrogate half to it, a letter whatever the character's category, where goldmark
+// takes a symbol such as U+1F600 for punctuation.
+func outsideNeutral(char rune) bool {
+	return flankingNeutral(char) && char <= 0xFFFF
+}
+
+// flanksOutside reports whether spelling writes char, right outside a delimiter run that opens or
+// closes only beside whitespace or punctuation (writeInlineNodes' flankFirst and flankLast), as a
+// reference, which both readers read as punctuation: a flanking spelling writes it so wherever
+// either reader takes it for a letter (outsideNeutral), and every spelling does where only the
+// browser editor's engine does. The readers a run is read back under (readsBackUnder) classify as
+// goldmark does, so they take such a character for punctuation and keep a writing beside which the
+// engine opens or closes no run.
+func flanksOutside(spelling runSpelling, char rune) bool {
+	return !outsideNeutral(char) && (spelling.flanking || flankingNeutral(char))
 }
 
 // edgeNeutral reports whether char, the first or last character of a text written right inside a

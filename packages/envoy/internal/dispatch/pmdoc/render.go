@@ -27,7 +27,9 @@ import (
 //
 // Version 8 writes whitespace outside ASCII that stands right inside a strong, emphasis or
 // strikethrough run, such as a no-break space, as its numeric reference, and the letter outside
-// the run as one where the run would otherwise not open or close.
+// the run as one where the run would otherwise not open or close, and so a character outside the
+// Basic Multilingual Plane there, such as U+1F600, which goldmark takes for punctuation and the
+// browser editor's engine for a letter (flanksOutside).
 //
 // Version 7 writes a hard break before inline HTML in a setext heading as in a paragraph.
 //

@@ -383,7 +383,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				}
 				// A delimiter run the marks just closed, with nothing opened after it, stands
 				// before this text's first character.
-				flankFirst = spelling.flanking && len(active) != common && len(next) == common && r.closesAfterPunctuation() && !flankingNeutral(firstRune(n.Text))
+				flankFirst = len(active) != common && len(next) == common && flanksOutside(spelling, firstRune(n.Text)) && r.closesAfterPunctuation()
 				for _, mark := range next[common:] {
 					r.openInlineMark(mark, nodes, index)
 				}
@@ -420,7 +420,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue
 			}
-			flankLast := spelling.flanking && opensBeforePunctuation(nodes, index, next, following) && !flankingNeutral(lastRune(n.Text))
+			flankLast := flanksOutside(spelling, lastRune(n.Text)) && opensBeforePunctuation(nodes, index, next, following)
 			// The brackets rule follows the marks actually written, not hasLink: an autolink's
 			// link mark is stripped above. The verdict itself was taken when the link opened.
 			label := labelBracketsNone

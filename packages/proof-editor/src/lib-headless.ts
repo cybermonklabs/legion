@@ -26,7 +26,7 @@ import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schem
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 import { hardBreakHandlers } from "./hard-break-before-html.js";
-import { strikethroughHandler } from "./inline-attention.js";
+import { attentionHandlers } from "./inline-attention.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
@@ -197,9 +197,10 @@ export async function createHeadlessProof(
         // A hard break keeps its line ending before inline HTML, and after a backslash is two
         // spaces and a line ending, as the Go renderer writes it (./hard-break-before-html.ts).
         ...hardBreakHandlers,
-        // A strikethrough writes a character beside its `~~` that would keep the run from opening
-        // or closing as a character reference, as strong and emphasis do (./inline-attention.ts).
-        delete: strikethroughHandler,
+        // Strong, emphasis and strikethrough write a character beside their run that would keep
+        // it from opening or closing as a character reference, and a line ending beside it as it
+        // is (./inline-attention.ts).
+        ...attentionHandlers,
       },
       // A blank line goes between an item's paragraph holding text and a sublist right after it
       // that cannot interrupt it (./empty-list-paragraph.ts).
