@@ -329,9 +329,14 @@ async function start(): Promise<void> {
       return;
     } catch (error) {
       // Only this probe's explicit protocol refusal means that initialization is not finished.
+      const rpcError = error instanceof ChannelResponseError ? error.response.error : undefined;
       if (
         !(error instanceof ChannelResponseError) ||
-        !error.response.error?.message.startsWith("Envoy channel server is still starting:")
+        error.response.jsonrpc !== "2.0" ||
+        rpcError === undefined ||
+        rpcError.code !== -32603 ||
+        typeof rpcError.message !== "string" ||
+        !rpcError.message.startsWith("Envoy channel server is still starting:")
       ) {
         throw error;
       }

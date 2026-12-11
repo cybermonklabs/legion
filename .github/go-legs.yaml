@@ -306,7 +306,6 @@ packages/envoy:
       - internal/buildversion
       - internal/bus/bustest
       - internal/listenertest
-      - internal/docnumbers
       - oplimit
       - internal/dpopproof
       - internal/fixtureenv

@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, readFileSync, watch, writeFileSync } from "
 
 interface Reply {
   readonly method: string;
+  readonly jsonrpc?: string;
   readonly name?: string;
   readonly result?: unknown;
   readonly error?: unknown;
@@ -52,7 +53,7 @@ for await (const line of console) {
   }
   process.stdout.write(
     `${JSON.stringify({
-      jsonrpc: "2.0",
+      jsonrpc: reply.jsonrpc ?? "2.0",
       id: request.id,
       ...(reply.error === undefined ? { result: reply.result } : { error: reply.error }),
     })}\n`

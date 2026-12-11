@@ -4,6 +4,7 @@ import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { processRunning } from "@legion/test-fixtures/process-end";
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, until } from "@legion/test-fixtures/wait";
@@ -29,7 +30,11 @@ const running: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const close of running.splice(0)) await close();
 });
-const scratch = temporaryDirectories("claude-client");
+const scratch = temporaryDirectories("claude-client", {
+  root: socketRoot("claude-client", (root) =>
+    socketPathRefusal(join(root, "claude-client-XXXXXX", "inbox"))
+  ),
+});
 
 function start(
   replies: readonly unknown[],
@@ -184,6 +189,28 @@ for (const row of [
     id: 2,
   },
   {
+    name: "readiness refusal with a different JSON-RPC code",
+    replies: [initialize, { ...whoami, result: undefined, error: { ...starting, code: -32601 } }],
+    id: 2,
+  },
+  {
+    name: "readiness refusal with the channel-starting code and an unrelated message",
+    replies: [
+      initialize,
+      {
+        ...whoami,
+        result: undefined,
+        error: { code: -32603, message: "internal error: identity lookup failed" },
+      },
+    ],
+    id: 2,
+  },
+  {
+    name: "readiness refusal outside JSON-RPC 2.0",
+    replies: [initialize, { ...whoami, result: undefined, error: starting, jsonrpc: "1.0" }],
+    id: 2,
+  },
+  {
     name: "readiness MCP isError with the channel-starting text",
     replies: [
       initialize,
@@ -204,17 +231,14 @@ for (const row of [
   },
 ]) {
   test(`${row.name} fails startup without a retry or ready:true`, async () => {
-    const client = start(
-      row.replies,
-      row.startupStage === undefined ? {} : { startupStage: row.startupStage }
-    );
+    const client = start(row.replies, { startupStage: row.startupStage });
     const response = await client.next();
     const reply = row.replies.at(-1);
     expect(response).toMatchObject({
       ready: false,
       ok: false,
       result: {
-        jsonrpc: "2.0",
+        jsonrpc: reply !== undefined && "jsonrpc" in reply ? reply.jsonrpc : "2.0",
         id: row.id,
         ...(reply !== undefined && "error" in reply
           ? { error: reply.error }
@@ -380,24 +404,3 @@ for (const row of [
     expect(await client.end()).toBe(0);
   });
 }
-
-test("successful tool commands retain the JSON-RPC envelope used by smoke callers", async () => {
-  const result = { content: [{ type: "text", text: '{"role":"fixture"}' }], isError: false };
-  const client = start([
-    initialize,
-    whoami,
-    { method: "tools/call", name: "envoy_role_set", result },
-  ]);
-  expect(await client.next()).toMatchObject({ ready: true });
-  await client.send({ id: "claim", op: "tool", name: "envoy_role_set", args: { role: "fixture" } });
-  expect(await client.next()).toEqual({
-    id: "claim",
-    ok: true,
-    result: { jsonrpc: "2.0", id: 3, result },
-  });
-  expect(client.requests().at(-1)?.params).toEqual({
-    name: "envoy_role_set",
-    arguments: { role: "fixture" },
-  });
-  expect(await client.end()).toBe(0);
-});

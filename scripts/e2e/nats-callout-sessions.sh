@@ -600,10 +600,10 @@ claude_flags=()
 ! withholds claude || claude_flags=(--withhold-inbox-answers true)
 # Seedless cannot obtain an admitted identity. Its distinct signal leaves the negative rows runnable.
 claude_startup=client_ready
-if [ "$control" = seedless ]; then
+if [ "$told_nothing" = true ]; then
   claude_flags+=(--startup-stage transport-initialized)
   claude_transport_initialized() {
-    grep -q '"transportInitialized":true' "${client_out[claude]}" 2>/dev/null
+    grep -q '"transportInitialized":true' "${client_out[$1]}" 2>/dev/null
   }
   claude_startup=claude_transport_initialized
 fi

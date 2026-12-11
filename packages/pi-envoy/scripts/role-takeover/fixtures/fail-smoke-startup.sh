@@ -1,3 +1,4 @@
+# shellcheck shell=bash disable=SC2154 # work is smoke-role-takeover.sh's scratch directory
 # BASH_ENV for the retention regression: install the real EXIT trap, then fail before any
 # service or smoke row starts. No Go or Bun program runs here.
 trap() {
