@@ -2346,11 +2346,8 @@ func TestConfigCheckNamesTheRepositoryCache(t *testing.T) {
 	}
 }
 
-// `legion config check` prints, right after its OK line, the warning boot logs of an operator pod
-// volume named as the slot volume of an agent an issue's plan can name beside its role's own, and
-// exits 0, since this release takes the volume; a volume no agent of a plan can collide with is
-// taken with no warning, and a volume named as the slot volume of a role is refused, exit 1.
-func TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
+// A plan may claim a numbered slot later, so config check reserves its volume before boot.
+func TestConfigCheckRefusesAnOperatorVolumeOfASlotsForm(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
 	secretsGap := "capability secrets is open: runtime.kubernetes.agent_secrets is not configured; to record a decision, add to legion.yaml: capabilities.decided.secrets: \"<reason>\"\n"
@@ -2360,9 +2357,8 @@ func TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 	}
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("state-implementer-2"))}, &out, &errb)
-	warning := "runtime.kubernetes.pod.volumes[0].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume\n"
-	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + modelsNoneLine + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
-		t.Fatalf("a volume of an agent's slot: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+	if code != 1 || out.Len() != 0 || !strings.Contains(errb.String(), "runtime.kubernetes.pod.volumes[0].name") || !strings.Contains(errb.String(), "state-implementer-2") || !strings.Contains(errb.String(), `agent "implementer-2"`) {
+		t.Fatalf("a volume of an agent's slot: exit code = %d, stdout %q, stderr %q; want 1, no stdout, and a refusal naming the field, volume and agent", code, out.String(), errb.String())
 	}
 	out.Reset()
 	errb.Reset()
