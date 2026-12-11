@@ -86,6 +86,7 @@ spec:
               value: ${TOOLS_SHA256}
             - name: CONFIG
               value: ${CONFIG}
+            # Caller-provided environment
             - name: JOB_NAME
               valueFrom: {fieldRef: {fieldPath: "metadata.labels['job-name']"}}
           volumeMounts:

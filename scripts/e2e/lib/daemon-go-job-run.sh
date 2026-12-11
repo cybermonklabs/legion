@@ -32,7 +32,6 @@ daemon_go_main() {
   local -a verdict_rows=() step_codes=()
   # shellcheck disable=SC1091
   source "$(dirname "$0")/report-port.sh"
-  eval "$(jq -r '.env | to_entries[] | "export " + .key + "=" + (.value | @sh)' "$config")"
   mkdir -p "$out/artifacts" "$scratch/testpg" "$scratch/bin" "$scratch/nats"
   export LEGION_TESTPG_DIR="$scratch/testpg"
   export LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'
