@@ -28,6 +28,7 @@ func (h *harness) suspendedBy(token claim.Token) string {
 // claim by rule unless an operator suspended it, so the record is what that rule reads, after a
 // restart as before one. A resume clears it: a claim that runs again is suspended by nobody.
 func TestTheStoreRecordsWhoSuspendedAClaim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	suspended, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	h.registered(boot, "ses_architect")
@@ -62,6 +63,7 @@ func TestTheStoreRecordsWhoSuspendedAClaim(t *testing.T) {
 // route, the claim and the caller, so a day's operator requests can be counted from the log alone.
 // A request the claim refuses logs no such line.
 func TestEachSuccessfulOperatorClaimRequestLogsOneInfoLine(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	var logged bytes.Buffer
 	h.handler = NewServer("127.0.0.1", 8437, Options{

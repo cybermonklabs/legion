@@ -218,8 +218,12 @@ type mergeStateRun struct {
 // request, hands it to its base's reads at once instead (queueMergeStateFollow) - hands the pull
 // request a climb ended on `unknown` for to its base's reads (followOnBase), and climbs again for
 // as long as something asked for another climb (mergeStateEnds); it leaves read unmarked as running
-// when it returns.
+// when it returns. A test's ladderEnded hears it return, with read's repository and number
+// (`<repo>#<number>`).
 func (w *workflowRuntime) mergeStateLadder(ctx context.Context, read pullRead, follow *record.PullRequest) {
+	if w.ladderEnded != nil {
+		defer w.ladderEnded(fmt.Sprintf("%s#%d", read.repo, read.number))
+	}
 	for {
 		if follow == nil {
 			follow = w.climbMergeState(ctx, read)

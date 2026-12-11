@@ -70,6 +70,7 @@ func operatorTokens(list OperatorClaims) []claim.Token {
 // until the last page, read with one ClaimsPage and no read of every claim; the pages put end to
 // end are the answer a request with no parameter gets, in its order.
 func TestTheOperatorClaimsRouteAnswersAPage(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	seedClaims(t, h, pagedListSeed)
 	whole := listClaims(t, h, "")
@@ -130,6 +131,7 @@ func TestTheOperatorClaimsRouteAnswersAPage(t *testing.T) {
 // claim; a token of another project's claim answers an empty list, as main's list holds no claim of
 // another project. Over the fixture, poisoned, both answer where a read of the project would fail.
 func TestTheOperatorClaimsRouteAnswersOneTokenOrOneIssue(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	seedClaims(t, h, pgplan.ClaimsFixture, pgplan.PoisonClaims)
 	if got := operatorTokens(listClaims(t, h, "?token=legion-legion-legion-7-implementer")); !slices.Equal(got, []claim.Token{"legion-legion-legion-7-implementer"}) {
@@ -164,6 +166,7 @@ func TestTheOperatorClaimsRouteAnswersOneTokenOrOneIssue(t *testing.T) {
 // A limit outside 1 to 1,000, and a token or an issue beside another parameter, is refused with
 // 400 and its reason.
 func TestTheOperatorClaimsRouteRefusesALimitPastItsBound(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const (
 		limit = "limit is a number of claims from 1 to 1000"
@@ -184,6 +187,7 @@ func TestTheOperatorClaimsRouteRefusesALimitPastItsBound(t *testing.T) {
 // claim of the project in one read of every claim (EveryClaimOfProject) and no page, over more
 // than two pages' worth, and over the fixture's retired history beside the project's live claims.
 func TestTheOperatorClaimsRouteWithNoParameterAnswersEveryClaim(t *testing.T) {
+	t.Parallel()
 	for name, seeds := range map[string][]string{"2,500 claims": {pagedListSeed}, "the fixture": {pgplan.ClaimsFixture}} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
@@ -207,6 +211,7 @@ func TestTheOperatorClaimsRouteWithNoParameterAnswersEveryClaim(t *testing.T) {
 // and once after the cleanup is reserved, and no claim of the project beside them, over the
 // fixture, poisoned: the close of LEGION-208 stops its live claims and none of another tree's.
 func TestTheOperatorsCloseReadsOnlyItsTreesLiveClaims(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),

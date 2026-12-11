@@ -16,9 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// admissionReconcileSleeping lists one issue and delays its insert inside PostgreSQL, rather
-// than the HTTP read, so the test exercises the reconcile's transaction bound.
-func admissionReconcileSleeping(t *testing.T, seconds int) (config.Config, *pgxpool.Pool) {
+// admissionReconcileSleeping lists one issue and delays its insert by sleep inside PostgreSQL,
+// rather than the HTTP read, so the test exercises the reconcile's transaction bound.
+func admissionReconcileSleeping(t *testing.T, sleep time.Duration) (config.Config, *pgxpool.Pool) {
 	t.Helper()
 	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
 		return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
@@ -47,26 +47,33 @@ func admissionReconcileSleeping(t *testing.T, seconds int) (config.Config, *pgxp
 	if _, err := pool.Exec(ctx, fmt.Sprintf(`
 		create function slow_dispatch_issue_insert() returns trigger language plpgsql as $$
 		begin
-			perform pg_sleep(%d);
+			perform pg_sleep(%g);
 			return new;
 		end;
 		$$;
 		create trigger slow_dispatch_issue_insert before insert on dispatch_issues
 		for each row execute function slow_dispatch_issue_insert();
-	`, seconds)); err != nil {
+	`, sleep.Seconds())); err != nil {
 		t.Fatalf("install the delay in the test database: %v", err)
 	}
 	return cfg, pool
 }
 
+// The admission reconcile has a bound of its own (admissionReconcileBound) and runs on none of the
+// boot's budgets, so a reconcile longer than a budget still lets the boot serve. The boot's budget
+// here is 500 ms in place of production's thirty seconds (overrides.bootTimeout), and the
+// reconcile's insert takes 1.5 s, three budgets, as the name's thirty seconds and more stand to
+// production's budget.
+//
 // Put the delay in the reconcile's PostgreSQL transaction, not in Dispatch's HTTP response:
 // an individual Dispatch request has its own, shorter deadline.
 func TestBootServesAfterAdmissionReconcileTakesMoreThanThirtySeconds(t *testing.T) {
 	t.Parallel()
-	cfg, pool := admissionReconcileSleeping(t, 32)
+	cfg, pool := admissionReconcileSleeping(t, 1500*time.Millisecond)
 	ctx := testwait.Context(t)
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
+	o.bootTimeout = 500 * time.Millisecond
 	startDaemon(t, cfg, o)
 
 	var status string
@@ -82,7 +89,7 @@ func TestBootServesAfterAdmissionReconcileTakesMoreThanThirtySeconds(t *testing.
 // retrying its attempt's own bound; a Dispatch client's HTTP timeout cannot exercise this.
 func TestBootRefusesAdmissionReconcilesOwnDeadline(t *testing.T) {
 	t.Parallel()
-	cfg, _ := admissionReconcileSleeping(t, 20)
+	cfg, _ := admissionReconcileSleeping(t, 20*time.Second)
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = repositoriesGitHub(t)

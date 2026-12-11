@@ -23,17 +23,19 @@ var (
 	// claimsRoot is the tree the inventory's walk reads: packages/daemon, or another commit's copy
 	// of it, unpacked outside the workspace, for -dump-statements.
 	claimsRoot = flag.String("root", "../..", "the packages/daemon tree TestEveryStatementThatReadsClaimsIsInTheInventory walks")
-	// dumpStatements names a file the walk writes each statement's texts to, one a line (package,
-	// function, order, a tab, the text), a statement that can send several texts a line for each:
-	// how internal/store/testdata/claims-statements-at-main.txt was made from main's tree. The dump
-	// is written, and each unread use logged, where the walk fails only on uses it could not read
-	// into a statement (claimwalk.UnreadUses), whose Result is whole.
+	// dumpStatements names a file the walk writes each statement's texts to, one a line
+	// (claimwalk.WriteStatements: package, function, order, a tab, the text), a statement that can
+	// send several texts a line for each: how claimsStatementTexts is written from this tree, and
+	// how internal/store/testdata/claims-statements-at-main.txt was made from main's. The dump is
+	// written, and each unread use logged, where the walk fails only on uses it could not read into
+	// a statement (claimwalk.UnreadUses), whose Result is whole.
 	dumpStatements = flag.String("dump-statements", "", "write each statement the walk finds, a line for each of its texts, to this file")
 )
 
 // claimsWalk is the walk of claimsRoot's statements of claims and of its calls of
 // EveryClaimOfProject and EveryClaimOfProjectTx, made once for the test binary: the inventory's
-// test and the matcher's read the same walk, and only the inventory's reads its calls.
+// test, the matcher's and claimsStatementTexts' read the same walk, and only the inventory's reads
+// its calls.
 var claimsWalk = sync.OnceValues(func() (claimwalk.Result, error) {
 	// Under Bazel the runfiles hold links, which go refuses to embed, so go loads the checkout's copy.
 	root, err := testcheckout.Path(*claimsRoot)
@@ -46,6 +48,15 @@ var claimsWalk = sync.OnceValues(func() (claimwalk.Result, error) {
 // claimsInventory is the inventory of the statements in packages/daemon that read claims, relative
 // to the root.
 const claimsInventory = "internal/store/testdata/claims-statements.txt"
+
+// claimsStatementTexts is the walk's statements as internal/daemon's claims-read tests read them,
+// relative to the root: a line for each text of each statement (claimwalk.WriteStatements).
+const claimsStatementTexts = "internal/store/testdata/claims-statement-texts.txt"
+
+// writeClaimsStatementTexts is the command, run from packages/daemon, that writes
+// claimsStatementTexts from the walk. go test runs the test in internal/textcheck, so the file is
+// named by its absolute path.
+const writeClaimsStatementTexts = `go test ./internal/textcheck -run '^TestEveryStatementThatReadsClaimsIsInTheInventory$' -count=1 -args -dump-statements="$PWD/` + claimsStatementTexts + `"`
 
 // inventoryLine is one line of claims-statements.txt: a statement by package, function and order,
 // whether this change wrote its texts, and the read it is (its kind).
@@ -139,6 +150,7 @@ const everyClaimStandalone = "internal/store Store.EveryClaimOfProject EveryClai
 // to these rules in each. Neither Store.Claims, Store.ClaimsTx nor supervisor.Claims is declared,
 // and only the paths everyClaimReaders names read every claim of the project.
 func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
+	// Not parallel: under -dump-statements it writes the file that flag names (claimsStatementTexts), which TestTheClaimsStatementTextsFileIsTheWalks reads.
 	result, err := claimsWalk()
 	if *dumpStatements != "" {
 		var unread *claimwalk.UnreadUses
@@ -146,8 +158,8 @@ func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
 			t.Fatalf("walk %s: %v", *claimsRoot, err)
 		}
 		var out strings.Builder
-		for _, statement := range result.Statements {
-			fmt.Fprintf(&out, "%s\t%s\n", statement.Key(), statement.Text)
+		if err := claimwalk.WriteStatements(&out, result.Statements); err != nil {
+			t.Fatal(err)
 		}
 		if err := os.WriteFile(*dumpStatements, []byte(out.String()), 0o644); err != nil {
 			t.Fatal(err)
@@ -232,11 +244,61 @@ func inventoryFailures(t *testing.T, result claimwalk.Result, inventory map[stri
 	return failures
 }
 
+// claimsStatementTexts (internal/store/testdata/claims-statement-texts.txt), which internal/daemon's
+// claims-read tests compile their matcher from rather than walking the source, is the walk's: each
+// text the walk finds of each statement is a line of it, the statement's key, a tab and the text
+// (claimwalk.WriteStatements), and each line of it is such a text, once. A text the source changed
+// while the file kept the old one, a line edited by hand and a line written twice each fail here,
+// naming the line and the command that writes the file from the walk.
+func TestTheClaimsStatementTextsFileIsTheWalks(t *testing.T) {
+	t.Parallel()
+	rewrite := "\nwrite " + claimsStatementTexts + " from the walk, from packages/daemon, with: " + writeClaimsStatementTexts
+	result, err := claimsWalk()
+	if err != nil {
+		t.Fatalf("walk %s: %v%s", *claimsRoot, err, rewrite)
+	}
+	file, err := os.Open(filepath.Join(*claimsRoot, claimsStatementTexts))
+	if err != nil {
+		t.Fatalf("%v%s", err, rewrite)
+	}
+	defer file.Close()
+	listed, err := claimwalk.ReadStatements(file)
+	if err != nil {
+		t.Fatalf("read %s: %v%s", file.Name(), err, rewrite)
+	}
+	lineOf := func(statement claimwalk.Statement) string { return statement.Key() + "\t" + statement.Text }
+	var walked []string
+	inWalk := map[string]bool{}
+	for _, statement := range result.Statements {
+		if line := lineOf(statement); !inWalk[line] {
+			inWalk[line] = true
+			walked = append(walked, line)
+		}
+	}
+	inFile := map[string]bool{}
+	for _, statement := range listed {
+		line := lineOf(statement)
+		switch {
+		case inFile[line]:
+			t.Errorf("%s holds the line %q twice%s", claimsStatementTexts, line, rewrite)
+		case !inWalk[line]:
+			t.Errorf("%s holds the line %q, a text of no statement the walk finds%s", claimsStatementTexts, line, rewrite)
+		}
+		inFile[line] = true
+	}
+	for _, line := range walked {
+		if !inFile[line] {
+			t.Errorf("the walk finds the line %q, which %s lacks%s", line, claimsStatementTexts, rewrite)
+		}
+	}
+}
+
 // The walk finds each form a statement that reads claims takes, and the rules fail a planted
 // statement with no where and a planted caller of EveryClaimOfProject outside the paths
 // everyClaimReaders names; they pass the store's EveryClaimOfProject that calls
 // EveryClaimOfProjectTx, and fail that call made by another method of the store.
 func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
+	t.Parallel()
 	planted := "package store\n\n" +
 		"const fragment = `select c.token " + "from claims c where c.issue = $1`\n\n" +
 		"func fragmentFunction(where string) string { return \"select token \" + \"from claims where \" + where }\n\n" +
@@ -310,6 +372,7 @@ func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
 // Thus called and ranged expose their whole-table alternatives, while known pageLimit and
 // pageOrder returns are real SQL text. Independently supplied unread Results still fail closed.
 func TestTheClaimsRulesReadNoClauseInAnUnreadPart(t *testing.T) {
+	t.Parallel()
 	planted := `package store
 
 type querier interface{ Query(any, string, ...any) (any, error) }

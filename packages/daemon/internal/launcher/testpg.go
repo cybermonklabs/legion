@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -64,19 +65,45 @@ const (
 	testPGFloorVariable = "LEGION_TESTPG_FLOOR_BYTES"
 )
 
-// testPGServedDSN is the DSN the launcher tells the script to serve: TestPGDSN, the one every
-// generation of this launcher is told (testPGEnv). A test that runs the real script points it at
-// a port of its own, so that script never serves, resets or stops the server on the machine's own
-// port 5433.
-var testPGServedDSN = TestPGDSN
-
 // testPGInterval is how often the launcher asks the script again. `ensure` returns after one
 // connection through the DSN while the server serves it, so the poll costs milliseconds, and a
 // postmaster that died — killed by the node under memory pressure, or crashed — is replaced
 // within it, as is a start that left the server up and its role or database unmade. The
 // launcher polls rather than waiting on a child because `pg_ctl` daemonises the postmaster: it is
-// reparented to this process, and PID 1's reaper collects it. A test shortens it.
-var testPGInterval = 15 * time.Second
+// reparented to this process, and PID 1's reaper collects it. A test shortens it on its own
+// launcher (testPGConfig).
+const testPGInterval = 15 * time.Second
+
+// testPGConfig is what a launcher runs the pod's test database's script with (Config.testPG),
+// each field's zero value the pod's own (withDefaults): program is the script, testPGProgram on
+// the image's PATH; dsn the DSN the script is told to serve, TestPGDSN, the one every generation
+// of this launcher is told (testPGEnv); interval, bound and resetBound the loop's tick and the two
+// runs' bounds (testPGInterval, testPGBound, testPGResetBound); space the disk's reading
+// (testPGDiskSpace); and env what each run is told after the launcher's own environment and
+// before the DSN, the directory and the log, nothing in a pod.
+//
+// A test sets them on its own launcher rather than on the process, so the tests that run the real
+// script run beside each other: each names the script's absolute path, a DSN of its own on a
+// socket directory of its own that no other server binds, and the variables (PGBIN,
+// LEGION_TESTPG_LIST_TIMEOUT) its runs alone are told, so that script never serves, resets or
+// stops the server on the machine's own port 5433 nor another test's.
+type testPGConfig struct {
+	program, dsn                string
+	interval, bound, resetBound time.Duration
+	space                       func(dir string) (free, size uint64, err error)
+	env                         []string
+}
+
+// withDefaults is c with each zero field the pod's own value.
+func (c testPGConfig) withDefaults() testPGConfig {
+	c.program, c.dsn = cmp.Or(c.program, testPGProgram), cmp.Or(c.dsn, TestPGDSN)
+	c.interval = cmp.Or(c.interval, testPGInterval)
+	c.bound, c.resetBound = cmp.Or(c.bound, testPGBound), cmp.Or(c.resetBound, testPGResetBound)
+	if c.space == nil {
+		c.space = testPGDiskSpace
+	}
+	return c
+}
 
 // testPGDir is where the server's data and admin socket live for this launcher's roles directory.
 func testPGDir(rolesDir string) string { return filepath.Join(rolesDir, TestPGDirName) }
@@ -113,13 +140,13 @@ func testPGLog(rolesDir string) string { return filepath.Join(testPGDir(rolesDir
 // the first `ensure` runs before any role starts and a failure of it is logged rather than thrown
 // (serveTestPG), so a role whose server is late or dead is still told where that server is, and
 // where to read why.
-func testPGEnv(env []string, serves bool) []string {
+func testPGEnv(env []string, serves bool, fixedRoot string) []string {
 	if !serves {
 		return shimwire.WithoutEnv(env, TestPGVariable, TestPGLogVariable)
 	}
 	return mergeEnv(env, []string{
 		TestPGVariable + "=" + TestPGDSN,
-		TestPGLogVariable + "=" + filepath.Join(roleFixedRoot, RoleTestPGLog),
+		TestPGLogVariable + "=" + filepath.Join(fixedRoot, RoleTestPGLog),
 	})
 }
 
@@ -141,21 +168,15 @@ func testPGEnv(env []string, serves bool) []string {
 // the disk check (checkTestPGDisk) once at once and then at every tick, in place of the tick's
 // plain `ensure`. The first attempt stays the plain `ensure`, bounded by testPGBound, because the
 // daemon's boot of the pod waits on it; a reset, which takes longer, runs only in the goroutine,
-// which no role's start waits on.
+// which no role's start waits on. The tick is testPGInterval, or the configuration's own where a
+// test shortens it (testPGConfig).
 func serveTestPG(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard) <-chan struct{} {
-	// The interval, the disk's reader and the reset's bound are read here, in the caller's own
-	// goroutine, and not inside the one below: each is a package variable a test replaces, and a
-	// goroutine still reading one after the test restored it is a data race the race detector
-	// fails the test for.
-	interval := testPGInterval
-	space := testPGDiskSpace
-	resetBound := testPGResetBound
 	if err := makeTestPGLog(cfg.RolesDir); err != nil {
 		log.linef("launcher: test database: %v", err)
 	}
 	tick := func() { ensureTestPG(ctx, cfg, log, guard) }
 	if cfg.TestPostgresDisk {
-		tick = func() { checkTestPGDisk(ctx, cfg, log, guard, space, resetBound) }
+		tick = func() { checkTestPGDisk(ctx, cfg, log, guard) }
 	}
 	ensureTestPG(ctx, cfg, log, guard)
 	done := make(chan struct{})
@@ -167,7 +188,7 @@ func serveTestPG(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard)
 		if cfg.TestPostgresDisk {
 			tick()
 		}
-		ticker := time.NewTicker(interval)
+		ticker := time.NewTicker(cfg.testPG.withDefaults().interval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -183,7 +204,7 @@ func serveTestPG(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard)
 
 // ensureTestPG is one plain `ensure`, bounded by testPGBound, its failure logged.
 func ensureTestPG(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard) {
-	if err := runTestPG(ctx, cfg, log, guard, ensureRun()); err != nil {
+	if err := runTestPG(ctx, cfg, log, guard, ensureRun(cfg)); err != nil {
 		log.linef("launcher: test database: %v", err)
 	}
 }
@@ -199,14 +220,15 @@ const testPGResetFloor = 2 << 30
 // 60 s are one `ensure`'s inside the daemon's boot of the pod: a reset stops the server, waits for
 // its processes, makes and starts a new cluster and deletes the old one, which on a loaded pod
 // takes longer, and it runs in the loop's goroutine alone, so no role's start waits on its bound.
-// A test shortens it.
-var testPGResetBound = 5 * time.Minute
+// A test shortens it on its own launcher (testPGConfig).
+const testPGResetBound = 5 * time.Minute
 
 // testPGDiskSpace reads the disk dir is on as volumestat does, the module's one statfs reader: the
 // bytes free to a process that is not root (f_bavail, which leaves out the blocks the filesystem
 // keeps for root, as the server, which runs as the launcher's user, finds them) and the disk's
-// size. A test replaces it, so a check reads the free bytes its case needs.
-var testPGDiskSpace = func(dir string) (free, size uint64, err error) {
+// size. A test gives its own launcher a reading of its own (testPGConfig), so a check reads the
+// free bytes its case needs.
+func testPGDiskSpace(dir string) (free, size uint64, err error) {
 	reading, err := volumestat.Read(dir)
 	if err != nil {
 		return 0, 0, err
@@ -229,12 +251,13 @@ var testPGDiskSpace = func(dir string) (free, size uint64, err error) {
 // so no run of the script still uses it. It leaves alone the directory the script's start makes a
 // new cluster in (legion-testpg's init) and renames into place: an `ensure` its bound cut may leave
 // a start still filling that directory under the lock (ensureRun), and every start deletes what a
-// cut initdb left there before its own initdb. It then reads the disk with space (testPGDiskSpace).
-// Under testPGResetFloor it runs `legion-testpg reset` (resetRun, bounded by resetBound,
-// testPGResetBound, which the caller reads); at or over the floor, and where the disk cannot be
-// read, it runs the plain `ensure`. A failure is logged and never thrown, as the plain
-// `ensure`'s is.
-func checkTestPGDisk(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard, space func(dir string) (free, size uint64, err error), resetBound time.Duration) {
+// cut initdb left there before its own initdb. It then reads the disk (testPGDiskSpace, or the
+// configuration's own reading). Under testPGResetFloor it runs `legion-testpg reset` (resetRun,
+// bounded by testPGResetBound, or the configuration's own bound); at or over the floor, and where
+// the disk cannot be read, it runs the plain `ensure`. A failure is logged and never thrown, as
+// the plain `ensure`'s is.
+func checkTestPGDisk(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard) {
+	pg := cfg.testPG.withDefaults()
 	dir := testPGDir(cfg.RolesDir)
 	aside := filepath.Join(dir, testPGSetAsideName)
 	if _, err := os.Lstat(aside); err == nil {
@@ -246,7 +269,7 @@ func checkTestPGDisk(ctx context.Context, cfg Config, log *roleLog, guard *pidGu
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		log.linef("launcher: test database: read %s, where a reset moves the old cluster aside: %v", aside, err)
 	}
-	free, size, err := space(dir)
+	free, size, err := pg.space(dir)
 	if err != nil {
 		log.linef("launcher: test database: read the bytes free on the cluster's disk at %s, so this check runs ensure alone: %v", dir, err)
 		ensureTestPG(ctx, cfg, log, guard)
@@ -256,7 +279,7 @@ func checkTestPGDisk(ctx context.Context, cfg Config, log *roleLog, guard *pidGu
 		ensureTestPG(ctx, cfg, log, guard)
 		return
 	}
-	if err := runTestPG(ctx, cfg, log, guard, resetRun(free, size, resetBound)); err != nil {
+	if err := runTestPG(ctx, cfg, log, guard, resetRun(free, size, pg.resetBound)); err != nil {
 		log.linef("launcher: test database: %v", err)
 	}
 }
@@ -284,8 +307,8 @@ func makeTestPGLog(rolesDir string) error {
 // holder still owns, a disk that does not answer — must not take the pod's whole boot with it.
 // `flock` inside the script waits up to 180 s of its own, which this bound cuts short
 // deliberately: a role starting without its test database and a line in the log is better than a
-// pod the daemon gives up on. A test shortens it.
-var testPGBound = 60 * time.Second
+// pod the daemon gives up on. A test shortens it on its own launcher (testPGConfig).
+const testPGBound = 60 * time.Second
 
 // testPGRun is one run of the image's script: the command it runs, the bound it runs under, the
 // variables it is told after the launcher's own (runTestPG), and whether the bound kills the
@@ -299,15 +322,18 @@ type testPGRun struct {
 	group   bool
 }
 
-// ensureRun is one plain `ensure`, bounded by testPGBound, whose bound kills the script's own
-// process alone. The script runs a start as `flock … "$0" start-locked`, so that flock and the
-// start-locked it started can outlive the kill, and the bound leaves them running on purpose:
-// all they go on to do is that start, under the cluster's lock, which the next `ensure` waits for
-// and then finds serving, and it touches nothing the launcher deletes, since the disk check
-// deletes the cluster a reset set aside and never the directory a start makes its new cluster in
-// (checkTestPGDisk). A start cut anywhere leaves nothing broken either, because it renames a new
-// cluster into the data directory only once initdb has made it whole (legion-testpg's start).
-func ensureRun() testPGRun { return testPGRun{command: "ensure", bound: testPGBound} }
+// ensureRun is one plain `ensure`, bounded by testPGBound (or cfg's own, testPGConfig), whose
+// bound kills the script's own process alone. The script runs a start as `flock … "$0"
+// start-locked`, so that flock and the start-locked it started can outlive the kill, and the
+// bound leaves them running on purpose: all they go on to do is that start, under the cluster's
+// lock, which the next `ensure` waits for and then finds serving, and it touches nothing the
+// launcher deletes, since the disk check deletes the cluster a reset set aside and never the
+// directory a start makes its new cluster in (checkTestPGDisk). A start cut anywhere leaves
+// nothing broken either, because it renames a new cluster into the data directory only once
+// initdb has made it whole (legion-testpg's start).
+func ensureRun(cfg Config) testPGRun {
+	return testPGRun{command: "ensure", bound: cfg.testPG.withDefaults().bound}
+}
 
 // resetRun is one `legion-testpg reset`, bounded by bound and told free, the bytes free on the
 // cluster's disk, size, the disk's size, and testPGResetFloor, which free fell under, for the
@@ -357,17 +383,20 @@ func killGroupAtBound(cmd *exec.Cmd) {
 // of the reaper's pass (pidGuard) until this wait has read its exit. WaitDelay makes the kill at
 // the bound final: without it a child that keeps the output pipe open — the postmaster `pg_ctl`
 // leaves running, or the flock of an `ensure` its bound cut — would hold this wait past the bound.
+// The script, the DSN and what the run is told besides are the pod's own unless cfg names a
+// test's (testPGConfig).
 func runTestPG(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard, run testPGRun) error {
+	pg := cfg.testPG.withDefaults()
 	bounded, cancel := context.WithTimeout(ctx, run.bound)
 	defer cancel()
 	out, _ := log.writers(testPGProgram)
-	cmd := exec.CommandContext(bounded, testPGProgram, run.command)
+	cmd := exec.CommandContext(bounded, pg.program, run.command)
 	cmd.WaitDelay = time.Second
 	if run.group {
 		killGroupAtBound(cmd)
 	}
-	cmd.Env = append(append(os.Environ(),
-		TestPGVariable+"="+testPGServedDSN,
+	cmd.Env = append(append(append(os.Environ(), pg.env...),
+		TestPGVariable+"="+pg.dsn,
 		testPGDirVariable+"="+testPGDir(cfg.RolesDir),
 		testPGLogVariable+"="+testPGLog(cfg.RolesDir),
 	), run.env...)

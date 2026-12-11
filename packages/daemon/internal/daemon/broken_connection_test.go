@@ -49,9 +49,8 @@ func TestATurnStartSurvivesABrokenDatabaseConnection(t *testing.T) {
 	// A database of this test's own, and a pool of its own on it: the reads below and the kill go
 	// over a connection the daemon does not own and the kill does not end.
 	pool := isolatedOutboxPool(t)
-	cfg := testConfig(t)
 	application := "legion-daemon-" + strings.ToLower(randomSuffix(t))
-	cfg.PostgresDSN = daemonDSN(t, pool, application)
+	cfg := testConfigWithDSN(t, daemonDSN(t, pool, application))
 
 	rt := fake.NewRuntime()
 	daemonBuilt := &built{}

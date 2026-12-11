@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -142,10 +141,12 @@ func (p *handoffPeer) seen() (types []string, prompts []shimwire.Prompt, shorten
 
 // handoffRow is one row's daemon and the claim it compacts: the project's root architect, spawned
 // owing handoffRowTask, connected through a handoffPeer, registered as session and ready, and
-// prompted with that task once (first).
+// prompted with that task once (first). record is what the daemon handed its runtime, the
+// connection directory among it (streamBarrier).
 type handoffRow struct {
 	t       *testing.T
 	d       *daemon
+	record  *built
 	token   claim.Token
 	issue   string
 	session string
@@ -190,7 +191,7 @@ func newHandoffRow(t *testing.T, answer func(id string) shimwire.Response) *hand
 	}, false); status != http.StatusNoContent {
 		t.Fatalf("ready = %d; body %s", status, body)
 	}
-	r := &handoffRow{t: t, d: d, token: token, issue: spawn.Issue, session: session, peer: peer}
+	r := &handoffRow{t: t, d: d, record: &record, token: token, issue: spawn.Issue, session: session, peer: peer}
 	r.first = r.awaitPrompts("the first prompt of the task the claim owes", 1)[0]
 	if r.first.DeliveryID == "" {
 		t.Fatalf("the claim was prompted %+v, want its task under a delivery id", r.first)
@@ -329,7 +330,10 @@ func (r *handoffRow) wantOneHandoff() {
 
 // wantTheOwedTaskSentOnceAfter holds that the claim kept its session and was prompted with the
 // task it owes exactly once after the compaction: the second prompt the peer saw, under the
-// delivery the claim holds now.
+// delivery the claim holds now. A second send would come before the compaction's answer reached
+// the caller (supervise's compactEnded), and the rig's machines run on stillClock, so no resend
+// timer fires: once a line written after the answer has crossed the stream (streamBarrier), any
+// second prompt is already recorded.
 func (r *handoffRow) wantTheOwedTaskSentOnceAfter() {
 	r.t.Helper()
 	prompts := r.awaitPrompts("the owed task to be sent again after the compaction", 2)
@@ -340,17 +344,30 @@ func (r *handoffRow) wantTheOwedTaskSentOnceAfter() {
 	if c.Pending == nil || prompts[1].DeliveryID != c.Pending.ID || !strings.Contains(prompts[1].Message, handoffRowTask) {
 		r.t.Fatalf("the prompt after the compaction is %+v and the claim holds %+v, want the task it owes", prompts[1], c.Pending)
 	}
-	time.Sleep(handoffQuiet)
+	r.streamBarrier()
 	if _, prompts, _ := r.peer.seen(); len(prompts) != 2 {
 		r.t.Fatalf("the claim was prompted %d times, %+v, want twice: the first send and the one after the compaction", len(prompts), prompts)
 	}
 }
 
-// handoffQuiet is how long a row listens for a prompt that must not come. The daemon sends the
-// owed task as the compaction ends, before its answer reaches the caller (supervise's
-// compactEnded), so a second send arrives within milliseconds of the answer: a second is ample,
-// and the control at a daemon that sends it twice shows it caught.
-const handoffQuiet = time.Second
+// streamBarrier makes a round trip on the claim's worker stream behind every line the daemon has
+// written on it so far: a get_state on the claim's connection, which the peer refuses
+// (handoffPeerRefusal, its answer to every request it does not script) and which changes nothing
+// the row reads. The stream is one ordered connection, so once the refusal is back the peer has
+// read and recorded every line written before the get_state.
+func (r *handoffRow) streamBarrier() {
+	r.t.Helper()
+	r.record.mu.Lock()
+	conns := r.record.conns
+	r.record.mu.Unlock()
+	conn, ok := conns.Conn(r.token)
+	if !ok {
+		r.t.Fatalf("the daemon holds no worker-stream connection of %s", r.token)
+	}
+	if _, err := conn.GetState(testwait.Context(r.t)); err == nil || !strings.Contains(err.Error(), handoffPeerRefusal) {
+		r.t.Fatalf("the barrier's get_state answered %v, want the peer's refusal %q: the round trip did not cross the stream", err, handoffPeerRefusal)
+	}
+}
 
 // Each door shortens the claim's session with a handoff carrying the compaction's instructions
 // and writes no `compact`: the claim keeps its session, the answer says it was shortened, and the
@@ -399,7 +416,7 @@ func TestATaskWhosePromptIsAcceptedWhenTheHandoffIsAskedForIsSentOnce(t *testing
 			if answer.Compacted || answer.Reason != handoffRefusedInATurn {
 				t.Errorf("the compaction answered %+v, want it not shortened because %q", answer, handoffRefusedInATurn)
 			}
-			time.Sleep(handoffQuiet)
+			r.streamBarrier()
 			if _, prompts, _ := r.peer.seen(); len(prompts) != 1 {
 				t.Errorf("the task was prompted %d times, %+v, want once: the handoff aborts no turn, and the turn of its first prompt still runs", len(prompts), prompts)
 			}

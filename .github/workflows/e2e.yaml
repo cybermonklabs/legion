@@ -13,21 +13,25 @@ name: E2E proofs
 #
 #   * `workflow_dispatch` with a script name: `gh workflow run e2e.yaml -f script=<name>`, with
 #     or without the `.sh`. One proof runs.
-#   * the `e2e` label on a pull request, which runs every hosted proof. This is the one
+#   * the `e2e` label on a pull request, which runs every hosted proof except `dispatch_only` rows. This is the one
 #     label-started workflow of this repository. A path filter decides nothing here: each proof
 #     takes minutes of a runner, and the files a change touches do not say whether a live proof
 #     is worth them, so a person asks for the run by adding the label. The workflow starts on the
 #     `labeled` event alone, and the select job runs for that one label.
-#   * a nightly schedule, which runs every hosted proof. GitHub starts a scheduled run from the
+#   * a nightly schedule, which runs every hosted proof except `dispatch_only` rows. GitHub starts a scheduled run from the
 #     default branch alone, so the nightly is main's copy of this file, of the list beside it and
 #     of the scripts, never a pull request's.
 #
 # A hosted row marked `dispatch_only` runs on the first start alone, `gh workflow run e2e.yaml
-# --ref <branch> -f script=<name>`, whose checkout is that branch's head: the label checks out a
-# pull request's merge commit, for which no image is built, and the nightly main's head, whose
-# image release.yaml builds only for a push whose paths call it, and maybe not yet when the nightly
-# starts; such a proof runs the image of its checkout's own commit (shared-clone-kind.sh).
+# --ref <branch> -f script=<name>`, whose checkout is that branch's head. The kind proofs run the
+# image of their checkout's own commit: the label's merge commit has no image, and main's head
+# may have none yet when the nightly starts. approved-version-news.sh is also dispatch_only,
+# with a fixed `--part one`: no model, secret, part two or negative control runs here.
 # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
+#
+# dispatch-broker.sh keeps its default selection for the label and nightly. Only an explicit
+# dispatch can set dispatch-broker-mode to token-renewal or proxy, which selects the script's
+# existing LEGION_E2E_TOKEN_RENEWAL=1 or LEGION_E2E_PROXY=1 mode. default runs it as before.
 #
 # No hosted proof here needs a secret, and none may: no API key goes into
 # cybermonklabs/legion, and a smoke test which calls a model runs in the deployment repository on
@@ -46,6 +50,14 @@ on:
         description: The scripts/e2e proof to run, with or without its .sh (child-adoption, say)
         type: string
         required: true
+      dispatch-broker-mode:
+        description: The dispatch-broker proof mode (used only with script=dispatch-broker)
+        type: choice
+        default: default
+        options:
+          - default
+          - token-renewal
+          - proxy
   pull_request:
     types: [labeled]
   schedule:
@@ -68,8 +80,8 @@ env:
 
 jobs:
   # Which proofs this run makes, read from .github/e2e-scripts.json: the one the dispatch input
-  # names, or every hosted proof for a label and for the nightly. A pull request run whose added
-  # label is not `e2e` skips this job, and the proofs with it, so another label takes no runner.
+  # names, or every hosted proof except dispatch_only rows for a label and for the nightly.
+  # A pull request run whose added label is not `e2e` skips this job and the proofs with it.
   #
   # .github/scripts/select-e2e-proofs.sh holds that logic, beside the repository's other checks:
   # which rows a run selects, the matrix each one becomes, and every refusal, each of which names
@@ -233,6 +245,7 @@ jobs:
         env:
           SCRIPT: ${{ matrix.script }}
           EVIDENCE_VARIABLE: ${{ matrix.evidence_variable }}
+          DISPATCH_BROKER_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.dispatch-broker-mode || 'default' }}
         run: |
           set -o pipefail
           mkdir -p "$EVIDENCE_DIR"
@@ -242,7 +255,15 @@ jobs:
           if [ -n "${LEGION_TEST_OMP:-}" ]; then
             export LEGION_OMP_PATH="$LEGION_TEST_OMP"
           fi
-          bash "scripts/e2e/$SCRIPT" 2>&1 | tee "$EVIDENCE_DIR/output.log"
+          args=()
+          if [ "$SCRIPT" = approved-version-news.sh ]; then
+            args=(--part one)
+          fi
+          case "$SCRIPT:$DISPATCH_BROKER_MODE" in
+            dispatch-broker.sh:token-renewal) export LEGION_E2E_TOKEN_RENEWAL=1 ;;
+            dispatch-broker.sh:proxy) export LEGION_E2E_PROXY=1 ;;
+          esac
+          bash "scripts/e2e/$SCRIPT" "${args[@]}" 2>&1 | tee "$EVIDENCE_DIR/output.log"
 
       # `always()`: a failed proof is the run whose evidence a reader wants most.
       - name: Upload this proof's evidence

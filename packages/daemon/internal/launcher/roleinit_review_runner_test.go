@@ -123,7 +123,7 @@ func runReviewRunner(t *testing.T, shape func(state string, plan *reviewRunnerPl
 		t.Fatal(err)
 	}
 	helper := exec.Command(self, "-test.run=^TestReviewRunnerHelper$")
-	helper.Env = append(os.Environ(), reviewRunnerEnv+"="+string(encoded))
+	helper.Env = reentryEnv(os.Environ(), reviewRunnerEnv+"="+string(encoded))
 	helper.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
 		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
@@ -152,6 +152,7 @@ func runReviewRunner(t *testing.T, shape func(state string, plan *reviewRunnerPl
 // namespace, which runs in the helper's own user namespace: it reads a map of its parent's, not the
 // role's, so the row can tell the two apart.
 func TestTheReviewersLaunchCommitGitRunsInTheRolesOwnUserNamespace(t *testing.T) {
+	t.Parallel()
 	_, recorded, output := runReviewRunner(t, func(_ string, plan *reviewRunnerPlan) { plan.Plain = true })
 	// One line for the preparation's first git, which stops it, then one for the control.
 	lines := strings.Split(strings.TrimSuffix(recorded, "\n"), "\n")
@@ -180,6 +181,7 @@ func TestTheReviewersLaunchCommitGitRunsInTheRolesOwnUserNamespace(t *testing.T)
 // in the role's own namespace, and makes no TMPDIR on the way. The helper first reads that the
 // TMPDIR is not there, so the row cannot pass on a directory something else made.
 func TestAReviewerFirstOnANewVolumeReachesItsLaunchCommitGitWithNoScratch(t *testing.T) {
+	t.Parallel()
 	plan, recorded, output := runReviewRunner(t, func(state string, plan *reviewRunnerPlan) {
 		plan.TempDir = filepath.Join(state, "scratch", "tmp")
 	})
@@ -200,6 +202,7 @@ func TestAReviewerFirstOnANewVolumeReachesItsLaunchCommitGitWithNoScratch(t *tes
 // whose first git is the probe, then, where the plan asks for it, the probe under a runner with no
 // namespace. It reports roleWorkspace's error and exits.
 func TestReviewRunnerHelper(t *testing.T) {
+	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(reviewRunnerEnv)
 	if encoded == "" {
 		return

@@ -128,6 +128,7 @@ func wantNoKeys(t *testing.T, what string, view map[string]any, keys ...string) 
 // `lastReady` T+1h after it. The claim was never refused a start, so neither view carries a start
 // failure or its time.
 func TestALastDeathCarriesItsTime(t *testing.T) {
+	t.Parallel()
 	h, clock := newSteppedHarness(t)
 	token, _ := h.launch("LEGION-209", claim.RoleImplementer)
 	h.ready(token, "ses_implementer", 1)
@@ -167,6 +168,7 @@ func TestALastDeathCarriesItsTime(t *testing.T) {
 // `lastStartFailureAt` T. Once the agent says it is ready, at T+1h, the claim drops the start
 // failure with its time, and neither view carries either key.
 func TestALastStartFailureCarriesItsTimeUntilReady(t *testing.T) {
+	t.Parallel()
 	h, clock := newSteppedHarness(t)
 	token, err := claim.NewToken(testProject, "LEGION-209", claim.RoleImplementer)
 	if err != nil {
@@ -227,6 +229,7 @@ func TestALastStartFailureCarriesItsTimeUntilReady(t *testing.T) {
 // contract (narrowingsExpected), the cause times' first, since the table is applied lowest
 // contract first; a later band's own line is that band's test's to name.
 func TestAnOlderContractIsServedNoCauseTimes(t *testing.T) {
+	t.Parallel()
 	state := populatedState(t)
 	architect := state.Issues[recordGoldenIssue].Architect
 	if architect == nil || architect.LastDeathAt == nil || architect.LastStartFailureAt == nil {

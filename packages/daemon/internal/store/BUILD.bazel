@@ -120,3 +120,16 @@ exports_files(
         "//packages/daemon/internal/textcheck/claimwalk:__pkg__",
     ],
 )
+
+# The claims walk's statements and the inventory's kinds, which internal/daemon's claims-read tests
+# read (claims_trace_test.go), each named in the data of daemon_group1_test.
+# keep
+exports_files(
+    [
+        "testdata/claims-statement-texts.txt",
+        "testdata/claims-statements.txt",
+    ],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+    ],
+)

@@ -47,9 +47,8 @@ func TestReadyzIsFalseUntilTheDaemonServes(t *testing.T) {
 	// A database of this test's own and a pool of its own on it: the lock below and the reads of
 	// pg_stat_activity go over a connection the daemon neither owns nor can wait for.
 	pool := isolatedOutboxPool(t)
-	cfg := testConfig(t)
 	application := "legion-daemon-" + strings.ToLower(randomSuffix(t))
-	cfg.PostgresDSN = daemonDSN(t, pool, application)
+	cfg := testConfigWithDSN(t, daemonDSN(t, pool, application))
 
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	serving, release := make(chan struct{}), make(chan struct{})

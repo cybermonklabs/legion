@@ -641,6 +641,9 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
+	// Registered after the database, so it runs before the database's drop: the server lets go of
+	// it before that database's cleanup (scratchDispatchClone's or testdb's) drops it, and the
+	// test's own stop and start in between keep both.
 	t.Cleanup(func() { d.stop() })
 	d.start()
 	return d
@@ -652,14 +655,6 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 func (d *scratchDispatch) start() {
 	t := d.t
 	t.Helper()
-	// Readiness is a server process starting, and at the first start on an empty database (the
-	// template's own boot, or an archived checkout's server: startScratchDispatchOn) migrating it.
-	// The wait's deadline is two minutes from here, or ten seconds before the test's deadline when
-	// that is sooner; when the wait fails, the test fails with the server's output.
-	deadline := time.Now().Add(2 * time.Minute)
-	if testDeadline, ok := t.Deadline(); ok && testDeadline.Add(-10*time.Second).Before(deadline) {
-		deadline = testDeadline.Add(-10 * time.Second)
-	}
 	// Dispatch serves on the port's own socket (DISPATCH_LISTEN_FD), which the first start makes
 	// (ownPort) and every later start reuses, so a restart serves on the same port.
 	if d.socket == nil {
@@ -728,7 +723,14 @@ func (d *scratchDispatch) start() {
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
 	d.command, d.exited, d.output = command, exited, output
-	if !testwait.Holds(time.Until(deadline), 50*time.Millisecond, func() bool {
+	// Readiness is a server process starting, and at the first start on an empty database (the
+	// template's own boot, or an archived checkout's server: startScratchDispatchOn) migrating it;
+	// on a file copy of the template (scratchDispatchClone) the boot's migration finds nothing left
+	// to apply. The wait has no span of its own: it ends at testwait.Remaining, the test binary's
+	// deadline less testwait's margin, so a start the machine's load makes slow still passes, and a
+	// server that never answers fails the test with its output while its cleanups have the margin
+	// to run in.
+	if !testwait.Holds(testwait.Remaining(t), 50*time.Millisecond, func() bool {
 		select {
 		case err := <-exited:
 			d.command = nil
@@ -875,23 +877,24 @@ func (d *scratchDispatch) stop() bool {
 
 // createScratchDispatchIssue creates the project LEGION on the scratch Dispatch at baseURL and one
 // root issue of it carrying labels, as the person, and answers its key: an issue labelled legion
-// is one Legion runs, whose spec Dispatch lets only a person or an architect it names write.
+// is one Legion runs, whose spec Dispatch lets only a person or an architect it names write. Each
+// request carries testwait.Context rather than a timeout of its own (scratchDispatchClient).
 func createScratchDispatchIssue(t *testing.T, baseURL string, labels ...string) string {
 	t.Helper()
-	client := &http.Client{Timeout: 10 * time.Second}
+	ctx := testwait.Context(t)
 	request := func(path string, body any) *http.Response {
 		t.Helper()
 		encoded, err := json.Marshal(body)
 		if err != nil {
 			t.Fatalf("encode %s: %v", path, err)
 		}
-		req, err := http.NewRequest(http.MethodPost, baseURL+path, bytes.NewReader(encoded))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+path, bytes.NewReader(encoded))
 		if err != nil {
 			t.Fatalf("create %s request: %v", path, err)
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Dispatch-User", "smoke")
-		response, err := client.Do(req)
+		response, err := scratchDispatchClient.Do(req)
 		if err != nil {
 			t.Fatalf("POST %s: %v", path, err)
 		}

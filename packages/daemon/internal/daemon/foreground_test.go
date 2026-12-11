@@ -10,10 +10,10 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testkernel"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // startsIgnoring is whether a shell run as wrap has it run - inside a probe attempt's script, or
@@ -203,17 +203,21 @@ func TestATerminalAttemptEndedByCtrlCIsInterrupted(t *testing.T) {
 // At the terminal a Ctrl-C ends the attempt as interrupted even when the launch answers it and
 // exits 0, as Oh My Pi does when the SIGINT lands late in `omp models`: the attempt's shell records
 // the signal rather than reading it from the launch's status. Without a Ctrl-C the launch's own
-// status comes through.
+// status comes through. The Ctrl-C is sent once the launch has written its marker, after its own
+// `trap "" INT`: the attempt's shell set its INT trap before it started the launch, so both are in
+// place then.
 func TestATerminalAttemptRecordsACtrlCTheLaunchExitsZeroOn(t *testing.T) {
 	t.Parallel()
 	job := &terminalJob{}
 	run := func(ctrlC bool) *os.ProcessState {
 		t.Helper()
-		release := filepath.Join(t.TempDir(), "release")
-		// The launch ignores SIGINT and exits 0 only when released or the test process is gone,
-		// never on a timer of its own.
-		launch := `exec sh -c 'trap "" INT; while [ ! -e "$1" ] && kill -0 "$2" 2>/dev/null; do sleep 0.01; done; exit 0' sh ` +
-			shellprefix.Literal(release) + " " + shellprefix.Literal(strconv.Itoa(os.Getpid()))
+		dir := t.TempDir()
+		marker := filepath.Join(dir, "ignoring")
+		release := filepath.Join(dir, "release")
+		// The launch ignores SIGINT, says so in its marker, and exits 0 only when released or the
+		// test process is gone, never on a timer of its own: the case no exit status carries.
+		launch := `exec sh -c 'trap "" INT; : > "$1"; while [ ! -e "$2" ] && kill -0 "$3" 2>/dev/null; do sleep 0.01; done; exit 0' sh ` +
+			shellprefix.Literal(marker) + " " + shellprefix.Literal(release) + " " + shellprefix.Literal(strconv.Itoa(os.Getpid()))
 		cmd := exec.Command("sh", "-c", job.script(launch))
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		if err := cmd.Start(); err != nil {
@@ -235,7 +239,10 @@ func TestATerminalAttemptRecordsACtrlCTheLaunchExitsZeroOn(t *testing.T) {
 			_ = cmd.Wait()
 		}()
 		if ctrlC {
-			time.Sleep(300 * time.Millisecond)
+			testwait.Eventually(t, "the launch to ignore SIGINT (its marker file)", func() bool {
+				_, err := os.Stat(marker)
+				return err == nil
+			})
 			// The terminal's Ctrl-C reaches the whole foreground process group.
 			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
 				t.Fatal(err)

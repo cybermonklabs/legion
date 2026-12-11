@@ -165,11 +165,62 @@ later without a hand edit:
 - **Each test runs once, in one group, and a new test lands in the last group.** Every
   `test_groups.bzl` name is held to a real test of the package by
   `.github/scripts/go_name_lists.py` (rule 1, run in `.github/scripts/ci-bazel-jobs.test.sh`), and
-  rule 4 holds every `-test.skip` name to another target's `-test.run` in the same package. Each
-  group's regex stays below Linux's 131,072-byte argument cap.
+  rule 4 holds every `-test.skip` name to another target's `-test.run` in the same package.
+  Rule 5 holds the daemon groups disjoint, excludes `PLUGIN_PACK` from every group, and checks
+  that each part runs exactly its group and `daemon_test` skips exactly the earlier groups and
+  `PLUGIN_PACK`, using only one run or skip pattern per target.
+  These checks cover target configuration, not whether a test's body can run beside another.
+  Each group's regex stays below Linux's 131,072-byte argument cap.
 - **A group's `-test.run` is anchored**, `^(Name|Name|…)$`, so a test whose name begins with
   another's runs in its own target only, and each test's subtests run with it.
 
-To rebalance, move test names between groups in `packages/daemon/internal/daemon/test_groups.bzl`
-based on each target's test times in the `bazel-bep-daemon-go-*` artifacts' `test.xml` and
-`test.log` files (each Go test runs with `-test.v=test2json` under `--config=ci`).
+To rebalance, move test names between groups in `packages/daemon/internal/daemon/test_groups.bzl` based on each target's measured test times.
+The `bazel-bep-daemon-go-race-daemon-<leg>` artifacts hold each target's `test.xml` and `test.log` (each Go test runs with `-test.v=test2json` under `--config=ci`).
+The current lists carry membership, not new measurements or a promise that the shares take equal time.
+
+## Why the race legs warm the build of the Dispatch and listener commands
+
+The daemon and intake tests start the real Dispatch and listener through `packages/daemon/internal/testbuild/testbuild.go#EnvoyBinary`.
+That helper builds each command once per test process, and tests needing the same command wait for its build.
+Bazel supplies the command sources, not a prebuilt executable: the tests still build and link their own binaries with the host Go.
+
+Each `daemon-go-race-legs` share starts a background warm build for internal/daemon.
+`daemon-go-race-rest` starts it for internal/intake only when its `race` unit runs, never for a merge-order-only run.
+The builds run Dispatch then listener, before the race test step, using the restored host-Go cache.
+Their commands mirror `testbuild.buildEnvoy`: `go build -C packages/envoy -o <dir>/dispatch ./cmd/dispatch`, then the same for `./cmd/listener`.
+There is no `-race`, no `-tags` and no build-specific environment override.
+The host Go, workspace, proxy, module cache and build cache are the tests' own: setup-go selects Go, go-daemon restores `~/go/pkg/mod` and `~/.cache/go-build`, and setup-bazel exports that Go's `GOCACHE`, `GOMODCACHE` and `GOROOT` for the tests.
+The warm build uses those same paths, whether resolved by Go before that export or inherited after it.
+Different build settings or cache paths would not warm the tests' build.
+Only Go's normal build cache is shared; no test reads the warm executables under `$RUNNER_TEMP`.
+`daemon-go_steps` declares `//packages/envoy:go_tree`, including both commands' Go sources, imports and embeds, and `//:go_work` for the workspace and module files.
+
+The launch step does not wait for the builds, and a failed build leaves the tests to build as before.
+The report after the race step does not wait either.
+It prints each build's exit status, elapsed whole seconds and UTC finish time, or says that the build has not finished or did not start.
+Each status file is renamed into place after the build ends, so the report cannot read a partial result.
+Both steps have a one-minute timeout and `continue-on-error`; both bounds count inside the job's duration.
+The job limits remain 75 and 45 minutes because their documented sums, including those bounds, remain below the limits.
+Neither a cache hit nor a faster job is promised without measuring the resolved targets.
+A shorter test span alone does not prove a faster job.
+
+## Reading the daemon jobs' evidence
+
+No `bazel-test` call of the daemon jobs (`legs`, `race-daemon`, `race` or `merge-order`) passes `go-cpu-exec`, so their tests run under no CPU wrapper and no `cpu/` rows are written.
+The envoy-go jobs record those rows ([ci.md](ci.md#the-cpu-time-of-each-envoy-go-test-binary)).
+`bazel-test` converts each Go test target's `test.log` into one `*.jsonl` file of `go test -json` events, whose name holds the unit, leg, package and target.
+A non-Go test target gets no such file.
+Each of the three jobs uploads those files as `go-test-events-<job id>`, including after failure, using `.github/actions/go-test-events-upload`.
+Here `<job id>` is the check-run id in the job URL.
+See `docs/testing/which-tests-a-ci-job-ran.md` for downloading and reading those events.
+
+For group targets in the same package, the events name the same package; the artifact and the target in the file name identify the share.
+Read `testbuild: built ./cmd/<command> in <duration>` output events for the tests' own command-build durations, and the warm report for whether its build finished and how long it took.
+The JSONL events are converted from `test.log` after execution; their conversion timestamps do not date the original build output.
+Compare complete job durations, not just those test-build durations, when assessing the warm build.
+
+Keep the other artifacts with the events.
+`bazel-reached` records each unit and leg's selected target list, including a `whole` marker where the unit ran whole.
+`bazel-bep-daemon-go-<unit>-<leg>` holds the BEP file, the actual target list, and each target's `test.xml` and `test.log` and its other outputs.
+These distinguish the tests a change selected from the tests that actually ran, and show target failures and compilation time.
+The rest job has separate `race` and `merge-order` BEP artifacts but one events upload.

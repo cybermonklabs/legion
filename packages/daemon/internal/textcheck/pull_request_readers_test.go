@@ -201,6 +201,7 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 // RoleFor parses them with (walkDaemonSources); test files are left out of the reader list and read
 // for the test names the list points at.
 func TestEveryReaderOfAnIssuesPullRequestNamesWhichTasksItReads(t *testing.T) {
+	t.Parallel()
 	found := map[readerSite][]string{}
 	declared := walkDaemonSources(t, func(site readerSite, node ast.Node) {
 		for _, read := range pullRequestReadsIn(node) {

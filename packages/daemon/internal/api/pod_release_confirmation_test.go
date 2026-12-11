@@ -101,6 +101,7 @@ func confirmed(t *testing.T, recorder *httptest.ResponseRecorder) PodReleaseReco
 // the operator's confirmation is a record of its own, which names `operator` as the person. None
 // stops a role.
 func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *testing.T) {
+	t.Parallel()
 	h := newPodReleaseHarness(t)
 	const issue = "LEGION-208"
 	at := time.Now().UTC().Truncate(time.Microsecond)
@@ -242,6 +243,7 @@ func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *
 // The ids and the moments the store chooses are pinned, so the golden changes only with the body's
 // shape.
 func TestPodReleaseConfirmationRouteGolden(t *testing.T) {
+	t.Parallel()
 	h := newPodReleaseHarness(t)
 	const issue = "LEGION-208"
 	observed := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)

@@ -21,6 +21,7 @@ import (
 // contract, and each of them refuses a file of another form. The list never moves, so neither
 // does the file; a new entry changes neither.
 func TestReleasedContractsGolden(t *testing.T) {
+	t.Parallel()
 	if greatest := frozenContracts[len(frozenContracts)-1]; greatest != LastNumberedContract {
 		t.Errorf("the frozen list ends at %d, want L (%d)", greatest, LastNumberedContract)
 	}
@@ -56,6 +57,7 @@ func TestReleasedContractsGolden(t *testing.T) {
 // The eight words are written out here beside it, so a constant renamed on the Go side — which
 // would otherwise rewrite the fixture with nobody reading the diff — fails here by its own name.
 func TestFailureCausesGolden(t *testing.T) {
+	t.Parallel()
 	want := []supervise.FailureCause{"launch_refused", "died", "never_registered", "stale_plugin",
 		"prompt_retires_exhausted", "provider_error", "cyber_policy", "unrecorded"}
 	if !slices.Equal(supervise.FailureCauses, want) {
@@ -72,6 +74,7 @@ func TestFailureCausesGolden(t *testing.T) {
 // row's domain is kept in each of the three lists, and a claim of a role of the deployment is
 // dropped from each.
 func TestEveryRoleAnOlderReaderIsServedIsOneItsEnumerationNames(t *testing.T) {
+	t.Parallel()
 	lists := []string{"strandedClaims", "wakesWaiting", "paused.waitsOn"}
 	domains := map[string][]claim.Role{}
 	for _, list := range lists {
@@ -129,6 +132,7 @@ func TestEveryRoleAnOlderReaderIsServedIsOneItsEnumerationNames(t *testing.T) {
 // So the number is written here, with the entry of api/version.go that introduced the op. A
 // later contract bump changes neither: the op was introduced once, and this constant names when.
 func TestPodUpdateContractIsTheContractThatIntroducedTheOp(t *testing.T) {
+	t.Parallel()
 	const introducedReadyForUpdate = 46
 	if supervise.PodUpdateContract != introducedReadyForUpdate {
 		t.Fatalf("supervise.PodUpdateContract = %d, want %d, the contract whose entry in version.go introduced ready_for_update",
@@ -148,6 +152,7 @@ func TestPodUpdateContractIsTheContractThatIntroducedTheOp(t *testing.T) {
 // renumber would serve a plugin that cannot parse them the new values. Above the daemon's own
 // contract, no caller could be served them.
 func TestTheOwnerPlanContractIsTheContractThatAddedThePlan(t *testing.T) {
+	t.Parallel()
 	const addedOwnerPlan = 219
 	if OwnerPlanContract != addedOwnerPlan {
 		t.Fatalf("OwnerPlanContract = %d, want %d, the contract whose entry in version.go added register_plan, stop_task, returnTo and the two new hold reasons",
@@ -193,6 +198,7 @@ func numberedEntries(t *testing.T) map[int]bool {
 // begins with the frozen list, and holds above it the numbers of the new entries alone
 // (contracts_test.go's wantNumbered).
 func TestSupportedContractsAreTheNumberedEntriesFromTheFloorUp(t *testing.T) {
+	t.Parallel()
 	entries := numberedEntries(t)
 	listed := map[int]bool{}
 	for _, contract := range frozenContracts {

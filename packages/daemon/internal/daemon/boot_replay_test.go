@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -369,17 +370,17 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 		said.Wait()
 		close(hello)
 	}()
+	addressed, ended := addressedOnBuild(&o), testwait.Context(t).Done()
 	go func() {
-		var address string
-		for deadline := time.Now().Add(60 * time.Second); address == ""; time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				// The daemon never built its runtime; startDaemonLogging fails the test.
-				return
-			}
-			record.mu.Lock()
-			address = record.address
-			record.mu.Unlock()
+		select {
+		case <-addressed:
+		case <-ended:
+			// The daemon never built its runtime; startDaemonLogging fails the test.
+			return
 		}
+		record.mu.Lock()
+		address := record.address
+		record.mu.Unlock()
 		for _, bootToken := range bootTokens {
 			go func() {
 				conn, applied, err := helloCountingApplied(address, bootToken, &said, reader, events)

@@ -361,10 +361,10 @@ func TestTheDaemonsOneDurableStateCallbackCarriesTheFactsAndTheResumeStamps(t *t
 	awaitResume(t, pool, id, "first_turn_at")
 	hook(held, supervise.StateFailed)
 
-	deadline := time.Now().Add(10 * time.Second)
-	for len(facts.applied()) < 2 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Until(t, "the claim's ready and failure applied", func() ([]string, bool) {
+		got := facts.applied()
+		return got, len(got) >= 2
+	})
 	if got := facts.applied(); len(got) != 2 || got[0] != "ready" || got[1] != "failed" {
 		t.Fatalf("workflow facts = %v, want the claim's ready and its failure", got)
 	}

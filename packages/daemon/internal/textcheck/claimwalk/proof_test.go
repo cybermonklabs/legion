@@ -30,6 +30,7 @@ func plantSSA(t *testing.T, files map[string]string) string {
 }
 
 func TestSSASameLineCallsKeepDistinctSourceSites(t *testing.T) {
+	t.Parallel()
 	root := plantSSA(t, map[string]string{"main.go": `package main
  type querier interface { Query(any, string, ...any) }
  func read(ctx any, tx querier) { tx.Query(ctx, "select token from claims"); tx.Query(ctx, "select token from claims") }
@@ -85,6 +86,7 @@ func TestSSARepeatedFieldReadsAreFreeChoices(t *testing.T) {
 }
 
 func TestSSAConstantCoverageIsPerSourceUse(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ name, extra string }{
 		{"literal", `var _ = "select issue from claims"`},
 		{"constant", `const unused = "select issue from claims"`},
@@ -110,6 +112,7 @@ func TestSSAConstantCoverageIsPerSourceUse(t *testing.T) {
 }
 
 func TestSSACollectionInitializationOrder(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"later importer", "earlier imported init", "called writer", "goroutine writer"} {
 		t.Run(mode, func(t *testing.T) {
 			files := map[string]string{
@@ -156,6 +159,7 @@ func TestSSACollectionInitializationOrder(t *testing.T) {
 }
 
 func TestSSAExplicitReadingBoundsRefuseAtTheSend(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"depth", "combinations", "branches"} {
 		t.Run(mode, func(t *testing.T) {
 			var source strings.Builder
@@ -214,6 +218,7 @@ func read(ctx any, tx querier, choose bool) { tx.Query(ctx, clause(choose)) }
 // h.run does not resolve. unstored has a field holder lacks, so the two are
 // not identical struct types and do not share the field holder's stores.
 func TestSSAMethodExpressionsAreReadOrRefused(t *testing.T) {
+	t.Parallel()
 	for _, resolved := range []bool{true, false} {
 		t.Run(fmt.Sprintf("resolved=%t", resolved), func(t *testing.T) {
 			source := `package main
@@ -244,6 +249,7 @@ func read(ctx any, tx querier, h holder) {
 }
 
 func TestSSADriverPrepareReadsDefinedStringVariables(t *testing.T) {
+	t.Parallel()
 	root := plantSSA(t, map[string]string{"main.go": `package main
 import ("context"; "database/sql")
 type sqlText string
@@ -261,6 +267,7 @@ func main() {}
 // h.run does not resolve. unstored has a field holder lacks, so the two are
 // not identical struct types and do not share the field holder's stores.
 func TestSSAUnresolvedPrepareMethodExpressionRefuses(t *testing.T) {
+	t.Parallel()
 	root := plantSSA(t, map[string]string{"main.go": `package main
 import ("context"; "database/sql")
 type holder struct { run func(*sql.DB, context.Context, string) (*sql.Stmt, error) }
@@ -292,6 +299,7 @@ func main() {}
 }
 
 func TestSSAFiniteCollectionsKeepEscapingTwins(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"slice", "map", "field"} {
 		for _, escaped := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/escaped=%t", kind, escaped), func(t *testing.T) {
@@ -613,6 +621,7 @@ func TestSSAMigrationSlicesKeepOnlyUnchangedSQL(t *testing.T) {
 // another package, through a dot import or under another package clause, or
 // a //go:linkname that names it, refuses the send that reads it.
 func TestSSATypedCalleesAndPackageValues(t *testing.T) {
+	t.Parallel()
 	t.Run("a package function name is a parameter", func(t *testing.T) {
 		root := plantSSA(t, map[string]string{"main.go": `package main
 type querier interface { Query(any,string,...any) }
@@ -691,6 +700,7 @@ func main() {}
 // walk lists hold each text the code sends. A value whose dynamic type the
 // walk does not read refuses the send.
 func TestSSATypeAssertionsFollowTheDynamicType(t *testing.T) {
+	t.Parallel()
 	const head = `package main
 import "fmt"
 type querier interface { Query(any, string, ...any) }

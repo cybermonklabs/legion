@@ -494,10 +494,9 @@ func newPersonHandoverRigOn(t *testing.T, board scratchDispatchOptions, admissio
 func newProjectRigOn(t *testing.T, scratch *scratchDispatch, natsURL, project, repository string, admissionCap int) *personHandoverRig {
 	t.Helper()
 	baseURL := scratch.base
-	cfg := workflowConfig(t, natsURL)
+	cfg := workflowConfigWithDSN(t, natsURL, blockersDatabase(t))
 	cfg.Project = project
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
-	cfg.PostgresDSN = blockersDatabase(t)
 	cfg.AdmissionCap = admissionCap
 	// No controller tick runs: the first is an hour after the runtime starts (controllerFirstWake,
 	// in boot) and the next an hour after that, so every decision below is an event's or the boot

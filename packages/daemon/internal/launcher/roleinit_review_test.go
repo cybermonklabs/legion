@@ -87,6 +87,7 @@ func newReviewStagePlan(t *testing.T) reviewStagePlan {
 // the reviewer included, sees it or writes through its cover to the volume. The implementer's
 // checkout does not move.
 func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	plan := newReviewStagePlan(t)
 	encoded, err := json.Marshal(plan)
@@ -94,7 +95,7 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	stage := exec.Command(plan.Self, "-test.run=^TestReviewStageHelper$")
-	stage.Env = append(os.Environ(), reviewStageEnv+"="+string(encoded))
+	stage.Env = reentryEnv(os.Environ(), reviewStageEnv+"="+string(encoded))
 	stage.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWNET,
 		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
@@ -162,6 +163,7 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 // issue's branch at origin and whose workspace is the issue's. It runs the reviewer's role-init
 // twice, the branch moving between them, then the tester's, and reports what it can see.
 func TestReviewStageHelper(t *testing.T) {
+	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(reviewStageEnv)
 	if encoded == "" {
 		return
@@ -191,9 +193,9 @@ type reviewStage struct {
 }
 
 // layOutReviewStage lays out the stage of plan, as an issue pod's roles container holds it, on a
-// memory filesystem of its own over plan.Mount, and has role-init run as the stage's copy of this
-// test binary (roleInitHelperLaunch). Each of copies, a path under plan.Mount, is another copy of
-// the binary, written with the stage's own.
+// memory filesystem of its own over plan.Mount. Its callers run role-init as the stage's copy of
+// this test binary (roleInitHelperLaunch). Each of copies, a path under plan.Mount, is another
+// copy of the binary, written with the stage's own.
 func layOutReviewStage(t *testing.T, plan reviewStagePlan, copies ...string) (*reviewStage, error) {
 	if err := privateMounts(); err != nil {
 		return nil, err
@@ -299,7 +301,6 @@ func layOutReviewStage(t *testing.T, plan reviewStagePlan, copies ...string) (*r
 		name, _, _ := strings.Cut(pair, "=")
 		return slices.Contains(podsafety.ScratchVariables, name)
 	})
-	roleInitLaunch = roleInitHelperLaunch(t, self)
 	return s, nil
 }
 
@@ -350,7 +351,8 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	generation := func(role, label, workspaceDir, head string) error {
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: s.cover, Role: role, Generation: 1,
-			Argv: []string{s.self, "-test.run=^TestReviewAgentHelper$"},
+			Argv:   []string{s.self, "-test.run=^TestReviewAgentHelper$"},
+			launch: roleInitHelperLaunch(t, s.self),
 		}, s.roleEnv(workspaceDir, head, reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(s.state)), os.Stdout, os.Stdout)
 		if err != nil {
 			return err
@@ -415,6 +417,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 // that start directory, the pinned file the reviewer reads through that workspace, how many
 // entries the reviews directory shows it, and whether it could write there.
 func TestReviewAgentHelper(t *testing.T) {
+	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	label, reviews, ok := strings.Cut(os.Getenv(reviewAgentEnv), " ")
 	if !ok {
 		return
@@ -466,6 +469,7 @@ func nearestProjectConfig(dir string) string {
 // start the shim. Each row reads the role's processes before role-init exits, not after the
 // launcher's cleanup, and requires the setup error to remain the last stderr line.
 func TestAReviewerRoleInitWhosePreparationFailsEndsItsProcessesBeforeItReturns(t *testing.T) {
+	t.Parallel()
 	if err := helperCopyRefusal(); err != nil {
 		t.Fatal(err)
 	}
@@ -634,7 +638,8 @@ func runReviewLeftoverStage(t *testing.T, plan reviewLeftoverPlan) error {
 	var stdout, stderr bytes.Buffer
 	process, err := newRoleProcess(RoleInitConfig{
 		RoleCover: s.cover, Role: "reviewer", Generation: 1, MicroVM: plan.MicroVM,
-		Argv: []string{filepath.Join(plan.Mount, "no-such-shim")},
+		Argv:   []string{filepath.Join(plan.Mount, "no-such-shim")},
+		launch: roleInitHelperLaunch(t, s.self),
 	}, s.roleEnv(s.located.Dir, head, told...), &stdout, &stderr)
 	if err != nil {
 		return err

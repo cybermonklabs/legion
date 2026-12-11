@@ -82,14 +82,15 @@ const cutoverStoredSeq = 5
 
 // cutoverWait bounds each wait of this test on the daemon's own work after its boot: a launch, a
 // registration, an outbox row's tries, an idle pass, the record of a design's news. The longest of
-// those is a merger's start that a closed design gate held: once the gate opens the test makes the
-// row due, and the row's backoff timer or the outbox's sweep, every outboxLease (30 seconds), runs
-// it. A try of that row that read the gate closed just before the test opened it can still record
-// its retry after the test made the row due, which puts the row back on its backoff, up to the
-// outbox's 64 seconds (record.RetryBackoff), so the bound stays above that. It is the bound a
-// fault is reported at, so a slow machine is no failure, and a start that never comes fails here
-// rather than at the package's deadline. cutoverPoll is how often a wait asks: most questions are a
-// read of the daemon's claims over its API or of its database.
+// those is E's merger start, which its tree's closed design gate held and then Dispatch's withheld
+// approval (withholdApproval): once Dispatch answers again the test makes the row due, and the
+// row's backoff timer or the outbox's sweep (cutoverOutboxSweep) runs it. A try of that row that
+// read the approval withheld just before the test let it go can still record its retry after the
+// test made the row due, which puts the row back on its backoff, up to the outbox's 64 seconds
+// (record.RetryBackoff), so the bound stays above that. It is the bound a fault is reported at, so
+// a slow machine is no failure, and a start that never comes fails here rather than at the
+// package's deadline. cutoverPoll is how often a wait asks: most questions are a read of the
+// daemon's claims over its API or of its database.
 const (
 	cutoverWait = 90 * time.Second
 	cutoverPoll = 100 * time.Millisecond
@@ -107,6 +108,13 @@ const cutoverIdleTick = 250 * time.Millisecond
 // start waits for that news to be recorded (mergerWaitsForTheDesignGate). At the production minute
 // that wait was most of this test's time.
 const cutoverEntrySweep = time.Second
+
+// cutoverOutboxSweep is how often this test's daemon sweeps its outbox lanes (overrides.outboxSweep,
+// outboxLease in production). The boot's repair writes the mergers' start rows as a step of the
+// boot, before the outbox's lanes run, so no commit wakes a lane for them and they run at the
+// first sweep: at outboxLease that was 30 s of the wall clock between the boot and the starts the
+// test reads.
+const cutoverOutboxSweep = time.Second
 
 // TestTheCutoverStartsTheMergersTheOldBuildLeftStopped holds that the first boot of this release on
 // a record legion-v19.57.3 left gives a merging task to each merger nothing else would start
@@ -193,10 +201,12 @@ const cutoverEntrySweep = time.Second
 // runtime that also answers what the idle release asks of a pod, since the boot turns the idle
 // release on only for such a runtime (attachIdleRelease) and the second half needs it. Its
 // Dispatch is liveDispatch, which records every message the daemon posts and lists every issue
-// at a sequence below the one the record stores (cutoverStoredSeq). A claim's process is
-// cutoverAgent, which says hello on the worker stream with the launch's boot token, registers and
-// says ready over the claim routes as the plugin does, records every task it is given, and ends
-// each prompt's turn at once.
+// at a sequence below the one the record stores (cutoverStoredSeq), behind a front that answers
+// the read of a document's approval the test withholds as a Dispatch that cannot answer
+// (withholdApproval). A claim's process is cutoverAgent, which says hello on the worker stream
+// with the launch's boot token, registers and says ready over the claim routes as the plugin
+// does, records every task it is given, and ends each prompt's turn at once, once it has reported
+// the turn's activity as the plugin does.
 //
 // The first boot:
 //
@@ -210,7 +220,14 @@ const cutoverEntrySweep = time.Second
 //     the test opens the gate. The opening approves version 2 of the spec over the version 1 the
 //     upgrade recorded the merger's phase as having taken (20261119203047_design_news), so the
 //     merger also gets the news of that version once (dispatch://INFRA-175), and its start waits
-//     until what changed is recorded (mergerWaitsForTheDesignGate).
+//     until what changed is recorded (mergerWaitsForTheDesignGate). The news-only start that
+//     tells it resumes the merger, and the merging start runs only once the result of that
+//     news turn is recorded: the test withholds Dispatch's approval, which the merging start
+//     reads last and the news-only start never reads, until then (withholdApproval). A merging
+//     task that took the news's place while the news turn ran, before its result said it ran,
+//     would leave the news owed again, which the daemon tells a second time (store's
+//     RetireDelivery: told twice, never not at all), so without that order the count would read
+//     the outbox's timing rather than the daemon's rule.
 //   - A's merger is relaunched and gets exactly one task, the merging task; G's merger claim is
 //     resumed and gets exactly one task, the same merging task. That is the architect's case,
 //     decision D8 of the plan: no start the boot makes gives either a second merging task. The
@@ -342,27 +359,38 @@ func cutoverBootsTwice(t *testing.T) {
 		}
 	}
 
-	// E: the gate holds the start the repair owed, and the start goes on once the gate opens and
-	// what changed in the version it approved is recorded.
+	// E: the gate holds the start the repair owed, and the start goes on once the gate opens, what
+	// changed in the version it approved is recorded, and the merger's turn of that news has ended.
 	rig.await(t, "E's merger start held by its tree's closed design gate", func() bool {
 		return strings.Contains(rig.startWaits(t, rig.e.key), "design gate")
 	})
 	if launched := rig.launches(rig.e.merger, 0); len(launched) != 0 {
 		t.Fatalf("E's merger was launched by %v while its tree's design gate was closed, want no start", cutoverMethods(launched))
 	}
+	// The opening owes E's merger the news of version 2, which the reconcile's news-only start
+	// tells it once what changed is recorded, a reconcile the entry sweep's backstop queues
+	// (cutoverEntrySweep). That start resumes the merger. Its merging start must come after the
+	// result of that news turn is recorded (the test's doc comment says why), so Dispatch withholds
+	// its approval of the spec until then: the read of it is the merging start's last fence before
+	// it acts (designGateStandsInDispatch), and the news-only start reads the record alone
+	// (mergerHeldOnTheRecord).
 	approved := 2
+	rig.withholdApproval("spec-" + rig.e.key)
 	rig.board.approve("spec-"+rig.e.key, approved, 2)
 	putOutboxGate(t, rig.pool, rig.records, record.DesignGate{Issue: rig.e.key, Step: record.DesignStepSpec, ArtifactID: "spec-" + rig.e.key,
 		LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true})
+	rig.connect(t, rig.e)
+	rig.await(t, "the result of E's merger's turn of the news of version 2 to be recorded", func() bool {
+		return rig.newsTold(t, rig.e.key) >= approved
+	})
 	// The held start waits on its row's backoff, up to the outbox's 64 seconds
-	// (record.RetryBackoff). Made due here, behind the daemon, it runs when its lane wakes: at the
-	// backoff timer the lane armed for the old due time, or at the outbox's next sweep. It then waits
-	// for the news of version 2 to be recorded, which the entry sweep's backstop queues
-	// (cutoverEntrySweep).
+	// (record.RetryBackoff). Made due here, behind the daemon, once Dispatch answers again, it runs
+	// when its lane wakes: at the backoff timer the lane armed for the old due time, or at the
+	// outbox's next sweep.
+	rig.withholdApproval("")
 	if _, err := rig.pool.Exec(ctx, "update outbox set next_at = now() where issue = $1 and kind = 'supervise'", rig.e.key); err != nil {
 		t.Fatalf("let the backoff of E's merger start go: %v", err)
 	}
-	rig.connect(t, rig.e)
 	rig.settled(t, rig.e)
 	rig.toldOnceWithNews(t, rig.e, 2)
 
@@ -524,8 +552,11 @@ type cutoverRig struct {
 	// upgraded is the merger's phase row of each root as the upgrade left it, before any boot,
 	// by the root's key.
 	upgraded map[string]cutoverMergerRow
+	// mu guards agents, every process of each claim, and withheld, the document whose approval
+	// Dispatch does not answer while the test withholds it (withholdApproval), "" for none.
 	mu       sync.Mutex
 	agents   map[claim.Token][]*cutoverAgent
+	withheld string
 	// merging holds the hand-over of A's merging task until a row lets it go, and results is the
 	// hold on each relaunch prompt's result that a claim's processes keep, by the claim, where a
 	// row set one (holdRelaunchResult).
@@ -576,9 +607,8 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	t.Helper()
 	ctx := context.Background()
 	st, dsn := cutoverReleaseStore(t)
-	cfg := workflowConfig(t, workflowNATS(t))
-	cfg.PostgresDSN = dsn
-	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
+	cfg := workflowConfigWithDSN(t, workflowNATS(t), dsn)
+	cfg.Runtime = kubernetesConfigWithDSN(t, "https://127.0.0.1:1", dsn).Runtime
 	// A pod quiet for ten minutes is released, and no backstop of one comes due while the test
 	// runs: the test deletes the one the release of G arms.
 	cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 24 * 60}
@@ -595,7 +625,9 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 		engine: workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger()),
 		board:  newLiveDispatch(t, cfg.Project), agents: map[claim.Token][]*cutoverAgent{}, upgraded: map[string]cutoverMergerRow{}}
 	rig.board.lists = true
-	rig.cfg.DispatchURL = rig.board.url
+	front := httptest.NewServer(http.HandlerFunc(rig.serveDispatch))
+	t.Cleanup(front.Close)
+	rig.cfg.DispatchURL = front.URL
 	for i, issue := range []*cutoverIssue{&rig.a, &rig.g, &rig.e, &rig.d, &rig.op, &rig.b, &rig.n, &rig.c, &rig.te, &rig.s} {
 		key := cfg.Project + "-" + strconv.Itoa(i+1)
 		*issue = cutoverIssue{key: key, number: 400 + i + 1, head: fmt.Sprintf("%040x", 0xa11ce00000+i+1), merger: rig.token(t, key, claim.RoleMerger)}
@@ -652,13 +684,14 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	rig.rt = &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured, sandboxName: "legion-" + project + "-cutover"}
 	rig.rt.InPod = true
 	rig.o = fakeRuntime(rig.rt, rig.built)
-	// These stand-ins do not report turn-end activity. Use a clock that fires the daemon's
-	// grace timer so a merger can take its next task when the report never arrives.
+	// A real clock fires the daemon's timers, among them the grace a turn's end gives its activity
+	// report, should a merger's report not come (cutoverAgent.reportTurn).
 	rig.o.clock = supervise.RealClock{}
 	rig.o.workflowTokens = &workflowTokenRecorder{}
 	rig.o.githubAPI = rig.github(t)
 	rig.o.idleTick = cutoverIdleTick
 	rig.o.entrySweep = cutoverEntrySweep
+	rig.o.outboxSweep = cutoverOutboxSweep
 	relaunchable := true
 	rig.o.pluginRelaunchable = &relaunchable
 	rig.merging = &cutoverStartHold{issue: rig.a.key, released: make(chan struct{})}
@@ -929,6 +962,33 @@ func (r *cutoverRig) await(t *testing.T, what string, condition func() bool) {
 	testwait.WithinPolling(t, testwait.Bounded(t, cutoverWait, time.Second), cutoverPoll, what, condition)
 }
 
+// withholdApproval has Dispatch answer every read of the approval of artifact as a Dispatch that
+// cannot answer does, 503, until it is called again with another document, or with "" for none.
+// That read is the last fence a merger's start reads before it acts, and one that fails holds the
+// start on its row's backoff and does nothing more, where one that showed the approval not
+// standing would also queue the gate seed that closes the record's gate
+// (designGateStandsInDispatch). A merger's news-only start reads the record alone
+// (mergerHeldOnTheRecord), so it goes on meanwhile.
+func (r *cutoverRig) withholdApproval(artifact string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.withheld = artifact
+}
+
+// serveDispatch is Dispatch as the rig's daemon reaches it: the board, but for the read of the
+// approval of the document the test withholds (withholdApproval), which it answers 503. The reads
+// of that document's changes and reviews, under its path, are the board's.
+func (r *cutoverRig) serveDispatch(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	withheld := r.withheld
+	r.mu.Unlock()
+	if withheld != "" && req.Method == http.MethodGet && req.URL.Path == "/api/v1/artifacts/"+withheld {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	r.board.ServeHTTP(w, req)
+}
+
 // token is role's claim token on issue.
 func (r *cutoverRig) token(t *testing.T, issue string, role claim.Role) claim.Token {
 	t.Helper()
@@ -963,7 +1023,9 @@ func (r *cutoverRig) notStarted(t *testing.T, token claim.Token, why string) {
 // connect is the process of issue's merger coming up in its latest launch: it says hello with
 // that launch's boot token, and once the machine has the hello it registers in the session the
 // claim recorded and says ready, as the plugin does. The ready is what gives a relaunched merger
-// its task (workflow's readyWorkerTask), and what a task already pending waits for.
+// its task (workflow's readyWorkerTask), and what a task already pending waits for. From the
+// registration on, the process reports each turn's activity under the secret it was issued
+// (cutoverAgent.reportTurn), as the plugin does.
 func (r *cutoverRig) connect(t *testing.T, issue cutoverIssue) {
 	t.Helper()
 	r.await(t, "a launch of "+issue.key+"'s merger", func() bool {
@@ -990,6 +1052,10 @@ func (r *cutoverRig) connect(t *testing.T, issue cutoverIssue) {
 	if err := json.Unmarshal(body, &registered); err != nil {
 		t.Fatalf("decode the registration of %s's merger: %v", issue.key, err)
 	}
+	d := r.daemon
+	agent.reportTo(&cutoverReports{logs: r.logs, token: issue.merger, report: func() error {
+		return d.reportActivity(issue.merger, held.Session, registered.Secret, claim.BackgroundWork{})
+	}})
 	if status, body := r.daemon.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{ClaimToken: issue.merger,
 		SessionID: held.Session, Secret: registered.Secret, Generation: registered.Generation}, false); status != http.StatusNoContent {
 		t.Fatalf("ready %s's merger = %d; body %s", issue.key, status, body)
@@ -1052,10 +1118,11 @@ func (r *cutoverRig) toldOnce(t *testing.T, issue cutoverIssue) {
 // the approved design its phase is owed, which names the command that reads version of the
 // issue's spec. The start the repair owed hands the merger work it was already on, so it carries
 // no news (record.SuperviseRequest.Entry); the reconcile's news-only start
-// (record.SuperviseRequest.News) is what tells it, and the two run in whichever order the
-// outbox's backoff gives them. The daemon's own delivery of a relaunch's record is no task and is
-// not counted (cutoverAgent.told); a news-only start that takes its place carries the record's
-// sentence in front of the news, and is counted as the news.
+// (record.SuperviseRequest.News) is what tells it. The check takes the two in either order; this
+// test runs the merging start only once the news turn's result is recorded (withholdApproval,
+// newsTold). The daemon's own delivery of a relaunch's record is no task and is not counted
+// (cutoverAgent.told); a news-only start that takes its place carries the record's sentence in
+// front of the news, and is counted as the news.
 func (r *cutoverRig) toldOnceWithNews(t *testing.T, issue cutoverIssue, version int) {
 	t.Helper()
 	task := resumeTaskOf(t, r.pool, r.engine, issue.key)
@@ -1135,6 +1202,22 @@ func (r *cutoverRig) startWaits(t *testing.T, issue string) string {
 	return waits
 }
 
+// newsTold is the latest version of the spec a holder of issue was told for good, 0 for none:
+// the highest the records of issue's holders store (design_news_told). A credit is folded into
+// the record by the write of the result that says the turn of the task carrying it ran (store's
+// foldDesignNews), so this is the record of that result. Before then the credit counts in what the
+// daemon reads as told (design_news_told_in) but not here, and it ends with its delivery where a
+// newer task takes that delivery's place first, which leaves the news owed again.
+func (r *cutoverRig) newsTold(t *testing.T, issue string) int {
+	t.Helper()
+	var version int
+	if err := r.pool.QueryRow(context.Background(), `select coalesce(max((versions ->> $3)::int), 0) from design_news_told
+		where issue = $1 and audience = $2`, issue, string(record.AudienceHolder), string(record.DesignStepSpec)).Scan(&version); err != nil {
+		t.Fatalf("read the spec version %s's holders were told: %v", issue, err)
+	}
+	return version
+}
+
 // bootsApplied is how many boots' own facts (intake.DaemonBooted, applied as the daemon's
 // workflowRuntime.booted keys it) the record holds as applied: each is the boot's resume by rule
 // and, through admission's handler beside it, that boot's admission pass.
@@ -1158,11 +1241,11 @@ func (r *cutoverRig) bootsApplied(t *testing.T) int {
 // merger stands suspended by `released` and the mark is gone, every backstop that release arms is
 // in the table. The pass takes a pod whose live claims are idle, have reported since their last
 // turn that they run no background work, and have been quiet for the idle period
-// (workflow.IdleRelease). cutoverAgent makes no activity report of its own, so the test writes
-// that report on the issue's claim rows and back-dates the rows past the period, as
-// idle_release_test.go's rig does, and refreshes the listener's ready report, without which the
-// pass releases nothing. It does both at every poll, since a write of the claim's own in between
-// moves the rows forward again.
+// (workflow.IdleRelease). The report cutoverAgent makes at each turn is dated at that turn, inside
+// the period, so the test writes a report on the issue's claim rows and back-dates the rows past
+// the period, as idle_release_test.go's rig does, and refreshes the listener's ready report,
+// without which the pass releases nothing. It does both at every poll, since a write of the
+// claim's own in between moves the rows forward again.
 func (r *cutoverRig) releaseAgain(t *testing.T, issue cutoverIssue) {
 	t.Helper()
 	ctx := context.Background()
@@ -1414,23 +1497,51 @@ func (h *cutoverStartHold) release() { h.once.Do(func() { close(h.released) }) }
 // Oh My Pi behind it, as far as this test needs them. It says hello with the launch's boot token,
 // answers the protocol negotiation and every question about whether a turn is running, records
 // each task it is given (every prompt but the daemon's own delivery of a relaunch's record) and,
-// apart, each prompt of that delivery, and takes each prompt's turn to its end at once, so a task
-// the daemon gives it is over before the next one could arrive and every task it is ever given is
-// one it recorded. Where the rig holds the result of a relaunch prompt (holdRelaunchResult), the
-// agent sends that prompt's turn start and end at once and its result only once the hold is let
-// go, and reads no frame meanwhile. It is the shape of daemon_test.go's shim and
-// wake_wave_refresh_test.go's waveTurn, serving on a goroutine of its own because the daemon
-// prompts it whenever a task reaches its claim.
+// apart, each prompt of that delivery, and takes each prompt's turn to its end at once, reporting
+// the turn's activity before its end as the plugin does (turn), so a task the daemon gives it is
+// over before the next one could arrive and every task it is ever given is one it recorded. Where
+// the rig holds the result of a relaunch prompt (holdRelaunchResult), the agent takes that
+// prompt's turn to its end as any other's and sends its result only once the hold is let go, and
+// answers no frame from the turn's end until then (holding). It is the shape of daemon_test.go's
+// shim and wake_wave_refresh_test.go's waveTurn, serving on a goroutine of its own because the
+// daemon prompts it whenever a task reaches its claim.
 type cutoverAgent struct {
 	conn  net.Conn
 	lines *bufio.Reader
 	// resultHeld is what the result of each relaunch prompt waits for, nil for none.
 	resultHeld <-chan struct{}
-	// mu orders the serving goroutine's writes and its record of prompts against the test's reads.
+	// mu orders the serving goroutine's writes and its record of prompts against the test's
+	// reads, and the turns' own writes and state against the serving goroutine.
 	mu         sync.Mutex
 	writer     *shimwire.Writer
 	tasks      []string
 	relaunches []string
+	// reports is what the turn-end report needs, which connect hands the agent once the
+	// registration has issued the session's secret and before the ready that lets the daemon
+	// prompt the process; nil, a turn ends with no report.
+	reports *cutoverReports
+	// streaming is whether a turn has started and not ended, which the agent's answer to the
+	// daemon's question about a running turn says. lastTurn is closed once the latest turn has
+	// ended, nil before the first: each turn waits for the one before it.
+	streaming bool
+	lastTurn  chan struct{}
+	// holding is closed once the turn of a relaunch prompt whose result the rig holds has sent
+	// that result, nil until such a turn reaches its agent_end: serve answers no frame from then
+	// until it is closed.
+	holding chan struct{}
+	// served is closed once serve has returned: the connection is closed, and a turn still
+	// waiting for the daemon's record of its start reports nothing.
+	served chan struct{}
+}
+
+// cutoverReports is how a cutoverAgent reports a turn's activity as the plugin does: the log of
+// the boot it is connected to, where the daemon records the start of each turn of the claim
+// token, and the post of the claim's report through the daemon's route
+// (daemon.reportActivity), which the session's own secret authenticates.
+type cutoverReports struct {
+	logs   *syncBuffer
+	token  claim.Token
+	report func() error
 }
 
 // dialCutoverAgent connects a process to the worker stream at address and returns once the
@@ -1447,7 +1558,8 @@ func dialCutoverAgent(t *testing.T, address, bootToken string, resultHeld <-chan
 		t.Fatalf("dial the worker stream %s: %v", address, err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	a := &cutoverAgent{conn: conn, lines: bufio.NewReader(conn), resultHeld: resultHeld, writer: shimwire.NewWriter(conn)}
+	a := &cutoverAgent{conn: conn, lines: bufio.NewReader(conn), resultHeld: resultHeld, writer: shimwire.NewWriter(conn),
+		served: make(chan struct{})}
 	a.send(shimwire.Hello2{BootToken: bootToken})
 	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		t.Fatalf("set the read deadline: %v", err)
@@ -1467,9 +1579,20 @@ func dialCutoverAgent(t *testing.T, address, bootToken string, resultHeld <-chan
 	return a
 }
 
+// reportTo has the agent report each turn it takes from now on through reports.
+func (a *cutoverAgent) reportTo(reports *cutoverReports) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.reports = reports
+}
+
 // serve answers the frames the daemon sends until the connection closes: a shutdown is the
-// process's stop, after which it says nothing more.
+// process's stop, after which it says nothing more. Each prompt's turn runs on a goroutine of its
+// own (turn), since its report waits on the daemon, which serve must go on answering meanwhile. A
+// frame read while a turn holds its relaunch prompt's result (holding) is answered once that
+// result is sent.
 func (a *cutoverAgent) serve() {
+	defer close(a.served)
 	for {
 		line, err := a.lines.ReadBytes('\n')
 		if err != nil {
@@ -1479,11 +1602,19 @@ func (a *cutoverAgent) serve() {
 		if err != nil {
 			continue
 		}
+		a.mu.Lock()
+		holding := a.holding
+		a.mu.Unlock()
+		if holding != nil {
+			<-holding
+		}
 		switch f := frame.(type) {
 		case shimwire.NegotiateProtocol:
 			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 		case shimwire.GetState:
-			streaming := false
+			a.mu.Lock()
+			streaming := a.streaming
+			a.mu.Unlock()
 			data, err := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			if err != nil {
 				return
@@ -1501,14 +1632,15 @@ func (a *cutoverAgent) serve() {
 			} else {
 				a.tasks = append(a.tasks, f.Message)
 			}
+			before, ended := a.lastTurn, make(chan struct{})
+			a.lastTurn = ended
 			a.mu.Unlock()
 			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
-			a.send(shimwire.AgentStart{})
-			a.send(shimwire.AgentEnd{})
-			if relaunch && a.resultHeld != nil {
-				<-a.resultHeld
+			var held <-chan struct{}
+			if relaunch {
+				held = a.resultHeld
 			}
-			a.send(shimwire.PromptResult{ID: f.ID, AgentInvoked: true})
+			go a.turn(f.ID, before, ended, held)
 		case shimwire.Shutdown:
 			_ = a.conn.Close()
 			return
@@ -1516,8 +1648,86 @@ func (a *cutoverAgent) serve() {
 	}
 }
 
+// turn is the turn of the prompt id, once the turn before it, which closes before, has ended: its
+// agent_start, the turn's report (reportTurn), its agent_end and the prompt's result. It closes
+// ended when it is over. The turn stops counting as streaming before its agent_end, so a question
+// the daemon asks after reading that frame does not count the ended turn. held, where it is not
+// nil, is what the prompt's result waits for: the rig's hold on the result of a relaunch prompt
+// (holdRelaunchResult). The turn then sets holding before its agent_end and closes it once the
+// result is sent, so the process answers no frame meanwhile.
+func (a *cutoverAgent) turn(id string, before <-chan struct{}, ended chan<- struct{}, held <-chan struct{}) {
+	defer close(ended)
+	if before != nil {
+		<-before
+	}
+	a.mu.Lock()
+	a.streaming = true
+	reports := a.reports
+	a.mu.Unlock()
+	mark := 0
+	if reports != nil {
+		mark = reports.logs.Len()
+	}
+	a.send(shimwire.AgentStart{})
+	if reports != nil {
+		a.reportTurn(reports, mark)
+	}
+	var sent chan struct{}
+	a.mu.Lock()
+	a.streaming = false
+	if held != nil {
+		sent = make(chan struct{})
+		a.holding = sent
+	}
+	a.mu.Unlock()
+	a.send(shimwire.AgentEnd{})
+	if held != nil {
+		<-held
+	}
+	a.send(shimwire.PromptResult{ID: id, AgentInvoked: true})
+	if sent != nil {
+		close(sent)
+	}
+}
+
+// reportTurn posts the turn's report, as the plugin posts one at the end of each turn, once the
+// daemon has dated the turn's start: it logs the start of a turn of the claim after dating it
+// (supervise's startTurn), and a report read before the turn's start says nothing of the turn
+// (claim.ReadSessionWork), so the post waits for that line of the claim's in the boot's log from
+// mark on, where the turn's agent_start was sent. Posted before agent_end, the report is read
+// when the daemon decides the task that waits for the turn's end: without it, a task that adopts
+// the working copy the issue's roles share waits out the grace the daemon gives a missing report
+// (turnEndReportGrace), thirteen seconds a turn. A turn whose start the daemon never records, the
+// connection closing first, or a post that fails, reports nothing, and that task waits out the
+// grace as a host that cannot report has it wait: the assertions that follow read what the
+// daemon did, whichever way.
+func (a *cutoverAgent) reportTurn(reports *cutoverReports, mark int) {
+	started := func() bool {
+		for line := range strings.Lines(reports.logs.String()[mark:]) {
+			var entry struct{ Msg, Claim string }
+			if strings.Contains(line, turnStartedLine()) && json.Unmarshal([]byte(line), &entry) == nil &&
+				entry.Msg == turnStartedLine() && entry.Claim == string(reports.token) {
+				return true
+			}
+		}
+		return false
+	}
+	closed := func() bool {
+		select {
+		case <-a.served:
+			return true
+		default:
+			return false
+		}
+	}
+	if !testwait.Holds(cutoverWait, cutoverPoll, func() bool { return started() || closed() }) || closed() {
+		return
+	}
+	_ = reports.report()
+}
+
 // send writes one frame. A write that fails is left to the assertions that follow it, since this
-// runs on the serving goroutine and the test may already be over.
+// runs on the serving goroutine or a turn's, and the test may already be over.
 func (a *cutoverAgent) send(frame shimwire.Frame) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

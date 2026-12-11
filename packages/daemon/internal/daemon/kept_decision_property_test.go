@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -34,15 +35,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // The property test's bounds. A run is one root's life under one seed; a step is one operation the
-// seed's generator chose. The defaults are 30 runs of 100 steps, 3000 steps in all, which the
-// isolated database of each run (isolatedOutboxPool) dominates.
+// seed's generator chose. The defaults are 30 runs of 100 steps, 3000 steps in all, each run on a
+// database of the test's pool that it holds alone while it runs (keptSeedPool).
 const (
 	keptPropertyRuns  = 30
 	keptPropertySteps = 100
@@ -846,7 +849,7 @@ type keptRun struct {
 	// race runs the operation and draws the answer it needs (soughtRaceOp, soughtRaceMode), and
 	// runRow loses a finish to a crash where the seek needs it (crashesForTheDrop). Without a seek
 	// those states come only on some schedules, which a regression seed must not depend on. Only
-	// the regression seeds' tests set one, each for its seed alone (keptFaultSeeds), and what each
+	// the regression seeds' test sets one, each for its seed alone (keptFaultSeeds), and what each
 	// takes is in kept_decision_faults_test.go.
 	seekToldAgainAfterAFailedWrite   bool
 	seekDropBesideADeliveringTelling bool
@@ -972,17 +975,21 @@ func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 	// The seeds run one after another, in the slot of the package's -parallel this test holds
 	// (daemonTestParallelism). As parallel subtests they would give that slot back while the group
 	// waits for them, then queue for the package's slots behind every other parallel test, so the
-	// test's time would count that wait as well as their work. Each seed's run has a database,
-	// runtime and state directory of its own (newKeptRun), and the group keeps the seeds' names
-	// (seeds/seed-<n>).
+	// test's time would count that wait as well as their work. Each seed's run holds the pool's one
+	// slot while it runs (keptSeedPool), a database the seed gives back reset before the next seed
+	// takes it, and a runtime and state directory of its own (newKeptRunOn); the group keeps the
+	// seeds' names (seeds/seed-<n>).
+	databases := newKeptSeedPool(t, 1)
 	t.Run("seeds", func(t *testing.T) {
 		for _, seed := range keptPropertySeeds(t) {
 			t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
-				run := newKeptRun(t, seed, steps)
+				slot := databases.checkout(t)
+				run := newKeptRunOn(t, slot.open(t), seed, steps)
 				run.drive()
 				run.quiesce()
 				run.held()
 				run.report()
+				slot.giveBack(t, run)
 				all.add(run.counts)
 				seeds++
 				if run.counts.failedClaim > 0 {
@@ -1039,6 +1046,9 @@ func keptPropertyEnv(t *testing.T, name string, fallback int) int {
 	return value
 }
 
+// newKeptRun is a run of seed over a clone of the package's template of its own
+// (isolatedOutboxPool), which the test's cleanups close and drop. newKeptRunOn builds the same run
+// over a pool its caller holds: a change here belongs there too.
 func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	t.Helper()
 	ctx := context.Background()
@@ -1132,6 +1142,330 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	// which is nothing yet.
 	run.enqueueStart()
 	return run
+}
+
+// newKeptRunOn is newKeptRun over pool, on a database that holds the template's schema and rows
+// and nothing else: a slot of a seed test's pool, which the seed gives back with the run
+// (keptPoolSlot.giveBack). It builds the run newKeptRun builds, written out again here since
+// newKeptRun clones its database as it starts: a change of either belongs in both.
+func newKeptRunOn(t *testing.T, pool *store.Pool, seed int64, steps int) *keptRun {
+	t.Helper()
+	ctx := context.Background()
+	base := record.NewStore()
+	records := &keptForgetStore{Store: base}
+	closeLog := &keptLog{}
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
+		slog.New(slog.NewJSONHandler(closeLog, nil)))
+	trees := outboxTreeStore(t, pool, keptRoot)
+	run := &keptRun{
+		t: t, ctx: store.ForConcurrentWorker(ctx), seed: seed, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), steps: steps,
+		pool: pool, records: records,
+		engine: engine,
+		// Admission runs over the project key the records carry, which is what its own reads of the
+		// project's live issues match (record.Store.LiveIssues); the claims it opens are keyed by
+		// the normalized token of it (claim.ProjectToken), the one the supervisor uses. Its cap
+		// holds every tree this run can come to drive at once: the root with its own slot, the
+		// child and the grandchild the linger hands over, and the second root, once nothing holds
+		// it out of the line.
+		admission:  admit.New(records, engine, 5, "LEGION", quietLogger()),
+		trees:      trees,
+		claims:     keptClaimStore{Store: trees},
+		rt:         &keptRuntime{Runtime: fake.NewRuntime()},
+		publisher:  &keptPublisher{genAt: map[string]uint64{}},
+		stateDir:   t.TempDir(),
+		at:         time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC),
+		told:       map[string][]keptTelling{},
+		owedTree:   map[string]string{},
+		departed:   map[string][]keptDeparture{},
+		treeBefore: map[string]string{},
+		owedBefore: map[string]bool{},
+		closeLog:   closeLog,
+		closed:     map[uint64]bool{},
+		rowGen:     map[int64]uint64{},
+		refIssue:   map[string]string{},
+		sent:       map[string]bool{},
+		keys:       map[string]bool{},
+		applied:    map[string]bool{},
+		resent:     map[string]int64{},
+	}
+	records.run = run
+	run.publisher.atPublish = run.rootGeneration
+	parent, childKey := keptRoot, keptChild
+	run.root = &keptTree{key: keptRoot, token: mustClaimToken(t, keptRoot, claim.RoleArchitect), conn: newKeptConn(),
+		topic: architectTopic(t, keptRoot),
+		issue: record.Issue{Key: keptRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: "LEGION", Tree: keptRoot, Title: "Root", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
+			Rank: "A", LastDispatchSeq: 1},
+	}
+	// The child stands in the root's tree, in a phase of its own, which is what makes it work the
+	// hand-over carries into a tree of its own (record.Issue.CarriesRun) rather than work that
+	// starts again; the hand-over without its run puts it back to phase.Admitted first.
+	run.child = &keptTree{key: keptChild, token: mustClaimToken(t, keptChild, claim.RoleArchitect), conn: newKeptConn(),
+		topic: architectTopic(t, keptChild),
+		issue: record.Issue{Key: keptChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: "LEGION", Tree: keptRoot, Parent: &parent, Title: "Child", Phase: phase.Planning, Generation: 1,
+			Status: "in_progress", Rank: "B", LastDispatchSeq: 1},
+	}
+	// The grandchild stands below the child, in a phase of its own: the linger hands it over
+	// beside its parent, and what a person decided on it is owed to its own architect.
+	run.grandchild = &keptTree{key: keptGrandchild, token: mustClaimToken(t, keptGrandchild, claim.RoleArchitect), conn: newKeptConn(),
+		topic: architectTopic(t, keptGrandchild),
+		issue: record.Issue{Key: keptGrandchild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: "LEGION", Tree: keptRoot, Parent: &childKey, Title: "Grandchild", Phase: phase.Implementing,
+			Generation: 1, Status: "in_progress", Rank: "C", LastDispatchSeq: 1},
+	}
+	// The second root is handed to Legion and waits in `todo` behind an issue Dispatch has not
+	// finished (keptBlocker), which is what keeps it in the line rather than promoted: a person's
+	// decision on it is kept for the start its admission will queue (record.WaitsForSlot). It has
+	// no parent until a person gives it one, so nothing adopts it before that step.
+	run.queued = &keptTree{key: keptQueued, token: mustClaimToken(t, keptQueued, claim.RoleArchitect), conn: newKeptConn(),
+		topic: architectTopic(t, keptQueued),
+		issue: record.Issue{Key: keptQueued, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: "LEGION", Tree: keptQueued, Title: "Queued", Phase: phase.Admitted, Generation: 1,
+			Status: "todo", DispatchStatus: "todo", Rank: "D", HandedOver: true, LastDispatchSeq: 1},
+	}
+	run.roots = []*keptTree{run.root, run.queued}
+	run.putIssue(run.root.issue)
+	run.putIssue(run.child.issue)
+	run.putIssue(run.grandchild.issue)
+	run.putIssue(run.queued.issue)
+	// The root runs, so it holds the slot its promotion gave it (takeSlot).
+	if err := run.takeSlot(keptRoot); err != nil {
+		run.fatalf("give %s the slot its run holds: %v", keptRoot, err)
+	}
+	run.mirror(keptBlocker, "in_progress", 1)
+	run.mirror(keptQueued, "todo", 1, keptBlocker)
+	run.restart()
+	// The run opens as a fresh admission does: the architect's start, naming what the root keeps,
+	// which is nothing yet.
+	run.enqueueStart()
+	return run
+}
+
+// close shuts what the run holds on its database: its supervisor, once every send a machine of it
+// started has had its outcome handled, the daemon's store and the run's pool. A seed gives its
+// slot back only after it (keptPoolSlot.giveBack).
+func (r *keptRun) close() {
+	r.sup.stop()
+	r.sup.wait()
+	r.trees.Close()
+	r.pool.Close()
+}
+
+// keptSeedPool is the databases the seeds of one kept-decision seed test run on: clones of the
+// package's template, at most the pool's size of them, each a slot that one seed holds from its
+// checkout to its giveBack (keptPoolSlot), rather than a clone of its own for every seed. A
+// database a seed gives back is put back as the template left it (keptSlotReset) before another
+// seed takes it.
+type keptSeedPool struct {
+	// held has a token for each slot a seed holds, so no more than its capacity are held at once.
+	held chan struct{}
+	mu   sync.Mutex
+	// idle is each database a seed gave back and the reset emptied, which a checkout takes before
+	// it clones another.
+	idle []string
+	// drops is the cleanup of each clone the pool made, its drop (testpg.Clone), which runs when
+	// the test that made the pool ends: a database outlives the seed that cloned it (keptSlotOwner).
+	drops []func()
+}
+
+// newKeptSeedPool is a pool of at most size databases for the seeds of t, which t's cleanup
+// drops once every seed of t has ended.
+func newKeptSeedPool(t *testing.T, size int) *keptSeedPool {
+	t.Helper()
+	p := &keptSeedPool{held: make(chan struct{}, size)}
+	t.Cleanup(func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		for _, drop := range p.drops {
+			drop()
+		}
+	})
+	return p
+}
+
+// keptPoolSlot is one seed's hold of a database of the pool, from its checkout to its giveBack.
+type keptPoolSlot struct {
+	databases *keptSeedPool
+	dsn       string
+	// ended is that the hold is over: the database is back with the pool (giveBack), or the seed
+	// ended without giving it back (discard).
+	ended bool
+}
+
+// checkout takes a slot for the seed t, which calls it after its t.Parallel where it has one: a
+// database a seed gave back, or else a fresh clone, and while the pool's size are held it waits for
+// one to come back.
+// However the seed ends short of its giveBack — a failure, a skip — its cleanup discards the slot:
+// the pool takes no database back that the seed's run may have left anywhere, and drops it with
+// the others when the pool's test ends.
+func (p *keptSeedPool) checkout(t *testing.T) *keptPoolSlot {
+	t.Helper()
+	select {
+	case p.held <- struct{}{}:
+	case <-testwait.Context(t).Done():
+		t.Fatalf("none of the %d slots of the kept seeds' pool came back", cap(p.held))
+	}
+	slot := &keptPoolSlot{databases: p}
+	t.Cleanup(slot.discard)
+	p.mu.Lock()
+	if n := len(p.idle); n > 0 {
+		slot.dsn, p.idle = p.idle[n-1], p.idle[:n-1]
+	}
+	p.mu.Unlock()
+	if slot.dsn == "" {
+		slot.dsn = testpg.Clone(keptSlotOwner{TB: t, databases: p}, "legion_outbox_test")
+	}
+	return slot
+}
+
+// keptSlotOwner is the seed's T for the clone a slot is made of, but for the clone's cleanup, its
+// drop, which the pool runs when the pool's test ends rather than when the seed does: a failure or
+// a skip of the clone is the seed's own, and the database outlives the seed.
+type keptSlotOwner struct {
+	testing.TB
+	databases *keptSeedPool
+}
+
+func (o keptSlotOwner) Cleanup(drop func()) {
+	o.databases.mu.Lock()
+	defer o.databases.mu.Unlock()
+	o.databases.drops = append(o.databases.drops, drop)
+}
+
+// open is a pool on the slot's database with the daemon's configuration, as testpg.ClonePool opens
+// one, for the seed's run, which closes it before the slot goes back (keptRun.close); the cleanup
+// closes it too, for a seed that ends before that.
+func (s *keptPoolSlot) open(t *testing.T) *store.Pool {
+	t.Helper()
+	config, err := store.PoolConfig(s.dsn)
+	if err != nil {
+		t.Fatalf("configure a pool on the slot's database: %v", err)
+	}
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open a pool on the slot's database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return store.NewPool(pool)
+}
+
+// giveBack ends the seed's hold: it closes run, the run the seed built on the slot (keptRun.close),
+// waits until no session of it is left on the database, puts the database back as the template
+// left it (keptSlotReset) and hands the slot to the next seed. The caller must not use the run's
+// database resources afterwards; its in-memory results remain readable. Those resources are shut
+// by the run's own close, never by a cleanup that would run once another seed had the database.
+// A seed that failed gives nothing back, and its cleanup discards the slot.
+func (s *keptPoolSlot) giveBack(t *testing.T, run *keptRun) {
+	t.Helper()
+	run.close()
+	if t.Failed() {
+		return
+	}
+	ctx := testwait.Context(t)
+	conn := keptConnect(t, s.dsn)
+	// A closed pool has said goodbye to the server, which ends each of its sessions after that:
+	// the reset waits for them, so no session of the run, nor a lock one held, is left behind.
+	testwait.Until(t, "the sessions of the seed's run on its slot to end", func() ([]string, bool) {
+		left, err := keptOtherSessions(ctx, conn)
+		if err != nil {
+			t.Fatalf("list the sessions on the slot's database: %v", err)
+		}
+		return left, len(left) == 0
+	})
+	if err := keptSlotReset(ctx, conn); err != nil {
+		t.Fatalf("reset the slot's database for the next seed: %v", err)
+	}
+	if err := conn.Close(ctx); err != nil {
+		t.Fatalf("close the reset's connection to the slot's database: %v", err)
+	}
+	s.databases.mu.Lock()
+	s.databases.idle = append(s.databases.idle, s.dsn)
+	s.databases.mu.Unlock()
+	s.ended = true
+	<-s.databases.held
+}
+
+// discard ends a hold that giveBack did not: the slot's token goes back to the pool, and its
+// database to no seed.
+func (s *keptPoolSlot) discard() {
+	if s.ended {
+		return
+	}
+	s.ended = true
+	<-s.databases.held
+}
+
+// keptConnect is a plain connection to the database dsn names, closed when t ends if not before:
+// pgxpool.ParseConfig takes the pool's keys out of the URL, which the server refuses on a single
+// connection.
+func keptConnect(t *testing.T, dsn string) *pgx.Conn {
+	t.Helper()
+	config, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse the database URL: %v", err)
+	}
+	conn, err := pgx.ConnectConfig(testwait.Context(t), config.ConnConfig)
+	if err != nil {
+		t.Fatalf("connect to %s: %v", config.ConnConfig.Database, err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return conn
+}
+
+// keptOtherSessions names every client session on conn's database but conn's own.
+func keptOtherSessions(ctx context.Context, conn *pgx.Conn) ([]string, error) {
+	rows, err := conn.Query(ctx, `select format('%s %s %s: %s', pid, application_name, coalesce(state, ''), left(query, 120))
+		from pg_stat_activity
+		where datname = current_database() and pid <> pg_backend_pid() and backend_type = 'client backend'
+		order by pid`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// keptTemplateTables are the tables of public that the migrations fill, which keptSlotReset leaves
+// as the template holds them: schema_version, where Migrate records each migration it applied, and
+// outbox_kinds, the one table a migration of internal/store/migrations seeds with rows of its own
+// (20261203030347_outbox_kinds.up.sql). Every other insert there copies rows of tables that an
+// empty database holds none of.
+var keptTemplateTables = []string{"schema_version", "outbox_kinds"}
+
+// keptSlotReset puts the database conn is on back as the template left it, once a seed's run has
+// no session left there (keptPoolSlot.giveBack):
+//  1. it truncates every table of public but keptTemplateTables, restarting each sequence one of
+//     them owns and cascading to every table that refers to one;
+//  2. it sets every sequence of public back to its start, unread, so its next value is the one a
+//     fresh clone gives: those no table owns among them, outbox_write_mark_seq and
+//     design_news_opening_marks, which the truncate's restart does not reach.
+func keptSlotReset(ctx context.Context, conn *pgx.Conn) error {
+	var tables string
+	if err := conn.QueryRow(ctx, `select string_agg(format('%I.%I', schemaname, tablename), ', ' order by tablename)
+		from pg_tables where schemaname = 'public' and tablename <> all($1)`, keptTemplateTables).Scan(&tables); err != nil {
+		return fmt.Errorf("list the tables a seed's run writes: %w", err)
+	}
+	if _, err := conn.Exec(ctx, "truncate table "+tables+" restart identity cascade"); err != nil {
+		return fmt.Errorf("truncate the tables a seed's run writes: %w", err)
+	}
+	if _, err := conn.Exec(ctx, `select setval(format('%I.%I', schemaname, sequencename), start_value, false)
+		from pg_sequences where schemaname = 'public'`); err != nil {
+		return fmt.Errorf("set the sequences back to their start: %w", err)
+	}
+	return nil
+}
+
+// Seed 21's run of 20 steps hands two members over, adopts the queued root and closes the tree.
+// Once the run has quiesced, each decision a person made in it reaches the architect of the tree
+// its issue stands in exactly once, at most one telling more goes to the tree it left, carried by
+// a row composed before the hand-over, and nothing is left kept (keptRun.held).
+func TestKeptDecisionsOfSeed21ReachTheCurrentArchitectAfterTwentySteps(t *testing.T) {
+	t.Parallel()
+	run := newKeptRun(t, 21, 20)
+	run.drive()
+	run.quiesce()
+	run.held()
+	run.report()
 }
 
 // keptLog is the engine's log as the run reads it: the JSON lines slog writes, under a lock,

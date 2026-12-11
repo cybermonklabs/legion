@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,15 +24,18 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -225,29 +229,40 @@ type earlierReleaseRig struct {
 // newEarlierReleaseRig is the store the release before leaves (storeOfTheEarlierRelease), seeded with
 // one issue at testing (seedEarlierReleaseIssue), migrated to this release's schema, with the daemon
 // booted on it at the real Dispatch of this package's tests and the issue's architect and tester
-// resumed in the sessions the earlier daemon recorded.
+// resumed in the sessions the earlier daemon recorded. It readies its liveProof itself, as
+// newLiveProofOn does but on that store: its configuration is workflowConfigOnWithDSN's on the
+// store's URL, at the scratch Dispatch it starts first, so the test clones no database of this
+// release's schema (testDSN) that it would never use and starts no stand-in Dispatch for the
+// configuration's own project, which the rig's project replaces before the board
+// (newLiveDispatch) is made for it.
 func newEarlierReleaseRig(t *testing.T) *earlierReleaseRig {
 	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
+	natsURL := workflowNATS(t)
 	st, dsn, version := storeOfTheEarlierRelease(t)
-	proof.st, proof.cfg.PostgresDSN = st, dsn
-	proof.cfg.Project = "ER" + randomSuffix(t)[:6]
-	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
-	proof.cfg.AdmissionCap = 4
+	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{})
+	cfg := workflowConfigOnWithDSN(t, natsURL, dsn, func(*testing.T, string) string { return dispatch.base })
+	cfg.Project = "ER" + randomSuffix(t)[:6]
+	cfg.Projects = map[string]config.Project{cfg.Project: {}}
+	cfg.AdmissionCap = 4
+	proof := liveProof{t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), notices: newNoticeListener(), st: st, records: record.NewStore()}
+	envoyServer := httptest.NewServer(proof.notices)
+	t.Cleanup(envoyServer.Close)
+	proof.cfg.EnvoyURL = envoyServer.URL
 	var err error
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
 		t.Fatal(err)
 	}
+	proof.js = workflowJetStream(t, natsURL)
+	testnats.CreateStream(t, proof.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &earlierReleaseRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: startScratchDispatchOn(t, scratchDispatchOptions{}),
+	r := &earlierReleaseRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: dispatch,
 		github: newStepRecordsGitHub(t), claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, migrationVersion: version}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
-	r.cfg.DispatchURL = r.dispatch.base
 	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Release before"}, http.StatusCreated, nil)
 	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
 	const title = "An issue of the release before goes on"

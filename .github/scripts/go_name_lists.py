@@ -28,6 +28,10 @@ green. This program holds the targets' lists, read from Bazel, to these rules:
 4. Each name of a target's `-test.skip` is a test its package declares, and each test it takes is
    run by another go_test target of the package by its `-test.run`: where a BUILD file writes a
    skip and its part's run as two lists, a name renamed or dropped in one would run nowhere.
+5. Daemon groups are disjoint and contain no PLUGIN_PACK name. Each group but the last runs
+   exactly its names in its go_test_part; daemon_test uses one skip pattern for exactly those
+   earlier groups and PLUGIN_PACK, with no run pattern. The last group and unlisted tests run
+   there. These are configuration checks, not checks of test bodies' parallel behaviour.
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
@@ -39,6 +43,7 @@ Usage: go_name_lists.py   (run from the repository's root)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
 """
 
+import ast
 import json
 import re
 import sys
@@ -55,6 +60,8 @@ from go_build_tags import compiled_files  # noqa: E402
 GOOS, GOARCH = "linux", "amd64"
 PLUGIN_PACK_FILE = Path("packages/daemon/internal/daemon/agentmodels_omp_test.go")
 PLUGIN_PACK_TARGET = "//packages/daemon/internal/daemon:daemon_plugin_pack_test"
+DAEMON_PACKAGE = "packages/daemon/internal/daemon"
+DAEMON_GROUPS = Path(DAEMON_PACKAGE) / "test_groups.bzl"
 BAZEL_TEST_ACTION = "./.github/actions/bazel-test"
 
 # A test of a Go file: `go help test`'s Test, Fuzz and Example functions, a name that goes on with
@@ -230,6 +237,55 @@ def named(pattern: str, have: set) -> list:
     return [(alternative, matched(f"^(?:{alternative})$", have)) for alternative in listed]
 
 
+def group_lists(path: Path) -> dict:
+    """The literal lists of a test_groups.bzl, without executing Starlark."""
+    return {
+        target.id: ast.literal_eval(statement.value)
+        for statement in ast.parse(path.read_text(), filename=str(path)).body
+        if isinstance(statement, ast.Assign)
+        for target in statement.targets
+        if isinstance(target, ast.Name) and target.id in {"GROUPS", "PLUGIN_PACK"}
+    }
+
+
+def target_list_problems(label: str, args: list, flag: str, expected: set) -> list:
+    """One anchored name list, and no second run/skip pattern, for one resolved target."""
+    pattern = flag_value(args, flag)
+    opposite = "-test.skip" if flag == "-test.run" else "-test.run"
+    flags = [arg.split("=", 1)[0] for arg in args]
+    if flags.count(flag) != 1 or opposite in flags:
+        return [f"{label}: use one {flag} pattern and no {opposite} pattern"]
+    listed = alternatives(pattern) if pattern is not None else []
+    if (not pattern or not pattern.startswith("^(") or not pattern.endswith(")$")
+            or len(listed) != len(set(listed)) or set(listed) != expected):
+        return [f"{label}: its {flag} must name exactly its configured tests "
+                f"(missing: {', '.join(sorted(expected - set(listed))) or 'none'}; "
+                f"extra: {', '.join(sorted(set(listed) - expected)) or 'none'})"]
+    return []
+
+
+def daemon_group_problems(groups: list, plugin_pack: list, rules: dict) -> list:
+    """Rule 5 over parsed group lists and Bazel's resolved go_test args; no Bazel calls."""
+    found, seen = [], {}
+    for index, group in enumerate(groups):
+        for name in group:
+            if name in seen:
+                found.append(f"{DAEMON_GROUPS}: {name} is in both GROUPS[{seen[name]}] and GROUPS[{index}]")
+            else:
+                seen[name] = index
+            if name in plugin_pack:
+                found.append(f"{DAEMON_GROUPS}: GROUPS[{index}] contains PLUGIN_PACK test {name}")
+    for index, group in enumerate(groups[:-1]):
+        label = f"//{DAEMON_PACKAGE}:daemon_group{index + 1}_test"
+        found.extend(target_list_problems(label, rules.get(label, ("", "", []))[2],
+                                          "-test.run", set(group)))
+    label = f"//{DAEMON_PACKAGE}:daemon_test"
+    expected = set(plugin_pack).union(*map(set, groups[:-1]))
+    found.extend(target_list_problems(label, rules.get(label, ("", "", []))[2],
+                                      "-test.skip", expected))
+    return found
+
+
 def units():
     """[(patterns, flags), ...] of each bazel-test step of each unit `bazel/bazel-select.sh units`
     reads (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel), or
@@ -318,6 +374,9 @@ def main():
                 problems.append(f"{label}: its -test.skip takes {test}, which no other go_test target of {package} "
                                 "runs by its -test.run, so no target runs it: name it in the part that runs it, or "
                                 "take it out of the skip")
+    # Rule 5 reads the same expanded args as the name coverage checks above.
+    lists = group_lists(DAEMON_GROUPS)
+    problems.extend(daemon_group_problems(lists["GROUPS"], lists["PLUGIN_PACK"], rules))
     # Rule 3.
     every = units()
     if every is None:
@@ -358,7 +417,8 @@ def main():
                             "a plain part of the package (its _norace_test) that a plain unit runs")
 
 
-main()
-for problem in problems:
-    print(problem)
-sys.exit(1 if problems else 0)
+if __name__ == "__main__":
+    main()
+    for problem in problems:
+        print(problem)
+    sys.exit(1 if problems else 0)

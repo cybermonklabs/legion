@@ -27,6 +27,7 @@ import (
 // is the route as it stood: it answered the wait 500, as a launch that failed, and returned before
 // the task, so the claim waited with no task and its agent was sent nothing.
 func TestAnOperatorsSpawnIntoAPodThatCarriesNoExchangeIdentityKeepsItsTask(t *testing.T) {
+	t.Parallel()
 	const (
 		pod  = "pod-legion-208"
 		task = "Check the change against its plan and report pass or fail."

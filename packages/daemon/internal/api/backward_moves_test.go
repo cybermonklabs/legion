@@ -88,6 +88,7 @@ func backwardMovesServed(t *testing.T, body []byte) map[string]struct {
 // issue has had none: the key's absence is how a reader tells an issue that carries no counts
 // from one whose counts the daemon holds, which an empty object would not say.
 func TestTheStateRouteServesTheBackwardMoveCounts(t *testing.T) {
+	t.Parallel()
 	body := stateFrom(t, backwardMovesState(), "10.1.24.9:4100", podClaims(DaemonAPIVersion()))
 	served := backwardMovesServed(t, body)
 
@@ -128,6 +129,7 @@ func TestTheStateRouteServesTheBackwardMoveCounts(t *testing.T) {
 // below this one is served no counts, and a caller whose pod records this contract is served
 // them.
 func TestTheBackwardMoveCountsAreStrippedBelowTheirContract(t *testing.T) {
+	t.Parallel()
 	state := backwardMovesState()
 	behind := stateFrom(t, state, statePodAddr+":4100", podClaims(backwardMovesContract-1))
 	for key, worker := range backwardMovesServed(t, behind) {
@@ -147,6 +149,7 @@ func TestTheBackwardMoveCountsAreStrippedBelowTheirContract(t *testing.T) {
 // backwardMovesContract is the contract whose entry in version.go added the field, and this
 // daemon's own contract is never below it: a caller at this contract is served the counts.
 func TestBackwardMovesContractIsTheContractThatAddedTheCounts(t *testing.T) {
+	t.Parallel()
 	const addedBackwardMoves = 62
 	if backwardMovesContract != addedBackwardMoves {
 		t.Fatalf("backwardMovesContract = %d, want %d, the contract whose entry in version.go added the workers' counts of the moves back",

@@ -84,6 +84,7 @@ func branchGitHub(t *testing.T, branch string, listed ...openPull) *handoffGitHu
 // own; in each other row it applies the opened of the pull request onto the other base marked for
 // the completion, as the task's.
 func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
+	t.Parallel()
 	type row struct {
 		name     string
 		key      string
@@ -187,6 +188,7 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 // record holds the task's own open: #3955 stays out of the set, the per-issue read stops at the
 // task's own recorded open and never lists the branch, and no later event of #3955 finds a row.
 func TestTheImplementersCompletionRecordsEachOpenPullRequestOnItsBranch(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-276"
 	branch := claim.IssueBranch(key)
 	ciBase := branch + "-ci-base"

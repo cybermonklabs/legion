@@ -5,8 +5,6 @@
 // own package's. CheckPackage then type-checks a package's own directory against whichever types
 // the test's importer opens: the daemon's decision-senders test and supervise's outcome source
 // test, ProcessEnds guard and sealed all ask it, so they choose the files they read by one rule.
-// CheckFiles is the check CheckPackage makes, for a test that parsed its source itself: the
-// decision-senders test's planted rows go through it, so they are read as the packages are.
 //
 // It is an ordinary package rather than a _test.go file so every test package can import it; Go
 // cannot share test-only code across packages.
@@ -42,7 +40,9 @@ var lists struct {
 // CompiledDependencies is the lookup of the types the compiler left for pattern and for each
 // package it imports: what importer.ForCompiler(fileset, "gc", lookup) opens when a test
 // type-checks pattern's own source. The go command reports the file of each from its build
-// cache, building any the test binary's own build did not. A test reads those rather than
+// cache, building any the test binary's own build did not; a race build of the test binary asks it
+// with -race (raceBuild), so the files it reports are the ones that build left there, rather than
+// the whole tree compiled again without the race detector. A test reads those rather than
 // type-checking the dependency tree from its source, which supervise's dependencies make tens of
 // seconds of a test binary's run (the source read supervise's sealed makes, in its table_test.go,
 // is the longest test in that package by itself); the record package imports supervise, so its
@@ -67,14 +67,25 @@ func CompiledDependencies(pattern string) (importer.Lookup, error) {
 }
 
 // listExports asks the go command where the compiler left the types of pattern and of each
-// package it imports, and answers the lookup that opens them by import path.
+// package it imports, and answers the lookup that opens them by import path. A race build asks
+// for the race build's (raceBuild), which declares the same types.
 func listExports(pattern string) (importer.Lookup, error) {
 	dir, err := testcheckout.Find()
 	if err != nil {
 		return nil, err
 	}
-	list := exec.Command("go", "list", "-deps", "-export", "-json=ImportPath,Export", pattern)
+	args := []string{"list"}
+	if raceBuild {
+		args = append(args, "-race")
+	}
+	args = append(args, "-deps", "-export", "-json=ImportPath,Export", pattern)
+	list := exec.Command("go", args...)
 	list.Dir = dir
+	if raceBuild {
+		// A race binary was built with cgo even when its caller now exports CGO_ENABLED=0.
+		// Match that build rather than asking go list for an unsupported -race build.
+		list.Env = append(os.Environ(), "CGO_ENABLED=1")
+	}
 	listed, err := list.Output()
 	if err != nil {
 		var exit *exec.ExitError

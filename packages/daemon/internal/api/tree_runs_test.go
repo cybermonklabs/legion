@@ -67,6 +67,7 @@ func (projectedState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Cla
 // architect's resume, true, since its tree runs while it waits there. A child carries no such
 // key.
 func TestTreeRunsIsServedForEveryRootState(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_api_test")
 	records := record.NewStore()

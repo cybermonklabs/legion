@@ -341,6 +341,10 @@ func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, err
 func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocksOutTheNext(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
+	// The refused release leaves the claim's writes held for the probe interval (supervise's
+	// reread, writesWaitUntil), as in TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep: a
+	// second rather than testConfig's 30 s before a sweep's retry can take the release.
+	cfg.ProbeInterval = time.Second
 	token, oldBootToken := putUnfinished(t, cfg, "LEGION-3", claim.RolePlanner)
 	letRelease := refuseRelease(t, cfg, token)
 	rt := &stopsEarlierRuntime{Runtime: fake.NewRuntime(), earlier: map[claim.Token]net.Conn{}}

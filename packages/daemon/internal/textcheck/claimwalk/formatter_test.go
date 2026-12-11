@@ -48,6 +48,7 @@ func refusedAtSend(err error, at string) bool {
 // fmt calls String on each number, so each send below sends "select token from
 // claims", which the walk can list only by running analyzed code.
 func TestSSAFormatterRejectsCustomMethods(t *testing.T) {
+	t.Parallel()
 	const number = `
 type number int
 
@@ -99,6 +100,7 @@ func many(ctx any, tx querier) {
 // Each listed text is the text the program sends. Where the walk cannot give
 // that text, refusable allows a refusal at the send instead.
 func TestSSAFormatterNeverChangesBasicTypes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, body, want string
 		refusable        bool

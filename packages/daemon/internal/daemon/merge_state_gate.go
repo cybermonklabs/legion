@@ -29,6 +29,10 @@ type queryGate struct {
 	hold  time.Time
 	held  time.Duration
 	next  time.Time
+	// armed, when not nil, is called as run arms its timer for a wait of the hold or the pace,
+	// with the moment the wait ends. nil, in production, calls nothing. Only a test sets it, on a
+	// gate it asked the runtime for before any query, so it knows a query waits on the hold.
+	armed func(until time.Time)
 }
 
 // newQueryGate is a gate whose queries keep GitHub at work share of the time.
@@ -87,6 +91,9 @@ func (g *queryGate) run(ctx context.Context, query func() error) error {
 	g.mu.Unlock()
 	if wait := time.Until(until); wait > 0 {
 		timer := time.NewTimer(wait)
+		if g.armed != nil {
+			g.armed(until)
+		}
 		select {
 		case <-ctx.Done():
 			timer.Stop()

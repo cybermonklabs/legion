@@ -10,10 +10,10 @@
 # matrix is written to. A `workflow_dispatch` selects the one row it names. Every other event
 # selects every row of `hosted`, in name order, but a row carrying `"dispatch_only": true`: such
 # a proof runs on the commit its dispatch names alone (`gh workflow run e2e.yaml --ref <branch>`,
-# whose checkout is that branch's head), never on a label's merge commit or on the nightly's main,
-# because it runs the image of its checkout's own commit (shared-clone-kind.sh's worker image).
-# No run publishes an image of a pull request's merge commit, and release.yaml builds main's head
-# only when its paths call it, so a nightly cannot rely on the tag existing yet. A run that
+# whose checkout is that branch's head), never on a label's merge commit or on the nightly's main.
+# The kind proofs need their checkout's own worker image: no run publishes a merge commit's image,
+# and main's head may have none yet. approved-version-news.sh is dispatch-only to keep its fixed,
+# secret-free `--part one` adapter off the label and nightly selections. A run that
 # selects a row carrying `"head_worker_image": true` writes head_worker_image=true, and every
 # other run writes head_worker_image=false.
 # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first

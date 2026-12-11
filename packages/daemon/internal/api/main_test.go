@@ -53,6 +53,7 @@ func withRouteCensus(code int) int {
 // TestTheGuardTestMainRanKeptTheGatedProofsInputs checks what TestMain's guard kept. A guard
 // called with no names would silently skip the owed timing test.
 func TestTheGuardTestMainRanKeptTheGatedProofsInputs(t *testing.T) {
+	t.Parallel()
 	want := []string{"LEGION_OWED_TIMING"}
 	if !slices.Equal(guardedAtStart, want) {
 		t.Errorf("TestMain's guard kept %q, want %q", guardedAtStart, want)
@@ -63,6 +64,7 @@ func TestTheGuardTestMainRanKeptTheGatedProofsInputs(t *testing.T) {
 // but drops a pod's Git and GitHub settings. Guard changes the package state read by
 // RequireGuarded, so cleanup runs the package's own Guard again.
 func TestTheGuardKeepsTheGatedProofsInputs(t *testing.T) {
+	// Not parallel: t.Setenv, and fixtureenv.Guard rewrites the process's environment and the guard state RequireGuarded reads.
 	t.Cleanup(func() {
 		if err := fixtureenv.Guard(guardKeep...); err != nil {
 			t.Error(err)

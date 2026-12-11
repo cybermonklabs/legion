@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -44,6 +44,7 @@ func buildBytecodeLauncher(buildBody string) string {
 // and the --build-bytecode run, each on the install's own copy under ServedInstall.BuildDir. No
 // install leaves anything under its build directory.
 func TestBytecodePairInstallPaths(t *testing.T) {
+	t.Parallel()
 	const cacheTag = "cpython-313"
 	pycName, sumsName := bytecodeNames(cacheTag)
 	pycBytes := []byte("synthetic checked hash-based bytecode\n")
@@ -249,6 +250,7 @@ func within(path, root string) bool {
 // build's pair and lands it byte for byte, a role's shim holds the install to it (Installed), and
 // a guarded call runs it, never the forged module.
 func TestBytecodePairForgedIntoTheStagingDuringTheBuildIsNotTheToldPair(t *testing.T) {
+	t.Parallel()
 	python, tag := bytecodePython(t)
 	pycName, sumsName := bytecodeNames(tag)
 	program := bytecodeProgram("deployment", 0)
@@ -357,6 +359,7 @@ func TestBytecodePairForgedIntoTheStagingDuringTheBuildIsNotTheToldPair(t *testi
 // served check's manifest digest refuses that install. TestBytecodePairInstallPaths holds both
 // runs to the install's own copy under ServedInstall.BuildDir.
 func TestBytecodePairStagedLauncherSwappedBeforeTheRunsNeverRuns(t *testing.T) {
+	t.Parallel()
 	python, tag := bytecodePython(t)
 	pycName, sumsName := bytecodeNames(tag)
 	program := bytecodeProgram("deployment", 0)
@@ -455,7 +458,7 @@ func swapStagedLauncher(parent, launcher string) error {
 		return err
 	}
 	written := filepath.Join(parent, "swapped-launcher")
-	if err := testexec.WriteFile(written, []byte(launcher), 0o755); err != nil {
+	if err := execfile.Write(written, []byte(launcher), 0o755); err != nil {
 		return err
 	}
 	return os.Rename(written, filepath.Join(staging, checkName))

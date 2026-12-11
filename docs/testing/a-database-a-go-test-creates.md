@@ -47,10 +47,10 @@ Each of those tests runs beside the others on databases and pools of its own, fo
 A pool writes its refusals, and `Transact`'s lines about a commit over that `*Pool` itself, to its own log (`Pool.log`), so a test reads its own lines there (`captureLog`) and never swaps the default logger.
 `Transact`'s lines about a commit over any other `TxPool`, a test's wrapper of a `*Pool` included, go to the default logger.
 `internal/daemon`'s tests boot daemons, which migrate the database they are given:
-each test's daemons write in a clone of the package's template (`testDSN`), so a boot there finds the schema in place, and the tests run beside each other on databases of their own.
+each test's daemons write in a clone of the package's template (`testDSN`, or a clone the test takes itself and hands to `testConfigWithDSN`, `workflowConfigWithDSN` or `kubernetesConfigWithDSN`, so its configuration clones no second database), so a boot there finds the schema in place, and the tests run beside each other on databases of their own.
 So do `internal/workflow`'s, each driving its engine over a clone of its own (`migratedPool`), four at a time unless the command line names a `-parallel` (`workflowTestParallelism`).
 
-A scratch Dispatch that `internal/daemon`'s tests start from this process's build starts on a file copy of one template database, with JIT off, at a URL of `testdb.DatabaseURL` with no pgxpool key, because a child process reads it (`scratchDispatchClone`).
+A scratch Dispatch that `internal/daemon`'s tests start from this process's build starts on a file copy of one template database, with JIT off, at a URL of `testdb.DatabaseURL` with no pgxpool key, because a child process reads it (`scratchDispatchClone` in `scratch_dispatch_template_test.go`).
 A boot on an empty database runs every one of Dispatch's migrations before it serves.
 The template's build deletes the `duty_passes` rows its boot wrote, so a copy's periodic duties run at its boot as a fresh database's do.
 A build that fails fails its test and every later test that asks for the template, with its error, and no test falls back to an empty database.
@@ -174,6 +174,7 @@ Envoy's `internal/testpg` imports testcontainers.
 A test that needs one of envoy's binaries takes it from
 `packages/daemon/internal/testbuild`'s `EnvoyBinary`, which builds each command once per test
 process and removes the directory when `testbuild.Main` ends the run.
+`cmd/dispatch` and `cmd/listener` build on first use, as every other command does.
 
 A test that needs the Envoy listener production runs, rather than the checkout's, takes `packages/daemon/internal/testenvoy`'s `Start` with the binary `testenvoy.PinnedBinary` answers:
 the listener `scripts/e2e/lib/live-rig.sh` builds from the commit `pinned.go` names.

@@ -25,6 +25,7 @@ import (
 // operator case: a tree the operator opens for work Dispatch never filed is not refused, no row
 // is written for it and no issue record is invented.
 func TestTheOperatorsSpawnDrawsTheMemoryGroupOfTheTreeItOpens(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	ctx := context.Background()
 	records := record.NewStore()

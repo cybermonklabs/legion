@@ -353,7 +353,6 @@ go_test(
         "cyber_policy_retry_test.go",
         "daemon_test.go",
         "decision_senders_kept_loops_test.go",
-        "decision_senders_kept_rows_test.go",
         "decision_senders_test.go",
         "defaultbranch_test.go",
         "delivery_rank_base_live_test.go",
@@ -461,7 +460,6 @@ go_test(
         "idle_rig_controller_test.go",
         "idle_rig_invariants_test.go",
         "idle_rig_listener_test.go",
-        "idle_rig_log_test.go",
         "idle_rig_pod_test.go",
         "idle_rig_test.go",
         "idle_workspace_worker_test.go",
@@ -1058,6 +1056,7 @@ go_test(
         "@io_k8s_client_go//kubernetes",
         "@io_k8s_client_go//kubernetes/typed/core/v1:core",
         "@io_k8s_client_go//rest",
+        "@io_k8s_client_go//util/flowcontrol",
     ] + select({
         "@rules_go//go/platform:android": [
             "@org_golang_x_sys//unix",
@@ -1070,8 +1069,13 @@ go_test(
 )
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); daemon_test runs the rest.
-# Group 1 also loads the claims inventory from the checkout with host Go. Only this part holds
-# the module trees and workspace files that walk reads, alongside the shared test fixtures.
+# Group 1's claims-read tests compile their matcher from internal/store's copy of the claims walk's
+# statements and read each statement's kind from the inventory (claims_trace_test.go). Group 1 also
+# runs the host go in the checkout: the decision-senders test lists where the compiler left this
+# package's dependencies and type-checks the sources of record, workflow, daemon and admit there
+# (testtypes), and the scratch Dispatch tests build cmd/dispatch (testbuild.EnvoyBinary). So the
+# part holds those two files, and the module trees and workspace files that go reads, beside the
+# shared test fixtures.
 # keep
 go_test_part(
     name = "daemon_group1_test",
@@ -1083,6 +1087,8 @@ go_test_part(
     data = _DAEMON_TEST_DATA + [
         "//:go_work",
         "//packages/daemon:tree",
+        "//packages/daemon/internal/store:testdata/claims-statement-texts.txt",
+        "//packages/daemon/internal/store:testdata/claims-statements.txt",
         "//packages/envoy:tree",
     ],
 )

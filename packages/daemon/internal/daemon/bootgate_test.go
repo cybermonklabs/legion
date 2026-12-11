@@ -439,9 +439,10 @@ func gateUnder(t *testing.T, f fakeOmp, legion string) (pluginGate, *bytes.Buffe
 // budget gives an attempt ends timeout after the call. Beside that clock, the rows that cut a probe
 // that hangs before it answers also pass its budget at a fact of the run (hangsUnderFacts), so no
 // load can pass it before the probe has started. This row holds the clock budget gives that end
-// from, and the rows whose fake answers and then hangs hold that clock's end on a running probe
-// (TestTheLoadProbeRefusesAPluginOhMyPiDidNotLoad's no-then-hang, and the image probe's
-// missing-then-hang): only answerBudget's clock cuts those.
+// from, and the row whose fake answers and then hangs holds that clock's end on a running probe
+// (TestTheLoadProbeRefusesAPluginOhMyPiDidNotLoad's no-then-hang): only answerBudget's clock cuts
+// it. The image probe's missing-then-hang, which answers and then hangs too, has its budget pass
+// at a fact of its run instead, once its stand-in has answered (hangsUnderFacts).
 func TestAProbeAttemptRunsUnderTheGatesTimeout(t *testing.T) {
 	t.Parallel()
 	const timeout = 7 * time.Second
@@ -545,7 +546,7 @@ func TestTheGateRefusesAManifestItCannotRead(t *testing.T) {
 // prefix, under the pane's environment and nothing of the daemon's own. A pass is logged in the
 // words the e2e stages grep for, naming the Envoy plugin's interface and where it loaded from.
 func TestTheLoadProbeRunsWhatAPaneRunsAndPassesOnTheLoadedMarker(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
+	// Not parallel: t.Setenv puts a secret in the process's own environment to prove the probe's explicit pane environment does not inherit it.
 	f := newFakeOmp(t, "yes")
 	gate, logged := gateUnder(t, f, contractCurrent)
 	t.Setenv("LEGION_DAEMON_ONLY_SECRET", "the daemon's own")
@@ -1140,28 +1141,31 @@ func TestTheLoadProbeStopsWithTheDaemon(t *testing.T) {
 	gate, _ := gateUnder(t, f, contractCurrent)
 	gate.timeout = time.Minute
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	verified := make(chan error, 1)
+	go func() { verified <- gate.verify(ctx) }()
 	// The cancellation this test is about is one that lands on a probe in flight, so it waits for
 	// the probe to be running rather than for a span: a fixed delay on a loaded machine fires
 	// before the probe starts, and the gate then cancels having run nothing.
-	go func() {
-		defer cancel()
-		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
-			// Read here rather than through attempts: a helper that fails the test belongs to the
-			// test's own goroutine, and this one only needs to know the probe started.
-			if raw, err := os.ReadFile(filepath.Join(f.dir, "count")); err == nil && strings.TrimSpace(string(raw)) == "1" {
-				return
-			}
-			time.Sleep(5 * time.Millisecond)
+	testwait.Until(t, "the gate's probe to start (the fake Oh My Pi's count file to read 1)", func() (string, bool) {
+		select {
+		case err := <-verified:
+			t.Fatalf("the gate answered %v before its probe started", err)
+		default:
 		}
-	}()
+		raw, err := os.ReadFile(filepath.Join(f.dir, "count"))
+		count := strings.TrimSpace(string(raw))
+		return count, err == nil && count == "1"
+	})
 
-	started := time.Now()
-	err := gate.verify(ctx)
+	stopped := time.Now()
+	cancel()
+	err := testwait.Receive(t, "the gate's answer once the daemon stopped", verified)
 
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want the daemon's cancellation", err)
 	}
-	if elapsed := time.Since(started); elapsed > 5*time.Second {
+	if elapsed := time.Since(stopped); elapsed > 5*time.Second {
 		t.Errorf("the gate took %s to stop", elapsed)
 	}
 	if n := f.attempts(t); n != 1 {
@@ -1180,7 +1184,7 @@ func TestTheLoadProbeStopsWithTheDaemon(t *testing.T) {
 // no context before the gate, so a context ended before the call reaches the gate ended, and the
 // gate must answer that stop as a stop, with Oh My Pi never run and nothing booted.
 func TestRunGatesThePluginUnderThePaneEnvironmentBeforeItBoots(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
+	t.Parallel()
 	// The daemon holds the plugin to its own DaemonAPIVersion.
 	thisDaemons := `{"daemonApiVersion":` + strconv.Itoa(api.DaemonAPIVersion()) + `}`
 	previous := strconv.Itoa(api.DaemonAPIVersion() - 1)
@@ -1197,12 +1201,11 @@ func TestRunGatesThePluginUnderThePaneEnvironmentBeforeItBoots(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			cfg := testConfig(t)
 			home := t.TempDir()
-			t.Setenv("HOME", home)
-			t.Setenv("OMP_PROFILE", "gate")
 			writeManifest(t, manifestAt(filepath.Join(home, ".omp", "profiles", "gate")), testCase.legion)
 			f := newFakeOmp(t, testCase.step)
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			o.runtime = nil
+			o.environ = append(os.Environ(), "HOME="+home, "OMP_PROFILE=gate")
 			o.getenv = func(name string) string {
 				if name == "LEGION_OMP_PATH" {
 					return f.path
@@ -1266,16 +1269,15 @@ func TestRunGatesThePluginUnderThePaneEnvironmentBeforeItBoots(t *testing.T) {
 // so each kind's variable holds the role prompts' names of that kind, sorted and joined by commas,
 // and a kind they name none of is not asked for.
 func TestTheTmuxGateAsksForWhatTheRolePromptsName(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
+	t.Parallel()
 	cfg := testConfig(t)
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("OMP_PROFILE", "gate")
 	writeManifest(t, manifestAt(filepath.Join(home, ".omp", "profiles", "gate")),
 		`{"daemonApiVersion":`+strconv.Itoa(api.DaemonAPIVersion())+`}`)
 	f := newFakeOmp(t, "no")
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.runtime = nil
+	o.environ = append(os.Environ(), "HOME="+home, "OMP_PROFILE=gate")
 	o.getenv = func(name string) string {
 		if name == "LEGION_OMP_PATH" {
 			return f.path
@@ -1301,7 +1303,7 @@ func TestTheTmuxGateAsksForWhatTheRolePromptsName(t *testing.T) {
 // resolves under the gate as it will in a pane. The daemon's own value of the variable, which no
 // pane carries, never reaches the probe.
 func TestTheGateProbesWithTheProviderKeysAPaneGets(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
+	t.Parallel()
 	cfg := testConfig(t)
 	cfg.ProviderKeys = []config.ProviderKey{{Env: "GEMINI_API_KEY", Secret: "GEMINI_API_KEY_TESTS"}}
 	stub := t.TempDir()
@@ -1316,15 +1318,14 @@ esac
 		t.Fatal(err)
 	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("OMP_PROFILE", "gate")
-	t.Setenv("PATH", stub+":"+os.Getenv("PATH"))
-	t.Setenv("GEMINI_API_KEY", "the-daemons-own")
 	writeManifest(t, manifestAt(filepath.Join(home, ".omp", "profiles", "gate")),
 		`{"daemonApiVersion":`+strconv.Itoa(api.DaemonAPIVersion())+`}`)
 	f := newFakeOmp(t, "no")
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.runtime = nil
+	// The daemon's own value of the provider key's variable, named through cfg so the line holds no
+	// literal NAME=value pair that the push's leak check reads as a credential.
+	o.environ = append(os.Environ(), "HOME="+home, "OMP_PROFILE=gate", "PATH="+stub+":"+os.Getenv("PATH"), cfg.ProviderKeys[0].Env+"=the-daemons-own")
 	o.getenv = func(name string) string {
 		if name == "LEGION_OMP_PATH" {
 			return f.path

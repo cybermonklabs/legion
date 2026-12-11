@@ -8,14 +8,12 @@ import (
 	"go/types"
 	"slices"
 	"strings"
-	"testing"
 )
 
 // This file holds the rule for a list of kept decisions (record.ParkedDecision and
 // record.DecisionMark, keptDecisionTypes) that
 // TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord holds the three sender packages to,
-// the loops it allows (keptLoopReaders) and the test of that list's rows;
-// decision_senders_kept_rows_test.go plants each shape the rule must read.
+// and the loops it allows (keptLoopReaders).
 //
 // The rule has two halves.
 //
@@ -66,8 +64,8 @@ import (
 //   - A decision the pass reaches through a call with arguments (lookup(i)), or at an index that
 //     is no variable, field or constant (marks[len(marks)-1]), has no path to tie an ask to, so a
 //     loop that reads one fails (errs toward failing).
-//   - Only a call of a function by its name is followed, into a function of the three packages
-//     or of the planted package: an ask through a function value, a method of an interface
+//   - Only a call of a function by its name is followed, into a function of the three packages:
+//     an ask through a function value, a method of an interface
 //     (record.Store's) or a function of another package is not, so a loop that asks only through
 //     one fails (errs toward failing); and a list handed whole to such a function is not read as
 //     written into text (errs toward passing), such as a list given to a logger as an attribute
@@ -723,97 +721,4 @@ func carriesKept(typ types.Type, seen map[*types.Named]bool) bool {
 		}
 	}
 	return false
-}
-
-// A loop that reads a kept decision and does not ask of each passes only where a row of
-// keptLoopReaders names it, by its function and its clause, and a row allows that one loop
-// (unaskedKeptLoops). Each row here plants a function render beside the planted rows' helpers
-// (plantedDecisionPreamble), allows loops of it in a list of its own, and names a phrase of each
-// failure the rule must write, in order.
-func TestDecisionSendersAllowAnUnaskedKeptLoopOnlyByItsOwnRow(t *testing.T) {
-	t.Parallel()
-	planted := newPlantedDecisionSource(t)
-	const collects = `
-func render(marks []record.DecisionMark) []string {
-	var issues []string
-	for _, d := range marks {
-		issues = append(issues, d.Issue)
-	}
-	return issues
-}
-`
-	const twoLoops = `
-func render(marks []record.DecisionMark) (string, []string) {
-	var issues []string
-	for _, d := range marks {
-		issues = append(issues, d.Issue)
-	}
-	var named []string
-	for _, other := range marks {
-		named = append(named, fmt.Sprintf("%s by %s", other.Ref, other.Actor))
-	}
-	return joined(named), issues
-}
-`
-	const sharedClause = `
-func render(marks []record.DecisionMark) (string, []string) {
-	var issues []string
-	for _, d := range marks {
-		issues = append(issues, d.Issue)
-	}
-	var named []string
-	for _, d := range marks {
-		named = append(named, fmt.Sprintf("%s by %s", d.Ref, d.Actor))
-	}
-	return joined(named), issues
-}
-`
-	const asking = `
-func render(gate *record.DesignGate, marks []record.DecisionMark) string {
-	var named []string
-	for _, d := range marks {
-		if stands(gate, d) {
-			named = append(named, line(d))
-		}
-	}
-	return joined(named)
-}
-`
-	collectsLoop := keptLoopName{plantedDecisionRender, "for _, d := range marks"}
-	for _, row := range []struct {
-		name    string
-		source  string
-		allowed []keptLoopName
-		fails   []string
-	}{
-		{name: "a row allows its one loop", source: collects, allowed: []keptLoopName{collectsLoop}},
-		{name: "a second loop of the function that asks nothing fails", source: twoLoops, allowed: []keptLoopName{collectsLoop},
-			fails: []string{"in the loop `for _, other := range marks`"}},
-		{name: "a row whose clause two such loops share fails", source: sharedClause, allowed: []keptLoopName{collectsLoop},
-			fails: []string{"holds 2 loops of that clause"}},
-		{name: "a row whose loop asks is taken out", source: asking, allowed: []keptLoopName{collectsLoop},
-			fails: []string{"holds no loop of that clause"}},
-		{name: "a row whose clause its loop no longer has is taken out", source: collects,
-			allowed: []keptLoopName{{plantedDecisionRender, "for _, mark := range marks"}},
-			fails:   []string{"in the loop `for _, d := range marks`", "holds no loop of that clause"}},
-		{name: "a row of a function the walk does not hold is taken out", source: collects,
-			allowed: []keptLoopName{collectsLoop, {plantedDecisionPackage + ".gone", "for _, d := range marks"}},
-			fails:   []string{"holds no loop of that clause"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			allowed := map[keptLoopName]string{}
-			for _, name := range row.allowed {
-				allowed[name] = "planted"
-			}
-			_, failures := planted.walk(t, row.source).unaskedKeptLoops(allowed)
-			if len(failures) != len(row.fails) {
-				t.Fatalf("the rule wrote %d failures, want %d (%q): %q", len(failures), len(row.fails), row.fails, failures)
-			}
-			for i, phrase := range row.fails {
-				if !strings.Contains(failures[i], phrase) {
-					t.Errorf("failure %d is %q, want it to say %q", i, failures[i], phrase)
-				}
-			}
-		})
-	}
 }

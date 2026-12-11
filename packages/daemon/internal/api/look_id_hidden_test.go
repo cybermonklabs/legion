@@ -297,10 +297,13 @@ type lookIDRouteEntry struct {
 // which writes the pending task with its look id withheld (withheldTask), so their rows pass with
 // the rest; TestTheOperatorClaimViewWithholdsTheLookID holds what that view still shows.
 func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
+	t.Parallel()
 	patterns := registeredPatterns(t)
 
 	// Shared read-only fixtures (unsent and sent) keep non-mutating route checks fast while
-	// mutating routes build fresh fixtures so no route's side effects taint another.
+	// mutating routes build fresh fixtures so no route's side effects taint another. A row that
+	// builds its own fixtures and reads neither shared one runs beside the others (t.Parallel), once
+	// the rows that read the shared fixtures have run one at a time.
 	readOnlyUnsent := newLookIDFixture(t, false)
 	readOnlySent := newLookIDFixture(t, true)
 
@@ -484,6 +487,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		},
 		"POST /legion/v1/operator/claims/{token}/suspend": {
 			search: func(t *testing.T) {
+				t.Parallel()
 				for _, sent := range []bool{false, true} {
 					stage := "before send"
 					if sent {
@@ -497,6 +501,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		},
 		"POST /legion/v1/operator/claims/{token}/resume": {
 			search: func(t *testing.T) {
+				t.Parallel()
 				for _, sent := range []bool{false, true} {
 					stage := "before send"
 					if sent {
@@ -521,6 +526,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		},
 		"POST /legion/v1/operator/claims/{token}/stop": {
 			search: func(t *testing.T) {
+				t.Parallel()
 				for _, sent := range []bool{false, true} {
 					stage := "before send"
 					if sent {
@@ -542,6 +548,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		},
 		"POST /legion/v1/operator/claims/{token}/compact": {
 			search: func(t *testing.T) {
+				t.Parallel()
 				for _, sent := range []bool{false, true} {
 					stage := "before send"
 					if sent {
@@ -576,6 +583,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		},
 		"POST /legion/v1/agents/suspend": {
 			search: func(t *testing.T) {
+				t.Parallel()
 				for _, sent := range []bool{false, true} {
 					stage := "before send"
 					if sent {
@@ -592,6 +600,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		},
 		"POST /legion/v1/agents/resume": {
 			search: func(t *testing.T) {
+				t.Parallel()
 				f := newLookIDFixture(t, true)
 				grant := controllerGrant(t, f.h)
 				assertBodyHidesLookID(t, "refusal while live", f.h.request(http.MethodPost, "/legion/v1/agents/resume", ClaimRequest{
@@ -613,6 +622,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		},
 		"POST /legion/v1/agents/stop": {
 			search: func(t *testing.T) {
+				t.Parallel()
 				f := newLookIDFixture(t, true)
 				grant := controllerGrant(t, f.h)
 				assertBodyHidesLookID(t, "after send", f.h.request(http.MethodPost, "/legion/v1/agents/stop", ClaimRequest{
@@ -632,6 +642,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		},
 		"POST /legion/v1/claims/fresh-session": {
 			search: func(t *testing.T) {
+				t.Parallel()
 				f := newLookIDFixture(t, true)
 				grant := controllerGrant(t, f.h)
 				assertBodyHidesLookID(t, "after send", f.h.request(http.MethodPost, "/legion/v1/claims/fresh-session", ClaimRequest{
@@ -641,6 +652,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		},
 		"POST /legion/v1/claims/compact": {
 			search: func(t *testing.T) {
+				t.Parallel()
 				f := newLookIDFixture(t, true)
 				grant := controllerGrant(t, f.h)
 				assertBodyHidesLookID(t, "after send", f.h.request(http.MethodPost, "/legion/v1/claims/compact", ClaimRequest{

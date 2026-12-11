@@ -655,7 +655,11 @@ func TestRunRecordsAnOperatorSuspensionWhoseProcessExitsWithinTheDrain(t *testin
 	envoy := drainListener(t, &cfg)
 	rt := &exitingSuspend{Runtime: fake.NewRuntime(), stopping: make(chan claim.Token, 4), exit: make(chan struct{})}
 	logs := &syncBuffer{}
-	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
+	// The halt says when it has ended (overrides.halted): the machines' context is cancelled.
+	halted := make(chan struct{})
+	o := fakeRuntime(rt, &built{})
+	o.halted = func() { close(halted) }
+	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 	token := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
 	readyClaim(t, d, rt.Runtime, token)
 	answered := operatorRequest(d, http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil)
@@ -673,8 +677,8 @@ func TestRunRecordsAnOperatorSuspensionWhoseProcessExitsWithinTheDrain(t *testin
 	testwait.Eventually(t, "the daemon to say it is stopping", func() bool {
 		return strings.Contains(logs.String()[mark:], `"msg":"legion daemon stopping"`)
 	})
-	// The halt runs in microseconds; the agent, already told to shut down, exits a moment after.
-	time.Sleep(100 * time.Millisecond)
+	// The agent, already told to shut down, exits once the halt has ended.
+	testwait.Receive(t, "the halt to end", halted)
 	close(rt.exit)
 	select {
 	case err := <-d.done:
@@ -989,7 +993,10 @@ func TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnec
 	rt := &closingRelease{Runtime: fake.NewRuntime(), rec: rec, root: root, entered: make(chan struct{}, 1), exit: make(chan struct{}),
 		hadConn: map[claim.Token]bool{}}
 	logs := &syncBuffer{}
-	d := startDaemonLogging(t, cfg, fakeRuntime(rt, rec), slog.New(slog.NewJSONHandler(logs, nil)))
+	halted := make(chan struct{})
+	o := fakeRuntime(rt, rec)
+	o.halted = func() { close(halted) }
+	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 	d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
 	worker := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-10", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."})
 	for _, token := range []claim.Token{root, worker} {
@@ -1011,8 +1018,8 @@ func TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnec
 	testwait.Eventually(t, "the daemon to say it is stopping", func() bool {
 		return strings.Contains(logs.String()[mark:], `"msg":"legion daemon stopping"`)
 	})
-	// The halt runs in microseconds; the root, already told to shut down, exits a moment after.
-	time.Sleep(100 * time.Millisecond)
+	// The root, already told to shut down, exits once the halt has ended (overrides.halted).
+	testwait.Receive(t, "the halt to end", halted)
 	close(rt.exit)
 	select {
 	case err := <-d.done:
@@ -1061,6 +1068,15 @@ func TestAHelloTheBootHoldsWhenTheStopComesClosesUnrefused(t *testing.T) {
 	rec := &built{}
 	o := fakeRuntime(rt, rec)
 	o.stopBudget = time.Second
+	// The resolver says when the hello, its boot token read real, is held until restoration is
+	// over (overrides.helloParked).
+	parked := make(chan struct{}, 1)
+	o.helloParked = func() {
+		select {
+		case parked <- struct{}{}:
+		default:
+		}
+	}
 	cancel, done, logs := runLogging(t, cfg, o)
 	select {
 	case <-rt.reconciling:
@@ -1081,7 +1097,7 @@ func TestAHelloTheBootHoldsWhenTheStopComesClosesUnrefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The resolver reads the claim, then holds the hello until restoration is over.
-	time.Sleep(500 * time.Millisecond)
+	testwait.Receive(t, "the hello to be held on the boot's restoration", parked)
 
 	_, stopLog := stopRun(t, cancel, done, logs, stopBound(o.stopBudget))
 

@@ -70,6 +70,7 @@ func controllerGrant(t *testing.T, h *harness) GrantResponse {
 // grant and a grant it already minted redeems nothing, as the shipped daemon revokes a session's
 // capability and grants on death, retirement, and teardown.
 func TestAClaimLeavingItsRunningStatesRevokesItsSecretAndGrants(t *testing.T) {
+	t.Parallel()
 	for _, exit := range []string{"died", "suspended", "stopped"} {
 		t.Run(exit, func(t *testing.T) {
 			h := newCredentialHarness(t, &tokenSource{})

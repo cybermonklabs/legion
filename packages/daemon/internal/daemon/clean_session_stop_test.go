@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -575,35 +576,41 @@ func TestSessionStopsInFlightDoesNotWaitForAStopStartedAfterTheFinalWaitBegan(t 
 // Nothing orders a decision's clean stop before the daemon's final wait (sessionStopsInFlight), so
 // a stop can start from a count of zero while that wait begins. Here the two run on two goroutines
 // with nothing between them that the race detector reads as an order: the wait's goroutine
-// sleeps before it begins, so the start comes first on any runner that is not stalled, and the
-// wait then blocks on the stop it counted until the test ends that stop after a sleep of its own.
-// On a sync.WaitGroup that is an Add from zero beside a Wait that blocks, which -race reports as
-// a data race. This type takes both under one mutex, so the run is clean whichever comes first,
-// and the wait returns once the stop it counted has ended.
+// sleeps before it begins, so the start comes first, and the wait then blocks on the stop it
+// counted until the test ends that stop after a sleep of its own. Both sleeps are on the clock of
+// a synctest bubble, so the order holds on every run and costs no real time. The wait's goroutine
+// sleeps with time.Sleep, whose wake the race detector reads as no order: synctest.Wait (and so
+// synctest.Sleep) would order everything the start's goroutine did before it, so only the test
+// goroutine calls it, after both the start and the wait. On a sync.WaitGroup that is an Add from
+// zero beside a Wait that blocks, which -race reports as a data race. This type takes both under
+// one mutex, so the run is clean whichever comes first, and the wait returns once the stop it
+// counted has ended.
 func TestSessionStopsInFlightTakesAStopStartedFromZeroBesideTheFinalWait(t *testing.T) {
 	t.Parallel()
-	var stops sessionStopsInFlight
-	returned := make(chan struct{})
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		stops.wait()
-		close(returned)
-	}()
-	counted := stops.start()
-	time.Sleep(200 * time.Millisecond)
-	if counted {
+	synctest.Test(t, func(t *testing.T) {
+		var stops sessionStopsInFlight
+		returned := make(chan struct{})
+		go func() {
+			time.Sleep(20 * time.Millisecond)
+			stops.wait()
+			close(returned)
+		}()
+		counted := stops.start()
+		synctest.Sleep(200 * time.Millisecond)
+		if counted {
+			select {
+			case <-returned:
+				t.Fatal("the final wait returned with the stop it counted still in flight")
+			default:
+			}
+			stops.end()
+		}
 		select {
 		case <-returned:
-			t.Fatal("the final wait returned with the stop it counted still in flight")
-		default:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the final wait did not return once the stop started beside it had ended")
 		}
-		stops.end()
-	}
-	select {
-	case <-returned:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the final wait did not return once the stop started beside it had ended")
-	}
+	})
 }
 
 // The daemon's stop waits for the clean stops sessionStopsInFlight counts, and each ends within

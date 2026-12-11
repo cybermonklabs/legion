@@ -190,8 +190,10 @@ func TestTheLingersSuspensionWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}
 	putOutboxIssue(t, pool, records, root)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	// Real timers, so the held suspension's stop timeout runs as it does in a daemon.
-	sup.deps.Clock = supervise.RealClock{}
+	// A held clock, whose timers fire when the test fires them: the held suspension's stop timeout
+	// is armed on it (supervise.Deps.Clock.AfterFunc) as on a daemon's wall clock.
+	clock := &heldClock{}
+	sup.deps.Clock = clock
 	architect := launchedClaim(t, sup, root.Key, root.Key, claim.RoleArchitect)
 	machine, _ := sup.Machine(architect)
 	ctx := context.Background()
@@ -206,7 +208,11 @@ func TestTheLingersSuspensionWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the linger's suspend: %v", err)
 	}
-	time.Sleep(3 * sup.deps.Timeouts.Stop)
+	// Every timer armed to end within three stop timeouts fires, as three stop timeouts of the wall
+	// clock would fire it: the stop timeout of a suspension that did not wait for the turn among
+	// them. Then the machine's work the fired timers started ends (Wait) before the check.
+	clock.run(func(timer *heldTimer) bool { return timer.after <= 3*sup.deps.Timeouts.Stop })
+	machine.Wait()
 	if got := machine.Claim().State; got != supervise.StateWorking || len(rt.CallsOf("Suspend")) != 0 {
 		t.Fatalf("three stop timeouts into the turn the architect is %s after %d suspensions, want its turn still running",
 			got, len(rt.CallsOf("Suspend")))
@@ -595,8 +601,7 @@ func seedWorkflowTreeIn(t *testing.T, st *store.Store, project string, root reco
 func TestABootResumesASuspendedClaimThatOwnsItsIssuesPhase(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	cfg := workflowConfig(t, workflowNATS(t))
-	cfg.PostgresDSN = pool.Config().ConnString()
+	cfg := workflowConfigWithDSN(t, workflowNATS(t), pool.Config().ConnString())
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)

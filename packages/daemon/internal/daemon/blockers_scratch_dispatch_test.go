@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -79,11 +79,10 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	natsURL := testnats.URL(t)
 	baseURL, token := startScratchDispatchWithNATS(t, natsURL)
 
-	cfg := workflowConfig(t, natsURL)
-	// Dispatch takes a project key of at most ten characters; workflowConfig's is longer.
+	cfg := workflowConfigWithDSN(t, natsURL, blockersDatabase(t))
+	// Dispatch takes a project key of at most ten characters; this test uses its own prefix.
 	cfg.Project = "B" + randomSuffix(t)[:9]
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
-	cfg.PostgresDSN = blockersDatabase(t)
 	// The cap counts the issues the daemon has started, not the trees (dispatch://INFRA-980), and
 	// this run puts ten issues of one project through the workflow, a tree's children among them.
 	// It is set above every count this run reaches so that no step here is ever the cap's doing:
@@ -986,15 +985,17 @@ func registerLaunch(t *testing.T, d *daemon, launch runtime.SpawnSpec) (string, 
 	return session, registered.Secret
 }
 
-// blockersDatabase is a Postgres database of this daemon's own, dropped when the test ends. The
-// daemon migrates it itself at boot. It matters because of one table: processed_events, keyed by
-// (source, event_id) alone. The scratch Dispatch numbers its own events from one in a database of
-// its own, so every run publishes `dispatch-1` again, and a daemon sharing the test server's
-// database with every other test would take this run's events for ones already processed and skip
-// them. The admission slot index, unique across the whole database, is a second reason.
+// blockersDatabase is a Postgres database of this daemon's own, a clone of the package's migrated
+// template (testpg.Clone) dropped when the test ends, so the daemon's boot finds its schema in
+// place. It matters because of one table: processed_events, keyed by (source, event_id) alone. The
+// scratch Dispatch numbers its own events from one in a database of its own, so every run
+// publishes `dispatch-1` again, and a daemon sharing the test server's database with every other
+// test would take this run's events for ones already processed and skip them. The admission slot
+// index, unique across the whole database, is a second reason. The rig hands it to
+// workflowConfigWithDSN, so the configuration clones no second database it would not use.
 func blockersDatabase(t *testing.T) string {
 	t.Helper()
-	return testdb.Database(t, "legion_blockers_test")
+	return testpg.Clone(t, "legion_blockers_test")
 }
 
 // blockersGitHub is GitHub's REST API as this daemon's boot and its outbox call it: a repository's

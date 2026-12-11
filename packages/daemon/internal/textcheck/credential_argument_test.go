@@ -391,6 +391,7 @@ func credentialTextFiles(t *testing.T, root string) []string {
 func underBazel() bool { return os.Getenv("TEST_SRCDIR") != "" }
 
 func TestNoTextGivesACredentialAsACommandArgument(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join("..", "..", "..", "..")
 	var offences []string
 	read := map[string]int{}
@@ -443,6 +444,7 @@ func TestNoTextGivesACredentialAsACommandArgument(t *testing.T) {
 // The matcher is what the check above can be blind through, so it is held to each spelling it
 // must catch and to each form the repository writes in its place.
 func TestTheCredentialMatcherCatchesEachSpellingAndPassesAnInputCurlReads(t *testing.T) {
+	t.Parallel()
 	for _, line := range []string{
 		`curl -sf -H "Authorization: Bearer $(cat "$DISPATCH_TOKEN_FILE")" "$DISPATCH_URL/api/v1/whoami"`,
 		`  -H "Authorization: Bearer $token" "$@" "$url") || status=000`,
@@ -658,6 +660,7 @@ func TestTheCredentialMatcherCatchesEachSpellingAndPassesAnInputCurlReads(t *tes
 // assigned from either. The matcher reads the file for those names, and each case is a script with
 // the lines that must be caught.
 func TestTheCredentialMatcherReadsWhereTheScriptReadTheCredential(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		script []string

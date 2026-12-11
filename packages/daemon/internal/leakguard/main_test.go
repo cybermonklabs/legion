@@ -14,8 +14,9 @@ import (
 // records, and its fixtures build the repository those records come from, so both sides need the
 // guard; in a Legion issue pod an unguarded run would read the pod's live workspace through the
 // GIT_DIR its environment carries. It also points roleStateBase at a temporary directory so no
-// test reaches the pod's real /var/run/legion/state volume, and makes PrepushHarnessDir, which it
-// removes once every test has run.
+// test reaches the pod's real /var/run/legion/state volume; a test that keeps a visibility answer
+// gives its guard a directory of its own (Options.RoleState), since the tests beside it share
+// roleStateBase. It also makes PrepushHarnessDir, which it removes once every test has run.
 func TestMain(m *testing.M) {
 	fixtureenv.MustGuard()
 	os.Exit(runWithTempDirs(m))
