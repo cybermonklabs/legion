@@ -15,12 +15,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/reearth/ygo/awareness"
 
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -326,7 +328,17 @@ func anAnswerRecordedOverARemoval(t *testing.T, flushed bool) {
 	// The query another process sends when a reader of its own opens the document (query,
 	// received), answered from here while alice is still live at the clock she announced.
 	answering.Store(true)
+	// The cleanup below owns the answer worker: if the test ends before releaseRecord runs, it
+	// opens the record gate and waits for the worker to return.
+	var running sync.WaitGroup
+	releaseRecord := sync.OnceFunc(func() { close(record) })
+	testcleanup.Add(t, func() {
+		releaseRecord()
+		testwait.Returns(t, "the test-owned awareness workers to return after their release gates opened", running.Wait)
+	})
+	running.Add(1)
 	go func() {
+		defer running.Done()
 		defer close(recorded)
 		pair.taskA.awarenessRelay.answer(pair.artifactID)
 	}()
@@ -344,7 +356,7 @@ func anAnswerRecordedOverARemoval(t *testing.T, flushed bool) {
 		requireAwareness(t, bob, lacksAwareness(aliceClient),
 			"alice leaving task A reaching bob on task B before the answer records the older state it read of her")
 	}
-	close(record)
+	releaseRecord()
 	<-recorded
 
 	if relayed, listed := relayedClientClock(pair.taskA, pair.artifactID, aliceClient); listed {
@@ -604,7 +616,20 @@ func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *t
 	// provider re-announces every 15 s. Its record is held, so the batch it puts her nil in -
 	// and the send that batch is armed for - waits for her second beat.
 	firstBeat.Store(clock + 1)
+	// The cleanup below owns both heartbeat workers, including the first, which nothing joins
+	// during the test: it opens every gate a worker's hook can wait on and waits for both to
+	// return.
+	var running sync.WaitGroup
+	releaseSending := sync.OnceFunc(func() { close(sending) })
+	releaseGone := sync.OnceFunc(func() { close(gone) })
+	testcleanup.Add(t, func() {
+		releaseSending()
+		releaseGone()
+		testwait.Returns(t, "the test-owned awareness workers to return after their release gates opened", running.Wait)
+	})
+	running.Add(1)
 	go func() {
+		defer running.Done()
 		if err := aw.ApplyUpdate(awarenessStates(aliceClient, 1, clock+1, string(state)), "alice's first heartbeat"); err != nil {
 			t.Errorf("announce alice's heartbeat at clock %d: %v", clock+1, err)
 		}
@@ -614,7 +639,9 @@ func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *t
 	// Her second, decided while the first's record waits: the clock the flush below reads her
 	// at, and the one the relay's list would be left behind by.
 	secondBeat.Store(clock + 2)
+	running.Add(1)
 	go func() {
+		defer running.Done()
 		defer close(recorded)
 		if err := aw.ApplyUpdate(awarenessStates(aliceClient, 1, clock+2, string(state)), "alice's second heartbeat"); err != nil {
 			t.Errorf("announce alice's heartbeat at clock %d: %v", clock+2, err)
@@ -624,7 +651,7 @@ func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *t
 
 	// The first beat's record, which arms the batch's send; the send a coalesce window later
 	// reads her at the clock of her second beat and task B takes her at it.
-	close(sending)
+	releaseSending()
 	if relayed := relayedStateClock(t, handledB, pair.artifactID, aliceClient, clock+2); relayed != clock+2 {
 		t.Fatalf("the flush sent alice's state at clock %d, want the %d her second heartbeat stands at: the race this test is about never happened",
 			relayed, clock+2)
@@ -639,7 +666,7 @@ func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *t
 	if purged.Load() == 0 {
 		t.Fatal("no purge ran ahead of the relay's observer on task A's room, so the race this test is about never happened")
 	}
-	close(gone)
+	releaseGone()
 	<-recorded
 	if roomHoldsClient(pair.taskA, pair.artifactID, aliceClient) {
 		t.Fatal("task A's room still holds alice's client after her removal, so nothing here is tested")
