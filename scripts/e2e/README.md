@@ -119,6 +119,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [first-message-removed.sh](docs/first-message-removed.md)
 
+## [first-message-stopped.sh](docs/first-message-stopped.md)
+
 ## [handoff-records.sh](docs/handoff-records.md)
 
 ## [left-session-claims.sh](docs/left-session-claims.md)
