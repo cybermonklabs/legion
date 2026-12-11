@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  The record can now hold what the root's fresh-attester rule (R24) needs before a testing or
+  review step starts a new run. That step can wait with the new step wait `author` while its
+  authorship read runs. The task holds the decision: the step's position, the count of starts,
+  the candidate claim, the fence digest, the default-branch commit the read used, the verdict,
+  the reason and the moment (`plan_tasks.author_decision`, migration 20261211140345_author_wait).
+  A carried run does not keep the decision, so it decides again. The record also gains the
+  read-only outbox payload `step_author` and a check of whether that read is queued. The fence
+  digest covers the step, its start count, its join attempt, the candidate claim, the judged
+  heads and every run of the tasks the screen reads. No workflow step queues the read yet. The
+  migration fills in nothing. Its way back is the last paragraph of its header: it ends each
+  `author` wait, deletes each queued `step_author` row, drops the column and restores the
+  earlier step-wait check.
+time: 2026-12-11T14:03:45Z
+custom:
+    Issue: pr8694

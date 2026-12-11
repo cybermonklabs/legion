@@ -1,8 +1,10 @@
 package record
 
 import (
+	"encoding/hex"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -324,5 +326,126 @@ func TestAuthorshipKeepsOwnershipAcrossOverlappingRanges(t *testing.T) {
 	})
 	if got.Verdict != AuthorshipAuthor || got.Reason == "" {
 		t.Fatal("another claim's overlapping range must not erase authorship")
+	}
+}
+
+// Each decision input and each stored field of every run in the screen's task set fences an
+// authorship read (R24), including upstream runs across non-implementing needs and runs that
+// are not implementations themselves. A new relevant run must invalidate an earlier read.
+// One-site control in authorship.go:
+// old: 	writeInt64(starts)
+// new: 	writeInt64(0)
+// The starts assertion fails with "changing starts alone must change the authorship fence".
+func TestAuthorshipFenceChangesWithEachDecisionInput(t *testing.T) {
+	t.Parallel()
+	type input struct {
+		task      string
+		position  int
+		starts    int64
+		attempt   int
+		candidate claim.Token
+		runs      []Run
+		heads     []string
+	}
+	newInput := func() input {
+		own := authorshipRun("b", PlaceStep, 1, authorshipCandidate, "implementer", "own-start", "own-end")
+		upstream := authorshipRun("a", PlaceStep, 1, authorshipOther, "maker", "upstream-start", "upstream-end")
+		upstream.Ref.task.generation = 0
+		own.Mark, upstream.Mark = RunEnded, RunEnded
+		return input{task: "check", position: 1, starts: 3, attempt: 2, candidate: authorshipCandidate,
+			runs: []Run{own, upstream}, heads: []string{"judged-b", "judged-a"}}
+	}
+	digest := func(in input) string {
+		return AuthorshipFence(authorshipPlan(), in.task, in.position, in.starts, in.attempt, in.candidate, in.runs, in.heads)
+	}
+	baseline := digest(newInput())
+	decoded, err := hex.DecodeString(baseline)
+	if err != nil || len(decoded) != 32 || hex.EncodeToString(decoded) != baseline {
+		t.Fatalf("an authorship fence must be a lowercase hex SHA-256 digest: %q, %v", baseline, err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*input)
+	}{
+		{"task", func(in *input) { in.task = "b" }},
+		{"position", func(in *input) { in.position++ }},
+		{"starts", func(in *input) { in.starts++ }},
+		{"join attempt", func(in *input) { in.attempt++ }},
+		{"candidate claim", func(in *input) { in.candidate = authorshipOther }},
+		{"judged head", func(in *input) { in.heads[0] = "a-new-judged-head" }},
+		{"run generation", func(in *input) { in.runs[0].Ref.task.generation++ }},
+		{"run task", func(in *input) { in.runs[0].Ref.task.id = "a" }},
+		{"run kind", func(in *input) { in.runs[0].Ref.kind = PlaceRetro }},
+		{"run place", func(in *input) { in.runs[0].Ref.place++ }},
+		{"run starts", func(in *input) { in.runs[0].Ref.starts++ }},
+		{"run mark", func(in *input) { in.runs[0].Mark = RunOpen }},
+		{"run stored role", func(in *input) { in.runs[0].Role = "reviewer" }},
+		{"run claim", func(in *input) { in.runs[0].Claim = authorshipOther }},
+		{"run start commit", func(in *input) { in.runs[0].StartCommit = "another-start" }},
+		{"run end commit", func(in *input) { in.runs[0].EndCommit = "another-end" }},
+		{"upstream run end commit", func(in *input) { in.runs[1].EndCommit = "another-upstream-end" }},
+		{"new relevant run", func(in *input) {
+			next := in.runs[1]
+			next.Ref.starts++
+			in.runs = append(in.runs, next)
+		}},
+		{"new non-implementation run", func(in *input) {
+			in.runs = append(in.runs, authorshipRun("b", PlaceRetro, 0, authorshipOther, "implementer", "retro-start", "retro-end"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := newInput()
+			tc.change(&in)
+			if digest(in) == baseline {
+				t.Fatalf("changing %s alone must change the authorship fence", tc.name)
+			}
+		})
+	}
+}
+
+// The fence ignores runs outside the screen's task set and the supplied ordering of heads and
+// runs; computing it must not reorder the caller's slices. Thus a store read's ordering alone
+// cannot invalidate a recorded decision (R24).
+// One-site controls in authorship.go:
+// old: 	slices.Sort(sortedHeads)
+// new: 	slices.Reverse(sortedHeads)
+// The head-order assertion fails with "reordering judged heads must not change the authorship fence".
+// old: 		if !tasks[taskID] {
+// new: 		if !tasks[taskID] && taskID == "" {
+// The unrelated-run assertion fails with "an unrelated run must not change the authorship fence".
+func TestAuthorshipFenceIgnoresUnrelatedRunsAndInputOrder(t *testing.T) {
+	t.Parallel()
+	runs := []Run{
+		authorshipRun("b", PlaceStep, 1, authorshipCandidate, "implementer", "b-start", "b-end"),
+		authorshipRun("a", PlaceStep, 1, authorshipOther, "maker", "a-start", "a-end"),
+		authorshipRun("b", PlaceRetro, 0, authorshipOther, "implementer", "retro-start", "retro-end"),
+	}
+	heads := []string{"judged-b", "judged-a"}
+	keptRuns, keptHeads := slices.Clone(runs), slices.Clone(heads)
+	digest := func(runs []Run, heads []string) string {
+		return AuthorshipFence(authorshipPlan(), "check", 1, 3, 2, authorshipCandidate, runs, heads)
+	}
+	baseline := digest(runs, heads)
+	if !reflect.DeepEqual(runs, keptRuns) || !slices.Equal(heads, keptHeads) {
+		t.Fatal("computing an authorship fence must not reorder the caller's runs or heads")
+	}
+	for _, task := range []string{"outside", "bridge"} {
+		withUnrelated := append(slices.Clone(runs), authorshipRun(task, PlaceStep, 1, authorshipCandidate, "implementer", "other-start", "other-end"))
+		if digest(withUnrelated, heads) != baseline {
+			t.Fatal("an unrelated run must not change the authorship fence")
+		}
+	}
+	reorderedRuns := slices.Clone(runs)
+	slices.Reverse(reorderedRuns)
+	if digest(reorderedRuns, heads) != baseline {
+		t.Fatal("reordering runs must not change the authorship fence")
+	}
+	reorderedHeads := slices.Clone(heads)
+	slices.Reverse(reorderedHeads)
+	if digest(runs, reorderedHeads) != baseline {
+		t.Fatal("reordering judged heads must not change the authorship fence")
+	}
+	if digest(reorderedRuns, reorderedHeads) != baseline {
+		t.Fatal("reordering runs and heads together must not change the authorship fence")
 	}
 }

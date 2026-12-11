@@ -1,6 +1,12 @@
 package record
 
 import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"slices"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
@@ -59,13 +65,7 @@ type AuthorshipAnswer struct {
 // and every judged commit to lie in a recorded range, before deciding whether any is the claim's.
 // Neither function reads a store or GitHub, or chooses the heads a step judges.
 func ScreenAuthorship(p *StoredPlan, task string, position int, candidate claim.Token, runs []Run, heads []string) (AuthorshipResult, []AuthorshipRead) {
-	tasks := map[string]bool{}
-	for _, input := range p.AttestedInputs(task, position) {
-		tasks[input] = true
-		for needed := range p.buildsOnImplementations(input) {
-			tasks[needed] = true
-		}
-	}
+	tasks := authorshipTasks(p, task, position)
 	ranImplementation := false
 	for i := range runs {
 		run := &runs[i]
@@ -161,4 +161,118 @@ func DecideAuthorship(reads []AuthorshipRead, answers []AuthorshipAnswer) Author
 		return AuthorshipResult{AuthorshipAuthor, "judged commit is in the claim's implementation run"}
 	}
 	return AuthorshipResult{AuthorshipNotAuthor, "no judged commit is in the claim's implementation runs"}
+}
+
+// authorshipTasks is the set of tasks relevant to an attesting step under the root's
+// fresh-attester rule (R24): each attested input of the step and every implementing task it builds
+// on through needs. Both ScreenAuthorship and AuthorshipFence read this one set so a fence always
+// covers the exact tasks the screen inspects.
+func authorshipTasks(p *StoredPlan, task string, position int) map[string]bool {
+	tasks := map[string]bool{}
+	for _, input := range p.AttestedInputs(task, position) {
+		tasks[input] = true
+		for needed := range p.buildsOnImplementations(input) {
+			tasks[needed] = true
+		}
+	}
+	return tasks
+}
+
+// AuthorshipFence is a stable hex SHA-256 digest of the store facts an authorship decision under
+// the root's fresh-attester rule (R24) rests on: the step's task, position, start count, join
+// attempt and candidate claim, the sorted judged heads, and every recorded run of a task in the
+// screen's task set (authorshipTasks), sorted deterministically across every hashed run field.
+// The digest does not depend on the order of runs or heads, and ignores runs of tasks outside
+// that set. A later fact applies a decision only while a fresh digest equals the one the outbox
+// row carried, so a stale read cannot start the author.
+func AuthorshipFence(p *StoredPlan, task string, position int, starts int64, attempt int, candidate claim.Token, runs []Run, heads []string) string {
+	tasks := authorshipTasks(p, task, position)
+	sortedHeads := slices.Clone(heads)
+	slices.Sort(sortedHeads)
+
+	type fencedRun struct {
+		generation  uint64
+		task        string
+		kind        string
+		place       int
+		starts      int64
+		mark        StepRun
+		role        claim.Role
+		claim       claim.Token
+		startCommit string
+		endCommit   string
+	}
+	var relevant []fencedRun
+	for i := range runs {
+		run := &runs[i]
+		taskID := run.Ref.Task().String()
+		if !tasks[taskID] {
+			continue
+		}
+		relevant = append(relevant, fencedRun{
+			generation:  run.Ref.Generation(),
+			task:        taskID,
+			kind:        run.Ref.Kind(),
+			place:       run.Ref.Position(),
+			starts:      run.Ref.Starts(),
+			mark:        run.Mark,
+			role:        run.Role,
+			claim:       run.Claim,
+			startCommit: run.StartCommit,
+			endCommit:   run.EndCommit,
+		})
+	}
+	slices.SortFunc(relevant, func(a, b fencedRun) int {
+		return cmp.Or(
+			cmp.Compare(a.generation, b.generation),
+			cmp.Compare(a.task, b.task),
+			cmp.Compare(a.kind, b.kind),
+			cmp.Compare(a.place, b.place),
+			cmp.Compare(a.starts, b.starts),
+			cmp.Compare(a.mark, b.mark),
+			cmp.Compare(a.role, b.role),
+			cmp.Compare(a.claim, b.claim),
+			cmp.Compare(a.startCommit, b.startCommit),
+			cmp.Compare(a.endCommit, b.endCommit),
+		)
+	})
+
+	h := sha256.New()
+	var num [8]byte
+	writeUint64 := func(v uint64) {
+		binary.BigEndian.PutUint64(num[:], v)
+		_, _ = h.Write(num[:])
+	}
+	writeInt64 := func(v int64) {
+		writeUint64(uint64(v))
+	}
+	writeString := func(s string) {
+		writeUint64(uint64(len(s)))
+		_, _ = h.Write([]byte(s))
+	}
+
+	writeString("authorship-fence-v1")
+	writeString(task)
+	writeInt64(int64(position))
+	writeInt64(starts)
+	writeInt64(int64(attempt))
+	writeString(string(candidate))
+	writeUint64(uint64(len(sortedHeads)))
+	for _, head := range sortedHeads {
+		writeString(head)
+	}
+	writeUint64(uint64(len(relevant)))
+	for _, run := range relevant {
+		writeUint64(run.generation)
+		writeString(run.task)
+		writeString(run.kind)
+		writeInt64(int64(run.place))
+		writeInt64(run.starts)
+		writeString(string(run.mark))
+		writeString(string(run.role))
+		writeString(string(run.claim))
+		writeString(run.startCommit)
+		writeString(run.endCommit)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }

@@ -4588,8 +4588,9 @@ type Store interface {
 	// it recorded it added: with carried, each task where it stands, with its branch, the needs
 	// whose join conflicted (join_conflicts), whether its join branch merged into its branch
 	// (join_unmerged), the attempt of its join (join_attempt), its step's wait and what its start
-	// kept for after that wait, and every name from gave a task; without, each task waiting at no
-	// act with its counts at 0, no branch, no step wait and no kept start.
+	// kept for after that wait, and every name from gave a task, but no authorship decision, so a
+	// carried run decides again; without, each task waiting at no act with its counts at 0, no
+	// branch, no step wait and no kept start.
 	// It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
 	// DeletePlan deletes the plan of issue at generation from its three tables.
@@ -4620,6 +4621,9 @@ type Store interface {
 	// SetStepWait writes what the step at a running task's place waits for, since at;
 	// StepWaitNone with a nil at ends its wait.
 	SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error
+	// SetAuthorDecision writes the recorded authorship decision of task of the plan of issue at
+	// generation (PlanTask.AuthorDecision), or clears it where decision is nil.
+	SetAuthorDecision(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, decision *AuthorDecision) error
 	// WaitForJoin writes that the step at a running task's place waits for the join of its task's
 	// needs, since at, and answers the attempt of that join, one more than the task's last.
 	WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time) (int, error)
@@ -5014,6 +5018,9 @@ type Store interface {
 	TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error)
 	// TaskAttestationReadQueued fences a computed read to one step entry as well as its join.
 	TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskBranch) (bool, error)
+	// StepAuthorQueued says whether the outbox still holds a step_author row of issue for the same
+	// generation, task, position, attempt and fence, whatever its lease or its next_at.
+	StepAuthorQueued(ctx context.Context, tx pgx.Tx, issue string, read StepAuthor) (bool, error)
 	// StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
 	// step_stop, queued before the row before, whatever its lease or its next_at: the process of a
 	// stopped task's step may still run.

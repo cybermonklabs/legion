@@ -37,7 +37,8 @@ import (
 // (store migration 20261204000200_step_wait), and what else that start kept for after the wait
 // (store migration 20261204000201_waited_starts). So are the wait of that step for the join of its
 // task's needs, whether the join branch merged into the task's branch, and the attempt of the join
-// (store migration 20261204062900_join_wait).
+// (store migration 20261204062900_join_wait), and the wait of that step for its authorship read
+// and the authorship decision recorded for it (store migration 20261211140345_author_wait).
 
 const (
 	// PlanSourceOwner is a version the issue's owner gave (register_plan), at the version of its
@@ -83,9 +84,10 @@ func (state TaskState) RunningOrHeld() bool { return state == TaskRunning || sta
 func (state TaskState) StepsPassed() bool { return state == TaskPassed || state == TaskDone }
 
 // StepWait is what the step at a running task's place waits for before its start is delivered
-// (PlanTask.StepWait): nothing, the join of its task's needs, or its agent, which runs a step of
-// another task of the issue. A step that waits is no running step (Issue.Running): nothing of it
-// has started.
+// (PlanTask.StepWait): nothing, the join of its task's needs, its agent, which runs a step of
+// another task of the issue, its inputs' attestation, or the read of whether its agent authored
+// the change it judges. A step that waits is no running step (Issue.Running): nothing of it has
+// started.
 type StepWait string
 
 const (
@@ -100,6 +102,13 @@ const (
 	// StepWaitAttestation releases the step's agent while failed inputs are corrected, or
 	// while the task's last pass waits for the run's final attestation barrier.
 	StepWaitAttestation StepWait = "attestation"
+	// StepWaitAuthor is a testing or review step whose start waits for the commit lists the root's
+	// fresh-attester rule (R24) reads (ScreenAuthorship, DecideAuthorship) to decide whether its
+	// agent authored the change the step judges: a StepAuthor row reads them outside the
+	// workflow's transaction, and the decision it applies is the task's AuthorDecision. The step
+	// starts its agent only on a decision whose fence (AuthorshipFence) still holds, so a read the
+	// store moved past starts no agent.
+	StepWaitAuthor StepWait = "author"
 )
 
 // The kinds of act a task stands at (TaskPlace.Kind), which are the kinds the count of starts keys
@@ -330,6 +339,12 @@ type PlanTask struct {
 	// ends it (MoveTask), so does a stop of the task, which ends that run (StopTask), and a carry that
 	// carries the task's run keeps it (CarryPlan).
 	RerunsStale bool
+	// AuthorDecision is the recorded fresh-attester decision (R24) for a start of a testing or
+	// review step of the task (SetAuthorDecision, plan_tasks.author_decision), nil where none is
+	// recorded. A replay or restart reuses it only while its fence still equals the store's
+	// current fence (AuthorshipFence). CarryPlan does not copy it to the next generation, so a
+	// carried run decides again.
+	AuthorDecision *AuthorDecision
 }
 
 // WaitedStart is what the start of the step at a running task's place keeps on the task's row when
@@ -1127,7 +1142,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.step_wait, plan_tasks.step_wait_since, plan_tasks.start_reason,
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
-	plan_tasks.attests, plan_tasks.reruns_stale`
+	plan_tasks.attests, plan_tasks.reruns_stale, plan_tasks.author_decision`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -1157,6 +1172,7 @@ type planTaskScan struct {
 	moves            []byte
 	startReadmission []byte
 	inputs           []byte
+	authorDecision   []byte
 }
 
 func (s *planTaskScan) targets() []any {
@@ -1167,7 +1183,8 @@ func (s *planTaskScan) targets() []any {
 		&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HoldOriginUnknown,
 		&task.StepWait, &task.StepWaitSince, &task.StartReason,
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
-		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs, &task.Attests, &task.RerunsStale}
+		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs, &task.Attests, &task.RerunsStale,
+		&s.authorDecision}
 }
 
 func (s *planTaskScan) task() (PlanTask, error) {
@@ -1194,6 +1211,9 @@ func (s *planTaskScan) task() (PlanTask, error) {
 		return PlanTask{}, fmt.Errorf("task %s of %s: %w", task.Task, task.Issue, err)
 	}
 	if task.Readmission, err = readmissionFrom(s.startReadmission); err != nil {
+		return PlanTask{}, fmt.Errorf("task %s of %s: %w", task.Task, task.Issue, err)
+	}
+	if task.AuthorDecision, err = authorDecisionFrom(s.authorDecision); err != nil {
 		return PlanTask{}, fmt.Errorf("task %s of %s: %w", task.Task, task.Issue, err)
 	}
 	return task, nil
@@ -1333,8 +1353,9 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
 // givers and added-task records, tasks with the needs and attests their blocks gave, and steps. A
-// carried run keeps its places, holds, counts, branches, joins, waiting starts and stale reruns. The
-// issue retains its own wait for children.
+// carried run keeps its places, holds, counts, branches, joins, waiting starts and stale reruns,
+// and drops any recorded authorship decision (PlanTask.AuthorDecision) so the carried run decides
+// again. The issue retains its own wait for children.
 // Without carried, tasks wait at no act with cleared runtime state.
 // Runs retain their own start counts, and KeyNames remains the issue's across generations.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
@@ -1362,12 +1383,12 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass, rounds,
 			conflict_rounds, backward_moves, cap_told, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
-			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs, reruns_stale)
+			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs, reruns_stale, author_decision)
 			select issue, $3, task, plan_version, block_text, needs, attests, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass, rounds,
 			conflict_rounds, backward_moves, cap_told, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
-			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs, reruns_stale
+			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs, reruns_stale, null
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
 			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}

@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -238,16 +239,16 @@ func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, gen
 }
 
 // SetStepWait writes what the step at the place of the running task of the plan of issue at
-// generation waits for, since at: StepWaitAgent with the moment its wait began, and StepWaitNone
-// with a nil at, which ends a wait, the wait for a join (WaitForJoin) among them. A step that waits
-// is one whose start was not delivered, which only a running task's place holds, and a later wait
-// takes its own moment. A wait with no moment, no wait with one, a wait of no kind (the wait for a
-// join is WaitForJoin's, which counts its attempt), a task that is not running and a task the plan
-// does not hold are refused, naming it.
+// generation waits for, since at: StepWaitAgent, StepWaitAttestation or StepWaitAuthor with the
+// moment its wait began, and StepWaitNone with a nil at, which ends a wait, the wait for a join
+// (WaitForJoin) among them. A step that waits is one whose start was not delivered, which only a
+// running task's place holds, and a later wait takes its own moment. A wait with no moment, no
+// wait with one, a wait of no kind (the wait for a join is WaitForJoin's, which counts its
+// attempt), a task that is not running and a task the plan does not hold are refused, naming it.
 func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error {
 	describe := fmt.Sprintf("write what the step of task %s of %s at generation %d waits for, %q", task, issue, generation, wait)
 	switch {
-	case wait != StepWaitNone && wait != StepWaitAgent && wait != StepWaitAttestation:
+	case wait != StepWaitNone && wait != StepWaitAgent && wait != StepWaitAttestation && wait != StepWaitAuthor:
 		return fmt.Errorf("%s: a step waits for no such thing", describe)
 	case (wait == StepWaitNone) != (at == nil):
 		return fmt.Errorf("%s: a wait names the moment it began, and no wait names one", describe)
@@ -264,26 +265,95 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 	return nil
 }
 
-// KeepWaitedStart writes start as what the start of the step at the place of the running task of
-// the plan of issue at generation kept for after the wait of that step for its join or its agent
-// (PlanTask.WaitedStart), in place of what the row kept: the workflow's Engine.start writes it in
-// the transaction that finds the step waiting, after its wait (WaitForJoin, SetStepWait), so the
-// start after the wait raises the entry and tells the task that start would have. Every move and
-// every stop of the task clears it (MoveTask, StopTask), and a carry that carries its run copies it
-// (CarryPlan). A task that is not running, whose step waits for neither, or that the plan does not
-// hold is refused, naming it.
-func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error {
-	describe := fmt.Sprintf("keep the start of the step of task %s of %s at generation %d for after its wait", task, issue, generation)
-	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait_from = $4, start_report = $5, start_reason = $6, start_task = $7, start_moved_back = $8,
-		start_readmission = $9
-		where issue = $1 and generation = $2 and task = $3 and state = $10 and step_wait in ($11, $12, $13)`,
-		issue, int64(generation), task, string(start.StepWaitFrom), start.StartReport, start.StartReason, start.StartTask, start.StartMovedBack,
-		readmissionColumn(start.Readmission), string(TaskRunning), string(StepWaitJoin), string(StepWaitAgent), string(StepWaitAttestation))
+// AuthorDecision is the recorded decision of the root's fresh-attester rule (R24) for one start of
+// a testing or review step of a task (PlanTask.AuthorDecision, plan_tasks.author_decision): which
+// step position and start count it was decided for, the candidate claim judged, the fence digest
+// (AuthorshipFence) the decision rests on, the default-branch commit the commit comparisons used
+// ("" where no comparison was read), the verdict (AuthorshipNotAuthor, AuthorshipAuthor or
+// AuthorshipUndecidable), its short reason, and the moment it was decided. A replay or restart
+// reuses a decision only while its fence still equals the store's current fence; CarryPlan does
+// not copy it to the next generation, so a carried run decides again.
+type AuthorDecision struct {
+	Position      int               `json:"position"`
+	Starts        int64             `json:"starts"`
+	Candidate     claim.Token       `json:"candidate"`
+	Fence         string            `json:"fence"`
+	DefaultCommit string            `json:"defaultCommit,omitempty"`
+	Verdict       AuthorshipVerdict `json:"verdict"`
+	Reason        string            `json:"reason"`
+	DecidedAt     time.Time         `json:"decidedAt"`
+}
+
+// authorDecisionFrom decodes a task's recorded authorship decision (plan_tasks.author_decision),
+// answering nil for SQL null.
+func authorDecisionFrom(raw []byte) (*AuthorDecision, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var decision AuthorDecision
+	if err := json.Unmarshal(raw, &decision); err != nil {
+		return nil, fmt.Errorf("decode an authorship decision %s: %w", raw, err)
+	}
+	return &decision, nil
+}
+
+// SetAuthorDecision writes decision as the recorded authorship decision of task of the plan of
+// issue at generation (PlanTask.AuthorDecision, plan_tasks.author_decision), or clears it where
+// decision is nil. It changes no wait and no start: the reader of the decision compares its fence
+// with the store's (AuthorshipFence) to decide whether to reuse it. A decision names its step's
+// position, the candidate claim and the fence, and a decided verdict (AuthorshipNotAuthor,
+// AuthorshipAuthor or AuthorshipUndecidable): AuthorshipReadNeeded asks for reads and decides
+// nothing, so it is refused, and so is a task the plan does not hold, naming it.
+func (s *Postgres) SetAuthorDecision(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, decision *AuthorDecision) error {
+	describe := fmt.Sprintf("write the authorship decision of task %s of %s at generation %d", task, issue, generation)
+	var encoded []byte
+	if decision != nil {
+		switch decision.Verdict {
+		case AuthorshipNotAuthor, AuthorshipAuthor, AuthorshipUndecidable:
+		default:
+			return fmt.Errorf("%s: an authorship decision holds no decided verdict %q", describe, decision.Verdict)
+		}
+		if decision.Position < 1 || decision.Candidate == "" || decision.Fence == "" {
+			return fmt.Errorf("%s: an authorship decision names its step's position, the candidate claim and the fence", describe)
+		}
+		var err error
+		encoded, err = json.Marshal(decision)
+		if err != nil {
+			return fmt.Errorf("%s: %w", describe, err)
+		}
+	}
+	tag, err := tx.Exec(ctx, `update plan_tasks set author_decision = $4 where issue = $1 and generation = $2 and task = $3`,
+		issue, int64(generation), task, encoded)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%s: the plan holds no such task that is running with a step that waits for its join or its agent", describe)
+		return fmt.Errorf("%s: the plan holds no such task", describe)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+// KeepWaitedStart writes start as what the start of the step at the place of the running task of
+// the plan of issue at generation kept for after the wait of that step for its join, its agent,
+// its inputs' attestation or its authorship read (PlanTask.WaitedStart), in place of what the row
+// kept: the workflow's Engine.start writes it in the transaction that finds the step waiting, after
+// its wait (WaitForJoin, SetStepWait), so the start after the wait raises the entry and tells the
+// task that start would have. Every move and every stop of the task clears it (MoveTask, StopTask),
+// and a carry that carries its run copies it (CarryPlan). A task that is not running, whose step
+// waits for none of those, or that the plan does not hold is refused, naming it.
+func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error {
+	describe := fmt.Sprintf("keep the start of the step of task %s of %s at generation %d for after its wait", task, issue, generation)
+	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait_from = $4, start_report = $5, start_reason = $6, start_task = $7, start_moved_back = $8,
+		start_readmission = $9
+		where issue = $1 and generation = $2 and task = $3 and state = $10 and step_wait in ($11, $12, $13, $14)`,
+		issue, int64(generation), task, string(start.StepWaitFrom), start.StartReport, start.StartReason, start.StartTask, start.StartMovedBack,
+		readmissionColumn(start.Readmission), string(TaskRunning), string(StepWaitJoin), string(StepWaitAgent), string(StepWaitAttestation), string(StepWaitAuthor))
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: the plan holds no such task that is running with a step that waits for its join, its agent, its inputs' attestation or its authorship read", describe)
 	}
 	noteRecordWrite(ctx)
 	return nil
