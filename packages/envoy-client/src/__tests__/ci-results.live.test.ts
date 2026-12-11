@@ -955,6 +955,7 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
     // Observe rejection now, and drain both streams even if another part rejects first.
     const stepEnded = Promise.allSettled([step, ...output]);
     let bodyCompleted = false;
+    let cleanupError: AggregateError | undefined;
     try {
       const first = await until("gated child to write first.exit", () =>
         existsSync(firstExit) ? readFileSync(firstExit, "utf8").trim() : ""
@@ -1039,9 +1040,13 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
       }
       if (cleanupErrors.length > 0) {
         const error = new AggregateError(cleanupErrors, "A4 gated-command cleanup failed");
-        if (bodyCompleted) throw error;
-        console.error("A4 cleanup also failed while the row's error propagates:", error);
+        if (bodyCompleted) {
+          cleanupError = error;
+        } else {
+          console.error("A4 cleanup also failed while the row's error propagates:", error);
+        }
       }
     }
+    if (cleanupError !== undefined) throw cleanupError;
   }, 180_000);
 });
