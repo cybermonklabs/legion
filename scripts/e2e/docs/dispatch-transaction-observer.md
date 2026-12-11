@@ -52,13 +52,14 @@ Each item below names an input and its default, then what it means.
 The process is started by `startDispatchProcessWith`, with nothing of the caller's environment or home and with `DISPATCH_TEST_HOOKS=1`.
 Every fixture is a call of the test hook `POST /api/v1/transactions/_test/fixture` as the test's signed-in person, `{way, hold_ms, fail, keep_ms}`, which `store.(*Pool).RunTransactionFixture` serves on the process's own connections.
 Each way is a function of `internal/dispatch/store/transaction_fixture.go` that every record's path names first, and each fixture that can reads its transaction's identity (backend pid, backend start, virtual transaction id) from inside the transaction and answers it, so the test holds every record to the identity the database gave it, never to `xact_start` or a client's span.
-A fixture held 4 s or more lifts the whole-transaction deadline for its own transaction alone, with `store.liftTransactionDeadline`.
+The concurrent index build's fixture cannot: Postgres opens and commits the build's transactions within its one `CREATE INDEX CONCURRENTLY`, so the fixture reads its identity in a statement of its own on the build's connection just before the build, and the test holds the build's records to that backend's pid.
+A fixture held 4 s or more lifts the whole-transaction deadline for its own transaction alone, with `store.liftTransactionDeadline`; the concurrent index build runs in no transaction block that could lift it, and the serving process sets no such deadline.
 The explicit fixtures start their hold after `BEGIN` and the identity read.
 COPY sends its row immediately, and that row's trigger lifts the deadline when needed and waits on the server.
 The client does not wait before submitting the row.
 No pool, session or other transaction loses the deadline, and `TestATransactionFixtureLiftsOnlyItsOwnTransactionsDeadline` in package store proves it.
 The registry's fixture takes the registry's existing connection through `processes.(*Registration).AcquireForTestHook`, which only a process with test hooks hands the API, and the lease fixture takes a connection of the existing lease pool with no reservation of its own.
-Before judging any window, the harness checks every authenticated fixture's result, including the exempt migration runner: unexpected errors fail, deliberately failing implicit work must return its expected final error, identity counts and backend/vxid identities must match, and each request must last at least its controlled hold.
+Before judging any window, the harness checks every authenticated fixture's result, including the exempt migration runner and concurrent index build: unexpected errors fail, deliberately failing implicit work must return its expected final error, identity counts and backend/vxid identities must match, and each request must last at least its controlled hold.
 Live exports use only the four genuinely captured transport entries plus the process's lines.
 The hand-added `r3-test-*` records, including an intentionally unended transaction, remain in the separate full fixture for exact-span checks and never enter a live export.
 
@@ -66,7 +67,7 @@ The windows run one after another, each judged with the actual reader as the pro
 
 - idle, from the first acknowledgement after the process is healthy to the third
 
-- every way of the inventory and the migration runner's, held 4.9 s and committed
+- every way of the inventory, the migration runner's and the concurrent index build's, held 4.9 s and committed
 
 - every way and every other source of connections (leases, outbox, compaction, text trees, horizon, health probe, registry), held 5.1 s and committed;
   at 3 s the test reads the process's backends from `pg_stat_activity`, and after it waits for the registry's heartbeat to stamp the row again and for `/healthz`
@@ -114,7 +115,7 @@ Each item below names a subtest, then what it requires.
 - `5.1 s commit logs its line and its end on every way and every source`
 
   each way and each source, the registry's among them, writes exactly an open line at 5 s or past and an end line of 5.1 to 6.1 s, `end=commit` (`rollback` at a cut) and `seen=ready`, under the identity the fixture read, on its own `application_name`;
-  the migration runner's writes nothing, and no other record is in the window
+  the migration runner's and the concurrent index build's write nothing, and no other record is in the window
 
 - `the registry's heartbeat and the health probe resume after their fixtures`
 
@@ -166,7 +167,7 @@ Each item below names a subtest, then what it requires.
 
 `classifications.json` records a separate entry for each transaction identity, from the actual reader verdict, beside the class that window's check expects.
 The two transactions of one message remain separate `coverage` and `long` entries; the actually short 4.8 s edge keeps its `coverage` class and fixture hold.
-The migration runner is `exempt`, never `short`.
+The migration runner and the concurrent index build are `exempt`, never `short`.
 Short implicit fixtures that return no identity are explicitly unnamed, rather than assigned a fabricated id.
 Every entry keeps its identity source, fixture hold, reader transaction and records, and a class different from the expected one fails the test.
 

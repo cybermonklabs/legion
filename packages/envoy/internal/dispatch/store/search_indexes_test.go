@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/longtx"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -353,6 +354,97 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 		t.Fatalf("the build answered %q, %v; want every search index built: %q", got.built, got.err, want)
 	}
 	requireSearchIndexesReady(t, store, true, "after the build that outwaited its watch's readings")
+}
+
+// A search index build whose CREATE INDEX CONCURRENTLY stays open past longtx.After writes no line
+// of the transaction log for the build's backend, and builds every index valid: a concurrent index
+// build is outside the transactions the log covers, and buildOutlivingContext sends it under
+// withoutTransactionWatch. The store is a watched copy of the head template (openWatched) whose
+// search indexes are dropped. Before the build starts, a REPEATABLE READ transaction on a
+// connection of the test's own, outside the store's pools, reads search_items and so holds a
+// snapshot, which the first build waits for before it ends (Postgres's WaitForOlderSnapshots, a
+// wait on that transaction's virtualxid). The test ends that transaction once the build's statement
+// has run 6 s by Postgres's clock; the build then builds every search index, SearchIndexesReady
+// answers true, and the store's log holds no line with the build's pid. Control: without
+// withoutTransactionWatch on buildOutlivingContext's call, the log holds the build's open line,
+// past 5 s, and its end line, each with that pid.
+func TestASearchIndexBuildOpenPast5sLogsNoLongTransactionAndEndsValid(t *testing.T) {
+	t.Parallel()
+	admin := adminDatabaseURL(t)
+	database := copyOfTemplate(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), migratedTemplates.template(t, admin, latestVersion))
+	store, log := openWatched(t, database, false)
+	dropSearchIndexes(t, store)
+	ctx := context.Background()
+	reader, err := pgx.Connect(ctx, database)
+	if err != nil {
+		t.Fatalf("connect a connection of the test's own: %v", err)
+	}
+	t.Cleanup(func() { reader.Close(context.Background()) })
+	snapshot, err := reader.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = snapshot.Rollback(context.Background()) }()
+	var items int
+	if err := snapshot.QueryRow(ctx, "select count(*) from search_items").Scan(&items); err != nil {
+		t.Fatalf("hold a snapshot that read search_items: %v", err)
+	}
+	type answer struct {
+		built []string
+		err   error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		built, err := store.BuildSearchIndexes(ctx)
+		done <- answer{built, err}
+	}()
+	pid := testwait.Until(t, "the first build to wait for the test's snapshot", func() (int32, bool) {
+		select {
+		case got := <-done:
+			t.Fatalf("the build answered %q, %v before it waited for the test's snapshot", got.built, got.err)
+		default:
+		}
+		var pid int32
+		err := store.Pool.QueryRow(ctx, `select pid from pg_stat_activity
+			where datname = current_database() and query ilike 'create index concurrently%' and `+lockwaittest.WaitingOn("virtualxid")).Scan(&pid)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, false
+		}
+		if err != nil {
+			t.Fatalf("read the build's wait: %v", err)
+		}
+		return pid, true
+	})
+	const held = 6 * time.Second
+	time.Sleep(held - buildStatementAge(t, store, pid))
+	if age := buildStatementAge(t, store, pid); age <= longtx.After {
+		t.Fatalf("the build's statement has run %v when the test ends its snapshot; want past %v", age, longtx.After)
+	}
+	if err := snapshot.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := testwait.Receive(t, "the build to answer once the test's snapshot has ended", done)
+	if want := searchIndexNames(); got.err != nil || !slices.Equal(got.built, want) {
+		t.Fatalf("the build answered %q, %v; want every search index built: %q", got.built, got.err, want)
+	}
+	requireSearchIndexesReady(t, store, true, "after the build that waited past 5 s")
+	for _, line := range readLines(t, log.text.String(), time.Time{}, endOfTime) {
+		if line.PID == int(pid) {
+			t.Errorf("the transaction log holds a line of the build's backend %d: %+v\nthe log:\n%s", pid, line, log.text.String())
+		}
+	}
+}
+
+// buildStatementAge is how long the backend pid's CREATE INDEX CONCURRENTLY has run, by Postgres's
+// clock; t fails where pid runs none.
+func buildStatementAge(t *testing.T, store *Store, pid int32) time.Duration {
+	t.Helper()
+	var seconds float64
+	if err := store.Pool.QueryRow(context.Background(), `select extract(epoch from clock_timestamp() - query_start)::float8
+		from pg_stat_activity where pid = $1 and query ilike 'create index concurrently%'`, pid).Scan(&seconds); err != nil {
+		t.Fatalf("read how long backend %d's build has run: %v", pid, err)
+	}
+	return time.Duration(seconds * float64(time.Second))
 }
 
 // slowSearchIndexName is the name of slowSearchIndex's index.

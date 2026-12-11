@@ -111,9 +111,20 @@ var txobsSources = []txobsWay{
 	{"registry", "fixtureBeginOnRegistry", "", longtx.Commit},
 }
 
-// The way the log leaves out, and the ways of the observation contract's cases.
+// txobsLeftOut is each way the transaction log leaves out: the migration runner's, and a concurrent
+// index build, as the search index build sends its concurrent statements.
+var txobsLeftOut = []txobsWay{
+	{"migration-runner", "fixtureBeginUnderTheMigrationRunner", "", longtx.Commit},
+	{"concurrent-index-build", "fixtureBuildIndexConcurrently", "", longtx.Commit},
+}
+
+// leftOut is whether w is a way the transaction log leaves out (txobsLeftOut).
+func (w txobsWay) leftOut() bool {
+	return slices.Contains(txobsLeftOut, w)
+}
+
+// The ways of the observation contract's cases.
 var (
-	txobsUnwatched    = txobsWay{"migration-runner", "fixtureBeginUnderTheMigrationRunner", "", longtx.Commit}
 	txobsUnread       = txobsWay{"unread-response", "fixtureUnreadResponse", "", ""}
 	txobsOneMessage   = txobsWay{"one-message", "fixtureOneMessage", "", longtx.Commit}
 	txobsGoesOn       = txobsWay{"commit-and-go-on", "fixtureBatchCommitsAndGoesOn", "", longtx.Commit}
@@ -407,6 +418,9 @@ func txobsFixtureFaults(run txobsRun) []string {
 			wantIdentities = 0
 		case "copy":
 			wantError = "the copy fixture fails, as it was asked to"
+		case "concurrent-index-build":
+			// The identity is read in a statement of its own before the build, which then fails.
+			wantError = "the concurrent index build fixture fails, as it was asked to"
 		}
 	}
 	if wantError == "" && run.answer.Error != "" {
@@ -1033,11 +1047,11 @@ func TestTransactionObserverLive(t *testing.T) {
 	unauthenticated := rig.process.send(t, http.MethodPost, txobsHookPath, `{"way":"pool-begin","hold_ms":5100}`, nil)
 	unknown := rig.process.send(t, http.MethodPost, txobsHookPath, `{"way":"no-such-way","hold_ms":100}`, asUser(dispatchTestLogin))
 
-	// withHold is a run of every way the transaction log covers and of the migration runner's,
-	// which it leaves out, each held hold and failing where fail is set, and of each of more.
+	// withHold is a run of every way the transaction log covers and of each it leaves out
+	// (txobsLeftOut), each held hold and failing where fail is set, and of each of more.
 	withHold := func(hold time.Duration, fail bool, more ...txobsWay) []txobsRun {
 		var runs []txobsRun
-		for _, way := range append(append(append([]txobsWay{}, txobsWays...), txobsUnwatched), more...) {
+		for _, way := range append(append(append([]txobsWay{}, txobsWays...), txobsLeftOut...), more...) {
 			runs = append(runs, txobsAsk(way, hold, fail, 0))
 		}
 		return runs
@@ -1181,7 +1195,7 @@ func TestTransactionObserverLive(t *testing.T) {
 		txobsReport(t, txobsStray(verdict.Records, committed.runs))
 		for _, run := range committed.runs {
 			lines := txobsLinesOf(verdict.Records, run)
-			if run.way == txobsUnwatched {
+			if run.way.leftOut() {
 				txobsReport(t, txobsNone(run, lines))
 				continue
 			}
@@ -1207,7 +1221,7 @@ func TestTransactionObserverLive(t *testing.T) {
 		txobsReport(t, txobsStray(verdict.Records, rolledBack.runs))
 		for _, run := range rolledBack.runs {
 			lines := txobsLinesOf(verdict.Records, run)
-			if run.way == txobsUnwatched {
+			if run.way.leftOut() {
 				txobsReport(t, txobsNone(run, lines))
 				continue
 			}
@@ -1221,7 +1235,7 @@ func TestTransactionObserverLive(t *testing.T) {
 		verdict := rig.judge(t, "7 s", final, preEnd.from, preEnd.to)
 		txobsReport(t, txobsStray(verdict.Records, preEnd.runs))
 		for _, run := range preEnd.runs {
-			if run.way == txobsUnwatched {
+			if run.way.leftOut() {
 				txobsReport(t, txobsNone(run, txobsLinesOf(verdict.Records, run)))
 				continue
 			}
@@ -1229,7 +1243,7 @@ func TestTransactionObserverLive(t *testing.T) {
 			txobsReport(t, txobsLong(run, txobsLinesOf(verdict.Records, run), 7*time.Second, run.way.ends))
 		}
 		for _, run := range preEnd.runs {
-			if tx := run.tx(0); tx != "" && run.way != txobsUnwatched && !txobsHoldsTx(before.Transactions, tx, false) {
+			if tx := run.tx(0); tx != "" && !run.way.leftOut() && !txobsHoldsTx(before.Transactions, tx, false) {
 				t.Errorf("%s: the reading before its end holds no long transaction %s with no end record: %+v", run.way.name, tx, before.Transactions)
 			}
 		}
@@ -1240,7 +1254,7 @@ func TestTransactionObserverLive(t *testing.T) {
 		txobsReport(t, txobsStray(verdict.Records, periodic.runs))
 		middle := rig.judge(t, "16.2 s middle", final, middleFrom, middleTo)
 		for _, run := range periodic.runs {
-			if run.way == txobsUnwatched {
+			if run.way.leftOut() {
 				txobsReport(t, txobsNone(run, txobsLinesOf(verdict.Records, run)))
 				continue
 			}
@@ -1348,14 +1362,14 @@ func TestTransactionObserverLive(t *testing.T) {
 		suppressed := rig.writeLocal(t, "control-no-pre-end", txobsWithout(beforeEnd, `msg="`+longtx.OpenMessage+`"`))
 		before := rig.read(t, "control pre-end", suppressed, preEnd.from, beforeEndAt, true, txobsSource)
 		for _, run := range preEnd.runs {
-			if run.way != txobsUnwatched {
+			if !run.way.leftOut() {
 				txobsControl(t, "pre-end "+run.way.name, txobsOpenBeforeEnd(run, txobsLinesOf(before.Records, run)))
 			}
 		}
 		repeated := rig.writeLocal(t, "control-no-repeat", txobsWithoutBetween(t, final.text, longtx.OpenMessage, middleFrom, middleTo))
 		middle := rig.read(t, "control repeated", repeated, middleFrom, middleTo, true, txobsSource)
 		for _, run := range periodic.runs {
-			if run.way != txobsUnwatched {
+			if !run.way.leftOut() {
 				txobsControl(t, "repeated "+run.way.name, txobsMiddle(run, txobsLinesOf(middle.Records, run)))
 			}
 		}
@@ -1432,7 +1446,7 @@ func TestTransactionObserverLive(t *testing.T) {
 		open := rig.read(t, "control no end", log, from, to, true, txobsSource)
 		for _, run := range preEnd.runs {
 			tx := run.tx(0)
-			if tx == "" || run.way == txobsUnwatched {
+			if tx == "" || run.way.leftOut() {
 				continue
 			}
 			if txobsHoldsTx(ended.Transactions, tx, true) || txobsHoldsTx(ended.Transactions, tx, false) {
@@ -1511,7 +1525,7 @@ func txobsHoldsTx(transactions []longtx.Transaction, tx string, ended bool) bool
 }
 
 // txobsClassificationWindow states the classes asserted by a window's checks, in transaction
-// order where a way runs more than one. The migration runner is always exempt, never short.
+// order where a way runs more than one. A way the log leaves out is always exempt, never short.
 type txobsClassificationWindow struct {
 	window       txobsCase
 	defaultClass string
@@ -1540,7 +1554,7 @@ func (rig *txobsRig) writeClassifications(t *testing.T, windows []txobsClassific
 			if override, ok := expectation.byWay[run.way.name]; ok {
 				expected = override
 			}
-			if run.way == txobsUnwatched {
+			if run.way.leftOut() {
 				expected = []string{"exempt"}
 			}
 			var ids []string
@@ -1551,8 +1565,15 @@ func (rig *txobsRig) writeClassifications(t *testing.T, windows []txobsClassific
 					sources[tx] = source
 				}
 			}
+			// The concurrent index build's fixture reads its backend's identity in a statement of its
+			// own on the build's connection just before the build (fixtureBuildIndexConcurrently),
+			// since Postgres opens the build's transactions inside its one statement.
+			identitySource := "fixture read inside the transaction"
+			if run.way.name == "concurrent-index-build" {
+				identitySource = "fixture read on the build's connection just before the build"
+			}
 			for _, identity := range run.answer.Transactions {
-				addID(identity.Tx, "fixture read inside the transaction")
+				addID(identity.Tx, identitySource)
 			}
 			lines := txobsLinesOf(verdict.Records, run)
 			seen := map[longtx.Line]bool{}
@@ -1614,7 +1635,7 @@ func (rig *txobsRig) writeClassifications(t *testing.T, windows []txobsClassific
 					entry.Classification = "long"
 				case coverage:
 					entry.Classification = "coverage"
-				case run.way == txobsUnwatched && len(entry.Records) == 0:
+				case run.way.leftOut() && len(entry.Records) == 0:
 					entry.Classification = "exempt"
 				case run.fixture.HoldMS < 5000 && len(entry.Records) == 0 && len(txobsFixtureFaults(run)) == 0:
 					entry.Classification = "short"

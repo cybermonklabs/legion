@@ -88,7 +88,8 @@ func openWatched(t *testing.T, databaseURL string, capture bool) (*Store, *watch
 }
 
 // watchedDatabase is a database of the test's own, dropped when it ends, holding the table the
-// copy way writes (copyAlone).
+// copy way writes (copyAlone), and the one-row table and the function a concurrent index build's
+// way builds its index over (buildIndexConcurrently).
 func watchedDatabase(t *testing.T) string {
 	t.Helper()
 	admin := adminDatabaseURL(t)
@@ -101,6 +102,22 @@ func watchedDatabase(t *testing.T) string {
 	defer conn.Close(ctx)
 	if _, err := conn.Exec(ctx, `create table transaction_watch_copy (n int)`); err != nil {
 		t.Fatalf("create the copy's table: %v", err)
+	}
+	// The function sleeps seconds, then raises where fail is set. It says it is immutable, as an
+	// index expression's function must, so a build of an index over it sleeps once for each row it
+	// indexes.
+	if _, err := conn.Exec(ctx, `create table transaction_watch_build (seconds float8, fail boolean);
+		insert into transaction_watch_build values (0, false);
+		create function transaction_watch_held(seconds float8, fail boolean) returns float8
+		language plpgsql immutable as $$
+		begin
+			perform pg_sleep(seconds);
+			if fail then
+				raise exception 'the test''s concurrent index build fails';
+			end if;
+			return seconds;
+		end $$`); err != nil {
+		t.Fatalf("create the concurrent index build's table and function: %v", err)
 	}
 	return databaseURL
 }
@@ -121,7 +138,8 @@ type transactionWay struct {
 	failsWithError bool
 	// application is the application_name its connection carries, where its pool names one.
 	application string
-	// unwatched is the way the transaction log leaves out: the migration runner's.
+	// unwatched is a way the transaction log leaves out: the migration runner's, and a concurrent
+	// index build's.
 	unwatched bool
 }
 
@@ -141,6 +159,7 @@ var transactionWays = []transactionWay{
 	{name: "Pool.CopyFrom", opener: "copyAlone", open: copyAlone, ends: longtx.Commit, failsWithError: true},
 	{name: "a read at a cut", opener: "execAtACut", open: execAtACut, ends: longtx.Rollback, failsWithError: true},
 	{name: "the migration runner", opener: "beginUnderTheMigrationRunner", open: beginUnderTheMigrationRunner, ends: longtx.Commit, unwatched: true},
+	{name: "a concurrent index build", opener: "buildIndexConcurrently", open: buildIndexConcurrently, ends: longtx.Commit, failsWithError: true, unwatched: true},
 }
 
 // dedicatedApplicationName is the name beginOnDedicated's connection takes.
@@ -325,6 +344,24 @@ func execAtACut(ctx context.Context, pool *Pool, hold time.Duration, fail bool) 
 // its context (migrateThrough), whose transactions the log leaves out.
 func beginUnderTheMigrationRunner(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
 	return beginOnPool(withoutTransactionWatch(ctx), pool, hold, fail)
+}
+
+// buildIndexConcurrently sends its statements as the search index build sends its concurrent ones
+// (buildOutlivingContext), under the mark whose statements the log leaves out: a CREATE INDEX
+// CONCURRENTLY of an index over transaction_watch_build's one row, whose expression sleeps hold
+// and then, where fail is set, raises, so the build fails and leaves its index INVALID
+// (watchedDatabase); then a DROP INDEX CONCURRENTLY of that index, built or left, so the next build
+// starts from none. The update that sets the row's hold and failure is no part of the build and
+// runs unmarked, a short statement the log watches.
+func buildIndexConcurrently(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
+	if _, err := pool.Exec(ctx, `update transaction_watch_build set seconds = $1, fail = $2`, hold.Seconds(), fail); err != nil {
+		return err
+	}
+	building := withoutTransactionWatch(ctx)
+	_, buildErr := pool.Exec(building, `create index concurrently transaction_watch_build_held
+		on transaction_watch_build ((transaction_watch_held(seconds, fail)))`)
+	_, dropErr := pool.Exec(building, `drop index concurrently if exists transaction_watch_build_held`)
+	return errors.Join(buildErr, dropErr)
 }
 
 // wayRun is one way's run in one case: its store's log, when it opened its transaction, what it

@@ -126,6 +126,14 @@ var transactionWays = map[string]transactionWay{
 		opener: "beginUnderTheMigrationRunner",
 		bound:  transactionBound{text: "none", why: "the migration runner is excluded; migrations may take longer than 5 s and bound their own statements and lock waits"},
 	},
+	"a concurrent index build (the search index build's), left out": {
+		opener: "buildIndexConcurrently",
+		bound: transactionBound{text: "none", why: "a concurrent index build is outside the transactions the log covers, as autovacuum and " +
+			"the migration runner are: the search index build's CREATE INDEX CONCURRENTLY and its leftover's DROP INDEX " +
+			"CONCURRENTLY run under withoutTransactionWatch (buildOutlivingContext) and take minutes at production's volume, " +
+			"with lock_timeout at pgmigrate.IndexBuildLockTimeout, which bounds each lock wait, and statement_timeout and " +
+			"transaction_timeout at 0 (pgmigrate's indexBuildSettings), so nothing bounds the whole build"},
+	},
 	"the transaction observer's own read": {
 		opener: "TestTheObserversOwnReadsAreBoundedTracedAndNeverObserveThemselves",
 		bound: transactionBound{text: "none", why: "configureObserver sets a 1 s statement_timeout for each of a read's three statements; " +

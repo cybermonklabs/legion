@@ -341,8 +341,21 @@ func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn,
 	build := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement, NonTransactional: true}
 	sent := make(chan struct{})
 	done := make(chan error, 1)
+	// The call alone runs under withoutTransactionWatch, so the transaction log leaves out what it
+	// sends: the build's CREATE INDEX CONCURRENTLY, the DROP INDEX CONCURRENTLY of an INVALID
+	// leftover, and the reads and settings of the session it sends around them for that build. A
+	// concurrent index build is outside the transactions the log covers: it runs as long as its
+	// table takes, minutes at production's volume (the package's first comment), and bounds only its
+	// lock waits, each by pgmigrate.IndexBuildLockTimeout. Its lock watch reads under the same mark:
+	// the watch's context, and the one it takes its connection of the shared pool on
+	// (searchIndexWatchConn), derive from the call's. Everything else of the build stays in the log,
+	// on contexts without the mark: the boot's size read (SearchItemsSize), the key's try and its
+	// release, the session's pin and its client_connection_check_interval, each index's catalog
+	// read (buildSearchIndexes), the diagnosis of a timed-out wait's holders, which
+	// pgmigrate.DiagnoseLockTimeout runs on the context it is given, and logOutlivedBuildEnd's read.
+	unwatched := withoutTransactionWatch(ctx)
 	go func() {
-		done <- locking.ExecNonTransactionalOutlivingCancel(ctx, conn, build, nil, func() { close(sent) })
+		done <- locking.ExecNonTransactionalOutlivingCancel(unwatched, conn, build, nil, func() { close(sent) })
 	}()
 	select {
 	case err := <-done:
@@ -414,6 +427,12 @@ func (s *Store) logOutlivedBuildEnd(name string, backend uint32, buildErr error)
 // search_items waits on. The release gives the connection back once the watch or the diagnosis has
 // closed it, so the pool drops it: closeAndDrop's protocol, which ends the builds' own connection
 // too, with the close pgmigrate's own.
+// Whether the transaction log watches what is read on the connection follows ctx, from which each
+// reader derives the contexts it reads on. The lock watch hands it a context derived from the build
+// call's, which carries withoutTransactionWatch (buildOutlivingContext), so the watch's readings are
+// left out as the build is. A holder's diagnosis hands it a context derived from the one
+// pgmigrate.DiagnoseLockTimeout is given, which carries no mark (buildSearchIndexes' ctx, or
+// context.Background() for a build that outlived ctx), so the log watches the diagnosis.
 func (s *Store) searchIndexWatchConn(ctx context.Context) (*pgx.Conn, func(), error) {
 	waiting, cancel := s.clk().WithTimeout(ctx, s.lockTimeout())
 	defer cancel()

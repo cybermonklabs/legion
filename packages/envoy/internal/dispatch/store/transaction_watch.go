@@ -42,10 +42,10 @@ import (
 //
 // One state, one reusable timer and a fixed array of program counters belong to each connection,
 // in its CustomData, so a short statement allocates nothing: the opening stack is symbolized only
-// when a record is written. The migration runner marks its context (withoutTransactionWatch) and
-// opens no candidate. The shared pool's configuration holds the tracer, so each configuration
-// copied from it, the separate pools', the observer's and the process registry's among them,
-// keeps it.
+// when a record is written. A call on a context withoutTransactionWatch has marked opens no
+// candidate: the migration runner's, and the search index build's call that sends its concurrent
+// statements. The shared pool's configuration holds the tracer, so each configuration copied from
+// it, the separate pools', the observer's and the process registry's among them, keeps it.
 type transactionWatch struct {
 	// log is where records go; nil is slog.Default at each write, so a later SetDefault takes
 	// effect. A test passes a logger of its own.
@@ -111,17 +111,29 @@ func (w *transactionWatch) TraceConnectEnd(ctx context.Context, data pgx.TraceCo
 
 type unwatchedKey struct{}
 
-// withoutTransactionWatch marks the migration runner's context, including its lock watch's.
+// withoutTransactionWatch marks ctx so that no call on it, or on a context derived from it, opens
+// a candidate: it marks the work the transaction log leaves out, which may run past longtx.After
+// and bounds its own lock waits rather than its whole run.
+//   - The migration runner's (Store.migrateSet), its lock watch's included: each migration bounds
+//     its own statements and lock waits.
+//   - A concurrent index build, outside the transactions the log covers as autovacuum and the
+//     migration runner are: the search index build's call that sends its CREATE INDEX
+//     CONCURRENTLY and the DROP INDEX CONCURRENTLY of its leftover (buildOutlivingContext), its
+//     lock watch's readings included. It bounds each lock wait by pgmigrate.IndexBuildLockTimeout
+//     and runs for minutes at production's volume.
+//
+// traced reads the mark at each call, so a later call on an unmarked context, on the same
+// connection, is watched again, as the rest of the search index build is.
 func withoutTransactionWatch(ctx context.Context) context.Context {
 	return context.WithValue(ctx, unwatchedKey{}, true)
 }
 
 const transactionWatchKey = "dispatch.store.transactionWatch"
 
-// traced records, before a traced call writes anything, whether its context is the migration
-// runner's, the connection's application_name, which a candidate the call opens takes, and when
-// the call began: work it starts before its first write, such as a copy's rows, belongs to the
-// candidate too.
+// traced records, before a traced call writes anything, whether its context carries
+// withoutTransactionWatch's mark, the connection's application_name, which a candidate the call
+// opens takes, and when the call began: work it starts before its first write, such as a copy's
+// rows, belongs to the candidate too.
 func (w *transactionWatch) traced(ctx context.Context, conn *pgx.Conn) {
 	pg := conn.PgConn()
 	state, _ := pg.CustomData()[transactionWatchKey].(*watchedConn)
@@ -234,7 +246,7 @@ type watchedConn struct {
 	// multi is whether a Query of more than one statement is unanswered: its transactions after
 	// the first carry the xact_start of the message, which then bounds their start from below only.
 	multi atomic.Bool
-	// exempt is whether the latest traced call was the migration runner's.
+	// exempt is whether the latest traced call's context carried withoutTransactionWatch's mark.
 	exempt atomic.Bool
 	// errored, lastTag and lastReady are what the reader saw since the last boundary: an
 	// ErrorResponse, the last COMMIT or ROLLBACK, and the last ReadyForQuery's status. quiet is

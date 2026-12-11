@@ -74,18 +74,19 @@ type transactionFixtureRun func(ctx context.Context, p *Pool, f TransactionFixtu
 // transactionFixtures is each way a fixture opens its transaction, by the name the test hook takes.
 var transactionFixtures = map[string]transactionFixtureRun{
 	// The ways of the inventory, each as the store's tests open it (transaction_watch_test.go).
-	"pool-begin":       fixtureBeginOnPool,
-	"pool-begin-tx":    fixtureBeginTxOnPool,
-	"acquired":         fixtureBeginOnAcquired,
-	"rooms":            fixtureBeginOnRooms,
-	"dedicated":        fixtureBeginOnDedicated,
-	"room-appends":     fixtureQueueBeginOnRoomAppends,
-	"exec":             fixtureExecAlone,
-	"query":            fixtureQueryAlone,
-	"send-batch":       fixtureSendBatchAlone,
-	"copy":             fixtureCopyAlone,
-	"cut":              fixtureExecAtACut,
-	"migration-runner": fixtureBeginUnderTheMigrationRunner,
+	"pool-begin":             fixtureBeginOnPool,
+	"pool-begin-tx":          fixtureBeginTxOnPool,
+	"acquired":               fixtureBeginOnAcquired,
+	"rooms":                  fixtureBeginOnRooms,
+	"dedicated":              fixtureBeginOnDedicated,
+	"room-appends":           fixtureQueueBeginOnRoomAppends,
+	"exec":                   fixtureExecAlone,
+	"query":                  fixtureQueryAlone,
+	"send-batch":             fixtureSendBatchAlone,
+	"copy":                   fixtureCopyAlone,
+	"cut":                    fixtureExecAtACut,
+	"migration-runner":       fixtureBeginUnderTheMigrationRunner,
+	"concurrent-index-build": fixtureBuildIndexConcurrently,
 	// The other sources of connections, each a pool of its own or the registry's.
 	"leases":     fixtureBeginOnLeases,
 	"outbox":     fixtureBeginOnOutbox,
@@ -423,6 +424,81 @@ func fixtureBeginUnderTheMigrationRunner(ctx context.Context, p *Pool, f Transac
 		return err
 	}
 	return fixtureHold(ctx, tx, f, result)
+}
+
+// fixtureBuildTable is the table the concurrent index build's fixture builds its indexes on, and
+// fixtureBuildFunction the function their expression calls, which the fixture makes itself
+// (fixturePrepareBuild).
+const (
+	fixtureBuildTable    = "transaction_fixture_build"
+	fixtureBuildFunction = "transaction_fixture_held"
+)
+
+// fixturePrepareBuild makes fixtureBuildTable, each row of which carries one build's hold and
+// failure, and fixtureBuildFunction, which sleeps a row's hold_seconds and then raises where its
+// fail is set. The function says it is immutable, as an index expression's function must, so a
+// build evaluates it once for each row it indexes.
+func fixturePrepareBuild(ctx context.Context, p *Pool) error {
+	_, err := p.Exec(ctx, `create table if not exists `+fixtureBuildTable+` (id bigint generated always as identity, hold_seconds float8, fail bool);
+		create or replace function `+fixtureBuildFunction+`(hold_seconds float8, fail bool) returns float8
+		language plpgsql immutable as $$
+		begin
+			perform pg_sleep(hold_seconds);
+			if fail then
+				raise exception 'the concurrent index build fixture fails, as it was asked to';
+			end if;
+			return hold_seconds;
+		end $$`)
+	if err != nil {
+		return fmt.Errorf("make the concurrent index build fixture's table and function: %w", err)
+	}
+	return nil
+}
+
+// fixtureBuildIndexConcurrently sends its statements as the search index build sends its
+// concurrent ones (buildOutlivingContext), under the mark whose statements the log leaves out: a
+// CREATE INDEX CONCURRENTLY of an index over its own row of fixtureBuildTable alone, whose
+// expression sleeps f.Hold and then, where f.Fail is set, raises, so the build fails and leaves its
+// index INVALID; then a DROP INDEX CONCURRENTLY IF EXISTS of that index, built or left. Each run
+// indexes its own row, so its hold and failure are its own; two builds of the table at once would
+// wait for each other, as two concurrent builds of one table do, and the harness runs one at a
+// time.
+//
+// Postgres opens and commits a concurrent build's transactions within its one statement, so no
+// statement of the fixture can read an identity from inside them. It reads one in a statement of
+// its own on the build's connection just before the build: that connection's backend, its pid and
+// start, which every record of the build would name, and that statement's own virtual transaction
+// id. The setup (the table, the function, the row), the identity read and the row's delete run
+// unmarked, each a short statement the log watches. It lifts no deadline: the build runs in no
+// transaction block that liftTransactionDeadline's SET LOCAL could reach, and the serving process
+// sets no whole-transaction timeout.
+func fixtureBuildIndexConcurrently(ctx context.Context, p *Pool, f TransactionFixture, result *TransactionFixtureResult) error {
+	if err := fixturePrepareBuild(ctx, p); err != nil {
+		return err
+	}
+	var id int64
+	if err := p.QueryRow(ctx, `insert into `+fixtureBuildTable+` (hold_seconds, fail) values ($1, $2) returning id`, f.Hold.Seconds(), f.Fail).Scan(&id); err != nil {
+		return fmt.Errorf("write the concurrent index build fixture's row: %w", err)
+	}
+	index := pgx.Identifier{fixtureBuildTable + "_" + strconv.FormatInt(id, 10)}.Sanitize()
+	conn, buildErr := p.Acquire(ctx)
+	if buildErr == nil {
+		// fixtureSelect(0) is the identity alone: the read's own transaction needs no lift.
+		buildErr = fixtureScan(conn.QueryRow(ctx, fixtureSelect(0)), result)
+		if buildErr == nil {
+			_, buildErr = conn.Exec(withoutTransactionWatch(ctx), `create index concurrently `+index+` on `+fixtureBuildTable+
+				` ((`+fixtureBuildFunction+`(hold_seconds, fail))) where id = `+strconv.FormatInt(id, 10))
+		}
+		conn.Release()
+	}
+	// The build's connection is back in the pool before the drop and the delete take one, each on
+	// a context that outlives ctx's cancellation, bounded as fixtureRollback is, so a build cut
+	// short, whose connection pgx closes, leaves neither its index nor its row.
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), fixtureCleanupTimeout)
+	defer cancel()
+	_, dropErr := p.Exec(withoutTransactionWatch(cleanup), `drop index concurrently if exists `+index)
+	_, deleteErr := p.Exec(cleanup, `delete from `+fixtureBuildTable+` where id = $1`, id)
+	return errors.Join(buildErr, dropErr, deleteErr)
 }
 
 // fixtureBeginOnLeases takes a connection of the lease pool without a reservation of its own

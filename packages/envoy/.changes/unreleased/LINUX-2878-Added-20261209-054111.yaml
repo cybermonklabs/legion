@@ -8,7 +8,8 @@ body: |-
   with separate exact-span checks of the full captured Cloud Logging fixture and a negative
   control for each check. Every fixture must complete its controlled work before its log is
   judged. Classifications are checked and recorded per transaction identity, with the migration
-  runner marked exempt and unresolved short-edge evidence kept as coverage, never short.
+  runner and the search index build's concurrent statements marked exempt and unresolved
+  short-edge evidence kept as coverage, never short.
   A fixture held 4 s or more lifts only its own transaction deadline; observer statement deadlines
   remain unchanged, including during the idle transaction that checks own-read coverage.
 time: 2026-12-09T05:41:11Z
