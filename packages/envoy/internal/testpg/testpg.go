@@ -73,7 +73,7 @@ func databaseOn(t testing.TB, raw string) string {
 // again, and returns its postgres database's loopback connection URL. The container ends with t.
 // command, where given, replaces the image's own command, as a CI service's `command:` line does
 // (TestTheTestPostgresLoadsPgTextsearch passes the server's -c settings this way). Without one,
-// compression is disabled explicitly rather than relying on the image's sample configuration.
+// the command disables compression, which the pinned image leaves on.
 func containerURL(t testing.TB, command ...string) string {
 	t.Helper()
 	if len(command) == 0 {

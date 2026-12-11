@@ -165,13 +165,17 @@ none unless it comes from `@sjawhar/pi-envoy` 14.1.0 or later, and the rig names
 A full run takes about ten minutes. CI runs it as the `envoy-refill` job of
 `.github/workflows/ci.yaml` on every change its `envoy_refill` filter matches.
 
+## dev-postgres.sh
+
+`dev-postgres.sh` refuses to start a stopped container created without `pg_textsearch.compress_segments=off`
+and refuses a running server that reports compression is not `off`.
+It prints commands to preserve its databases and move them to a container with the setting.
+
 ## dev-broker.sh
 
 `dev-broker.sh` starts the local broker stack.
 See `docs/site/src/content/docs/broker/guides/run-locally.md` for setup.
 Without `DEV_BROKER_POSTGRES_URL`, the script uses the `dispatch-pg` container from `dev-postgres.sh`.
-`dev-postgres.sh` refuses to start a stopped container created without `pg_textsearch.compress_segments=off`;
-it prints the commands to preserve its databases and move them to a container with the setting.
 The broker script waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
 The image's temporary setup server can answer on the Unix socket while Postgres's TCP port, which the broker connects to, remains closed.
 

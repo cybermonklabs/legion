@@ -194,14 +194,22 @@ func (scope searchProjectScope) of(column string) string {
 // rows by it, and the comment and ask arms, whose rows can belong to no project, by
 // ofOwnedReadable.
 func (scope searchProjectScope) ofReadable(column string) string {
-	return scope.of(column) + " and " + searchReadable(column)
+	return scope.ofReadableBy(column, searchViewer)
+}
+
+func (scope searchProjectScope) ofReadableBy(column, viewer string) string {
+	return scope.of(column) + " and " + searchPlanNeutral(access.ProjectClause(column, viewer))
 }
 
 // ofOwnedReadable is of beside searchOwnedReadable: the rows of the projects the scope names that
 // the caller may read now, and with every project named, the rows of no project whose owner rule
 // admits the caller. session is the session of the conversation file such a row sits on.
 func (scope searchProjectScope) ofOwnedReadable(column, session string) string {
-	return scope.of(column) + " and " + searchOwnedReadable(column, session)
+	return scope.ofOwnedReadableBy(column, session, searchViewer)
+}
+
+func (scope searchProjectScope) ofOwnedReadableBy(column, session, viewer string) string {
+	return scope.of(column) + " and " + searchPlanNeutral(access.OwnedRowClause(column, session, viewer))
 }
 
 // searchWindow is the date window a statement's legs keep: from its start alone (searchSince); or
@@ -670,10 +678,9 @@ const searchViewer = `(select q.viewer from q)`
 // searchReadable passes a row of the project the expression project names when the caller may
 // read that project now (access.ProjectClause over searchViewer), and no row of no project: it is
 // the test of an arm whose rows each belong to a project - an issue, a document of a project, a
-// message on an issue. Every arm of every search statement binds it, or searchOwnedReadable or
-// searchLabelReadable, inside its own select, beside its project scope and before its candidate
-// limit, so a row of a project the caller may not read takes no place in a limit, no count and no
-// rank. Each is written in the form searchPlanNeutral gives it.
+// message on an issue. Candidate arms bind it, searchOwnedReadable or searchLabelReadable before
+// their limit, so unreadable rows take no place in a limit, count or rank. Each is written in the
+// form searchPlanNeutral gives it.
 func searchReadable(project string) string {
 	return searchPlanNeutral(access.ProjectClause(project, searchViewer))
 }
@@ -2934,7 +2941,7 @@ type hedgedKeywordRead struct {
 //
 // A delete clears the post's body and marks it, so the keyword arm drops the post with it: a
 // search at a cut leaves out a post its present row marks deleted, and a search of the present
-// leaves out the search_items row of such a post (searchBM25PostStands), which the search items
+// leaves out the search_items row of such a post (searchBM25OwnerFilter), which the search items
 // worker and the fill rewrite from the cleared body only after the delete commits. The meaning arm
 // drops it too, since the delete drops the post's windows in its own transaction
 // (clearDeletedPostBody, refs.TombstoneItem). This stamp is the backstop for a hit of a deleted
