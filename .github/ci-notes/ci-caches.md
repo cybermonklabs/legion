@@ -876,7 +876,7 @@ the PATH `.bazelrc` passes them (`test --test_env=PATH`), the ceiling step's
 `pg-connection-ceiling.sh` runs `go run`, and some jobs run go or gofmt in steps of their own.
 
 The host go is the Go SDK Bazel already uses. rules_go's go_sdk extension takes its version from
-go.work (MODULE.bazel's `go_sdk.from_file`) and fetches that go.dev archive, whose sha256
+go.work (`MODULE.bazel#go_sdk.from_file`) and fetches that go.dev archive, whose sha256
 MODULE.bazel.lock's facts hold, into Bazel's output base, from the repository cache setup-bazel
 restores first. `.github/actions/setup-bazel/host-go.sh` asks Bazel for rules_go's
 go_bin_for_host target (`@rules_go//go/tools/go_bin_runner:go_bin_for_host`, the go of the
@@ -905,9 +905,7 @@ A job that runs no setup-bazel keeps setup-go: envoy-go's and envoy-go-race-docs
 formal-models jobs, envoy-e2e-local, envoy-go-build's readme-guard job, the binaries and ask-card
 jobs of dispatch-browser.yaml, and the jobs of ci-caches.yaml, cache-sweep.yaml, cache-upload.yaml,
 ci-proof-reader.yaml, ci-results.yaml, codeql.yaml, dispatch-browser-nightly.yaml,
-dispatch-grant-backfill.yaml, e2e.yaml and the release workflows. So does envoy-go-build's own
-job, whose architecture-check and spec-check actions set their own Go up for the other
-repositories that use them, and whose pooled go steps start before its Bazel setup.
+dispatch-grant-backfill.yaml, e2e.yaml and the release workflows.
 
 ## The Bazel caches
 

@@ -40,8 +40,9 @@ description: >-
   in one step and not the other would give the two different targets. A list-only step runs no
   unit, and `bazel/bazel-select.sh units` reads it as none.
 
-  Bazel must be on PATH (.github/actions/setup-bazel). Go-test callers must also install Go
-  (actions/setup-go) for `go tool test2json`. A missing Go tool fails event conversion.
+  Bazel must be on PATH (.github/actions/setup-bazel). A Go-test caller also needs go on PATH for
+  `go tool test2json`, which its setup-bazel step's `host-go: 'true'` puts there. A missing Go
+  tool fails event conversion.
   The job's own steps start the services and install the tools the unit's tests use.
   This action decides nothing about which tests a change reaches.
 inputs:
