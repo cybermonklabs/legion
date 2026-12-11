@@ -191,9 +191,10 @@ func requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t *testing.T, ctx context.
 // releaseBeforePlanRole is the newest migration of the release before planRoleTypeMigration, which
 // holds 20261129151022_graph_supertags_decision_reading, the type migration that moves every block
 // type to 12, and meets those three as its pending type migrations.
-// 20261207001559_graph_supertags_check_branches, which adds `check`'s `branches` and moves every
-// block type to 16 and the creatable_since of `plan_role` and of `ci_repo` to 17, sorts above
-// those three, so the runner applies it afterward.
+// 20261211221433_graph_supertags_check_branches, which adds `check`'s `branches` and moves every
+// block type to 17 and the creatable_since of `plan_role` and of `ci_repo` to 18, sorts above
+// those three and above 20261210181500_graph_supertags_plan_task_size_skills_docs, so the runner
+// applies it afterward.
 const (
 	planRoleTypeMigration       = 20261201075933
 	ciRepoTypeMigration         = 20261201081635
@@ -210,7 +211,7 @@ const (
 // migration after the backfill over a store that holds none of them. The runner applies the
 // migrations through planRoleTypeMigration, and every block type must carry 13, then those through
 // versionFifteenTypeMigration, and every block type must carry 15, then every later migration in
-// version order, 20261207001559_graph_supertags_check_branches among them, and the store must build
+// version order, 20261211221433_graph_supertags_check_branches among them, and the store must build
 // the file's schema and keep what the backfill wrote, as in that test. Each control fails at its own
 // check, before a later type migration moves the types again: a plan_role migration that puts
 // plan_role at version 6 and moves no other block type leaves plan_role at 6 and the seven other
@@ -253,9 +254,10 @@ const (
 
 // TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema compares the block
 // schema after migrating the release before with blocks.json. Without this migration, the later
-// migration 20261207001559_graph_supertags_check_branches still writes ask's full attributes before
-// Migrate finishes; requireTypeNodeValuesAreTheirTuples catches the missing waits_on_person
-// tuple rather than schemaDrift.
+// migrations 20261210181500_graph_supertags_plan_task_size_skills_docs and
+// 20261211221433_graph_supertags_check_branches still write ask's full attributes before Migrate
+// finishes; requireTypeNodeValuesAreTheirTuples catches the missing waits_on_person tuple rather
+// than schemaDrift.
 func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)

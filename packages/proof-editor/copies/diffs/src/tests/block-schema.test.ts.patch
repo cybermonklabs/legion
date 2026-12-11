@@ -3,14 +3,9 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/tests/block-schema.test.ts
 +++ b/src/tests/block-schema.test.ts
-@@ -1,19 +1,27 @@
-+import { DISPATCH_BLOCK_POINTER_VALUES, DISPATCH_TASK_SIZE_VALUES } from "@legion/contracts";
-+import {
-+  DOMParser,
-+  DOMSerializer,
-+  type Node as ProseMirrorNode,
-+  Schema,
-+} from "@milkdown/kit/prose/model";
+@@ -1,19 +1,22 @@
++import { DISPATCH_BLOCK_POINTER_VALUES } from "@legion/contracts";
++import { DOMParser, DOMSerializer, Schema } from "@milkdown/kit/prose/model";
 +import { EditorState } from "@milkdown/kit/prose/state";
 +import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 +import * as Y from "yjs";
@@ -45,7 +40,7 @@
    if (!condition) throw new Error(message);
  }
  
-@@ -59,6 +67,32 @@ await test("headless Proof registers a typed block and round-trips its remark-di
+@@ -59,6 +62,32 @@ await test("headless Proof registers a typed block and round-trips its remark-di
    assert(proof.serializeMarkdown(doc) === markdown, "typed block markdown did not round-trip");
  });
  
@@ -78,7 +73,7 @@
  const serverOwnedSchema = {
    version: 1,
    types: [
-@@ -285,6 +319,8 @@ await test("headless Proof rejects a content rule naming an unknown node type",
+@@ -285,6 +314,8 @@ await test("headless Proof rejects a content rule naming an unknown node type",
    let thrown: unknown;
    try {
      await createHeadlessProof({
@@ -87,7 +82,7 @@
        blockSchema: {
          version: 1,
          types: [
-@@ -295,7 +331,7 @@ await test("headless Proof rejects a content rule naming an unknown node type",
+@@ -295,7 +326,7 @@ await test("headless Proof rejects a content rule naming an unknown node type",
              attributes: {},
            },
          ],
@@ -96,7 +91,7 @@
      });
    } catch (error) {
      thrown = error;
-@@ -306,4 +342,917 @@ await test("headless Proof rejects a content rule naming an unknown node type",
+@@ -306,4 +337,862 @@ await test("headless Proof rejects a content rule naming an unknown node type",
      `unknown content rule error = ${(thrown as Error).message}`
    );
  });
@@ -958,60 +953,5 @@
 +        true,
 +      `a ${kind} parent: ${invalid?.message}`
 +    );
-+  }
-+});
-+
-+await test("task sizes preserve authored spellings and reject invalid present values", async () => {
-+  const schema = {
-+    version: 17,
-+    types: [
-+      {
-+        name: "plan_task",
-+        content: "paragraph+",
-+        render: "host",
-+        attributes: { size: { kind: "string", since: 16, creatable_since: 17 } },
-+      },
-+    ],
-+  } as const;
-+  const proof = await createHeadlessProof({ blockSchema: schema });
-+  for (const { value, ok } of DISPATCH_TASK_SIZE_VALUES) {
-+    const markdown = `:::plan_task{#a size="${value.replaceAll("\n", "&#10;")}"}\nBody.\n:::\n`;
-+    let doc: ProseMirrorNode | undefined;
-+    let error: unknown;
-+    try {
-+      doc = proof.parseMarkdown(markdown);
-+    } catch (caught) {
-+      error = caught;
-+    }
-+    if (ok) {
-+      assert(doc !== undefined && error === undefined, `valid size refused: ${value}: ${error}`);
-+      assert(doc.child(0).attrs.size === value, `changed authored size ${JSON.stringify(value)}`);
-+      assert(proof.serializeMarkdown(doc) === markdown, `size did not round-trip: ${value}`);
-+    } else {
-+      assert(error instanceof Error, `accepted invalid size ${JSON.stringify(value)}`);
-+    }
-+  }
-+  const absent = proof.parseMarkdown(":::plan_task{#a}\nBody.\n:::\n");
-+  assert(absent.child(0).attrs.size === null, "absent size gained a default");
-+  assert(!proof.serializeMarkdown(absent).includes("size="), "absent size was written");
-+  for (const kind of [
-+    "bool",
-+    "actor",
-+    "timestamp",
-+    "ask",
-+    "enum",
-+    "string[]",
-+    "block[]",
-+  ] as const) {
-+    let refused = false;
-+    try {
-+      validateBlockSchema({
-+        ...schema,
-+        types: [{ ...schema.types[0], attributes: { size: { kind, choices: ["45m"] } } }],
-+      });
-+    } catch {
-+      refused = true;
-+    }
-+    assert(refused, `accepted size schema kind ${kind}`);
 +  }
 +});

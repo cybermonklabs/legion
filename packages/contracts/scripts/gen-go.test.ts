@@ -39,7 +39,6 @@ const generated = [
   blockSchemaOutput,
   blockSchemaTypes,
   dashboardPagesCopy,
-  resolve(import.meta.dir, "../../envoy/internal/dispatch/pmdoc/testdata/task-size-values.json"),
   ...dispatchFrameOutputs,
   historicalTreeShapesOutput,
   resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),

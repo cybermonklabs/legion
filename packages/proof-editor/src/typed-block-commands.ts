@@ -18,7 +18,6 @@ import {
 } from "./block-schema.js";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids.js";
 import { validateMinutesAttribute } from "./minutes-attribute.js";
-import { validateSizeValue } from "./task-size.js";
 
 export type TypedBlockAttributeValue = string | boolean | number | readonly string[];
 export type TypedBlockAttributes = Readonly<Record<string, TypedBlockAttributeValue>>;
@@ -79,7 +78,6 @@ function validateValue(
   attribute: BlockAttributeSchema,
   value: TypedBlockAttributeValue
 ): void {
-  validateSizeValue(typeName, name, value);
   switch (attribute.kind) {
     case "string":
     case "actor":

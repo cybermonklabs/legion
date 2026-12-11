@@ -30,8 +30,6 @@ Change the source and regenerate; never edit these by hand.
   inventory of the issue tree's members at a stored version, from
   `src/dispatch-api-history-absent.ts`, which only the api package's tests compile), and here
   `src/block-schema.generated.ts`.
-  It also writes `internal/dispatch/pmdoc/testdata/task-size-values.json` from `DISPATCH_TASK_SIZE_VALUES` in `src/dispatch-task-size.ts`.
-  That module exports the reserved `SIZE_ATTRIBUTE`, `planTaskSizeProblem` and the one shared `PLAN_TASK_SIZE_MAX_MINUTES` bound, emitted as Go's `contracts.PlanTaskSizeMaxMinutes`.
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
 - `schemas/dispatch-openapi/` (`/api/v1`) and `schemas/dispatch-openapi-v2/` (`/api/v2`)

@@ -125,11 +125,11 @@ export type PlanReads =
  *   and not the plan's.
  * - **A bar's place** is worked out here from the `needs` the plan document holds, since no read
  *   gives a task its place.
- * - **A bar's length** uses no authored size: a `plan_task` block may hold one (`size`), but it
- *   is document metadata, not a chart length or a task's runtime data, so the chart reads none,
- *   every bar is one unit long and its row says "No size". The points of work and the longest
- *   path the picture names need sizes, so the view draws neither; the axis draws its units as
- *   lines and no numbers, since a number would be a size the chart does not have.
+ * - **A bar's length** uses no task size: a `plan_task` block may hold one (`size`, in whole
+ *   minutes), but the chart reads none, so every bar is one unit long and its row says "No
+ *   size". The points of work and the longest path the picture names need sizes, so the view
+ *   draws neither; the axis draws its units as lines and no numbers, since a number would be a
+ *   size the chart does not have.
  * - **A step's state** is drawn nowhere: the model holds none, so the page draws none, and the
  *   states the pictures show are made up.
  * - **Who carries a step out**, and a parent's children's tasks in its own Plan filter, are

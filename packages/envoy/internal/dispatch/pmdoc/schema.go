@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -250,10 +249,6 @@ var linkKindPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 // Its twin is PARENT_ATTRIBUTE in @legion/contracts.
 const ParentAttribute = "parent"
 
-// SizeAttribute is the reserved string attribute for an authored estimate.
-// Its twin is SIZE_ATTRIBUTE in @legion/contracts.
-const SizeAttribute = "size"
-
 func validateAttributeSchema(typeName, name string, attr BlockAttributeSchema) error {
 	switch attr.Kind {
 	case BlockAttributeString, BlockAttributeBool, BlockAttributeEnum, BlockAttributeStringList,
@@ -273,9 +268,6 @@ func validateAttributeSchema(typeName, name string, attr BlockAttributeSchema) e
 	}
 	if name == ParentAttribute && attr.Kind != BlockAttributeBlockList {
 		return fmt.Errorf("type %q attribute %q places a block in its tree, so it must be a block[] attribute", typeName, name)
-	}
-	if name == SizeAttribute && attr.Kind != BlockAttributeString {
-		return fmt.Errorf("type %q attribute %q holds an authored estimate, so it must be a string attribute", typeName, name)
 	}
 	if attr.Kind == BlockAttributeEnum {
 		if len(attr.Choices) == 0 {
@@ -309,12 +301,8 @@ func validateAttributeSchema(typeName, name string, attr BlockAttributeSchema) e
 func validateAttributeValue(typeName, name string, attr BlockAttributeSchema, value any) error {
 	switch attr.Kind {
 	case BlockAttributeString, BlockAttributeActor:
-		text, ok := value.(string)
-		if !ok {
+		if _, ok := value.(string); !ok {
 			return fmt.Errorf("must be a string, got %T", value)
-		}
-		if name == SizeAttribute && !validTaskSize(text) {
-			return fmt.Errorf("must be whole minutes, hours, or hours followed by minutes (45m, 2h, 1h30m), with a positive total of at most %d minutes", contracts.PlanTaskSizeMaxMinutes)
 		}
 	case BlockAttributeTimestamp:
 		text, ok := value.(string)

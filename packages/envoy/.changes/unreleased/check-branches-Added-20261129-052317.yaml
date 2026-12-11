@@ -1,17 +1,16 @@
 kind: Added
 body: |-
-  Dispatch block schema version 16 reads `check.branches` and optional `plan_task.size`.
-  Version 17 can create both. Size has no default and preserves its authored spelling:
-  whole minutes, hours, or hours followed by minutes, with a positive total at most 10000 minutes.
-  The server and editor reject invalid present values before writing.
-  Version 16 keeps `plan_role` and `check.ci_repo` uncreatable until version 17 because their
+  Dispatch block schema version 17 reads `check.branches`, and version 18 can create it.
+  Version 17 keeps `plan_role` and `check.ci_repo` uncreatable until version 18 because their
   writers are not on `main`; `decision`, `reading`, the `decision` attributes and `ask.shaped`
-  stay creatable from version 15.
-  Store migration `20261207001559_graph_supertags_check_branches` adds both attribute nodes, moves
-  every block type from 15 to 16 and moves the `creatable_since` of `plan_role` and
-  `check.ci_repo` from 16 to 17; it runs after `20261201193844_graph_supertags_version_15` and
-  `20261203111020_graph_supertags_ask_waits_on_person`, preserving `ask.waits_on_person: true`
-  in the whole attributes literal and the waiting-type tuple that the earlier migration wrote.
+  stay creatable from version 15, and `plan_task`'s `size`, `skills` and `docs` from version 16.
+  Version 17 makes nothing creatable.
+  Store migration `20261211221433_graph_supertags_check_branches` adds the `check.branches`
+  attribute node, moves every block type from 16 to 17 and moves the `creatable_since` of
+  `plan_role` and `check.ci_repo` from 17 to 18; it runs after
+  `20261210181500_graph_supertags_plan_task_size_skills_docs`, preserving `ask.waits_on_person: true`
+  in the whole attributes literal and the waiting-type tuple that
+  `20261203111020_graph_supertags_ask_waits_on_person` wrote.
   It uses the runner's lock and statement timeouts and CI's migration lint.
   There is no pre-deploy migration census or separate release prerequisite for its admission.
   A `before_merge` check that names branches compares only with matching pull request heads.
