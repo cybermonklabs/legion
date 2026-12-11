@@ -19,7 +19,9 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -119,6 +121,16 @@ func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionBound := !human && credentialProvesSession(caller)
 	bodyPresent := r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0
+	legacyBody := bodyPresent
+	if sessionBound && r.Body != nil && r.Body != http.NoBody {
+		body, readErr := io.ReadAll(io.LimitReader(r.Body, maxJSONRequestBytes+1))
+		legacyBody = len(body) > 0 || readErr != nil
+		var supplied actorInput
+		if readErr == nil && len(body) <= int(maxJSONRequestBytes) && json.Unmarshal(body, &supplied) == nil &&
+			supplied.Actor != nil && supplied.Actor.SameAs(caller) {
+			legacyBody = false
+		}
+	}
 	var input actorInput
 	if !human && !sessionBound && !s.decodeOptionalJSON(w, r, &input) {
 		return
@@ -128,7 +140,7 @@ func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	if bodyPresent && (human || sessionBound) {
+	if legacyBody && (human || sessionBound) {
 		slog.Warn("dispatch: ignored legacy daemon DELETE body", "caller", actor.ID, "caller_kind", actor.Kind, "project", r.PathValue("key"), "content_length", r.ContentLength)
 	}
 	project, ok := s.legionProject(w, r)

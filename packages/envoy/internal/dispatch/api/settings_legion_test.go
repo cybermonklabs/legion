@@ -117,6 +117,8 @@ func TestLegionDaemonDeletePreservesSessionBoundLegacyBodies(t *testing.T) {
 			{"actor string", "application/json", `{"actor":"legacy"}`},
 			{"user actor", "application/json", `{"actor":{"kind":"user","id":"legacy"}}`},
 			{"matching session", "application/json", `{"actor":{"kind":"session","id":"` + brokerTestSession + `","origin":{"host":"forged-host"}}}`},
+			{"matching session unknown length", "application/json", `{"actor":{"kind":"session","id":"` + brokerTestSession + `"}}`},
+			{"oversized legacy", "application/json", strings.Repeat("x", int(maxJSONRequestBytes)+1)},
 			{"conflicting session", "application/json", `{"actor":{"kind":"session","id":"different-session"}}`},
 			{"no actor", "application/json", `{"legacy":"value"}`},
 			{"no body", "application/json", ""},
@@ -130,6 +132,9 @@ func TestLegionDaemonDeletePreservesSessionBoundLegacyBodies(t *testing.T) {
 				request := caller.presenting(t, http.MethodDelete, path, token, nil)
 				request.Body = io.NopCloser(strings.NewReader(tc.body))
 				request.ContentLength = int64(len(tc.body))
+				if tc.name == "matching session unknown length" {
+					request.ContentLength = -1
+				}
 				request.Header.Set("Content-Type", tc.contentType)
 				answer := rig.serve(request)
 				if answer.Code != http.StatusNoContent {
@@ -138,7 +143,7 @@ func TestLegionDaemonDeletePreservesSessionBoundLegacyBodies(t *testing.T) {
 				log := logged.String()[before:]
 				warnings := strings.Count(log, "ignored legacy daemon DELETE body")
 				wantWarnings := 1
-				if tc.body == "" {
+				if tc.body == "" || strings.HasPrefix(tc.name, "matching session") {
 					wantWarnings = 0
 				}
 				if warnings != wantWarnings || !strings.Contains(log, "caller="+brokerTestSession) || !strings.Contains(log, "caller_kind=session") {
@@ -292,7 +297,7 @@ func TestLegionDaemonDeleteDoesNotReadPersonBody(t *testing.T) {
 	}
 }
 
-func TestLegionDaemonDeleteDoesNotReadBoundSessionBody(t *testing.T) {
+func TestLegionDaemonDeleteReadsBoundSessionBodyForWarning(t *testing.T) {
 	t.Parallel()
 	server := &server{}
 	body := &observedDeleteBody{}
@@ -303,8 +308,8 @@ func TestLegionDaemonDeleteDoesNotReadBoundSessionBody(t *testing.T) {
 	request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "session", ID: "proved", Credential: scopelessCredential}}))
 	answer := httptest.NewRecorder()
 	server.deleteLegionSetting(answer, request)
-	if body.read {
-		t.Fatal("DELETE read the session-bound caller's body")
+	if !body.read {
+		t.Fatal("DELETE did not inspect the session-bound caller's body")
 	}
 	if code := decodeBody[refusalAnswer](t, answer).Code; answer.Code != http.StatusBadRequest || code != "INVALID_PROJECT" {
 		t.Fatalf("status=%d body=%s, want the request to reach project validation", answer.Code, answer.Body.String())
