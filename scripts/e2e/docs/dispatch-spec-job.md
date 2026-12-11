@@ -77,7 +77,8 @@ It takes everything but the HTML report and the test results out of the tarball,
 The tarball comes from a pod that runs the code of `--commit`, which may be anyone's, and the script writes it under `$TMPDIR`, which may be a volume that other roles share or a `/tmp` that is memory in a gVisor pod.
 A gzip bomb is small to store and large to expand: a 305 KB tarball of one zero-filled file expands to 300 MB.
 The script therefore refuses a report larger than its cap of 256 MiB (`report_max_bytes`), stored, expanded or extracted: it prints the cap and exits 2.
-The cap is about fifty times the largest report measured (a failing run's with its test results, 2.2 MB stored and 5.0 MB expanded), and the most the script may write to that shared space.
+The cap is about fifty times the largest report measured (a failing run's with its test results, 2.2 MB stored and 5.0 MB expanded).
+The tarball and what it extracts are each held to the cap and lie side by side in the script's scratch directory, so the script writes at most twice the cap to that shared space.
 The script reads the object's metadata first and refuses a `size` above the cap;
 it downloads that same generation, with `curl --max-filesize` at the cap;
 it reads the gzip stream, expanded, through `head -c`, and refuses one that expands past the cap, so a gzip bomb costs no more than the cap of `gzip`'s work and writes nothing;

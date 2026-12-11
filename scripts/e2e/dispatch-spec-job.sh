@@ -136,9 +136,10 @@ ephemeral_storage=2Gi    # the container's log and writable layer: everything el
 disk=19Gi                # the tree, the caches and the report; a run uses about 5.2G of it
 shm=1Gi                  # Chromium's shared memory, more than the runtime's 64Mi /dev/shm
 # The most of the report this script reads back, as stored, expanded and extracted: about fifty
-# times the largest report measured (a failing run's, 5.0 MB expanded with its test results), and
-# the most it may write under $TMPDIR, which may be a volume that other roles share or a /tmp that
-# is memory in a gVisor pod.
+# times the largest report measured (a failing run's, 5.0 MB expanded with its test results). The
+# tarball and what it extracts are each held to it and lie side by side in $work, so the script
+# writes at most twice the cap under $TMPDIR, which may be a volume that other roles share or a
+# /tmp that is memory in a gVisor pod.
 report_max_bytes=$((256 * 1024 * 1024))
 
 image=""
