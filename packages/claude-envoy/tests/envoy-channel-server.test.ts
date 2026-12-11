@@ -60,6 +60,7 @@ import {
   sessionHandoffFile,
   writeSessionHandoff,
 } from "../src/session-identity"
+import { recordTakenMessage } from "../src/taken-messages"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -77,6 +78,7 @@ import {
 } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { recordedTakes } from "./recorded-takes"
 import { beforeTheGuard, collected, ROW_GUARD_MS, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -308,11 +310,12 @@ function listenerSend(
     readonly recipient: string
     readonly mode?: "steer" | "aside" | "btw"
     readonly body?: string
+    readonly issueKey?: string
   },
 ): string {
   const recipient = direct?.recipient ?? "ses_claude"
   const messageId = direct?.messageId ?? "33333333-3333-4333-8333-333333333333"
-  const issueKey = direct === undefined ? "CORE-1" : null
+  const issueKey = direct?.issueKey ?? (direct === undefined ? "CORE-1" : null)
   const mode = direct === undefined ? "aside" : (direct.mode ?? "steer")
   return JSON.stringify({
     event_id: `evt-${send}`,
@@ -456,10 +459,11 @@ async function paneSendHarness(
         handoffPid,
         notifier,
         ...(options.host === "Codex" ? { userAgent: CODEX_ENVOY_USER_AGENT } : {}),
-        router: (state, reply) => {
+        router: (state, reply, taken) => {
           const shared = {
             dispatch: (ms: number) => userTurnDispatchClient(identity, configFile, ms),
             reply,
+            taken,
             sessionId: () => identity.id,
             state,
             warn: () => undefined,
@@ -2751,3 +2755,62 @@ test("a Legion pane takes Aside and Send from the start and gains BTW when its m
   expect(sessionCapabilities({ pane: true, mod: false })).toEqual(["aside", "steer"])
   expect(sessionCapabilities({ pane: true, mod: true })).toEqual(["aside", "steer", "btw"])
 })
+
+for (const outcome of ["taken", "stored", "failed"] as const) {
+  test(`a targeted issue-message card records a take only at its notifier's actual take (${outcome})`, async () => {
+    const stateDirectory = scratchState()
+    const recipient = "card-recipient"
+    const reached = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const writes: Promise<void>[] = []
+    const reach = async (): Promise<void> => {
+      reached.resolve()
+      await release.promise
+      if (outcome === "failed") throw new Error("host never took the card")
+    }
+    const delivery = createChannelDelivery({
+      identity: new SessionIdentity(recipient, "/tmp"),
+      notifier: {
+        notification:
+          outcome === "taken"
+            ? async () => {
+                await reach()
+                return "taken" as const
+              }
+            : reach,
+      },
+      taken: (take) => {
+        writes.push(recordTakenMessage(stateDirectory, take))
+      },
+      reply: async () => undefined,
+      stderr: () => undefined,
+    })
+    const written = delivery.enqueue(
+      {
+        subject: legacyAgentSubject(recipient),
+        // An issue message is a card, not an accepted person turn.
+        raw: listenerSend(`card-${outcome}`, {
+          recipient,
+          messageId: FIRST_SEND,
+          issueKey: "CORE-1",
+        }),
+      },
+      openDelivery,
+    )
+    const settled = written.catch(() => undefined)
+    try {
+      await reached.promise
+      expect(await recordedTakes(stateDirectory, recipient)).toEqual(new Set())
+      release.resolve()
+      if (outcome === "failed") await expect(written).rejects.toThrow("host never took the card")
+      else await written
+      await Promise.all(writes)
+      expect(await recordedTakes(stateDirectory, recipient)).toEqual(
+        new Set(outcome === "taken" ? [FIRST_SEND] : []),
+      )
+    } finally {
+      release.resolve()
+      await settled
+    }
+  })
+}

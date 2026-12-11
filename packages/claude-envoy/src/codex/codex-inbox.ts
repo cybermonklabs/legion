@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto"
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { z } from "zod"
+import type { TakenMessage } from "../taken-messages"
 import { hookContextEntry } from "./codex-message-id"
 
 /**
@@ -25,12 +26,17 @@ export interface CodexInboxItem {
   readonly eventId?: string | undefined
   /** The Dispatch message this is, when it is a person's own message. */
   readonly dispatchMessageId?: string | undefined
+  /** A take for either a person turn or a card. It never changes inboxContext's wording. */
+  readonly take?: TakenMessage | undefined
 }
 
+/** A line's file as `putInbox` wrote it. A take is read back whole, so the hook that takes the
+ *  line, and the server's sweep that queues it, record the take the line was written with. */
 const InboxItemSchema = z.object({
   content: z.string(),
   eventId: z.string().optional(),
   dispatchMessageId: z.string().optional(),
+  take: z.object({ sessionId: z.string(), messageId: z.string() }).optional(),
 })
 
 export type CodexInboxTaker = "hook" | "server"

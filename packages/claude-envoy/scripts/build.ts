@@ -59,8 +59,10 @@ export const BUNDLE_ENTRYPOINTS = {
   "envoy-channel": "bin/envoy-channel.ts",
   "session-hook": "hooks/session-hook.ts",
   "session-title-hook": "hooks/session-title-hook.ts",
-  // Codex's prompt admission and post-tool inbox hooks run at different native boundaries.
-  // Each ships as its own synchronous entrypoint.
+  // Codex's prompt admission and post-tool inbox hooks run at different native boundaries, and
+  // each ships as its own synchronous entrypoint. `codex-tool-hook` runs after every tool call and
+  // reads only the filesystem (the inbox, the take markers and the session record), as
+  // `session-title-hook` is for each prompt.
   "codex-hook": "hooks/codex-hook.ts",
   "codex-tool-hook": "hooks/codex-tool-hook.ts",
   "codex-admission-hook": "hooks/codex-admission-hook.ts",

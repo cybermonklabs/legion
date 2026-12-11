@@ -18,6 +18,7 @@ import {
   answerBtw,
   type CommandRefusalReply,
   logQueuedRecovery,
+  postThenRecordTake,
   preparedFrame,
   recoverCommandReplies,
   replyWarning,
@@ -64,6 +65,7 @@ export interface CodexUserTurnOptions {
   readonly ask: (question: string) => Promise<string>
   /** Tells the live view the user message a person's message is about to become. */
   readonly expect: (text: string, dispatchMessageId: string, receipt: CodexExpectedReceipt) => void
+  readonly taken: UserTurnRouterOptions["taken"]
   readonly warn: (text: string) => void
   /** Where the router says what it does that is no failure: a recovery step that waits behind
    *  another action on its attempt, and that step's end (`recoveryQueuedLine`). */
@@ -202,9 +204,12 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
    *  pass's step that waits for its queue call or `/recover` answer among them, is confirmed once
    *  that action ends. Its native evidence, the row's Dispatch message, is recorded at once, and
    *  the action is queued at the row, before that record's save ends, so a pass that comes
-   *  during the save waits behind the receipt rather than asking Dispatch to recover the Send. */
+   *  during the save waits behind the receipt rather than asking Dispatch to recover the Send.
+   *  Once that record is saved, the Send's take is recorded under `actorId`, the session that
+   *  accepted it (`taken`), as a row recorded on the other hosts records it. */
   const handoff = async (
     accepted: Extract<AcceptedUserTurnDelivery, { receipt: "legacy" | "unwritten" }>,
+    actorId: string,
     check: () => void,
     eventId?: string,
   ): Promise<{ readonly queued: Promise<void> } | undefined> => {
@@ -241,7 +246,10 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             receipt: "unwritten",
             confirmWrite: (row) => {
               const recorded = state.delivered(row, turn.messageId)
-              void recorded.catch(() => undefined)
+              void recorded.then(
+                () => options.taken({ sessionId: actorId, messageId: turn.messageId }),
+                () => undefined,
+              )
               return actOnAttempt(key, async () => {
                 await recorded
                 await state.settleNativeWrite(key, accepted.confirmWrite)
@@ -251,20 +259,23 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
     )
     if (codexHolds(key) || (accepted.receipt === "legacy" && state.hostQueued(key)))
       return undefined
-    const queued = queueToCodex(accepted, check, eventId)
+    const queued = queueToCodex(accepted, actorId, check, eventId)
     void queued.catch(() => undefined)
     // Return a non-thenable so the owner covers initiation, never the native completion wait.
     return { queued }
   }
 
-  /** Puts an accepted Send into Codex's queue (`deliver`). Its caller holds the attempt's owner
-   *  when starting the call, immediately after the saved-fact checks (`handoff`). Codex holds the
-   *  Send (`submitted`) from the call's start, so no refusal answers it while the call runs; a
-   *  call that fails leaves it to the next frame or pass. A recovery pass awaits it inside its
-   *  owned step. A frame returns the promise inside an object and waits after releasing the
-   *  owner, so a native write's confirmation can take the owner before the call completes. */
+  /** Puts an accepted Send into Codex's queue (`deliver`), with its take under `actorId`, the
+   *  session that accepted it, which the queue or the hook records once Codex has the Send. Its
+   *  caller holds the attempt's owner when starting the call, immediately after the saved-fact
+   *  checks (`handoff`). Codex holds the Send (`submitted`) from the call's start, so no refusal
+   *  answers it while the call runs; a call that fails leaves it to the next frame or pass. A
+   *  recovery pass awaits it inside its owned step. A frame returns the promise inside an object
+   *  and waits after releasing the owner, so a native write's confirmation can take the owner
+   *  before the call completes. */
   const queueToCodex = async (
     accepted: Extract<AcceptedUserTurnDelivery, { receipt: "legacy" | "unwritten" }>,
+    actorId: string,
     check: () => void,
     eventId?: string,
   ): Promise<void> => {
@@ -275,6 +286,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       await options.deliver({
         content: turn.body,
         dispatchMessageId: turn.messageId,
+        take: { sessionId: actorId, messageId: turn.messageId },
         ...(eventId === undefined ? {} : { eventId }),
       })
     } catch (error) {
@@ -333,7 +345,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             })
           } else {
             const check = (): void => checkActor(actorId)
-            const started = await handoff(accepted, check)
+            const started = await handoff(accepted, actorId, check)
             await started?.queued
           }
         },
@@ -353,16 +365,24 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
     commandRefusal: codexCommandRefusal(),
     holdsAttempt: codexHolds,
     async prepare(rendered, checkRecipient, startHandoff, frameOptions) {
+      // The session that accepts the frame: a BTW's answer and every reply of an accepted Send
+      // name it, and its takes are recorded under it, after a `/new` too.
+      const actorId = options.sessionId()
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
         return {
           handoff: () => {
             startHandoff()
-            answerBtw(btw, options.ask, options.reply, warn)
+            answerBtw(
+              btw,
+              options.ask,
+              (target, result) => options.reply(target, result, actorId),
+              warn,
+              () => options.taken({ sessionId: actorId, messageId: btw.id }),
+            )
           },
         }
       }
-      const actorId = options.sessionId()
       const check = (): void => {
         checkRecipient()
         checkActor(actorId)
@@ -441,13 +461,17 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             handoff: () => {
               // The refusal writes nothing into Codex, so it still goes out after the live session
               // moved; only the session that accepted the line reports its outcome
-              // (`postDispatchReply`).
+              // (`postDispatchReply`), and its take is recorded under that session once the
+              // refusal posted or landed (`postThenRecordTake`).
               checkRecipient()
               void actOnAttempt(key, async () => {
                 // The frame's command-start marker denotes a refusal to post, not execution.
                 if (state.command(key) !== "answered") await state.queueCommand(key)
                 await state.settleCommand(key, async () => {
-                  await options.reply(delivery, codexCommandRefusal(), actorId)
+                  await postThenRecordTake(
+                    () => options.reply(delivery, codexCommandRefusal(), actorId),
+                    () => options.taken({ sessionId: actorId, messageId: delivery.id }),
+                  )
                   return true
                 })
               }).catch((error: unknown) => {
@@ -463,7 +487,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             check()
             startHandoff()
             const started = await actOnAttempt(key, () =>
-              handoff(accepted, check, rendered.envelope?.event_id),
+              handoff(accepted, actorId, check, rendered.envelope?.event_id),
             )
             await started?.queued
           },

@@ -31,8 +31,13 @@ export interface CodexAgentStream {
    *  with the Dispatch message it is where it is a person's own. */
   delivered(text: string, dispatchMessageId?: string): void
   /** Expects the user message a person's message is about to become through `codex queue`, so
-   *  its row is tagged with the Dispatch message it is and the page shows it once. */
-  expect(text: string, dispatchMessageId: string, receipt: CodexExpectedReceipt): void
+   *  its row is tagged with the Dispatch message it is and the page shows it once. A `legacy`
+   *  receipt is that tag alone; an `unwritten` one also confirms the Send's native write once its
+   *  row is seen, at once where the row already was. A message has one expectation, which a later
+   *  one replaces, except that a `legacy` tag never replaces an `unwritten` receipt. Returns the
+   *  undo of this expectation, which withdraws it while it still waits (a `codex queue` that
+   *  failed) and does nothing once it was met or replaced. */
+  expect(text: string, dispatchMessageId: string, receipt: CodexExpectedReceipt): () => void
   hasWritten(messageId: string): boolean
   rebind(sessionId: string): void
   /** The session's NATS connection closed for good and the server opened `connection` in its
@@ -247,19 +252,29 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
             .catch((error: unknown) =>
               warn(`could not confirm a Codex native write: ${String(error)}`),
             )
-        return
+        return () => undefined
       }
       const prior = expected.findIndex((entry) => entry.dispatchMessageId === dispatchMessageId)
+      // The `codex queue` call's own tag (`codexTakes`) comes after the router's expectation of
+      // the same Send, whose write receipt it must not drop.
+      if (prior >= 0 && receipt.receipt === "legacy" && expected[prior]?.receipt === "unwritten") {
+        return () => undefined
+      }
       if (prior >= 0) expected.splice(prior, 1)
-      expected.push({
+      const entry: (typeof expected)[number] = {
         dispatchMessageId,
         key: comparableLines(text).join("\n"),
         ...receipt,
-      })
+      }
+      expected.push(entry)
       while (expected.length > EXPECTED_MAX) {
-        const removable = expected.findIndex((entry) => entry.receipt === "legacy")
+        const removable = expected.findIndex((each) => each.receipt === "legacy")
         if (removable < 0) break
         expected.splice(removable, 1)
+      }
+      return () => {
+        const index = expected.indexOf(entry)
+        if (index >= 0) expected.splice(index, 1)
       }
     },
     hasWritten: (messageId) => nativeByMessage.has(messageId),

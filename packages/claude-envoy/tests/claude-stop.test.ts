@@ -162,6 +162,7 @@ async function bridge(
           },
         }
   const router = createUserTurnRouter({
+    taken: () => undefined,
     state,
     sessionId: () => SESSION,
     session: modSession({
@@ -2444,6 +2445,7 @@ for (const [scenario, title, attempts, expectedAttempts] of [
       throw new Error("no reply expected")
     }
     const router = createUserTurnRouter({
+      taken: () => undefined,
       state,
       session,
       sessionId: () => SESSION,
@@ -2590,6 +2592,7 @@ async function terminalSession(
     replies.push({ id: delivery.id, ...result })
   }
   const router = createUserTurnRouter({
+    taken: () => undefined,
     state,
     session,
     sessionId: () => SESSION,
@@ -3373,6 +3376,7 @@ test("tmux counts the mod's unread rows after server reconnect, refuses 101 befo
     rows: [],
   })
   const router = createUserTurnRouter({
+    taken: () => undefined,
     state,
     sessionId: () => SESSION,
     session,

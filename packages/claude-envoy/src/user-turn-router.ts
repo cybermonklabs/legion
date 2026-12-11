@@ -67,6 +67,7 @@ import type { ChannelNotificationOutcome } from "./envoy-channel-server"
 import { InboxLegacyConflictError, type InboxNotifier, inboxLineUUID } from "./legion-inbox"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import { ComposerSendRefused, type ModSession } from "./mod-session"
+import type { TakenMessage } from "./taken-messages"
 import type { UserTurnState } from "./user-turn-state"
 
 /**
@@ -342,14 +343,34 @@ export function btwAnswerWarning(messageId: string, error: unknown): string {
   return `a BTW answer to message ${messageId} was not posted — ${messageFor(error)}`
 }
 
+/** Posts the session's reply to a person's message with `post`, then records the take of that
+ *  message with `recordTake`: once the reply posted, or where Dispatch made it and gave no copy of
+ *  its answer (`DispatchWriteLandedError`), since that reply landed. A reply still running on
+ *  Dispatch (`writeStillRunning`), or one that may or may not have been posted, proves no take.
+ *  The post's error is rethrown for the caller to report. A command's final reply, a BTW's answer
+ *  and Codex's refusal of a command all record their take here. */
+export async function postThenRecordTake(
+  post: () => Promise<void>,
+  recordTake: () => void,
+): Promise<void> {
+  try {
+    await post()
+  } catch (error) {
+    if (error instanceof DispatchWriteLandedError) recordTake()
+    throw error
+  }
+  recordTake()
+}
+
 /** Answers a BTW on Dispatch with what `ask` makes of its body, and returns without waiting for
  *  it, so the frame is answered at once. A question `ask` could not answer, and an answer whose
  *  post Dispatch refused or that never reached it, is answered with the error that stopped it,
  *  and that error reply is all that is said of it. A reply Dispatch made and gave no copy of its
  *  answer for (`DispatchWriteLandedError`) answered the attempt. A reply still running on
- *  Dispatch may settle it later, so neither gets another error reply under a new key.
- *  Stderr gets a line (`btwAnswerWarning`) only where the last post made for the BTW ended in an
- *  error: that landed reply, or an error reply that failed too. Every host of this package
+ *  Dispatch may settle it later, so neither gets another error reply under a new key. The answer
+ *  records the take of the BTW (`taken`, through `postThenRecordTake`), and an error reply does
+ *  not. Stderr gets a line (`btwAnswerWarning`) only where the last post made for the BTW ended
+ *  in an error: that landed reply, or an error reply that failed too. Every host of this package
  *  answers a BTW through it (`./codex/codex-user-turns`). */
 export function answerBtw(
   delivery: DispatchDelivery,
@@ -359,12 +380,29 @@ export function answerBtw(
     result: { readonly body?: string; readonly error?: string },
   ) => Promise<void>,
   warn: (text: string) => void,
+  taken: () => void,
 ): void {
   void (async () => {
+    let body: string
     try {
-      await reply(delivery, { body: await ask(delivery.body) })
+      body = await ask(delivery.body)
     } catch (error) {
-      if (error instanceof DispatchWriteLandedError || writeStillRunning(error)) throw error
+      await reply(delivery, { error: messageFor(error) })
+      return
+    }
+    // Only the answer's own post failing gets an error reply: a take record that throws after
+    // the answer posted or landed is said on stderr alone.
+    let answerPosted = false
+    try {
+      await postThenRecordTake(
+        () => reply(delivery, { body }),
+        () => {
+          answerPosted = true
+          taken()
+        },
+      )
+    } catch (error) {
+      if (answerPosted || writeStillRunning(error)) throw error
       await reply(delivery, { error: messageFor(error) })
     }
   })().catch((error: unknown) => {
@@ -392,6 +430,8 @@ export interface UserTurnRouterOptions {
   /** This session as Dispatch knows it: the actor the accept names, and the author of its
    *  replies. Read at each use, since a `/clear` moves it. */
   readonly sessionId: () => string
+  /** Records a confirmed take under its original recipient, even after a /clear. */
+  readonly taken: (take: TakenMessage) => void
   readonly state: UserTurnState
   readonly session: ModSession
   /** The session's Dispatch for one request, with `ms` to answer; undefined when Dispatch is not
@@ -578,6 +618,7 @@ function pickedEffort(value: string): ModEffort | undefined {
 
 export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRouter {
   const { reply, session, state, warn } = options
+  const rowRecipient = options.sessionId()
   const inPane = options.inbox !== undefined
   /** The row ids the pane's inbox writes a Send's line under; undefined outside a pane. */
   const inboxRows = options.inbox?.rows
@@ -620,11 +661,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   const record = (row: string, messageId: string): void => {
-    state.delivered(row, messageId).catch((error: unknown) => {
-      warn(
-        `could not record which Dispatch message a row of this session is — ${messageFor(error)}`,
-      )
-    })
+    void state.delivered(row, messageId).then(
+      () => options.taken({ sessionId: rowRecipient, messageId }),
+      (error: unknown) =>
+        warn(
+          `could not record which Dispatch message a row of this session is — ${messageFor(error)}`,
+        ),
+    )
   }
 
   /** Records that a Stop withdrew the write of the attempt `key` names, for a frame of it that
@@ -704,6 +747,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     turn: AcceptedUserTurn,
     eventId: string | undefined,
     startHandoff: () => void,
+    acceptingSessionId: string,
     guardWrite: GuardPersonWrite | undefined,
     written?: () => Promise<void>,
   ): Promise<PersonWriteOutcome> => {
@@ -805,6 +849,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               forgetRow(expected)
               recovered = true
               await state.delivered(uuid, turn.messageId)
+              options.taken({ sessionId: acceptingSessionId, messageId: turn.messageId })
             },
             failed: (error) => {
               forgetRow(expected)
@@ -854,6 +899,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           forgetRow(started.expected)
           return outcome
         }
+        options.taken({ sessionId: acceptingSessionId, messageId: turn.messageId })
         await bridgeWritten?.()
       }
       for (const address of pictures.shown) shownPictures.add(address)
@@ -879,12 +925,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    * the message, where it would answer a Send the session may run. The Stop's own error reply on
    * a withdrawn attempt (`STOP_WITHDREW_SEND`) goes through `postHeld` itself (`withdrawals`).
    * An answer posted whose record then cannot be saved rejects with `ReplyNotRecordedError`,
-   * which says it was posted.
+   * which says it was posted. `recordTake`, which a command's final reply gives (`answer`),
+   * records the take of its message once the answer posted or landed (`postHeld`), so an attempt
+   * a Stop withdrew, which gets no answer here, records none.
    */
   const post = (
     delivery: DispatchDelivery,
     result: DeliveryReplyArgs,
     acceptingSessionId?: string,
+    recordTake?: () => void,
   ): Promise<void> => {
     const key = handledAttemptKey(delivery.id, delivery.attempt)
     return actOnAttempt(key, async () => {
@@ -892,7 +941,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         options.log?.(`a Stop withdrew attempt ${key}, so this session posts no answer to it`)
         return
       }
-      await postHeld(delivery, result, acceptingSessionId)
+      await postHeld(delivery, result, acceptingSessionId, recordTake)
       // Dispatch has the attempt's outcome before this owned action lets a Stop or recovery
       // read it.
       try {
@@ -904,12 +953,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   /** Posts one answer on the attempt `target` names as an action on it that the caller holds
-   *  (`post`), and saves no record of it (`recordReply`). A post that fails rejects with its own
+   *  (`post`), and saves no record of it (`recordReply`). `recordTake` records the take of its
+   *  message as `postThenRecordTake` does: once the answer posted, or landed on Dispatch with no
+   *  copy of its answer (`DispatchWriteLandedError`). A post that fails rejects with its own
    *  error. */
   const postHeld = async (
     target: DeliveryReplyTarget,
     result: DeliveryReplyArgs,
     acceptingSessionId?: string,
+    recordTake?: () => void,
   ): Promise<void> => {
     const key = handledAttemptKey(target.id, target.attempt)
     const followUp = answered.has(key)
@@ -918,7 +970,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // attempt is inserted as the first reply anyway, so the record is kept either way.
       rememberBounded(answered, key, ANSWERED_DELIVERIES_MAX)
     }
-    await posted(target, reply(target, { ...result, followUp }, acceptingSessionId))
+    const posting = (): Promise<void> => reply(target, { ...result, followUp }, acceptingSessionId)
+    await posted(
+      target,
+      recordTake === undefined ? posting() : postThenRecordTake(posting, recordTake),
+    )
   }
 
   /** Saves that Dispatch holds the outcome of the attempt `key` names, which an answer posted on
@@ -1218,18 +1274,25 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  (`DispatchWriteLandedError`), and the error's message says what was made; may or may not
    *  have been posted, where `mayHaveBeenPosted` says an attempt may have reached Dispatch; and
    *  not posted otherwise, which Dispatch refused or never received. An attempt a Stop withdrew
-   *  gets no reply at all (`post`). */
+   *  gets no reply at all (`post`). A reply that ends the command, with `final`, records the
+   *  command's take as `postThenRecordTake` does, once that reply posted or landed (`post`). */
   const answer = async (
     delivery: DispatchDelivery,
     body: string | undefined,
-    acceptingSessionId?: string,
-    outcome?: DeliveryReplyArgs["command_outcome"],
+    final?: {
+      readonly acceptingSessionId: string
+      readonly outcome?: DeliveryReplyArgs["command_outcome"] | undefined
+    },
   ): Promise<void> => {
     if (body === undefined) return
+    const outcome = final?.outcome
     await post(
       delivery,
       { body, ...(outcome === undefined ? {} : { command_outcome: outcome }) },
-      acceptingSessionId,
+      final?.acceptingSessionId,
+      final === undefined
+        ? undefined
+        : () => options.taken({ sessionId: final.acceptingSessionId, messageId: delivery.id }),
     ).catch((error: unknown) => {
       warn(replyWarning(delivery.id, error))
     })
@@ -1294,8 +1357,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       await answer(
         delivery,
         typedInputReply(body, { error: "this session has no link to Claude Code" }),
-        acceptingSessionId,
-        "refused",
+        { acceptingSessionId, outcome: "refused" },
       )
       return
     }
@@ -1352,7 +1414,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     // A pick has run by now: the header shows its new value before the reply that names it
     // reaches the page.
     options.refreshSettings()
-    await answer(delivery, said, acceptingSessionId, outcome)
+    await answer(delivery, said, { acceptingSessionId, outcome })
   }
 
   /** A BTW: one question of the model with the conversation as its context, answered on Dispatch.
@@ -1363,15 +1425,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  nothing here guards a redelivered BTW and the fork would answer it afresh. A session with
    *  no link to Claude Code cannot ask the model, which is the error its BTW is answered with
    *  (`answerBtw`). */
-  const runBtw = (delivery: DispatchDelivery): void => {
+  const runBtw = (delivery: DispatchDelivery, acceptingSessionId: string): void => {
     answerBtw(
       delivery,
       async (question) => {
         if (!session.connected()) throw new Error("this session has no link to Claude Code")
         return session.fork(question)
       },
-      reply,
+      (target, result) => reply(target, result, acceptingSessionId),
       warn,
+      () => options.taken({ sessionId: acceptingSessionId, messageId: delivery.id }),
     )
   }
 
@@ -1443,6 +1506,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         turn,
         rendered.envelope?.event_id,
         startHandoff,
+        acceptingSessionId,
         guardWrite,
         confirmWrite === undefined ? undefined : () => nativeWrite(key, confirmWrite),
       )
@@ -1554,12 +1618,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       return delivery
     },
     async prepare(rendered, checkRecipient, startHandoff, frameOptions) {
+      const acceptingSessionId = options.sessionId()
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
         return {
           handoff: () => {
             startHandoff()
-            runBtw(btw)
+            runBtw(btw, acceptingSessionId)
           },
         }
       }
@@ -1577,7 +1642,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         )
       }
       return preparedFrame(frameOptions?.handoffEnds, async (frameEnds) => {
-        const acceptingSessionId = options.sessionId()
         const accept = await accepted(
           rendered,
           acceptingSessionId,

@@ -59,17 +59,32 @@
 // has handled it (a Stop withdrew its frame before prepare), or while its answer is owed apart
 // from that receipt, for the same reason: a frame of that attempt can still come back, or its
 // answer is still owed.
+import { lstat, readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
-import { writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
+import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
+import { hasErrnoCode } from "@legion/envoy-client/errors"
 import type { StopAnswerDue } from "@legion/pi-shared/accept-user-turn"
 import { parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { ATTEMPT_MAX, inboxAttemptUUID, inboxUserUUID } from "./legion-inbox"
-import { pruneStateDirectory, writeAtomicStateFile, writtenLongAgo } from "./session-state"
+import { replayStateFile } from "./replay-state"
+import { roleStateFile } from "./session-identity"
+import {
+  STATE_FILE_MAX_AGE_MS,
+  sessionTitleFile,
+  writeAtomicStateFile,
+  writtenLongAgo,
+} from "./session-state"
 import { readStateFile } from "./state-file"
+import { QUEUED_SUFFIX, TAKEN_SUFFIX } from "./taken-messages"
 
 const TURNS_DIRECTORY = "turns"
+/** The suffix of a session's file under `TURNS_DIRECTORY` (`userTurnStateFile`). */
+const TURNS_FILE_SUFFIX = ".json"
+/** Every suffix a session's entry under `TURNS_DIRECTORY` ends in: its file, and its take and
+ *  queued-take directories (`./taken-messages`). */
+const SESSION_ENTRY_SUFFIXES = [TURNS_FILE_SUFFIX, TAKEN_SUFFIX, QUEUED_SUFFIX] as const
 
 /** The most handled attempts one session's file keeps, oldest dropped first. A person sends far
  *  fewer than this to one session, and an attempt this old can no longer be accepted: Dispatch
@@ -137,7 +152,11 @@ export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
 /** The `.json` suffix is what keeps a session id of `.` or `..` a file of the directory itself,
  *  since `encodeURIComponent` leaves a dot alone. */
 export function userTurnStateFile(stateDirectory: string, sessionId: string): string {
-  return join(stateDirectory, TURNS_DIRECTORY, `${encodeURIComponent(sessionId)}.json`)
+  return join(
+    stateDirectory,
+    TURNS_DIRECTORY,
+    `${encodeURIComponent(sessionId)}${TURNS_FILE_SUFFIX}`,
+  )
 }
 
 /**
@@ -999,8 +1018,79 @@ export function userTurnState(
   }
 }
 
-/** Drop `turns/` records nothing has touched in `STATE_FILE_MAX_AGE_MS`, as the titles are
- *  dropped: a session's id dies with it, so nothing else ever removes one. */
+/** Whether one of `entries`, or anything under one that is a directory, shows activity inside
+ *  STATE_FILE_MAX_AGE_MS, or cannot be read: nothing read after either can change that, so the
+ *  rest is not read. An entry that is gone shows nothing. */
+async function activeOrUnreadable(entries: string[]): Promise<boolean> {
+  for (let index = 0; index < entries.length; index++) {
+    const file = entries[index]
+    if (file === undefined) continue
+    try {
+      const info = await lstat(file)
+      const touched = Math.max(info.mtimeMs, info.isFile() ? info.atimeMs : 0)
+      if (Date.now() - touched <= STATE_FILE_MAX_AGE_MS) return true
+      if (info.isDirectory()) {
+        for (const name of await readdir(file)) entries.push(join(file, name))
+      }
+    } catch (error) {
+      if (hasErrnoCode(error, "ENOENT")) continue
+      return true
+    }
+  }
+  return false
+}
+
+/** Takes have no age limit of their own: an as-of cut can keep an old message relevant.
+ *  Remove them only with an untouched session's turns state. Cached/cut answers count as
+ *  activity too, but are never removed here: a later token can impose that old cut afresh.
+ *  After full cleanup an old targeted item has no local take and is excluded again. */
 export async function pruneStaleSessionTurns(stateDirectory: string): Promise<void> {
-  await pruneStateDirectory(join(stateDirectory, TURNS_DIRECTORY), writtenLongAgo)
+  const directory = join(stateDirectory, TURNS_DIRECTORY)
+  const names = await readdir(directory).catch((error: unknown) => {
+    if (hasErrnoCode(error, "ENOENT")) return []
+    throw error
+  })
+  const sessions = new Map<string, string[]>()
+  for (const name of names) {
+    const suffix = SESSION_ENTRY_SUFFIXES.find((ending) => name.endsWith(ending))
+    if (suffix === undefined) {
+      const file = join(directory, name)
+      if (await writtenLongAgo(file)) await rm(file, { recursive: true, force: true })
+      continue
+    }
+    const encoded = name.slice(0, -suffix.length)
+    const files = sessions.get(encoded) ?? []
+    files.push(join(directory, name))
+    sessions.set(encoded, files)
+  }
+  for (const [encoded, files] of sessions) {
+    const sessionId = decodeURIComponent(encoded)
+    // The session's own entries first; its Dispatch state directory is listed only when none of
+    // them keeps the session.
+    if (
+      await activeOrUnreadable([
+        ...files,
+        replayStateFile(stateDirectory, sessionId),
+        roleStateFile(stateDirectory, sessionId),
+        sessionTitleFile(stateDirectory, sessionId),
+      ])
+    ) {
+      continue
+    }
+    let dispatchEntries: string[]
+    try {
+      const dispatchState = sessionDirectory(process.env, sessionId)
+      dispatchEntries = (
+        await readdir(dispatchState).catch((error: unknown) => {
+          if (hasErrnoCode(error, "ENOENT")) return []
+          throw error
+        })
+      ).map((name) => join(dispatchState, name))
+    } catch {
+      // Cannot establish the session's last activity: keep its take evidence.
+      continue
+    }
+    if (await activeOrUnreadable(dispatchEntries)) continue
+    for (const file of files) await rm(file, { recursive: true, force: true })
+  }
 }

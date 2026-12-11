@@ -42,10 +42,12 @@ const queuedPrompt = (item: CodexInboxItem): string =>
 export interface CodexDeliveryOptions {
   readonly sessionId: () => string
   readonly inboxDirectory: (sessionId: string) => string
-  /** `codex queue` for the session the process runs now. */
-  readonly queue: (text: string) => Promise<void>
-  /** Told of each line the hook took into a running turn, so the live view can show it: the
-   *  transcript records a hook's text as an instruction, not as a message of the conversation. */
+  /** `codex queue` for the session the process runs now. It is handed the line with its
+   *  `content` framed as `queuedPrompt` frames it, the text the admission hook reads, and with
+   *  the line's take, recorded once the session's transcript shows the line (`codexTakes`). */
+  readonly queue: (item: CodexInboxItem) => Promise<void>
+  /** Told when the hook reserved a line, for the live view only. The rename is not proof of
+   *  a take: the hook itself records that only after flushing its output. */
   readonly taken?: (item: CodexInboxItem) => void
   readonly warn: (text: string) => void
   readonly pollMs?: number
@@ -95,7 +97,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         const waiter = waiting.get(name)
         waiting.delete(name)
         try {
-          await options.queue(queuedPrompt(item))
+          await options.queue({ ...item, content: queuedPrompt(item) })
           waiter?.resolve()
         } catch (error) {
           const failure = error instanceof Error ? error : new Error(messageFor(error))
@@ -141,7 +143,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         )
       }
       if (!running) {
-        await options.queue(queuedPrompt(item))
+        await options.queue({ ...item, content: queuedPrompt(item) })
         return
       }
       const directory = options.inboxDirectory(options.sessionId())

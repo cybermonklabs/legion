@@ -2,7 +2,7 @@
  * What a person's message from Dispatch's Agents page becomes in a Claude Code session: the
  * session's own user turn, a command, a pick or a side turn, and the card every refusal keeps.
  */
-import { afterEach, expect, jest, setDefaultTimeout, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises"
@@ -33,7 +33,6 @@ import {
   UserTurnAcceptanceUnresolvedError,
 } from "@legion/pi-shared/accept-user-turn"
 import { MOVED_COMMAND_REFUSAL, typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -60,10 +59,11 @@ import {
   type ChannelNotifier,
   createChannelDelivery,
 } from "../src/envoy-channel-server"
-import { startModLink } from "../src/mod-link"
+import { ModRequestUnansweredError, startModLink } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { TmuxPaneInput } from "../src/session-title"
+import { recordTakenMessage } from "../src/taken-messages"
 import {
   acceptLanded,
   commandPrintedNothing,
@@ -85,10 +85,8 @@ import {
   userTurnStateFile,
 } from "../src/user-turn-state"
 import { openDelivery, settled, waitFor } from "./channel-session-harness"
+import { recordedTakes } from "./recorded-takes"
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS)
 // The accept step's records of open accepts and settled unaccepted paths are this process's, and
 // `bun test` runs every row in one process: each row starts as a fresh process does.
 afterEach(resetUserTurnAcceptsForTests)
@@ -247,6 +245,8 @@ async function harness(input: {
   /** Awaited inside each reply once it is recorded, with the reply's index: a reply this holds
    *  is still on its way to Dispatch. */
   readonly replying?: (index: number) => Promise<void>
+  readonly beforeReply?: () => Promise<void>
+  readonly recordTakes?: boolean
   /** Dispatch serves the picture at `PICTURE`, as its client reads one: the upload, then the
    *  bytes of its version (`readPictures`, `@legion/envoy-client/dispatch-picture-tools`). */
   readonly servesPicture?: boolean
@@ -270,6 +270,10 @@ async function harness(input: {
     ...(input.commandOutputMs === undefined ? {} : { commandOutputMs: input.commandOutputMs }),
   })
   const router = createUserTurnRouter({
+    taken: (take) => {
+      if (!input.recordTakes) return
+      void recordTakenMessage(directory, take).catch((error) => warnings.push(String(error)))
+    },
     dispatch:
       input.dispatch ??
       (async () =>
@@ -294,6 +298,7 @@ async function harness(input: {
     effortPicked: (effort) => order.push(`picked:${effort}`),
     refreshSettings: () => order.push("refresh"),
     reply: async (delivery, result, acceptingSessionId) => {
+      await input.beforeReply?.()
       order.push(`reply:${result.body ?? result.error ?? ""}`)
       replies.push({ delivery, ...result })
       replySessions.push(acceptingSessionId)
@@ -649,6 +654,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
           : createCodexUserTurnRouter({
               sessionId: () => SESSION,
               state: session.state,
+              taken: () => undefined,
               dispatch,
               nativeAdmission: { ready: () => true, held: () => false },
               reply: async (_delivery, result) => {
@@ -814,7 +820,11 @@ for (const [name, body] of [
     const mod = fakeMod({
       "session.message": () => ({ as: "prompt", deny: "a UserPromptSubmit hook blocked it" }),
     })
-    const session = await harness({ link: mod.link, accept: () => accepted(body) })
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted(body),
+      recordTakes: true,
+    })
     try {
       expect(await session.router.route(frame(personSends(body)))).toBe(true)
       await waitFor(async () => session.replies.length === 1, "the reply naming the failure")
@@ -828,6 +838,7 @@ for (const [name, body] of [
       expect(mod.madeOf("session.message")).toHaveLength(1)
       expect(mod.madeOf("command.run")).toEqual([])
       expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
+      expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
     } finally {
       await rm(session.directory, { recursive: true, force: true })
     }
@@ -4717,6 +4728,7 @@ test("a recovered Dispatch Send does not answer the delivery before the exact Cl
   })
   const text = "@literal-file\nSecond line"
   const session = await harness({
+    recordTakes: true,
     link: mod.link,
     pane: {
       verify: async () => undefined,
@@ -4752,11 +4764,15 @@ test("a recovered Dispatch Send does not answer the delivery before the exact Cl
     })
     expect(session.state.messageOf("same-text-typed-at-terminal")).toBeUndefined()
     expect(answered).toBe(false)
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
     finishing.resolve({ kind: "prompt", uuid: "exact-Claude-row" })
     expect(await delivery).toBe(true)
     expect((await readUserTurnState(session.stateFile)).rows).toEqual([
       { row: "exact-Claude-row", message_id: MESSAGE },
     ])
+    await until("the recovered terminal take marker", async () =>
+      (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+    )
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
@@ -5578,6 +5594,7 @@ test("queue-full admission recovers a saved write whose handled marker was prune
   const router = createUserTurnRouter({
     state,
     sessionId: () => SESSION,
+    taken: () => undefined,
     session: modSession({ link: fakeMod().link, warn: () => undefined }),
     dispatch: async () =>
       ({
@@ -5658,3 +5675,215 @@ test("queue-full admission waits for the owner and reads the reservation an earl
   }
   expect(errors).toEqual([])
 })
+
+for (const [body, mode] of [
+  ["plain Send", "steer"],
+  ["!plain bang input", "aside"],
+] as const) {
+  test(`${mode} becomes take evidence only at the actual Claude terminal row`, async () => {
+    const session = await harness({
+      link: fakeMod({ "session.message": () => ({ as: "prompt" }) }).link,
+      accept: () => accepted(body),
+      recordTakes: true,
+    })
+    try {
+      await session.router.route(frame(personSends(body, { mode })))
+      await session.state.idle()
+      // The prompt API can resolve undefined before any row exists.
+      expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
+      expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+      session.observe({
+        kind: "append",
+        uuid: `actual-${mode}`,
+        door: "prompt",
+        origin: { kind: "user" },
+        message: { type: "user", content: [{ type: "text", text: body }] },
+      })
+      await session.state.idle()
+      expect((await readUserTurnState(session.stateFile)).rows).toEqual([
+        { row: `actual-${mode}`, message_id: MESSAGE },
+      ])
+      await until("the actual terminal row's marker", async () =>
+        (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+      )
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  })
+}
+
+test("a pane take is recorded after the bridge took the step, under the original recipient", async () => {
+  const reached = Promise.withResolvers<void>()
+  const bridge = Promise.withResolvers<"taken">()
+  let recipient = SESSION
+  const session = await harness({
+    link: fakeMod({}).link,
+    recordTakes: true,
+    sessionId: () => recipient,
+    accept: () => accepted("pane take"),
+    inbox: async () => {
+      reached.resolve()
+      return bridge.promise
+    },
+  })
+  try {
+    const delivery = session.router.route(frame(personSends("pane take")))
+    await reached.promise
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+    recipient = "new-session"
+    bridge.resolve("taken")
+    await delivery
+    await until("the pane take marker", async () =>
+      (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+    )
+    expect(await recordedTakes(session.directory, recipient)).toEqual(new Set())
+  } finally {
+    bridge.resolve("taken")
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+for (const result of ["withdrawn", "failed"] as const) {
+  test(`a ${result} pane delivery leaves no take`, async () => {
+    const session = await harness({
+      link: fakeMod({}).link,
+      recordTakes: true,
+      accept: () => accepted("never taken"),
+      inbox: async () => {
+        if (result === "failed") throw new Error("bridge disconnected")
+        return { outcome: "withdrawn", reason: "Stop withdrew it" }
+      },
+    })
+    try {
+      const delivery = session.router.route(frame(personSends("never taken")))
+      if (result === "failed") await expect(delivery).rejects.toThrow("bridge disconnected")
+      else expect(await delivery).toBe("withdrawn")
+      expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+      expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  })
+}
+
+for (const landed of [false, true]) {
+  test(`a BTW take follows its posted side answer${landed ? ", including a known-landed write" : ""}`, async () => {
+    const posting = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const session = await harness({
+      link: fakeMod({
+        "model.fork": () => ({ isAnswered: true as const, text: "the side answer" }),
+      }).link,
+      recordTakes: true,
+      repliesLand: landed,
+      beforeReply: async () => {
+        posting.resolve()
+        await release.promise
+      },
+    })
+    try {
+      await session.router.route(frame(personSends("side question", { mode: "btw" })))
+      await posting.promise
+      expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+      release.resolve()
+      await until("the posted BTW take", async () =>
+        (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+      )
+      expect(session.replies).toHaveLength(1)
+    } finally {
+      release.resolve()
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  })
+}
+
+test("a failed side question's posted error is not a take", async () => {
+  const session = await harness({
+    link: fakeMod({
+      "model.fork": () => {
+        throw new Error("side question failed")
+      },
+    }).link,
+    recordTakes: true,
+  })
+  try {
+    await session.router.route(frame(personSends("side question", { mode: "btw" })))
+    await until("the side question's error", () => session.replies.length === 1)
+    expect(session.replies[0]?.error).toContain("side question failed")
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+test("a command still-running notice is not a take; only the posted final reply records it", async () => {
+  const running = Promise.withResolvers<void>()
+  const postingFinal = Promise.withResolvers<void>()
+  const finalReply = Promise.withResolvers<void>()
+  let posts = 0
+  const session = await harness({
+    link: fakeMod({
+      "command.run": async () => {
+        await running.promise
+        return { text: "final output" }
+      },
+    }).link,
+    accept: () => accepted("/clear"),
+    commandWaitingMs: 1,
+    recordTakes: true,
+    beforeReply: async () => {
+      if (++posts !== 2) return
+      postingFinal.resolve()
+      await finalReply.promise
+    },
+  })
+  try {
+    await session.router.route(frame(personSends("/clear")))
+    // The wait observes the real command-notice timer, not a guessed duration.
+    await until("the still-running notice", () => session.replies.length === 1)
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+    running.resolve()
+    await postingFinal.promise
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+    finalReply.resolve()
+    await until("the final command take", async () =>
+      (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+    )
+  } finally {
+    running.resolve()
+    finalReply.resolve()
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+for (const posted of ["success", "landed", "failed"] as const) {
+  test(`a command with no final acknowledgment gets a local take only if its final reply was posted (${posted})`, async () => {
+    const failure = new Error("the final reply was not posted")
+    const session = await harness({
+      link: fakeMod({
+        "command.run": () => {
+          throw new ModRequestUnansweredError("command acknowledgment lost")
+        },
+      }).link,
+      accept: () => accepted("/clear"),
+      recordTakes: true,
+      repliesLand: posted === "landed",
+      ...(posted === "failed" ? { repliesFail: failure } : {}),
+    })
+    try {
+      await session.router.route(frame(personSends("/clear")))
+      if (posted === "failed") {
+        await until("the failed final post", () => session.warnings.length === 1)
+        expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+      } else {
+        await until("the posted final reply's take", async () =>
+          (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+        )
+      }
+      expect(session.replies[0]).not.toHaveProperty("command_outcome")
+      expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  })
+}

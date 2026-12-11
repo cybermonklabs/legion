@@ -1630,6 +1630,7 @@ async function commandDelivery(
   })
   const file = join(commandStateRoot, `${fixtureSecret("router")}.json`)
   const router = createUserTurnRouter({
+    taken: () => undefined,
     session,
     state: userTurnState(file, await readUserTurnState(file)),
     sessionId: () => SESSION_ID,

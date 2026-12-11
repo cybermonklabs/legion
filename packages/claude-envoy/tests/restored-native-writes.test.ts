@@ -90,6 +90,7 @@ for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const
         router: (state, reply) => {
           trace.push("router")
           const router = createUserTurnRouter({
+            taken: () => undefined,
             state,
             reply,
             sessionId: () => SESSION,
@@ -265,6 +266,7 @@ async function restartedPane(input: {
       },
       router: (state) => {
         const router = createUserTurnRouter({
+          taken: () => undefined,
           state,
           reply: async (delivery, result) => {
             replies.push(`${delivery.id}: ${result.error ?? result.body ?? ""}`)

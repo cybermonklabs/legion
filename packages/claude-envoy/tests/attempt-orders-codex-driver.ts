@@ -287,7 +287,8 @@ export class CodexOrderDriver implements HostDriver {
     })
     const delivery = createCodexDelivery({
       inboxDirectory: (sessionId) => codexInboxDirectory(this.#directory, sessionId),
-      queue: native.queue,
+      // The marker-framed text `codex queue` is given (`queuedPrompt`).
+      queue: (item) => native.queue(item.content),
       sessionId: () => SESSION,
       taken: (item) => stream.delivered(item.content, item.dispatchMessageId),
       warn,
@@ -298,6 +299,7 @@ export class CodexOrderDriver implements HostDriver {
         userAgent: CODEX_ENVOY_USER_AGENT,
       })
     const router = createCodexUserTurnRouter({
+      taken: () => undefined,
       sessionId: () => SESSION,
       state,
       dispatch: async (ms) => codexDispatchClient(this.#dispatchConfig, ms, processFetch),

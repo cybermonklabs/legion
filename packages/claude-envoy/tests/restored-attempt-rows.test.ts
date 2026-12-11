@@ -324,6 +324,7 @@ async function paneProcess(input: {
       nativeUserRows: () => readClaudeNativeUserRows(config, SESSION),
       router: (state) => {
         const router = createUserTurnRouter({
+          taken: () => undefined,
           state,
           reply: async (delivery, result) => {
             const key = `${delivery.id}#${delivery.attempt}`
