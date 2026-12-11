@@ -113,6 +113,36 @@ func (l *heldPolicyLog) Handle(_ context.Context, r slog.Record) error {
 	return nil
 }
 
+// A manual-refresh fixture owns its startup worker even though NewCurrent does not wait for it.
+// Hold that worker's profiles-applied line across the owner's return: the next test must not
+// start while it can still write into the process-global log capture.
+func TestAManualPolicyFixtureFinishesItsStartupEffectsBeforeItsOwnerReturns(t *testing.T) {
+	var returnedEarly atomic.Bool
+	synctest.Test(t, func(t *testing.T) {
+		log := &heldPolicyLog{message: policy.ProfilesAppliedMessage, entered: make(chan struct{}), release: make(chan struct{})}
+		logtest.SetDefault(t, log)
+		finished := make(chan struct{})
+		t.Cleanup(func() { close(finished) }) // Runs after the fixture's own cleanup.
+		var release sync.Once
+		open := func() { release.Do(func() { close(log.release) }) }
+		go func() {
+			<-log.entered
+			synctest.Wait()
+			select {
+			case <-finished:
+				returnedEarly.Store(true)
+			default:
+			}
+			open()
+		}()
+		heldCurrent(t)
+		<-log.entered
+	})
+	if returnedEarly.Load() {
+		t.Fatal("heldCurrent's owner finished cleanup while its startup profiles-applied effect was held; it can write into the next test's capture")
+	}
+}
+
 // TestBlockedPolicyLogDoesNotDelayPublicationAndEffectsStayOrdered holds the full load's
 // RefusedMessage line in the log sink. The full load returns, and the reread's publication is
 // live in Get, while the line is held. The reread answers only once its own ServableMessage line,

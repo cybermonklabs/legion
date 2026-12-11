@@ -992,6 +992,7 @@ func TestAnUppercaseNameLoadsWhileTheMoveRuns(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewCurrent: %v", err)
 		}
+		t.Cleanup(func() { policytest.WaitEffects(t, cur) })
 		return cur.Get(), loader
 	}
 	const block = `"github": {"accounts": ["acme"], "permissions": {"metadata": "read"}}`

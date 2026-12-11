@@ -29,6 +29,7 @@ func TestRefreshKeepsWhatARecentRereadSettled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { policytest.WaitEffects(t, cur) })
 	store.Put(policytest.Secret("NEW_KEY", "ada@example.com", policy.TierAgent, "v1"))
 	if lk, _ := cur.RefreshOne(context.Background(), "NEW_KEY"); !lk.Served {
 		t.Fatal("reread must serve NEW_KEY")
@@ -58,6 +59,7 @@ func TestRecentNamesExpireAfterListLag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { policytest.WaitEffects(t, cur) })
 	reread := time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC)
 	now := reread
 	policy.SetNow(cur, func() time.Time { return now })
@@ -95,6 +97,7 @@ func TestAnchorsLastTheStoresOwnLag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { policytest.WaitEffects(t, cur) })
 	reread := time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC)
 	now := reread
 	policy.SetNow(cur, func() time.Time { return now })
@@ -122,6 +125,7 @@ func TestARefreshStraddlingListLagStillRereadsTheName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { policytest.WaitEffects(t, cur) })
 	reread := time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC)
 	now := reread
 	policy.SetNow(cur, func() time.Time { return now })
@@ -162,6 +166,7 @@ func TestAReloadThatCatchesAChangeKeepsItForListLag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { policytest.WaitEffects(t, cur) })
 	reread := time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC)
 	now := reread
 	policy.SetNow(cur, func() time.Time { return now })
@@ -204,6 +209,7 @@ func TestARereadOfANameThatExistsNowhereCostsNoReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { policytest.WaitEffects(t, cur) })
 	if lk, err := cur.RefreshOne(context.Background(), "NO_SUCH_KEY"); err != nil || lk.Served || lk.Reason != policy.ReasonAbsent {
 		t.Fatalf("RefreshOne(NO_SUCH_KEY) = %+v, %v; want absent", lk, err)
 	}
@@ -227,6 +233,7 @@ func TestARereadThatConfirmsTheLiveAnswerCostsNoReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { policytest.WaitEffects(t, cur) })
 	for range 3 {
 		if lk, err := cur.RefreshOne(context.Background(), "OLD_KEY"); err != nil || !lk.Served {
 			t.Fatalf("RefreshOne(OLD_KEY) = %+v, %v; want served", lk, err)
@@ -254,6 +261,7 @@ func TestARereadThatConfirmsAMaxGrantSecretCostsNoReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { policytest.WaitEffects(t, cur) })
 	for range 3 {
 		if lk, err := cur.RefreshOne(context.Background(), "LIMITED_KEY"); err != nil || !lk.Served {
 			t.Fatalf("RefreshOne(LIMITED_KEY) = %+v, %v; want served", lk, err)
@@ -278,6 +286,7 @@ func heldCurrent(t *testing.T) *policy.Current {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { policytest.WaitEffects(t, cur) })
 	listing, release := make(chan struct{}), make(chan struct{})
 	lister.fetched = func() { close(listing); <-release }
 	refreshed := make(chan error, 1)
@@ -400,8 +409,7 @@ func TestAReloadWhoseContextEndsDuringItsValueReadsRecordsTheReadsItFinished(t *
 		store := &abandonedRead{Store: local}
 		cur, registry, logged := bootThrough(t, store)
 		gained := logChecker(t, cur, logged)
-		// The global log can include another policy's pending startup effects.
-		// Check this reload's value outcomes below, not the boot's profile setup.
+		// Begin the per-refresh audit after boot's effects.
 		gained()
 
 		// A new version of each that no decoder reads. The reload reads them in name order:
