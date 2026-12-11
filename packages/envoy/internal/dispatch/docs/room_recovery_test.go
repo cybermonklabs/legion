@@ -520,34 +520,36 @@ func TestABlockPathReadThatCannotWaitFailsFastOnAFailedRoom(t *testing.T) {
 		_, err := service.BlockPath(WithoutRecoveryWait(ctx), artifactID, blocks[0].ID)
 		return err
 	})
+	ids := make(chan uint64, 1)
 	waited := make(chan error, 1)
-	reader := make(chan uint64, 1)
 	go func() {
-		reader <- goroutinetest.ID()
+		ids <- goroutinetest.ID()
 		_, err := service.BlockPath(ctx, artifactID, blocks[0].ID)
 		waited <- err
 	}()
-	// The holder keeps the lock needed by eviction, so a read parked in recovery cannot return
-	// until the test releases that lock. Only this read's own goroutine is read, so another
-	// test's read parked the same way cannot pass for it.
-	header := fmt.Sprintf("goroutine %d [select", testwait.Receive(t, "the block path read without the mark to start", reader))
-	testwait.Until(t, "the block path read without the mark to park in the failed room's recovery wait", func() (string, bool) {
+	// The holder keeps eviction's lock until this read is seen waiting on its own recovery.
+	readID := testwait.Receive(t, "the unmarked block path read's goroutine to start", ids)
+	readHeader := fmt.Sprintf("goroutine %d ", readID)
+	testwait.Until(t, "the unmarked block path read to wait for the failed room's recovery", func() (string, bool) {
 		select {
 		case err := <-waited:
-			t.Fatalf("a block path read without the mark returned %v before the room recovered", err)
+			t.Fatalf("a block path read without the mark never waited for recovery: returned %v before the room recovered", err)
 		default:
 		}
 		for _, trace := range goroutinetest.Traces() {
-			if strings.HasPrefix(trace, header) && strings.Contains(trace, "(*Service).awaitRoomRecovery(") {
-				return "parked in awaitRoomRecovery", true
+			if !strings.HasPrefix(trace, readHeader) {
+				continue
 			}
+			header, frames, _ := strings.Cut(trace, "\n")
+			return trace, strings.Contains(header, " [select") &&
+				strings.Contains(frames, "(*Service).awaitRoomRecovery(")
 		}
-		return "not parked in awaitRoomRecovery", false
+		return "the unmarked block path read's goroutine has no trace", false
 	})
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release document lock: %v", err)
 	}
-	if err := testwait.Receive(t, "the block path read without the mark to return after the room recovered", waited); err != nil {
+	if err := testwait.Receive(t, "the unmarked block path read to return after the room recovered", waited); err != nil {
 		t.Fatalf("a block path read on the recovered room: %v", err)
 	}
 }
@@ -670,13 +672,8 @@ func TestAWriterWaitingForTheSlotFinishesWhenTheRoomFails(t *testing.T) {
 	awaitOwnerLockTaken(t, ctx, database, returned)
 	service.failRoom(artifactID, errors.New("injected room failure"))
 
-	published := make(chan struct{})
-	go func() {
-		firstLedger.publish()
-		close(published)
-	}()
-	testwait.Receive(t, "the first write's publish to finish once its room could recover", published)
-	secondErr := testwait.Receive(t, "the second write waiting behind a slot whose room failed to return", returned)
+	testwait.Returns(t, "the first write's publish to finish once its room could recover", firstLedger.publish)
+	secondErr := testwait.Receive(t, "the second write to return from the slot whose room failed", returned)
 	switch {
 	case secondErr == nil:
 		t.Log("the second write ran on the reloaded room")

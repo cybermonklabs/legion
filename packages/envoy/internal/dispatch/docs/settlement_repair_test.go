@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -466,11 +467,10 @@ func TestSettlementThatStampsAndRepairsReleasesItsSlots(t *testing.T) {
 // another write gives up - recovers, and its readers' wait for that recovery ends: the failed
 // room's eviction, which compacts the document's old rows under the document's advisory lock the
 // settlement holds, waits for the repair's commit to reach the room's persistence rather than
-// retiring the room's worker under it (roomServer, LEGION-498).
+// retiring the room's worker under it (roomServer).
 func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
-	// Not parallel: it reads every goroutine's stack in the process (goroutinesIn, in
-	// closeWaitsForRepair) for a room close that waits on the repair, where a close of another
-	// test's service would count as its own.
+	// Not parallel: closeWaitsForRepair reads every goroutine's stack in the process,
+	// where a close of another test's service would count as its own.
 	service, artifactID := newTestService(t)
 	holdRoomsResident(t, service)
 	service.settle = stagedAhead
@@ -503,9 +503,7 @@ func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 	})
 	pause.let()
 	testwait.Receive(t, "the settlement to return once its room failed under its commit", settled)
-	if err := service.awaitRoomRecovery(testwait.Context(t), artifactID); err != nil {
-		t.Fatalf("the failed room did not recover: %v", err)
-	}
+	awaitRecovered(t, service, artifactID)
 
 	requireNextSettlementStamps(t, service, artifactID, "before\n\nadded\n")
 }
@@ -522,9 +520,8 @@ func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 // the settlement has. Shutdown's settlement is refused its broadcast once the room is shutting
 // down and fails the room, whose unstored updates its browsers send again when they reconnect.
 func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.T) {
-	// Not parallel: it reads every goroutine's stack in the process (goroutinesIn, in
-	// closeWaitsForRepair and its wait for consumeSuppressedPersistence), where another test's
-	// goroutines would count as its own.
+	// Not parallel: closeWaitsForRepair and the consumeSuppressedPersistence probe read every
+	// goroutine's stack in the process, where another test's goroutines would count as its own.
 	for _, closer := range []struct {
 		name  string
 		close func(service *Service, artifactID string) error
@@ -683,19 +680,19 @@ func settleUnderPause(t *testing.T, service *Service, pause *repairCommitPause, 
 		defer close(settled)
 		service.settleRoom(artifactID, generation)
 	}()
-	committed := testwait.Until(t, "the settlement to commit into the room or return", func() (bool, bool) {
+	testwait.Until(t, "the settlement's repair commit to reach the room", func() (string, bool) {
+		select {
+		case <-settled:
+			t.Fatal("the settlement returned without committing into the room")
+		default:
+		}
 		select {
 		case <-pause.held:
-			return true, true
-		case <-settled:
-			return false, true
+			return "the repair commit is held", true
 		default:
-			return false, false
+			return "the repair commit has not reached its hold", false
 		}
 	})
-	if !committed {
-		t.Fatal("the settlement returned without committing into the room")
-	}
 	return settled
 }
 
@@ -719,31 +716,33 @@ func endRoomLockHolders(t *testing.T, service *Service) {
 // takes (CloseRoom, closeRoom and closeOwned, a failed room's eviction's); and closeInstance, which
 // the close of a room behind the head takes.
 func closeWaitsForRepair() bool {
-	return goroutinesIn("(*roomServer).closeWhenFree", "sync.(*RWMutex).Lock")+
-		goroutinesIn("(*roomServer).closeInstance", "sync.(*RWMutex).Lock") > 0
+	for _, stack := range goroutinetest.Traces() {
+		if strings.Contains(stack, "sync.(*RWMutex).Lock") &&
+			(strings.Contains(stack, "(*roomServer).closeWhenFree") || strings.Contains(stack, "(*roomServer).closeInstance")) {
+			return true
+		}
+	}
+	return false
 }
 
-// awaitCloseWaitingForRepair waits for the close to reach the paused repair's commit gate.
-// Shutdown reaches this gate after its own settlement stops waiting on the owner lock.
-// If this wait fails, it reports where goroutines and database sessions are blocked.
+// awaitCloseWaitingForRepair waits for the close's repair gate, preserving the early-return
+// failure and reporting stacks and database sessions if the shared deadline comes first.
 func awaitCloseWaitingForRepair(t *testing.T, service *Service, closed <-chan struct{}) {
 	t.Helper()
-	ok := false
-	defer func() {
-		if !ok {
+	testcleanup.Add(t, func() {
+		if t.Failed() {
 			describeCloseWait(t, service)
 		}
-	}()
-	testwait.Until(t, "the room's close to wait for the repair's commit", func() (bool, bool) {
+	})
+	testwait.Until(t, "the room's close to wait for the repair's commit", func() (string, bool) {
 		select {
 		case <-closed:
 			t.Fatal("the room's close returned without waiting for the repair's commit")
 		default:
 		}
-		blocked := closeWaitsForRepair()
-		return blocked, blocked
+		waiting := closeWaitsForRepair()
+		return fmt.Sprintf("close waits for repair: %t", waiting), waiting
 	})
-	ok = true
 }
 
 // describeCloseWait logs the stack of every goroutine standing in the service's close, shutdown

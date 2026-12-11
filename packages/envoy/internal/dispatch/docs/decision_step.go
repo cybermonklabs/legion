@@ -458,10 +458,8 @@ func (s *DecisionStep) Run(ctx context.Context) {
 		if err := s.Tick(ctx); err != nil && ctx.Err() == nil {
 			s.log().Warn("dispatch: decisions step tick; the next tick tries again", "error", err)
 		}
-		select {
-		case <-ctx.Done():
+		if s.clock.Sleep(ctx, s.interval) != nil {
 			return
-		case <-s.clock.After(s.interval):
 		}
 	}
 }

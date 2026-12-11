@@ -275,6 +275,18 @@ func backoffAttempts(t *testing.T, database *store.Store, document string) (vers
 	return version, attempts
 }
 
+// backoffRetryAt is when the document's backoff row falls due (next_attempt_at); the row has to be
+// there.
+func backoffRetryAt(t *testing.T, database *store.Store, document string) time.Time {
+	t.Helper()
+	var retry time.Time
+	if err := database.Pool.QueryRow(context.Background(),
+		`select next_attempt_at from reference_excerpt_backoff where artifact_id = $1::uuid`, document).Scan(&retry); err != nil {
+		t.Fatalf("read the document's retry: %v", err)
+	}
+	return retry
+}
+
 // newExcerptService is a document service on database reading documents through persistence (the
 // database's own when nil).
 func newExcerptService(t *testing.T, database *store.Store, persistence VersionedStore) *Service {
@@ -334,6 +346,27 @@ func requireExcerptRest(t *testing.T, waits <-chan excerptWait, what string) {
 	if wait := testwait.Receive(t, "the excerpt loop's wait after "+what, waits); wait.armed {
 		t.Fatalf("after %s the excerpt loop armed a timer at %v, want rest until a later wake", what, wait.at)
 	}
+}
+
+// runRestingExcerpts runs service's reconciliation loop with no wake until the test ends, at
+// production's pace on the service's clock. The channel takes its report that nothing is owed or
+// due (excerptWaiting) without blocking the loop or its cleanup.
+func runRestingExcerpts(t *testing.T, database *store.Store, service *Service) <-chan struct{} {
+	t.Helper()
+	rested := make(chan struct{}, 1)
+	leases := excerptLeases(t, database)
+	service.excerptWaiting = func(_ time.Time, armed bool) {
+		if !armed {
+			select {
+			case rested <- struct{}{}:
+			default:
+			}
+		}
+	}
+	runUntilTheTestEnds(t, "the excerpt reconciliation", func(ctx context.Context) {
+		service.RunReferenceExcerptReconciliation(ctx, leases, nil)
+	})
+	return rested
 }
 
 // One document the reconciliation cannot read for any other reason than the two it records as no

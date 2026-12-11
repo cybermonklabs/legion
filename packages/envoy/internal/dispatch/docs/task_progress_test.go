@@ -133,7 +133,7 @@ func TestTaskProgressLockedThroughTheBootPassIsCountedByARetry(t *testing.T) {
 
 	done := runTaskProgress(t, service)
 	for retry := 1; retry <= taskProgressPassRetries; retry++ {
-		deadline := fake.Now().Add(time.Duration(retry) * taskProgressRetryBackoffStep)
+		deadline := fake.Now().Add(taskProgressPassBackoff.Ceiling(retry))
 		fake.AwaitArmedAt(t, fmt.Sprintf("boot pass backoff %d", retry), deadline)
 		fake.Set(deadline)
 	}

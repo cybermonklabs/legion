@@ -658,3 +658,29 @@ func CheckVersions(ctx context.Context, conn *pgx.Conn, migrations []Migration, 
 	}
 	return check, nil
 }
+
+// RecordedVersions reads every version versionTable records; none when the table does not exist.
+// A reader that holds a database to the migrations its binary embeds reads it so (dispatch's
+// store.UnappliedMigrations).
+func RecordedVersions(ctx context.Context, tx pgx.Tx, versionTable string) (map[int]bool, error) {
+	recorded := map[int]bool{}
+	var exists bool
+	if err := tx.QueryRow(ctx, "select to_regclass($1) is not null", versionTable).Scan(&exists); err != nil {
+		return nil, fmt.Errorf("look for %s: %w", versionTable, err)
+	}
+	if !exists {
+		return recorded, nil
+	}
+	rows, err := tx.Query(ctx, "select version from "+pgx.Identifier{versionTable}.Sanitize())
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", versionTable, err)
+	}
+	versions, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", versionTable, err)
+	}
+	for _, version := range versions {
+		recorded[version] = true
+	}
+	return recorded, nil
+}

@@ -55,7 +55,7 @@ func TestShutdownSettlesARoomWithAnEditorConnectedBeforeClosingIt(t *testing.T) 
 	if err := service.Shutdown(testwait.Context(t)); err != nil {
 		t.Fatalf("shutdown with an editor connected: %v", err)
 	}
-	testwait.Receive(t, "the editor's connection to end once Shutdown returned", editor.Ended)
+	testwait.Receive(t, "the editor's connection to close after Shutdown returned", editor.Ended)
 	if number, markdown, authors := latestDocumentVersion(t, database, artifactID); number != 2 || markdown != "after\n" ||
 		len(authors) != 1 || authors[0] != (model.Actor{Kind: "user", ID: "alice", Proven: true}) {
 		t.Fatalf("the document's latest version is %d holding %q by %v, want version 2 holding the editor's edit, %q, credited to alice",
@@ -148,20 +148,32 @@ func TestShutdownJoinsTheSettlementItsLastBrowserLeavingStarted(t *testing.T) {
 	pause.armed.Store(true)
 	testwait.Returns(t, "the browser's reader to stop once it closed its socket", browser.Close)
 	testwait.Receive(t, "the settlement the browser's leaving owed to stamp the room", pause.held)
+	joining := make(chan struct{}, 1)
+	service.srv.awaitingCloseGate = func(room string) {
+		if room == artifactID {
+			signal(joining)
+		}
+	}
 	shutdown := shutdownOnTheSide(ctx, service, pause.proceed)
 	budget := drainClock.Now().Add(ShutdownDrainBudget)
 	drainClock.AwaitArmedAt(t, "Shutdown's drain budget on Deps.Clock", budget)
 	testwait.Returns(t, "the admitted browser's awareness query to finish before the drain expires", service.awarenessRelay.sends.Wait)
 	drainClock.Advance(ShutdownDrainBudget)
+	contended := false
 	testwait.Until(t, "Shutdown, its drain budget over, to be joining a room worker whose close waits behind the held settlement's repair", func() (string, bool) {
 		select {
 		case got := <-shutdown:
 			t.Fatalf("Shutdown returned (%v) once its drain budget was over, while the settlement the browser's leaving started was still committing its stamp", got.err)
 		default:
 		}
+		select {
+		case <-joining:
+			contended = true
+		default:
+		}
 		// The repair holds the gate; any holder past it is a close waiting for it.
 		holders, stopped := closeGateHolders(service, artifactID), service.stopping.Load()
-		return fmt.Sprintf("%d holding or waiting on the room's close gate, Shutdown stopped accepting work: %t", holders, stopped), holders >= 2 && !stopped
+		return fmt.Sprintf("close gate contended: %t; %d holding or waiting, Shutdown stopped accepting work: %t", contended, holders, stopped), contended && holders >= 2 && !stopped
 	})
 	pause.let()
 	got := testwait.Receive(t, "Shutdown to return once the settlement the browser's leaving started could go on", shutdown)
@@ -178,11 +190,11 @@ func TestShutdownJoinsTheSettlementItsLastBrowserLeavingStarted(t *testing.T) {
 	waitForPersistedProofText(t, database, artifactID, "before\n\nadded\n")
 }
 
-// A settlement its timer started runs on the timer's goroutine under the timer's settleWG count.
+// A settlement its timer started runs on the timer's goroutine under the timer's settles count.
 // Held once its transaction has ended, it holds no lock and no peer's read loop, and the document
 // it settled owes nothing, so Shutdown's room workers neither settle the room nor wait on it, and a
 // room with no editor connected is not closed. Shutdown's budgeted wait for the settlements under
-// way (waitGroup(drainCtx, &s.settleWG)) waits on it only until the drain budget ends; after that,
+// way (s.waitSettles(drainCtx)) waits on it only until the drain budget ends; after that,
 // Shutdown's join of them (waitSettles) is the one thing that keeps it from returning - stopping
 // ygo, and leaving the store to its caller to close - while that settlement still runs.
 //
@@ -280,24 +292,18 @@ func (hold *settlementHold) let() {
 	hold.release.Do(func() { close(hold.proceed) })
 }
 
-// Two of Shutdown's waits, each as shutdownParkedInJoin matches it: the functions of the package a
-// goroutine parked in it is in, innermost first, each followed by " < ". Shutdown waits in
-// waitGroup in four places: its join of its room workers (waitGroup(ctx, &workers)) and its
-// drain's budgeted wait for the settlements under way (waitGroup(drainCtx, &s.settleWG)), both
-// called from Shutdown itself, its join of the settlements under way (waitSettles) and its join of
-// the evictions (waitEvictions).
+// Two of Shutdown's waits, each as shutdownParkedInJoin matches it: the functions a goroutine
+// parked in it is in, innermost first, each followed by " < ". Shutdown waits through
+// duty.Work.WaitContext for its room workers, its budgeted and final settlement joins
+// (waitSettles), and its evictions (waitEvictions).
 const (
 	// settlementsJoin is Shutdown's join of the settlements under way, which it makes under its
-	// caller's context once it has stopped accepting work (stopAccepting): waitGroup called from
-	// waitSettles, which no other of the four is.
-	settlementsJoin = "docs.waitGroup < docs.(*Service).waitSettles < docs.(*Service).Shutdown < "
-	// workersJoin is Shutdown's join of its room workers, which it makes under its caller's
-	// context: waitGroup called from Shutdown itself. Its drain's budgeted wait for the
-	// settlements is called from there too, so the match is the join only once the drain budget
-	// has ended: that wait selects on drainCtx's Done, closed by then, and a select one of whose
-	// cases is ready takes it without parking. A caller reads this one only once the budget is
-	// over.
-	workersJoin = "docs.waitGroup < docs.(*Service).Shutdown < "
+	// caller's context once it has stopped accepting work (stopAccepting): Work.WaitContext
+	// called from waitSettles, unlike the workers' and evictions' joins.
+	settlementsJoin = "duty.(*Work).WaitContext < docs.(*Service).waitSettles < docs.(*Service).Shutdown < "
+	// workersJoin is Shutdown's join of its room workers under its caller's context.
+	// Its budgeted settlement join calls waitSettles, so it has a different chain.
+	workersJoin = "duty.(*Work).WaitContext < docs.(*Service).Shutdown < "
 )
 
 // shutdownParkedInJoin reads, from one snapshot of every goroutine (goroutinetest.Traces),
@@ -309,8 +315,8 @@ const (
 //     Shutdown from another test's: the package's tests run in parallel, each shuts its own service
 //     down, and every Shutdown waits in the same functions;
 //   - its header's "[select" says it is parked in a select, not running on past one;
-//   - its functions from its innermost of the package on, the runtime's left out, beginning with
-//     chain say which of Shutdown's waits in waitGroup the select it is parked in is.
+//   - its functions from the innermost non-runtime frame, beginning with chain, say which of
+//     Shutdown's Work.WaitContext calls holds the select it is parked in.
 func shutdownParkedInJoin(starter uint64, chain string) (string, bool) {
 	createdBy := fmt.Sprintf("docs.shutdownOnTheSide in goroutine %d\n", starter)
 	for _, stack := range goroutinetest.Traces() {
@@ -427,7 +433,8 @@ func TestShutdownSettlesEveryOtherRoomWhileOneRoomsQueuedAppendIsHeld(t *testing
 		default:
 		}
 		owed, err := settlementPending(context.Background(), database.Pool, quiet)
-		return fmt.Sprintf("the quiet document owes its settlement: %t (%v)", owed, err), err == nil && !owed
+		number, _, _ := latestDocumentVersion(t, database, quiet)
+		return fmt.Sprintf("the quiet document is version %d and owes its settlement: %t (%v)", number, owed, err), number == 2 && err == nil && !owed
 	})
 	drainClock.Advance(ShutdownDrainBudget)
 	shutdownErr := testwait.Receive(t, "Shutdown to return once its drain budget ended", shutdown)
@@ -564,7 +571,7 @@ func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testi
 
 // A room whose settlement is still rendering when Shutdown's own drain budget (drainCtx) ends
 // does not make Shutdown return the settlements-unconfirmed error: Shutdown's wait for its
-// per-room workers (waitGroup(ctx, &workers)) runs under the whole outer deadline, not the drain
+// per-room workers (workers.WaitContext(ctx)) runs under the whole outer deadline, not the drain
 // budget alone, because a render or commit already under way when the budget ends does not stop
 // for it. A commit the expired budget then refuses leaves the document to resume from its
 // pending-settlement row, which is a documented, non-error outcome.

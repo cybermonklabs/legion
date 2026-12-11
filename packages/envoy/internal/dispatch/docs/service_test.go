@@ -5589,7 +5589,8 @@ func TestShutdownCompletesCompactionBeforeTestStoreCloses(t *testing.T) {
 		VersionedStore:       NewPgVersioned(database),
 		compactionAfterClose: make(chan struct{}, 1),
 	}
-	service := New(Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Settle: time.Hour, Clock: clocktest.Held(), ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	serviceClock := clocktest.New(time.Now())
+	service := New(Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Settle: time.Hour, Clock: serviceClock, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	service.settle = 0
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 
@@ -5611,7 +5612,24 @@ func TestShutdownCompletesCompactionBeforeTestStoreCloses(t *testing.T) {
 		t.Fatalf("stored updates after shutdown = %d, want the one row the close compacted them into", rows)
 	}
 
+	// Read the compaction worker's stop at Shutdown's return; waiting here would hide an early return.
+	select {
+	case <-service.compactions.done:
+	default:
+		t.Fatal("Shutdown returned before its compaction worker stopped")
+	}
+	service.timerMu.Lock()
+	timers := len(service.timers)
+	service.timerMu.Unlock()
+	if timers != 0 {
+		t.Fatalf("Shutdown left %d settlement timer(s) registered", timers)
+	}
 	persistence.closed.Store(true)
+	// Fire every timer still armed before the store closes, so any compaction it schedules
+	// reaches compactionAfterClose.
+	if armed := serviceClock.Armed(); len(armed) > 0 {
+		serviceClock.Set(armed[len(armed)-1])
+	}
 	testwait.Returns(t, "every database connection to come back so the pool closes", database.Pool.Close)
 	testwait.Quiet(t, "a document compaction after the test store closed", persistence.compactionAfterClose, 100*time.Millisecond,
 		"a compaction left running by a defective Shutdown has no service state to inspect or later service action to join, and synctest cannot reach the real database")
@@ -5712,7 +5730,7 @@ func TestShutdownContextDoesNotWaitForBlockedSettlement(t *testing.T) {
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
 	// Let the append schedule any settlement it needs before taking the timer out of the register.
 	waitForLandedAppends(t, service, artifactID)
-	// Take the timer's settleWG count, not just its generation: Shutdown will join this
+	// Take the timer's settles count, not just its generation: Shutdown will join this
 	// settlement exactly as it would join the callback. The stagedAhead timer never needs to fire.
 	state := service.room(artifactID)
 	state.mu.Lock()
@@ -5726,7 +5744,7 @@ func TestShutdownContextDoesNotWaitForBlockedSettlement(t *testing.T) {
 	settled := make(chan struct{})
 	go func() {
 		defer close(settled)
-		defer service.settleWG.Done()
+		defer service.settles.Done()
 		service.settleRoom(artifactID, generation)
 	}()
 	// Defers run first: the blocker rolls back before this join and the fixture's shutdown.

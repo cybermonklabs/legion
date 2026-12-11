@@ -12,6 +12,7 @@ const REASONS = {
   3: "3. A record's kind is its thread's, which never changes, so each of its boxes writes a reply to a comment, a reply on an ask or a message for as long as the record is drawn.",
   4: "4. The editor opens over the comment's words as the record holds them when Edit is pressed: a newer body that lands while it is open is the editor's own case, which the edit matrix holds (`conversation/draft-matrix.edit.test.tsx`).",
   5: "5. Whether a page or a lookup holds the record, the record the view drew last while its thread moves between pages, and the choice it opens under change neither the record drawn nor its key (`key={opened.id}`), so a box open in it stays mounted with its draft.",
+  6: "6. `addressActs` only stops a delayed record landing from focusing or scrolling after the reader acts (`OpenedRecord`); passing it through the slot and the view changes no composer's address, draft or mount.",
 } as const;
 
 const oneIssue = { reason: REASONS[1] };
@@ -118,6 +119,10 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers("ThreadsView | OpenedRecord | conditional | (record !== undefined) ? …", newThread),
   ...answers("ThreadsView | OpenedRecord | conditional | (wide || open) ? …", narrows),
+  ...answers(
+    "ThreadsView | OpenedRecord | address prop | <OpenedRecord {...(addressActs === undefined ? {} : { addressActs })}>",
+    { reason: REASONS[6] }
+  ),
   ...answers("ThreadsView | OpenedRecord | address prop | issue={issue}", oneIssue),
   ...answers("ThreadsView | OpenedRecord | address prop | record={opened}", ...everyBox),
   ...answers("ThreadsView | OpenedRecord | address prop | thread={thread}", another("foot")),
@@ -144,6 +149,10 @@ export const coverage: readonly CoverageEntry[] = [
     oneRecord
   ),
   ...answers("ThreadsView | - | form | if (!drawn && under !== lists.choice)", oneRecord),
+  ...answers(
+    "ViewThreadsSlot | ThreadsView | address prop | <ThreadsView {...(acts === undefined ? {} : { addressActs: acts })}>",
+    { reason: REASONS[6] }
+  ),
   ...answers("ViewThreadsSlot | ThreadsView | address prop | issue={issue}", oneIssue),
   ...answers("ViewThreadsSlot | ThreadsView | address prop | route={route}", ...everyBox),
 ];

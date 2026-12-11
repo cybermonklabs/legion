@@ -849,41 +849,43 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 		peer bool
 		// closes says the close takes the room, so it cannot return while the publish is inside.
 		closes bool
+		// drains says the close must exhaust its drain budget before it can try the held room.
+		drains bool
 		close  func(ctx context.Context, service *Service, artifactID string) error
 	}{
-		{"control: nothing closes the room", false, false, func(context.Context, *Service, string) error { return nil }},
-		{"an issue's close closes the room", false, true, func(ctx context.Context, service *Service, _ string) error {
+		{"control: nothing closes the room", false, false, false, func(context.Context, *Service, string) error { return nil }},
+		{"an issue's close closes the room", false, true, false, func(ctx context.Context, service *Service, _ string) error {
 			if _, err := service.store.Pool.Exec(ctx, `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 				return err
 			}
 			service.issueOpenChanged(ctx, "DOC-1")
 			return nil
 		}},
-		{"Evict closes the room", false, true, func(ctx context.Context, service *Service, artifactID string) error {
+		{"Evict closes the room", false, true, false, func(ctx context.Context, service *Service, artifactID string) error {
 			return service.Evict(ctx, artifactID)
 		}},
-		{"a failed room is evicted", false, true, func(ctx context.Context, service *Service, artifactID string) error {
+		{"a failed room is evicted", false, true, false, func(ctx context.Context, service *Service, artifactID string) error {
 			service.failRoom(artifactID, errors.New("test: room failed"))
 			return service.awaitRoomRecovery(ctx, artifactID)
 		}},
-		// Shutdown spends its drain on the paused write's durable append, which this test holds,
-		// until the drain's budget ends, and then closes the room with a connected editor once the
-		// publish has left. The test ends that budget where Shutdown begins
-		// (Deps.ShutdownDrainDeadline), not ShutdownDrainBudget later on the real clock, so the close
-		// comes while the publish is still inside the room.
-		{"Shutdown with a connected editor", true, true, func(ctx context.Context, service *Service, _ string) error {
-			service.shutdownDrain = clock.DeadlineAt(time.Now(), true)
-			_ = service.Shutdown(ctx)
-			return nil
+		// Shutdown exhausts its drain budget on the paused append, then retries the room while
+		// the publish is still inside it. The test advances the armed budget on its clock.
+		{"Shutdown with a connected editor", true, true, true, func(ctx context.Context, service *Service, _ string) error {
+			return service.Shutdown(ctx)
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			var serviceClock clock.Clock
-			if test.peer {
-				serviceClock = clocktest.Held()
+			var drainClock *clocktest.Fake
+			if test.drains {
+				drainClock = clocktest.New(time.Now())
+				serviceClock = drainClock
 			}
 			service, database := newRetiringRoomService(t, serviceClock)
+			if test.drains {
+				service.shutdownDrain = clock.Deadline{}
+			}
 			artifactID := createDocument(t, database, "# First")
 			// Pause the publish's commit in the room's update observers: after the service's own,
 			// which OnLoadDocument registers, and before ygo's persistence observer, registered after.
@@ -958,13 +960,16 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 			}()
 			testwait.Until(t, "the write's publish to reach the room", func() (string, bool) {
 				select {
-				case <-committed:
-					return "the publish is inside the room", true
 				case err := <-written:
 					t.Fatalf("the write finished (%v) without publishing through the room", err)
 				default:
 				}
-				return "the write has not reached its publish", false
+				select {
+				case <-committed:
+					return "the publish reached its observer", true
+				default:
+					return "the publish has not reached its observer", false
+				}
 			})
 			live := service.srv.GetDoc(artifactID)
 			// What the service's closes rely on: ygo itself refuses to close a room the publish
@@ -973,10 +978,7 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 				letGo()
 				t.Fatalf("ygo's CloseRoom of the room the publish is inside answered %v, want %v", err, ygws.ErrRoomInUse)
 			}
-			// Each close here tries ygo's CloseRoom again while a caller is inside the room
-			// (closeWhenFree), and the room server runs beforeClose ahead of every attempt
-			// (closeHeld): an attempt that closed the room ends the tries, so a second attempt means
-			// ygo refused the first, and the close had not returned while the publish was inside.
+			// A second attempt means ygo refused the first while the publish was inside.
 			var attempts atomic.Int32
 			if test.closes {
 				beforeClose := service.srv.beforeClose
@@ -990,6 +992,11 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 			closed := make(chan error, 1)
 			ctx := testwait.Context(t)
 			go func() { closed <- test.close(ctx, service, artifactID) }()
+			if test.drains {
+				drainClock.AwaitArmedAt(t, "Shutdown's drain budget", drainClock.Now().Add(ShutdownDrainBudget))
+				testwait.Returns(t, "the admitted browser's awareness query to finish before the drain expires", service.awarenessRelay.sends.Wait)
+				drainClock.Advance(ShutdownDrainBudget)
+			}
 			if test.closes {
 				testwait.Until(t, "the close to be refused by the room the publish is inside, and to try again", func() (int32, bool) {
 					select {
@@ -1005,7 +1012,14 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 			if err := testwait.Receive(t, "the committed write's publish to return once it was let go", written); err != nil {
 				t.Fatalf("write: %v", err)
 			}
-			if err := testwait.Receive(t, "the close to return once the publish had left the room", closed); err != nil {
+			if err := testwait.Receive(t, "the close to return once the publish had left the room", closed); test.drains {
+				if ctx.Err() != nil {
+					t.Errorf("Shutdown returned after its shared context ended: %v", ctx.Err())
+				}
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("Shutdown = %v, want the held append's drain deadline exceeded", err)
+				}
+			} else if err != nil {
 				t.Fatalf("close the room: %v", err)
 			}
 			if test.closes && service.srv.GetDoc(artifactID) == live {
@@ -1050,17 +1064,8 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 	for _, paragraphs := range []int{20, 50, 200} {
 		t.Run(fmt.Sprintf("%d paragraphs", paragraphs), func(t *testing.T) {
 			t.Parallel()
-			// In the child, the wedged commit holds its hijacked connection until this subtest's
-			// last cleanup closes wedgeEnds, and closes the connection then. Registered before
-			// newRetiringRoomService's cleanups, that cleanup runs after the service's Shutdown and
-			// the pool's Close, which a connection the trial had not hijacked would hold, and after
-			// storetest's drop of the database began, so each of them still meets the wedged
-			// transaction open. The drop, refused while the connection is open (SQLSTATE 55006),
-			// then goes through at its next try rather than at its forced try once dropWindow
-			// (15 s) has passed. A goroutine that held the connection for good would also keep the
-			// trial's service reachable, through the joined context pgx keeps in the connection's
-			// last batch, and TestMain's report of live services (reportLeakedServices) would wait
-			// for it until the child's deadline.
+			// In the child the wedged commit closes its hijacked connection only after the
+			// service's Shutdown and the pool's Close, neither of which may wait for it.
 			var wedgeEnds chan struct{}
 			if wedging {
 				wedgeEnds = make(chan struct{})
@@ -1179,19 +1184,12 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 				committed := make(chan error, 1)
 				committing = true
 				if wedging && wedgedTrial == trial {
-					// The wedge is the hook of TestAWedgedCommitReportsRatherThanWedgingTheSuite,
-					// which runs this case in a child process of the test binary: the commit of the
-					// trial it names never returns, which is the write wedged before tx.Commit that
-					// this case exists to catch. It holds the transaction and the connection under
-					// it until the subtest's last cleanup (wedgeEnds), and then closes the
-					// connection, as nothing else may.
+					// Keep the transaction and connection owned by the wedged commit until
+					// the size subtest's last cleanup, so the other cleanups meet it open.
 					go func() {
 						<-wedgeEnds
 						_ = conn.Close(context.Background())
 					}()
-					// The child's setup ends here, with the wedged commit under way: the give-up
-					// is its next step (testwait.SetUpDone), so the wait below gives up by name
-					// whenever a loaded machine lets the child get here.
 					testwait.SetUpDone(t)
 				} else {
 					go func() { committed <- ledger.Commit(ctx) }()
@@ -1260,22 +1258,9 @@ func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 	if _, wedged := wedgedCommitTrial(); wedged {
 		t.Skip("the child process runs the case, not this test")
 	}
-	// The child spends its storetest look for the server's template, which this process's TestMain
-	// already found or made, and its database clone, and the wedged trial's setup, on the wall
-	// clock under the shared wait's own bound, and then takes its give-up as a step of its own once
-	// the wedged commit is under way (testwait.SetUpDone): the wedged trial's wait for its commit
-	// fails there by name, however long a loaded machine took to get there. Its cleanups then run
-	// on the wall clock again: the service's Shutdown, the pool's Close, and storetest's drop of
-	// the clone, which goes through once the wedged commit closes its connection in the subtest's
-	// last cleanup.
-	// wedgedCommitChildGuard, the child's -timeout, is a hang guard only, which a child whose wait
-	// for the commit never gives up runs into, and never what decides the row. This whole row, the
-	// child's run included, took 0.55 s under -race beside the package's other tests in a docs race
-	// leg of CI, and about half a second alone, plain and under -race, on a two-CPU pod; five
-	// minutes is far past the slowest of them.
-	// A child stuck after its tests, where its -timeout no longer watches it (testing.go, M.Run's
-	// startAlarm and stopAlarm), is killed where this test's own wait gives up, which fails this row
-	// by name (testwait.RunChild).
+	// Setup runs under the shared deadline. Once the wedged commit is under way, SetUpDone
+	// makes its give-up the next logical step. The child's timeout is only a hang guard;
+	// RunChild also bounds teardown after the test binary's own alarm has stopped.
 	const wedgedCommitChildGuard = 5 * time.Minute
 	stdout, stderr, err := testwait.RunChild(t, os.Args[0], wedgedCommitChildGuard,
 		"^TestAWriteSurvivesItsIssueClosingAsItPublishes$/^20_paragraphs$/^trial_0$", wedgedCommitEnv+"=0")
@@ -1292,10 +1277,8 @@ func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 		}
 		t.Fatalf("the case passed with trial 0's commit wedged, so the wedge reached no trial:\n%s", output)
 	}
-	// This row is the only run of the committing flag's early return in the release and of a
-	// close cancelled while it waits on the owner lock, so a race in either is reported here or
-	// nowhere: the child fails for its wedged commit either way, and the checks below, which ask
-	// only why it failed, would pass straight over the race.
+	// A wedged commit fails either way, so require that no ownership or cancellation race
+	// supplied an additional failure.
 	if strings.Contains(output, "WARNING: DATA RACE") {
 		t.Fatalf("the child reported a data race:\n%s", output)
 	}

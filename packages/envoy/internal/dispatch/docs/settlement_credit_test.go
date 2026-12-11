@@ -506,18 +506,19 @@ func connectBrowser(t *testing.T, serverURL, artifactID, login string) *docstest
 	if err := browser.AskForDocument(); err != nil {
 		t.Fatalf("ask the room for its document: %v", err)
 	}
-	answered := make(chan bool, 1)
-	go func() {
+	testwait.Until(t, "the room's document answer for "+login, func() (string, bool) {
 		select {
 		case <-browser.Answers:
-			answered <- true
-		case <-browser.Ended:
-			answered <- false
+			return "the browser received the document", true
+		default:
 		}
-	}()
-	if !testwait.Receive(t, "the room to send "+login+" the document", answered) {
-		t.Fatalf("%s's connection closed before the room sent the document", login)
-	}
+		select {
+		case <-browser.Ended:
+			t.Fatalf("%s's connection closed before the room sent the document", login)
+		default:
+		}
+		return "the browser has no document answer", false
+	})
 	return browser
 }
 
