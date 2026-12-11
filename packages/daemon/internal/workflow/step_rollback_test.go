@@ -231,13 +231,9 @@ const stepRunsMigration = 20261207052831
 const legacyReviewerRunsMigration = 20261210084214
 
 // rollBackStepRecords runs the way back the roll forward's migration carries in its header
-// (migrations.WayBack), as an operator runs it with the daemon stopped (docs/kubernetes.md,
-// "Rolling back the release that records each step", carries the same block; internal/textcheck
-// holds the two to one text). The ways back of the legacy reviewer runs and of the step runs run
-// first, as a rollback runs the ways back newest first
-// (docs/rollbacks/20261210084214_legacy_reviewer_runs.md, docs/rollbacks/20261207052831_step_runs.md):
-// the first deletes its version row alone, and the second folds step_starts back to one row for each
-// place, the latest run of each, and re-arms both the step runs and the owner's steps.
+// (migrations.WayBack), as an operator runs it with the daemon stopped. The ways back of the
+// legacy reviewer runs and step runs run first: the first re-arms its backfill, and the second
+// folds step_starts to the latest run of each place and re-arms the step runs and owner's steps.
 func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	for _, version := range []int{legacyReviewerRunsMigration, stepRunsMigration, migrations.StepRecordsRollForward} {

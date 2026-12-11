@@ -618,7 +618,7 @@ func JudgedLack(lack PodLack, judged, role claim.Role) PodLack {
 
 // OtherSlot says whether a claim's slot has another name than its step's role, such as a
 // numbered own-role agent (`implementer-2`) or a legacy/injected cross-role alias.
-// New keyed steps on another role use that role's own claim (record.PlanStep.RunsAsAgent).
+// New keyed steps on another role use that role's own claim.
 // A role-named claim or an absent slot returns false.
 func OtherSlot(slot claim.Agent, role claim.Role) bool {
 	return slot != "" && claim.Role(slot) != role

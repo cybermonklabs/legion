@@ -1705,15 +1705,15 @@ func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) 
 	}
 }
 
-// After the reviewer's approval a forward merge asks no new review. A merge forward that lands
+// After the reviewer's approval a forward merge starts no review round. A merge forward that lands
 // while the issue stands in accepting, retro or merging of the default steps, where the reviewer
 // step already ran, queues no review for the reviewer. The implementer in retro is told nothing,
 // since it made the merge; the agent of the acceptance in accepting is told one plain landing (the
 // owner's rows, below).
 // In merging the merger made the merge (cybermonklabs/legion#4979): as the worker of merging it is
-// told the merge landed and to merge the new head once the checks the repository requires pass,
-// with no wait for an approval. A merger that enters merging at the head a forward merge left is
-// told the same in its task, with no wait for a review or for the retro.
+// told the merge landed. A merger that enters merging at the head a forward merge left is started
+// at that head (mergedForwardHead) and told how to merge it (record.MergedHeadApproval), with no
+// wait for another phase.
 //
 // The owner's rows: the default steps' acceptance is the owner's (acceptance:owner), so a merge that
 // lands while the issue stands at it, told and waiting, tells the owner that acceptance again in
@@ -1781,8 +1781,8 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 				}
 				// The merger made the merge and merges the new head on its checks; the acceptance's
 				// landing tells its agent to go on at the new head.
-				if message.Role == claim.RoleMerger && !strings.Contains(said, "head "+forwardHead+" "+mergeOnChecks) {
-					t.Fatalf("the merger was told %q, want it to merge head %s %s, with no wait for an approval", said, forwardHead, mergeOnChecks)
+				if message.Role == claim.RoleMerger && !strings.Contains(said, record.MergedHeadApproval("head "+forwardHead)) {
+					t.Fatalf("the merger was told %q, want it to merge head %s under the merged-head rule, with no wait for an approval", said, forwardHead)
 				}
 			}
 			told := ownerSteps(t, pool, "LEGION-208")[toldBefore:]
@@ -1840,8 +1840,8 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 			t.Fatalf("after retro's completion the issue is in %s, want merging", got)
 		}
 		task := startTask(t, pool, claim.RoleMerger)
-		if want := "merge head " + forwardHead + " " + mergeOnChecks; !strings.Contains(task, want) {
-			t.Errorf("the merger's task reads %q, want it to say %q", task, want)
+		if says := record.MergedHeadApproval("head " + forwardHead); !mergedForwardHead(recordedPR(t, pool, "LEGION-208")) || !strings.Contains(task, says) {
+			t.Errorf("the merger's task reads %q, want it started at the merged head %s with %q", task, forwardHead, says)
 		}
 		if issue := storedIssue(t, pool, "LEGION-208"); issue.Hold != nil || issue.ChildrenWait != nil || issue.Awaiting != nil {
 			t.Fatalf("the merger is blocked by hold %+v, children %+v or person %+v, want it working without another gate", issue.Hold, issue.ChildrenWait, issue.Awaiting)
@@ -2360,8 +2360,8 @@ func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 }
 
 // Sending a merged-forward head back to retro does not erase the old-head completion fence. Only
-// the merger's stale message ends, and when the head returns to merging the merger's task names it
-// as the head to merge once the checks the repository requires pass, with no new review.
+// the merger's stale message ends, and when the head returns to merging the merger's task is
+// started at that merged head and tells how to merge it (record.MergedHeadApproval).
 func TestALandedMergeForwardKeepsItsFenceAfterABackwardMove(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
@@ -2388,9 +2388,8 @@ func TestALandedMergeForwardKeepsItsFenceAfterABackwardMove(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Merging {
 		t.Fatalf("retro at the current head left the issue in %s, want merging", got)
 	}
-	if task := startTask(t, pool, claim.RoleMerger); !strings.Contains(task, "merge head "+forwardHead+" once the checks that the repository requires pass") ||
-		strings.Contains(task, "approval") {
-		t.Fatalf("the merger's new task reads %q, want it to merge the merged head %s once the required checks pass, with no wait for an approval", task, forwardHead)
+	if task, says := startTask(t, pool, claim.RoleMerger), record.MergedHeadApproval("head "+forwardHead); !strings.Contains(task, says) {
+		t.Fatalf("the merger's new task reads %q, want it started at the merged head %s with %q", task, forwardHead, says)
 	}
 }
 

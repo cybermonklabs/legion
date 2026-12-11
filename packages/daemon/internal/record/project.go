@@ -341,18 +341,141 @@ func Accepted(issue Issue) bool {
 // person's approval as its live event read it before either opens a step; and a step carried onto
 // a child keeps a basis or a rest only on an ancestor it passes (admit's carriedGate).
 func BasisAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (string, *Issue, error) {
+	shown, _, err := CopyAcceptance(ctx, store, tx, ancestor)
+	if err != nil || shown != "" {
+		return shownAccepted(ancestor, shown), nil, err
+	}
+	recorded, err := recordByKey(ctx, store, tx, ancestor)
+	if err != nil {
+		return "", nil, err
+	}
+	return recordAcceptance(ancestor, recorded, true), recorded, nil
+}
+
+// CopyAcceptance is what the daemon's copy of Dispatch's issues (DispatchIssueRow) holds of
+// ancestor: the accepted status it shows (AcceptedStatus), "" for none, and whether it holds a
+// reading of ancestor at all. Each value of the copy is its newest reading's, so a late or
+// replayed event of ancestor finds the newer status here.
+func CopyAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (string, bool, error) {
 	mirrored, err := store.DispatchIssuesOf(ctx, tx, []string{ancestor})
 	if err != nil {
-		return "", nil, fmt.Errorf("read the Dispatch mirror of ancestor %s: %w", ancestor, err)
+		return "", false, fmt.Errorf("read the Dispatch mirror of ancestor %s: %w", ancestor, err)
 	}
 	for _, row := range mirrored {
-		if row.Key == ancestor && AcceptedStatus(row.Status) {
-			return fmt.Sprintf("Dispatch shows %s %s", ancestor, row.Status), nil, nil
+		if row.Key == ancestor {
+			if AcceptedStatus(row.Status) {
+				return row.Status, true, nil
+			}
+			return "", true, nil
 		}
 	}
+	return "", false, nil
+}
+
+// SeedAcceptance is BasisAcceptance's answer as the pending-basis seed's verdict reads it: where
+// the copy holds a reading of ancestor, the copy's status decides, and the record's Dispatch
+// status, which can be older than the copy's (admission writes it only past the record's own
+// sequence fence), is not read; the daemon's own acceptance in the record (its close, or its move
+// into retro or merging) still counts. Where the copy holds none, it is BasisAcceptance's answer.
+// A status in reasserted, one the daemon has queued a re-assert of its own over
+// (ReassertedStatuses), accepts nothing: the daemon refused that move, or wrote it ahead of an
+// act's fact that may still refuse it.
+func SeedAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string, reasserted map[string]bool) (string, error) {
+	shown, held, err := CopyAcceptance(ctx, store, tx, ancestor)
+	if err != nil {
+		return "", err
+	}
+	if shown != "" && !reasserted[shown] {
+		return shownAccepted(ancestor, shown), nil
+	}
+	recorded, err := recordByKey(ctx, store, tx, ancestor)
+	if err != nil {
+		return "", err
+	}
+	dispatchStatus := !held && recorded != nil && !reasserted[recorded.DispatchStatus]
+	return recordAcceptance(ancestor, recorded, dispatchStatus), nil
+}
+
+// ReassertedStatuses is every status Dispatch may show for key that the daemon has queued a
+// re-assert of its own over and not yet finished (ReassertStatusWrite, still in the outbox), keyed
+// by that status: a session's write the workflow sets back (workflow's sessionStatusWrite), and the
+// status an act writes ahead of its fact, whose set-back the route queues before the write and the
+// fact drops once it is taken (api's queueSetBack, Store.DropSetBacksOver). A set-back that a later
+// status change supersedes leaves the outbox in that change's own transaction, where its event
+// reaches the workflow (SupersededSetBacks), or when the outbox finishes it without writing, where
+// its event does not, so its status is no longer among these. The rows are read in key's own
+// project (claim.ProjectOfKey), whichever project's daemon queued them.
+func ReassertedStatuses(ctx context.Context, store Store, tx pgx.Tx, key string) (map[string]bool, error) {
+	over := map[string]bool{}
+	if err := eachSetBack(ctx, store, tx, key, func(_ int64, write StatusWrite) {
+		if write.ObservedStatus != "" {
+			over[write.ObservedStatus] = true
+		}
+	}); err != nil {
+		return nil, err
+	}
+	return over, nil
+}
+
+// SupersededSetBacks is the id of each set-back of key still in the outbox (ReassertStatusWrite)
+// that undoes a write before seq: 0 < ObservedSeq < seq. A status change of key at seq, made by
+// anyone but the daemon, supersedes each of them by the rule the outbox asks of the events after a
+// set-back before it writes one (the daemon's setBackOwed): the set-back must not write over that
+// later move. The workflow drops them as it applies that change's event (workflow's
+// retireSupersededSetBacks). A set-back at seq itself stays: that event is the write it undoes,
+// delivered again, or, for an act's set-back, the event the act's request was fenced on. So does a
+// set-back with no sequence, which an earlier release queued and which writes as that release
+// judged it. The rows are read in key's own project, as ReassertedStatuses reads them.
+func SupersededSetBacks(ctx context.Context, store Store, tx pgx.Tx, key string, seq int64) ([]int64, error) {
+	var superseded []int64
+	if err := eachSetBack(ctx, store, tx, key, func(id int64, write StatusWrite) {
+		if write.ObservedSeq > 0 && write.ObservedSeq < seq {
+			superseded = append(superseded, id)
+		}
+	}); err != nil {
+		return nil, err
+	}
+	return superseded, nil
+}
+
+// eachSetBack calls each with the id and the payload of every set-back of key still in the outbox
+// (ReassertStatusRow), oldest first, read in key's own project (claim.ProjectOfKey).
+func eachSetBack(ctx context.Context, store Store, tx pgx.Tx, key string, each func(id int64, write StatusWrite)) error {
+	project := claim.ProjectOfKey(key)
+	rows, err := store.PendingStatusWrites(ctx, tx, project)
+	if err != nil {
+		return fmt.Errorf("read the pending status writes of %s: %w", project, err)
+	}
+	for _, row := range rows {
+		if row.Issue != key {
+			continue
+		}
+		payload, err := DecodeOutboxPayload(row)
+		if err != nil {
+			return err
+		}
+		if write, ok := payload.(StatusWrite); ok && write.Kind == ReassertStatusRow {
+			each(row.ID, write)
+		}
+	}
+	return nil
+}
+
+// shownAccepted is the sentence of ancestor's acceptance by status as Dispatch shows it, "" for
+// none.
+func shownAccepted(ancestor, status string) string {
+	if status == "" {
+		return ""
+	}
+	return fmt.Sprintf("Dispatch shows %s %s", ancestor, status)
+}
+
+// recordByKey is the record of ancestor, read by key whatever project it is in
+// (Store.IssuesByKey), nil where the daemon records none.
+func recordByKey(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (*Issue, error) {
 	rows, err := store.IssuesByKey(ctx, tx, []string{ancestor})
 	if err != nil {
-		return "", nil, fmt.Errorf("read the record of ancestor %s: %w", ancestor, err)
+		return nil, fmt.Errorf("read the record of ancestor %s: %w", ancestor, err)
 	}
 	var recorded *Issue
 	for i := range rows {
@@ -360,17 +483,24 @@ func BasisAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor strin
 			recorded = &rows[i]
 		}
 	}
+	return recorded, nil
+}
+
+// recordAcceptance is the record's half of BasisAcceptance, of recorded, ancestor's record (nil
+// for none): its Dispatch status where dispatchStatus says to read it, then the daemon's own close
+// or move.
+func recordAcceptance(ancestor string, recorded *Issue, dispatchStatus bool) string {
 	switch {
 	case recorded == nil:
-		return "", nil, nil
-	case AcceptedStatus(recorded.DispatchStatus):
-		return fmt.Sprintf("Dispatch shows %s %s", ancestor, recorded.DispatchStatus), recorded, nil
+		return ""
+	case dispatchStatus && AcceptedStatus(recorded.DispatchStatus):
+		return shownAccepted(ancestor, recorded.DispatchStatus)
 	case recorded.Status == DoneStatus:
-		return fmt.Sprintf("The daemon records %s %s", ancestor, recorded.Status), recorded, nil
+		return fmt.Sprintf("The daemon records %s %s", ancestor, recorded.Status)
 	case Accepted(*recorded):
-		return fmt.Sprintf("The daemon records %s in %s", ancestor, StandsAt(*recorded)), recorded, nil
+		return fmt.Sprintf("The daemon records %s in %s", ancestor, StandsAt(*recorded))
 	}
-	return "", recorded, nil
+	return ""
 }
 
 // HeldFor says whether issue stands in held for reason.

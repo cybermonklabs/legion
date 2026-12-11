@@ -1,18 +1,21 @@
 package textcheck
 
-// This test reads the step-runs migration through migrations.WayBack, as the other ways back of
-// this package do, and the guide and the rollback files under ../../../.., so those are its rows.
-//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestTheStepRunsWayBackIsOneTextInTheHeaderAndTheRollbackFile (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
-//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestTheStepRunsWayBackIsOneTextInTheHeaderAndTheRollbackFile (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
+// This test reads the embedded migration header and the canonical procedure's actual SQL fence.
+//ci:reads docs/rollbacks/20261207052831_step_runs.md wayBackBlockOfPage reads the canonical procedure through shippedText for TestTheStepRunsWayBackIsOneTextInTheHeaderAndTheRollbackFile
+//ci:reads packages/daemon/internal/store/migrations/20261207052831_step_runs.up.sql migrations.WayBack reads its embedded header for TestTheStepRunsWayBackIsOneTextInTheHeaderAndTheRollbackFile
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+)
 
 // The way back of the release that stores one row for each run of a step stands in two files: the
 // header of store migration 20261207052831_step_runs, which ships the block with the migration,
 // and a fenced block of the migration's rollback file, docs/rollbacks/20261207052831_step_runs.md,
 // under "Rolling back the release that stores one row for each run of a step", which is where an
-// operator reads it at a rollback. This test holds the rollback file's block to the header's, as
-// the tree run's way back is held (tree_run_way_back_doc_test.go).
+// operator reads it at a rollback. This test holds the rollback file's block to the header's.
 const (
 	// stepRunsVersion is the migration whose header carries the block.
 	stepRunsVersion = 20261207052831
@@ -28,8 +31,15 @@ const (
 // line changed in the rollback file and not in the header would otherwise never reach the test
 // that runs the header's block.
 func TestTheStepRunsWayBackIsOneTextInTheHeaderAndTheRollbackFile(t *testing.T) {
-	name := "the header of " + migrationNames(t, stepRunsVersion)[0]
-	assertIsTheGuidesBlock(t, heldBlock{Text: headersWayBack(t, stepRunsVersion, name), Name: name, Label: "the header",
-		Why: "the store's tests run the header's block and an operator the rollback file's"},
-		stepRunsWayBackSection, stepRunsWayBackMark)
+	const page = "docs/rollbacks/20261207052831_step_runs.md"
+	const name = "the header of 20261207052831_step_runs.up.sql"
+	header, err := migrations.WayBack(stepRunsVersion)
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	guide := wayBackBlockOfPage(t, page, stepRunsWayBackSection, stepRunsWayBackMark)
+	if header != guide {
+		t.Errorf("%s and %s's way back disagree: %s; the store tests run the header and the operator the rollback file",
+			name, page, kubernetesFirstDifference(strings.Split(header, "\n"), strings.Split(guide, "\n")))
+	}
 }

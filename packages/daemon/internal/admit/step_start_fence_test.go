@@ -19,7 +19,7 @@ const linter claim.Role = "linter"
 // runs as the phase step. The linter's start of step 3 of `implementer checker linter` was owed
 // while the task stood there; the task now stands at the checker's step 2, at the same phase and
 // generation. The pass's repair of a start that can no longer act (finishFencedStarts) ends it,
-// since it is not the work of the step that runs (record.Issue.HoldsQueued), so the line offers it
+// since it is not the work of the step that runs, so the line offers it
 // no slot and no linter starts. The control is the same row with the task at the linter's step 3,
 // which the pass keeps.
 func TestAnOwedStartOfAnotherStepsRoleIsEnded(t *testing.T) {

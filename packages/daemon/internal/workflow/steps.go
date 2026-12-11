@@ -535,8 +535,8 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 }
 
 // placeClaim is the claim a start of the step at s's task's place at at runs on, of the role of
-// that step (Walk.endingRole): the claim record.StepRunClaim chooses for the plan step there
-// (stepOf), and the role's own claim where the walk holds no place at at.
+// that step (Walk.endingRole): the claim record.StepRunClaim chooses for the plan step there,
+// and the role's own claim where the walk holds no place at at.
 func placeClaim(s TaskScope, at phase.Phase) (claim.Token, error) {
 	w := s.walk
 	worker := w.endingRole(at)

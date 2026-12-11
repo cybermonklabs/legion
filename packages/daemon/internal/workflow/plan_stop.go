@@ -451,8 +451,12 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	s.issue.Status = status
 	moved := s.issue
-	begun := record.WaitedStart{StartReport: startReport(moved, first, record.PhaseRow{}, pr), StartReason: reason, StepWaitFrom: phase.Held,
-		StartMovedBack: true, Readmission: readmissionIn(ctx, issue.Key)}
+	report, err := startReport(moved, first, record.PhaseRow{}, pr)
+	if err != nil {
+		return err
+	}
+	begun := record.WaitedStart{StartReport: report, StartReason: reason, StepWaitFrom: phase.Held, StartMovedBack: true,
+		Readmission: readmissionIn(ctx, issue.Key)}
 	if len(open) > 0 {
 		at, err := e.standingPart(ctx, tx, s, nil)
 		if err != nil {

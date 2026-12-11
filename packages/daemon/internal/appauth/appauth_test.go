@@ -1829,11 +1829,12 @@ func shortfallLogged(records []loggedRecord, line string, app AppRole, owner, pe
 // it, since the implementer's code, and the tester running that code under the review App, post
 // on an issue of the repository they work in, and attestations: read among it, since a role
 // reads the attestations of an artifact. The review App's set also asks for statuses: read, since
-// its roles read the commit statuses of a head and post none. Either App's read lease asks for
-// the read set a controller and a provisioning token need of a repository they only read —
-// contents, metadata, pull requests, issues, Actions, checks, commit statuses and attestations —
-// each at read and nothing writable. The installation holds more, such as projects and packages,
-// and a token that asks for none of it cannot be made to use them.
+// its roles read the commit statuses of a head and post none, and workflows: write, since its
+// architect queues pull requests, one that changes a workflow file among them. Either App's read
+// lease asks for the read set a controller and a provisioning token need of a repository they
+// only read — contents, metadata, pull requests, issues, Actions, checks, commit statuses and
+// attestations — each at read and nothing writable. The installation holds more, such as
+// projects and packages, and a token that asks for none of it cannot be made to use them.
 func TestEachLeaseAsksForItsSetIssuesIncluded(t *testing.T) {
 	reads := map[string]string{
 		"actions": "read", "attestations": "read", "checks": "read", "contents": "read", "issues": "read",
@@ -1854,6 +1855,7 @@ func TestEachLeaseAsksForItsSetIssuesIncluded(t *testing.T) {
 		{"review write", Review, "legion-reviewer", false, map[string]string{
 			"actions": "write", "attestations": "read", "checks": "write", "contents": "write", "issues": "write",
 			"metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read",
+			"workflows": "write",
 		}},
 		{"implement read", Implement, "legion-implementer", true, reads},
 		{"review read", Review, "legion-reviewer", true, reads},

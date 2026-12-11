@@ -152,7 +152,6 @@ type Options struct {
 	// compact (compact). Nil answers Oh My Pi for every role, which is what a deployment that
 	// configures no `worker_backends` runs.
 	Backend func(ctx context.Context, issue string, role claim.Role) (runtime.Backend, error)
-	// CallerPod is the runtime's pod at a request's address: the uid of the project's pod that
 	// CallerPod is the runtime's pod at a request's address: the project's pod that holds addr,
 	// with its uid and the issue or the controller whose claims can name it, and false for an
 	// address no pod of the project holds (the Sandbox runtime's PodAt). GET /legion/v1/state

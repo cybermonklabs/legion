@@ -1676,7 +1676,7 @@ const planRoleArrays = `coalesce(array_agg(r.role order by r.role), '{}') role_n
 	coalesce(array_agg(r.model order by r.role), '{}') role_models,
 	coalesce(array_agg(r.prompt order by r.role), '{}') role_prompts`
 
-// planRolesScan reads the ordered arrays shared by Plan and PlansOf.
+// planRolesScan reads the ordered arrays shared by Plan.
 type planRolesScan struct {
 	names, types, models, prompts []string
 	versions                      []int

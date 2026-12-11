@@ -98,8 +98,7 @@ func StoredAgentName(key string, stored claim.Agent) claim.Agent {
 
 // RunsAsAgentName is the name of the agent whose claim runs a step of role whose agent key is key
 // and whose stored name is stored, a step that is not the key owner's: the stored name where it is
-// a name of role (claim.AgentOfRole), else role's own name. record.PlanStep.RunsAsAgent and the
-// store's slot inventory both read it, so the claim a start runs on and the slot never drift.
+// a name of role (claim.AgentOfRole), else role's own name.
 func RunsAsAgentName(role claim.Role, key string, stored claim.Agent) claim.Agent {
 	if agent := StoredAgentName(key, stored); claim.AgentOfRole(agent, role) {
 		return agent

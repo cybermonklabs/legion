@@ -49,8 +49,8 @@ func TestTheOwnerStepHoldsTheTaskTheStepsAgentWouldGet(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			want = task(*issue, at, handoff, pr, "the step test's move")
-			return nil
+			want, err = task(*issue, at, handoff, pr, "the step test's move")
+			return err
 		})
 		return want
 	}

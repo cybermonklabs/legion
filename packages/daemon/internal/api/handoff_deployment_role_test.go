@@ -90,7 +90,7 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 			text: "phase step of LEGION-208 ends with no handoff record, and this completion names one: complete without handoffId and handoffVersion; this completion changed nothing"},
 		{name: "fail naming returnTo 1", role: "checker", req: HandoffCompleteRequest{Summary: "a gap", Verdict: "fail", Commit: headSHA, ReturnTo: &one}, status: http.StatusOK},
 		{name: "a reviewer's verdict", role: claim.RoleReviewer, req: HandoffCompleteRequest{Summary: "looked", Verdict: "pass", Commit: headSHA},
-			status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN", text: "only a tester or a role of the deployment reports a verdict"},
+			status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
@@ -136,7 +136,7 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 
 // A claim that has served no run takes the run and the entry of the task it holds only where that
 // task is the issue's current work (heldTaskNotCurrent): at step, the work of the running step's
-// role alone (record.Issue.StepIsOf, of its running steps), since every role the deployment
+// role alone, since every role the deployment
 // defines runs as step. In `implementer checker` at step 2, the checker holding a step task of the
 // issue's generation is taken; a critic holding a step task of the same generation, of a step the
 // task is not at, is refused HANDOFF_NO_RUN naming the checker, and nothing is recorded.

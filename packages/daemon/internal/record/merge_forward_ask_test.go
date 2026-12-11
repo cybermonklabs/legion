@@ -33,9 +33,8 @@ func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
 	}
 }
 
-// The merger's ask tells it that the merge and its conflict are its own and that, once its merge
-// lands, the new head needs no new review and merges once the checks the repository requires pass.
-// The implementer's ask in merging says none of that.
+// The merger's ask tells it that the merge and its conflict are its own and how the merged head
+// can merge (MergedHeadApproval). The implementer's ask in merging says none of that.
 func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
 	merger := MergeForwardMessage{Role: claim.RoleMerger, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Merging,
 		PullRequest: 42, Why: ConflictMergeNext}
@@ -45,7 +44,7 @@ func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
 		"The issue stays in merging.",
 		"Merge main forward in the issue workspace",
 		"The merge and its conflict are yours to resolve, as your role says.",
-		"When your merge lands, the new head needs no new review: merge it once the checks that the repository requires pass.",
+		MergedHeadApproval("the new head your merge leaves"),
 	} {
 		if !strings.Contains(said, want) {
 			t.Errorf("the merger's ask reads %q, want it to say %q", said, want)
@@ -61,15 +60,9 @@ func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
 	}
 }
 
-// The hold tells the worker of the phase the issue stays in that the agent of the task's
-// implementation step merges the base forward in the issue workspace. Every worker but the
-// reviewer works that workspace, and is told
-// it shares it, to stop writing it, and to keep its session and its turn's jobs. The reviewer works
-// in a clone of its own, so its hold says its $LEGION_WORKSPACE is that clone, which the merge does
-// not change, that it is started again in a clone at the new head before it is told that head, and
-// to stop its review; it says nothing of a workspace it shares. That relaunch keeps its session and
-// ends its process with the jobs of its turn, so the hold says that, and does not tell it to keep
-// those jobs. The control is the tester's hold, which keeps the shared workspace's words.
+// The hold tells the worker that the task's implementation agent merges in the shared workspace.
+// The reviewer instead works in its own clone, and its relaunch keeps its session but ends its
+// process and turn's jobs. The tester's control keeps the shared workspace's words.
 func TestTheReviewersHoldNamesItsOwnClone(t *testing.T) {
 	reviewer := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Reviewing,
 		PullRequest: 42, Why: ConflictCheckNotGreen}
