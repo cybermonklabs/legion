@@ -144,6 +144,7 @@ go_test(
         "podstart_stop_test.go",
         "podstart_test.go",
         "podupdate_test.go",
+        "process_lifetime_test.go",
         "promptrefused_test.go",
         "providererror_test.go",
         "readmark_test.go",

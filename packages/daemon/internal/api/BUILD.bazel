@@ -57,6 +57,7 @@ go_library(
         "contract_20261205113131_operator-claims-page.go",
         "contract_20261205161145_production-checks.go",
         "contract_20261206024004_workspace-merged-heads.go",
+        "contract_20261206033633_working-holder-times.go",
         "contract_20261206051627_launch-due-and-failure-hour.go",
         "contract_20261207043452_workspace-release-confirmation.go",
         "contract_20261207092854_plan-stored-file.go",
