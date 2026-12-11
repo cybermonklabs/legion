@@ -1362,29 +1362,28 @@ test("an empty composer keeps a populated transcript still when another tab remo
     const widthBefore = await left.evaluate((node) => node.clientWidth);
     const input = composer(left);
     await expect(input).toHaveValue("");
-    const placeholder = await input.getAttribute("placeholder");
-    if (placeholder === null || placeholder === "") {
-      throw new Error("the empty composer has no placeholder whose wrapping the row reads");
-    }
+    // These seeded sessions have fixed names and modes, and publish no commands.
+    const hint = await input.evaluate(
+      (node: HTMLTextAreaElement) => node.getAttribute("aria-label") ?? node.placeholder
+    );
+    if (hint === "") throw new Error("the empty composer has no hint whose wrapping the row reads");
     const inputHeight = () => input.evaluate((node) => node.getBoundingClientRect().height);
-    // The row's scope: the whole placeholder is wider than the box in the split pane and fits on
-    // one line once the pane widens, so a box sized by its placeholder would shrink then.
-    const placeholderFits = () =>
-      input.evaluate((node: HTMLTextAreaElement) => {
+    // The row's scope: the whole hint is wider than the box in the split pane and fits on one
+    // line once the pane widens, so a box sized by its hint would shrink then.
+    const hintFits = () =>
+      input.evaluate((node: HTMLTextAreaElement, text) => {
         const style = getComputedStyle(node);
         const measure = document.createElement("canvas").getContext("2d");
-        if (measure === null) throw new Error("no 2d canvas to measure the placeholder with");
+        if (measure === null) throw new Error("no 2d canvas to measure the composer hint with");
         measure.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
         const room =
           node.clientWidth -
           Number.parseFloat(style.paddingLeft) -
           Number.parseFloat(style.paddingRight);
-        return measure.measureText(node.placeholder).width <= room;
-      });
+        return measure.measureText(text).width <= room;
+      }, hint);
     const emptyHeight = await settledValue("the empty composer's height", inputHeight);
-    expect(await placeholderFits(), "the whole placeholder must not fit in the split pane").toBe(
-      false
-    );
+    expect(await hintFits(), "the whole hint must not fit in the split pane").toBe(false);
     await expect
       .poll(() => input.evaluate((node) => node.scrollHeight - node.clientHeight))
       .toBeLessThanOrEqual(0);
@@ -1404,7 +1403,7 @@ test("an empty composer keeps a populated transcript still when another tab remo
     await expectPane(left, first);
     await expect.poll(() => left.evaluate((node) => node.clientWidth)).toBeGreaterThan(widthBefore);
     await expect
-      .poll(placeholderFits, { message: "the whole placeholder must fit in the widened pane" })
+      .poll(hintFits, { message: "the whole hint must fit in the widened pane" })
       .toBe(true);
     expect(await thread.evaluate((node, previous) => node === previous, retained)).toBe(true);
     await expectStillOnBody(
@@ -1417,14 +1416,14 @@ test("an empty composer keeps a populated transcript still when another tab remo
     await expect
       .poll(() => input.evaluate((node) => node.scrollHeight - node.clientHeight))
       .toBeLessThanOrEqual(0);
-    await expect(input).toHaveAttribute("title", placeholder);
-    await expect(input).toHaveAccessibleName(placeholder);
+    await expect(input).toHaveAttribute("title", hint);
+    await expect(input).toHaveAccessibleName(hint);
 
     await input.fill("First line.\nSecond line.\nThird line.\nFourth line.");
     await expect.poll(inputHeight).toBeGreaterThan(emptyHeight);
     await input.fill("");
     await expect.poll(inputHeight).toBe(emptyHeight);
-    await expect(input).toHaveAttribute("title", placeholder);
+    await expect(input).toHaveAttribute("title", hint);
   } finally {
     await other.close();
   }

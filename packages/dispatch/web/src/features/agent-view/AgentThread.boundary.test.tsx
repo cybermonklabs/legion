@@ -5,7 +5,7 @@ import {
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import type { AgentStreamFrame } from "@legion/contracts";
-import { cleanup, screen } from "@testing-library/react";
+import { cleanup, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { renderWithQueries as render } from "../../__tests__/query-provider";
@@ -92,8 +92,8 @@ test("a user message the library would refuse never reaches it, and the composer
   // The frame is refused outright, so nothing of it is rendered at all.
   expect(state.messages).toEqual([]);
   expect(() => render(<Harness messages={toThreadMessages(state)} />)).not.toThrow();
-  expect(screen.getByTestId("agent-composer")).toBeTruthy();
-  expect(screen.getByPlaceholderText("Message the session…")).toBeTruthy();
+  const composer = screen.getByTestId("agent-composer");
+  expect(within(composer).getByRole("textbox", { name: "Message the session…" })).toBeTruthy();
 });
 
 test("a user part type this build does not know is dropped rather than handed to the library", () => {

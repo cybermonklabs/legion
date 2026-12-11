@@ -37,14 +37,11 @@ test("c-shell: live message help offers shell input only for advertised Send and
       "This session does not report that it runs shell commands."
   );
   await expect(shellOffer).toHaveCount(0);
-  await expect(input).toHaveAttribute("placeholder", /^Delivered as Aside — Message Claude,/);
-  await expect(input).not.toHaveAttribute("placeholder", /!/);
+  await expect(input).toHaveAccessibleName(/^Delivered as Aside — Message Claude,/);
+  await expect(input).not.toHaveAccessibleName(/!/);
 
   await page.goto(`/agents/${pi.session_id}/live`);
-  await expect(input).toHaveAttribute(
-    "placeholder",
-    /^Delivered as Send — Message Pi, ! for shell/
-  );
+  await expect(input).toHaveAccessibleName(/^Delivered as Send — Message Pi, ! for shell/);
   await help.click();
   await expect(shellOffer).toBeVisible();
   await expect(panel.getByText(/working directory, shown below the message box/)).toBeVisible();
@@ -52,13 +49,10 @@ test("c-shell: live message help offers shell input only for advertised Send and
   await help.click();
 
   await mode.selectOption("aside");
-  await expect(input).toHaveAttribute(
-    "placeholder",
-    /^Delivered as Aside — Message Pi, ! for shell/
-  );
+  await expect(input).toHaveAccessibleName(/^Delivered as Aside — Message Pi, ! for shell/);
   await mode.selectOption("btw");
-  await expect(input).toHaveAttribute("placeholder", /^Delivered as BTW — Message Pi,/);
-  await expect(input).not.toHaveAttribute("placeholder", /!/);
+  await expect(input).toHaveAccessibleName(/^Delivered as BTW — Message Pi,/);
+  await expect(input).not.toHaveAccessibleName(/!/);
   await help.click();
   await expect(
     panel.getByText("A BTW asks the session a question. It does not run a command.")

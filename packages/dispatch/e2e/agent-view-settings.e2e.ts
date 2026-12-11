@@ -47,7 +47,7 @@ const UNREPORTED_NOTICE =
   "This session's Oh My Pi does not tell Dispatch its model and thinking level.";
 const TERMINAL_ONLY_NOTICE =
   "This session switches its model and thinking level only at its own terminal.";
-const PENDING_PLACEHOLDER = "Waiting for the session to answer the switch…";
+const PENDING_HINT = "Waiting for the session to answer the switch…";
 
 /** A switch Dispatch has stored is there in milliseconds; Playwright's default
  *  100/250/500/1000 ladder would first see it a quarter-second late, and these rows probe for
@@ -461,7 +461,7 @@ test("a model picked in the header is the viewer's own Send of /model, holds Sen
     await expect(status).toBeVisible();
     await expect(status).toHaveText("Switching model to anthropic/model-b…");
     await expect(send).toBeDisabled();
-    await expect(input).toHaveAttribute("placeholder", PENDING_PLACEHOLDER);
+    await expect(input).toHaveAccessibleName(PENDING_HINT);
     await expect(model).toBeDisabled();
     await expect(thinking).toBeDisabled();
     // Nothing the session has not reported: the picker stays on the model it runs.

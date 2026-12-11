@@ -25,7 +25,6 @@ import {
   replyToMessageDelivery,
   setAgentStreamResponder,
 } from "./api";
-import { nextFrames } from "./frames";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { agentRowId, newestDeliveryOf, seedAgentThread } from "./inbox-threads";
 import { expectConsecutiveLinksClear, expectUncovered } from "./layout";
@@ -864,7 +863,7 @@ test("the composer completes the session's slash commands and sends a picked one
   try {
     await page.goto(`/agents/${commander.session_id}/live`);
     const input = page.getByTestId("agent-composer").locator("textarea");
-    await expect(input).toHaveAttribute("placeholder", /\/ for commands/);
+    await expect(input).toHaveAccessibleName(/\/ for commands/);
 
     await input.fill("/");
     const list = page.getByRole("listbox", { name: "Slash commands" });
@@ -939,7 +938,7 @@ test("the live view's slash list offers each delivery mode, and a pick sets Send
     await expect(input).toHaveValue("");
     await expect(list).toHaveCount(0);
     await expect(mode).toHaveValue("btw");
-    await expect(input).toHaveAttribute("placeholder", /^Delivered as BTW — Message Every mode/);
+    await expect(input).toHaveAccessibleName(/^Delivered as BTW — Message Every mode/);
 
     // Nothing went out: the pick is a choice, not a message.
     expect(await getSentMessages()).toEqual([]);
@@ -1712,13 +1711,44 @@ test("on a phone the live view keeps the empty composer from scrolling and shows
         composer.getByRole("button", { exact: true, name: /^(Send|Uploading file…)$/ }),
         ...(turnControl === undefined ? [] : [turnControl]),
       ];
-      for (const control of controls) await expect(control).toBeVisible();
       await expect
         .poll(() => box.evaluate((input) => input.scrollHeight - input.clientHeight))
         .toBeLessThanOrEqual(0);
       await expect(hint).toBeVisible();
       await expect(hint).toHaveText(/^Delivered as Aside/);
-      await nextFrames(page);
+      await expect
+        .poll(() =>
+          hint.evaluate((overlay, prefix) => {
+            const text = overlay.firstChild;
+            if (text === null) throw new Error("the visible composer hint has no text");
+            const range = document.createRange();
+            range.setStart(text, 0);
+            range.setEnd(text, prefix.length);
+            const shown = range.getBoundingClientRect();
+            const bounds = overlay.getBoundingClientRect();
+            const style = getComputedStyle(overlay);
+            // A Range includes text hidden by the ellipsis; reserve its painted width.
+            let ellipsisWidth = 0;
+            if (overlay.scrollWidth > overlay.clientWidth) {
+              if (style.textOverflow !== "ellipsis") return false;
+              const canvas = document.createElement("canvas").getContext("2d");
+              if (canvas === null)
+                throw new Error("could not measure the composer hint's ellipsis");
+              // The computed `font` shorthand can be empty; build it from the overlay's longhands.
+              canvas.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+              ellipsisWidth = canvas.measureText("…").width;
+            }
+            return (
+              shown.width > 0 &&
+              shown.left >= bounds.left + Number.parseFloat(style.paddingLeft) &&
+              shown.right <= bounds.right - Number.parseFloat(style.paddingRight) - ellipsisWidth &&
+              shown.top >= bounds.top + Number.parseFloat(style.paddingTop) &&
+              shown.bottom <= bounds.bottom - Number.parseFloat(style.paddingBottom)
+            );
+          }, "Delivered as Aside")
+        )
+        .toBe(true);
+      for (const control of controls) await expect(control).toBeVisible();
       await expect
         .poll(() =>
           composer.evaluate((element) => ({
@@ -1755,37 +1785,6 @@ test("on a phone the live view keeps the empty composer from scrolling and shows
           )
           .toEqual({ inside: true, reachable: true, viewportHeight: 844 - PHONE_KEYBOARD });
       }
-      await expect
-        .poll(() =>
-          hint.evaluate((overlay, prefix) => {
-            const text = overlay.firstChild;
-            if (text === null) throw new Error("the visible composer hint has no text");
-            const range = document.createRange();
-            range.setStart(text, 0);
-            range.setEnd(text, prefix.length);
-            const shown = range.getBoundingClientRect();
-            const bounds = overlay.getBoundingClientRect();
-            const style = getComputedStyle(overlay);
-            // A Range includes text hidden by the ellipsis; reserve its painted width.
-            let ellipsisWidth = 0;
-            if (overlay.scrollWidth > overlay.clientWidth) {
-              if (style.textOverflow !== "ellipsis") return false;
-              const canvas = document.createElement("canvas").getContext("2d");
-              if (canvas === null)
-                throw new Error("could not measure the composer hint's ellipsis");
-              canvas.font = style.font;
-              ellipsisWidth = canvas.measureText("…").width;
-            }
-            return (
-              shown.width > 0 &&
-              shown.left >= bounds.left + Number.parseFloat(style.paddingLeft) &&
-              shown.right <= bounds.right - Number.parseFloat(style.paddingRight) - ellipsisWidth &&
-              shown.top >= bounds.top + Number.parseFloat(style.paddingTop) &&
-              shown.bottom <= bounds.bottom - Number.parseFloat(style.paddingBottom)
-            );
-          }, "Delivered as Aside")
-        )
-        .toBe(true);
     };
 
     await expect

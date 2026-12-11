@@ -1119,12 +1119,12 @@ export function AgentThread({
             <div className="relative min-w-0 flex-1 group-data-[keyboard=up]/live:basis-full">
               <ComposerPrimitive.Input
                 aria-label={placeholder}
-                className={`block max-h-[40dvh] min-h-11 w-full rounded-lg px-3 py-2 text-sm ${boxTextEmpty ? "overflow-hidden whitespace-nowrap placeholder:text-transparent" : "overflow-y-auto"} ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
+                className={`block max-h-[40dvh] min-h-11 w-full overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
                 // The stable browser-row handle stays independent of the session's current hint.
                 data-agent-message=""
-                // Native textarea placeholders do not reliably draw an ellipsis. The visible
-                // hint below truncates as ordinary text; the complete hint names this input.
-                // Neither can resize an empty box as the pane widens.
+                // Native textarea placeholders do not reliably draw an ellipsis, so the native
+                // placeholder is empty. The visible hint below truncates as ordinary text, and the
+                // complete hint names this input. Neither can resize an empty box as the pane widens.
                 maxRows={boxTextEmpty ? 1 : undefined}
                 onBlur={() => setTyping(false)}
                 onFocus={() => setTyping(true)}
@@ -1136,7 +1136,7 @@ export function AgentThread({
                     textareaListKey(event, event.currentTarget);
                   }
                 }}
-                placeholder={placeholder}
+                placeholder=""
                 ref={inputRef}
                 rows={1}
                 // Enter stays the send's key during an upload. The form refuses the send rather
