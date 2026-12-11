@@ -28,7 +28,8 @@ daemon_go_results() {
 }
 
 daemon_go_main() {
-  local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result where port nats_pid=''
+  local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result where row port nats_pid=''
+  local -a verdict_rows=() step_codes=()
   # shellcheck disable=SC1091
   source "$(dirname "$0")/report-port.sh"
   eval "$(jq -r '.env | to_entries[] | "export " + .key + "=" + (.value | @sh)' "$config")"
@@ -77,8 +78,6 @@ daemon_go_main() {
     export LEGION_TEST_NATS_URL="nats://127.0.0.1:$client_port"
     export LEGION_TEST_NATS_MONITOR_URL="http://127.0.0.1:$port"
   fi
-  : > "$out/verdict.pending"
-  : > "$out/step-statuses.jsonl"
   while IFS= read -r step; do
     n=$((n + 1))
     dir=$(jq -r '.dir' <<<"$step")
@@ -91,23 +90,26 @@ daemon_go_main() {
     local -a race=()
     pattern=$(IFS='|'; echo "${tests[*]}")
     [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
-    # -json enables test2json framing; an explicit -v lets printed PASS lines forge events.
+    # A test can print a framing byte itself; the shared process identity remains trusted.
     set +e
     env -u OUTPUT -u INPUT -u CONFIG go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
     local -a statuses=("${PIPESTATUS[@]}")
     set -e
     [ "${statuses[1]}" -eq 0 ] || { echo "step $n: could not write its log" >&2; return 3; }
     status=${statuses[0]}
-    printf '%s\n' "$status" >> "$out/step-statuses.jsonl"
+    step_codes+=("$status")
     gcloud storage cp "$out/step-$n.log" "$destination/step-$n.log"
     gcloud storage cp "$out/step-$n.stderr.log" "$destination/step-$n.stderr.log"
     daemon_go_results "$out/step-$n.log" "$names" "$module" > "$out/step-$n.verdict" || return 3
     while IFS=$'\t' read -r name result where; do
-      printf '%s\t%s\t%s\t%s\n' "$n" "$name" "$result" "$where" >> "$out/verdict.pending"
+      printf -v row '%s\t%s\t%s\t%s' "$n" "$name" "$result" "$where"
+      verdict_rows+=("$row")
     done < "$out/step-$n.verdict"
   done < <(jq -c '.steps[]' "$config")
   [ -z "$nats_pid" ] || kill "$nats_pid" 2>/dev/null || true
-  jq --arg job "${JOB_NAME:-}" --argjson connections "$max_connections" --argjson prepared "$max_prepared_transactions" --slurpfile statuses "$out/step-statuses.jsonl" \
+  local status_json
+  status_json=$(printf '%s\n' "${step_codes[@]}" | jq -s '.')
+  jq --arg job "${JOB_NAME:-}" --argjson connections "$max_connections" --argjson prepared "$max_prepared_transactions" --argjson statuses "$status_json" \
     '.job = $job | .step_exit_codes = $statuses | .postgresql = {rolsuper: true, max_connections: $connections, max_prepared_transactions: $prepared}' "$config" > "$out/run.json"
   gcloud storage cp "$out/run.json" "$destination/run.json"
   if [ -n "$(find "$out/artifacts" -type f -print -quit)" ]; then
@@ -115,7 +117,7 @@ daemon_go_main() {
   fi
   tar -C "$out" -cf "$out/artifacts.tar" artifacts
   gcloud storage cp "$out/artifacts.tar" "$destination/artifacts.tar"
-  mv "$out/verdict.pending" "$out/verdict.tsv"
+  printf '%s\n' "${verdict_rows[@]}" > "$out/verdict.tsv"
   gcloud storage cp "$out/verdict.tsv" "$destination/verdict.tsv"
 }
 

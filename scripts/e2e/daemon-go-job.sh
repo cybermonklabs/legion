@@ -202,7 +202,8 @@ done
 gcloud storage cp "$output/artifacts.tar" "$work/artifacts.tar" || exit 3
 archive_size=$(stat -c %s "$work/artifacts.tar")
 [[ $archive_size =~ ^[0-9]+$ ]] && [ "$archive_size" -le 1073741824 ] || { echo 'artifact archive exceeds 1 GiB' >&2; exit 3; }
-tar -xf "$work/artifacts.tar" -C "$out" || exit 3
+mkdir -p "$out/artifacts"
+tar -xf "$work/artifacts.tar" -C "$out/artifacts" --strip-components=1 || exit 3
 state=$(kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json) || exit 3
 failed_pods=$(jq -er '(.status.failed // 0) | select(type == "number" and . >= 0 and floor == .)' <<<"$state") || exit 3
 echo "Job failed pods: $failed_pods"

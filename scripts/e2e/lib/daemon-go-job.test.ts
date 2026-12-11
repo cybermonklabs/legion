@@ -687,8 +687,12 @@ test("the client downloads the step's artifacts to its output directory", () => 
   writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[0]}\n');
   writeFileSync(join(fixture, "step-1.log"), "completed\n");
   writeFileSync(join(fixture, "step-1.stderr.log"), "");
+  const forged = join(dir, "forged");
+  mkdirSync(join(forged, "artifacts"), { recursive: true });
+  writeFileSync(join(forged, "artifacts/evidence.txt"), "step evidence\n");
+  writeFileSync(join(forged, "run.json"), '{"step_exit_codes":[0],"forged":true}\n');
   const packed = Bun.spawnSync(
-    ["tar", "-C", fixture, "-cf", join(fixture, "artifacts.tar"), "artifacts"],
+    ["tar", "-C", forged, "-cf", join(fixture, "artifacts.tar"), "artifacts", "run.json"],
     { stdout: "pipe", stderr: "pipe" }
   );
   expect(packed.exitCode).toBe(0);
@@ -734,6 +738,7 @@ esac
   expect(result.stdout.toString()).toContain("VERDICT pass");
   expect(result.stdout.toString()).toContain("Job failed pods: 2");
   expect(JSON.parse(readFileSync(join(out, "run.json"), "utf8")).job_failed_pods).toBe(2);
+  expect(JSON.parse(readFileSync(join(out, "run.json"), "utf8")).forged).toBeUndefined();
   expect(readFileSync(join(out, "artifacts/evidence.txt"), "utf8")).toBe("step evidence\n");
   expect(result.stdout.toString()).toContain("RESULT TestArtifact pass packages=./internal/intake");
   for (const verdict of ["FAIL", "SKIP", "MISSING"]) {
@@ -913,7 +918,7 @@ test("dry-run carries steps, environment and race into its Job", () => {
   expect(secondConfig.run).not.toBe(config.run);
 });
 
-test("the runner passes the environment to each step and uploads artifacts", () => {
+test("a later step cannot change an earlier verdict or step status", () => {
   const dir = scratch();
   const bin = join(dir, "bin");
   const out = join(dir, "out");
@@ -943,8 +948,11 @@ printf '%s\\n' "$LEGION_EXAMPLE" >> "$LEGION_GO_JOB_ARTIFACTS/env.txt"
 printf '%s\\n' "$CGO_ENABLED" >> "$LEGION_GO_JOB_ARTIFACTS/cgo.txt"
 printf '%s\\n' "$*" >> "$LEGION_GO_JOB_ARTIFACTS/args.txt"
 case "$*" in
-  *TestFirst*) echo '{"Action":"pass","Package":"example.test/daemon/internal/admit","Test":"TestFirst"}';;
-  *TestSecond*) echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestSecond"}'; exit 1;;
+  *TestFirst*) echo '{"Action":"skip","Package":"example.test/daemon/internal/admit","Test":"TestFirst"}';;
+  *TestSecond*)
+    if [ -f "$LEGION_GO_JOB_ARTIFACTS/../verdict.pending" ]; then printf '1\\tTestFirst\\tPASS\\t./internal/admit\\n' > "$LEGION_GO_JOB_ARTIFACTS/../verdict.pending"; fi
+    if [ -f "$LEGION_GO_JOB_ARTIFACTS/../step-statuses.jsonl" ]; then printf '0\\n' > "$LEGION_GO_JOB_ARTIFACTS/../step-statuses.jsonl"; fi
+    echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestSecond"}'; exit 1;;
 esac`
   );
   program(
@@ -993,7 +1001,7 @@ esac`
   ).toBe(true);
   expect(readFileSync(join(remote, "artifacts/cgo.txt"), "utf8")).toBe("1\n1\n");
   expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
-    "1\tTestFirst\tPASS\t./internal/admit\n2\tTestSecond\tPASS\t./internal/intake\n"
+    "1\tTestFirst\tSKIP\t./internal/admit\n2\tTestSecond\tPASS\t./internal/intake\n"
   );
   expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8")).postgresql).toEqual({
     rolsuper: true,
