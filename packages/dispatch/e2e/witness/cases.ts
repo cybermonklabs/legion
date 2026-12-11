@@ -33,6 +33,11 @@
  *  sum, so a word typed and then undone is neither added nor deleted (`netChange`, `judge.ts`),
  *  and to each task box a step flips flipped (`WitnessStep.toggles`).
  *
+ *  The deliberate-delete report check (`witness c-report:<name>`, the two-process file) runs
+ *  `reportRuns`, whose own cases stand outside `witnessCases`: each holds a page's deliberate
+ *  delete, or its typing beside a Tab it takes in one catch-up, and the remote edit its structural
+ *  carry answers with a compensating delete or the alignment's fallback (`report-rows.ts`).
+ *
  *  `e2e/__tests__/witness-cases.test.ts` holds this table to the inventory, one line at a time,
  *  and each seed to the words, marks and box states its case names. */
 
@@ -45,7 +50,8 @@ export type WitnessClass =
   | "api-delete"
   | "tables"
   | "cell-producers"
-  | "list-kind-and-tab";
+  | "list-kind-and-tab"
+  | "deliberate-delete-reports";
 
 /** Who makes a step: page A, page B, or an agent's write through the API. */
 export type Writer = "A" | "B" | "api";
@@ -146,7 +152,36 @@ export type StepEdit =
   /** A paragraph of the step's added words inserted after the paragraph that reads `after`. */
   | { readonly kind: "paragraph-inserted"; readonly after: string }
   /** The whole document replaced by each corpus fixture of `with`, in order. */
-  | { readonly kind: "document-replaced"; readonly with: readonly string[] };
+  | { readonly kind: "document-replaced"; readonly with: readonly string[] }
+  /** `text`, which stood directly `edge` the text `quote`, taken out with Backspace, and nothing
+   *  else changed: the page's deliberate delete of characters inside a block it keeps. */
+  | {
+      readonly kind: "character-deleted";
+      readonly text: string;
+      readonly quote: string;
+      readonly edge: "before" | "after";
+    }
+  /** The item whose first paragraph reads `text`, a whole word, nested one level deeper, and
+   *  `typed` typed directly `edge` the first `quote` inside that text: before the Tab where
+   *  `typedFirst` holds, after it in the Tab's copy otherwise. One held step, so a page that takes
+   *  the writer's frames in one catch-up takes the Tab's copy and the typing in one transaction. */
+  | {
+      readonly kind: "item-sunk-typed";
+      readonly text: string;
+      readonly typed: string;
+      readonly quote: string;
+      readonly edge: "before" | "after";
+      readonly typedFirst: boolean;
+    }
+  /** The list item whose first paragraph reads `text`, or the table row holding a cell that reads
+   *  `text`, kept by the page as a node with its block id, as a copy of it keeps it; the tree
+   *  unchanged. */
+  | { readonly kind: "node-saved"; readonly text: string }
+  /** The node an earlier `node-saved` step of the same page kept for `text`, inserted with its
+   *  block id right after the item whose first paragraph reads `after`, or the row holding a cell
+   *  that reads `after`, as a paste of that kept copy, while no element of the tree holds that
+   *  block id; the tree otherwise unchanged. */
+  | { readonly kind: "saved-node-inserted"; readonly text: string; readonly after: string };
 
 /** A producer as the table knows it: whether it uses a page or an agent's API write, whether it
  *  requests a programmatic transaction, and the kinds of edit it targets. A schema-impossible
@@ -176,6 +211,7 @@ export const producers = {
   "drag-across-cells-backspace": { by: "page", makes: ["cells-cut"], programmatic: false },
   "emptied-paragraph-join": { by: "page", makes: ["paragraph-removed"], programmatic: false },
   "item-node-selection-delete": { by: "page", makes: ["item-removed"], programmatic: false },
+  "keyboard-backspace": { by: "page", makes: ["character-deleted"], programmatic: false },
   "keyboard-cut": { by: "page", makes: ["text-cut"], programmatic: false },
   "keyboard-enter": { by: "page", makes: ["enter"], programmatic: false },
   "keyboard-move-down": { by: "page", makes: ["item-moved"], programmatic: false },
@@ -183,6 +219,7 @@ export const producers = {
   "keyboard-redo": { by: "page", makes: ["typed", "item-removed"], programmatic: false },
   "keyboard-shift-tab": { by: "page", makes: ["item-lifted"], programmatic: false },
   "keyboard-tab": { by: "page", makes: ["item-sunk"], programmatic: false },
+  "keyboard-tab-type": { by: "page", makes: ["item-sunk-typed"], programmatic: false },
   "keyboard-type": { by: "page", makes: ["typed"], programmatic: false },
   "keyboard-undo": { by: "page", makes: ["untyped", "item-restored"], programmatic: false },
   "list-selection-delete": { by: "page", makes: ["list-removed"], programmatic: false },
@@ -191,7 +228,10 @@ export const producers = {
   "outliner-drag": { by: "page", makes: ["item-moved"], programmatic: false },
   "programmatic-delete": { by: "page", makes: ["paragraph-removed"], programmatic: true },
   "programmatic-list-order": { by: "page", makes: ["list-retyped"], programmatic: true },
+  "programmatic-paste-saved": { by: "page", makes: ["saved-node-inserted"], programmatic: true },
+  "programmatic-save-node": { by: "page", makes: ["node-saved"], programmatic: true },
   "programmatic-set-node-markup": { by: "page", makes: ["list-retyped"], programmatic: true },
+  "programmatic-sink-type": { by: "page", makes: ["item-sunk-typed"], programmatic: true },
   "programmatic-two-paragraphs": { by: "page", makes: ["cell-split"], programmatic: true },
   "table-node-selection-delete": { by: "page", makes: ["table-removed"], programmatic: false },
   "table-menu-delete-row": { by: "page", makes: ["row-removed"], programmatic: false },
@@ -1539,13 +1579,19 @@ const listScenarios: readonly Scenario[] = [
 /** The variants of lines 3 and 5. */
 const scenarios: readonly Scenario[] = [...tableScenarios, ...listScenarios];
 
-/** The cases of lines 1 to 5, the variants of lines 3 and 5 last. */
-export const witnessCases: readonly WitnessCase[] = [
+/** The cases of lines 1 to 5, in the table's order: the cases the witness began with, which the
+ *  one-process file runs in every order outside witness mode too (`oneProcessCiRuns`). */
+const lineCases: readonly WitnessCase[] = [
   ...listItemCases,
   ...apiDeleteCases,
   ...tableCases,
   ...cellCases,
   ...listKindCases,
+];
+
+/** The cases of lines 1 to 5, the variants of lines 3 and 5 last. */
+export const witnessCases: readonly WitnessCase[] = [
+  ...lineCases,
   ...scenarios.map((scenario) => scenario.case),
 ];
 
@@ -1683,10 +1729,8 @@ const deleteWholeList: WitnessStep = {
  *  deliberate delete of the whole container the case edits. A list item's shape is each block
  *  type as a checked item alone, and each kind of the item before a bullet list the API deletes
  *  from; the table's is the seed both the table and the cell cases share; a list's is the bullet
- *  list and the nested list. Each variant of lines 3 and 5 has each of its writers alone, the
- *  single-writer controls of the outliner's drag, its Alt-Shift moves and the API's move among
- *  them. */
-export const witnessControls: readonly WitnessCase[] = [
+ *  list and the nested list. */
+const lineControls: readonly WitnessCase[] = [
   ...listBlocks.flatMap((block) => {
     const shape = caseNamed(`L-checked-${block}-only`);
     return [...aloneControls(shape), ...itemDeleteControls(shape, "checked", block)];
@@ -1702,18 +1746,26 @@ export const witnessControls: readonly WitnessCase[] = [
   ...listKindCases.flatMap(aloneControls),
   control(caseNamed("K-tab"), "delete-list-whole", [deleteWholeList]),
   control(caseNamed("K-shift-tab"), "delete-list-whole", [deleteWholeList]),
+];
+
+/** Every control: those of lines 1 to 5, then each of every variant's writers alone, the
+ *  single-writer controls of the outliner's drag, its Alt-Shift moves and the API's move among
+ *  them. */
+export const witnessControls: readonly WitnessCase[] = [
+  ...lineControls,
   ...scenarios.flatMap((scenario) => aloneControls(scenario.case)),
 ];
 
 /** The controls the one-process file runs outside witness mode (`DISPATCH_E2E_WITNESS` unset):
- *  for each class, those of one shape, the seed the class's first control starts from. Witness
- *  mode runs every control. */
+ *  for each class, the controls of lines 1 to 5 of one shape, the seed the class's first control
+ *  starts from. No variant's control is among them: outside witness mode the variants run as
+ *  `oneProcessCiScenarios` names. Witness mode runs every control. */
 export const oneShapeControls: readonly WitnessCase[] = (() => {
   const shapes = new Map<WitnessClass, string>();
-  for (const control of witnessControls) {
+  for (const control of lineControls) {
     if (!shapes.has(control.className)) shapes.set(control.className, control.seed);
   }
-  return witnessControls.filter((control) => shapes.get(control.className) === control.seed);
+  return lineControls.filter((control) => shapes.get(control.className) === control.seed);
 })();
 
 /** The controls the two-process file runs outside witness mode: for each class, two of its one
@@ -1747,16 +1799,320 @@ export interface CaseOrder {
 /** The cases the two-process file runs outside witness mode, each in an order whose frames cross
  *  the relay between the two processes: one case with no measured loss from each class that has
  *  one (a cell producer, an API typing case, the drag over the header cells, a plain item holding
- *  an ordered list and a Tab in a list). The one-process rows run every case and guard each case's
- *  content, and the witness Jobs run every case in every order on two processes, so a run outside
- *  witness mode takes one case of each such class on two processes. */
+ *  an ordered list and a Tab in a list), then three cases whose run at `main` failed on two
+ *  processes (`mainResults`, `expectations.ts`), which this release fixes, each a fix of its own:
+ *
+ *  - `T-menu-delete-type both-local`: a page's header-row promotion beside KEPT typed in the row it
+ *    promotes, both rooms applying before either stores; `main` lost KEPT;
+ *  - `T-two-header-deletes both-local`: two pages' header-row promotions, both rooms applying
+ *    before either stores; `main` wrote AA1 and AA2, and a page of this release keeps one copy;
+ *  - `K-markdown-replace page-before-api`: the API's two replaces of the list on a, the first
+ *    appended while the page's typing reaches b's room, the page's carry held until both are;
+ *    `main` lost KEPT.
+ *
+ *  The one-process rows run every case of lines 1 to 5 and guard each case's content, and the
+ *  witness Jobs run every case in every order on two processes, so a run outside witness mode
+ *  takes one case of each such class and these fixes on two processes. */
 export const twoProcessCiCases: readonly CaseOrder[] = [
   { case: caseNamed("C-enter"), order: "a-first" },
   { case: caseNamed("A-plain-type-p2"), order: "api-while-held" },
   { case: caseNamed("T-drag-empty-type"), order: "a-first" },
   { case: caseNamed("L-plain-ordered-list-only"), order: "a-first" },
   { case: caseNamed("K-tab"), order: "a-first" },
+  { case: caseNamed("T-menu-delete-type"), order: "both-local" },
+  { case: caseNamed("T-two-header-deletes"), order: "both-local" },
+  { case: caseNamed("K-markdown-replace"), order: "page-before-api" },
 ];
+
+/** The variants the one-process file runs outside witness mode, each in one order, after every
+ *  case of lines 1 to 5 in every order (`oneProcessCiRuns`); witness mode runs every variant in
+ *  every order. Each catches a bug none of the others does:
+ *
+ *  - `K-undo-delete-retype a-first`: a page's deliberate delete of item 2, undone before a peer's
+ *    retype; a log that keeps the undone delete deletes the retyped copy of the item it restored;
+ *  - `K-redo-delete-retype a-first`: the same delete redone beside the retype; a log that misses
+ *    the Redo's delete keeps the peer's retyped copy of the item the page deleted again;
+ *  - `K-api-move api-while-held`: the API's move of the item the page types in; a carry that
+ *    answers only a page's move loses the typing beside an agent's;
+ *  - `T-menu-delete-type-strong a-first`: KEPT typed inside a strong run of the row a header-row
+ *    delete promotes; a carry that drops a run's marks leaves KEPT plain in the header;
+ *  - `K-tab-checked a-first`: a Tab of a checked item beside typing in it; a copy or a carry that
+ *    drops the box leaves the item unchecked. */
+export const oneProcessCiScenarios: readonly CaseOrder[] = [
+  { case: caseNamed("K-undo-delete-retype"), order: "a-first" },
+  { case: caseNamed("K-redo-delete-retype"), order: "a-first" },
+  { case: caseNamed("K-api-move"), order: "api-while-held" },
+  { case: caseNamed("T-menu-delete-type-strong"), order: "a-first" },
+  { case: caseNamed("K-tab-checked"), order: "a-first" },
+];
+
+/** Every case run the one-process file makes outside witness mode: each case of lines 1 to 5 in
+ *  each of its orders, in the table's order, then the variants of `oneProcessCiScenarios`. */
+export const oneProcessCiRuns: readonly CaseOrder[] = [
+  ...lineCases.flatMap((entry) => ordersOf(entry, 1).map((order) => ({ case: entry, order }))),
+  ...oneProcessCiScenarios,
+];
+
+/** The seed `witness-R-azb`: Intro, then a list whose second item reads `azb`. */
+const azbSeed: Seed = {
+  fixture: { boxes: [], marks: [], words: ["Intro", "RFIRST", "azb"] },
+  name: "witness-R-azb",
+};
+
+/** The second item of `witness-R-fallback`, 999 a's, and the q's the other page types after them:
+ *  with a K typed at its start the item is 1,000 characters, and the Tab's copy with the q's is
+ *  2,001, more than any band within the alignment's size bound aligns. */
+const FALLBACK_ITEM = "a".repeat(999);
+const FALLBACK_TYPED = "q".repeat(1_002);
+
+const fallbackSeed: Seed = {
+  fixture: { boxes: [], marks: [], words: ["Intro", "RFIRST", FALLBACK_ITEM] },
+  name: "witness-R-fallback",
+};
+
+/** The list of the report seeds once their second item is nested in RFIRST, reading `text`. */
+function nestedUnderFirst(text: string): ListShape {
+  return {
+    items: [item("RFIRST", null, { items: [item(text)], type: "bullet_list" })],
+    type: "bullet_list",
+  };
+}
+
+const deleteTheZ: WitnessStep = {
+  adds: ["ab"],
+  deletes: deleting(["azb"]),
+  does: "puts the caret right after the z of azb and presses Backspace: the page deletes the z on purpose",
+  edit: { edge: "after", kind: "character-deleted", quote: "a", text: "z" },
+  producers: ["keyboard-backspace"],
+  writer: "B",
+};
+
+const tabThenTypeZ: WitnessStep = {
+  adds: ["azb"],
+  deletes: deleting(["ab"]),
+  does: "presses Tab in the item ab, which writes the item's copy, then types a fresh z right after the copy's a",
+  edit: {
+    edge: "after",
+    kind: "item-sunk-typed",
+    quote: "a",
+    text: "ab",
+    typed: "z",
+    typedFirst: false,
+  },
+  producers: ["keyboard-tab-type"],
+  writer: "A",
+};
+
+const keepItemTwo: WitnessStep = {
+  adds: [],
+  deletes: deleting([]),
+  does: "keeps item 2, KTARGET, as a node with its block id, as a copy of it keeps it: a programmatic read of the page's own view",
+  edit: { kind: "node-saved", text: "KTARGET" },
+  producers: ["programmatic-save-node"],
+  writer: "A",
+};
+
+const pasteItemTwo: WitnessStep = {
+  adds: ["KTARGET"],
+  deletes: deleting([]),
+  does: "inserts the kept item 2 right after KFIRST, its block id kept, as a paste of the kept copy: a programmatic transaction of the page's own view",
+  edit: { after: "KFIRST", kind: "saved-node-inserted", text: "KTARGET" },
+  producers: ["programmatic-paste-saved"],
+  writer: "A",
+};
+
+const keepLastRow: WitnessStep = {
+  adds: [],
+  deletes: deleting([]),
+  does: "keeps the last body row, B1 | B2, as a node with its block id, as a copy of it keeps it: a programmatic read of the page's own view",
+  edit: { kind: "node-saved", text: "B1" },
+  producers: ["programmatic-save-node"],
+  writer: "A",
+};
+
+const pasteLastRow: WitnessStep = {
+  adds: ["B1", "B2"],
+  deletes: deleting([]),
+  does: "inserts the kept row right after the row of A1, its block id kept, as a paste of the kept copy: a programmatic transaction of the page's own view, since a clipboard paste of a row writes its cells' text and keeps no row",
+  edit: { after: "A1", kind: "saved-node-inserted", text: "B1" },
+  producers: ["programmatic-paste-saved"],
+  writer: "A",
+};
+
+const typeKAtTheStart: WitnessStep = {
+  adds: ["K"],
+  deletes: deleting([]),
+  does: "types K at the start of item 2's 999 a's",
+  edit: { edge: "before", kind: "typed", quote: FALLBACK_ITEM, text: "K" },
+  producers: ["keyboard-type"],
+  writer: "B",
+};
+
+const typeQsThenTab: WitnessStep = {
+  adds: [FALLBACK_TYPED],
+  deletes: deleting([]),
+  does: "appends 1,002 q's to item 2's 999 a's and nests the item under RFIRST, as Tab does, in one programmatic transaction of the page's own view, so its copy and the q's leave in one update",
+  edit: {
+    edge: "after",
+    kind: "item-sunk-typed",
+    quote: FALLBACK_ITEM,
+    text: FALLBACK_ITEM,
+    typed: FALLBACK_TYPED,
+    typedFirst: true,
+  },
+  producers: ["programmatic-sink-type"],
+  writer: "A",
+};
+
+/** What the compensating delete or the fallback of a report run reports, and the page that makes
+ *  it (`report-rows.ts`). */
+export interface ReportExpectation {
+  readonly writer: "A" | "B";
+  readonly case: "fresh-character" | "paste" | "alignment-fallback";
+  /** The seed's text of the list item, or of a cell of the row, whose block id the other
+   *  writer's held step gives a fresh element: the Tab's copy, or the paste. */
+  readonly element: string;
+  /** For a fallback: the characters of the whole element and of its target, in that order. */
+  readonly lengths?: readonly [number, number];
+}
+
+/** One row of the deliberate-delete report check: its name in the row's title
+ *  (`witness c-report:<name>`), its case, the one order it runs in on two processes, and what it
+ *  reports; none for a run whose carry deletes nothing through the log. */
+export interface ReportRun {
+  readonly name: string;
+  readonly case: WitnessCase;
+  readonly order: OrderId;
+  readonly report?: ReportExpectation;
+}
+
+/** A run of the report check whose case is its own: run on two processes in `order` alone, held to
+ *  `placement` there. */
+function reportRun(
+  name: string,
+  report: ReportExpectation,
+  spec: {
+    readonly id: string;
+    readonly line: 3 | 5;
+    readonly seed: Seed;
+    readonly before?: readonly WitnessStep[];
+    readonly steps: readonly WitnessStep[];
+    readonly order: OrderId;
+    readonly placement: PlacementExpectation;
+  }
+): ReportRun {
+  const orders = { oneProcess: [], twoProcesses: [spec.order] };
+  return {
+    case: {
+      ...(spec.before === undefined ? {} : { before: spec.before }),
+      className: "deliberate-delete-reports",
+      expected: "no loss",
+      fixture: spec.seed.fixture,
+      id: spec.id,
+      line: spec.line,
+      orders,
+      placement: inEveryOrder(orders, spec.placement),
+      seed: spec.seed.name,
+      steps: spec.steps,
+      uses: [],
+    },
+    name,
+    order: spec.order,
+    report,
+  };
+}
+
+const fallbackText = `K${FALLBACK_ITEM}${FALLBACK_TYPED}`;
+
+/** The runs of the deliberate-delete report check (`report-rows.ts`), each on two processes:
+ *
+ *  - `fresh-character`: B deletes the z of azb on purpose, and A, which took that delete, Tabs
+ *    the item and types a fresh z in its copy while B is offline; B takes the copy and the fresh z
+ *    in one catch-up frame of its reconnect, deletes the fresh z, and the item reads ab;
+ *  - `paste-list-item` and `paste-row`: A keeps item 2, or the last body row, with its block id; B
+ *    deletes it on purpose, A takes the delete and pastes its kept copy back; B deletes the paste;
+ *  - `alignment-fallback`: B, offline, types K at the start of 999 a's while A types 1,002 q's
+ *    after them and nests the item in one transaction; B takes both in one catch-up frame, and
+ *    its element of 1,000 characters and the copy's 2,001 take the fallback, which keeps the K at
+ *    the copy's start;
+ *  - `no-report-carry`: K-tab's carry of KEPT into A's copy, which deletes nothing through the log;
+ *  - `no-report-own-delete`: K-delete-last-item, a page's own deliberate delete of the last item.
+ *
+ *  The cases of the four that report stand outside `witnessCases`; the last two are cases of the
+ *  table. */
+export const reportRuns: readonly ReportRun[] = [
+  reportRun(
+    "fresh-character",
+    { case: "fresh-character", element: "azb", writer: "B" },
+    {
+      before: [deleteTheZ],
+      id: "R-fresh-character",
+      line: 5,
+      order: "b-offline",
+      placement: {
+        deleted: ["azb"],
+        item: "ab",
+        list: nestedUnderFirst("ab"),
+        words: [placed("ab")],
+      },
+      seed: azbSeed,
+      steps: [tabThenTypeZ],
+    }
+  ),
+  reportRun(
+    "paste-list-item",
+    { case: "paste", element: "KTARGET", writer: "B" },
+    {
+      before: [keepItemTwo, deleteTargetItem],
+      id: "R-paste-list-item",
+      line: 5,
+      order: "a-first",
+      placement: { ...withoutItemTwo(), deleted: ["KTARGET"] },
+      seed: bulletSeed,
+      steps: [pasteItemTwo],
+    }
+  ),
+  reportRun(
+    "paste-row",
+    { case: "paste", element: "B1", writer: "B" },
+    {
+      before: [keepLastRow, { ...menuDeleteLastRow, writer: "B" }],
+      id: "R-paste-row",
+      line: 3,
+      order: "a-first",
+      placement: { ...withoutLastRow(strongA1), deleted: ["B1", "B2"] },
+      seed: tableSeed,
+      steps: [pasteLastRow],
+    }
+  ),
+  reportRun(
+    "alignment-fallback",
+    {
+      case: "alignment-fallback",
+      element: FALLBACK_ITEM,
+      lengths: [FALLBACK_ITEM.length + 1, FALLBACK_ITEM.length + FALLBACK_TYPED.length],
+      writer: "B",
+    },
+    {
+      id: "R-alignment-fallback",
+      line: 5,
+      order: "b-offline",
+      placement: { item: "K", list: nestedUnderFirst(fallbackText), words: [placed(fallbackText)] },
+      seed: fallbackSeed,
+      steps: [typeQsThenTab, typeKAtTheStart],
+    }
+  ),
+  { case: caseNamed("K-tab"), name: "no-report-carry", order: "a-first" },
+  { case: caseNamed("K-delete-last-item"), name: "no-report-own-delete", order: "a-first" },
+];
+
+/** The report rows the two-process file runs outside witness mode, tracking on: the fresh
+ *  character, whose action is the case alone after a catch-up a carry must take in one
+ *  transaction, and the fallback, whose action also holds the two lengths. Witness mode runs every
+ *  report run, each that reports also with tracking off. */
+export const reportCiRuns: readonly ReportRun[] = reportRuns.filter(({ name }) =>
+  ["fresh-character", "alignment-fallback"].includes(name)
+);
 
 /** One real-stack control (`witness control:<id>`, `stack-controls.ts`): its seed, what that seed
  *  holds, the word each page types through its editor right after a word of the seed, and the

@@ -366,6 +366,15 @@ function siblingTexts(placed: Placed): string[] {
   return (placed.above.at(-1)?.content ?? []).map((item) => textOf(item.content?.[0]));
 }
 
+/** Whether `node` is the list item whose first paragraph's whole text is `text`, or a table row
+ *  holding a cell whose whole text is `text`: the node a kept copy names (`node-saved`). */
+export function itemOrRowReading(node: DocumentJSON, text: string): boolean {
+  if (node.type === "list_item") return textOf(node.content?.[0]) === text;
+  return (
+    Object.hasOwn(ROWS, node.type) && (node.content ?? []).some((cell) => textOf(cell) === text)
+  );
+}
+
 /** The box of a list item, `null` for a plain item. */
 function boxOf(node: DocumentJSON): boolean | null {
   const checked = node.attrs?.checked;
@@ -542,7 +551,8 @@ function editShapeShown(
         ? undefined
         : `the tree is not the one before with the box of ${edit.text} flipped: ${difference}`;
     }
-    case "untyped": {
+    case "untyped":
+    case "character-deleted": {
       const typed =
         edit.edge === "after" ? `${edit.quote}${edit.text}` : `${edit.text}${edit.quote}`;
       const had = expectationOf(before).words;
@@ -558,7 +568,66 @@ function editShapeShown(
       const difference = firstDifference(shapeOf(after, false), shapeOf(before, false));
       return difference === undefined
         ? undefined
-        : `the Undo changed the tree's blocks: ${difference}`;
+        : `${edit.kind === "untyped" ? "the Undo" : "the delete"} changed the tree's blocks: ${difference}`;
+    }
+    case "item-sunk-typed": {
+      const at = edit.text.indexOf(edit.quote);
+      if (at < 0) return `the step's text ${edit.text} holds no ${edit.quote}`;
+      const split = edit.edge === "after" ? at + edit.quote.length : at;
+      const reads = `${edit.text.slice(0, split)}${edit.typed}${edit.text.slice(split)}`;
+      const was = placedNodes(before).find(
+        ({ node }) => node.type === "list_item" && textOf(node.content?.[0]) === edit.text
+      );
+      const is = placedNodes(after).find(
+        ({ node }) => node.type === "list_item" && textOf(node.content?.[0]) === reads
+      );
+      if (was === undefined) return `the tree before holds no item reading ${edit.text}`;
+      if (is === undefined) return `no item reads ${reads}`;
+      const wantedDepth = was.above.filter((node) => node.type === "list_item").length + 1;
+      const depth = is.above.filter((node) => node.type === "list_item").length;
+      if (depth !== wantedDepth) {
+        return `the item reading ${reads} has ${depth} items above it where ${wantedDepth} were wanted`;
+      }
+      const wanted = expectationOf(before).words.map((token) =>
+        token === edit.text ? reads : token
+      );
+      const has = expectationOf(after).words;
+      return JSON.stringify(has) === JSON.stringify(wanted)
+        ? undefined
+        : `the tree reads ${has.join(" ")} where ${wanted.join(" ")} was wanted`;
+    }
+    case "node-saved": {
+      if (!placedNodes(before).some(({ node }) => itemOrRowReading(node, edit.text))) {
+        return `the tree before holds no list item or row reading ${edit.text}`;
+      }
+      const difference = firstDifference(shapeOf(after), shapeOf(before));
+      return difference === undefined
+        ? undefined
+        : `keeping a copy changed the tree: ${difference}`;
+    }
+    case "saved-node-inserted": {
+      const pasted = placedNodes(after).filter(({ node }) => itemOrRowReading(node, edit.text));
+      const [only] = pasted;
+      if (only === undefined || pasted.length > 1) {
+        return `the tree holds ${pasted.length} items or rows reading ${edit.text} where one was wanted`;
+      }
+      const siblings = only.above.at(-1)?.content ?? [];
+      const previous = siblings[siblings.indexOf(only.node) - 1];
+      if (
+        previous === undefined ||
+        previous.type !== only.node.type ||
+        !itemOrRowReading(previous, edit.after)
+      ) {
+        return `the ${only.node.type} reading ${edit.text} does not stand right after the one reading ${edit.after}`;
+      }
+      const rest = withoutFirst(after, (node) => node === only.node);
+      const difference =
+        rest === undefined
+          ? "the pasted node is not in the tree"
+          : firstDifference(shapeOf(rest), shapeOf(before));
+      return difference === undefined
+        ? undefined
+        : `the tree less the pasted ${only.node.type} is not the one before: ${difference}`;
     }
     case "item-restored": {
       const reading = (tree: DocumentJSON) =>

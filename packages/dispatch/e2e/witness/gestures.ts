@@ -311,6 +311,138 @@ async function listOrderTransaction(input: Input): Promise<void> {
   }, text);
 }
 
+/** The page's own copy of the list item, or the table row, its edit names: the node as the page's
+ *  view holds it, block id included, kept on the page (`__witnessSaved`) for the step that pastes
+ *  it back. A programmatic read of the live view pageTree keeps: no command of the page keeps a
+ *  node with its block id. */
+async function saveNode(input: Input): Promise<void> {
+  const { text } = editOf(input.step, "node-saved");
+  await pageOf(input.place).evaluate((reading) => {
+    const view = window.__unreadCaretView as unknown as EditorView | undefined;
+    if (view === undefined) throw new Error("the writer page holds no document view");
+    const reads = (node: ProseMirrorNode): boolean => {
+      if (node.type.name === "list_item") return node.firstChild?.textContent === reading;
+      if (node.type.name !== "table_row") return false;
+      let held = false;
+      node.forEach((cell) => {
+        held ||= cell.textContent === reading;
+      });
+      return held;
+    };
+    let saved: unknown;
+    view.state.doc.descendants((node) => {
+      if (saved === undefined && reads(node)) saved = node.toJSON();
+      return saved === undefined;
+    });
+    if (saved === undefined) throw new Error(`no list item or body row reads ${reading}`);
+    const page = window as unknown as { __witnessSaved?: Record<string, unknown> };
+    page.__witnessSaved = { ...page.__witnessSaved, [reading]: saved };
+  }, text);
+}
+
+/** The node `saveNode` kept for its edit's text, inserted right after its anchor in one
+ *  transaction of the page's own view, as a paste of the kept copy. It refuses where an element
+ *  still holds the node's block id, since the page would then give the paste a fresh one, and
+ *  where the inserted node did not keep it. */
+async function pasteSaved(input: Input): Promise<void> {
+  const { after, text } = editOf(input.step, "saved-node-inserted");
+  await pageOf(input.place).evaluate(
+    ({ anchor, reading }) => {
+      const view = window.__unreadCaretView as unknown as EditorView | undefined;
+      if (view === undefined) throw new Error("the writer page holds no document view");
+      const page = window as unknown as { __witnessSaved?: Record<string, unknown> };
+      const kept = page.__witnessSaved?.[reading];
+      if (kept === undefined) throw new Error(`the page kept no node reading ${reading}`);
+      const node = view.state.schema.nodeFromJSON(kept);
+      const id: unknown = node.attrs.blockId;
+      if (typeof id !== "string" || id === "") {
+        throw new Error(`the kept node reading ${reading} carries no block id`);
+      }
+      const holders = (): number => {
+        let count = 0;
+        view.state.doc.descendants((child) => {
+          if (child.attrs.blockId === id) count += 1;
+          return true;
+        });
+        return count;
+      };
+      if (holders() > 0) {
+        throw new Error(`an element still holds ${id}, so the page would give a paste a fresh id`);
+      }
+      const anchors = (child: ProseMirrorNode): boolean => {
+        if (child.type !== node.type) return false;
+        if (child.type.name === "list_item") return child.firstChild?.textContent === anchor;
+        let held = false;
+        child.forEach((cell) => {
+          held ||= cell.textContent === anchor;
+        });
+        return held;
+      };
+      let at = -1;
+      view.state.doc.descendants((child, pos) => {
+        if (at < 0 && anchors(child)) at = pos + child.nodeSize;
+        return at < 0;
+      });
+      if (at < 0) throw new Error(`no ${node.type.name} reads ${anchor}`);
+      view.dispatch(view.state.tr.insert(at, node));
+      const held = holders();
+      if (held !== 1) {
+        throw new Error(`the paste of ${reading} left ${held} element(s) holding ${id}, not one`);
+      }
+    },
+    { anchor: after, reading: text }
+  );
+}
+
+/** The edit's text typed beside its quote in the item whose first paragraph reads that text, and
+ *  the item nested at the end of the item before it, in a list of its own list's type made with no
+ *  attributes of its own, as Tab nests it (`sinkListItem`): one transaction of the page's own view,
+ *  so one update carries the item's copy and the typing together, where a person's keys leave an
+ *  update for each. */
+async function sinkAndType(input: Input): Promise<void> {
+  const edit = editOf(input.step, "item-sunk-typed");
+  await pageOf(input.place).evaluate(({ edge, quote, text, typed }) => {
+    const view = window.__unreadCaretView as unknown as EditorView | undefined;
+    if (view === undefined) throw new Error("the writer page holds no document view");
+    let listPos = -1;
+    let index = -1;
+    view.state.doc.descendants((node, pos) => {
+      if (listPos >= 0) return false;
+      if (node.type.name !== "bullet_list" && node.type.name !== "ordered_list") return true;
+      node.forEach((child, _offset, at) => {
+        if (index < 0 && child.firstChild?.textContent === text) index = at;
+      });
+      if (index >= 0) listPos = pos;
+      return listPos < 0;
+    });
+    if (listPos < 0) throw new Error(`no list item reads ${text}`);
+    if (index === 0) throw new Error(`the item reading ${text} has no item before it to nest in`);
+    const quoted = text.indexOf(quote);
+    if (quoted < 0) throw new Error(`${text} holds no ${quote}`);
+    const { tr } = view.state;
+    const before = tr.doc.nodeAt(listPos);
+    if (before === null) throw new Error(`no list stands at ${listPos}`);
+    let itemPos = listPos + 1;
+    for (let child = 0; child < index; child += 1) itemPos += before.child(child).nodeSize;
+    // Past the item's and its paragraph's opening tokens, to the quote's edge.
+    tr.insertText(typed, itemPos + 2 + quoted + (edge === "after" ? quote.length : 0));
+    const list = tr.doc.nodeAt(listPos);
+    if (list === null) throw new Error(`no list stands at ${listPos} once the text is typed`);
+    const previous = list.child(index - 1);
+    const item = list.child(index);
+    const last = previous.lastChild;
+    const nested =
+      last !== null && last.type === list.type
+        ? previous.content.replaceChild(
+            previous.childCount - 1,
+            last.copy(last.content.addToEnd(item))
+          )
+        : previous.content.addToEnd(list.type.create(null, item));
+    tr.replaceWith(itemPos - previous.nodeSize, itemPos + item.nodeSize, previous.copy(nested));
+    view.dispatch(tr);
+  }, edit);
+}
+
 /** For each type of the edit in turn, the document's text and token read on the API's process,
  *  that text written back with only the list's markers changed (`withListMarkers`) and the token as
  *  the write's precondition, and the stored list read back, which must be of that type. The
@@ -487,6 +619,15 @@ const gestures: Readonly<Record<ProducerName, Gesture>> = {
     await selectNode(page, text, 2);
     await page.keyboard.press("Delete");
   },
+  "keyboard-backspace": async ({ place, step }) => {
+    const { edge, quote, text } = editOf(step, "character-deleted");
+    const page = pageOf(place);
+    // The caret right after `text`: after the quote and the text where the text follows the
+    // quote, before the quote where the text stands before it.
+    if (edge === "after") await placeCaret(page, "after", `${quote}${text}`);
+    else await placeCaret(page, "before", quote);
+    for (let left = text.length; left > 0; left -= 1) await page.keyboard.press("Backspace");
+  },
   "keyboard-cut": async ({ place, step }) => {
     const { text } = editOf(step, "text-cut");
     const page = pageOf(place);
@@ -515,6 +656,18 @@ const gestures: Readonly<Record<ProducerName, Gesture>> = {
     const page = pageOf(place);
     await placeCaret(page, "before", text);
     await page.keyboard.press("Tab");
+  },
+  "keyboard-tab-type": async ({ place, step }) => {
+    const { edge, quote, text, typed, typedFirst } = editOf(step, "item-sunk-typed");
+    const page = pageOf(place);
+    const type = async () => {
+      await placeCaret(page, edge, quote);
+      await page.keyboard.type(typed);
+    };
+    if (typedFirst) await type();
+    await placeCaret(page, "before", text);
+    await page.keyboard.press("Tab");
+    if (!typedFirst) await type();
   },
   "keyboard-type": async ({ place, step }) => {
     const { edge, quote, text } = editOf(step, "typed");
@@ -549,7 +702,10 @@ const gestures: Readonly<Record<ProducerName, Gesture>> = {
   },
   "programmatic-delete": transaction,
   "programmatic-list-order": listOrderTransaction,
+  "programmatic-paste-saved": pasteSaved,
+  "programmatic-save-node": saveNode,
   "programmatic-set-node-markup": transaction,
+  "programmatic-sink-type": sinkAndType,
   "programmatic-two-paragraphs": async ({ place, step }) => {
     editOf(step, "cell-split");
     const rule = await cellContentRule(pageOf(place));

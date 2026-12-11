@@ -5,6 +5,8 @@
 import { harnessProcessCount } from "./harness-processes";
 import { test } from "./test";
 import {
+  type CaseOrder,
+  oneProcessCiRuns,
   oneShapeControls,
   ordersOf,
   realStackControls,
@@ -34,17 +36,20 @@ for (const control of witnessMode ? witnessControls : oneShapeControls) {
   });
 }
 
-for (const witnessCase of witnessCases) {
-  for (const order of ordersOf(witnessCase, 1)) {
-    // SLOW(>=2s): two live writer contexts, ordered held frames, settlement, re-check and reloads.
-    test(witnessTitle(witnessCase, order, 1), async ({ browser }, testInfo) => {
-      test.setTimeout(witnessTimeout);
-      test.skip(harnessProcessCount !== 1, "this file measures one Dispatch process");
-      test.fixme(
-        !witnessMode && knownLoss.has(witnessCase.id),
-        knownLoss.get(witnessCase.id) ?? ""
-      );
-      await witnessRow({ browser, testInfo }, witnessCase, order, 1);
-    });
-  }
+// Outside witness mode this file runs every case of lines 1 to 5 in every order and a few
+// variants in one order each (`oneProcessCiRuns`); witness mode runs every case in every order.
+const caseRuns: readonly CaseOrder[] = witnessMode
+  ? witnessCases.flatMap((witnessCase) =>
+      ordersOf(witnessCase, 1).map((order) => ({ case: witnessCase, order }))
+    )
+  : oneProcessCiRuns;
+
+for (const { case: witnessCase, order } of caseRuns) {
+  // SLOW(>=2s): two live writer contexts, ordered held frames, settlement, re-check and reloads.
+  test(witnessTitle(witnessCase, order, 1), async ({ browser }, testInfo) => {
+    test.setTimeout(witnessTimeout);
+    test.skip(harnessProcessCount !== 1, "this file measures one Dispatch process");
+    test.fixme(!witnessMode && knownLoss.has(witnessCase.id), knownLoss.get(witnessCase.id) ?? "");
+    await witnessRow({ browser, testInfo }, witnessCase, order, 1);
+  });
 }

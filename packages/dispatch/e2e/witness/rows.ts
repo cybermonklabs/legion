@@ -12,10 +12,10 @@ import { keptRetypeIdFailures } from "./control-ids";
 import { crossBuildRun, mergeBaseMode, resultFailures, rowExpectation } from "./expectations";
 import { prepareSteps } from "./gestures";
 import type { SurfaceRead } from "./judge";
-import { placementOf } from "./placement";
+import { type PlacementExpectation, placementOf } from "./placement";
 import type { PageRead, WitnessRecord } from "./record";
 import { runWitness } from "./run";
-import { rollbackTopologyOf, type TopologyName, topologyOf } from "./run-plan";
+import { type PreparedRun, rollbackTopologyOf, type TopologyName, topologyOf } from "./run-plan";
 import { markdownTree } from "./surfaces";
 
 export const witnessMode = process.env.DISPATCH_E2E_WITNESS === "1" || mergeBaseMode;
@@ -31,7 +31,10 @@ export const witnessTimeout = 180_000;
  *  each room's observer, whose tree the record does not keep (it keeps the observer's frames), and
  *  a writer's page is read only once reloaded, so neither a room nor a page before its reload is
  *  here. Each distinct Markdown is parsed once, within `deadline`. */
-async function recordedSurfaces(record: WitnessRecord, deadline: number): Promise<SurfaceRead[]> {
+export async function recordedSurfaces(
+  record: WitnessRecord,
+  deadline: number
+): Promise<SurfaceRead[]> {
   const parsed = new Map<string, Promise<DocumentJSON>>();
   const fromMarkdown = async (
     name: string,
@@ -68,13 +71,31 @@ async function recordedSurfaces(record: WitnessRecord, deadline: number): Promis
   return Promise.all(reads);
 }
 
+/** Each way a surface of `surfaces` misplaces what `placement` names (`placementOf`), as
+ *  `<surface>: <kind>: <detail>`, and each surface with no tree to read. */
+export function misplacedOn(
+  surfaces: readonly SurfaceRead[],
+  placement: PlacementExpectation
+): string[] {
+  return surfaces.flatMap(({ name, refused, tree }) =>
+    tree === undefined
+      ? [`${name}: no tree to read (${refused ?? "none recorded"})`]
+      : placementOf(tree, placement).map(({ detail, kind }) => `${name}: ${kind}: ${detail}`)
+  );
+}
+
+/** Runs `witnessCase` in `order` on `processes` processes in `variant`'s placement and holds its
+ *  record to the row's class (`rowExpectation`) and placement; answers the record. `around` wraps
+ *  the prepared steps before the run, as the report check's rows watch each writer page through
+ *  its steps (`report-rows.ts`). */
 export async function witnessRow(
   fixtures: { readonly browser: Browser; readonly testInfo: TestInfo },
   witnessCase: WitnessCase,
   order: OrderId,
   processes: 1 | 2,
-  variant: TopologyName | "rollback" = "default"
-): Promise<void> {
+  variant: TopologyName | "rollback" = "default",
+  around: (prepared: PreparedRun) => PreparedRun = (prepared) => prepared
+): Promise<WitnessRecord> {
   const rowStartedAt = Date.now();
   const name = variant === "rollback" ? rollbackTopologyOf(witnessCase) : variant;
   const prepared = await prepareSteps(
@@ -95,7 +116,14 @@ export async function witnessRow(
   });
   const record = await runWitness(
     { ...fixtures, rowStartedAt },
-    { ...prepared, case: actual, expectation, order, rollback: variant === "rollback", topology }
+    {
+      ...around(prepared),
+      case: actual,
+      expectation,
+      order,
+      rollback: variant === "rollback",
+      topology,
+    }
   );
   const failures = resultFailures(expectation, record.judgement);
   expect(failures, JSON.stringify(record.judgement)).toEqual([]);
@@ -110,7 +138,7 @@ export async function witnessRow(
   }
   if (!mergeBaseMode) expect(keptRetypeIdFailures(record)).toEqual([]);
   const placement = expectation.placement;
-  if (placement === undefined) return;
+  if (placement === undefined) return record;
   const budget = fixtures.testInfo.timeout > 0 ? fixtures.testInfo.timeout : 600_000;
   const surfaces = await recordedSurfaces(record, rowStartedAt + budget);
   if (record.rollback !== undefined) {
@@ -126,10 +154,9 @@ export async function witnessRow(
     );
     surfaces.push(...reads.map((read) => ({ ...read, name: `rollback:${read.name}` })));
   }
-  const misplaced = surfaces.flatMap(({ name, refused, tree }) =>
-    tree === undefined
-      ? [`${name}: no tree to read (${refused ?? "none recorded"})`]
-      : placementOf(tree, placement).map(({ detail, kind }) => `${name}: ${kind}: ${detail}`)
-  );
-  expect(misplaced, `where ${witnessCase.id} ${order} leaves its text`).toEqual([]);
+  expect(
+    misplacedOn(surfaces, placement),
+    `where ${witnessCase.id} ${order} leaves its text`
+  ).toEqual([]);
+  return record;
 }

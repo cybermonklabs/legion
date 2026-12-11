@@ -568,10 +568,27 @@ It exits 1 when any record holds an error.
 `concurrent-witness.multiprocess.e2e.ts` runs it with two processes only under `DISPATCH_E2E_PROCESSES=2`, and only in a run that names it with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1` or in witness mode (`DISPATCH_E2E_WITNESS=1`), so CI runs it in the full browser lane's multiprocess-witness job and in no other two-process run.
 The existing spec suffix patterns, e2e TypeScript include and Bazel `:e2e_data` include both files without per-file registration.
 Neither file takes `@pr`.
-Outside witness mode, the one-process file's negative controls use one seed shape per class (`oneShapeControls`).
-The two-process file runs, outside witness mode, the two real-stack controls, two controls of each class's one shape, its first writer alone and its delete of the whole container (`twoProcessCiControls`), and one case with no measured loss from each class that has one, in an order whose frames cross the relay between the processes (`twoProcessCiCases`).
-The one-process rows guard each case's content, and the witness collection below runs every case in every order on two processes.
-Witness mode runs every control, and every case in every order, in both files.
+Outside witness mode, the one-process file keeps every original case array and every order in their original order: the list-item, API-delete, table, cell-producer and list-kind cases.
+It then runs only the five new scenario/order pairs in `oneProcessCiScenarios` (`witness/cases.ts`).
+Its negative controls use one seed shape per original class (`oneShapeControls`), without adding the variants' single-writer controls.
+The two-process file keeps its two real-stack controls, two controls of each original class's one shape (`twoProcessCiControls`), and its five original case/order pairs in order (`twoProcessCiCases`).
+It adds three measured fixes across the relay and two production-reporter rows.
+The selection is explicit and bounded; it is not the full scenario/order matrix.
+Witness mode still runs every control and every case in every applicable order and topology, plus all ten reporter rows where the fixture is available.
+
+| New default-CI row | Why this row |
+| --- | --- |
+| One process: `K-undo-delete-retype a-first` | Undo must clear the logged item delete before a peer retypes it; the item stays once |
+| One process: `K-redo-delete-retype a-first` | Redo must log the item delete again and remove the peer's retyped copy |
+| One process: `K-api-move api-while-held` | Carry beside an agent's move, not only a page's move |
+| One process: `T-menu-delete-type-strong a-first` | Typed text inside a strong run stays strong through header promotion |
+| One process: `K-tab-checked a-first` | A checked task keeps its box through the Tab's copy |
+| Two processes: `T-menu-delete-type both-local` | Typed text survives page promotion when both rooms apply before storage |
+| Two processes: `T-two-header-deletes both-local` | Concurrent page promotions keep one copy, not `AA1` and `AA2` |
+| Two processes: `K-markdown-replace page-before-api` | Both API replaces precede the page's carry; the typing still survives |
+| Two processes: `c-report:fresh-character` | The production delete report crosses the real SDK and receiver with case-only context |
+| Two processes: `c-report:alignment-fallback` | The production fallback report sends whole-element and target lengths once |
+
 Each content-measuring row asserts its classified result after attaching its record.
 With this release's writers, that is no loss, or exactly the word its order deletes on purpose.
 Cross-build limit rows assert the losses described below; merge-base rows use main's classification.
@@ -749,9 +766,11 @@ DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_PROCESSES=
 Set `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` to the build's source and
 `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the harness commit in every Job.
 `webDistOf("a")` honours `DISPATCH_E2E_SERVER_WEB_DIST`, so records name the dist actually served.
-The full witness inventory is 383 rows on one process, 658 on two of one build, and 766 across
+The preservation witness inventory is 383 rows on one process, 658 on two of one build, and 766 across
 builds: the latter adds 108 rollback rows. Two-process variants add 194 rows to the 464 defaults.
 Observer/store-gate controls are included in those totals and must pass before collection.
+The two-process file also defines ten reporter rows in witness mode, described below.
+They skip with an explicit restriction in cross-build and merge-base collections; they do not change the preservation inventory's orders or topologies.
 
 Every ordinary control asserts no loss and that deliberately deleted words stay gone.
 Move controls also assert the item's order/nesting through placement. Retype controls compare
@@ -801,6 +820,164 @@ bun e2e/witness/report.ts --records e2e/test-results/witness-head --out <dir> --
 
 Preservation assertions alone may make a baseline run exit nonzero.
 Keep that exit status and every corresponding loss record; any missing record or other error prevents the witness check from passing.
+
+### The production deliberate-delete reporter
+
+`witness/report-rows.ts` reuses `prepareSteps` and `runWitness`.
+It watches the original live pages through wrappers around `PreparedStep.run`; it creates no model editor or mock SDK.
+The pages run production `createEditor` → `createDeliberateDeleteReporter` → `rumMark` → the real Datadog SDK → Dispatch's `/api/v2/rum/forward` → the loopback receiver.
+`deliberate-delete-report.json` attaches the retained actions with their full contexts, the observed SDK forward batches and answers, page warnings, Yjs identities, and delete-to-delivery times.
+The witness record alongside it holds the source/harness/serving commits, transport frames, final stored tree, Markdown and reloaded/fresh readers.
+The Job name and uploaded results are supplied by the caller, not invented by the row.
+
+The positive rows require `type=action`, `action.type=custom`, and `action.target.name=dispatch.editor.deliberate-delete`.
+Their whole context must deep-equal `{case,web_build}`, or `{case,element_length,target_length,web_build}` for a fallback.
+`web_build` comes independently from `entryChunkOf(webDistOf(the reporting page's process))`.
+The action must contain none of the recorded document block IDs or distinctive document words.
+Exact context equality also rejects a leaked character or item-ID field.
+Counts are per compensating delete of the pasted element, not per descendant.
+
+| Exact row title after `witness ` | What it checks |
+| --- | --- |
+| `c-report:fresh-character` | B deletes z from azb; A sees ab, Tabs and types a fresh A-owned z in the copy; B takes the copy and fresh z together and deletes that z; final nested item is ab |
+| `c-report:paste-list-item` | A saves KTARGET with its item block ID, takes B's intentional delete, then reinserts the saved item with that ID and a fresh Yjs element; B deletes the stale paste once |
+| `c-report:paste-row` | The same for the last body row B1/B2, not a header promotion; the final table retains only the header and A1/A2 |
+| `c-report:alignment-fallback` | B's K+999a element against A's 999a+1002q copy, made in one programmatic transaction, takes the fallback once with lengths 1000/2001; final text is exactly K+999a+1002q |
+| Each of those four with ` @tracking-off` | Identical document and transport assertions after the SDK's real consent is set to not-granted; no action after the flush boundary |
+| `c-report:no-report-carry` | Normal K-tab carry keeps KTARGETKEPT in the nested item and sends no deliberate-delete action |
+| `c-report:no-report-own-delete` | A's own deliberate KLAST deletion stays deleted and sends no deliberate-delete action |
+
+The saved item and saved row producers, and the fallback's one-transaction append-and-nest producer (`programmatic-sink-type`), are explicitly **programmatic**.
+The saved item and saved row producers save the live node JSON before deletion, refuse to paste while its logical ID is still present, and insert through the mounted view's own schema and transaction.
+A normal table clipboard paste drops the row wrapper, so it cannot prove preservation of the row ID.
+A person's 1,002 keystrokes leave as many updates, so the fallback row's copy and typing would reach B's carry in pieces; one transaction of A's mounted view makes the one remote transaction with one element that the fallback needs.
+The azb and fallback rows use the existing `b-offline` reconnect schedule, not a fabricated SyncStep2.
+Their frame checks require the first incoming frame that holds any of the other writer's held step to hold all of it, including its fresh copy.
+That frame may be the room's broadcast update on the reconnected connection or the reconnect's SyncStep2: the carry accepts either merged delivery, as `packages/proof-editor/tests/structural-carry.test.ts` case 8 does.
+The azb check also identifies the fresh A-owned z and B's outgoing deletion of its exact Yjs item.
+Each deliberate-delete-to-remote-delivery interval must be below 60000 ms.
+The generic word judge may call the removed fresh z a loss; these rows assert the stated limitation and exact placement instead of calling `witnessRow`'s generic no-loss assertion or adding a known loss.
+
+The rows require two same-build processes, dev sign-in, and the harness's RUM fixture.
+They explicitly skip under OIDC, with `DISPATCH_E2E_BINARY_B`, with a separate B web dist, or in merge-base mode.
+A same-build run missing the fixture fails while waiting for the real SDK's issue route view and Alice/Bob user; it does not pass with an empty receiver.
+Consent-off is SDK consent, not production `rumTracking() === false`: that function checks loading and login.
+The existing page-code unit tests retain the separate disabled-reporter no-context/no-reporting assertions for both deletes and fallback contexts.
+
+The driver's real writer reload is the page-exit flush boundary.
+No synthetic `PageTransitionEvent` is used: SDK 7.19.0 ignores an untrusted one.
+Listeners are installed before edits; receiver reads wait until all writer contexts are closed and the proxy/receiver have stayed quiet for 6000 ms, longer than Dispatch's 5-second intake timeout.
+An immediate empty GET is not the tracking-off oracle.
+
+The two new corpus seeds are `witness-R-azb.md` and `witness-R-fallback.md`.
+Regenerate the shared fixtures in a build Job before running the tests; never hand-edit `fixtures.json`.
+From the repository root, then `packages/dispatch`, respectively:
+
+```bash
+(cd packages/envoy/internal/dispatch/pmdoc/gen && bun run gen && bun run check)
+```
+
+```bash
+# From packages/dispatch, with contracts and web/dist already built.
+DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/all e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:'
+# Each positive row alone; replace fresh-character by paste-list-item, paste-row or alignment-fallback.
+DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/fresh-on e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character$'
+# Each consent-off row alone, with the same four row-name choices.
+DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/fresh-off e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character @tracking-off$'
+# Both no-report paths.
+DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/no-report e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:no-report-'
+```
+
+#### Reporter negative controls
+
+Run each mutation in a **fresh disposable source checkout** in a build Job, from the repository root, after its unmodified counterpart passes.
+Each control below mutates production code or the real SDK consent path; the validator unit tests are not substitutes for these browser controls.
+Build the mutated web bundle before the browser command.
+Keep the failed run's output and attachments, then discard that checkout rather than reusing its mutated bundle.
+
+Remove the production report call.
+The fresh-character positive row must fail its receiver action-count assertion.
+
+```bash
+patch -p1 <<'PATCH'
+--- a/packages/dispatch/web/src/lib/deliberate-delete-report.ts
++++ b/packages/dispatch/web/src/lib/deliberate-delete-report.ts
+@@ -34,3 +34,3 @@
+       // Recheck before allocating even if the caller already checked `enabled()`.
+       if (!rumTracking()) return;
+-      rumMark(DELIBERATE_DELETE_MARK, buildContext(...report));
++      void report;
+PATCH
+(cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-removed e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character$')
+```
+
+Leak the deleted character's text into the real action.
+The same positive row must fail its exact-context/no-content assertion.
+For an independent block-ID leak, replace the added `text: "z"` expression in this patch with `block_id: document.querySelector(".ProseMirror li[data-block-id]")?.getAttribute("data-block-id")`; that reads a real item's ID from the mounted document.
+
+```bash
+patch -p1 <<'PATCH'
+--- a/packages/dispatch/web/src/lib/deliberate-delete-report.ts
++++ b/packages/dispatch/web/src/lib/deliberate-delete-report.ts
+@@ -34,3 +34,3 @@
+       // Recheck before allocating even if the caller already checked `enabled()`.
+       if (!rumTracking()) return;
+-      rumMark(DELIBERATE_DELETE_MARK, buildContext(...report));
++      rumMark(DELIBERATE_DELETE_MARK, Object.assign(buildContext(...report), { text: "z" }));
+PATCH
+(cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-leak e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character$')
+```
+
+Send while the row has withdrawn consent.
+Removing the reporter's tracking check alone cannot do this: `rumTracking()` remains true, but SDK consent rejects the action.
+This control deliberately breaks the SDK-consent safeguard at the production send boundary: it grants consent again and sends once the real SDK has a renewed session.
+It fabricates no RUM event and posts nothing directly to the receiver.
+The fresh-character consent-off row must fail its no-action assertion, not its initial consent precondition.
+
+```bash
+patch -p1 <<'PATCH'
+--- a/packages/dispatch/web/src/lib/rum.ts
++++ b/packages/dispatch/web/src/lib/rum.ts
+@@ -199,2 +199,17 @@
+   if (!rumTracking() || view === undefined) return;
++  if (name === "dispatch.editor.deliberate-delete" && sdk !== undefined) {
++    const current = sdk;
++    current.setTrackingConsent("granted");
++    let left = 100;
++    const send = () => {
++      if (current.getInternalContext() !== undefined) {
++        current.addAction(name, context);
++      } else {
++        left -= 1;
++        if (left > 0) setTimeout(send, 20);
++      }
++    };
++    setTimeout(send, 20);
++    return;
++  }
+   if (sdk !== undefined) sdk.addAction(name, context);
+PATCH
+(cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-consent e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character @tracking-off$')
+```
+
+Allocate the context before the production reporter's tracking check, without sending while disabled.
+This builds both delete contexts and the fallback context containing its two lengths.
+The real page-code off-path unit assertion must fail; a browser's empty receiver cannot observe an allocation.
+The unit's eager-context validator row remains useful, but this command changes the actual reporter too.
+
+```bash
+patch -p1 <<'PATCH'
+--- a/packages/dispatch/web/src/lib/deliberate-delete-report.ts
++++ b/packages/dispatch/web/src/lib/deliberate-delete-report.ts
+@@ -34,3 +34,4 @@
+       // Recheck before allocating even if the caller already checked `enabled()`.
++      const context = buildContext(...report);
+       if (!rumTracking()) return;
+-      rumMark(DELIBERATE_DELETE_MARK, buildContext(...report));
++      rumMark(DELIBERATE_DELETE_MARK, context);
+PATCH
+(cd packages/dispatch && bun run test:web web/src/lib/deliberate-delete-report.test.ts -t 'with tracking off, the reporter checks tracking first')
+```
 
 ## The task-comment drawing rows
 
