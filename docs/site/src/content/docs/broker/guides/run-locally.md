@@ -405,7 +405,7 @@ The path is this run's `$DEV_BROKER_DIR/memory-secrets.json`. This create ran in
 the session registered above, so its reread was not signed by a session of the stack and the line
 says `rereading`; the line it printed after (`...`) says the broker's view was not checked, and
 why. Inside that session the reread is signed and the line says `serving`. Every form, in order,
-runs against a real broker on the memory store, AWS's and 1Password's in `cmd/cipher`'s e2e tests:
+runs against a real broker on the memory, AWS, GCP and 1Password stores in `cmd/cipher`'s e2e tests:
 `go test -run '^TestSecretE2E' ./cmd/cipher/` from `packages/envoy`, with `BROKER_TEST_DATABASE_URL`
 naming a Postgres server.
 
