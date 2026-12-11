@@ -1854,18 +1854,19 @@ func githubFilters(repositories []ghrepo.Repository) []string {
 	}
 	filters := make([]string, 0, len(repositories))
 	for _, repo := range repositories {
-		filters = append(filters, githubRepositoryPrefix(repo)+".>")
+		filters = append(filters, GitHubRepositoryPrefix(repo)+".>")
 	}
 	return filters
 }
 
-// githubRepositoryPrefix is what every GitHub subject Envoy publishes for repo begins with: the
+// GitHubRepositoryPrefix is what every GitHub subject Envoy publishes for repo begins with: the
 // owner and the name each one segment, every dot written `_`, since a repository name may hold a
 // dot and a subject splits on dots. It is this module's copy of the contracts' githubRepositoryPrefix
 // (packages/contracts/src/subject.ts), which the Go coordinator cannot import from Envoy; the golden
 // tests hold the two to Envoy's published subjects. The spelling is lossy, `a.b` and `a_b` alike, so
-// the payload's repository, not the subject, says whose event it is.
-func githubRepositoryPrefix(repo ghrepo.Repository) string {
+// the payload's repository, not the subject, says whose event it is. The daemon's tests build the
+// GitHub subjects they publish with it, so they spell a subject as the consumer's filter hears it.
+func GitHubRepositoryPrefix(repo ghrepo.Repository) string {
 	return "notifications.github." + strings.ReplaceAll(repo.Owner(), ".", "_") + "." + strings.ReplaceAll(repo.Name(), ".", "_")
 }
 

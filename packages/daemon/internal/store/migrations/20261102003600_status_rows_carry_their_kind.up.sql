@@ -36,6 +36,8 @@
 -- statuses arm: a person's handover is queued observing triage, backlog or icebox, the very
 -- statuses the re-assert arm names, so a `personHandover` row read by that arm would be judged
 -- by the re-assert's rule and never dropped when the person took the label off again.
+--
+-- It carries no way back.
 update outbox
 set payload = (payload - 'personHandover' - 'reassert' - 'handOver') || jsonb_build_object('kind',
   case
