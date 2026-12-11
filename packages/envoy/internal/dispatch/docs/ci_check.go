@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -79,7 +80,7 @@ func CheckAttributesOf(node *pmdoc.Node) CheckAttributes {
 // CheckAttributesOfBlock is the CheckAttributes of check, read as the rules read them: its
 // selectors, `ci_repo`, run, negative control and marks normalized, and a blank `when`
 // given the default. Every check rule uses this reading, whoever built the block.
-func CheckAttributesOfBlock(check model.CheckBlock) CheckAttributes {
+func CheckAttributesOfBlock(check displaymodel.CheckBlock) CheckAttributes {
 	when := check.When
 	if when == "" {
 		when = CheckWhenBeforeMerge
@@ -247,8 +248,8 @@ func checkBlockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 // and marks. Serves keeps reference order as pmdoc.ParseBlockPointerValue reads it.
 // Rules normalize through CheckAttributesOfBlock; the served projection omits
 // blank ci_config but otherwise preserves spelling. The stored node is unchanged.
-func CheckBlockOf(node *pmdoc.Node) model.CheckBlock {
-	var check model.CheckBlock
+func CheckBlockOf(node *pmdoc.Node) displaymodel.CheckBlock {
+	var check displaymodel.CheckBlock
 	check.BlockID = node.ID()
 	view := pmdoc.CheckOf(node)
 	check.CICheck, _ = view.CICheck()

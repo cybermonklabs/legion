@@ -15,7 +15,9 @@
 -- for the commit of a refused selection report. A selection report's check
 -- run, which orders selection reports at one head, is header->>'check_run_id'.
 --
--- These are new empty tables; no existing application row is read or rewritten.
+-- These are new empty report and overflow-mark tables, with their indexes and
+-- append-only triggers; no existing application row is read, rewritten, refused
+-- or removed, and no retention deletion is installed.
 -- The indexes are built before any report can be written. No existing request
 -- waits for an index build or data rewrite. Roll back the image alone, leaving
 -- all five tables and their rows, overflow marks included, intact; the previous

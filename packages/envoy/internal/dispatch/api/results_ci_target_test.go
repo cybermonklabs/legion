@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -29,7 +30,7 @@ func TestBazelTargetResultsAtHead(t *testing.T) {
 	targetBoundRows(t)
 	targetStatusRows(t)
 	t.Run("target no-result lines keep private references out", func(t *testing.T) {
-		check := model.CheckBlock{BlockID: "target", When: "before_merge", CITarget: "//example:checks_test"}
+		check := displaymodel.CheckBlock{BlockID: "target", When: "before_merge", CITarget: "//example:checks_test"}
 		detail := "LEGION-42 has no result at owner/repo#37"
 		ci := ciUnconcluded(check, check.CITarget, nil, model.CIStateNoResult, ciCaseNoHead, detail, lineWordsFor([]string{"LEGION"}, text.Origins{}))
 		if ci.Detail != detail {
@@ -282,13 +283,13 @@ func postTargetSelection(t *testing.T, rig *actionsResultsRig, link targetLink) 
 	}
 }
 
-func readTargetOutcome(t *testing.T, rig *actionsResultsRig, issue, want string) model.CheckBlock {
+func readTargetOutcome(t *testing.T, rig *actionsResultsRig, issue, want string) displaymodel.CheckBlock {
 	t.Helper()
 	return readTargetOutcomeOn(t, rig.handler, issue, want)
 }
 
 // readTargetOutcomeOn is readTargetOutcome through handler, one process of the deployment.
-func readTargetOutcomeOn(t *testing.T, handler http.Handler, issue, want string) model.CheckBlock {
+func readTargetOutcomeOn(t *testing.T, handler http.Handler, issue, want string) displaymodel.CheckBlock {
 	t.Helper()
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, withPerson(brokerRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "", ""), brokerTestPerson))

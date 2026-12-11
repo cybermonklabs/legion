@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -323,13 +323,13 @@ func selectionCapacityRows(t *testing.T) {
 
 // targetChecks is the issue's checks, by block id, as the results route answers a person at the
 // pull request's head.
-func targetChecks(t *testing.T, rig *actionsResultsRig, issue string) map[string]model.CheckBlock {
+func targetChecks(t *testing.T, rig *actionsResultsRig, issue string) map[string]displaymodel.CheckBlock {
 	t.Helper()
 	response := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read target results: %d %s", response.Code, response.Body.String())
 	}
-	checks := map[string]model.CheckBlock{}
+	checks := map[string]displaymodel.CheckBlock{}
 	for _, check := range decodeBody[issueCheckResults](t, response).Checks {
 		if check.CI == nil || check.CI.Commit != actionsPullHead {
 			t.Fatalf("check %s has no target read at the head: %s", check.BlockID, response.Body.String())
@@ -339,7 +339,7 @@ func targetChecks(t *testing.T, rig *actionsResultsRig, issue string) map[string
 	return checks
 }
 
-func requireTargetState(t *testing.T, check model.CheckBlock, want string, reasons ...string) {
+func requireTargetState(t *testing.T, check displaymodel.CheckBlock, want string, reasons ...string) {
 	t.Helper()
 	if check.CI.State != want || (check.PassStands.Answer == "yes") != (want == "pass") {
 		t.Fatalf("check %s: %+v (pass stands %q), want %s", check.BlockID, check.CI, check.PassStands.Answer, want)

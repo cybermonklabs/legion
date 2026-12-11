@@ -29,7 +29,7 @@ Target/selection mode admits `ci.yaml` on `pull_request`, `merge_group` and `sch
 An unadmitted producer prints its event and workflow and sends nothing.
 Selection mode runs in ci.yaml's relay job, `selection-report`, which sends unchanged the snapshots that the `changes` job uploaded.
 How CI runs that relay, its jobs, artifact, re-runs, limits and secrets, is in .github/ci-notes/ci.md#the-selection-report-relay.
-What Dispatch verifies of a selection report, and what it stores of one, is in packages/envoy/cmd/dispatch/README.md#target-observations.
+What Dispatch verifies of a selection report, and what it stores of one, is the description of `POST /api/v1/projects/{key}/ci-selections` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/), declared in `packages/envoy/internal/dispatch/api/route_api_v1_projects_{key}_ci-selections+post.go`; that of `POST /api/v1/projects/{key}/ci-targets` says the same of a target report, and that of `GET /api/v1/issues/{key}/results` how Dispatch derives a `ci_target` check from both.
 The reporter calls `POST /api/v1/projects/{key}/ci-targets` or `POST /api/v1/projects/{key}/ci-selections` through the authenticated result transport.
 Only that POST's own router refusal, `404 NOT_FOUND` with `no route for …`, continues as a compatibility skip.
 Its notice names the method, actual route with the real project key and status, but not the server's private URL.

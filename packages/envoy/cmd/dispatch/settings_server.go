@@ -1,5 +1,11 @@
 package main
 
+import (
+	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+)
+
 var _ = declareSettingGroup(settingGroup{
 	Order: 30,
 	Settings: []setting{
@@ -12,20 +18,65 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_PPROF_PORT", Required: "no",
 			Description: "Port on `127.0.0.1` the Go profiler (`net/http/pprof`, under `/debug/pprof/`) and the process's `expvar` variables (`/debug/vars`, the document rooms' figures as `dispatch_rooms`) listen on, reachable only from inside the pod or through `kubectl port-forward`; unset or empty, nothing listens. `0` listens on a port the kernel chooses, which the `dispatch: pprof listening` line names; for test harnesses. Any other value that is not a port 1-65535 refuses startup."},
 		{Name: "DISPATCH_MAX_LIVE_ROOMS", Default: "`1000`", Required: "no",
-			Description: "Most document rooms the server holds in memory at once; a document socket that would open one more is refused (503) until a room goes. A positive integer."},
+			Description: "Most document rooms the server holds in memory at once; a document socket that would open one more is refused (503) until a room goes. A positive integer." +
+				" The limit is per process. Admission reserves a room before loading it. It counts loaded rooms and " +
+				"rooms reserved by pending sockets, each room once. Admission uses counters rather than scanning " +
+				"rooms. At startup, `dispatch: document rooms' limits` logs `max_live_rooms`, `max_doc_connections` " +
+				"and `read_budget_bytes`. No Dispatch setting sets the cold-read cache budget directly. " +
+				fmt.Sprintf("The budget is 1/%d of the Go memory limit, with a minimum of %g MiB and a maximum of %g GiB. Without a Go memory limit, the budget is %g MiB.",
+					docs.ColdReadBudgetDivisor, docs.ColdReadBudgetMin/float64(1<<20), docs.ColdReadBudgetMax/float64(1<<30), docs.ColdReadBudgetDefault/float64(1<<20))},
 		{Name: "DISPATCH_MAX_DOC_CONNECTIONS", Default: "`1000`", Required: "no",
-			Description: "Most browser connections to document rooms the server holds at once; one more document socket is refused (503) until one leaves. A positive integer."},
+			Description: "Most browser connections to document rooms the server holds at once; one more document socket is refused (503) until one leaves. A positive integer." +
+				" The limit is per process. Admission reserves a connection before loading the room. It counts open " +
+				"connections and connections reserved by pending sockets. A connection or room limit returns 503 " +
+				"before the WebSocket upgrade."},
 		{Name: "XDG_CONFIG_HOME", Default: "`~/.config`", Required: "no",
 			Description: "Directory whose `legion/envoy.json` is the user `envoy.json`, which `DISPATCH_SERVER_URL` and `NATS_URLS` fall back to; set but empty, it is `~/.config` too, and a path that is not absolute refuses startup."},
 		{Name: "DISPATCH_SERVER_URL", Default: "`dispatch.serverUrl` from `envoy.json`", Required: "no",
-			Description: "The origin people open in a browser, and, where the `DISPATCH_SIGNIN_*` settings configure browser sign-in, the sign-in callback origin (`<origin>/auth/callback`): an absolute http(s) URL with no path. Set, it overrides `envoy.json`; set but empty, it refuses startup. The resolved URL is also an audience admitted for a CI job's own GitHub Actions token on the results route, beside `DISPATCH_SERVED_ORIGINS`."},
+			Description: "The origin people open in a browser, and, where the `DISPATCH_SIGNIN_*` settings configure browser sign-in, the sign-in callback origin (`<origin>/auth/callback`): an absolute http(s) URL with no path. Set, it overrides `envoy.json`; set but empty, it refuses startup." +
+				" This URL is the canonical origin. Dispatch uses it when a router request's `Host` matches neither a " +
+				"served nor a former address. Register `<origin>/auth/callback` for the canonical origin and for each " +
+				"served origin with the sign-in client. Dispatch uses the canonical origin to build its own links " +
+				"even when browser sign-in is off. The resolved URL is also an audience admitted for a CI job's own " +
+				"GitHub Actions token on the results route, beside `DISPATCH_SERVED_ORIGINS`."},
 		{Name: "DISPATCH_SERVED_ORIGINS", Required: "no",
-			Description: "The other addresses Dispatch serves beside `DISPATCH_SERVER_URL`, which stays the canonical one: comma-separated origins, each an absolute `http` or `https` URL with no path, user, query or fragment, written as a browser writes an origin (a lowercase scheme and host, no default port); an entry refused is named by its position. Each is an audience admitted for a CI job's own GitHub Actions token on the results route. A dashboard URL of one is read as a reference, wherever the server reads a Dispatch link; `rebuild-refs`, `backfill-block-ids` and `backfill-anchor-blocks` read it too. Refused when two addresses share a host name at any port, `DISPATCH_SERVER_URL`'s included (the names compared without case or a trailing dot), and with `DISPATCH_DEV_SIGNIN=1`."},
+			Description: "The other addresses Dispatch serves beside `DISPATCH_SERVER_URL`, which stays the canonical one: comma-separated origins, each an absolute `http` or `https` URL with no path, user, query or fragment, written as a browser writes an origin (a lowercase scheme and host, no default port); an entry refused is named by its position. Each is an audience admitted for a CI job's own GitHub Actions token on the results route. A dashboard URL of one is read as a reference, wherever the server reads a Dispatch link; `rebuild-refs`, `backfill-block-ids` and `backfill-anchor-blocks` read it too. Refused when two addresses share a host name at any port, `DISPATCH_SERVER_URL`'s included (the names compared without case or a trailing dot), and with `DISPATCH_DEV_SIGNIN=1`." +
+				" The router selects the request's origin using `Host`, not a forwarded header. It compares host " +
+				"names without case or a final dot. It compares ports as numbers and treats an explicit scheme " +
+				"default port as an omitted port. For a browser write with a session cookie or IAP assertion and no " +
+				"authorization header, send the selected address as `Origin`. With no `Origin`, send `Sec-Fetch-Site: " +
+				"same-origin`. Dispatch trims one trailing slash. Otherwise each entry must use the exact spelling a " +
+				"browser sends in `Origin`. This list requires a canonical origin from `DISPATCH_SERVER_URL` or " +
+				"`dispatch.serverUrl` in `envoy.json`. `rebuild-refs`, `backfill-block-ids` and " +
+				"`backfill-anchor-blocks` apply the same checks to this list before opening the database."},
 		{Name: "DISPATCH_FORMER_ORIGINS", Required: "no",
-			Description: "Addresses Dispatch served before and serves no more: comma-separated origins, written as `DISPATCH_SERVED_ORIGINS` writes them; an entry refused is named by its position. None is an audience admitted for a CI job's own GitHub Actions token. A dashboard URL of one is read as a reference, wherever the server reads a Dispatch link, so a link written there keeps its target; `rebuild-refs`, `backfill-block-ids` and `backfill-anchor-blocks` read it too. Refused when one shares the host name, at any port, of `DISPATCH_SERVER_URL`, of a served address, of another former address or of a `DISPATCH_PROOF_ORIGINS` entry, and with `DISPATCH_DEV_SIGNIN=1`."},
+			Description: "Addresses Dispatch served before and serves no more: comma-separated origins, written as `DISPATCH_SERVED_ORIGINS` writes them; an entry refused is named by its position. None is an audience admitted for a CI job's own GitHub Actions token. A dashboard URL of one is read as a reference, wherever the server reads a Dispatch link, so a link written there keeps its target; `rebuild-refs`, `backfill-block-ids` and `backfill-anchor-blocks` read it too. Refused when one shares the host name, at any port, of `DISPATCH_SERVER_URL`, of a served address, of another former address or of a `DISPATCH_PROOF_ORIGINS` entry, and with `DISPATCH_DEV_SIGNIN=1`." +
+				" A former origin matches its host name at any port. Dispatch does not serve it for sign-in or " +
+				"browser writes. A former host returns `403 ORIGIN_REFUSED` on an unsafe request with a session " +
+				"cookie or IAP assertion and no `Authorization` header. The `Origin` and `Sec-Fetch-Site` values " +
+				"cannot permit it. A document WebSocket upgrade on a former host with a session cookie or IAP " +
+				"assertion returns `403 ORIGIN_REFUSED` even if it sends `Authorization`. Dispatch does not accept " +
+				"sign-in or cookie-origin writes at a former origin. A broker token's DPoP proof cannot name a former " +
+				"origin at any request host. Other reads and agent writes at a former address still reach the router. " +
+				"Dispatch uses its canonical origin when it needs to build links. The reference index, document " +
+				"reconciliation, spec form and API URL parameters share the same list of origins. " +
+				"On `GET /api/v1/references` the parameters are `to` and `from`. On `GET /api/v1/reference-targets` " +
+				"the parameter is `ref`. On `GET /api/v1/block-links` the parameters are `from` and `to`. " +
+				"Each of these parameters accepts a dashboard URL at the canonical origin or at a served or former origin. " +
+				"Link matching ignores case in the scheme and host and treats the default port as an omitted port. Dispatch trims " +
+				"one trailing slash. Otherwise each entry must use the exact spelling a browser sends in `Origin`. " +
+				"This list requires a canonical origin from `DISPATCH_SERVER_URL` or `dispatch.serverUrl` in " +
+				"`envoy.json`. `rebuild-refs`, `backfill-block-ids` and `backfill-anchor-blocks` apply the same " +
+				"checks to this list before opening the database."},
 		{Name: "DISPATCH_CONVERSATION_FRAME_ORIGINS", Required: "no",
-			Description: "The sites that may frame an issue's conversation page (`/issues/<key>/conversation`): comma-separated origins, written as `DISPATCH_SERVED_ORIGINS` writes them, each `https`; an entry refused is named by its position. That page answers `Content-Security-Policy: frame-ancestors` with these origins alone and no `X-Frame-Options`; unset or empty, it carries no frame protection. Every other page answers `frame-ancestors 'none'` and `X-Frame-Options: DENY` whatever this holds. Refused when an entry is not `https`, and when one shares the host name, at any port, of `DISPATCH_SERVER_URL`, of a served or a former address or of a `DISPATCH_PROOF_ORIGINS` entry."},
+			Description: "The sites that may frame an issue's conversation page (`/issues/<key>/conversation`): comma-separated origins, written as `DISPATCH_SERVED_ORIGINS` writes them, each `https`; an entry refused is named by its position. That page answers `Content-Security-Policy: frame-ancestors` with these origins alone and no `X-Frame-Options`, which cannot name a site; unset or empty, it carries no frame protection, as before any page carried one. Every other page answers `frame-ancestors 'none'` and `X-Frame-Options: DENY` whatever this holds. Refused when an entry is not `https`, and when one shares the host name, at any port, of `DISPATCH_SERVER_URL`, of a served or a former address or of a `DISPATCH_PROOF_ORIGINS` entry. A page on Dispatch's own host name is Dispatch's, and framing Dispatch inside Dispatch needs no setting. The `gcp:Dispatch` input `conversationFrameOrigins` renders this setting."},
 		{Name: "DISPATCH_TRUSTED_PROXY_RANGES", Required: "no",
-			Description: "The proxies whose `X-Forwarded-For` Dispatch trusts: comma-separated CIDRs, IPv4 or IPv6, each written as the network it names and none `/0`; unset, nothing is trusted. `auth.ForwardedAddress` reads it: the caller address every request is logged and keyed by, the request line's `address`, the previous-shared-token line's and the broker token check's per-address bucket. From a peer in them it is the entry second to last of the one `X-Forwarded-For` line, the client a proxy such as Google's internal Application Load Balancer appends before its forwarding rule's address (https://docs.cloud.google.com/load-balancing/docs/l7-internal), and for an IPv6 client its /64, never an entry to its left, which the caller wrote; a request from such a peer carrying other than one line, a line of fewer than two entries or a second-to-last entry that is no IP address is `400 FORWARDED_FOR_INVALID` before any credential is read, and its request line names the connection's own address. Any other peer keeps the rightmost entry, or the connection's own address when the header names none. An entry that is empty, no CIDR, an IPv4-mapped IPv6 prefix (which no peer is ever inside, since a peer's address is read as the IPv4 address it holds), not written as its network or `/0` refuses startup, named by its position."},
+			Description: "The proxies whose `X-Forwarded-For` Dispatch trusts: comma-separated CIDRs, IPv4 or IPv6, each written as the network it names and none `/0`; unset, nothing is trusted. `auth.ForwardedAddress` reads it: the caller address every request is logged and keyed by, the request line's `address`, the previous-shared-token line's and the broker token check's per-address bucket. From a peer in them it is the entry second to last of the one `X-Forwarded-For` line, the client a proxy such as Google's internal Application Load Balancer appends before its forwarding rule's address (https://docs.cloud.google.com/load-balancing/docs/l7-internal), and for an IPv6 client its /64, never an entry to its left, which the caller wrote; a request from such a peer carrying other than one line, a line of fewer than two entries or a second-to-last entry that is no IP address is `400 FORWARDED_FOR_INVALID` before any credential is read, and its request line names the connection's own address. Any other peer keeps the rightmost entry, or the connection's own address when the header names none. An entry that is empty, no CIDR, an IPv4-mapped IPv6 prefix (which no peer is ever inside, since a peer's address is read as the IPv4 address it holds), not written as its network or `/0` refuses startup, named by its position." +
+				" The `gcp:Dispatch` component applies the same prefix validation to `trustedProxyRanges`. A prefix " +
+				"that matches every peer would let an untrusted caller choose the address Dispatch logs and " +
+				"rate-limits. Write an IPv4-mapped prefix as an IPv4 prefix. The router resolves the caller address " +
+				"once, before any credential check. It passes that address to the access log, the previous-token " +
+				"warning and the broker token check. List only proxies that append both the client and forwarding " +
+				"addresses, in that order."},
 	},
 })
