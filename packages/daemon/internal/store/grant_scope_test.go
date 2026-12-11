@@ -10,6 +10,7 @@ import (
 // The session and tree are deliberately shared by irrelevant issues: removing
 // the issue filter must make the query read beyond the three target claims.
 func TestAGrantReadsNoClaimOfAnotherIssue(t *testing.T) {
+	t.Parallel()
 	f := newPlanFixture(t, pgplan.HistoryFixture, `
 update claims set tree = 'LEGION-ROOT', session = 'shared' where project = 'legion';
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak) values

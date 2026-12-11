@@ -35,8 +35,8 @@ const shownClaimsVersion = 20261211045931
 // not run, and Migrate applies each version a database has not recorded, wherever that version
 // stands in the order (Store.migrate): on such a database it applies claims_reads after them. A
 // database migrated only through the versions below claims_reads' would lack those migrations.
-// A test applies claims_reads with migrateThrough(t, st, claimsReadsVersion), which finds every
-// version below it recorded and runs claims_reads alone.
+// TestTheLiveReadGoesThroughClaimsLiveRightAfterTheMigration copies this database (so all its
+// readers see those later migrations) and applies claims_reads to the copy, as Migrate does.
 func beforeClaimsReads(t *testing.T) (string, *Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -174,7 +174,7 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newPlanFixture(t, pgplan.ProjectFixture, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		select distinct tree, tree, 'LEGION', tree, 'implementing', 0, 'in_progress', tree, 0 from claims where project = 'legion';
+		select distinct issue, tree, 'LEGION', issue, 'implementing', 0, 'in_progress', issue, 0 from claims where project = 'legion';
 		analyze issues`)
 	var all []claim.Token
 	after, pages := claim.Token(""), 0
@@ -191,7 +191,10 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 		}
 		pgplan.Require(t, "a page", statements[0], "claims", scans(
 			pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: pgplan.ProjectLegion},
-			pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: pgplan.ProjectLegion}))
+			pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: pgplan.ProjectLegion},
+			pgplan.Scan{Index: "claims_issue_lifecycle", Key: []string{"issue", "project"}, Rows: pgplan.ProjectLegion},
+			pgplan.Scan{Index: "claims_issue", Key: []string{"issue", "project"}, Rows: pgplan.ProjectLegion},
+			pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: pgplan.ProjectLegion}))
 		all = append(all, tokensOf(page)...)
 		if !more {
 			break

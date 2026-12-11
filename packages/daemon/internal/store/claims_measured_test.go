@@ -6,6 +6,7 @@ package store
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -83,26 +84,6 @@ func readStatementTexts(t *testing.T, path string) map[string][]string {
 // sameTexts is whether a and b hold the same texts, in whatever order.
 func sameTexts(a, b []string) bool {
 	return slices.Equal(slices.Compact(slices.Sorted(slices.Values(a))), slices.Compact(slices.Sorted(slices.Values(b))))
-}
-
-// textsMatcher is a matcher of texts, each key's texts the statements of that key.
-func textsMatcher(t *testing.T, texts map[string][]string) *claimwalk.Matcher {
-	t.Helper()
-	var walked claimwalk.Result
-	for _, key := range slices.Sorted(maps.Keys(texts)) {
-		fields := strings.Fields(key)
-		if len(fields) != 3 {
-			t.Fatalf("%q is not package, function and order", key)
-		}
-		order, err := strconv.Atoi(fields[2])
-		if err != nil {
-			t.Fatalf("%q is not package, function and order: %v", key, err)
-		}
-		for _, text := range texts[key] {
-			walked.Statements = append(walked.Statements, claimwalk.Statement{Package: fields[0], Function: fields[1], Order: order, Text: text})
-		}
-	}
-	return walked.Matcher()
 }
 
 // readInventoryMarks is each line of claims-statements.txt and whether it is marked changed.
@@ -333,6 +314,24 @@ func parameters(sql string) int {
 		}
 	}
 	return most
+}
+
+// pinnedPauseHoldBaseline selects the pinned whole-project variant, never the current Go builder.
+func pinnedPauseHoldBaseline(texts []string) (string, error) {
+	var selected string
+	for _, text := range texts {
+		if parameters(text) != 4 || !strings.Contains(text, "from project_pause_pod_holds h ") {
+			continue
+		}
+		if selected != "" {
+			return "", errors.New("the pinned pause baseline has more than one project-wide statement")
+		}
+		selected = text
+	}
+	if selected == "" || claimwalk.Unread.MatchString(selected) || !strings.Contains(selected, "oc.token = owed.claim") || strings.Contains(selected, "oc.role = owed.role") {
+		return "", errors.New("the pinned pause baseline has no readable project-wide statement at the recorded integration base")
+	}
+	return selected, nil
 }
 
 // seededBeforeClaimsReads is a database migrated through every embedded migration but claims_reads
@@ -609,11 +608,11 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 // or statistics move during the run (seededBeforeClaimsReads). main's statements
 // run on main's storage and indexes, a copy of the seeded database before the migration, with the
 // values the new statement was sent with (the leading ones a shorter text takes). A main statement
-// whose text at main holds a part the walk could not read, or that has several texts, cannot be
-// sent from claims-statements-at-main.txt: the current code sends it in its form whose text is
-// main's (mainCalls), and it must be a text of main's walk of it. The statement a changed pair's
-// call sends must be a text of the statement now that main's texts of it lack, so the run never
-// measures a form main sent. Three statements use their measured absolute pins; every other new
+// whose text holds a part the walk could not read cannot be sent. PausePodHoldsSince has two
+// pinned variants; the run selects its unscoped four-parameter statement and sends that text,
+// not a statement rebuilt by the current Go code. A changed pair must send a text absent from
+// main's texts, so the run never measures a form main sent as the new statement.
+// Three statements use their measured absolute pins; every other new
 // statement may not exceed main's blocks. A problem statement must be below main's, and the
 // migration must take under 30 seconds. A statement whose
 // answer is every claim of the seed is held instead to main's hits and reads plus the pages the
@@ -790,24 +789,19 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	mainArgs := map[string][]any{
 		"internal/record Postgres.ProjectClaims 1": {"alpha"},
 	}
-	// mainCalls sends main's statement of a pair, by the pair's statement now, through the current
-	// code on main's database, where main's text holds a part the walk could not read: the minute
-	// sweep's PausePodHoldsSince, of every hold of the project, whose text the walk reads as
-	// main's.
-	mainCalls := map[string]func() error{
-		"internal/store Store.PausePodHoldsSince 1": func() error {
-			_, err := mainStore.PausePodHoldsSince(ctx, "ALPHA", sweepAt.Add(-time.Hour), sweepAt, nil, nil)
-			return err
-		},
-	}
 	walked, err := claimwalk.Walk("../..", "claims")
 	if err != nil {
 		t.Fatal(err)
 	}
 	nowMatcher := walked.Matcher()
 	atMain := readStatementTexts(t, "testdata/claims-statements-at-main.txt")
-	mainMatcher := textsMatcher(t, atMain)
 	var rows []measuredRow
+	type warmWriteRow struct {
+		side string
+		form pgplan.Form
+		pair pgplan.WritePair
+	}
+	var warmWrites []warmWriteRow
 	const everyClaimOfProject = "internal/store Store.EveryClaimOfProjectTx 1"
 	// measuredNow is the statement each pair's call sent, as the run measured it, by the pair.
 	measuredNow := map[string]*pgplan.Statement{}
@@ -836,53 +830,71 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			continue
 		}
 		mainTexts := atMain[pair.main]
-		mainCall, throughCode := mainCalls[pair.now]
+		if pair.now == "internal/store Store.PausePodHoldsSince 1" {
+			text, err := pinnedPauseHoldBaseline(mainTexts)
+			if err != nil {
+				t.Errorf("select main's %s: %v", pair.main, err)
+				continue
+			}
+			mainTexts = []string{text}
+		}
 		mainMeter.Reset()
-		switch {
-		case throughCode:
-			if err := mainCall(); err != nil {
-				t.Errorf("main's %s through the current code: %v", pair.main, err)
-				continue
-			}
-		case len(mainTexts) != 1:
-			t.Errorf("main's %s, the pair of %s, has %d texts, so it cannot be sent from claims-statements-at-main.txt, and mainCalls holds no call that sends it",
-				pair.main, pair.now, len(mainTexts))
+		if len(mainTexts) != 1 {
+			t.Errorf("main's %s, the pair of %s, has %d texts, want one", pair.main, pair.now, len(mainTexts))
 			continue
-		case claimwalk.Unread.MatchString(mainTexts[0]):
-			t.Errorf("main's %s, the pair of %s, holds %s, a part the walk could not read, so it cannot be sent from claims-statements-at-main.txt, and mainCalls holds no call that sends it",
-				pair.main, pair.now, claimwalk.Unread.FindString(mainTexts[0]))
+		}
+		if claimwalk.Unread.MatchString(mainTexts[0]) {
+			t.Errorf("main's %s holds %s, a part the walk could not read", pair.main, claimwalk.Unread.FindString(mainTexts[0]))
 			continue
-		default:
-			args, explicit := mainArgs[pair.now]
-			if !explicit {
-				args = sent[0].Args[:min(parameters(mainTexts[0]), len(sent[0].Args))]
+		}
+		args, explicit := mainArgs[pair.now]
+		if !explicit {
+			args = sent[0].Args[:min(parameters(mainTexts[0]), len(sent[0].Args))]
+		}
+		if pair.now == "internal/record Postgres.RecentClaimIssues 1" {
+			args = []any{sent[0].Args[1], sent[0].Args[3], sent[0].Args[4], sent[0].Args[5]}
+		}
+		options := pgx.TxOptions{}
+		if pair.now == "internal/store Store.PausePodHoldsSince 1" {
+			options.AccessMode = pgx.ReadOnly
+		}
+		if err := TransactWith(ctx, mainStore.pool, options, func(ctx context.Context, tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, mainTexts[0], args...)
+			if err != nil {
+				return err
 			}
-			if pair.now == "internal/record Postgres.RecentClaimIssues 1" {
-				args = []any{sent[0].Args[1], sent[0].Args[3], sent[0].Args[4], sent[0].Args[5]}
-			}
-			if err := Transact(ctx, mainStore.pool, func(ctx context.Context, tx pgx.Tx) error {
-				rows, err := tx.Query(ctx, mainTexts[0], args...)
-				if err != nil {
-					return err
-				}
-				rows.Close()
-				return rows.Err()
-			}); err != nil {
-				t.Errorf("main's %s with %v: %v", pair.main, args, err)
-				continue
-			}
+			rows.Close()
+			return rows.Err()
+		}); err != nil {
+			t.Errorf("main's %s with %v: %v", pair.main, args, err)
+			continue
 		}
 		mainSent := mainMeter.Statements()
 		if len(mainSent) != 1 || len(mainSent[0].Measured) != 2 {
 			t.Errorf("main's %s was not measured", pair.main)
 			continue
 		}
-		if throughCode && !slices.ContainsFunc(mainMatcher.Match(mainSent[0].SQL), func(statement claimwalk.Statement) bool { return statement.Key() == pair.main }) {
-			t.Errorf("main's %s, sent through the current code, is no text of main's walk of it:\n%s", pair.main, mainSent[0].SQL)
-			continue
-		}
 		for form := range 2 {
 			rows = append(rows, measuredRow{pair: pair, main: mainSent[0].Measured[form], now: sent[0].Measured[form]})
+		}
+		if pair.now == "internal/store upsertClaim 1" {
+			for _, form := range []pgplan.Form{pgplan.Generic, pgplan.Custom} {
+				for _, target := range []struct {
+					side      string
+					meter     *pgplan.Meter
+					statement *pgplan.Statement
+				}{{"main", mainMeter, mainSent[0]}, {"new", nowMeter, sent[0]}} {
+					warm, err := target.meter.MeasureWriteTwice(ctx, target.statement, form)
+					if err != nil {
+						t.Errorf("%s %s upsert pair: %v", target.side, form, err)
+						continue
+					}
+					if warm.First.RowsRead != 1 || warm.Second.RowsRead != 1 {
+						t.Errorf("%s %s upsert pair read %d and %d claim rows, want one each", target.side, form, warm.First.RowsRead, warm.Second.RowsRead)
+					}
+					warmWrites = append(warmWrites, warmWriteRow{target.side, form, warm})
+				}
+			}
 		}
 		if pair.now == everyClaimOfProject {
 			settings := map[string]string{"max_parallel_workers_per_gather": "0"}
@@ -956,6 +968,13 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		bound, named := measuredBlockBound(row.pair.now, mainTotal, growth)
 		if exceedsBlockBound(nowTotal, bound) {
 			t.Errorf("%s, %s plan: %d shared blocks a call, above %s", row.pair.now, plan, nowTotal, named)
+			if row.pair.now == "internal/store upsertClaim 1" {
+				t.Log("upsert plan: each node's shared buffers include its children")
+				for i, node := range pgplan.Nodes(t, row.now.Plan) {
+					t.Logf("node %d parent=%d %s: loops=%.0f rows/loop=%.2f shared hits=%.0f reads=%.0f",
+						i, node.Parent, node.String(), node.Loops, node.Rows, node.SharedHitBlocks, node.SharedReadBlocks)
+				}
+			}
 		}
 		// The problem row everyClaimOfProject stands for is below main's through the reads its
 		// other callers make in its place (the live claims, one issue's, one tree's), each its own pair.
@@ -973,6 +992,18 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			}
 		}
 	}()
+
+	if len(warmWrites) != 4 {
+		t.Errorf("measured %d baseline/head generic/custom upsert pairs, want four", len(warmWrites))
+	}
+	table.WriteString("\nThe captured upsert on main and new, replayed and measured exactly as the pin with pgplan (fresh database and backend per pair). The first reading is cold for that backend, not necessarily for the OS cache; the second uses the same backend after rollback:\n\n")
+	table.WriteString("| Side | Plan | Backend PID | First hits + reads | Second hits + reads | First ms | Second ms |\n")
+	table.WriteString("| --- | --- | ---: | ---: | ---: | ---: | ---: |\n")
+	for _, row := range warmWrites {
+		first, second := pgplan.SharedBlocks(t, row.pair.First.Plan), pgplan.SharedBlocks(t, row.pair.Second.Plan)
+		fmt.Fprintf(&table, "| %s | %s | %d | %d | %d | %.3f | %.3f |\n", row.side, row.form, row.pair.BackendPID,
+			first.Hit+first.Read, second.Hit+second.Read, row.pair.First.ExecutionTime, row.pair.Second.ExecutionTime)
+	}
 
 	spread := measureSpreadSeed(t)
 	fmt.Fprintf(&table, "\nThe second seed holds %d claims, %d of them live, inserted so that four or five retired claims stand between two live ones: "+

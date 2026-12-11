@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -420,6 +421,33 @@ func writesOn(template string) func(testing.TB) *pgxpool.Pool {
 		}
 		tb.Cleanup(pool.Close)
 		return pool
+	}
+}
+
+func TestAWriteCanBeMeasuredTwiceOnOneConnection(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	template := writesTemplate(t)
+	meter := New(t, "claims", WritesOn(writesOn(template)))
+	pool := onePool(t, Copy(t, template), nil)
+	inTx(t, pool, meter, func(tx pgx.Tx) {
+		exec(t, tx, "update claims set pad = $2 where token = $1", "t000042", "changed")
+	})
+	statement := onlyStatement(t, meter)
+	for _, form := range []Form{Generic, Custom} {
+		pair, err := meter.MeasureWriteTwice(ctx, statement, form)
+		if err != nil || pair.BackendPID == 0 || pair.First.RowsRead != 1 || pair.Second.RowsRead != 1 {
+			t.Errorf("%s write pair = %+v, err=%v; want two one-row readings on one backend", form, pair, err)
+		}
+	}
+	missing := *statement
+	missing.Args = slices.Clone(statement.Args)
+	missing.Args[0] = "absent-token"
+	if pair, err := meter.MeasureWriteTwice(ctx, &missing, Custom); err != nil || pair.First.RowsRead != 0 || pair.Second.RowsRead != 0 {
+		t.Errorf("absent-token pair = %+v, err=%v; want two zero-row readings", pair, err)
+	}
+	if _, err := meter.MeasureWriteTwice(ctx, &Statement{SQL: "select 1"}, Generic); err == nil {
+		t.Error("measuring a non-write passed")
 	}
 }
 

@@ -230,19 +230,8 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 	})
 }
 
-// A retired claim is retried after a restart through the machine the boot's one read of every
-// claim of the project restored: over the project's history of 10,000 retired claims of other
-// issues and trees, more than ten pages' worth, the restarted daemon's store, traced until the
-// boot's stranded report has finished (overrides.strandedReported), sends the statement of every
-// claim of the project (store.EveryClaimOfProjectTx's) once outside the report's transaction, the
-// supervisor's restore (store.EveryClaimOfProject, which sends it in a read-only transaction of
-// its own), and once inside it, the report's own (as
-// TestTheStrandedReportReadsTheProjectsClaimsInOneStatement holds), and no page of them
-// (store.ClaimsPage). The two are one statement, so the trace tells them apart by the transaction
-// each was sent in (tracedStatement.Begin): the report's is repeatable read and read only, the
-// restore's read only (store.ReadOnly). The report runs beside the API, so the trace is read once
-// it has finished, not once /healthz answers. The operator's retry of the retired claim answers
-// 200 and resumes the session the claim recorded, not a fresh one.
+// A restart restores every project claim once; the stranded report reads shown claims once in its
+// own repeatable-read transaction. Retrying the retired claim resumes its recorded session.
 func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -278,18 +267,19 @@ func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	restore, report := 0, 0
 	for _, read := range reads {
 		switch {
-		case !read.is("internal/store Store.EveryClaimOfProjectTx 1"):
-		case read.Begin == reportBegin:
-			report++
-		default:
+		case read.is("internal/store Store.EveryClaimOfProjectTx 1") && read.Begin != reportBegin:
 			restore++
+		case read.is("internal/store Store.EveryClaimOfProjectTx 1"):
+			t.Error("the stranded report read every project claim")
+		case read.is("internal/store Store.ShownClaimsTx 1") && read.Begin == reportBegin:
+			report++
 		}
 	}
 	if restore != 1 {
 		t.Errorf("the boot read every claim of the project in %d statements outside the stranded report's transaction, want one, the supervisor's restore", restore)
 	}
 	if report != 1 {
-		t.Errorf("the stranded report read every claim of the project in %d statements, want one", report)
+		t.Errorf("the stranded report read shown claims in %d statements, want one", report)
 	}
 	if pages := countReads(reads, "internal/store Store.ClaimsPage 1"); pages != 0 {
 		t.Errorf("the boot read %d pages of the project's claims, want none", pages)

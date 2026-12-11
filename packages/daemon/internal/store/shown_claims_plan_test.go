@@ -11,6 +11,7 @@ import (
 )
 
 func TestEveryClaimLookupReadsByAnIndex(t *testing.T) {
+	t.Parallel()
 	f := newPlanFixture(t, pgplan.HistoryFixture, `
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until)
 select 'LEGION-'||n, 'LEGION-'||n, 'LEGION', 'ended', 'done', 0, 'done', n::text, 0, now() - interval '1 hour'
