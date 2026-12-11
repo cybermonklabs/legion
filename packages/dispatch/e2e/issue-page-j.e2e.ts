@@ -27,7 +27,9 @@ import {
   answerAsk,
   createAsk,
   createComment,
+  createIssue,
   createMessage,
+  createProject,
   editArtifact,
   getArtifact,
   getAsk,
@@ -40,7 +42,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { expectTimeout } from "./expect-timeout";
-import { nextFrames } from "./frames";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
   seedNoChildren,
   seedNoSummary,
@@ -61,6 +63,7 @@ import {
   contentsPane,
   gotoIssue,
   issuePage,
+  openDetails,
   openMenu,
   outlineControl,
   outlineSheet,
@@ -87,6 +90,7 @@ import {
   rowWords,
   tree,
 } from "./issue-page-g";
+import { liveUpdateTakesTheParentLink } from "./issue-page-h";
 import {
   caretInNode,
   caretInRowBlock,
@@ -2816,4 +2820,57 @@ test("the Outline sheet list makes no unnamed Tab stop @firefox", async ({ brows
     const stops = await walkTabStops(page, { bound: 300 });
     expectNoUnnamedScrollStop({ "Outline sheet at 568 by 320": stops });
   });
+});
+
+// WebKit: the "A focused control taken away" clause reads the Spec-to-body replacement after
+// parent removal; see the module doc of `web/src/components/focus-place.ts`.
+// SLOW(>=2s): holds the empty issue's comments read through Details and a live parent removal.
+test("a late Spec absent line after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "VLS", name: "View landings" });
+  const parent = await createIssue({ project: "VLS", title: "Parent" });
+  const issue = await createIssue({ parent: parent.key, project: "VLS", title: "Missing comment" });
+  const reader = await asUser(browser, "alice");
+  try {
+    await withIssuePage(reader, "alice");
+    const page = await reader.newPage();
+    await page.setViewportSize(DESKTOP);
+    const comments = Promise.withResolvers<void>();
+    let held = 0;
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${issue.key}/comments`,
+      async (route) => {
+        held += 1;
+        await comments.promise;
+        await route.continue();
+      }
+    );
+    const traffic = watchApiRequests(page);
+    await gotoIssue(
+      page,
+      `${presetPath(issue.key, "spec")}?comment=00000000-0000-0000-0000-000000000000`
+    );
+    await expect.poll(() => held).toBeGreaterThan(0);
+    const view = issuePage(page).locator("[data-spec-body]");
+    await expect(view).toBeAttached();
+    const absent = page.getByRole("heading", { name: "Comment not found" });
+    await expect(absent).toHaveCount(0);
+    await openDetails(page);
+    await liveUpdateTakesTheParentLink(page, issue.key, parent.key);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    comments.resolve();
+    await expect(absent).toBeVisible();
+    await expect(view).toHaveCount(0);
+    await expectLoadSettled(traffic);
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "the Spec view drew the absent line in its place"
+    );
+  } finally {
+    await reader.close();
+  }
 });

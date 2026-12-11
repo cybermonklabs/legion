@@ -53,8 +53,9 @@ import {
   renameArtifact,
   resolveComment,
 } from "./api";
-import { countDocumentSockets, cursorLabel } from "./editor";
-import { nextFrames, settledScrollTop } from "./frames";
+import { countDocumentSockets, cursorLabel, holdFirstRequest } from "./editor";
+import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
+import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
 import {
   seedNoChildren,
   seedReplyNesting,
@@ -78,7 +79,15 @@ import {
   SPINE_REQUIREMENTS,
   SPINE_SPEC,
 } from "./issue-layout-seed-text";
-import { filterRow, gotoIssue, issuePage, phase, presetToggle } from "./issue-page";
+import {
+  detailsClose,
+  filterRow,
+  gotoIssue,
+  issuePage,
+  openDetails,
+  phase,
+  presetToggle,
+} from "./issue-page";
 import {
   DESKTOP,
   type DrawnRow,
@@ -98,6 +107,7 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
+import { detailsRow, liveUpdateTakesTheParentLink } from "./issue-page-h";
 import {
   branchMoreIndents,
   branchMoreRows,
@@ -108,8 +118,10 @@ import {
   childRows,
   childrenSection,
   drawnItems,
+  FALLBACK_LINES,
   focusedNodeId,
   focusInside,
+  GONE_COMMENT,
   gapKinds,
   identityBlockBottom,
   idsOf,
@@ -135,6 +147,7 @@ import {
 } from "./issue-page-i";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
+import { onBody } from "./keyboard-issue";
 import { expectIssueReference } from "./reference-surfaces";
 import { spendPageClock } from "./round-trips";
 import {
@@ -4212,6 +4225,121 @@ test("a comment's address followed from a link while the reader is zoomed elsewh
   });
 });
 
+// The held lookup still redirects to the owning issue and lands on the comment when the reader
+// stays put. See the module doc of `web/src/components/focus-place.ts`.
+// SLOW(>=2s): two issues and a comment written, one load of the comment's address under the
+// other issue's key with the comment's read held, then the owner issue's page loaded.
+test("a comment's address under another issue's key lands on the comment's row in the issue that owns it", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: PROJECT, name: "Outline" });
+      const from = await createIssue({ project: PROJECT, title: "The address starts here" });
+      const owner = await createIssue({ project: PROJECT, title: "The comment belongs here" });
+      const comment = await createComment(owner.key, {
+        body: "A comment read after the page drew.",
+      });
+      return { comment: comment.id, from: from.key, owner: owner.key };
+    },
+    async (page, { comment, from, owner }) => {
+      // The comment's own read is held, as a slow server would hold it, until the page under the
+      // other issue's key has drawn.
+      const itemRead = await holdFirstRequest(
+        page,
+        new RegExp(`/api/v1/comments/${comment}(\\?|$)`),
+        { method: "GET" }
+      );
+      await gotoIssue(page, `/issues/${from}/comments/${comment}`);
+      const held = await itemRead.held;
+      await held.continue();
+      await expect(page, "the address did not go to the issue that owns the comment").toHaveURL(
+        `/issues/${owner}/comments/${comment}`
+      );
+      await expect
+        .poll(() => focusedNodeId(page), {
+          message: "the owner issue's page left the focus off the comment's row",
+        })
+        .toBe(comment);
+      await nextFrames(page);
+      expect(await focusedNodeId(page), "the comment's row lost the focus a frame later").toBe(
+        comment
+      );
+    }
+  );
+});
+
+// An address that names an item the outline holds no node of draws the line that says so in the
+// outline's place once the item's read answers (`slots/body.tsx`'s `ItemFallback`). Before the
+// reader's first act since they followed the address the line takes the focus, as the landing on
+// a row does; after it, only where the reader's own Retry took the focus off the page with the
+// failure the line replaces. Here the page opens on the issue's one child's row while the item's
+// read is held, the reader presses a key, and another session then takes the child out of the
+// issue: the page reads the issue again through its live feed, the row goes, and the focus falls
+// to the body, where the line drawn once the read answers leaves it, scrolling nothing. A line
+// that took any focus on the body for the outline's own loss, wherever the focus had been on the
+// body's box, would move it to the line's heading. The body is read again two frames later, so a
+// late move fails the row too.
+// SLOW(>=2s): two issues written, one load of an item's address with the item's read held open
+// across a write made in Dispatch, which the page reads through its live feed, and the read then
+// asked again before the page says the item is missing.
+test("a line drawn in the outline's place after a live update took away the row the reader was on leaves the focus on the body", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: PROJECT, name: "Outline" });
+      const issue = await createIssue({ project: PROJECT, title: "An address of a gone comment" });
+      const child = await createIssue({
+        parent: issue.key,
+        project: PROJECT,
+        title: "The child the reader is on",
+      });
+      return { child: child.key, key: issue.key };
+    },
+    async (page, { child, key }) => {
+      // The item's own read is held, as a slow server would hold it; the page asks it again
+      // before it says the item is missing, and those reads go through.
+      const itemRead = await holdFirstRequest(
+        page,
+        new RegExp(`/api/v1/comments/${GONE_COMMENT}(\\?|$)`),
+        { method: "GET" }
+      );
+      await gotoIssue(page, `/issues/${key}/comments/${GONE_COMMENT}`);
+      const held = await itemRead.held;
+      await expectOpeningLanded(page);
+      await expect
+        .poll(() => focusedNodeId(page), { message: "the page opened on no row of the child" })
+        .toBe(child);
+      // The reader's first act since they followed the address: a key that moves nothing.
+      await page.keyboard.press("Shift");
+      expect(await focusedNodeId(page), "the key moved the focus off the child's row").toBe(child);
+
+      // Another session takes the child out of the issue.
+      await patchIssue(child, { parent: null });
+      await expect(childRow(page, child)).toHaveCount(0);
+      await expect
+        .poll(() => onBody(page), "the child's row went and the focus did not fall to the body")
+        .toBe(true);
+      await nextFrames(page);
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+
+      await held.continue();
+      const words = FALLBACK_LINES.comment(key);
+      await expect(
+        issuePage(page).getByRole("heading", { exact: true, name: words.heading }),
+        `the address drew no "${words.heading}" in the outline's place`
+      ).toBeVisible();
+      await expect(tree(page), "the outline stayed beside the line").toHaveCount(0);
+      await expectStillOnBody(page, offsets, before, "the line was drawn");
+    }
+  );
+});
+
 // Editing in a node. Enter on a row whose node is a block of one of the issue's documents puts
 // the caret at the start of its words, in that document's one room: the row takes the page's one
 // editor of the document, so the room gets no second connection. A second reader who does the
@@ -5293,4 +5421,60 @@ test("Down on a link in a read-only staged document that fits its box moves to t
       "Down on a link in a read-only staged document that fits its box did not move to the next row"
     ).toBeFocused();
   });
+});
+
+// WebKit: removing a focused control sends no focusout, before a chord's held frame resumes.
+// SLOW(>=2s): a view chord is held across a parent-link removal delivered by the live feed.
+test("a held Conversation chord yields after the reader moves to a parent link that a live update removes @webkit", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "VCH", name: "A delayed view chord" });
+      const parent = await createIssue({ project: "VCH", title: "The reader's later place" });
+      const issue = await createIssue({
+        parent: parent.key,
+        project: "VCH",
+        title: "Conversation waits for its frame",
+      });
+      await createComment(issue.key, { body: "A row for the chord to reach." });
+      return { key: issue.key, parent: parent.key };
+    },
+    async (page, seeded) => {
+      await gotoIssue(page, `/issues/${seeded.key}`);
+      await expect(
+        page.locator("[data-dashboard]"),
+        "the opening issue view is Dashboard"
+      ).toBeVisible();
+      await openDetails(page);
+      await detailsClose(page).focus();
+      await expect(detailsClose(page)).toBeFocused();
+      await nextFrames(page);
+      await holdFrames(page);
+      try {
+        await page.keyboard.press("t");
+        await page.keyboard.press("c");
+        await expect(page).toHaveURL(`/issues/${seeded.key}/conversation`);
+        expect(await heldFrameCount(page), "the view chord queued no held frame").toBeGreaterThan(
+          0
+        );
+        const parent = detailsRow(page, "Parent").getByRole("link", {
+          exact: true,
+          name: seeded.parent,
+        });
+        await parent.focus();
+        await expect(parent).toBeFocused();
+        await page.keyboard.press("Shift");
+        await liveUpdateTakesTheParentLink(page, seeded.key, seeded.parent);
+        const offsets = await scrollOffsets(page);
+        const before = await offsets();
+        await releaseFrames(page);
+        await nextFrames(page);
+        await expectStillOnBody(page, offsets, before, "the expired Conversation chord resumed");
+      } finally {
+        await releaseFrames(page);
+      }
+    }
+  );
 });

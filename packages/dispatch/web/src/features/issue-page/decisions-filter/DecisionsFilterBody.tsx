@@ -2,6 +2,7 @@ import {
   type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useId,
@@ -13,6 +14,7 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import type { Artifact, IssueDetails } from "../../../api/types";
+import { abortOnReaderAct, focusForFollowing } from "../../../components/reader-acts";
 import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import {
@@ -28,7 +30,7 @@ import {
   useKnownReferences,
 } from "../../refs/reference-names";
 import { parseNodeReference } from "../../refs/routes";
-import { focusOnDocument } from "../../shell/roving";
+import { focusIsLoose, focusOnDocument } from "../../shell/roving";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
@@ -48,8 +50,8 @@ import {
   STATE_LINES,
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
-import { FAILED_READ_RETRY, FailedReadLine } from "../slots/failed-read-line";
-import { focusIsLoose } from "../tree-focus";
+import { FailedReadLine } from "../slots/failed-read-line";
+import { FAILED_READ_RETRY } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
 import { useTreeKeymap } from "../useTreeKeymap";
@@ -137,6 +139,7 @@ const NOTHING = (): void => {};
  * (`published`), so no row reads a reference the page asks for.
  */
 export function DecisionsFilterBody({
+  addressActs,
   artifacts,
   emptyLine,
   holdsEscape,
@@ -151,6 +154,8 @@ export function DecisionsFilterBody({
   root,
   view,
 }: {
+  /** The following's reader-act watch for its landing; see `components/focus-place.ts`'s module doc. */
+  addressActs?: RefObject<AbortController | undefined>;
   /** Each artifact of the issue by its slug, which is how a decision names the document a Keep
    *  is written against (`issue-artifacts.ts`). */
   artifacts: ReadonlyMap<string, Artifact>;
@@ -369,8 +374,9 @@ export function DecisionsFilterBody({
   useEffect(() => {
     if (wanted === undefined) return;
     setWanted(undefined);
-    rowOf(body.current, wanted)?.focus();
-  }, [wanted]);
+    const row = rowOf(body.current, wanted);
+    if (row !== null) focusForFollowing(addressActs?.current?.signal, row);
+  }, [addressActs, wanted]);
 
   // What the page asked for, each ask acted on once. The page holds what an outline or a view
   // took, so a view drawn again does not act on the last ask twice (`outline-request.tsx`).
@@ -380,15 +386,15 @@ export function DecisionsFilterBody({
     if (request.id !== undefined) goTo(request.id);
   }, [goTo, request, takeRequest]);
 
-  // An address that names an entry puts the focus on it, once per address (R19), and one that
-  // names a node of another kind, a comment say, on that node's row, drawn first: the row is
-  // not on the page until the reads that hold it have answered, so this looks again on every
-  // list the body draws, and unfolds the foot where the entry is one of its own. A write-up of an
-  // answered question - a `reading` node under it - is no entry (`writeUps`), so an address
-  // naming one puts the focus on the row the list draws of the question it answers, and lands
-  // nowhere where the list draws none. A reading the list draws before the asks read has
-  // answered may yet turn out to be a write-up, which leaves the list once it does, so the
-  // address lands on no reading until the seam can tell.
+  const opening = useRef<AbortController | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (addressActs !== undefined) return;
+    const acts = abortOnReaderAct();
+    opening.current = acts;
+    return () => acts.abort();
+  }, [addressActs]);
+  // The address lands on its entry, or on the question a write-up answers, before the
+  // following's first reader act; see the module doc of `components/focus-place.ts`.
   const taken = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (reveal === undefined || taken.current === reveal) return;
@@ -405,8 +411,9 @@ export function DecisionsFilterBody({
     const row = rowOf(body.current, entry.node.id);
     if (row === null) return;
     taken.current = reveal;
-    row.focus();
-  }, [drawn, partOf, reveal, writeUps]);
+    if ((addressActs ?? opening).current?.signal.aborted !== true)
+      focusForFollowing((addressActs ?? opening).current?.signal, row);
+  }, [addressActs, drawn, partOf, reveal, writeUps]);
   // Whether the list draws the node the address names, which the page is told
   // (`onRevealDrawn`), so that where it does not the outline is drawn in the view's place and
   // lands on it as the outline does. The list draws every node the tree holds that an address
@@ -449,10 +456,10 @@ export function DecisionsFilterBody({
     const control = footControl.current;
     if (!readsHeld || control === null) return false;
     if (body.current?.querySelector(STOP_ROW) != null) return false;
-    control.focus();
+    focusForFollowing(addressActs?.current?.signal, control);
     footPlaced.current = document.activeElement === control;
     return true;
-  }, [readsHeld]);
+  }, [addressActs, readsHeld]);
   // The tree element takes the focus only to pass it on: to the list's tab stop, else to the
   // foot's control where `placeFoot` lets it take it. `t d` focuses the tree where it finds no
   // tab stop in it (`useIssueKeymap.ts`), and a list that holds only the foot has none. Where
@@ -468,30 +475,33 @@ export function DecisionsFilterBody({
     },
     [placeFoot]
   );
-  // A page opened on a list that holds only the foot has no row for the stage to focus
-  // (`slots/stage.tsx`), so the foot's control takes the focus once, on the stage's own terms:
-  // no address names an entry and nothing holds the focus. Nothing holds it on the page itself,
-  // or on an element that holds the list (`focusIsLoose`): the app focuses its main element at
-  // each page change but the first (`app.tsx`), so a page opened by a link inside the app, from
-  // another issue, the Inbox or a board, finds the focus there. It is placed by `placeFoot`, as
-  // a focus on the tree is passed, so `t d` and a page opened here reach the control by one
-  // rule, and it waits, as the tree does, for the reads that say which questions and decisions
-  // there are. The reads may answer after the body mounts, so this looks again on every render
-  // until it has acted. Where they are cached, as on Back to the page's address, it acts in the
-  // commit the page mounts in, and the app then moves the focus to its main element, since React
-  // runs a child's effects before its parent's. So a frame after it placed the focus it looks
-  // once more, and places it again where nothing holds it then, as the stage does; a focus the
-  // reader or a script put elsewhere in that frame stays.
+  // The opening tries the foot once its reads hold, and ends at the first act or commit where
+  // it cannot land; see the module doc of `components/focus-place.ts`.
   const footReached = useRef(false);
   // That frame, which goes with the body: the body cancels it as it leaves the page.
   const footAgain = useRef<number | undefined>(undefined);
   useEffect(() => {
-    if (footReached.current || reveal !== undefined || !focusIsLoose(body.current)) return;
-    footReached.current = placeFoot();
-    if (!footReached.current) return;
+    if (footReached.current) return;
+    if (
+      opening.current?.signal.aborted === true ||
+      addressActs?.current?.signal.aborted === true ||
+      reveal !== undefined ||
+      !focusIsLoose(body.current)
+    ) {
+      footReached.current = true;
+      return;
+    }
+    if (!readsHeld) return;
+    footReached.current = true;
+    if (!placeFoot()) return;
     footAgain.current = requestAnimationFrame(() => {
       footAgain.current = undefined;
-      if (focusIsLoose(body.current)) placeFoot();
+      if (
+        opening.current?.signal.aborted !== true &&
+        addressActs?.current?.signal.aborted !== true &&
+        focusIsLoose(body.current)
+      )
+        placeFoot();
     });
   });
   useEffect(

@@ -12,7 +12,12 @@ import { MARGIN_COLUMN_CLASS } from "./useMarginLayout";
 const ISSUE_PATH = buildIssuePath({ key: "CORE-1", kind: "issue" });
 
 /** Details as the shell hands it to the margin on each load of the new issue page: closed. */
-const closedDetails: MarginDrawer = { open: false, setOpen: () => {}, setPage: () => {} };
+const closedDetails: MarginDrawer = {
+  closedByReader: () => false,
+  open: false,
+  setOpen: () => {},
+  setPage: () => {},
+};
 
 /** What `MarginColumnFallback` draws on `path` in a window `viewport` px wide, with the shell's
  *  `props` and, where one is given, the new issue page's `drawer`: a copy of its element, or
