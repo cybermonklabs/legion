@@ -27,7 +27,8 @@ func keepParkedDecision(t *testing.T, pool *pgxpool.Pool, root, issue, ref strin
 			t.Fatalf("read the root %s: %v", root, err)
 		}
 		outcome, err := record.RelayParkedDecision(ctx, tx, records, issue, *stored, true,
-			record.ParkedDecision{Ref: ref, Decision: record.DecisionAskAnswered, Actor: "user:alice", At: fixedNow}, 0, "", nil)
+			record.ParkedDecision{Ref: ref, Decision: record.DecisionAskAnswered,
+				Actor: "user:alice", At: fixedNow}, record.Notice{}, nil)
 		if err != nil {
 			t.Fatalf("keep the decision %s: %v", ref, err)
 		}
@@ -78,6 +79,7 @@ func keptRefs(t *testing.T, pool *pgxpool.Pool, root string) []string {
 // is that tree's to answer until it leaves too, each member of a closing tree being handed over
 // under a fence of its own (workflow's unfinishedHandOvers).
 func TestAHandedOverChildTakesTheDecisionsKeptOnIt(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	const old, child, grandchild = "LEGION-208", "LEGION-209", "LEGION-210"
@@ -126,6 +128,7 @@ func TestAHandedOverChildTakesTheDecisionsKeptOnIt(t *testing.T) {
 // old architect is handed that task after all, it is told a decision of a tree it no longer holds,
 // which is the lesser fault; what the task names of the tree it still holds stays held.
 func TestAHandedOverChildTakesWhatTheOldArchitectsHeldTaskHolds(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	const old, child = "LEGION-208", "LEGION-209"

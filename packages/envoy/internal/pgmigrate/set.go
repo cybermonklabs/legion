@@ -4,12 +4,13 @@
 // (Identity), and apply every version they have not recorded, so both trust the set they embed to
 // give each version one file, and both run a migration's statements under locks that production's
 // reads and writes queue behind. Load refuses a set either runner would apply other than as
-// written, before the runner opens a transaction; Reconcile refuses, before the runner applies
+// written, before the runner opens a transaction, and LoadBuilt, which Dispatch's runner reads its
+// embedded set with, makes every check of Load's but the parse of a non-transactional statement,
+// which ExecNonTransactional makes before it runs one; Reconcile refuses, before the runner applies
 // anything, a database whose version table records a version under an identity other than the
 // file's own and other than one the file replaces; Exec applies each migration with its lock waits
 // bounded by LockTimeout, and names the lock a migration gave up on and the sessions that held
-// it; Census reads, before a deployment applies the migrations a database has not, what they
-// would lock and the rows their own censuses count, and writes nothing.
+// it.
 package pgmigrate
 
 import (
@@ -38,44 +39,38 @@ type Migration struct {
 	// one an earlier text or name of this version had: a database that records one of them is
 	// accepted, and its row left as it is, so the release that recorded it still boots (Reconcile).
 	Replaces []Identity
-	// NonTransactional selects a single idempotent, non-unique CREATE INDEX CONCURRENTLY outside
-	// a transaction, declared by -- pgmigrate:non-transactional on the file's first line.
-	// Runners without that execution mode must refuse it before applying anything.
+	// NonTransactional says the file's first line is -- pgmigrate:non-transactional, which selects
+	// execution outside a transaction. Load and ExecNonTransactional check that the statement is a
+	// single idempotent concurrent index statement, a non-unique CREATE INDEX CONCURRENTLY IF NOT
+	// EXISTS or a DROP INDEX CONCURRENTLY IF EXISTS of one index (concurrentIndex); LoadBuilt
+	// reads the marker alone. Runners without that execution mode must refuse it before applying
+	// anything.
 	NonTransactional bool
-	// Census is the text of <version>_<name>.census.sql when the migration declares one: one
-	// select answering one integer, the number of existing rows the migration would refuse or
-	// rewrite, which a deployment reads with Census before it applies the migration. Empty when
-	// the migration declares none. No runner runs it.
-	Census string
-	// CensusName is the census file's name, for messages; empty when Census is.
-	CensusName string
 }
 
 // Load reads every entry of dir in fsys and returns the forward migrations in version order.
 //
-// An entry is <version>_<name>.up.sql, a forward migration, <version>_<name>.down.sql, a
-// rollback script an operator runs by hand and no runner applies, or <version>_<name>.census.sql,
-// the migration's census (Migration.Census), which a deployment reads with Census and no runner
-// runs. <version> is decimal digits naming a positive number the runners' bigint version column
-// holds: a number throughout the broker's set; in Dispatch's set, one of the numbers it grew up
-// with or, for every migration added since its numbered series closed, the UTC moment its author
-// created it, 14 digits YYYYMMDDHHMMSS. Load refuses the whole set, naming the files, when:
+// An entry is <version>_<name>.up.sql, a forward migration, or <version>_<name>.down.sql, a
+// rollback script an operator runs by hand and no runner applies. <version> is decimal digits
+// naming a positive number the runners' bigint version column holds: a number throughout the
+// broker's set; in Dispatch's set, one of the numbers it grew up with or, for every migration added
+// since its numbered series closed, the UTC moment its author created it, 14 digits YYYYMMDDHHMMSS.
+// Load refuses the whole set, naming the files, when:
 //
 //   - two forward migrations share a version: a runner records a migration by its version, so it
 //     would apply the first, pass over the rest as already applied, and report success;
 //   - an entry is named any other way: a runner reading only *.up.sql would never see it, while
 //     whoever wrote it believes it runs;
-//   - a -- pgmigrate:non-transactional first-line marker does not hold exactly one
-//     non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS statement (concurrentIndex), or the
-//     marker stands, as a comment of its own, on any other line (misplacedMarker);
-//   - a rollback script or a census has no forward migration of its name;
-//   - a census is not one select, holds a Unicode escape, or names pg_terminate_backend,
-//     pg_cancel_backend, pg_sleep, an advisory-lock function or a function that runs a query
-//     given as text (checkCensus);
+//   - a -- pgmigrate:non-transactional first-line marker does not hold exactly one statement,
+//     a non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS or a DROP INDEX CONCURRENTLY IF EXISTS
+//     of one index with RESTRICT (concurrentIndex), or the marker stands, as a comment of its
+//     own, on any other line (misplacedMarker);
+//   - a rollback script has no forward migration of its name;
+//   - an entry is a .census.sql file: the pre-deploy migration census was removed;
 //   - a -- replaces: line is not written as `-- replaces: <version>_<name>.up.sql sha256:<hex>`,
 //     alone on its line with 64 lower-case hex digits, names a file of another version, or stands
 //     where Postgres reads it as part of a literal rather than as a comment (readReplaces);
-//   - a forward migration or a census cannot be read.
+//   - a forward migration cannot be read.
 //
 // It reports every problem it finds and returns no migration when it finds one, so a runner that
 // calls it before opening a transaction applies nothing from a set it refuses. The order is the
@@ -86,6 +81,26 @@ type Migration struct {
 // identifiers out, which migrationid.Check holds Dispatch's set to and
 // pgmigratetest.CheckNumberedOneToN the broker's, which is numbered throughout.
 func Load(fsys fs.FS, dir string) ([]Migration, error) {
+	return load(fsys, dir, true)
+}
+
+// LoadBuilt is Load for the set a runner's binary embeds, which is fixed when the binary is built
+// and which a test of the runner's package holds to Load at every change. It makes every check
+// Load makes but one: it does not parse each non-transactional migration's statement with
+// libpg_query (concurrentIndex), which runs as WebAssembly in this process and compiles that
+// module on its first parse, about 1.7 s of CPU and 220 MiB of heap: Load paid that at every
+// start of the runner, whether or not the database owed a migration. ExecNonTransactional parses
+// the statement, and refuses it, before it runs (TestExecNonTransactionalRefusesWhatLoadRefuses),
+// so a migration this admits is applied only as Load would admit it. What a runner gives up is
+// Load's refusal of the whole set before it applies anything: a bad marked migration is refused
+// at its turn, after the pending migrations before it have been applied. The runner's package
+// test makes the whole check of the embedded set instead, so such a set does not ship.
+func LoadBuilt(fsys fs.FS, dir string) ([]Migration, error) {
+	return load(fsys, dir, false)
+}
+
+// load is Load, and LoadBuilt where parse is false.
+func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
 		return nil, fmt.Errorf("list migrations in %s: %w", dir, err)
@@ -96,30 +111,14 @@ func Load(fsys fs.FS, dir string) ([]Migration, error) {
 	}
 	var problems []error
 	migrations := make([]Migration, 0, len(entries))
-	// A census can be listed before its migration, so the texts are kept by stem and attached
-	// once every migration is read.
-	censuses := make(map[string]string)
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() {
 			problems = append(problems, fmt.Errorf("%s is a directory, not a migration named <version>_<name>.up.sql", name))
 			continue
 		}
-		if stem, ok := strings.CutSuffix(name, ".census.sql"); ok {
-			if !present[stem+".up.sql"] {
-				problems = append(problems, fmt.Errorf("census %s has no forward migration %s.up.sql", name, stem))
-				continue
-			}
-			text, err := fs.ReadFile(fsys, path.Join(dir, name))
-			if err != nil {
-				problems = append(problems, fmt.Errorf("read census %s: %w", name, err))
-				continue
-			}
-			if err := checkCensus(string(text)); err != nil {
-				problems = append(problems, fmt.Errorf("census %s: %w", name, err))
-				continue
-			}
-			censuses[stem] = string(text)
+		if strings.HasSuffix(name, ".census.sql") {
+			problems = append(problems, fmt.Errorf("%s: the pre-deploy migration census was removed; delete this file", name))
 			continue
 		}
 		if stem, ok := strings.CutSuffix(name, ".down.sql"); ok {
@@ -131,7 +130,7 @@ func Load(fsys fs.FS, dir string) ([]Migration, error) {
 		stem, ok := strings.CutSuffix(name, ".up.sql")
 		if !ok {
 			problems = append(problems, fmt.Errorf(
-				"%s is not named <version>_<name>.up.sql, <version>_<name>.down.sql or <version>_<name>.census.sql, so no runner would apply it", name))
+				"%s is not named <version>_<name>.up.sql or <version>_<name>.down.sql, so no runner would apply it", name))
 			continue
 		}
 		version, err := parseVersion(stem)
@@ -154,20 +153,13 @@ func Load(fsys fs.FS, dir string) ([]Migration, error) {
 			continue
 		}
 		migration.NonTransactional = nonTransactionalHeader(migration.SQL)
-		if migration.NonTransactional {
+		if migration.NonTransactional && parse {
 			if _, err := concurrentIndex(migration.SQL); err != nil {
 				problems = append(problems, fmt.Errorf("migration %s: %w", name, err))
 				continue
 			}
 		}
 		migrations = append(migrations, migration)
-	}
-	for i := range migrations {
-		stem := strings.TrimSuffix(migrations[i].Name, ".up.sql")
-		if text, ok := censuses[stem]; ok {
-			migrations[i].Census = text
-			migrations[i].CensusName = stem + ".census.sql"
-		}
 	}
 	// Stable, so files that share a version stay in name order for the refusal that names them.
 	slices.SortStableFunc(migrations, func(a, b Migration) int { return cmp.Compare(a.Version, b.Version) })
@@ -252,4 +244,13 @@ func joinNames(migrations []Migration) string {
 	}
 	last := len(names) - 1
 	return strings.Join(names[:last], ", ") + " and " + names[last]
+}
+
+// Thousands writes n with , separators for counts in reports.
+func Thousands(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }

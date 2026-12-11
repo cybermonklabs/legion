@@ -17,9 +17,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The field an ask waits on a person by, and who may write it: PUT /api/v1/asks/{id}/asked-of.
@@ -125,36 +129,11 @@ func askEventCensus(t *testing.T) []string {
 	return census
 }
 
-// sqlWithoutComments is one migration file's SQL with its `--` comments taken off, so the
-// statements can be counted and read.
-func sqlWithoutComments(text string) string {
-	lines := []string{}
-	for _, line := range strings.Split(text, "\n") {
-		if comment := strings.Index(line, "--"); comment >= 0 {
-			line = line[:comment]
-		}
-		if strings.TrimSpace(line) != "" {
-			lines = append(lines, line)
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
-// sqlStatementsOf splits comment-free SQL into its statements, the trailing semicolon dropped.
-func sqlStatementsOf(text string) []string {
-	statements := []string{}
-	for _, statement := range strings.Split(sqlWithoutComments(text), ";") {
-		if trimmed := strings.TrimSpace(statement); trimmed != "" {
-			statements = append(statements, trimmed)
-		}
-	}
-	return statements
-}
-
 // rowWritingStatement matches a statement that writes a row, which the migration must not hold.
 var rowWritingStatement = regexp.MustCompile(`(?i)\b(insert|update|delete|truncate|copy)\b`)
 
 func TestAskAskedOf(t *testing.T) {
+	t.Parallel()
 	// Handing a question to a person is one person asking another, so the route is the person's
 	// alone: the deployment's shared bearer holds no person to hand one from.
 	t.Run("the shared agent bearer and an anonymous caller are refused", func(t *testing.T) {
@@ -164,9 +143,9 @@ func TestAskAskedOf(t *testing.T) {
 		target := "/api/v1/asks/" + askID + "/asked-of"
 
 		bearer := sessionRequest(t, handler, http.MethodPut, target, map[string]any{"asked_of": "bob"})
-		if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), `"code":"`+codeScopeRequired+`"`) {
+		if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
 			t.Fatalf("the deployment's shared bearer: status=%d body=%s, want 403 %s",
-				bearer.Code, bearer.Body.String(), codeScopeRequired)
+				bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
 		}
 		if anonymous := handAskTo(t, handler, askID, "bob", ""); anonymous.Code != http.StatusUnauthorized {
 			t.Fatalf("an anonymous caller: status=%d body=%s, want 401", anonymous.Code, anonymous.Body.String())
@@ -264,12 +243,10 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// Nothing but a person's own hand-on writes the field: the create routes declare no
-	// `asked_of`, so they ignore one a caller sends, as every route of this build ignores a
-	// member it does not declare (decodeJSON), and an ask opens empty whatever its author sent.
-	t.Run("the create route ignores an asked_of it does not declare and an ask opens with it empty", func(t *testing.T) {
+	// Creating an ask can select its first recipient without claiming a person handed it on.
+	t.Run("a create names its recipient without hand-on attribution", func(t *testing.T) {
 		handler, database := newTestHandlerWithStore(t)
-		issue := createInteractionIssue(t, handler, "CREATE", "An ask opens on nobody", "A spec")
+		issue := createInteractionIssue(t, handler, "CREATE", "An ask names a recipient", "A spec")
 		document := createProjectDocument(t, handler, "CREATE", "Design notes", "# Design notes\n")
 
 		for _, target := range []string{
@@ -280,11 +257,10 @@ func TestAskAskedOf(t *testing.T) {
 				"question": "Who decides?", "asked_of": "bob", "actor": sessionActor(),
 			})
 			if created.Code != http.StatusCreated {
-				t.Fatalf("create an ask on %s naming asked_of: status=%d body=%s, want 201 with the member ignored",
+				t.Fatalf("create an ask on %s naming asked_of: status=%d body=%s, want 201",
 					target, created.Code, created.Body.String())
 			}
-			// The ask the route wrote, read from its own columns rather than from the answer's
-			// text: an ask that took the member would hold it here.
+			// Read the stored recipient and verify that no hand-on attribution was invented.
 			id := decodeBody[struct {
 				ID string `json:"id"`
 			}](t, created).ID
@@ -292,8 +268,8 @@ func TestAskAskedOf(t *testing.T) {
 				t.Fatalf("create an ask on %s naming asked_of: the answer names no id: %s", target, created.Body.String())
 			}
 			askedOf, askedOfBy, askedOfAt := askedOfColumns(t, database, id)
-			if askedOf != nil || askedOfBy != nil || askedOfAt != nil {
-				t.Fatalf("the ask created on %s holds asked_of=%v asked_of_by=%v asked_of_at=%v, want all three empty",
+			if askedOf == nil || *askedOf != "bob" || askedOfBy != nil || askedOfAt != nil {
+				t.Fatalf("the ask created on %s holds asked_of=%v asked_of_by=%v asked_of_at=%v, want bob without hand-on attribution",
 					target, askedOf, askedOfBy, askedOfAt)
 			}
 		}
@@ -445,49 +421,29 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// The schema half: one timestamped pair, a census that counts nobody and an `up` that writes
-	// no row, so the deploy takes the catalog write and nothing else.
-	t.Run("the migration is a timestamped pair that writes no row", func(t *testing.T) {
-		_, database := newTestHandlerWithStore(t)
+	// The schema half: one timestamped forward migration that writes no row, so the deploy takes
+	// the catalog write and nothing else.
+	t.Run("the migration is timestamped and writes no row", func(t *testing.T) {
 		const directory = "../store/migrations"
-		found, err := filepath.Glob(filepath.Join(directory, "*_asks_asked_of.*.sql"))
+		found, err := filepath.Glob(filepath.Join(directory, "*_asks_asked_of.up.sql"))
 		if err != nil {
 			t.Fatalf("read %s: %v", directory, err)
 		}
 		slices.Sort(found)
-		if len(found) != 2 {
-			t.Fatalf("the asks_asked_of migration is %v, want a census and an up", found)
+		if len(found) != 1 {
+			t.Fatalf("the asks_asked_of migration is %v, want one up", found)
 		}
-		censusPath, upPath := found[0], found[1]
-		if filepath.Base(censusPath) != strings.TrimSuffix(filepath.Base(upPath), ".up.sql")+".census.sql" {
-			t.Fatalf("the migration pair is %v, want <id>_asks_asked_of.census.sql beside <id>_asks_asked_of.up.sql", found)
-		}
+		upPath := found[0]
 		identifier, _, _ := strings.Cut(filepath.Base(upPath), "_")
 		if _, err := time.Parse("20060102150405", identifier); err != nil {
 			t.Fatalf("the migration's identifier is %q, want the UTC moment it was written: %v", identifier, err)
-		}
-
-		censusText, err := os.ReadFile(censusPath)
-		if err != nil {
-			t.Fatalf("read %s: %v", censusPath, err)
-		}
-		statements := sqlStatementsOf(string(censusText))
-		if len(statements) != 1 {
-			t.Fatalf("the census holds %d statements (%v), want one", len(statements), statements)
-		}
-		var counted int
-		if err := database.Pool.QueryRow(context.Background(), statements[0]).Scan(&counted); err != nil {
-			t.Fatalf("run the census %q: %v", statements[0], err)
-		}
-		if counted != 0 {
-			t.Fatalf("the census answers %d, want 0: this migration refuses no row", counted)
 		}
 
 		upText, err := os.ReadFile(upPath)
 		if err != nil {
 			t.Fatalf("read %s: %v", upPath, err)
 		}
-		up := sqlStatementsOf(string(upText))
+		up := pgmigrate.Statements(string(upText))
 		if len(up) != 1 {
 			t.Fatalf("the up holds %d statements (%v), want the one alter", len(up), up)
 		}
@@ -505,12 +461,12 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// The route is the person's in the table the gate reads, not only in the handler.
-	t.Run("routeScopes lists the route as person-scoped", func(t *testing.T) {
-		scopes, listed := routeScopes["PUT /api/v1/asks/{id}/asked-of"]
-		if !listed || !slices.Equal(scopes, routeScopeSet{model.ScopePerson}) {
-			t.Fatalf("the hand-on route's scopes are %v (listed=%t), want exactly %v",
-				scopes, listed, routeScopeSet{model.ScopePerson})
+	// The route is the person's in the declaration the gate reads, not only in the handler.
+	t.Run("the route's declaration names it person-scoped", func(t *testing.T) {
+		route, declared := declaredRoute("PUT /api/v1/asks/{id}/asked-of")
+		if !declared || !slices.Equal(route.OAuthScopes, routeScopeSet{model.ScopePerson}) {
+			t.Fatalf("the hand-on route's scopes are %v (declared=%t), want exactly %v",
+				route.OAuthScopes, declared, routeScopeSet{model.ScopePerson})
 		}
 	})
 
@@ -520,7 +476,7 @@ func TestAskAskedOf(t *testing.T) {
 		var documentService *docs.Service
 		handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 			documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-			t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 			return documentService
 		})
 		issue := createInteractionIssue(t, handler, "EVENTS", "Every ask event", "The quick brown fox")

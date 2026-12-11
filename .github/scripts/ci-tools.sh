@@ -54,13 +54,13 @@
 # the three proofs are theirs, and neither writes this rule a second time.
 #
 # Every exit names the source that served the bytes — `github-release`, `ghcr-mirror`, `npm`,
-# `pypi` or `pulumi-releases` — except the one curl answers with exit 23, which names none,
-# because no source is what failed. ci_tools_extract's unwritable destination is that same
-# fault of this run and not that exit, and its callers do name a source, as the rule above
+# `pypi`, `pulumi-releases` or `helm-releases` — except the one curl answers with exit 23, which
+# names none, because no source is what failed. ci_tools_extract's unwritable destination is that
+# same fault of this run and not that exit, and its callers do name a source, as the rule above
 # says. A failure leaves no file at the destination, so a call site that checks the exit
 # status never runs a half-written or unverified file, and one that does not check it finds
 # nothing to run.
-# Those five words are the whole vocabulary of a source, and a row writes one of them on each of
+# Those six words are the whole vocabulary of a source, and a row writes one of them on each of
 # its two sides, in `primary_source` and in `second_source`, so a line, a refusal and the
 # manifest say one word for one source. A call site takes the word from the row with
 # ci_tools_source_name below and writes none of its own: a row that moved to another source
@@ -76,11 +76,12 @@
 #                           It is most rows' primary, and it is a second source as well: Pulumi
 #                           publishes the CLI tarball as a release asset and serves those same
 #                           bytes from get.pulumi.com.
-#   pypi, pulumi-releases   the same two URL fields, through the CI_TOOLS_URL_BASE seam. Two
-#                           words for the one fetch ci_tools__fetch_url makes, because the word
-#                           is the service a line and a refusal name and PyPI is not
-#                           get.pulumi.com: PyPI serves uv's wheel, get.pulumi.com serves the
-#                           docker provider plugin's tarball and the CLI's.
+#   pypi, pulumi-releases,  the same two URL fields, through the CI_TOOLS_URL_BASE seam. Three
+#   helm-releases           words for the one fetch ci_tools__fetch_url makes, because the word
+#                           is the service a line and a refusal name, and PyPI, get.pulumi.com
+#                           and get.helm.sh are three services: PyPI serves uv's wheel,
+#                           get.pulumi.com serves the docker provider plugin's tarball and the
+#                           CLI's, and get.helm.sh serves helm's.
 #   ghcr-mirror             the row's blob in the package `registry:` names.
 #   npm                     the row's `npm_package` and `npm_member`.
 #
@@ -115,6 +116,9 @@
 #                                         manifest's own `registry` under that name. A field
 #                                         the manifest leaves null reads as an empty string.
 #   ci_tools_digest <row>                 that row's pinned digest.
+#   ci_tools_check_quint_pairing <manifest>
+#                                         each Quint pairing mismatch as row, field and message,
+#                                         tab-separated; nonzero with a diagnostic on a read error.
 #   ci_tools_source_name <row>
 #                   <primary|second>      the one word that source is named by, for a call site
 #                                         that must write no source word of its own.
@@ -231,15 +235,17 @@
 #                          this file by any path finds the manifest without naming it.
 #   CI_TOOLS_GITHUB_BASE   default https://github.com. The URL a `github-release` side of a row
 #                          writes — its `primary`, its `second_url` — and a row's `mirror_from`
-#                          begin with that string, and this file replaces exactly that prefix.
+#                          where that is a release asset begin with that string, and this file
+#                          replaces exactly that prefix. A `mirror_from` at another host, which
+#                          the helm row's is, does not begin with it and is fetched as written.
 #   CI_TOOLS_GHCR_BASE     default https://ghcr.io, read by ci_tools__ghcr alone, so every
 #                          address of the package is built the one way.
 #   CI_TOOLS_NPM_BASE      default https://registry.npmjs.org.
-#   CI_TOOLS_URL_BASE      default empty, which fetches the URL a `pypi` or `pulumi-releases`
-#                          side of a row writes exactly as the row wrote it. Set, it replaces
-#                          that URL's scheme and host and keeps its path, so a row written at
-#                          files.pythonhosted.org whose path is /packages/u/uv.whl is fetched
-#                          under CI_TOOLS_URL_BASE=http://127.0.0.1:9/url at
+#   CI_TOOLS_URL_BASE      default empty, which fetches the URL a `pypi`, `pulumi-releases` or
+#                          `helm-releases` side of a row writes exactly as the row wrote it.
+#                          Set, it replaces that URL's scheme and host and keeps its path, so a
+#                          row written at files.pythonhosted.org whose path is /packages/u/uv.whl
+#                          is fetched under CI_TOOLS_URL_BASE=http://127.0.0.1:9/url at
 #                          http://127.0.0.1:9/url/packages/u/uv.whl. The host is named here
 #                          without a path after it because rule 3 of
 #                          .github/scripts/check-ci-tools.sh reads every file under .github/
@@ -252,7 +258,6 @@
 # .github/scripts/ci-tools.test.sh serves all four sources from a local HTTP origin through
 # those five seams, so every case runs this file's own code and no case reaches the network.
 
-# ci_tools__error <sentence>: a refusal, as a GitHub annotation on stderr.
 ci_tools__error() {
   printf '::error::ci-tools: %s\n' "$*" >&2
 }
@@ -365,8 +370,6 @@ ci_tools__read() {
   return 1
 }
 
-# ci_tools_field <row> <field>: one field of that row, printed. It is what a call site outside
-# this file reads a row with.
 ci_tools_field() {
   if [ "$#" -ne 2 ]; then
     ci_tools__error "ci_tools_field takes a row and a field, and this call gave $#"
@@ -375,6 +378,73 @@ ci_tools_field() {
   local value
   ci_tools__read value "$1" "$2" || return 1
   printf '%s\n' "$value"
+}
+
+ci_tools_check_quint_pairing() {
+  python3 -B - "$1" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+manifest = Path(sys.argv[1])
+try:
+    rows = {row["name"]: row for row in yaml.safe_load(manifest.read_text(encoding="utf-8"))["tools"]}
+except (OSError, ValueError, yaml.YAMLError, KeyError, TypeError) as error:
+    print(error, file=sys.stderr)
+    sys.exit(1)
+
+
+def problem(row, field, message):
+    print(row, field, message, sep="\t")
+
+
+def check(name, version, pin):
+    if name not in rows:
+        problem(name, "version", f"the {name} row is missing, but {pin} requires version {version}")
+    elif rows[name].get("version") != version:
+        actual = rows[name].get("version")
+        problem(name, "version", f"the {name} row's version is {actual!r}, but {pin} pins {version}")
+
+release = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+
+
+def is_release(version):
+    return isinstance(version, str) and release.fullmatch(version) is not None
+
+
+def compare_arm64(name, base):
+    version = rows.get(base, {}).get("version")
+    if is_release(version):
+        check(name, version, f"the {base} row")
+
+
+for quint, evaluator in (("quint", "quint-evaluator"), ("quint-aarch64", "quint-evaluator-aarch64")):
+    if quint not in rows:
+        problem(quint, "version", f"the {quint} row is missing from the Quint release pairing")
+        continue
+    version = rows[quint].get("version")
+    source = rows[quint].get("pairing_read_from")
+    if not is_release(version):
+        problem(quint, "version", f"the {quint} row's version must be a release version, got {version!r}")
+    if not is_release(source):
+        problem(quint, "pairing_read_from", f"the {quint} row's pairing_read_from must be a release version, got {source!r}")
+    elif is_release(version) and source != version:
+        problem(quint, "version", f"the {quint} row's version is {version!r}, but its pairing_read_from pins {source}; "
+                "read the evaluator and Apalache versions from the new Quint release")
+    if quint != "quint":
+        compare_arm64(quint, "quint")
+    for field, name in (("evaluator_version", evaluator), ("apalache_version", "apalache")):
+        expected = rows[quint].get(field)
+        pin = f"the {quint} row's {field}"
+        if not is_release(expected):
+            problem(quint, field, f"{pin} must be a release version, got {expected!r}")
+        else:
+            check(name, expected, pin)
+    if evaluator != "quint-evaluator":
+        compare_arm64(evaluator, "quint-evaluator")
+PY
 }
 
 # ci_tools_source_name <row> <primary|second>: the one word that source of that row is named by,
@@ -389,12 +459,12 @@ ci_tools_field() {
 # file would name and then refuse to fetch cannot exist. Adding a source is an edit in each of
 # the places ci_tools__source_fetch below names, which that one comment lists.
 #
-# Neither side is a constant. Most rows' primary is a GitHub release asset and the pulumi CLI's
-# is get.pulumi.com, and a third party fetches the primary bytes of jj (mise) and of Bun
-# (oven-sh/setup-bun), which is why those rows carry an empty `primary` and a `primary_source`
-# all the same: the word is what their action says about bytes it did not fetch here. The row is
-# read either way, so a call site that names no row of the manifest is refused here rather than
-# answered with a word about a tool this file knows nothing of.
+# Neither side is a constant. Most rows' primary is a GitHub release asset, the pulumi CLI's
+# is get.pulumi.com and helm's is get.helm.sh, and a third party fetches the primary bytes of jj
+# (mise) and of Bun (oven-sh/setup-bun), which is why those rows carry an empty `primary` and a
+# `primary_source` all the same: the word is what their action says about bytes it did not fetch
+# here. The row is read either way, so a call site that names no row of the manifest is refused
+# here rather than answered with a word about a tool this file knows nothing of.
 ci_tools_source_name() {
   if [ "$#" -ne 2 ]; then
     ci_tools__error "ci_tools_source_name takes a row and primary or second, and this call gave $#"
@@ -411,13 +481,10 @@ ci_tools_source_name() {
       return 1
       ;;
   esac
-  # The word is printed only where a fetch of that side answers to it, and which function that
-  # is has no use here: reading it is the whole check.
   ci_tools__source_fetch "$row" "$which" "$word" fetch || return 1
   printf '%s\n' "$word"
 }
 
-# ci_tools_digest <row>: that row's pinned digest.
 ci_tools_digest() {
   if [ "$#" -ne 1 ]; then
     ci_tools__error "ci_tools_digest takes a row, and this call gave $#"
@@ -507,8 +574,6 @@ ci_tools_verify() {
   ci_tools__verify_as "$row" "$file" "$source" "$want" ''
 }
 
-# ci_tools__tempfile <row>: a file under the runner's own temporary directory. Every path below
-# that does not move it to the destination removes it.
 ci_tools__tempfile() {
   local row=$1 directory
   directory=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
@@ -613,9 +678,6 @@ ci_tools__store_proto() {
   fi
 }
 
-# ci_tools__store_address <address>: whether a registry's redirect names a store this file reads,
-# which is an address `--proto` above admits. The request after the redirect checks it before it
-# is made, so a refused one makes no request at all and the refusal names the scheme.
 ci_tools__store_address() {
   case $1 in
     https://*) return 0 ;;
@@ -645,9 +707,6 @@ ci_tools__curl_report() {
   return 1
 }
 
-# ci_tools_github_url <url>: that URL with the CI_TOOLS_GITHUB_BASE seam in place of its
-# https://github.com prefix. .github/scripts/mirror-ci-tools.sh reads a row's `mirror_from`
-# through it, so both readers of a row's URL apply that seam the one way.
 ci_tools_github_url() {
   local url=$1
   case "$url" in
@@ -700,10 +759,6 @@ ci_tools__place() {
   return 0
 }
 
-# ci_tools_token_of <file>: the `.token` of the JSON a registry's token endpoint answered, and
-# nothing where that file holds no readable one. One reader of a token response: this file asks
-# for an anonymous pull token and .github/scripts/mirror-ci-tools.sh for a pull,push one, and
-# both read the answer here.
 ci_tools_token_of() {
   PYTHONDONTWRITEBYTECODE=1 python3 -c '
 import json
@@ -794,8 +849,6 @@ ci_tools__registry() {
   ci_tools__read "$__variable" "$first" registry
 }
 
-# ci_tools_registry: the package every ghcr copy lives in, printed. It is what a call site says
-# in the one line that names the package it read or wrote.
 ci_tools_registry() {
   if [ "$#" -ne 0 ]; then
     ci_tools__error "ci_tools_registry takes no argument, and this call gave $#"
@@ -806,11 +859,6 @@ ci_tools_registry() {
   printf '%s\n' "$registry"
 }
 
-# ci_tools__ghcr <base variable> <path variable>: the CI_TOOLS_GHCR_BASE seam and the package's
-# path under it, which is the manifest's `registry:` with its host taken off, into those two
-# variables. It is the one place either is written: the token request above and the address
-# below are built from it, so no reader of the package holds a spelling of its own for where
-# that package is.
 ci_tools__ghcr() {
   local __base=$1 __path=$2 registry
   ci_tools__registry registry || return 1
@@ -818,10 +866,6 @@ ci_tools__ghcr() {
   printf -v "$__path" '%s' "${registry#*/}"
 }
 
-# ci_tools_registry_url: the registry API address of that package, <base>/v2/<path>. Every URL
-# of the package is this address and what follows it: ci_tools_blob_url below is this and the
-# row's digest, and .github/scripts/mirror-ci-tools.sh's uploads, manifests and read-backs are
-# this and theirs, so the filler of a copy and every reader of one address one package.
 ci_tools_registry_url() {
   if [ "$#" -ne 0 ]; then
     ci_tools__error "ci_tools_registry_url takes no argument, and this call gave $#"
@@ -832,10 +876,6 @@ ci_tools_registry_url() {
   printf '%s/v2/%s\n' "$base" "$path"
 }
 
-# ci_tools_blob_url <row>: the row's blob in the package the manifest's `registry:` names. It is
-# the address of a ghcr-mirror row's second source, which is the row's own pinned digest: the
-# fetch below reads it, and .github/scripts/mirror-ci-tools.sh writes it and reads it back, so
-# neither of the two can address a blob the other does not.
 ci_tools_blob_url() {
   if [ "$#" -ne 1 ]; then
     ci_tools__error "ci_tools_blob_url takes a row, and this call gave $#"
@@ -1169,15 +1209,10 @@ ci_tools__fetch_address() {
   return 0
 }
 
-# ci_tools__fetch_release <row> <side> <max_time> <file>: the `github-release` word on either
-# side, which is a release asset read through the CI_TOOLS_GITHUB_BASE seam.
 ci_tools__fetch_release() {
   ci_tools__fetch_address "$1" "$2" "$3" "$4" ci_tools_github_url
 }
 
-# ci_tools__fetch_url <row> <side> <max_time> <file>: the `pypi` and `pulumi-releases` words on
-# either side, which is the whole address the row writes, read through the CI_TOOLS_URL_BASE
-# seam.
 ci_tools__fetch_url() {
   ci_tools__fetch_address "$1" "$2" "$3" "$4" ci_tools__seamed_url
 }
@@ -1202,7 +1237,7 @@ ci_tools__fetch_url() {
 #      .github/scripts/check-ci-tools.sh, which decide which words a row may write on each
 #      side and which fields each word then makes that row carry, so a row whose word this
 #      file would never be asked about is refused by the gate.
-#   3. `route_of` in .github/scripts/ci-tools-proof.sh, which says which route of that rig's
+#   3. `.github/scripts/ci-tools-proof.sh#route_of`, which says which route of that rig's
 #      origin a word is served on.
 #   4. The GITHUB_WORDS and URL_WORDS sets of that rig's origin program, which is a program of
 #      its own started with the manifest and no word of that shell, and which decide which of
@@ -1211,15 +1246,15 @@ ci_tools__source_fetch() {
   local row=$1 side=$2 word=$3 __variable=$4
   case "$side/$word" in
     */github-release) printf -v "$__variable" '%s' ci_tools__fetch_release ;;
-    */pypi | */pulumi-releases) printf -v "$__variable" '%s' ci_tools__fetch_url ;;
+    */pypi | */pulumi-releases | */helm-releases) printf -v "$__variable" '%s' ci_tools__fetch_url ;;
     second/ghcr-mirror) printf -v "$__variable" '%s' ci_tools__fetch_ghcr ;;
     second/npm) printf -v "$__variable" '%s' ci_tools__fetch_npm ;;
     primary/*)
-      ci_tools__error "$row: the manifest's primary_source is '$word', and this file reads github-release, pypi and pulumi-releases as a primary"
+      ci_tools__error "$row: the manifest's primary_source is '$word', and this file reads github-release, pypi, pulumi-releases and helm-releases as a primary"
       return 1
       ;;
     *)
-      ci_tools__error "$row: the manifest's second_source is '$word', and this file reads github-release, ghcr-mirror, npm, pypi and pulumi-releases"
+      ci_tools__error "$row: the manifest's second_source is '$word', and this file reads github-release, ghcr-mirror, npm, pypi, pulumi-releases and helm-releases"
       return 1
       ;;
   esac
@@ -1251,8 +1286,6 @@ ci_tools__second_source() {
     rm -f -- "$file"
     [ -n "$report" ] || report="the fetch failed (exit $status)"
     if [ "$status" -eq "$ci_tools__write_error" ]; then
-      # This run is what failed, so the refusal names no source. A primary that was read and
-      # did not serve has its own line above this one.
       ci_tools__error "$row: $report — refusing"
       return 1
     fi

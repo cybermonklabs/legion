@@ -20,6 +20,8 @@ import (
 	"log/slog"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/id"
 )
 
 // SessionResumeSubjectPrefix begins the listener's resume lane (SessionResumeSubject).
@@ -30,9 +32,10 @@ const SessionResumeSubjectPrefix = NotificationTopicPrefix + "envoy.resume."
 // when the consumer is created again, both for a create with no start and for one from a caller's
 // start (SessionConsumers.Ensure, SessionConsumers.create): a create with no start of its own
 // starts at the record's floor plus one, and a caller's start above that is lowered to it. A
-// create at a pending start a restart left reads none. Without it a session that comes back with
-// no resume point of its own would start at the stream's end and lose what was published while
-// it was away; and one that comes back with a resume point past the stream's end, which a
+// create at a pending start a restart left reads none. Without a record, a session that comes
+// back with no resume point of its own may start at the stream's end and miss what was published
+// while it was away, unless its stored interest row was stopped (SessionConsumers.create).
+// A session that comes back with a resume point past the stream's end, which a
 // consumer created at a clamped start leaves its client holding, would be clamped again, to the
 // stream's first sequence, and handed again every message the stream holds on its filters, the
 // ones it acked included.
@@ -65,6 +68,10 @@ type SessionResumeRecord struct {
 // identity, on the session's resume lane (SessionResumeSubject), and returns the floor it
 // recorded. The newest record stands, so the write takes no precondition
 // (Client.publishStoredRaw).
+//
+// Each write draws its own Nats-Msg-Id once (id.New), shared by its resend after a closed
+// connection (Client.sendStored), so no second copy is stored. A later write draws a fresh id
+// of its own even when its body is equal.
 //
 // The floor recorded is floor itself unless floor is past the stream's end: above the stream's last
 // sequence, as the stream read this call makes reads it (streamState, whose read begins after this
@@ -110,7 +117,7 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 	if err != nil {
 		return 0, err
 	}
-	if _, err := s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), record, nil); err != nil {
+	if _, err := s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), record, nats.MsgId(id.New())); err != nil {
 		return 0, fmt.Errorf("bus: record the resume floor of session %q: %w", sessionID, err)
 	}
 	if pastTheEnd {
@@ -132,8 +139,9 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 // it fails rather than create a consumer that could skip every message stored since the floor:
 // both creates that read the record, one at start 0 and one at a caller's start (a pending start
 // reads none), fail when the read fails (SessionConsumers.create). A registration is then refused
-// 503 (cmd/listener sessionDelivery.refused), consumer_error unless the server refused the read
-// for want of a grant (no_grant), and its next heartbeat tries again; a repair logs the failure
+// 503 (cmd/listener sessionDelivery.refused): consumer_error, no_grant where the server refused
+// the read for want of a grant, or the bus-unavailable 503 where the read failed as
+// ErrReconnecting or ErrRequestLostWithConnection. Its next heartbeat tries again; a repair logs the failure
 // (cmd/listener repairRegistered).
 func (s *SessionConsumers) resumeFloor(ctx context.Context, sessionID, streamID string) (uint64, bool, error) {
 	stored, err := s.client.LastStoredMessage(ctx, SessionResumeSubject(sessionID))

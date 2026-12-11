@@ -5,14 +5,16 @@
 # test as a pass and, without -v, prints nothing for it, so a package run with its database
 # variable unset, or with a t.Skip left in one of its tests, reads as green. This script runs
 # `go test -json` and counts the skips in that report, and fails on any.
+# On CI, tee keeps the same events in $RUNNER_TEMP/go-test-events/database-skips-*.jsonl for
+# the job's artifact. Locally only the temporary report is written, and it is removed on exit.
 #
-#   database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [PACKAGE...]
-#   database-skips.sh --report FILE [PACKAGE...]
+#   database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [--count-table] [PACKAGE...]
+#   database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] [PACKAGE...]
 #
 # PACKAGE is a pattern under packages/envoy: `./dir/`, that package alone, or `./dir/...`, it
-# and every package under it. With none it counts DEFAULT_PACKAGES below, the broker's packages
-# and its command, which need BROKER_TEST_DATABASE_URL, less the packages DEFAULT_EXCEPT takes out
-# of them. From packages/envoy it runs one
+# and every package under it. With none it counts DEFAULT_PACKAGES below, the broker's packages,
+# its command and the writer hold's client, which need BROKER_TEST_DATABASE_URL, less the packages
+# DEFAULT_EXCEPT takes out of them. From packages/envoy it runs one
 #
 #   go test -json -count=1 [-race] [-skip PATTERN] -timeout D PACKAGE...
 #
@@ -21,12 +23,26 @@
 # `database_skips=UNKNOWN` naming it and exits 1, and runs no test. `--race` adds -race.
 # `--timeout D` sets the -timeout, and without it the -timeout is ${GO_TEST_TIMEOUT:-15m}. The
 # -timeout bounds each package's test binary, not the run, since go test runs the packages
-# several at a time, so a caller that must bound the run sets a limit of its own (CI's steps do).
-# `--skip PATTERN` is go test's -skip, for a test another step of the same job runs in the same
-# build and environment (envoy-go's backend count): go test reports nothing for a test -skip
-# leaves out, so it is neither run twice nor counted as a skip here.
-# `--report FILE` reads FILE instead and runs nothing, which the controls use; the four options
-# that shape a run are refused beside it.
+# several at a time, so a caller that must bound the run sets a limit of its own (under Bazel,
+# the harness's test timeout does).
+# `--skip PATTERN` is go test's -skip, which leaves tests out of the run.
+# go test reports nothing for a test -skip leaves out, so it is neither run nor counted as a skip
+# here.
+# `--count-table` runs every PACKAGE and counts the skips of DEFAULT_PACKAGES' packages (less
+# DEFAULT_EXCEPT) among them alone. The other packages' skips are not counted, since a package
+# outside the table skips for reasons this table does not hold, and they are not held to showing
+# a run; a failure of theirs fails go test and so this script. A run whose PACKAGEs hold no
+# package of the table counts nothing, and says so: it prints `database_skips=NONE` and passes or
+# fails on go test's result alone. It needs a PACKAGE.
+# `--report FILE` reads FILE instead: it runs no test and writes no events. The five options
+# that shape a run of its own (--var, --race, --timeout, --skip, --count-table) are refused beside
+# it. Beside it, `-run=PATTERN` and `-skip=PATTERN` say which tests the run that wrote FILE took,
+# as a Bazel target's -test.run and -test.skip do, each in one shape: `^(Name|Name|...)$`, each
+# alternative a whole test name, as a test group lists them. Any other shape is refused rather
+# than read, since this script reads the names off the pattern's own text. An EXPECTED_SKIPS line
+# whose test the pattern leaves out (-run does not name it, or -skip does) is not held; every
+# other line is, whether or not the package still has its test, so a deleted or renamed test's
+# line reads UNKNOWN in the report whose pattern takes it. Both are refused without --report.
 #
 # It prints each skipped test of a package the patterns name (as `go list` names them under the
 # run's own flags) as `SKIP PACKAGE TEST`, then `database_skips=N`, and for a run of its own
@@ -38,7 +54,7 @@
 # not hold, since that line then excuses nothing it can name. It exits 0 only when every listed
 # package with test files shows tests run, none of them skipped but those EXPECTED_SKIPS names
 # and none failed, and, for a run of its own, go test passed; 1 otherwise. A run of its own also
-# prints each listed package's `pass|fail PACKAGE <seconds>s` on stderr. On a failure it prints,
+# prints each package's `pass|fail PACKAGE <seconds>s` on stderr. On a failure it prints,
 # on stderr, each failed test, each test a failed package never finished, the failed packages'
 # output (a failed test's own lines, a timed-out binary's goroutine dump, a data race, and any line
 # test2json files under a test after that test's own `--- PASS` or `--- SKIP`), go test's build
@@ -53,16 +69,17 @@ export LC_ALL=C
 caller="$PWD"
 cd "$(dirname "$0")/.."
 
-# The broker's packages and its command, less DEFAULT_EXCEPT: every package of each opens the
-# broker's Postgres, named by BROKER_TEST_DATABASE_URL, or skips. DEFAULT_EXCEPT is a `grep -Ev`
-# pattern over the import paths `go list` prints for DEFAULT_PACKAGES, and a run with no PACKAGE
-# runs the packages it keeps. It takes out the race lane's packages under the broker's tree (each
-# a package of ENVOY_RACE_LANE in .github/scripts/ci_job_reads.py, which builds the same pattern
-# as DATABASE_SKIPS_PATTERN and refuses this script when DEFAULT_EXCEPT says otherwise): the auth
-# service's natscallout, the one today, opens no database, and envoy-go-race runs it under the
-# detector, so a run here would be its second in the same CI run.
-DEFAULT_PACKAGES=(./internal/cipher/... ./cmd/cipherd/)
-DEFAULT_EXCEPT='/internal/cipher/natscallout$'
+# The broker's packages, its command and the writer hold's client (internal/holdrecord, whose
+# journal tests run on the broker's own routes over its Postgres), less DEFAULT_EXCEPT: every
+# package of each opens the broker's Postgres, named by BROKER_TEST_DATABASE_URL, or skips.
+# DEFAULT_EXCEPT is a `grep -Ev` pattern over the import paths `go list` prints for
+# DEFAULT_PACKAGES, and a run with no PACKAGE runs the packages it keeps; empty, it takes none out.
+# It is for a race lane package under the broker's tree that opens no database, whose run here
+# would count nothing. It names none (DEFAULT_EXCEPT is empty). The auth service's natscallout is
+# in the race lane, and its hold rows open the broker's Postgres and skip without it, so this
+# counter runs it too.
+DEFAULT_PACKAGES=(./internal/cipher/... ./cmd/cipherd/ ./internal/holdrecord/)
+DEFAULT_EXCEPT=''
 
 # EXPECTED_SKIPS: PACKAGE TEST REASON, one per line: a test that skips in every run that sets the
 # database variables, and why. A skip of a test it names is not counted; a line whose package is
@@ -70,17 +87,28 @@ DEFAULT_EXCEPT='/internal/cipher/natscallout$'
 # when the script starts. A test that skips on some servers only is not here: its skip is counted
 # where CI's server runs it (TestAdvancesListEachPriorityOnceHoweverTheDatabaseCollatesTheIDs
 # needs a PostgreSQL built with ICU, which CI's image is).
-EXPECTED_SKIPS='github.com/sjawhar/envoy/internal/cipher/proxyrules FuzzAirlock needs AIRLOCK_MODEL, a built Lean model of the airlock, which the airlock-lean job builds and runs it with
+EXPECTED_SKIPS='github.com/sjawhar/envoy/internal/cipher/natscallout TestHelperProcessStormHub is a subprocess helper, which the restart storm starts with TESTNATS_HUB_PROCESS_DIR set
+github.com/sjawhar/envoy/internal/cipher/natscallout TestHelperProcessStormService is a subprocess helper, which the restart storm starts with NATSCALLOUT_STORM_SERVICE_DIR set
+github.com/sjawhar/envoy/internal/cipher/proxyrules FuzzAirlock needs AIRLOCK_MODEL, a built Lean model of the airlock, which the formal-models job builds and runs it with
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestModelAgreesOnHostShapes needs AIRLOCK_MODEL, as FuzzAirlock does
-github.com/sjawhar/envoy/internal/cipher/proxyrules TestTheModelReadsAHostlessEntryWithGuidance needs AIRLOCK_MODEL, as FuzzAirlock does
+github.com/sjawhar/envoy/internal/cipher/proxyrules TestTheModelRefusesAHostlessEntry needs AIRLOCK_MODEL, as FuzzAirlock does
 github.com/sjawhar/envoy/internal/dispatch/api TestDismissedScaleHoldsTheInboxsReads is a measurement, run only with LEGION_SCALE_TEST=1
+github.com/sjawhar/envoy/internal/dispatch/api TestAnIssuesLegionLiveViewOnTheClock is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestNearCopyRefusalReplay needs DISPATCH_NEARCOPY_CORPUS, a corpus scripts/near-copy-replay.sh writes
 github.com/sjawhar/envoy/internal/dispatch/api TestRelatedRecallOnDuplicates needs DISPATCH_RECALL_CORPUS, a corpus scripts/related-recall.sh writes
 github.com/sjawhar/envoy/internal/dispatch/api TestRelatedCheckLatencyOnRecallCorpus needs DISPATCH_RECALL_CORPUS and DISPATCH_RECALL_LATENCY_ISSUE
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchLatencyOnCorpus needs DISPATCH_BENCH_DATABASE_URL, a restored corpus copy
+github.com/sjawhar/envoy/internal/dispatch/api TestAsOfCostOnACorpusCopy is a measurement on a copy of the production event log that DISPATCH_ASOF_CORPUS_URL names (as_of_cost_test.go says how to make one), which CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/api TestAsOfMeaningCostOnASyntheticCorpus is a measurement on a synthetic corpus at the counts of production in the database DISPATCH_ASOF_SYNTHETIC_URL names (as_of_meaning_cost_test.go says how to run it), which CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/api TestExpertPressRoutesOnSeededCorpus is a measurement on a disposable clone of the expert-press seed that DISPATCH_EXPERT_PRESS_DATABASE_URL names (cmd/dispatch/README.md, Expert press corpus, says how to run it), which CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/api TestWriteTheListCorpusForABrowser needs DISPATCH_LIST_CORPUS_URL, an empty database to keep the browser list corpus in (priority_list_corpus_browser_test.go says how to run it), which CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/api TestThreadPagesHoldTheirBoundOnTheLargestIssues is a measurement on a database DISPATCH_BENCH_DATABASE_URL names, which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestStatementTimings is a measurement on the seeded database DISPATCH_BENCH_DATABASE_URL names (benchtime.Open), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestRelatedTermsRefreshTiming is a measurement on that same seeded database (benchtime.Open)
-github.com/sjawhar/envoy/internal/dispatch/api TestGrowsLinearlyRejectsQuadraticFinalRungHelper is a subprocess helper, which its parent test starts with GROWS_LINEARLY_SLOW_FIRST set'
+github.com/sjawhar/envoy/internal/dispatch/api TestRelatedTermsRefreshTiming is a measurement on that same seeded database (benchtime.Open), run only with DISPATCH_BENCH_TIMING=1 on a quiet machine
+github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadSplitScript writes the psql scripts of the search read split, run only with DISPATCH_SEARCH_SPLIT_OUT (scripts/README.md, the search split section)
+github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadSplitReport reads the plans the psql run of that split wrote, run only with DISPATCH_SEARCH_SPLIT_IN
+github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList is a subprocess helper, which the walks of the list of terms start in their counted test binary with DISPATCH_COUNTED_WALK set
+github.com/sjawhar/envoy/internal/dispatch/api TestTheLegionReadMatchesACapturedDaemonState needs LEGION_STATE_CAPTURE, a capture of GET /legion/v1/state from a Legion daemon, which CI does not have'
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -146,7 +174,7 @@ unknown() {
 }
 
 usage() {
-  echo "database-skips.sh: $1 (usage: database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [PACKAGE...], or --report FILE [PACKAGE...])" >&2
+  echo "database-skips.sh: $1 (usage: database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [--count-table] [PACKAGE...], or --report FILE [-run=PATTERN] [-skip=PATTERN] [PACKAGE...])" >&2
   exit 1
 }
 
@@ -156,10 +184,38 @@ while IFS= read -r line; do
   [ -n "$reason" ] || unknown "EXPECTED_SKIPS line \"$line\" gives no reason it skips"
 done <<<"$EXPECTED_SKIPS"
 
+# test_names FLAG PATTERN FILE: the names of PATTERN, which must be an anchored alternation of
+# whole test names, ^(Name|Name|...)$, one a line into FILE, sorted; any other shape is refused,
+# naming FLAG. Each alternative a whole test name, by the rule the test groups write them under:
+# Test, Fuzz or Example, then no whitespace and no regex metacharacter. `^(.*)$` or `^(A)|(B)$` is
+# no list of names, and a list this script read off it would not be what go test runs; a name
+# holding a non-ASCII letter is one (its bytes are none of those under LC_ALL=C), as a test group
+# lists it.
+test_names() {
+  local flag="$1" pattern="$2" file="$3" inner name
+  local test_name='^(Test|Fuzz|Example)[^][:space:].*+?(){}|^$\\[]*$'
+  case "$pattern" in
+    '^('*')$') ;;
+    *) usage "$flag takes an anchored alternation of test names, ^(Name|Name|...)\$, not \"$pattern\"" ;;
+  esac
+  inner="${pattern#^(}"
+  inner="${inner%)$}"
+  [ -n "$inner" ] || usage "$flag names no test"
+  printf '%s\n' "${inner//|/$'\n'}" | sort -u >"$file"
+  while IFS= read -r name; do
+    [[ "$name" =~ $test_name ]] ||
+      usage "$flag takes whole test names, ^(Name|Name|...)\$, and \"$name\" is none"
+  done <"$file"
+}
+
 vars=()
 race=()
 skip=()
+selected=""
 timeout=""
+count_table=""
+from_report=""
+left_out=""
 packages=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -182,34 +238,78 @@ while [ $# -gt 0 ]; do
       skip=(-skip "$2")
       shift 2
       ;;
+    --count-table)
+      count_table=yes
+      shift
+      ;;
     --report)
       [ -n "${2:-}" ] || usage "--report needs the go test -json report to read"
       case "$2" in
         /*) report="$2" ;;
         *) report="$caller/$2" ;;
       esac
+      from_report=yes
       shift 2
+      ;;
+    -run=*)
+      test_names -run "${1#-run=}" "$work/selected"
+      selected=yes
+      shift
+      ;;
+    -skip=*)
+      test_names -skip "${1#-skip=}" "$work/left-out"
+      left_out=yes
+      shift
       ;;
     ./*) packages+=("$1"); shift ;;
     *) usage "unknown argument $1: a package is a pattern under packages/envoy that starts with ./" ;;
   esac
 done
-if [ -n "$report" ] && { [ ${#vars[@]} -gt 0 ] || [ ${#race[@]} -gt 0 ] || [ -n "$timeout" ] || [ ${#skip[@]} -gt 0 ]; }; then
-  usage "--report reads a run made elsewhere, so --var, --race, --timeout and --skip, which shape a run of its own, are refused beside it"
+if [ -n "$from_report" ] && { [ ${#vars[@]} -gt 0 ] || [ ${#race[@]} -gt 0 ] || [ -n "$timeout" ] || [ ${#skip[@]} -gt 0 ] || [ -n "$count_table" ]; }; then
+  usage "--report reads a run made elsewhere, so --var, --race, --timeout, --skip and --count-table, which shape a run of its own, are refused beside it"
 fi
-# runs is what the go list and go test below are given: the patterns as written, or for the
-# default table the import paths go list prints for it under the run's own flags, less
-# DEFAULT_EXCEPT, which they take as they take a pattern. The messages name the patterns.
-if [ ${#packages[@]} -eq 0 ]; then
-  packages=("${DEFAULT_PACKAGES[@]}")
+if [ -z "$from_report" ] && { [ -n "$selected" ] || [ -n "$left_out" ]; }; then
+  usage "-run= and -skip= say which tests the run that wrote a --report took, so they are refused without --report"
+fi
+if [ -n "$count_table" ] && [ ${#packages[@]} -eq 0 ]; then
+  usage "--count-table counts the table's packages among the packages it is given, so it needs a PACKAGE"
+fi
+# The default table: the import paths go list prints for DEFAULT_PACKAGES under the run's own
+# flags, less DEFAULT_EXCEPT, which the go list and go test below take as they take a pattern.
+if [ ${#packages[@]} -eq 0 ] || [ -n "$count_table" ]; then
   go list "${race[@]}" "${DEFAULT_PACKAGES[@]}" >"$work/default" 2>"$work/list" || {
     echo "database_skips=UNKNOWN"
     echo "database-skips.sh: go list ${DEFAULT_PACKAGES[*]} failed, so no test ran and no skip was counted:" >&2
     cat "$work/list" >&2
     exit 1
   }
-  mapfile -t runs < <(grep -Ev "$DEFAULT_EXCEPT" "$work/default")
-  [ ${#runs[@]} -gt 0 ] || unknown "DEFAULT_EXCEPT takes every package of ${DEFAULT_PACKAGES[*]} out, so no test ran"
+  # grep -Ev '' would take every line out, since an empty pattern matches all of them, so an
+  # empty DEFAULT_EXCEPT keeps the whole table.
+  if [ -n "$DEFAULT_EXCEPT" ]; then
+    mapfile -t table < <(grep -Ev "$DEFAULT_EXCEPT" "$work/default")
+  else
+    mapfile -t table <"$work/default"
+  fi
+  [ ${#table[@]} -gt 0 ] || unknown "DEFAULT_EXCEPT takes every package of ${DEFAULT_PACKAGES[*]} out, so no test ran"
+fi
+# runs is what is counted, and what the go list below is given: the patterns as written, the
+# default table, or with --count-table the table's packages among the patterns' (given is then
+# every package the patterns name, which go test runs). The messages name the patterns.
+given=()
+none=""
+if [ ${#packages[@]} -eq 0 ]; then
+  packages=("${DEFAULT_PACKAGES[@]}")
+  runs=("${table[@]}")
+elif [ -n "$count_table" ]; then
+  go list "${race[@]}" "${packages[@]}" >"$work/given" 2>"$work/list" || {
+    echo "database_skips=UNKNOWN"
+    echo "database-skips.sh: go list ${packages[*]} failed, so no test ran and no skip was counted:" >&2
+    cat "$work/list" >&2
+    exit 1
+  }
+  mapfile -t given <"$work/given"
+  mapfile -t runs < <(printf '%s\n' "${table[@]}" | sort -u | awk 'NR == FNR { held[$0] = 1; next } held[$0]' - "$work/given")
+  [ ${#runs[@]} -gt 0 ] || none=yes
 else
   runs=("${packages[@]}")
 fi
@@ -224,55 +324,88 @@ fi
 # The packages the patterns name, as go lists them under the run's own flags (GOFLAGS, -race):
 # each by its canonical import path, which is how the report names it whatever spelling the
 # pattern used, with how many test files it has.
-go list "${race[@]}" -f '{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}' "${runs[@]}" >"$work/listed" 2>"$work/list" || {
-  echo "database_skips=UNKNOWN"
-  echo "database-skips.sh: go list ${packages[*]} failed, so no test ran and no skip was counted:" >&2
-  cat "$work/list" >&2
-  exit 1
-}
+if [ -n "$none" ]; then
+  : >"$work/listed"
+else
+  go list "${race[@]}" -f '{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}' "${runs[@]}" >"$work/listed" 2>"$work/list" || {
+    echo "database_skips=UNKNOWN"
+    echo "database-skips.sh: go list ${packages[*]} failed, so no test ran and no skip was counted:" >&2
+    cat "$work/list" >&2
+    exit 1
+  }
+fi
 listed="$(jq -R -s -c '[split("\n")[] | select(length > 0) | split(" ") | {(.[0]): true}] | add // {}' "$work/listed")"
 # shellcheck disable=SC2016 # $pkg and $listed are jq's variables, not the shell's
 under='def under($pkg): $listed[$pkg] == true;'
 
 if [ -z "$report" ]; then
   report="$work/report.json"
-  go_test_exit=0
-  go test -json -count=1 "${race[@]}" "${skip[@]}" -timeout "${timeout:-${GO_TEST_TIMEOUT:-15m}}" "${runs[@]}" >"$report" 2>"$work/stderr" || go_test_exit=$?
+  # tested is what go test runs: the counted packages, or with --count-table every package the
+  # patterns name, in go list's order.
+  tested=("${runs[@]}")
+  [ -z "$count_table" ] || tested=("${given[@]}")
+  artifacts=()
+  if [ -n "${RUNNER_TEMP:-}" ]; then
+    mkdir -p "$RUNNER_TEMP/go-test-events"
+    # go_cpu_record.py's RANDOM_INVOCATIONS reads this filename's shape.
+    artifacts+=("$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/database-skips-XXXXXX")")
+  fi
+  pipeline_status=(0 0)
+  go test -json -count=1 "${race[@]}" "${skip[@]}" -timeout "${timeout:-${GO_TEST_TIMEOUT:-15m}}" "${tested[@]}" 2>"$work/stderr" |
+    tee "${artifacts[@]}" >"$report" || pipeline_status=("${PIPESTATUS[@]}")
+  go_test_exit=${pipeline_status[0]}
+  [ "${pipeline_status[1]}" -eq 0 ] || unknown "tee could not write the test events"
 fi
 
 [ -e "$report" ] || unknown "the report $report does not exist"
 [ -s "$report" ] || unknown "the report $report is empty"
 jq -r --argjson listed "$listed" "$under"' select(.Action == "pass" or .Action == "fail" or .Action == "skip") | select(under(.Package // "")) | "\(.Action) \(.Package) \(.Test // "")"' "$report" >"$work/ended" 2>"$work/jq" ||
   unknown "the report $report is not a go test -json stream ($(head -c 200 "$work/jq"))"
-# A test that passed or failed is the evidence a package's tests ran: a skip is what this script
-# counts, so a package whose tests all skipped shows none ran, and so does a package whose TestMain
-# returned before it ran them, which passes with no test. Every listed package with a test file
-# must hold one; a package with none has nothing to run.
-awk 'NF == 3 && $1 != "skip" { print $2 }' "$work/ended" | sort -u >"$work/evidenced"
-[ -s "$work/evidenced" ] || unknown "the report $report holds no test of a package under ${packages[*]} that passed or failed"
-awk '$2 + $3 > 0 { print $1 }' "$work/listed" | sort -u | comm -23 - "$work/evidenced" >"$work/silent"
-[ ! -s "$work/silent" ] || unknown "the report $report holds no test that passed or failed in $(paste -sd ',' "$work/silent" | sed 's/,/, /g'), which has test files"
-
-awk 'NF == 3 && $1 == "skip" { print $2, $3 }' "$work/ended" | sort -u >"$work/skipped"
-awk 'NF == 3 { print $2, $3 }' "$work/ended" | sort -u >"$work/held"
-printf '%s\n' "$EXPECTED_SKIPS" | jq -R -r --argjson listed "$listed" "$under"' select(length > 0) | split(" ") | select(under(.[0])) | "\(.[0]) \(.[1])"' | sort -u >"$work/expected"
-comm -23 "$work/expected" "$work/held" >"$work/stale"
-[ ! -s "$work/stale" ] || unknown "EXPECTED_SKIPS names $(paste -sd ',' "$work/stale" | sed 's/,/, /g'), under ${packages[*]}, which the report $report does not hold"
-
-comm -23 "$work/skipped" "$work/expected" >"$work/counted"
-sed 's/^/SKIP /' "$work/counted"
-database_skips="$(wc -l <"$work/counted")"
-echo "database_skips=$database_skips"
-
 status=0
-[ "$database_skips" -eq 0 ] || status=1
+if [ -n "$none" ]; then
+  # No package of the table ran, so there is no skip of one to count, and a zero would read as a
+  # count that found none: the run says what it is instead.
+  echo "database-skips.sh: no package of the table (${DEFAULT_PACKAGES[*]}) is among the ${#given[@]} package(s) given, so this run counts no skip, and go test's result alone decides" >&2
+  echo "database_skips=NONE"
+else
+  # A test that passed or failed is the evidence a package's tests ran: a skip is what this script
+  # counts, so a package whose tests all skipped shows none ran, and so does a package whose
+  # TestMain returned before it ran them, which passes with no test. Every listed package with a
+  # test file must hold one; a package with none has nothing to run.
+  awk 'NF == 3 && $1 != "skip" { print $2 }' "$work/ended" | sort -u >"$work/evidenced"
+  [ -s "$work/evidenced" ] || unknown "the report $report holds no test of a package under ${packages[*]} that passed or failed"
+  awk '$2 + $3 > 0 { print $1 }' "$work/listed" | sort -u | comm -23 - "$work/evidenced" >"$work/silent"
+  [ ! -s "$work/silent" ] || unknown "the report $report holds no test that passed or failed in $(paste -sd ',' "$work/silent" | sed 's/,/, /g'), which has test files"
+
+  awk 'NF == 3 && $1 == "skip" { print $2, $3 }' "$work/ended" | sort -u >"$work/skipped"
+  awk 'NF == 3 { print $2, $3 }' "$work/ended" | sort -u >"$work/held"
+  printf '%s\n' "$EXPECTED_SKIPS" | jq -R -r --argjson listed "$listed" "$under"' select(length > 0) | split(" ") | select(under(.[0])) | "\(.[0]) \(.[1])"' | sort -u >"$work/expected"
+  # -run= and -skip= beside --report (the header).
+  if [ -n "$selected" ]; then
+    awk 'FILENAME == ARGV[1] { selected[$0]; next } ($2 in selected)' "$work/selected" "$work/expected" >"$work/expected.run"
+    mv "$work/expected.run" "$work/expected"
+  fi
+  if [ -n "$left_out" ]; then
+    awk 'FILENAME == ARGV[1] { left[$0]; next } !($2 in left)' "$work/left-out" "$work/expected" >"$work/expected.run"
+    mv "$work/expected.run" "$work/expected"
+  fi
+  comm -23 "$work/expected" "$work/held" >"$work/stale"
+  [ ! -s "$work/stale" ] || unknown "EXPECTED_SKIPS names $(paste -sd ',' "$work/stale" | sed 's/,/, /g'), under ${packages[*]}, which the report $report does not hold"
+
+  comm -23 "$work/skipped" "$work/expected" >"$work/counted"
+  sed 's/^/SKIP /' "$work/counted"
+  database_skips="$(wc -l <"$work/counted")"
+  echo "database_skips=$database_skips"
+  [ "$database_skips" -eq 0 ] || status=1
+fi
+
 # A failed test or package fails the count too, in a report read with --report as in a run.
 awk '$1 == "fail"' "$work/ended" >"$work/failed"
 [ ! -s "$work/failed" ] || status=1
 if [ -n "$go_test_exit" ]; then
-  # Each listed package's time, which go test prints without -json and the CI steps' limits are
-  # set from, on stderr.
-  jq -r --argjson listed "$listed" "$under"' select(.Test == null and (.Action == "pass" or .Action == "fail") and under(.Package // "")) | "\(.Action) \(.Package) \(.Elapsed // 0)s"' "$report" >&2 || true
+  # Each package's time, which go test prints without -json and the CI steps' limits are set
+  # from, on stderr: every package's go test ran, those the count left out with --count-table too.
+  jq -r 'select(.Test == null and (.Action == "pass" or .Action == "fail")) | "\(.Action) \(.Package) \(.Elapsed // 0)s"' "$report" >&2 || true
   echo "go_test_exit=$go_test_exit"
   [ "$go_test_exit" -eq 0 ] || status=1
 fi

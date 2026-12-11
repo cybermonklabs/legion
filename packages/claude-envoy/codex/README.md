@@ -8,16 +8,36 @@ routed to it arrive in its conversation, and its `dispatch` tool runs the `dispa
 the session.
 It ships the Dispatch skills.
 
-That holds for a session in a `codex` process of its own, such as the terminal on Codex 0.154.0
-or `codex exec`.
-Codex's shared app server runs several sessions in one process (`codex agents`, a plain `codex`
-that joins a running one, and on Codex 0.170.0 every terminal session), and there the plugin
-registers no session with Envoy: such a session gets no Envoy messages and does not show on the
-Agents page, though its `dispatch` tool and its Dispatch hooks still work.
+The tool runs only the explicitly allowed Dispatch subcommands, as the thread Codex names in `_meta.threadId`.
+Envoy tools on the shared app server also require `_meta.threadId`, not alternate turn metadata.
+Unknown commands, `proxy`, `login`, `api --method` and `result --project` are refused before a child starts.
+Its target and credential come from the server's own configuration, never a checkout's `.envoy/envoy.json`, `.env` or `bunfig.toml`.
+Relative credential-file and sign-in-directory settings resolve against the server's directory, not the checkout's.
+Where the machine's identity is a device login, an allowed command's routine refresh of that existing sign-in rewrites its one shared file, `AGENT_SECRETS_DEVICE_LOGIN_FILE` or `~/.config/legion/device-login.json`, keeping the same sign-in.
+Ordinary commands can still start these fixed helpers, with no argv, working directory or environment chosen by a tool argument:
+
+- `tmux display-message -p -t "$TMUX_PANE" …` for the pane from the server's environment.
+- `jj git remote list` and `git remote get-url origin` for repository metadata in the server-chosen directory.
+- A `!` token command from the account's own envoy.json, under `/bin/sh` in that file's directory.
+  A checkout's `!` token is refused.
+
+Trust the plugin's hooks when Codex asks. Envoy registers each thread after its first prompt,
+including plain `codex` and `codex agents` threads on the shared app server. Each shared thread
+gets its own messages, leaves the Agents page when Codex unloads it, and reappears under the same
+id when resumed. Sessions in their own process, such as `codex --no-daemon` or `codex exec`, also
+register.
 
 ```bash
 codex plugin marketplace add cybermonklabs/legion
 codex plugin add codex-envoy@legion-plugins
+```
+
+The package's `bin/dispatch` is the `dispatch` command for a terminal, and its npm `bin`.
+The plugin's `dispatch` tool ends a command after 13 min 20 s, room for a write Dispatch is still running to settle, and refuses `dispatch proxy` and `dispatch login`, so those run there, such as the device login of a machine with no identity of its own:
+
+```bash
+"${CODEX_HOME:-$HOME/.codex}"/plugins/cache/legion-plugins/codex-envoy/<version>/bin/dispatch login --device --person <address>
+npx --package @sjawhar/codex-envoy dispatch login --device --person <address>
 ```
 
 It is built from the same source as the Claude Code plugin, `@sjawhar/claude-envoy`, whose README

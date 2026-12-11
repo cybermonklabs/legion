@@ -19,6 +19,7 @@ import {
   startCodexServer,
   until,
 } from "./codex-server-process"
+import { fakeHost } from "./fake-nats-server"
 
 const stops: (() => Promise<void> | void)[] = []
 // Registered before the directories' removal below, which bun runs after it: a server still alive
@@ -29,7 +30,6 @@ afterEach(async () => {
 }, 20_000)
 const makeDirectory = temporaryDirectories("codex-connection-proof")
 
-/** One part of a compact JWS as JSON. */
 function part(compact: string, at: number): Record<string, unknown> {
   return JSON.parse(Buffer.from(compact.split(".")[at] ?? "", "base64url").toString("utf8"))
 }
@@ -67,11 +67,14 @@ function broker() {
 }
 
 /** A hub that runs an auth service as far as a client can tell: its INFO names a nonce of this
- *  connection's own. It keeps each CONNECT it is sent, with the nonce it sent that connection. */
+ *  connection's own. It keeps each CONNECT it is sent, with the nonce it sent that connection, on
+ *  an address of its own (fakeHost), so the CONNECT a row reads first is its own server's and never
+ *  a stray client's. */
 function hub() {
   const connects: { nonce: string; connect: Record<string, unknown> }[] = []
+  const host = fakeHost("127.86.1.4")
   const listener: TCPSocketListener<{ nonce: string; buffered: string }> = Bun.listen({
-    hostname: "127.0.0.1",
+    hostname: host,
     port: 0,
     socket: {
       open(socket) {
@@ -99,7 +102,7 @@ function hub() {
     },
   })
   stops.push(() => listener.stop(true))
-  return { connects, url: `nats://127.0.0.1:${listener.port}` }
+  return { connects, url: `nats://${host}:${listener.port}` }
 }
 
 describe("the Codex server's NATS CONNECT", () => {
@@ -140,10 +143,8 @@ describe("the Codex server's NATS CONNECT", () => {
       const { nonce, connect } = nats.connects[0] ?? { nonce: "", connect: {} }
       const token = connect["auth_token"]
       expect(typeof token).toBe("string")
-      // The token the broker minted for this session's trade, and no other.
       const minted = trades.minted.find((entry) => entry.token === token)
       expect(minted).toBeDefined()
-      // Traded for the session the Codex session's record names, and no other.
       expect(minted?.session).toBe(session)
       expect(typeof connect["sig"]).toBe("string")
       const proof = Buffer.from(String(connect["sig"]), "base64url").toString("utf8")
@@ -155,8 +156,6 @@ describe("the Codex server's NATS CONNECT", () => {
       expect(said["htu"]).toBe("nats:connect")
       expect(said["nonce"]).toBe(nonce)
       expect(said["ath"]).toBe(createHash("sha256").update(String(token)).digest("base64url"))
-      // Signed by the key the proof embeds, and that key is the one the token was bound to.
-      // The proof's header names it as a JWK, which the key object reads.
       const jwk = part(proof, 0)["jwk"] as JsonWebKeyInput["key"] & Record<string, unknown>
       const signed = verify(
         "sha256",

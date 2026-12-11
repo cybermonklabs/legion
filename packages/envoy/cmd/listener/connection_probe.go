@@ -1,6 +1,6 @@
-// The listener's check of whether a session's plugin still holds a NATS connection: the two words
-// an answer gives for a session, and the one core request the send route makes for it, on the
-// session's own relay subject.
+// The listener's check of whether a session's plugin still holds a NATS connection: the three
+// words a send's answer gives for a session, and the one core request the send route makes for
+// it, on the session's own relay subject.
 
 package main
 
@@ -12,19 +12,24 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// The two words the send route's state and GET /v1/registry/<session_id>?include=…,stopped give
-// for a session. Connected is a session whose relay subject a subscriber holds - its probe was
-// answered or met silence - one whose entry records no consumer delivery, and one this listener
-// could not ask about; stopped is a session Envoy knows whose relay subject nobody holds, or one
-// it knows only by its known-session record. Neither is a session.State: StateOf, the reapers, role
+// The three words the send route's state gives for a session; GET
+// /v1/registry/<session_id>?include=…,stopped gives the second. Connected is a session whose relay
+// subject a subscriber holds - its probe was answered or met silence - one whose entry records no
+// consumer delivery, and one this listener could not ask about; stopped is a session Envoy knows
+// whose relay subject nobody holds, or one it knows only by its known-session record. no_receiver
+// is a session whose probe passed but whose entry advertises no delivery mode, as a Claude Code
+// terminal does while no mod is connected to it: the session runs, but nothing writes a message
+// into its conversation now. None of the three is a session.State: StateOf, the reapers, role
 // resolution and the session list never see them, and a session neither store knows is the 404
 // both routes answer.
 const (
-	sessionStateConnected = "connected"
-	sessionStateStopped   = "stopped"
+	sessionStateConnected  = "connected"
+	sessionStateStopped    = "stopped"
+	sessionStateNoReceiver = "no_receiver"
 )
 
 // connectionProbeTimeout bounds the one core request the send route makes on a target's relay
@@ -42,12 +47,13 @@ const connectionProbeTimeout = 1 * time.Second
 // probeSessionConnection asks whether anything subscribes sessionID's relay subject
 // (bus.DeliverSubject), the subject both plugins subscribe before they register and on which the
 // session's owning listener relays its consumer's messages, and reports whether the session is
-// connected. The request is one core NATS request bounded by connectionProbeTimeout within ctx
-// (bus.Client.RequestCore), carrying bus.ConnectionProbeHeader and no body, on a reply subject of
-// its own that names the session (bus.SessionReplySubject under a new inbox), so its answer never
-// reaches the relay's reply handler, and the session may still answer it once natsgrant.Session
+// connected. The request is one core NATS request bounded by connectionProbeTimeout on c within
+// ctx (bus.Client.RequestCore), carrying bus.ConnectionProbeHeader and no body, on a reply subject
+// of its own that names the session (bus.SessionReplySubject under a new inbox of the client's
+// connection, which an edge listener names under its machine's prefix), so its answer never
+// reaches the relay's reply handler, and a session on its own grant (natsgrant.Session), which
 // publishes bus.SessionReplies, its replies under its own id alone, in place of every _INBOX.
-// subject.
+// subject, answers it.
 //
 // Only NATS's no-responders status (nats.ErrNoResponders) is stopped: no subscription on this
 // server's cluster holds the subject, which is what a plugin whose connection closed leaves. A
@@ -58,10 +64,16 @@ const connectionProbeTimeout = 1 * time.Second
 // connected too, and logged: a publish this listener's own grant denies (bus.ErrPublishDenied) and
 // a connection that is reconnecting say something about this listener, not about the session, and
 // a listener that cannot ask must not call every session of the deployment stopped.
-func probeSessionConnection(ctx context.Context, client *bus.Client, sessionID string, logger *logging.Logger) bool {
-	probeCtx, cancel := context.WithTimeout(ctx, connectionProbeTimeout)
+//
+// The send route passes the listener's clock (listenerDeps.clk), so a test that hands the
+// listener a clocktest.Fake moves the probe's bound past its second rather than waiting it out.
+// A fake's context reports its parent's deadline and none of its own, and RequestCore bounds a
+// ctx that reports none by a wait of its own on the wall clock (storedMessageWait), which this
+// probe reads as connected too; such a test gives ctx a parent that reports a deadline.
+func probeSessionConnection(ctx context.Context, c clock.Clock, client *bus.Client, sessionID string, logger *logging.Logger) bool {
+	probeCtx, cancel := c.WithTimeout(ctx, sendRequestBound(connectionProbeTimeout))
 	defer cancel()
-	reply := bus.SessionReplySubject(nats.NewInbox(), sessionID)
+	reply := bus.SessionReplySubject(client.Connection().NewInbox(), sessionID)
 	_, err := client.RequestCore(probeCtx, bus.DeliverSubject(sessionID), reply, nats.Header{bus.ConnectionProbeHeader: []string{"1"}})
 	switch {
 	case err == nil, errors.Is(err, context.DeadlineExceeded):

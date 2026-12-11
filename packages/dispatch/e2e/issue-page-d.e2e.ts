@@ -1,3 +1,6 @@
+/** @stack real each row signs in for real and turns the new page on through that login's stored
+ *  preference, and the view row's counts are the server's coverage, results and block reads of the
+ *  seeded issue */
 import { ISSUE_TAB_LABELS } from "../web/src/features/issue/issue-tab-list";
 import { HEADER_SCROLLS_QUERY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -27,6 +30,7 @@ import {
   phase,
   presetChooser,
   presetCount,
+  presetMenu,
   presetMenuItem,
   presetRow,
   presetToggle,
@@ -34,9 +38,10 @@ import {
   presetToolbar,
   viewportAt,
 } from "./issue-page";
+import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page, type Route, test } from "./test";
-import { assertPageFits, assertWhole } from "./unclipped";
+import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
 /**
@@ -58,8 +63,9 @@ The view row is one line at every width.
 `;
 
 /** What the seed below gives each control of the view row to count: no question and no thread
- *  of the reader's, two statements, one check, no plan and no decision. */
-const SEEDED_COUNTS: Readonly<Record<Preset, number>> = {
+ *  of the reader's, two statements, one check, no plan and no decision. Dashboard draws no count,
+ *  and neither does Threads, since no thread waits on the reader. */
+const SEEDED_COUNTS: Readonly<Record<Exclude<Preset, "dashboard" | "threads">, number>> = {
   conversation: 0,
   decisions: 0,
   plan: 0,
@@ -106,11 +112,6 @@ async function stageWidth(page: Page): Promise<number> {
   });
 }
 
-/** Leaves the focus on no control, so a key reaches the page's own bindings. */
-async function focusNothing(page: Page): Promise<void> {
-  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-}
-
 /** `locator`'s box once it is drawn, failing the row where it is never drawn. */
 async function boxOf(
   locator: Locator,
@@ -128,20 +129,6 @@ async function boxOf(
   return box;
 }
 
-/** Fails the row where `locator`'s own box scrolls sideways: its content wider than its box. A
- *  box whose overflow scrolls is checked itself, which `assertWhole` does not do for an empty
- *  box or for a box under its first leaf. */
-async function assertNoSidewaysScroll(locator: Locator, what: string): Promise<void> {
-  const { client, scroll } = await locator.evaluate((element) => ({
-    client: element.clientWidth,
-    scroll: element.scrollWidth,
-  }));
-  expect(
-    scroll,
-    `${what} scrolls sideways: ${scroll} px of content in ${client} px`
-  ).toBeLessThanOrEqual(client);
-}
-
 // c-frame (1): the frame's half of the checkpoint's "one panel of properties holds no
 // conversation list @phone".
 test("the frame draws an icon rail, Details over the page and the Contents pane @phone", async ({
@@ -149,7 +136,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
 }) => {
   test.setTimeout(180_000);
   await phase(browser, seedFrame, async (page, { key }) => {
-    await gotoIssue(page, `/issues/${key}`);
+    await gotoIssue(page, `/issues/${key}/conversation`);
 
     // The rail: 56 px at the left edge, the window's height, R2's links in order, no tooltip, and
     // no sidebar beside it.
@@ -190,7 +177,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await expect(navigation).toBeHidden();
     // `Shift+S`, which folds today's sidebar, does nothing in the frame: no sidebar, the rail, and
     // the reader's stored sidebar unchanged, which the Inbox, in today's shell, draws open.
-    await focusNothing(page);
+    await focusThePage(page);
     await page.keyboard.press("Shift+S");
     await expect(
       page.getByRole("complementary", { exact: true, name: "Navigation" }),
@@ -206,6 +193,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await page.goBack();
     if (!page.url().includes(`/issues/${key}`)) await page.goBack();
     await issueRead(page);
+    await expectOpeningLanded(page);
 
     // The page's column: the window less the rail.
     const column = await boxOf(issuePage(page), "the page");
@@ -255,6 +243,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     expect(resized, "dragging the handle did not widen Details").toBeGreaterThan(384 + 50);
     await page.reload();
     await issueRead(page);
+    await expectOpeningLanded(page);
     await expect(marginShell(page), "a load opened Details").toBeHidden();
     await openDetails(page);
     expect((await boxOf(marginShell(page), "Details")).width, "the width was not kept").toBeCloseTo(
@@ -345,7 +334,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     // Below 1280 px the frame lifts the page's scroll padding for the compact bar it does not
     // draw.
     await page.setViewportSize(viewportAt(1279));
-    await gotoIssue(page, `/issues/${key}`);
+    await gotoIssue(page, `/issues/${key}/conversation`);
     expect(
       await page.evaluate(() => getComputedStyle(document.documentElement).scrollPaddingBottom),
       "the frame keeps today's scroll padding at 1279 px"
@@ -354,7 +343,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     // At 390 px: no rail; Details a dialog the window's width that holds the focus, over the
     // shade; the Outline control opens the Contents sheet 56 px from the top.
     await page.setViewportSize(viewportAt(390));
-    await gotoIssue(page, `/issues/${key}`);
+    await gotoIssue(page, `/issues/${key}/conversation`);
     await expect(iconRail(page), "the phone draws the rail").toHaveCount(0);
     // The header's own "Open navigation" is the frame's; one outside the header is
     // today's compact bar's.
@@ -374,7 +363,8 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
         { message: "the frame draws today's compact bar at 390 px" }
       )
       .toBe(0);
-    await focusNothing(page);
+    await expectOpeningLanded(page);
+    await focusThePage(page);
     await page.keyboard.press("Shift+M");
     const phoneDetails = page.getByRole("dialog", { exact: true, name: "Details" });
     await expect(phoneDetails, "Details is no dialog on the phone").toBeVisible();
@@ -396,7 +386,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await page.keyboard.press("Escape");
     await expect(phoneDetails).toBeHidden();
     // `Shift+M` opens it and closes it on the phone too.
-    await focusNothing(page);
+    await focusThePage(page);
     await page.keyboard.press("Shift+M");
     await expect(phoneDetails).toBeVisible();
     await expect(detailsClose(page)).toBeFocused();
@@ -418,7 +408,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     // rail and the view row are whole, and no scrolling box of the frame scrolls sideways.
     for (const width of WIDTHS) {
       await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${key}`);
+      await gotoIssue(page, `/issues/${key}/conversation`);
       for (const open of [false, true]) {
         if (open) await openDetails(page);
         await assertPageFits(page);
@@ -494,23 +484,25 @@ async function rowControls(page: Page): Promise<{
 // query's answer @phone", its "the filter row is one line at every width @phone" less the words
 // box, and five chords of `e2e/keyboard-issue.e2e.ts`'s "every chord the page bound before the
 // redesign brings a target on screen with the focus in it".
-test("the five controls are toggles with an address each, one line at every width, and the t chords reach them @phone", async ({
+test("the controls are toggles with an address each, one line at every width, and the t chords reach them @phone", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
   await phase(browser, seedFrame, async (page, { key }) => {
-    await gotoIssue(page, `/issues/${key}`);
+    await gotoIssue(page, `/issues/${key}/conversation`);
 
-    // The toolbar Filters: five toggles in R7's order, each named by its view's word alone and
-    // described by its signal, whose count is the seed's.
-    await expect(presetToolbar(page), "no toolbar named Filters holds the five").toHaveCount(1);
-    await expect(presetToggles(page)).toHaveCount(5);
+    // The toolbar Filters: the controls in `PRESET_ORDER`, Dashboard first, each named by its
+    // view's word alone. The four filters are described by their signals, with the seed's counts.
+    // Dashboard and Conversation have no count, and Threads has none for this seed (below).
+    await expect(presetToolbar(page), "no toolbar named Filters holds the controls").toHaveCount(1);
+    await expect(presetToggles(page)).toHaveCount(PRESET_ORDER.length);
+    const expectedNames = PRESET_ORDER.map((preset) => PRESET_NAMES[preset]);
     expect(
       await presetToggles(page).evaluateAll((buttons) =>
         buttons.map((button) => button.querySelector("[data-preset-name]")?.textContent ?? "")
       ),
-      "the row's controls are not Conversation, Spec, Verification, Plan and Decisions"
-    ).toEqual(PRESET_ORDER.map((preset) => PRESET_NAMES[preset]));
+      `the row's controls are not ${expectedNames.join(", ")}`
+    ).toEqual(expectedNames);
     for (const preset of PRESET_ORDER) {
       const toggle = presetToggle(page, preset);
       await expect(toggle, `no toggle named ${PRESET_NAMES[preset]}`).toHaveCount(1);
@@ -518,12 +510,21 @@ test("the five controls are toggles with an address each, one line at every widt
         "aria-pressed",
         preset === "conversation" ? "true" : "false"
       );
+      if (preset === "dashboard" || preset === "conversation") continue;
+      // Threads counts the rows of Waiting on me, and no thread of this seed waits on the reader,
+      // so it draws no count (dispatch://INFRA-5704/spec#b-r-control).
+      if (preset === "threads") {
+        await expect(presetCount(page, preset), "Threads draws a count").toHaveCount(0);
+        continue;
+      }
       await expect(presetCount(page, preset)).toHaveText(String(SEEDED_COUNTS[preset]));
       await expect(
         toggle,
         `${PRESET_NAMES[preset]} is not described by its count`
       ).toHaveAccessibleDescription(new RegExp(`^${SEEDED_COUNTS[preset]}\\b`));
     }
+    await expect(presetCount(page, "conversation"), "Conversation drew a count").toHaveCount(0);
+    await expect(presetToggle(page, "conversation")).toHaveAccessibleDescription("");
 
     // A press turns a view on and the others off, a second press turns it off, and each state
     // is its own address.
@@ -546,6 +547,9 @@ test("the five controls are toggles with an address each, one line at every widt
     }
     // Conversation turns every view off from an address of the issue that is no view's.
     await gotoIssue(page, `/issues/${key}/collaborators`);
+    // `/collaborators` opens Details, which then stands over the page until the reader closes it.
+    await expect(marginShell(page)).toBeVisible();
+    await closeDetails(page);
     await presetToggle(page, "conversation").click();
     await expect(page).toHaveURL(addressOf(key, "conversation"));
 
@@ -560,13 +564,14 @@ test("the five controls are toggles with an address each, one line at every widt
     await page.keyboard.press("ArrowRight");
     await expect(presetToggle(page, "spec")).toBeFocused();
     await page.keyboard.press("End");
-    await expect(presetToggle(page, "decisions")).toBeFocused();
+    await expect(presetToggle(page, PRESET_ORDER[PRESET_ORDER.length - 1])).toBeFocused();
     await page.keyboard.press("Home");
-    await expect(presetToggle(page, "conversation")).toBeFocused();
+    await expect(presetToggle(page, PRESET_ORDER[0])).toBeFocused();
     await page.keyboard.press("ArrowLeft");
-    await expect(presetToggle(page, "decisions")).toBeFocused();
+    await expect(presetToggle(page, PRESET_ORDER[PRESET_ORDER.length - 1])).toBeFocused();
 
-    // Keys opens the list of keys, which names the five chords.
+    // Keys opens the list of keys, which names each view's chord; the five of Conversation and
+    // the filters are read here.
     await filterRow(page).getByRole("button", { exact: true, name: "Keys" }).click();
     const keys = page.getByRole("dialog", { name: "Keyboard shortcuts" });
     await expect(keys).toBeVisible();
@@ -585,7 +590,7 @@ test("the five controls are toggles with an address each, one line at every widt
       ["d", "decisions"],
       ["c", "conversation"],
     ] as const) {
-      await focusNothing(page);
+      await focusThePage(page);
       await page.keyboard.press("t");
       await page.keyboard.press(second);
       await expect(page, `t ${second} did not open ${PRESET_NAMES[view]}`).toHaveURL(
@@ -594,18 +599,18 @@ test("the five controls are toggles with an address each, one line at every widt
       await expect(presetToggle(page, view)).toHaveAttribute("aria-pressed", "true");
     }
     // A chord on the view that is on turns it off: `t s` twice comes back to Conversation.
-    await focusNothing(page);
+    await focusThePage(page);
     await page.keyboard.press("t");
     await page.keyboard.press("s");
     await expect(page).toHaveURL(addressOf(key, "spec"));
-    await focusNothing(page);
+    await focusThePage(page);
     await page.keyboard.press("t");
     await page.keyboard.press("s");
     await expect(page, "t s on Spec did not turn it off").toHaveURL(addressOf(key, "conversation"));
     await expect(presetToggle(page, "conversation")).toHaveAttribute("aria-pressed", "true");
 
     // Below 1280 px the one control, named by the view that is on and its signal, opens a menu
-    // of five, the one on checked; below 1024 px the Outline control stands beside it.
+    // of the controls, the one on checked; below 1024 px the Outline control stands beside it.
     for (const width of [1279, 390]) {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, presetPath(key, "spec"));
@@ -615,14 +620,12 @@ test("the five controls are toggles with an address each, one line at every widt
       ).toHaveAccessibleName(new RegExp(`^${PRESET_NAMES.spec} ${SEEDED_COUNTS.spec}\\b`));
       await presetChooser(page).click();
       await expect(openMenu(page)).toHaveCount(1);
-      await expect(openMenu(page).getByRole("menuitemradio"), "the menu is not five").toHaveCount(
-        5
-      );
+      await expect(
+        presetMenu(page).getByRole("radio"),
+        "the menu does not hold every view"
+      ).toHaveCount(PRESET_ORDER.length);
       for (const preset of PRESET_ORDER) {
-        await expect(presetMenuItem(page, preset)).toHaveAttribute(
-          "aria-checked",
-          preset === "spec" ? "true" : "false"
-        );
+        await expect(presetMenuItem(page, preset)).toBeChecked({ checked: preset === "spec" });
       }
       await page.keyboard.press("Escape");
       await expect(openMenu(page)).toHaveCount(0);
@@ -635,24 +638,31 @@ test("the five controls are toggles with an address each, one line at every widt
       await expect(presetChooser(page), "a chosen item left the focus nowhere").toBeFocused();
       // Conversation, chosen from an address of the issue that is no view's, goes to the issue's.
       await gotoIssue(page, `/issues/${key}/collaborators`);
+      await expect(marginShell(page)).toBeVisible();
+      await closeDetails(page);
       await presetChooser(page).click();
       await presetMenuItem(page, "conversation").click();
       await expect(page).toHaveURL(addressOf(key, "conversation"));
     }
-    // With the menu open under the Outline sheet, Escape closes the sheet and leaves the menu.
-    await gotoIssue(page, `/issues/${key}`);
+    // A press on Outline while the menu is open closes the menu first, as a press outside every
+    // shared panel does, and Escape in the sheet then closes the sheet alone. The menu, opened
+    // again, closes on the next Escape.
+    await gotoIssue(page, `/issues/${key}/conversation`);
     await presetChooser(page).click();
     await expect(openMenu(page)).toHaveCount(1);
     await outlineControl(page).click();
     await expect(outlineSheet(page)).toHaveCount(1);
+    await expect(openMenu(page), "opening the sheet left the menu open under it").toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(outlineSheet(page), "Escape in the sheet did not close it").toHaveCount(0);
-    await expect(openMenu(page), "Escape in the sheet closed the menu under it").toHaveCount(1);
+    await expect(openMenu(page), "Escape in the sheet opened the menu again").toHaveCount(0);
+    await presetChooser(page).click();
+    await expect(openMenu(page)).toHaveCount(1);
     await page.keyboard.press("Escape");
     await expect(openMenu(page)).toHaveCount(0);
     for (const width of [1023, 390]) {
       await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${key}`);
+      await gotoIssue(page, `/issues/${key}/conversation`);
       await expect(outlineControl(page), `no Outline control at ${width} px`).toHaveCount(1);
     }
 
@@ -661,7 +671,7 @@ test("the five controls are toggles with an address each, one line at every widt
     // its name.
     for (const width of PHONE_FIRST) {
       await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${key}`);
+      await gotoIssue(page, `/issues/${key}/conversation`);
       await assertPageFits(page);
       const limit = width >= 1280 ? 35 : 51;
       await expect
@@ -718,7 +728,7 @@ test("the five controls are toggles with an address each, one line at every widt
       [1440, false],
     ] as const) {
       await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${key}`);
+      await gotoIssue(page, `/issues/${key}/conversation`);
       await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
       const row = await boxOf(filterRow(page), "the view row");
       if (stays) expect(Math.round(row.y), "the row left the top at 390 px").toBe(0);
@@ -739,7 +749,7 @@ test("at 760 px the header scrolls away and the view row stays at the top of a s
 }) => {
   await phase(browser, seedFrame, async (page, { key }) => {
     await page.setViewportSize(viewportAt(760));
-    await gotoIssue(page, `/issues/${key}`);
+    await gotoIssue(page, `/issues/${key}/conversation`);
     expect(
       await page.evaluate((query) => window.matchMedia(query).matches, HEADER_SCROLLS_QUERY),
       `${HEADER_SCROLLS_QUERY} does not match at 760 px`
@@ -813,7 +823,7 @@ test("the page's scroll padding at the top is the height of what stays above the
   await phase(browser, seedFrame, async (page, { key }) => {
     for (const width of [390, 1440]) {
       await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${key}`);
+      await gotoIssue(page, `/issues/${key}/conversation`);
       if (width === 390) {
         expect(
           (await topPadding(page)).stays,
@@ -842,6 +852,112 @@ async function scrollYInTwoFrames(page: Page): Promise<number> {
   });
 }
 
+// A pointer press on the view chooser's control while its menu is open closes the menu with the
+// focus back on the control, as the old chooser did. The menu holds the focus on its checked
+// choice, and the press closes it, so a close that does not give the focus back leaves it on the
+// body. It runs in Firefox and WebKit by the view chooser's clause of each of those projects
+// (e2e/README.md, "The Playwright configuration").
+// SLOW(>=2s): a seeded frame, then the menu opened and pressed closed at two widths.
+test("below 1280 px a second press on the view chooser's control closes its menu with the focus on the control @firefox @webkit", async ({
+  browser,
+}) => {
+  await phase(browser, seedFrame, async (page, { key }) => {
+    for (const width of [1279, 390]) {
+      await page.setViewportSize(viewportAt(width));
+      await gotoIssue(page, presetPath(key, "spec"));
+      await presetChooser(page).click();
+      await expect(openMenu(page)).toHaveCount(1);
+      await expect(
+        presetMenuItem(page, "spec"),
+        `at ${width} px the menu did not take the focus on the view that is on`
+      ).toBeFocused();
+      await presetChooser(page).click();
+      await expect(
+        openMenu(page),
+        `at ${width} px the second press left the menu open`
+      ).toHaveCount(0);
+      await expect(
+        presetChooser(page),
+        `at ${width} px the second press on the control left the focus off it`
+      ).toBeFocused();
+    }
+  });
+});
+
+// Below 1024 px a press on Outline while the view chooser's menu is open closes the menu, whose
+// choice held the focus, and opens the outline sheet. Safari focuses no button a pointer presses,
+// so the focus was on the body as the sheet opened, and the sheet's Escape left it there. The row
+// presses Outline as Safari does, its mousedown taking no focus, in each engine, and runs in WebKit
+// by the view chooser's clause of that project (e2e/README.md, "The Playwright configuration").
+// SLOW(>=2s): a seeded frame, then the menu and the sheet opened and closed at two widths.
+test("below 1024 px Outline pressed while the view chooser's menu is open opens the sheet, and Escape gives the focus back to Outline @webkit", async ({
+  browser,
+}) => {
+  await phase(browser, seedFrame, async (page, { key }) => {
+    for (const width of [1023, 390]) {
+      await page.setViewportSize(viewportAt(width));
+      await gotoIssue(page, presetPath(key, "conversation"));
+      await presetChooser(page).click();
+      await expect(openMenu(page)).toHaveCount(1);
+      const outline = outlineControl(page);
+      await outline.evaluate((button) =>
+        button.addEventListener("mousedown", (event) => event.preventDefault())
+      );
+      await outline.click();
+      const sheet = outlineSheet(page);
+      await expect(sheet).toBeVisible();
+      await expect(
+        openMenu(page),
+        `at ${width} px the press on Outline left the view chooser's menu open`
+      ).toHaveCount(0);
+
+      await page.keyboard.press("Escape");
+      await expect(sheet).toHaveCount(0);
+      await expect(
+        outline,
+        `at ${width} px the sheet's Escape left the focus off Outline`
+      ).toBeFocused();
+    }
+  });
+});
+
+// Space on the view that is on, in the open view chooser's menu, closes the menu with the focus on
+// the control and changes nothing, as Enter does there and as Space did on the old chooser's
+// `menuitemradio` buttons. The choices are radios now, and a radio that is already checked takes
+// Space as no change, for which Firefox sends the press's click and Chromium and WebKit send none.
+// The menu's own Space handler overrides that: it prevents the key's default and presses the
+// choice in every engine (`DisplayMenu.tsx`). The row runs in Firefox and WebKit, by the view
+// chooser's clause of each of those projects (e2e/README.md, "The Playwright configuration"),
+// because the engines differ in that click: Firefox sends one, which the handler must stop, and
+// WebKit sends none, so there the handler's own press must close the menu.
+test("below 1280 px Space on the view that is on closes the view chooser's menu with the focus on the control and changes nothing, as Enter does @firefox @webkit", async ({
+  browser,
+}) => {
+  await phase(browser, seedFrame, async (page, { key }) => {
+    for (const width of [1279, 390]) {
+      await page.setViewportSize(viewportAt(width));
+      for (const close of ["Enter", " "] as const) {
+        const name = close === " " ? "Space" : close;
+        await gotoIssue(page, presetPath(key, "spec"));
+        await presetChooser(page).focus();
+        await page.keyboard.press("Enter");
+        await expect(openMenu(page)).toHaveCount(1);
+        await expect(presetMenuItem(page, "spec")).toBeFocused();
+        await page.keyboard.press(close);
+        await expect(
+          openMenu(page),
+          `at ${width} px ${name} on the view that is on left the menu open`
+        ).toHaveCount(0);
+        await expect(
+          presetChooser(page),
+          `at ${width} px ${name} on the view that is on left the focus off the control`
+        ).toBeFocused();
+        await expect(page).toHaveURL(addressOf(key, "spec"));
+      }
+    }
+  });
+});
+
 // A focus that enters the view row while it stays at the top of the screen leaves a scrolled page
 // where it is (decision 113 of the parts, review 5930786767): each control in the row
 // takes a top scroll margin of minus the row's height. The row stands in the band the page's
@@ -853,7 +969,7 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
 }) => {
   await phase(browser, seedFrame, async (page, { key }) => {
     await page.setViewportSize(viewportAt(390));
-    await gotoIssue(page, `/issues/${key}`);
+    await gotoIssue(page, `/issues/${key}/conversation`);
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await expect
       .poll(() => page.evaluate(() => window.scrollY), {
@@ -901,7 +1017,12 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
     await expect(outlineControl(page), "the sheet left the focus off Outline").toBeFocused();
     await stays("closing the Outline sheet");
 
-    // Each control the row holds, the menu's items among them, takes the margin.
+    // Each control the row holds takes the margin. The menu's choices are not controls of
+    // the row: they are radios of the shared panel (`DisplayMenu`), which draws them in the body,
+    // outside the row, so the row's margin, a rule on what the row holds, does not reach them, and
+    // the panel is fixed over the page. So the page itself is read for them: each of the seven
+    // takes the focus in turn, by a focus rather than a click, which would first scroll it into
+    // view, and the page stays where it is at each (`stays`).
     await pressChooser();
     await expect(openMenu(page)).toHaveCount(1);
     const margins = await filterRow(page).evaluate((row) =>
@@ -915,6 +1036,15 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
       "a control of the view row takes no top scroll margin of minus the padding"
     ).toEqual(new Set([`-${padding}`]));
     await stays("opening the view menu again");
+    await expect(
+      presetMenu(page).getByRole("radio"),
+      "the view menu does not hold every view"
+    ).toHaveCount(PRESET_ORDER.length);
+    for (const preset of PRESET_ORDER) {
+      await presetMenuItem(page, preset).focus();
+      await expect(presetMenuItem(page, preset)).toBeFocused();
+      await stays(`a focus on ${PRESET_NAMES[preset]} in the view menu`);
+    }
   });
 });
 
@@ -939,7 +1069,7 @@ test("adding one row to a page of many rows recalculates the style of that row a
   await phase(browser, seedFrame, async (page, { key }) => {
     for (const width of [390, 1440]) {
       await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${key}`);
+      await gotoIssue(page, `/issues/${key}/conversation`);
       const elements = await issuePage(page).evaluate((root, many) => {
         const list = document.createElement("ol");
         list.id = "e2e-many-rows";
@@ -998,7 +1128,7 @@ test("from an address that names a node, a press on Spec, on Decisions and on Ve
     // back from what holds the outline until the reader acts, so the opening is
     // waited out and the reader acts first - a Shift, which no key of the page binds - or the
     // page would take the focus from the project link below.
-    await expect(page.locator("[data-node-row]:focus"), "the page focused no row").toHaveCount(1);
+    await expectOpeningLanded(page);
     await page.keyboard.press("Shift");
     const holder = iconRail(page).getByRole("link", { exact: true, name: key.split("-")[0] });
     await holder.focus();
@@ -1037,8 +1167,9 @@ test("at 390 px a press on Details' text keeps the focus in the sheet, and Shift
 }) => {
   await phase(browser, seedFrame, async (page, { key }) => {
     await page.setViewportSize(viewportAt(390));
-    await gotoIssue(page, `/issues/${key}`);
-    await focusNothing(page);
+    await gotoIssue(page, `/issues/${key}/conversation`);
+    await expectOpeningLanded(page);
+    await focusThePage(page);
     await page.keyboard.press("Shift+M");
     const phoneDetails = page.getByRole("dialog", { exact: true, name: "Details" });
     await expect(phoneDetails, "Shift+M did not open the phone's Details").toBeVisible();
@@ -1088,7 +1219,9 @@ test("a reader with the preference off keeps today's shell on the issue page", a
     await expect(marginShell(page).getByRole("tab", { name: "Comments" })).toBeVisible();
     await expect(marginResizeHandle(page)).toHaveCount(1);
     // `Shift+M` folds the margin to its rail, and back.
-    await focusNothing(page);
+    // no opening focus: today's issue page, which the preference off keeps, has no outline and
+    // places no focus of its own.
+    await focusThePage(page);
     await page.keyboard.press("Shift+M");
     await expect(page.getByTestId("margin-rail"), "Shift+M did not fold the margin").toBeVisible();
     await page.keyboard.press("Shift+M");

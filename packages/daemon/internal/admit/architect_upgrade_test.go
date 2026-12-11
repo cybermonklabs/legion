@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -40,12 +41,44 @@ var upgradeMarks = []record.ArchitectStallArm{record.ArchitectSlowBeforeGate, re
 // carries every migration already, so the fill ran once over an empty record: each case seeds the
 // shape the release before this one leaves and runs the fill over it, which is what the upgrade
 // does, and what the case then reads is the migration's own writing rather than a fixture's copy
-// of it.
+// of it. The fill's upsert of a phases row names (issue, role) as its conflict target, which no
+// unique index answers under the key by step (phaseStepKeyVersion): that key's way back writes the
+// key (issue, role) again before the fill, and Migrate writes the key by step again after it.
 func applyArchitectUpgrade(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	if _, err := pool.Exec(context.Background(), embeddedMigration(t, architectUpgradeVersion)); err != nil {
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, phaseStepKeyWayBack(t), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("write the key phases has below migration %d: %v", phaseStepKeyVersion, err)
+	}
+	if _, err := pool.Exec(ctx, embeddedMigration(t, architectUpgradeVersion)); err != nil {
 		t.Fatalf("run the fill of migration %d: %v", architectUpgradeVersion, err)
 	}
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the record store: %v", err)
+	}
+	defer st.Close()
+	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
+		t.Fatalf("migrate the key by step again after the fill: applied %d, %v; want migration %d alone", applied, err, phaseStepKeyVersion)
+	}
+}
+
+// phaseStepKeyVersion is the migration that keys a phases row by its step
+// (internal/store/migrations/20261203085337_phase_step_key.up.sql), whose version stands above
+// the architect upgrade's (architectUpgradeVersion), so a rollback past that one runs its way back
+// first.
+const phaseStepKeyVersion = 20261203085337
+
+// phaseStepKeyWayBack is the way back the header of phaseStepKeyVersion carries
+// (migrations.WayBack): it keeps the row of each role with the highest entry, writes the key
+// (issue, role) again and deletes the migration's version row.
+func phaseStepKeyWayBack(t *testing.T) string {
+	t.Helper()
+	block, err := migrations.WayBack(phaseStepKeyVersion)
+	if err != nil {
+		t.Fatalf("read the way back of migration %d: %v", phaseStepKeyVersion, err)
+	}
+	return block
 }
 
 // upgradedRoot is a root as the release before this one left it: at admitted, in the workflow,
@@ -69,7 +102,7 @@ func sweepAt(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID str
 }
 
 // storedClaims is every claim the record holds, as the daemon reads them for the state and for
-// its report of stranded claims (store.Store.Claims, projection.Project's claims).
+// its report of stranded claims (store.Store.EveryClaimOfProject, projection.Project's claims).
 func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 	t.Helper()
 	ctx := context.Background()
@@ -78,7 +111,11 @@ func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 		t.Fatalf("open the record store: %v", err)
 	}
 	defer st.Close()
-	claims, err := st.Claims(ctx)
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := st.EveryClaimOfProject(ctx, project)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}
@@ -99,6 +136,7 @@ func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 // registered, which is what two of these three roots are, and the mark the fill wrote is what
 // keeps that reading from waking anybody.
 func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	registerController(t, pool)
 	admission := quiet(t, 3)
@@ -178,6 +216,7 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 // relaunch it: the record states that plainly, no send of the sweep cures it, and the reason the
 // fill stands on does not cover it.
 func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrIsRetired(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		state supervise.ClaimState
@@ -215,6 +254,7 @@ func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrIsRetired(t *testing.T
 // delivery, so the claim holds no task of its entry and the handshake has nothing to show
 // (api.Issue.EntryQueuedAt, EntryConfirmedAt).
 func TestTheArchitectUpgradeLeavesTheStateCarryingTwoEntriesAndNoTimes(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	const root = "LEGION-834"
 	seedArchitectWakeRoot(t, pool, upgradedRoot(root, supervise.StateIdle))
@@ -257,6 +297,7 @@ func TestTheArchitectUpgradeLeavesTheStateCarryingTwoEntriesAndNoTimes(t *testin
 // own task and sends it (workflow.Engine.StartArchitect), and a second pass raises no
 // second entry and writes no second row. No mark of the fill stands in the way of either root.
 func TestARootAdmittedAfterTheArchitectUpgradeIsOwedItsTask(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 3, nil)
 	const settled, fresh, window = "LEGION-835", "LEGION-836", "LEGION-838"
@@ -307,6 +348,7 @@ func TestARootAdmittedAfterTheArchitectUpgradeIsOwedItsTask(t *testing.T) {
 // the fill wrote are of the run before it, and the gate arm wakes the controller once the new run
 // has stood its own ninety minutes.
 func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	registerController(t, pool)
 	admission := newAdmission(t, 1, nil)
@@ -371,6 +413,7 @@ func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(
 // taken away, and TestTheArchitectTaskShapeRule and
 // TestTheArchitectTaskReadsTheRunItsArchitectServedAndNotItsLaunches pin the served entry alone.
 func TestTheArchitectUpgradeReadmissionOfATreeWhoseArchitectServedNoRunIsAnEarlierGenerations(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	const root, child = "LEGION-839", "LEGION-840"
@@ -434,52 +477,17 @@ func embeddedMigration(t *testing.T, version int) string {
 	return ""
 }
 
-// wayBackHeredoc and wayBackTerminator open and close a way back in a migration's header: a psql
-// heredoc whose lines are the one transaction an operator runs, begin and commit included. They
-// are the headers' own lines — the phase entry's (20261111225552_phase_entry.up.sql), the one
-// this migration's header and 20261113181500_architect_stalled_notices.up.sql's both carry, and
-// the reviewed commit's (20261116234034_phase_reviewed_head.up.sql) — and internal/daemon's
-// upgrade_phase_entry_way_back_test.go reads the phase entry's the same way.
-const (
-	wayBackHeredoc    = "psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'"
-	wayBackTerminator = "SQL"
-)
-
-// headerWayBack is the way back the header of migration version carries, as the one transaction
-// an operator runs: the lines between the heredoc's opener and its terminator, with the comment
-// marker and the opener's indent taken off each. The header is the source of that transaction,
-// so it is read from the embedded file rather than copied here, and it is sent in one exec, as
-// psql sends it.
+// headerWayBack is the way back the header of migration version carries (migrations.WayBack): the
+// header's last paragraph, the one transaction an operator runs, begin and commit included. The
+// header is the source of that transaction, so it is read from the embedded file rather than
+// copied here, and it is sent in one exec, as psql sends it.
 func headerWayBack(t *testing.T, version int) string {
 	t.Helper()
-	var lines []string
-	indent, open := "", false
-	for _, line := range strings.Split(embeddedMigration(t, version), "\n") {
-		comment, isComment := strings.CutPrefix(line, "--")
-		if !isComment {
-			break
-		}
-		if !open {
-			if strings.TrimSpace(comment) == wayBackHeredoc {
-				indent, open = comment[:len(comment)-len(strings.TrimLeft(comment, " "))], true
-			}
-			continue
-		}
-		text := strings.TrimPrefix(comment, indent)
-		if strings.TrimSpace(comment) == "" {
-			text = ""
-		}
-		if text == wayBackTerminator {
-			recovery := strings.Join(lines, "\n") + "\n"
-			if !strings.HasPrefix(strings.TrimSpace(recovery), "begin;") || !strings.HasSuffix(strings.TrimSpace(recovery), "commit;") {
-				t.Fatalf("the way back of migration %d is no transaction from begin to commit: %s", version, recovery)
-			}
-			return recovery
-		}
-		lines = append(lines, text)
+	recovery, err := migrations.WayBack(version)
+	if err != nil {
+		t.Fatalf("read the way back of migration %d: %v", version, err)
 	}
-	t.Fatalf("the header of migration %d carries no %q block closed by %q", version, wayBackHeredoc, wayBackTerminator)
-	return ""
+	return recovery
 }
 
 // phaseEntryVersion is the version of the phase entry's own migration
@@ -488,7 +496,8 @@ func headerWayBack(t *testing.T, version int) string {
 // (20261113181500_architect_stalled_notices.up.sql), claimHandshakeVersion the version of the
 // claim's handshake columns (20261114020537_claim_entry_handshake.up.sql) and entryVerbatimVersion
 // the version of the phases row's mark that a resume's task is sent again as written
-// (20261114061900_phase_entry_verbatim.up.sql), whose way back is this migration's.
+// (20261114061900_phase_entry_verbatim.up.sql), the newest of contract 146's four migrations, whose
+// header carries the one way back of all four, this migration's among them.
 const (
 	phaseEntryVersion     = 20261111225552
 	stalledNoticesVersion = 20261113181500
@@ -496,11 +505,11 @@ const (
 	entryVerbatimVersion  = 20261114061900
 )
 
-// wayBackVersions is every version the two ways back delete: this migration's block deletes its
-// own, the marks' table's, the handshake's and the mark's, and the phase entry's block deletes its
-// own. Written here, not read from the blocks' text, so a block that stops deleting one of them
-// fails the test rather than moving what it expects.
-var wayBackVersions = []int{architectUpgradeVersion, stalledNoticesVersion, claimHandshakeVersion, entryVerbatimVersion, phaseEntryVersion}
+// wayBackVersions is every version the three ways back delete: the key by step's block deletes its
+// own, contract 146's block deletes this migration's, the marks' table's, the handshake's and the
+// mark's, and the phase entry's block deletes its own. Written here, not read from the blocks' text, so a
+// block that stops deleting one of them fails the test rather than moving what it expects.
+var wayBackVersions = []int{phaseStepKeyVersion, architectUpgradeVersion, stalledNoticesVersion, claimHandshakeVersion, entryVerbatimVersion, phaseEntryVersion}
 
 // leftStanding is every version the schema_version table records once the ways back have run,
 // ascending: each embedded migration but wayBackVersions. It is computed from the migrations the
@@ -536,23 +545,26 @@ func versionsNotIn(a, b []int) []int {
 }
 
 // A rollback and the roll-forward after it leave every root architect settled, as the first
-// upgrade did. The ways back run in the order docs/kubernetes.md gives an operator, each as the
-// one transaction its header carries (headerWayBack): this migration's first, which the headers
-// of 20261113181500, 20261114020537 and 20261114061900 carry as well, and the phase entry's after
-// it. This migration's block drops the phases row's mark and deletes 20261114061900's version
-// row, drops the claim's four handshake columns and deletes 20261114020537's version row, deletes
-// its own and 20261113181500's, and drops the marks' table and the architect wakes still unsent,
-// so the roll-forward makes the table and the columns again and runs this fill again after the
-// phase entry's. Then the first pass prompts no architect and wakes the controller for no arm,
-// each root is marked again at the run it stands at, each architect claim holds no handshake, and
-// each architect row reads as one the derivation wrote.
+// upgrade did. The ways back run newest first, each as the one transaction its header carries: the
+// key by step's (phaseStepKeyWayBack), which writes the key (issue, role) again that this
+// migration's fill upserts by; contract 146's (headerWayBack), which the header of 20261114061900
+// carries for this migration and for 20261113181500 and 20261114020537, whose headers carry none
+// of their own; and the phase entry's after it. Contract 146's block drops the phases row's mark and
+// deletes 20261114061900's version row, drops the claim's four handshake columns and deletes
+// 20261114020537's version row, deletes this migration's and 20261113181500's, and drops the marks' table
+// and the architect wakes still unsent, so the roll-forward makes the table and the columns again
+// and runs this fill again after the phase entry's, and the key by step after both. Then the first
+// pass prompts no architect and wakes the controller for no arm, each root is marked again at the
+// run it stands at, each architect claim holds no handshake, and each architect row reads as one
+// the derivation wrote.
 //
 // One architect-stalled wake stands unsent before the ways back, as a rollback can find one: the
 // release before this one refuses its kind and would retry it for ever, so the block drops it and
-// none stands after the two blocks. The store between the blocks and the roll-forward holds no
-// marks' table, no handshake column and no column of the mark, and records every embedded
-// version but those the blocks delete (leftStanding); a migration above them stays recorded, since
-// Migrate applies each migration the table has not recorded, whatever version stands highest.
+// none stands after the blocks. The store between the blocks and the roll-forward holds no
+// marks' table, no handshake column and no column of the mark, records every embedded version but
+// the six the blocks delete (leftStanding, against wayBackVersions), and reports the highest of
+// them; a migration above them stays recorded, since Migrate applies each migration the table has
+// not recorded, whatever version stands highest.
 //
 // The record is the one the older release leaves after the rollback, written with that release's
 // own statements: two roots at admitted with no design gate registered, each holding an architect
@@ -561,19 +573,20 @@ func versionsNotIn(a, b []int) []int {
 // marks the first run wrote at generation 1 went with the table. The pass reads the clock past
 // the gate arm's own bound, so a mark missing for either root would wake the controller.
 //
-// The control is the same record with only the phase entry's way back run. Migrate then runs the
-// phase entry's fill and not this one, each architect reads entry 0 beside its claim, and the same
-// pass hands every one of them a first task at once, which is the defect this migration's way
-// back exists to prevent. The unsent wake still stands there, since only this migration's block
-// drops it.
+// The control is the same record with the key by step's way back and the phase entry's run, and
+// not contract 146's. Migrate then runs the phase entry's fill and the key by step again and not
+// this fill, each architect reads entry 0 beside its claim, and the same pass hands every one of
+// them a first task at once, which is the defect contract 146's way back exists to prevent. The
+// unsent wake still stands there, since only contract 146's block drops it.
 func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T) {
+	t.Parallel()
 	const settled, readmitted = "LEGION-850", "LEGION-851"
-	wayBack := headerWayBack(t, architectUpgradeVersion)
+	wayBack := headerWayBack(t, entryVerbatimVersion)
 	standing := leftStanding(t)
-	for _, version := range []int{stalledNoticesVersion, claimHandshakeVersion, entryVerbatimVersion} {
-		if other := headerWayBack(t, version); other != wayBack {
-			t.Fatalf("the headers of migrations %d and %d carry two ways back, want the one block both are reversed by:\n%s\nagainst\n%s",
-				version, architectUpgradeVersion, other, wayBack)
+	for _, version := range []int{architectUpgradeVersion, stalledNoticesVersion, claimHandshakeVersion} {
+		if other, err := migrations.WayBack(version); !errors.Is(err, migrations.ErrNoWayBack) {
+			t.Fatalf("the header of migration %d carries %q, %v; want no way back of its own, since the header of %d carries the one block all four are reversed by",
+				version, other, err, entryVerbatimVersion)
 		}
 	}
 	for _, tc := range []struct {
@@ -599,9 +612,14 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 					t.Fatalf("queue the unsent architect wake of %s: %v", settled, err)
 				}
 			})
+			// A rollback undoes the newest migration first: the key by step's way back writes the key
+			// (issue, role) again, which this migration's fill upserts by at the roll forward.
+			if _, err := pool.Exec(ctx, phaseStepKeyWayBack(t), pgx.QueryExecModeSimpleProtocol); err != nil {
+				t.Fatalf("run the way back of migration %d as its one transaction: %v", phaseStepKeyVersion, err)
+			}
 			if tc.rearmed {
 				if _, err := pool.Exec(ctx, wayBack, pgx.QueryExecModeSimpleProtocol); err != nil {
-					t.Fatalf("run this migration's way back as its one transaction: %v", err)
+					t.Fatalf("run contract 146's way back as its one transaction: %v", err)
 				}
 			}
 			if _, err := pool.Exec(ctx, headerWayBack(t, phaseEntryVersion), pgx.QueryExecModeSimpleProtocol); err != nil {
@@ -620,11 +638,11 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 			}
 			if !tc.rearmed {
 				if unsent != 1 {
-					t.Fatalf("the phase entry's way back alone left %d unsent architect wakes, want the 1 only this migration's block drops", unsent)
+					t.Fatalf("the ways back but contract 146's left %d unsent architect wakes, want the 1 only contract 146's block drops", unsent)
 				}
 			} else {
 				if unsent != 0 {
-					t.Fatalf("the two ways back left %d unsent architect wakes, want none: the older release refuses their kind", unsent)
+					t.Fatalf("the three ways back left %d unsent architect wakes, want none: the older release refuses their kind", unsent)
 				}
 				var recorded []int
 				rows, err := pool.Query(ctx, `select version from schema_version order by version`)
@@ -640,10 +658,12 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 				}
 				if !slices.Equal(recorded, standing) || version != standing[len(standing)-1] {
 					extra, missing := versionsNotIn(recorded, standing), versionsNotIn(standing, recorded)
-					t.Fatalf("after the two ways back the store records %d versions and reports %d; want the %d embedded "+
+					t.Fatalf("after the three ways back the store records %d versions and reports %d; want the %d embedded "+
 						"migrations but those the blocks delete, and the highest of them, %d: recorded and not wanted %v, wanted "+
 						"and not recorded %v", len(recorded), version, len(standing), standing[len(standing)-1], extra, missing)
 				}
+				t.Logf("after the three ways back the store records %d versions and reports %d, the highest embedded migration "+
+					"no block deletes", len(recorded), version)
 				var marksTable, handshakeColumn, markColumn bool
 				if err := pool.QueryRow(ctx, `select to_regclass('architect_stalled_notices') is not null`).Scan(&marksTable); err != nil {
 					t.Fatalf("look for the marks' table after the way back: %v", err)
@@ -659,7 +679,7 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 					t.Fatalf("look for the phases row's mark after the way back: %v", err)
 				}
 				if marksTable || handshakeColumn || markColumn {
-					t.Fatalf("after the two ways back the marks' table stands: %v, a handshake column stands: %v, and the "+
+					t.Fatalf("after the three ways back the marks' table stands: %v, a handshake column stands: %v, and the "+
 						"phases row's mark stands: %v; want none of them", marksTable, handshakeColumn, markColumn)
 				}
 			}
@@ -675,9 +695,9 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 			if err != nil {
 				t.Fatalf("roll forward onto the record the older release left: %v", err)
 			}
-			want := 1
+			want := 2
 			if tc.rearmed {
-				want = 5
+				want = 6
 			}
 			if applied != want {
 				t.Fatalf("the roll-forward applied %d migrations, want %d: each way back re-arms its own migrations and no other", applied, want)
@@ -693,8 +713,8 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 				starts := convergeStarts(t, pool, root.key)
 				if !tc.rearmed {
 					if len(starts) == 0 {
-						t.Fatalf("the pass wrote no start for %s with only the phase entry's way back run, want the first task this "+
-							"migration's way back exists to prevent: the control proves nothing", root.key)
+						t.Fatalf("the pass wrote no start for %s with every way back run but contract 146's, want the first task that "+
+							"way back exists to prevent: the control proves nothing", root.key)
 					}
 					continue
 				}
@@ -709,9 +729,9 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 					t.Fatalf("the arms %s is marked told for at generation %d = %v, want the first and the third the second run wrote",
 						root.key, root.generation, marks)
 				}
-				if row := architectRow(t, pool, root.key); row.Entry != 1 || row.EntryVerbatim {
-					t.Fatalf("the architect row of %s after the roll-forward = entry %d, sent again as written %t; want the 1 the second run "+
-						"wrote, which the derivation's send reads", root.key, row.Entry, row.EntryVerbatim)
+				if row := architectRow(t, pool, root.key); row.Entry != 1 || row.EntryAwaiting != nil {
+					t.Fatalf("the architect row of %s after the roll-forward = entry %d, keeping the wait %+v; want the 1 the second run "+
+						"wrote and no wait, which the derivation's send reads", root.key, row.Entry, row.EntryAwaiting)
 				}
 				var given, served, handshakeEntry int64
 				var handshakeQueued *time.Time
@@ -750,6 +770,7 @@ const phaseReviewedHeadVersion = 20261116234034
 // because headerWayBack, the reader of a header's way back, is a test helper here, which
 // internal/store's own tests cannot import.
 func TestTheReviewedCommitsWayBackDropsItAndTheRollForwardAddsItAgainEmpty(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	const key, reviewed = "LEGION-860", "2222222222222222222222222222222222222222"

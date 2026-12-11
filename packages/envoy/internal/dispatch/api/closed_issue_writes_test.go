@@ -7,7 +7,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // A closed issue still takes a conversation: comments and messages, from a person or an agent,
@@ -35,7 +37,7 @@ func closedIssueListener(t *testing.T) (*httptest.Server, *atomic.Int32) {
 			_, _ = w.Write([]byte(`{"error":"not found"}`))
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener, &sends
 }
 
@@ -67,6 +69,7 @@ func assertRefusedOnClosedIssue(t *testing.T, name string, response *httptest.Re
 }
 
 func TestClosedIssueTakesCommentsAndMessagesFromPeopleAndAgents(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Closed conversation", "before")
 	closeIssue(t, handler, issue.Key)
@@ -107,8 +110,11 @@ func TestClosedIssueTakesCommentsAndMessagesFromPeopleAndAgents(t *testing.T) {
 }
 
 func TestClosedIssueDeliversACommentMentionItsRetryAndTheAgentsReply(t *testing.T) {
+	t.Parallel()
 	listener, sends := closedIssueListener(t)
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	// This tests delivery on a closed issue, not the lookup timeout. The listener must answer
+	// the creation lookup even when the scheduler takes longer than that timeout's wall span.
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "Closed mention", "before")
 	closeIssue(t, handler, issue.Key)
 
@@ -158,6 +164,7 @@ func TestClosedIssueDeliversACommentMentionItsRetryAndTheAgentsReply(t *testing.
 }
 
 func TestClosedIssueDeliversAMessageItsRetryAndTheAgentsReply(t *testing.T) {
+	t.Parallel()
 	listener, sends := closedIssueListener(t)
 	handler, _ := newTargetedMessageHandler(t, listener.URL)
 	issue := createInteractionIssue(t, handler, "TEST", "Closed message", "before")
@@ -197,6 +204,7 @@ func TestClosedIssueDeliversAMessageItsRetryAndTheAgentsReply(t *testing.T) {
 }
 
 func TestClosedIssueTakesAnAnchoredCommentAndItsThread(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Closed anchors", "before the close")
 	earlier := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
@@ -243,6 +251,7 @@ func TestClosedIssueTakesAnAnchoredCommentAndItsThread(t *testing.T) {
 }
 
 func TestClosedIssueStillRefusesEveryOtherWriteUntilReopened(t *testing.T) {
+	t.Parallel()
 	listener, _ := closedIssueListener(t)
 	handler, _ := newTargetedMessageHandler(t, listener.URL)
 	issue := createInteractionIssue(t, handler, "TEST", "Closed for other writes", "before")

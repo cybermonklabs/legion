@@ -9,32 +9,34 @@
  * That line, and the failure of a child its bound stopped, go to the run's stderr, which CI keeps
  * in a public log, so both name the child as `named` writes it.
  *
- * When a child ends, or its bound passes, `stopTree` kills every process the child started, and
- * a kill whose token match is inverted takes every other process of the pod, so a plant in
- * `treeOf`, `stopTree` or the table it reads (`processTable`, `procText`, `listedOf`,
- * `statFields`) runs against the scripted rows of `bounded-subprocess.test.ts` alone, through a
- * `-t` filter.
+ * When a child ends, or its bound passes, `runBounded` kills every process the child started
+ * (`stopTreeYielding`, which reads the process table without holding this process's event loop,
+ * so a server a row runs in this process answers meanwhile). A kill whose token match is inverted
+ * takes every other process of the pod.
  *
  * A process a row or hook drives rather than waits for starts outside it by design, since a bound
- * would kill a process its row is still using: the probe the seven driven rows of
- * `delivery-live-probe.test.ts` read line by line and stop, the runner the interrupted-runner row
- * of `bounded-subprocess.test.ts` interrupts, the proxies the hooks of `round-robin-proxy.test.ts`
- * and `plain-http-proxy.test.ts` start, the fake Envoy of `fake-envoy.test.ts`, the hosts of the
- * fake Dispatches and of the stand-in edges that `fakeHost` of `outside-path-reach-fixtures.ts`
+ * would kill a process its row is still using: the probe the nine driven rows of
+ * `delivery-live-probe.test.ts` read line by line and stop, the proxies the hooks of
+ * `round-robin-proxy.test.ts` and `plain-http-proxy.test.ts` start, the fake Envoy of
+ * `fake-envoy.test.ts`, the hosts of the fake Dispatches and of the
+ * stand-in edges that `fakeHost` of `outside-path-reach-fixtures.ts`
  * starts, one for each fake a row of the four `outside-path-reach*` test files or of the three
- * `outside-edge-refusals*` ones asks for, and the processes `local-instance-support.test.ts`
- * starts through its `Supervisor`. Two subprocesses a row can wait for run outside it, as stated
- * edges. One is the psql of `e2e/psql.ts` (the rows and hooks of `psql-session.test.ts`, and the
- * scratch databases of `replace-blocks-guard.test.ts`), whose `sqlAt` `e2e/harness-postgres.ts`
- * and `e2e/local-instance.ts` call too, so bounding that psql would reach past `e2e/__tests__/`. The
- * other is the `ps` that reads the process table on a machine with no `/proc`, here
- * (`processTable`) and in `bounded-subprocess.test.ts`, which runs with no bound. Linux lists its
- * processes under `/proc` and never runs that `ps`.
+ * `outside-edge-refusals*` ones asks for, the processes `local-instance-support.test.ts` starts
+ * through its `Supervisor`, and the stand-in Dispatches `prepareStandIn` of
+ * `outside-agent-tailnet-stand-ins.ts` starts. Three subprocesses a row
+ * can wait for run outside it, as stated edges. One is the psql of `e2e/psql.ts` (the rows and
+ * hooks of `psql-session.test.ts`, and the scratch databases of `replace-blocks-guard.test.ts`),
+ * whose `sqlAt` `e2e/harness-postgres.ts` and `e2e/local-instance.ts` call too, so bounding that
+ * psql would reach past `e2e/__tests__/`. Another is the `ps` that reads the process table on a
+ * machine with no `/proc`, here (`processTable`), which runs with no bound.
+ * Linux lists its processes under `/proc` and never runs that `ps`. The third is
+ * the shell of the stand-in Dispatch's synchronous readiness wait in
+ * `outside-agent-tailnet-stand-ins.ts`, ended by its own clock within 11 s.
  *
  * `bun test` collects only a file whose name carries a `test` or `spec` token, `*.test.ts` and
- * its kin (`collectedTestFile` of `e2e/row-limits.ts` holds the measured set), so a plain `.ts`
- * module under `__tests__/` runs nowhere by itself, and `e2e/tools/row-map.ts` can import it, as
- * it already imports `e2e/__tests__/playwright-listing.ts`.
+ * its kin, so a plain `.ts` module under `__tests__/` runs nowhere by itself, and
+ * `e2e/tools/row-map.ts` can import it, as it already imports
+ * `e2e/__tests__/playwright-listing.ts`.
  *
  * What a bound is. A bound stops a child that is stuck. It is no budget for a slow one. The
  * end-line and late-open rows of `delivery-live-probe.test.ts` read the probe's own `open` and
@@ -52,8 +54,7 @@
  * three per CPU, on a pod of 3 CPUs, from 2026-11-15 to 2026-11-16. Three readings are older, and
  * each names the run it came from: the driver's 3.59 s and the listing's 76.20 s and 78.4 s. A
  * later run may read more: a bound holds while it stays at least three times the largest reading
- * of its kind, and that is what a reader of a new run checks. The reading behind `twoStackBuild`
- * was taken from cold, on a pod with four cores.
+ * of its kind, and that is what a reader of a new run checks.
  *
  * - `short`, against 11.95 s: what the one `playwright test --help` of `playwright-argv.test.ts`
  *   cost. The other short commands, the two compare-recordings runs, the two `bun --eval`
@@ -69,8 +70,6 @@
  *   of its own, so the inner bound fires first and the inner message is what the reader sees. The
  *   30 s is the tool's own start and the work it does outside its two listings. The generation
  *   that `row-map.test.ts` waits for cost 45.23 s at most.
- * - `twoStackBuild`, against about nine minutes, measured from cold on that four-core pod. That
- *   child builds two stacks, and each stack is a Go build and an initdb.
  * - `edgeRun`, against 175.0 s: the slowest of 30 runs, one after another, of
  *   `e2e/acceptance/outside-edge-refusals.sh` against one stand-in edge of its tests, with their
  *   lists and probe bounds, on a dev box of 288 CPUs at a 1-minute load of 1,024 to 1,892 on
@@ -81,30 +80,32 @@
  *   s, and under the `short` bound rows of these runs were killed at 60 s in four whole-file runs.
  *   Three times 175.0 s, rounded up to the minute, is 540 s. A run that stops before any probe, at
  *   an input it refuses, stays under `short`.
+ * - `stuckOnPurpose`, against 309.8 ms: the slowest of 200 shells that wrote 252 lines to stdout,
+ *   one to stderr, then slept, started eight at once under six busy loops on a two-CPU pod on
+ *   2026-11-24. The diagnostic control below lets its bound pass after five seconds, which is
+ *   more than three times that reading and keeps the suite's deliberate stuck child short.
  *
  * Where a stuck child fails. A stuck child fails at its own bound, counted from its start, on a
  * laptop as in CI: a `short` child after 60 s, a listing after 6 minutes, the generation after
- * 6.5 minutes, a run of the edge check after 9 minutes, and the two-stack build after 30 minutes.
+ * 6.5 minutes, and a run of the edge check after 9 minutes.
  * A row's limit is what `rowLimit` reads from the bounds of what the row waits for, plus 30 s for
  * its own work, so the child's bound fires before the row's limit and the failure names the child.
- * The lane runs in the `dispatch-ui` job of `.github/workflows/ci.yaml`, whose limit is 15
- * minutes. That job ran green in 158 s (job 130837751961) and in 188 s (job 130834905422) on
- * 2026-11-11, and in the first of those the lane started about 2 minutes in. A stuck listing
- * therefore fails about 8 minutes into the job, and a stuck run of the edge check about 11: more
- * than twice as long as a green run of the job, and inside its limit, so the job reports the
- * failure rather than losing it to a kill from outside. The largest row limit below the two-stack
- * row's is 1 110 000 ms, on the edge check's host-name row, which runs the check twice; a hung run
- * of it fails at its own 540 s bound, and the row's limit fires only when the row itself stalls
- * outside its children. Each row that runs the edge check once states 570 000 ms, and the two rows
- * that start seven `short` children one after another state 450 000 ms (the first rows of
- * `harness-signin.test.ts` and of the `DISPATCH_E2E_PROCESSES` block of
- * `round-robin-proxy.test.ts`, each read from its lists through a spread the guard does not
- * total): a hung child of either fails at its own 60 s bound. The two-stack row's 1 830 000 ms is
- * longer than the job and never fires there: that row skips unless `DISPATCH_E2E_PG_BIN` or
- * `DISPATCH_E2E_PG_IMAGE` names a Postgres, and no job of `ci.yaml` names either.
+ * The lane runs in the `dispatch-ui-harness` job of `.github/workflows/ci-job-dispatch-ui.yaml`,
+ * whose limit is 15 minutes. That job ran green in 224, 256, 230 and 251 s (jobs 140633429753,
+ * 140641118486, 140655511529 and 140663760909) on 2026-11-27, and the lane started 84 to 102 s
+ * in. A stuck listing therefore fails about 8 minutes into the job, and a stuck run of the edge
+ * check about 11: longer than any green run of the job, and inside its limit, so the job reports
+ * the failure rather than losing it to a kill from outside. The edge check's host-name row, which
+ * runs the check twice, states 1 110 000 ms; a hung run of it fails at its own 540 s bound, and
+ * the row's limit fires only when the row itself stalls outside its children. Each row that runs
+ * the edge check once states 570 000 ms, and the two rows that start seven `short` children one
+ * after another state 450 000 ms (the first rows of `harness-signin.test.ts` and of the
+ * `DISPATCH_E2E_PROCESSES` block of `round-robin-proxy.test.ts`, each read from its lists through
+ * a spread): a hung child of either fails at its own 60 s bound.
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Subprocess } from "bun";
@@ -118,10 +119,10 @@ export const bounds = Object.freeze({
   listing: 360_000,
   /** `bun e2e/tools/row-map.ts`, which starts two listings of its own. */
   generation: 390_000,
-  /** The `bun --eval` of `second-global-setup.test.ts`, which builds two stacks. */
-  twoStackBuild: 1_800_000,
   /** One run of `e2e/acceptance/outside-edge-refusals.sh` that probes a stand-in edge. */
   edgeRun: 540_000,
+  /** The deliberate stuck child that proves a timeout reports its output and live processes. */
+  stuckOnPurpose: 5_000,
 });
 
 /** The name of a bound, which is what a row and a run name rather than a number. */
@@ -243,9 +244,8 @@ const tokensVariable = "DISPATCH_E2E_BOUNDED_TOKENS";
 const procfs = existsSync("/proc/self/stat");
 
 /** One process of the machine: its pid, its parent's pid, the bounded tokens of its environment,
- *  when it started, and whether its read could tell its tokens at all. Exported for the rows of
- *  `bounded-subprocess.test.ts` that script the table `stopTree` reads. */
-export interface Listed {
+ *  when it started, and whether its read could tell its tokens at all. */
+interface Listed {
   readonly pid: number;
   readonly ppid: number;
   readonly tokens: readonly string[];
@@ -268,11 +268,26 @@ function statFields(stat: string): string[] {
   return stat.slice(stat.lastIndexOf(")") + 2).split(" ");
 }
 
+/** A file this module reads from a `/proc/<pid>` directory. */
+type ProcFile = "cgroup" | "comm" | "environ" | "stat";
+
 /** The text of `/proc/<pid>/<file>`, or undefined where it cannot be read: where the process is
  *  gone (ENOENT), and, for its `environ`, where it is another user's (EACCES). */
-function procText(pid: number | string, file: "environ" | "stat"): string | undefined {
+function procText(pid: number | string, file: ProcFile): string | undefined {
   try {
     return readFileSync(`/proc/${pid}/${file}`, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+/** `procText`, read through `Bun.file`, whose read waits off this process's event loop, so a read
+ *  that takes long, as one of a `/proc/<pid>/environ` can, holds up no other work of the loop.
+ *  Measured with bun 1.4.4 on 2026-11-22: while a read of a named pipe waited 2 s for its writer,
+ *  a timer due 50 ms after the read began fired at 50 ms. */
+async function procTextYielding(pid: number | string, file: ProcFile): Promise<string | undefined> {
+  try {
+    return await Bun.file(`/proc/${pid}/${file}`).text();
   } catch {
     return undefined;
   }
@@ -281,8 +296,7 @@ function procText(pid: number | string, file: "environ" | "stat"): string | unde
 /** What the table lists of the process `pid`, from `stat` and `environ`, the texts of its
  *  `/proc/<pid>/stat` and `/proc/<pid>/environ`, each undefined where its read failed; or
  *  undefined where `stat` is, since the process is gone. `processTable` reads the two files and
- *  hands them here. Exported for the rows of `bounded-subprocess.test.ts` that hand it built
- *  texts, and hold each condition of it with no process and no clock.
+ *  hands them here.
  *
  *  The state, the parent, the flags and the start time are fields 3, 4, 9 and 22 of the stat
  *  (`statFields`). The tokens come from the environ's `tokensVariable` entry, split on spaces.
@@ -298,9 +312,10 @@ function procText(pid: number | string, file: "environ" | "stat"): string | unde
  *  (`env -i`). A zombie and a kernel thread, which have no memory and read empty for good. So a
  *  process whose environ reads empty is `unknown` unless its state is `Z` or its flags carry
  *  `kernelThread`, and `stopTree` reads again while an unknown process may be one it has to
- *  kill. A kernel thread is told by its flag, not by a parent pid of 2: in a pid namespace, as in
- *  a container, no kernel thread is listed and pid 2 is an ordinary process. */
-export function listedOf(
+ *  kill, where it stands in this process's cgroup (`ownUnknown`). A kernel thread is told by its
+ *  flag, not by a parent pid of 2: in a pid namespace, as in a container, no kernel thread is
+ *  listed and pid 2 is an ordinary process. */
+function listedOf(
   pid: number,
   stat: string | undefined,
   environ: string | undefined
@@ -318,11 +333,68 @@ export function listedOf(
   };
 }
 
+/** The cgroup this process stands in (`/proc/self/cgroup`), read once as this module loads, or
+ *  undefined where `/proc` or the file cannot be read. A bounded child starts in that cgroup, and
+ *  so does every process the child starts, except one that a service manager or a container
+ *  runtime places elsewhere (`ownUnknown`). */
+const ownCgroup = procfs ? procText("self", "cgroup") : undefined;
+
+/** `listed`, an unknown process, as the kill reads it beside `cgroup`, the text of its
+ *  `/proc/<pid>/cgroup`, and `ownCgroup`: unknown only where it stands in this process's cgroup,
+ *  where the child's processes start. An unknown process elsewhere is no process of the child's
+ *  caught in its exec, and it is not unknown: on a machine that many sessions share, each in a
+ *  cgroup of its own, another session's program started with an empty environment (`env -i`) reads
+ *  unknown for as long as it runs. Measured on a dev box of 288 CPUs on 2026-11-22: five such
+ *  programs of another session's scope, each running 600 s, and a kill of a child that had started
+ *  before them read the table `maxReads` times, holding this process's event loop 144.7 s, so a
+ *  row timed out at its 105 s with its child long ended.
+ *  Where this process's cgroup cannot be read, an unknown process stays unknown, as in a pod
+ *  whose processes all stand in one cgroup; where the process's own cannot, it is gone, and not
+ *  unknown. */
+function ownUnknown(listed: Listed, cgroup: string | undefined): Listed {
+  if (ownCgroup === undefined || cgroup === ownCgroup) return listed;
+  return { ...listed, unknown: false };
+}
+
+/** What the table lists of the entry `entry` of `/proc`, as steps that both reads of the table run
+ *  (`listedAt`, `listedAtYielding`): it yields the name of each file of the entry it needs, in
+ *  order, which its driver reads and hands back to `next`, and returns what `listedOf` makes of
+ *  the entry's `stat` and its `environ` and, for a process that reads unknown, of its `cgroup`
+ *  (`ownUnknown`); or undefined where the entry names no process, or where its stat cannot be
+ *  read, since the process ended between the directory read and that read, and then its environ is
+ *  not read. */
+function* entryReads(entry: string): Generator<ProcFile, Listed | undefined, string | undefined> {
+  if (!/^\d+$/.test(entry)) return undefined;
+  const stat = yield "stat";
+  const environ = stat === undefined ? undefined : yield "environ";
+  const listed = listedOf(Number(entry), stat, environ);
+  if (listed?.unknown !== true) return listed;
+  return ownUnknown(listed, yield "cgroup");
+}
+
+/** What the table lists of the entry `entry` of `/proc` (`entryReads`), each of its files read in
+ *  one synchronous call (`procText`). */
+function listedAt(entry: string): Listed | undefined {
+  const reads = entryReads(entry);
+  let step = reads.next();
+  while (step.done !== true) step = reads.next(procText(entry, step.value));
+  return step.value;
+}
+
+/** `listedAt`, each file read off this process's event loop (`procTextYielding`). */
+async function listedAtYielding(entry: string): Promise<Listed | undefined> {
+  const reads = entryReads(entry);
+  let step = reads.next();
+  while (step.done !== true) step = reads.next(await procTextYielding(entry, step.value));
+  return step.value;
+}
+
 /** Every process the machine lists, or undefined where neither `/proc` nor `ps` answers.
  *
- *  Under `/proc`, each process is what `listedOf` makes of its `/proc/<pid>/stat` and its
- *  `/proc/<pid>/environ`, read in that order. A process whose stat cannot be read ended between
- *  the directory read and that read, and is left out; its environ is not read.
+ *  Under `/proc`, each process is what `listedAt` reads of its entry, in one synchronous pass:
+ *  this process's event loop runs nothing until it ends, which on a machine of many processes is
+ *  seconds (`processTableYielding`). Only the exit and signal listeners read it so (`stopAll`),
+ *  since nothing may wait there; `runBounded` reads `processTableYielding`.
  *
  *  Without `/proc`, one `ps` lists them, run by `Bun.spawnSync` with no bound: a `ps` that never
  *  ends is never stopped, and the kill that read it waits with it. That is a stated edge, not a
@@ -331,10 +403,7 @@ function processTable(): Listed[] | undefined {
   if (procfs) {
     const table: Listed[] = [];
     for (const entry of readdirSync("/proc")) {
-      if (!/^\d+$/.test(entry)) continue;
-      const stat = procText(entry, "stat");
-      const environ = stat === undefined ? undefined : procText(entry, "environ");
-      const listed = listedOf(Number(entry), stat, environ);
+      const listed = listedAt(entry);
       if (listed !== undefined) table.push(listed);
     }
     return table;
@@ -355,12 +424,65 @@ function processTable(): Listed[] | undefined {
     }));
 }
 
+/** How many entries of `/proc` `processTableYielding` reads at once. Its reads wait off this
+ *  process's event loop, so one after another they cost the kill time where they hold the loop no
+ *  longer: measured on a dev box of 288 CPUs at a load average of about 1 900 and about 59 000
+ *  entries on 2026-11-22, in two rounds, one read of the table took 14.0 s and 18.6 s with one
+ *  entry at a time, 3.0 s and 2.1 s with 16 at once, and 2.5 s and 1.8 s with 64, and the loop's
+ *  longest stretch without a turn was 121 ms in any of them. */
+const entriesAtOnce = 16;
+
+/** `processTable`, read without holding this process's event loop: the directory through
+ *  `readdir` and each entry through `listedAtYielding`, whose reads wait off the loop, so a server
+ *  this process runs can answer while a child's kill reads.
+ *  Each entry is read as `processTable` reads it, its files one after the other (`entryReads`).
+ *  `entriesAtOnce` readers each take the next entry no reader has taken, so a read that waits
+ *  holds up its own reader alone, and the table lists the entries in the order the directory
+ *  gave them, as `processTable` does, whatever order their reads end in. The table is read over
+ *  a longer time than one pass, and a process that started or ended meanwhile is listed or not as
+ *  one pass would list one that did so during its own reads. Without `/proc` it is
+ *  `processTable`'s one `ps`.
+ *
+ *  Why no read is synchronous. Measured on a dev box of 288 CPUs and 18 000 to 19 300 processes
+ *  on 2026-11-22: one synchronous pass took 0.8 s to 5.4 s at a load average of 1 800 to 2 000,
+ *  and 5.7 s to 17.4 s at about 2 400, and a request from another process to a `Bun.serve` of the
+ *  reading process took 2.2 s to 16.0 s, each about the pass it met. The passes of children that
+ *  end close together ran one after another: in ten runs of the device-login row of
+ *  `outside-edge.test.ts` by name, eight children at once, at a load of 1 270 to 2 560, the row's
+ *  loop was held for 8.8 s to 41.8 s at a stretch, and in one run of the driver's three test
+ *  files a stand-in's answer to the broker client's device authorization came after that client's
+ *  own 15 s, so the case read UNKNOWN where its row wants FAIL. A turn of the loop every 32
+ *  entries brought the request to 1 ms to 362 ms; but at about 53 000 processes one synchronous
+ *  read of a `/proc/<pid>/environ` took 1.5 s to 2.4 s by itself, and the loop was held 2.9 s to
+ *  3.7 s at a stretch. A read that waits off the loop delays the kill alone. */
+async function processTableYielding(): Promise<Listed[] | undefined> {
+  if (!procfs) return processTable();
+  const entries = await readdir("/proc");
+  const listed: (Listed | undefined)[] = [];
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: entriesAtOnce }, async () => {
+      for (let at = next++; at < entries.length; at = next++) {
+        listed[at] = await listedAtYielding(entries[at] as string);
+      }
+    })
+  );
+  return listed.filter((one): one is Listed => one !== undefined);
+}
+
 /** The pids one child's kill takes from `table`: every process whose environment carries `token`,
  *  the child itself where `root` names it, and every descendant of those by parent pid. This
  *  process is never among them. */
 function treeOf(table: readonly Listed[], token: string, root: number | undefined): Set<number> {
+  // Each child is pushed onto its parent's list. A list copied for every child it gains takes time
+  // that grows with the square of a parent's count, and pid 2 lists every kernel thread: about
+  // 36,000 on a dev box, where that walk held this process's event loop 1.8 s to 3.0 s.
   const children = new Map<number, number[]>();
-  for (const { pid, ppid } of table) children.set(ppid, [...(children.get(ppid) ?? []), pid]);
+  for (const { pid, ppid } of table) {
+    const siblings = children.get(ppid);
+    if (siblings === undefined) children.set(ppid, [pid]);
+    else siblings.push(pid);
+  }
   const found = new Set<number>();
   const seeds = table.filter(({ tokens }) => tokens.includes(token)).map(({ pid }) => pid);
   if (root !== undefined) seeds.push(root);
@@ -374,53 +496,99 @@ function treeOf(table: readonly Listed[], token: string, root: number | undefine
   return found;
 }
 
+/** The processes a bounded child still had when a bound passed, as a failure says them: a process
+ * table makes the child's token and descendants exact, and `/proc/<pid>/comm` gives the executable
+ * name without printing its arguments, which can hold a credential. On a host without `/proc`,
+ * `ps` still gives the pids and parents and each name says why it could not be read. */
+function runningAtBound(run: Running, table: readonly Listed[] | undefined): string {
+  if (table === undefined) return "the process table did not answer before the child was killed";
+  const alive = run.child.exitCode === null && run.child.signalCode === null;
+  const pids = treeOf(table, run.token, alive ? run.child.pid : undefined);
+  const processes = table
+    .filter(({ pid }) => pids.has(pid))
+    .sort((one, other) => one.pid - other.pid);
+  if (processes.length === 0) {
+    return "the process table listed no process of the child when its bound passed";
+  }
+  const count = `${processes.length} ${processes.length === 1 ? "process" : "processes"}`;
+  return [
+    `it had ${count} still running when its bound passed:`,
+    ...processes.map(({ pid, ppid }) => {
+      const comm = procfs ? procText(pid, "comm") : undefined;
+      const name = comm === undefined ? "unreadable" : masked(oneLine(comm.trim()));
+      return `  pid=${pid} ppid=${ppid} name=${JSON.stringify(name)}`;
+    }),
+  ].join("\n");
+}
+
 /** The most reads of the process table one kill makes. Each read kills what it finds, so only a
  *  tree that keeps forking faster than it is killed reaches this, or an `unknown` process started
- *  since the child that stays unknown, such as one started with an empty environment: the reads
- *  wait on it, `execPause` apart, until this bound. Exported for the row of
- *  `bounded-subprocess.test.ts` that counts those reads. */
-export const maxReads = 100;
+ *  since the child in this process's cgroup that stays unknown, such as one started with an empty
+ *  environment: the reads wait on it, `execPause` apart, until this bound (`ownUnknown`). */
+const maxReads = 100;
 
 /** How long a kill waits, in milliseconds, before it reads the table again for an `unknown`
  *  process alone (`stopTree`). No verdict rests on it: the reads end at the first one that finds
  *  nothing new and lists no such process, and `maxReads` bounds them. The wait hands the
  *  processor to the exec the kill waits on, which a loaded machine would otherwise share with
  *  this loop. Measured in a gVisor pod of 3 CPUs under nine busy loops, on 2026-11-16, a kill
- *  that waits so missed nothing in 500 runs of the row of `bounded-subprocess.test.ts` whose
- *  child leaves a `setsid sleep` behind, nor in 2 000 runs of the same child in one loop, where
- *  a kill that read the table once missed 2 and 5 (`stopTree`). Exported for the row of
- *  `bounded-subprocess.test.ts` that runs the kill's own `pause` and reads the wait it asks
- *  `Bun.sleepSync` for. */
-export const execPause = 5;
+ *  that waits so missed nothing in 500 runs of a child that leaves a `setsid sleep` behind, nor
+ *  in 2 000 runs of the same child in one loop, where a kill that read the table once missed 2
+ *  and 5 (`stopTree`). */
+const execPause = 5;
 
 /** One bounded child being waited for, the token its environment carries, and when it started:
  *  field 22 of its `/proc/<pid>/stat`, in clock ticks since boot, read once as it spawns. Every
  *  process the child starts starts after it. It is 0 where `/proc` is missing, or where the child
  *  was gone before that read, and 0 counts every process as started since the child. `child` is
- *  what `stopTree` reads of the child and does to it: a `Subprocess` has it, and the rows of
- *  `bounded-subprocess.test.ts` that drive `stopTree` hand a stand-in. */
+ *  what `stopTree` reads of the child and does to it. */
 interface Running {
   readonly child: Pick<Subprocess, "exitCode" | "kill" | "pid" | "signalCode">;
   readonly start: number;
   readonly token: string;
 }
 
-/** What `stopTree` reads the process table with, signals a process with and waits with, and
- *  whether that table comes from `/proc`. Each defaults to the real one: the rows of
- *  `bounded-subprocess.test.ts` that drive the kill over a scripted table pass their own, one of
- *  them passing `read` and `procfs` alone, and no other caller passes any. */
-interface Collaborators {
-  /** Whether `read` lists processes from `/proc`, with their tokens and `unknown` reads: this
-   *  machine's `procfs`. The rows pass it, so they run either path on any machine. */
-  readonly procfs?: boolean;
-  /** Reads the process table: `processTable`. */
-  readonly read?: () => readonly Listed[] | undefined;
-  /** Sends SIGKILL to one pid, and may throw where it is gone: `process.kill`. */
-  readonly signal?: (pid: number) => void;
-  /** Waits after a read that finds nothing new but lists an `unknown` process that started at or
-   *  after the child and that this kill has not signalled, the `maxReads`-th read too, after
-   *  which no read follows: `Bun.sleepSync(execPause)`. */
-  readonly pause?: () => void;
+interface YieldingCollaborators {
+  /** Sees each process table before this kill signals from it. The timeout diagnostic takes the
+   * first one, while every later read remains part of the kill's race-free cleanup. */
+  readonly observe?: (table: readonly Listed[] | undefined) => void;
+}
+
+/** One kill's loop, as `stopTree` describes it, which both kills run: it yields `"read"` where it
+ *  needs the process table, which its driver hands back to `next`, and `"pause"` where it waits
+ *  `execPause` before it reads again. `stopTree` answers each in one synchronous pass, and
+ *  `stopTreeYielding` awaits each, so the two kills take the same processes in the same order. */
+function* killSteps({
+  child,
+  start,
+  token,
+}: Running): Generator<"read" | "pause", void, readonly Listed[] | undefined> {
+  const alive = child.exitCode === null && child.signalCode === null;
+  if (!alive && !procfs) return;
+  // The child's pid counts as killed from the start, so nothing but `child.kill` signals it.
+  const killed = new Set<number>(alive ? [child.pid] : []);
+  for (let reads = 0; reads < maxReads; reads++) {
+    const root = alive && reads === 0 ? child.pid : undefined;
+    const table = (yield "read") ?? [];
+    const found = treeOf(table, token, root);
+    if (root !== undefined) child.kill("SIGKILL");
+    const fresh = [...found].filter((pid) => !killed.has(pid));
+    for (const pid of fresh) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // ESRCH: it ended already.
+      }
+      killed.add(pid);
+    }
+    if (!procfs) break;
+    if (fresh.length > 0) continue;
+    const pending = table.some(
+      (listed) => listed.unknown && listed.start >= start && !killed.has(listed.pid)
+    );
+    if (!pending) break;
+    yield "pause";
+  }
 }
 
 /** Kills one bounded child and every process it started.
@@ -439,29 +607,13 @@ interface Collaborators {
  *  exec, whose token reads again once the exec has loaded its program. A child that starts a job
  *  and exits at once, as `bash -c 'setsid sleep 150 &'` does, can end while that job execs
  *  `setsid` or `sleep`. In a gVisor pod of 3 CPUs under nine busy loops, on 2026-11-16, a kill
- *  that stopped at its first read missed that sleep in 2 of 500 runs of its row and in 5 of
- *  2 000 runs of the same child in one loop, and at each of those 5 the sleep's process read
- *  empty, in state `R`, at that read; the row failed the same way in CI, in job 133098513525. A
- *  read made for unknown processes alone waits `execPause` first, and 500 and 2 000 such runs
+ *  that stopped at its first read missed that sleep in 2 of 500 runs of that child and in 5 of
+ *  2 000 runs of it in one loop, and at each of those 5 the sleep's process read
+ *  empty, in state `R`, at that read.
+ *  A read made for unknown processes alone waits `execPause` first, and 500 and 2 000 such runs
  *  with those reads missed nothing (`execPause`). An unknown process that started before the
  *  child cannot carry its token, and one this kill signalled is exiting, not exec'ing, so
  *  neither keeps the reads going.
- *
- *  The rows of `bounded-subprocess.test.ts` that drive this loop over a scripted table, through
- *  the second argument below, hold each condition of it and of `treeOf` with no clock and no real
- *  process. Of the reads: a process read `unknown` and then with the child's token is read again
- *  after one pause and killed, and the next read, which finds nothing new, ends the reads; an
- *  unknown process that started before the child, or that this kill signalled, ends them at once,
- *  as a process started since the child that reads whole without the token does; and one that
- *  stays unknown ends them at `maxReads`. Others hold what is taken: a running child through
- *  `child.kill` alone, with SIGKILL, and what it started by parent pid, a process whose tokens
- *  hold the child's first, last or in the middle, an ended child by its token alone, the one read
- *  where `/proc` is missing, this process never, and a walk that ends where the table lists a
- *  loop of parents. One row hands `read` and `procfs` alone, and stands in for `process.kill`
- *  and `Bun.sleepSync` instead, so the default `signal` sends SIGKILL and the default `pause`
- *  waits `execPause`. The row whose child leaves a `setsid sleep` behind does not hold the second
- *  read: a kill without it misses that sleep only where the sleep is caught in its exec, which
- *  was 2 of the 500 runs above.
  *
  *  Nothing is stopped with SIGSTOP first. A child shares this process's group, and where that
  *  group is orphaned - no member's parent stands in another group of the same session, as under
@@ -473,8 +625,9 @@ interface Collaborators {
  *  What it does NOT reach: a process that both left the tree, by its parent ending, and carries
  *  no token, because it cleared or replaced its environment (`env -i`) or runs as another user
  *  whose environment this process cannot read; a process that left the tree and is still in the
- *  middle of its exec when the `maxReads` reads end, since its token cannot be read until the
- *  exec has loaded its program; a process outside this pid namespace, such as a container a
+ *  middle of its exec when the `maxReads` reads end, or that stands in another cgroup than this
+ *  process's (`ownUnknown`), since its token cannot be read until the exec has loaded its
+ *  program; a process outside this pid namespace, such as a container a
  *  daemon started on a child's request; and, where `/proc` is missing, anything a child left
  *  once that child has exited, and anything forked during the kill, since `ps` gives no
  *  environment to match and the table is read once there, by one `ps` that runs with no bound
@@ -485,43 +638,46 @@ interface Collaborators {
  *  process, so the child's pid seeds only the first read, taken before the child is killed, and
  *  a child that has exited is found by its token alone.
  *
- *  The second argument is for those rows, which are why this is exported, and no other caller
- *  passes it: each of its fields defaults to the real one (`Collaborators`). `child.kill` is the
- *  child's own, so the rows hand a stand-in child, whose `kill` only records its signal. */
-export function stopTree(
-  { child, start, token }: Running,
-  {
-    procfs: fromProc = procfs,
-    read = processTable,
-    signal = (pid) => process.kill(pid, "SIGKILL"),
-    pause = () => Bun.sleepSync(execPause),
-  }: Collaborators = {}
-): void {
-  const alive = child.exitCode === null && child.signalCode === null;
-  if (!alive && !fromProc) return;
-  // The child's pid counts as killed from the start, so nothing but `child.kill` signals it.
-  const killed = new Set<number>(alive ? [child.pid] : []);
-  for (let reads = 0; reads < maxReads; reads++) {
-    const root = alive && reads === 0 ? child.pid : undefined;
-    const table = read() ?? [];
-    const found = treeOf(table, token, root);
-    if (root !== undefined) child.kill("SIGKILL");
-    const fresh = [...found].filter((pid) => !killed.has(pid));
-    for (const pid of fresh) {
-      try {
-        signal(pid);
-      } catch {
-        // ESRCH: it ended already.
-      }
-      killed.add(pid);
+ *  It runs in one synchronous pass, its reads of the table and its pauses included, so it holds
+ *  this process's event loop until it ends (`processTableYielding`). The exit and signal
+ *  listeners call it (`stopAll`), where nothing may wait; `runBounded` calls `stopTreeYielding`. */
+function stopTree(run: Running): void {
+  const steps = killSteps(run);
+  let step = steps.next();
+  while (step.done !== true) {
+    if (step.value === "read") {
+      step = steps.next(processTable());
+    } else {
+      Bun.sleepSync(execPause);
+      step = steps.next();
     }
-    if (!fromProc) break;
-    if (fresh.length > 0) continue;
-    const pending = table.some(
-      (listed) => listed.unknown && listed.start >= start && !killed.has(listed.pid)
-    );
-    if (!pending) break;
-    pause();
+  }
+}
+
+/** `stopTree`, run with this process's event loop turning: it reads the table with
+ *  `processTableYielding`, whose reads wait off the loop, and pauses with `Bun.sleep`, so a
+ *  server this process runs answers while a child's kill reads. It takes what `stopTree` takes,
+ *  in the same order (`killSteps`). One thing a turn changes: the runtime may see a running child
+ *  exit, and reap it, between the loop's reading of `alive` and its `child.kill`. Bun's
+ *  `Subprocess.kill` then sends nothing: traced on bun 1.4.4, the `kill` of a child the runtime
+ *  had seen exit made no `kill` or `pidfd_send_signal` call, and that of a running one made
+ *  `kill(pid, SIGKILL)`. So the child's pid is still signalled only while the runtime has not seen
+ *  it exit. */
+async function stopTreeYielding(
+  run: Running,
+  { observe }: YieldingCollaborators = {}
+): Promise<void> {
+  const steps = killSteps(run);
+  let step = steps.next();
+  while (step.done !== true) {
+    if (step.value === "read") {
+      const table = await processTableYielding();
+      observe?.(table);
+      step = steps.next(table);
+    } else {
+      await Bun.sleep(execPause);
+      step = steps.next();
+    }
   }
 }
 
@@ -784,10 +940,15 @@ export function named({ argv, env, from }: Child): string {
 }
 
 /** What one bounded child did. `code` is its exit status and `named` what the cost line called
- *  it, which a caller that refuses a non-zero exit builds its message from. How long the child
- *  took is in the cost line and no caller reads it, so it is no field here. */
+ *  it, which a caller that refuses a non-zero exit builds its message from. `endedAt` is when the
+ *  child and both its pipes had ended, `Date.now()` in milliseconds, read before the kill of what
+ *  the child left: the child's own end, for a row that holds a child to a time. The kill reads the
+ *  process table, which takes seconds on a machine of many processes (`processTableYielding`), so
+ *  the time `runBounded` answers at is the child's end and that kill, and the cost line's time is
+ *  both. */
 interface BoundedRun {
   readonly code: number;
+  readonly endedAt: number;
   readonly named: string;
   readonly stderr: string;
   readonly stdout: string;
@@ -809,6 +970,25 @@ interface BoundedOptions extends Child {
  *  and the wait does not hang on it. */
 const pipeGrace = 2_000;
 
+/** How many of the last lines of each pipe a stuck child's failure carries. The last lines name
+ * the step just before it waited, while the cap keeps a noisy child from taking over CI's log. */
+const tailLines = 200;
+
+/** What a stuck child wrote to one pipe, for its failure: only the last `tailLines`, each masked
+ * before it reaches CI's public log. */
+function wroteTo(pipe: "stderr" | "stdout", text: string): string {
+  const lines = text.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  if (lines.length === 0) return `it wrote nothing to its ${pipe}`;
+  const shown = lines.slice(-tailLines);
+  const count = `${lines.length} ${lines.length === 1 ? "line" : "lines"}`;
+  const heading =
+    shown.length === lines.length
+      ? `it wrote ${count} to its ${pipe}:`
+      : `it wrote ${count} to its ${pipe}, the last ${tailLines} of them here:`;
+  return [heading, ...shown.map((line) => `  ${masked(line)}`)].join("\n");
+}
+
 /** Reads one pipe to its end into `chunks`, decoding as it goes, so what arrived before a cancel
  *  is kept. A `cancel()` of the reader ends the loop the way the end of the stream does. */
 async function drain(
@@ -829,20 +1009,24 @@ async function drain(
  *  and never into the text this answers with: rows of this directory read a child's stderr as
  *  exactly empty.
  *
- *  This never throws for an exit status. Six files of this directory run children that are
+ *  This never throws for an exit status. Ten files of this directory run children that are
  *  meant to exit non-zero and read the code - `compare-recordings-refusal.test.ts`,
  *  `delivery-live-probe.test.ts`, `harness-signin.test.ts`, `harness-stacks.test.ts`,
- *  `replace-blocks-guard.test.ts` and `round-robin-proxy.test.ts` - so a helper that always threw
+ *  `outside-agent-acceptance.test.ts`, `outside-edge-refusals.test.ts`
+ *  (through `outside-edge-refusals-fixtures.ts`), `real-broker-selection.test.ts`,
+ *  `replace-blocks-guard.test.ts`, `round-robin-proxy.test.ts` and
+ *  `visual-run.test.ts` - so a helper that always threw
  *  would fail every row of theirs that reads a refusal. A caller that does refuse a non-zero exit
  *  builds its message from `named`.
  *
  *  The bound covers the whole wait: the child's exit and the end of both pipes, so a process the
  *  child left holding a pipe is stuck as the child itself would be. It holds at any depth, since
  *  a child started inside another bounded child has a bound and a kill of its own, and its
- *  failure is named before its ancestor's bound fires. When the bound passes, `stopTree` kills
- *  the child and every process it started, the pipes get `pipeGrace` to end and are then
- *  cancelled, and this throws a message naming the file that started the child, the command with
- *  its arguments, the environment the caller gave it, the bound and the time waited. */
+ *  failure is named before its ancestor's bound fires. When the bound passes,
+ *  `stopTreeYielding` kills the child and every process it started, the pipes get `pipeGrace` to
+ *  end and are then cancelled, and this throws a message naming the file that started the child,
+ *  the command with its arguments, the environment the caller gave it, the bound and the time
+ *  waited. */
 export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
   const { argv, bound, cwd, env, from, relaysLines = false } = options;
   const started = performance.now();
@@ -850,7 +1034,7 @@ export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
   const ancestors = process.env[tokensVariable];
   // No `detached`: the child stays in this process's process group, so a signal sent to that
   // group reaches it too. `bun test --parallel` ends its workers by their groups when it is
-  // interrupted, and `bounded-subprocess.test.ts` holds that no child outlives that.
+  // interrupted.
   const child = Bun.spawn([...argv], {
     cwd,
     env: {
@@ -860,7 +1044,7 @@ export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
     stderr: "pipe",
     stdout: "pipe",
   });
-  // Read now, while the child is listed: `stopTree` waits only on unknown processes that started
+  // Read now, while the child is listed: the kill waits only on unknown processes that started
   // at or after it. A child the runtime reaped already reads as gone, and gets 0.
   const stat = procfs ? procText(child.pid, "stat") : undefined;
   const start = stat === undefined ? 0 : Number(statFields(stat)[19] ?? 0);
@@ -876,10 +1060,19 @@ export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
     drain(stderrReader, stderrChunks),
   ]);
   let stuck = false;
+  let stuckProcesses = "";
+  // Read once the child and its pipes ended, before its kill; a stuck child throws instead.
+  let endedAt = Number.NaN;
   try {
-    if ((await beforeDeadline(whole, performance.now() + bounds[bound])) === pastDeadline) {
+    const settled = await beforeDeadline(whole, performance.now() + bounds[bound]);
+    endedAt = Date.now();
+    if (settled === pastDeadline) {
       stuck = true;
-      stopTree(run);
+      await stopTreeYielding(run, {
+        observe: (table) => {
+          if (stuckProcesses === "") stuckProcesses = runningAtBound(run, table);
+        },
+      });
       if ((await beforeDeadline(whole, performance.now() + pipeGrace)) === pastDeadline) {
         // Each pending read ends as the end of its stream would; what each pipe carried so far
         // stays in its chunks.
@@ -888,12 +1081,13 @@ export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
       }
     }
   } finally {
-    // Every way out of this wait, a pipe that rejected included: this child leaves the set the
-    // exit listener kills; and, unless the bound's kill ran already, whatever the child left
-    // behind is killed, so nothing it started outlives it. A child that exited is found by its
-    // token here and never by its pid, which the runtime has reaped.
+    // Every way out of this wait, a pipe that rejected included: unless the bound's kill ran
+    // already, whatever the child left behind is killed, so nothing it started outlives it, and
+    // then this child leaves the set the exit listener kills. It stays in that set while its kill
+    // reads, since the loop turns meanwhile and a signal may come. A child that exited is found by
+    // its token here and never by its pid, which the runtime has reaped.
+    if (!stuck) await stopTreeYielding(run);
     running.delete(run);
-    if (!stuck) stopTree(run);
   }
   const ms = Math.round(performance.now() - started);
   const name = named({ argv, env, from });
@@ -919,8 +1113,10 @@ export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
   if (stuck) {
     throw new Error(
       `the bounded child ${name} did not end inside the ${bound} bound of ${bounds[bound]} ms: ` +
-        `it and every process it started were killed after ${ms} ms`
+        `it and every process it started were killed after ${ms} ms\n` +
+        `${stuckProcesses || "the process table was not read before the child was killed"}\n` +
+        `${wroteTo("stdout", stdout)}\n${wroteTo("stderr", stderr)}`
     );
   }
-  return { code: await child.exited, named: name, stderr, stdout };
+  return { code: await child.exited, endedAt, named: name, stderr, stdout };
 }

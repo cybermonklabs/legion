@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"mime"
 	"net/http"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"authelia.com/provider/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -46,6 +48,8 @@ type Edge struct {
 	// Now is the clock the edge's health cache reads (cachedPing); nil means time.Now.
 	// cmd/cipherd leaves it nil. A test sets it to hold the cache's one-second window still.
 	Now func() time.Time
+	// PingTimeout bounds one ping of the edge's health cache (cachedPing); zero means healthPingTimeout.
+	PingTimeout time.Duration
 }
 
 // edgeLoginKeyPrefix opens the key of every per-login bucket the edge spends, so a key the edge
@@ -109,7 +113,13 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 	if edge.Now != nil {
 		now = edge.Now
 	}
-	edgeDeps.DatabasePing = (&cachedPing{ping: deps.pingDatabase, now: now, port: answer.PortEdge}).result
+	edgeDeps.DatabasePing = (&cachedPing{
+		ping:    deps.pingDatabase,
+		now:     now,
+		port:    answer.PortEdge,
+		timeout: edge.PingTimeout,
+		timers:  deps.timers(),
+	}).result
 	limits := DefaultLauncherLimits
 	if deps.LauncherLimits != nil {
 		limits = *deps.LauncherLimits
@@ -136,6 +146,7 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 		loginKeyByAddress: true,
 		verificationURI:   edge.VerificationURL,
 		pingLogsItself:    true,
+		clock:             deps.timers(),
 	}
 	for _, route := range routes() {
 		pattern := route.Method + " " + route.Pattern
@@ -154,7 +165,8 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 				return
 			}
 			// A gate refuses before any bucket is spent, so at whatever rate a caller on the
-			// internet chooses: its refusal is counted with port="edge" and writes no line.
+			// internet chooses: its refusal is counted with port="edge" and writes no refusal
+			// line (the edge's access log, outside this mux, still writes its request's line).
 			answer.FromContext(r.Context()).NoteQuiet()
 		})
 	}
@@ -164,8 +176,26 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 // reports whether the handler may: the caller's address and the body's form (edgeFormGate), and
 // then that the person the request object's login_hint names is no person of the Workspace
 // (refuseWorkspaceLogin). Each refusal comes before any bucket is spent or any row is written.
+// It also requires exactly one device scope, machine or dispatch (edgeDeviceScope).
 func edgeDeviceGate(edge Edge, w http.ResponseWriter, r *http.Request) bool {
-	return edgeFormGate(w, r) && !refuseWorkspaceLogin(w, r.PostForm.Get("request"), edge.WorkspaceDomains)
+	return edgeFormGate(w, r) && edgeDeviceScope(w, r.PostForm) &&
+		!refuseWorkspaceLogin(w, r.PostForm.Get("request"), edge.WorkspaceDomains)
+}
+
+// edgeDeviceScope reports whether form names one device scope, machine or dispatch, by the one
+// rule the broker's device route reads it with (machine.DeviceScope), and answers its refusal,
+// 400 invalid_scope SCOPE_INVALID in that route's words, when it does not.
+func edgeDeviceScope(w http.ResponseWriter, form url.Values) bool {
+	if _, err := machine.DeviceScope(form); err != nil {
+		var refusal *oauth.Refusal
+		if errors.As(err, &refusal) {
+			oauth.WriteRefusal(w, refusal)
+			return false
+		}
+		writeInternal(w, "read a device login's scope", err)
+		return false
+	}
+	return true
 }
 
 // edgeTokenGate is what the edge checks of a token request before its handler runs, and reports

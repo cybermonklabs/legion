@@ -32,6 +32,25 @@
 // as user turns over the inbox socket the bridge opens and names to Claude Code, and so to its MCP
 // servers, as LEGION_CLAUDE_INBOX (inbox.go), since Claude Code's print mode delivers no channel
 // notification.
+// A resumed session starts with a transcript-neutral `initialize`; both starts hold prompts and
+// deliveries until ready.
+//
+// The inbox serves newline-delimited JSON. A delivery line has no kind.
+// LEGION_CLAUDE_INBOX_STOP advertises Stop only when it names the same socket as
+// LEGION_CLAUDE_INBOX. Use a separate connection for a watch or a stop.
+//
+//   - {"id":"<request-id>","kind":"turns"} opens a watch. The bridge reports the request id
+//     and running state at subscription and at each turn's start and end. A running report
+//     includes the turn id in the turn field.
+//   - {"id":"<request-id>","kind":"stop","turn":"<turn-id>"} stops only the named turn.
+//     A reply with ok:true has outcome stopped, nothing, or not_taken. A stopped reply
+//     includes withdrawn, a possibly empty list of Dispatch message ids, not inbox ids.
+//     A stale or idle request returns nothing. If the stop does not settle within three
+//     seconds, the bridge returns not_taken. A refusal returns ok:false and error.
+//   - Each untaken delivery that the stop withdraws gets its own reply with ok:false
+//     and code:"withdrawn". A delivery the stop did not withdraw keeps its usual reply.
+//
+// The shim's abort request is still refused.
 package claudebridge
 
 import (
@@ -40,6 +59,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Config is one bridge's resolved inputs. Run spawns Argv once and bridges until it exits.
@@ -47,7 +67,7 @@ type Config struct {
 	// Argv is the `claude` invocation, which names its session with exactly one of --session-id
 	// (a fresh session) and --resume.
 	Argv []string
-	// Env is the environment Claude Code runs under (the bridge's own); Run adds InboxVariable.
+	// Env is the environment Claude Code runs under; Run adds InboxVariable and InboxStopVariable.
 	Env []string
 	// SessionID is the session Argv names; Seed is whether it is fresh and so seeded with Title.
 	SessionID string
@@ -65,6 +85,30 @@ type Config struct {
 	Stdin  io.Reader
 	Stdout io.Writer
 	Log    io.Writer
+	// Clock is what every timer of the bridge runs on: start and turn stop, process shutdown,
+	// and the turn report. Nil is the wall clock. A test gives a clock of its own so it can
+	// read a bound by moving the clock, not by how long a loaded machine took.
+	// No other wall-clock wait is in the bridge (TestTheBridgeWaitsOnlyOnItsClock).
+	Clock Clock
+}
+
+// Clock hands out the bridge's stop timers: After answers a channel that receives once d has
+// passed on the clock.
+type Clock interface {
+	After(d time.Duration) <-chan time.Time
+}
+
+// wallClock is the Clock of a bridge whose Config names none.
+type wallClock struct{}
+
+func (wallClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
+// clock is cfg's Clock, the wall clock where it names none.
+func (cfg Config) clock() Clock {
+	if cfg.Clock == nil {
+		return wallClock{}
+	}
+	return cfg.Clock
 }
 
 // Configure reads a bridge's configuration from the claude argv and the environment the runtime

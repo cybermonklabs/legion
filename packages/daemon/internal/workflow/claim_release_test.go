@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -10,9 +11,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -29,6 +30,7 @@ import (
 // nothing. No row disarms a pull request, since the daemon changes no merge setting of any
 // (dispatch://INFRA-714 R2).
 func TestLeaveQueuesTheClaimRelease(t *testing.T) {
+	t.Parallel()
 	// A root's park acts on its whole tree: six suspends and an IssueSuspend for each of its two
 	// members, and the one row that closes the linger.
 	parkedTree := map[string]int{"supervise": 12, "issue_suspend": 2, "linger_close": 1}
@@ -49,7 +51,7 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 		{
 			name: "a root moved to backlog",
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
-				return engine.leave(ctx, tx, root, "backlog")
+				return engine.leave(ctx, tx, root, "backlog", "a test")
 			},
 			releases: []string{"LEGION-208"},
 			kinds:    withRelease(parkedTree),
@@ -57,7 +59,7 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 		{
 			name: "a root moved to icebox",
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
-				return engine.leave(ctx, tx, root, "icebox")
+				return engine.leave(ctx, tx, root, "icebox", "a test")
 			},
 			releases: []string{"LEGION-208"},
 			kinds:    withRelease(parkedTree),
@@ -65,7 +67,7 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 		{
 			name: "a root moved to triage",
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
-				return engine.leave(ctx, tx, root, "triage")
+				return engine.leave(ctx, tx, root, "triage", "a test")
 			},
 			releases: []string{"LEGION-208"},
 			kinds:    withRelease(parkedTree),
@@ -73,7 +75,7 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 		{
 			name: "a child moved to backlog",
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, _, child record.Issue) error {
-				return engine.leave(ctx, tx, child, "backlog")
+				return engine.leave(ctx, tx, child, "backlog", "a test")
 			},
 			releases: []string{"LEGION-209"},
 			kinds:    withRelease(parkedChild),
@@ -91,14 +93,14 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 		{
 			name: "a root closed as done",
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
-				return engine.leave(ctx, tx, root, "done")
+				return engine.leave(ctx, tx, root, "done", "a test")
 			},
 			kinds: parkedTree,
 		},
 		{
 			name: "a child closed as done",
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, _, child record.Issue) error {
-				return engine.leave(ctx, tx, child, "done")
+				return engine.leave(ctx, tx, child, "done", "a test")
 			},
 			kinds: parkedChild,
 		},
@@ -108,19 +110,23 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			name:    "a root whose tree already lingers",
 			lingers: true,
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
-				return engine.leave(ctx, tx, root, "backlog")
+				return engine.leave(ctx, tx, root, "backlog", "a test")
 			},
 			kinds: map[string]int{},
 		},
 		{
-			// The claims of a tree the operator runs are the operator's to release with the rest
-			// of its cleanup, as its pod and its workspaces are.
+			// The move out of the workflow queues the release even while the operator holds the
+			// tree, and queues nothing else: the operator's claims, pod and workspaces are its own
+			// to clean up. The row releases nothing while the operator holds the tree, and records
+			// why in the issue's record (operator-tree), so a reader of the record learns why the
+			// claim stays.
 			name:     "a root whose tree the operator holds",
 			operator: true,
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
-				return engine.leave(ctx, tx, root, "backlog")
+				return engine.leave(ctx, tx, root, "backlog", "a test")
 			},
-			kinds: map[string]int{},
+			releases: []string{"LEGION-208"},
+			kinds:    withRelease(map[string]int{}),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -178,30 +184,25 @@ func applyInTx(t *testing.T, pool *pgxpool.Pool, engine *Engine, apply func(ctx 
 	factTx(t, pool, engine, apply)
 }
 
-// factTx runs apply in a transaction of its own and commits it, with the commit scope the
-// engine's deferred logging needs (intake.WithCommitHooks) and the settle of the runs its writes
-// end (Engine.OpenFact, Engine.SettleFact), as a fact's application gives them, and keeps what it
+// factTx runs apply in a transaction of its own and commits it (store.Transact), with the commit
+// scope the engine's deferred logging needs and the settle of the runs its writes end
+// (Engine.OpenFact, Engine.SettleFact), as a fact's application gives them, and keeps what it
 // left for the next boot pass's check (factLeft). It runs no boot pass before it: a test that
 // writes what the store held before the daemon booted calls it alone.
 func factTx(t *testing.T, pool *pgxpool.Pool, engine *Engine, apply func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
-	tx, err := pool.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin: %v", err)
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		ctx = engine.OpenFact(ctx)
+		if err := apply(ctx, tx); err != nil {
+			return fmt.Errorf("leave: %w", err)
+		}
+		if err := engine.SettleFact(ctx, tx); err != nil {
+			return fmt.Errorf("settle: %w", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
-	defer tx.Rollback(t.Context())
-	ctx, committed := intake.WithCommitHooks(t.Context())
-	ctx = engine.OpenFact(ctx)
-	if err := apply(ctx, tx); err != nil {
-		t.Fatalf("leave: %v", err)
-	}
-	if err := engine.SettleFact(ctx, tx); err != nil {
-		t.Fatalf("settle: %v", err)
-	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
-	committed()
 	factLeft(t, pool)
 }
 

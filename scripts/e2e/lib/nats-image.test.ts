@@ -2,14 +2,16 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 
 // The listener and the Legion daemon refuse a nats-server below the floor packages/envoy/natsversion
 // holds (every 2.10 among them), so whatever starts a NATS server for them must start one the floor
 // takes, or its stack never comes up. A live proof that runs a container starts the image
 // lib/nats-image.sh names, which it reads from the one constant the Go tests run Envoy on,
-// testnats.HubImage (packages/envoy/internal/testnats/nats.go), the hub's nats:2.15.1-alpine. A
-// script or a page that installs a host nats-server with `go install` or `go run` pins a release
-// the floor takes. Both are scans of every tracked file, so a new driver or a new page is held too.
+// testnats.HubImage (packages/envoy/internal/testnats/nats.go), the clustered hub's
+// nats:2.15.3-alpine. A script or a page that installs a host nats-server with `go install` or
+// `go run` pins a release the floor takes. Both are scans of every tracked file, so a new driver or
+// a new page is held too.
 // What neither scan sees, and nothing in the tree uses: a `docker run` continued over lines, `podman`
 // or a launcher that is not a shell script; an `export name=` or `${name:-<version>}` assignment;
 // and a version set in another file the script sources.
@@ -25,9 +27,13 @@ function hubImage(): string {
   return found[1];
 }
 
-/** git's stdout in the checkout, NUL-separated names split; any exit but those allowed throws. */
+/** The git binary that `git` on PATH runs (`gitBinary`), so no wrapper a machine puts first on
+ *  PATH answers in git's place. It is read in TMPDIR, which no checkout holds and where it writes
+ *  nothing. */
+const git = await gitBinary(tmpdir());
+
 function gitNames(args: string[], allowed: number[] = [0]): string[] {
-  const result = Bun.spawnSync(["git", ...args], { cwd: root, stderr: "pipe" });
+  const result = Bun.spawnSync([git, ...args], { cwd: root, stderr: "pipe" });
   if (!allowed.includes(result.exitCode)) {
     throw new Error(`git ${args.join(" ")} exited ${result.exitCode}: ${result.stderr.toString()}`);
   }
@@ -76,14 +82,7 @@ const drivers = gitNames(["ls-files", "-z", "--", "*.sh"]).filter(
 
 /** The drivers known to start a NATS server, a floor under the scan: a scan finding none fails. */
 const knownDrivers = [
-  "scripts/e2e/stage3-devbox-workflow.sh",
   "scripts/e2e/claude-backend-tmux.sh",
-  "scripts/e2e/claude-backend-sandbox.sh",
-  "scripts/e2e/controller-start-tmux.sh",
-  "scripts/e2e/dispatch-user-turns.sh",
-  "scripts/e2e/parked-decision-devbox.sh",
-  "scripts/e2e/stage2-tmux-supervision.sh",
-  "scripts/e2e/verifiers-staging-token.sh",
   "docs/site/media/walkthroughs/legion-operator/record-casts.sh",
   "packages/pi-legion/scripts/skill-scenarios/rig.sh",
 ];
@@ -91,16 +90,17 @@ const knownDrivers = [
 /**
  * natsversion's own rule, built once from packages/envoy/natsversion/cmd/natsfloor: the scanner
  * asks it whether the floor takes a version rather than hold a copy of the rule, so the floor the
- * listener and the daemon refuse a server by is the one this scan holds every pin to.
+ * listener and the daemon refuse a server by is the one this scan holds every pin to. It is built
+ * with `-buildvcs=false`: nothing reads its version stamp, and the stamp is `git status` run by
+ * whichever `git` is first on PATH, so a wrapper there decided whether the build ran.
  */
 const floorDir = mkdtempSync(join(tmpdir(), "natsfloor-"));
 afterAll(() => rmSync(floorDir, { recursive: true, force: true }));
 const floor = join(floorDir, "natsfloor");
-const build = Bun.spawnSync(["go", "build", "-o", floor, "./natsversion/cmd/natsfloor"], {
-  cwd: join(root, "packages/envoy"),
-  stdout: "pipe",
-  stderr: "pipe",
-});
+const build = Bun.spawnSync(
+  ["go", "build", "-buildvcs=false", "-o", floor, "./natsversion/cmd/natsfloor"],
+  { cwd: join(root, "packages/envoy"), stdout: "pipe", stderr: "pipe" }
+);
 if (build.exitCode !== 0) {
   throw new Error(`go build ./natsversion/cmd/natsfloor exited ${build.exitCode}: ${build.stderr}`);
 }
@@ -131,7 +131,6 @@ function floorTakes(version: string): boolean {
   return taken;
 }
 
-/** The module a host nats-server install names, as `go install <serverModule>@<version>`. */
 const serverModule = "github.com/nats-io/nats-server/v2";
 
 /** `<serverModule>@<what follows>`, up to a space, a quote, a bracket or an angle bracket. */
@@ -197,7 +196,6 @@ const pinFiles = gitNames(
 
 /** Files known to pin a host nats-server, one of each form: a floor under the scan. */
 const knownPins = [
-  "skills/legion-worker/references/tools.md",
   "packages/claude-envoy/README.md",
   "packages/claude-envoy/scripts/smoke-session-title.sh",
   "docs/solutions/testing/the-daemons-nats-tests-run-in-a-docker-less-pod-against-a-local-nats-server-named-by-two-variables-INFRA-388.md",

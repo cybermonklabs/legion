@@ -6,17 +6,12 @@
 // (`e2e/settled.ts`), because a page still reading the person's sign-in shows no rail at all.
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import type { LiveViewState } from "../web/src/features/agent-view/live-views";
-import { settledState } from "./settled";
+import { clickWithRendererDiagnosis, settledState } from "./settled";
 
 /** What the Agents heading's chevron folds (`PINNED_AGENTS_ID`, `features/sidebar/Sidebar.tsx`):
  *  the list of pinned agents, or the one line that stands in for it while the person has pinned
  *  nothing. Folded away, it is in no part of the page. */
 export const RAIL_AGENTS_ID = "rail-pinned-agents";
-
-/** The three words a rail row can say its live view is doing, so a row that holds one of them
- *  holds the other two to absent. */
-const VIEW_STATES: readonly LiveViewState[] = ["live", "live 30s", "asleep"];
 
 /** The sheet the rail is below 1280 pixels: the same navigation, in a dialog over the page. */
 function railSheet(page: Page): Locator {
@@ -79,27 +74,13 @@ export async function expectRailAgents(page: Page, sessionIds: readonly string[]
   await expect.poll(() => railAgentIds(page)).toEqual([...sessionIds]);
 }
 
-/** Holds `sessionId`'s rail row to the one word it says its live view is doing, and to that word
- *  alone: a row read for `live` with `toContainText` would pass on the `live 30s` of a view left
- *  lingering, so each of the three words is read exactly and the other two must be absent. */
-export async function expectRailViewState(
-  page: Page,
-  sessionId: string,
-  state: LiveViewState
-): Promise<void> {
-  const row = railAgentRow(page, sessionId);
-  for (const word of VIEW_STATES) {
-    await expect(row.getByText(word, { exact: true })).toHaveCount(word === state ? 1 : 0);
-  }
-}
-
 /** Opens the rail where it is a sheet closed behind the Menu control, and does nothing where it
  *  is an open sheet or the page's own column. It settles on the rail's layout first, so a page
  *  still loading is waited for rather than read as one with no Menu control. A rail link closes
  *  the sheet behind it, so a row that uses the rail twice at a phone width opens it again. */
 export async function openRail(page: Page): Promise<void> {
   if ((await railLayout(page)) !== "closed sheet") return;
-  await railMenu(page).click();
+  await clickWithRendererDiagnosis("the rail's Menu control", railMenu(page));
   await expect(railSheet(page)).toBeVisible();
 }
 

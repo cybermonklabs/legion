@@ -3,18 +3,26 @@
 // each token is, and a caller holding one key, whose proofs come from the producer a real caller
 // uses (internal/cipher/helper's DPoP transport) rather than from a second signer written beside
 // the test. Two are a GoogleAccount's: a Compute Engine metadata server, and IAM Service Account
-// Credentials' generateIdToken. It is an ordinary package rather than a _test.go file so the
-// suites that drive each — internal/ciphertoken's own and internal/dispatch/api's for the check,
-// internal/ciphertoken's own and internal/cipher/judge's for the account — read one copy; Go
-// cannot share test-only code across packages.
+// Credentials' generateIdToken. It also reads the golden file of the answers to a token narrowed
+// to reading (NarrowedAnswers), which the broker's test and every reader's test hold to. It is an
+// ordinary package rather than a _test.go file so the suites that drive each — internal/ciphertoken's
+// own and internal/dispatch/api's for the check, internal/ciphertoken's own and
+// internal/cipher/judge's for the account, and every reader of a narrowed token for the golden
+// file — read one copy; Go cannot share test-only code across packages.
 package ciphertokentest
 
 import (
+	"crypto/ecdsa"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // StubBroker is the secrets broker's introspection route: it answers what the test has said each
@@ -38,6 +47,7 @@ type StubBroker struct {
 	mu      sync.Mutex
 	answers map[string]ciphertoken.Introspection
 	raw     map[string]string
+	written map[string]func(http.ResponseWriter)
 	bearers []string
 
 	introspections atomic.Int64
@@ -46,7 +56,7 @@ type StubBroker struct {
 // NewStubBroker serves the stub until the test ends.
 func NewStubBroker(t testing.TB) *StubBroker {
 	t.Helper()
-	broker := &StubBroker{answers: map[string]ciphertoken.Introspection{}, raw: map[string]string{}}
+	broker := &StubBroker{answers: map[string]ciphertoken.Introspection{}, raw: map[string]string{}, written: map[string]func(http.ResponseWriter){}}
 	broker.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != ciphertoken.IntrospectPath {
 			http.Error(w, "not the introspection route", http.StatusNotFound)
@@ -61,7 +71,12 @@ func NewStubBroker(t testing.TB) *StubBroker {
 		broker.bearers = append(broker.bearers, r.Header.Get("Authorization"))
 		answer := broker.answers[r.PostForm.Get("token")]
 		raw, isRaw := broker.raw[r.PostForm.Get("token")]
+		write := broker.written[r.PostForm.Get("token")]
 		broker.mu.Unlock()
+		if write != nil {
+			write(w)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if isRaw {
 			_, _ = w.Write([]byte(raw))
@@ -89,6 +104,16 @@ func (b *StubBroker) SaysRaw(token, body string) {
 	b.raw[token] = body
 }
 
+// Answers makes the broker answer token with what write writes: its status, its headers and its
+// body, an answer that is no introspection's, such as the broker's own 503 with Retry-After when
+// it could not check its caller's token (internal/cipher/api/unreadablekeysettest, whose
+// Answer.Write replays it).
+func (b *StubBroker) Answers(token string, write func(http.ResponseWriter)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.written[token] = write
+}
+
 // Count is how many introspections have reached the broker.
 func (b *StubBroker) Count() int64 { return b.introspections.Load() }
 
@@ -100,16 +125,12 @@ func (b *StubBroker) Bearers() []string {
 	return slices.Clone(b.bearers)
 }
 
-// capturedRequest keeps the request the helper's DPoP transport signed, instead of sending it.
-type capturedRequest struct {
-	mu   sync.Mutex
-	last *http.Request
-}
+// capturedRequest answers the request the helper's DPoP transport signed instead of sending it:
+// its response carries that request, which http.Client.Do hands back unchanged, so each call's
+// answer holds its own request and calls made at once never share one.
+type capturedRequest struct{}
 
-func (c *capturedRequest) RoundTrip(r *http.Request) (*http.Response, error) {
-	c.mu.Lock()
-	c.last = r
-	c.mu.Unlock()
+func (capturedRequest) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{
 		StatusCode: http.StatusOK,
 		Header:     http.Header{},
@@ -120,9 +141,8 @@ func (c *capturedRequest) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // Caller is one caller holding one key, producing the proofs its real client produces.
 type Caller struct {
-	client   *http.Client
-	captured *capturedRequest
-	jkt      string
+	client *http.Client
+	jkt    string
 }
 
 // NewCaller mints a caller's key and the transport that proves it.
@@ -132,12 +152,18 @@ func NewCaller(t testing.TB) *Caller {
 	if err != nil {
 		t.Fatalf("mint the caller's key: %v", err)
 	}
+	return NewCallerWith(t, key)
+}
+
+// NewCallerWith is a caller holding key, a key the test already has: the one a machine logged in
+// and traded with, so its proofs are of the key the broker bound that machine's token to.
+func NewCallerWith(t testing.TB, key *ecdsa.PrivateKey) *Caller {
+	t.Helper()
 	jkt, err := proof.Thumbprint(&key.PublicKey)
 	if err != nil {
 		t.Fatalf("thumbprint the caller's key: %v", err)
 	}
-	captured := &capturedRequest{}
-	return &Caller{client: &http.Client{Transport: cipherclient.NewDPoPTransport(key, captured)}, captured: captured, jkt: jkt}
+	return &Caller{client: &http.Client{Transport: cipherclient.NewDPoPTransport(key, capturedRequest{})}, jkt: jkt}
 }
 
 // JKT is the thumbprint of the caller's key: what the broker binds a token to, and what a proof
@@ -147,7 +173,8 @@ func (c *Caller) JKT() string { return c.jkt }
 // Signed is the request this caller's client signed for method and url, presenting token under
 // the DPoP scheme: a test sends it, or reads its Authorization and DPoP headers onto a request of
 // its own. Each call signs a fresh proof, as a real client does, and nothing leaves the process —
-// the transport keeps the request rather than making it.
+// the transport answers the request it signed rather than making it — so calls made at once are
+// safe.
 func (c *Caller) Signed(t testing.TB, method, url, token string) *http.Request {
 	t.Helper()
 	signing, err := http.NewRequest(method, url, nil)
@@ -160,9 +187,48 @@ func (c *Caller) Signed(t testing.TB, method, url, token string) *http.Request {
 		t.Fatalf("sign the request: %v", err)
 	}
 	response.Body.Close()
-	c.captured.mu.Lock()
-	defer c.captured.mu.Unlock()
-	return c.captured.last
+	return response.Request
+}
+
+// narrowedAnswersFile is internal/ciphertoken/testdata/narrowed-answers.json, read once for the
+// test binary. It is found from this file's own path rather than from the process's working
+// directory, so the test of every package reads the one file, wherever its binary runs.
+var narrowedAnswersFile = sync.OnceValues(func() ([]byte, error) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		return nil, errors.New("this test binary carries no path for brokertokentest.go")
+	}
+	return os.ReadFile(filepath.Join(filepath.Dir(testcheckout.Runfile(file)), "..", "testdata", "narrowed-answers.json"))
+})
+
+// NarrowedAnswers is the broker's answer for a token narrowed to reading, by the kind of trade
+// that minted it, as the golden file internal/ciphertoken/testdata/narrowed-answers.json holds
+// them: each bound to jkt, naming session and expiring at exp, filled in as the file's comment
+// says. The broker's own test holds the answers it mints to the same file
+// (internal/cipher/oauth, TestATradeThatAsksForReadKeepsItsIdentityAndHoldsRead). A member the
+// file names and Introspection does not carry fails the read, so the file holds nothing a reader
+// never reads.
+func NarrowedAnswers(t testing.TB, jkt, session string, exp int64) map[string]ciphertoken.Introspection {
+	t.Helper()
+	raw, err := narrowedAnswersFile()
+	if err != nil {
+		t.Fatalf("read the narrowed answers: %v", err)
+	}
+	filled := strings.NewReplacer(`"${jkt}"`, strconv.Quote(jkt), `"${session}"`, strconv.Quote(session),
+		`"${exp}"`, strconv.FormatInt(exp, 10)).Replace(string(raw))
+	var golden struct {
+		Comment string                               `json:"_comment"`
+		Answers map[string]ciphertoken.Introspection `json:"answers"`
+	}
+	decoder := json.NewDecoder(strings.NewReader(filled))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&golden); err != nil {
+		t.Fatalf("decode the narrowed answers: %v", err)
+	}
+	if len(golden.Answers) == 0 {
+		t.Fatal("the narrowed answers file holds no answer")
+	}
+	return golden.Answers
 }
 
 // The two paths of a Compute Engine metadata server a GoogleAccount reads, as

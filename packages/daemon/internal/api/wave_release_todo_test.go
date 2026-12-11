@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -38,16 +39,16 @@ func TestWaveReleaseRecordsAndStartsAChildDispatchAlreadyShowsTodo(t *testing.T)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	statuses := &statusRecorder{}
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	h.serveWith(Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: []intake.Handler{engine, admit.New(records, engine, 8, testProject, slog.New(slog.NewTextHandler(io.Discard, nil)))}, Dispatch: statuses,
-	}).Handler
+	})
 	root, child := "LEGION-208", "LEGION-209"
 	approved := 1
 	h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true})
-	if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)}); err != nil {
 			return err
 		}
@@ -87,11 +88,11 @@ func TestWaveReleaseRecordsAndStartsAChildDispatchAlreadyShowsTodo(t *testing.T)
 }
 
 // A todo child whose repository cannot be read before it is recorded (the daemon's preparation
-// reads Dispatch's issue detail, the repository's Apps and its default branch from GitHub) is not
-// released: the answer names the read that failed, whatever answered it, and records nothing, so
-// the architect's retry of release_children records it. A child held back for GitHub's rate limit
-// on its repository's default-branch read (intake.RetryLater) is answered the release's backoff,
-// naming the wait.
+// reads the issue's row (IssueRow) from Dispatch, the repository's Apps and its default branch from
+// GitHub) is not released: the answer names the read that failed, whatever answered it, and records
+// nothing, so the architect's retry of release_children records it. A child held back for GitHub's
+// rate limit on its repository's default-branch read (intake.RetryLater) is answered the release's
+// backoff, naming the wait.
 func TestWaveReleaseNamesTheRepositoryReadThatFailed(t *testing.T) {
 	for _, tc := range []struct {
 		name, code, want string
@@ -121,7 +122,7 @@ func TestWaveReleaseNamesTheRepositoryReadThatFailed(t *testing.T) {
 			}).Handler
 			root, child := "LEGION-208", "LEGION-209"
 			h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true})
-			if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+			if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				return records.PutSlot(context.Background(), tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
 			}); err != nil {
 				t.Fatalf("seed the live tree: %v", err)
@@ -194,7 +195,7 @@ func newUnreadRelease(t *testing.T, issues ...dispatch.Issue) *unreadRelease {
 		},
 	}).Handler
 	u.h.recordIssue(record.Issue{Key: unreadRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: unreadRoot, Project: testProject, Title: unreadRoot, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true})
-	if err := u.h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), u.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return u.records.PutSlot(context.Background(), tx, record.Slot{Issue: unreadRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
 	}); err != nil {
 		t.Fatalf("seed the live tree: %v", err)
@@ -230,7 +231,7 @@ func (u *unreadRelease) release(t *testing.T, wave ...string) {
 func (u *unreadRelease) notices(t *testing.T) []string {
 	t.Helper()
 	var reasons []string
-	if err := u.h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), u.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(context.Background(), `select payload::text from outbox where issue = $1 and kind = 'notice' order by id`, unreadRoot)
 		if err != nil {
 			return err
@@ -253,7 +254,7 @@ func (u *unreadRelease) notices(t *testing.T) []string {
 func (u *unreadRelease) retryRow(t *testing.T, key string) bool {
 	t.Helper()
 	var row *record.ReleaseRetry
-	if err := u.h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), u.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		row, err = u.records.ReleaseRetry(context.Background(), tx, key)
 		return err
@@ -297,7 +298,7 @@ func TestWaveReleaseGoesOnPastAChildLeftForAnUnreadRepository(t *testing.T) {
 			t.Fatalf("%s has a release-retry record, want none", key)
 		}
 	}
-	if want := []statusWrite{{issue: q, status: "todo"}}; !slices.Equal(u.statuses.writes, want) {
+	if want := []statusWrite{{issue: q, status: "todo", seq: 3}}; !slices.Equal(u.statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %#v, want only %s's: %s waits for %s", u.statuses.writes, q, g, c)
 	}
 	if want := []string{"zeta/tools " + unreadRoot + " " + c, "zeta/tools " + unreadRoot + " " + g}; !slices.Equal(u.awaited, want) {
@@ -448,7 +449,7 @@ func TestWaveReleaseAnswersAChildOnAnUnreadRepositoryByWhatItsRecoveryWillDo(t *
 func recordedChild(t *testing.T, h *harness, key string) *record.Issue {
 	t.Helper()
 	var got *record.Issue
-	if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		got, err = record.NewStore().Issue(context.Background(), tx, key)
 		return err
@@ -479,7 +480,7 @@ func TestWaveReleaseRecordsATodoChildOfAChildTheSameWaveReleases(t *testing.T) {
 				Handlers: []intake.Handler{engine, admit.New(records, engine, 8, testProject, slog.New(slog.NewTextHandler(io.Discard, nil)))}, Dispatch: statuses,
 			}).Handler
 			h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true})
-			if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+			if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				return records.PutSlot(context.Background(), tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
 			}); err != nil {
 				t.Fatalf("seed the live tree: %v", err)
@@ -502,7 +503,7 @@ func TestWaveReleaseRecordsATodoChildOfAChildTheSameWaveReleases(t *testing.T) {
 			if got := recordedChild(t, h, child); got == nil || got.Tree != root || got.LastDispatchSeq != 5 {
 				t.Fatalf("the child after the release = %#v, want it recorded in %s's tree at Dispatch's sequence 5", got, root)
 			}
-			if want := []statusWrite{{issue: parent, status: "todo"}}; len(statuses.writes) != 1 || statuses.writes[0] != want[0] {
+			if want := []statusWrite{{issue: parent, status: "todo", seq: 2}}; len(statuses.writes) != 1 || statuses.writes[0] != want[0] {
 				t.Fatalf("Dispatch writes = %#v, want only the parent's release", statuses.writes)
 			}
 		})
@@ -525,7 +526,7 @@ func TestWaveReleaseBoundsAnUnrecordedChildRetryAndNotifiesTheArchitect(t *testi
 	}).Handler
 	root, parent, child := "LEGION-208", "LEGION-209", "LEGION-210"
 	h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true})
-	if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, put := range []error{
 			records.PutSlot(context.Background(), tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Now()}),
 			records.PutReleaseRetry(context.Background(), tx, record.ReleaseRetry{Issue: child, Sequence: 5, Attempts: maxChildReleaseAttempts - 1, NextAt: time.Now().Add(-time.Second)}),
@@ -546,7 +547,7 @@ func TestWaveReleaseBoundsAnUnrecordedChildRetryAndNotifiesTheArchitect(t *testi
 	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
 	refused(t, h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": architect.grant(t), "issues": []string{child}}, nil), http.StatusConflict, "CHILD_RELEASE_STALLED")
 	var notices int
-	if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return tx.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'child-release-stalled'`, root).Scan(&notices)
 	}); err != nil {
 		t.Fatalf("read the stalled notice: %v", err)

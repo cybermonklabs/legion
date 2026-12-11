@@ -10,17 +10,18 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testdoc"
 )
 
 // The reclaim paragraph of docs/kubernetes.md is an operator's whole remedy for an issue volume
 // near full, and internal/runtime/sandbox holds every directory the renderer puts on that volume
-// to its two lists. That comparison is in two halves, because a test that reads the guide puts the
-// guide in its job's filter — a declared read applies to every compiled source file of a run — and
-// a documentation-only edit would then start the whole daemon Go lane. The product half compares
-// the renderer with internal/runtime/sandbox/reclaim_doc_extract.txt, a copy of the two lists
-// committed beside it; this half holds that copy to the paragraph itself, and checks the one thing
-// only the lists can say, that no delete-list path swallows a path the same paragraph exempts.
-// Neither half alone is the guarantee: together they are the one the single test used to give.
+// to its two lists. The product half compares the renderer with
+// internal/runtime/sandbox/reclaim_doc_extract.txt, a copy of the two lists committed beside it;
+// this half reads that copy and docs/kubernetes.md, holds the copy to the paragraph itself, and
+// checks that no delete-list path swallows a path the same paragraph exempts.
+// Neither half alone is the guarantee: together they hold the paragraph's two lists to the
+// directories the renderer puts on the volume.
 //
 // The two lists are read as lists: a delete-list path is a bullet's whole content, an exempt path
 // is the one a bullet opens with, and a path named later inside a bullet's prose is on neither
@@ -51,11 +52,10 @@ const (
 	kubernetesGuide = "../../../../docs/kubernetes.md"
 	// treeRoot is the prefix every path of the two lists carries: where this layout mounts the
 	// issue's volume, sandbox.TreeRoot in the runtime. It is written out rather than imported
-	// because this file reaches no product package: importing internal/runtime/sandbox would put
-	// the Kubernetes runtime, and every file that package's own tests read, back in this job's
-	// filter, which is what splitting the check took out. A root that moved cannot pass silently
-	// either way: the paragraph and the extract are both written in it, so a value this no longer
-	// matches makes the parse below name no path at all, which fails loudly.
+	// because this file reaches no product package: importing internal/runtime/sandbox would make
+	// textcheck_test build the Kubernetes runtime and every package it imports. A root that moved
+	// cannot pass silently either way: the paragraph and the extract are both written in it, so a
+	// value this no longer matches makes the parse below name no path at all, which fails loudly.
 	treeRoot = "/legion"
 )
 
@@ -101,8 +101,8 @@ func TestTheReclaimParagraphNeverDeletesWhatItExempts(t *testing.T) {
 // of its own: its markers are prose and its lists are bullets. Each case is a paragraph as the
 // guide writes one (reclaimParagraphText).
 func TestTheReclaimParagraphIsReadWhereAnOperatorSeesIt(t *testing.T) {
-	const deleteBullet, exemptBullet = "- `/legion/scratch/cache`", "- `/legion/scratch/state/<role>` — per-role, and small."
-	extractDeleted, extractExempt := map[string]bool{"/legion/scratch/cache": true}, map[string]bool{"/legion/scratch/state/<role>": true}
+	const deleteBullet, exemptBullet = "- `/legion/scratch/cache`", "- `/legion/scratch/state/<agent>` — per agent, and small."
+	extractDeleted, extractExempt := map[string]bool{"/legion/scratch/cache": true}, map[string]bool{"/legion/scratch/state/<agent>": true}
 	for _, guide := range []struct {
 		shape, text   string
 		isTheExtract  error
@@ -231,7 +231,8 @@ func reclaimListsKeepTheExemptions(text string) error {
 //
 // internal/runtime/sandbox keeps a parse of the same shape over the same file, and the copy
 // stands rather than being shared: this file may not import that package (see treeRoot above),
-// and a package both could import would be a new package of this module carrying nine lines.
+// and internal/testdoc, which both import, leaves to each test a list whose shape is its own, as
+// these two lists under their headings are.
 //
 // The two do not read the extract identically. That one refuses a line outside TreeRoot, because
 // a path outside the tree answers for no rendered directory there; this one takes the line, and
@@ -295,7 +296,7 @@ func reclaimListsIn(text string) (deleted, exempt map[string]bool, err error) {
 	// The markers are prose and the document is hard-wrapped, so they straddle line ends: find them
 	// in a flattened copy and carry the match back to the line it starts on. The lists themselves are
 	// read from the lines, because a bullet is a shape of a line and flattening would erase it.
-	flat, lineOf := flattenKeepingLines(lines)
+	flat, lineOf := testdoc.FlattenKeepingLines(lines)
 	startOffset := strings.Index(flat, reclaimParagraphStart)
 	if startOffset < 0 {
 		return nil, nil, fmt.Errorf("it has no %q: the reclaim paragraph was reworded, and this check "+
@@ -374,25 +375,4 @@ func bulletPath(bullet string, whole bool) (string, bool) {
 		return "", false
 	}
 	return named, true
-}
-
-// flattenKeepingLines collapses the document's whitespace so prose that was hard-wrapped reads as
-// one line, and records for every byte of the result the line it came from, which is what turns a
-// marker found in the flat text back into a bound on the lines the lists live in.
-func flattenKeepingLines(lines []string) (string, []int) {
-	var flat strings.Builder
-	lineOf := make([]int, 0, len(lines)*8)
-	for i, line := range lines {
-		for _, field := range strings.Fields(line) {
-			if flat.Len() > 0 {
-				flat.WriteByte(' ')
-				lineOf = append(lineOf, i)
-			}
-			flat.WriteString(field)
-			for range len(field) {
-				lineOf = append(lineOf, i)
-			}
-		}
-	}
-	return flat.String(), lineOf
 }

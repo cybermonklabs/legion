@@ -5,17 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // clampedStartLine is the WARN line of a start past the stream's end, which create resets to the
@@ -30,21 +29,27 @@ const pastTheEnd = 1 << 20
 // sessionConsumersLogging is sessionConsumersOnStream with a logger of the test's own: the
 // SessionConsumers writes its lines (create, recordResumeFloorAt) as JSON into the returned logs,
 // as it writes them through the listener's JSON logger (ConnectSessionConsumers), and the
-// process's default logger is left alone.
+// process's default logger is left alone. Both clients are built through answered, so their
+// JetStream requests wait to the test's give-up and not the bus's ten seconds.
+// Its consumers carry an ack wait past the test binary's deadline (pastTheDeadline): no delivery
+// comes again on the ack wait while the test runs, so a row that holds a delivery unacked while it
+// waits for a later one, or reads a delivery count, holds it out of reach on every machine. A row
+// that needs another ack wait sets its own before its consumer is made.
 func sessionConsumersLogging(t *testing.T) (*Client, *SessionConsumers, *capturedLogs) {
 	t.Helper()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	logs := &capturedLogs{}
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, slog.New(slog.NewJSONHandler(logs, nil)))
+	logs := captureLogs()
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, logs.logger, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
+	consumers.ackWait = pastTheDeadline(t)
 	return owner, consumers, logs
 }
 
@@ -124,15 +129,15 @@ func requireConsumerStart(t *testing.T, consumers *SessionConsumers, sessionID s
 	}
 }
 
-// requireNext requires pull to hand over the message stored at seq next, within 5 s, and fails the
-// test with why that message is the one: a consumer that skipped it hands over nothing.
+// requireNext requires pull to hand over the message stored at seq next, and fails the test with
+// why that message is the one: a consumer that skipped it hands over nothing. The wait has no span
+// of its own, since the hand-over can come late on a loaded machine with nothing wrong: it ends at
+// the test binary's deadline.
 func requireNext(t *testing.T, pull *SessionPull, seq uint64, why string) SessionMessage {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	msg, err := pull.Next(ctx)
+	msg, err := pull.Next(testwait.Context(t))
 	if err != nil {
-		t.Fatalf("consumer %s handed over nothing within 5s (%v), want the message stored at %d: %s", pull.name, err, seq, why)
+		t.Fatalf("consumer %s handed over nothing (%v), want the message stored at %d: %s", pull.name, err, seq, why)
 	}
 	if msg.StreamSeq != seq {
 		t.Fatalf("consumer %s handed over the message stored at %d, want the one at %d: %s", pull.name, msg.StreamSeq, seq, why)
@@ -198,6 +203,7 @@ func createAsAnEarlierBuild(t *testing.T, consumers *SessionConsumers, sessionID
 // before its create, after the publishes of the cases before it and after its own source's, since
 // the record's source stores a message of its own.
 func TestASessionConsumerIsNeverCreatedPastTheStreamsEnd(t *testing.T) {
+	t.Parallel()
 	owner, consumers, logs := sessionConsumersLogging(t)
 	ctx := context.Background()
 	for i := range 5 {
@@ -273,7 +279,7 @@ func TestASessionConsumerIsNeverCreatedPastTheStreamsEnd(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Ensure: %v", err)
 			}
-			if want := (SessionConsumerStart{Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1}); start != want {
+			if want := (SessionConsumerStart{Name: fixedName(t, tc.session), Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1}); start != want {
 				t.Errorf("Ensure asked for a start of %d, past the stream's last sequence %d = %+v; want %+v, the consumer created at the stream's first sequence", asked, lastSeq, start, want)
 			}
 			requireConsumerStart(t, consumers, tc.session, first, "the stream's first sequence")
@@ -330,6 +336,7 @@ func TestASessionConsumerIsNeverCreatedPastTheStreamsEnd(t *testing.T) {
 // retry that succeeds writes exactly one, so each line is one consumer created at the stream's
 // first sequence.
 func TestAFaultedCreateOfAClampedStartWritesNoLine(t *testing.T) {
+	t.Parallel()
 	owner, consumers, logs := sessionConsumersLogging(t)
 	ctx := context.Background()
 	const session = "ses_past_end_faulted"
@@ -384,6 +391,7 @@ func TestAFaultedCreateOfAClampedStartWritesNoLine(t *testing.T) {
 // the subjects each path is passed (createAsAnEarlierBuild), so only its start can make a path
 // restart it; a consumer created the same way at the sequence after the stream's last is kept.
 func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequence(t *testing.T) {
+	t.Parallel()
 	owner, consumers, logs := sessionConsumersLogging(t)
 	ctx := context.Background()
 	for i := range 3 {
@@ -419,7 +427,7 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 	// the floor the server reports, lastSeq + 2^20 - 1.
 	restarted := func(t *testing.T, session string, lastSeq uint64, start SessionConsumerStart) {
 		t.Helper()
-		if want := (SessionConsumerStart{Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1}); start != want {
+		if want := (SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1}); start != want {
 			t.Errorf("RestartAtFloor of a consumer created at %d, past the stream's last sequence %d = %+v; want %+v, the consumer created again at the stream's first sequence", lastSeq+pastTheEnd, lastSeq+2, start, want)
 		}
 		requireConsumerStart(t, consumers, session, first, "the stream's first sequence, where the restart created it again")
@@ -509,6 +517,7 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 // end, and the read that says so is the real one. A sequence past the stream's real end is the
 // control: it is past the end, from that same second read.
 func TestASequencePastAStaleStreamReadIsJudgedAgainstASecondRead(t *testing.T) {
+	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	ctx := context.Background()
 	for i := range 3 {

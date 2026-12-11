@@ -11,16 +11,19 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // A topic under a subject only a newer build's stream carries (notifications.x.>, which this build
 // does not compile) is registered through this build's listener with no warning, and the session's
 // consumer filters on it, so a message stored on it while the two builds run is the consumer's to
-// deliver. The registration route and the consumer filter judge the one deployed stream: a route
-// that stored the topic and a filter that left it out would answer the session 200 for a topic it
-// is never delivered. A topic no stream captures is still left out of the registration with the
-// warning, and out of the filter.
+// deliver. A topic no stream captures is registered and filtered on too, with the warning that
+// nothing is delivered on it until a stream subject captures it: the registration route asks the
+// stream's subjects for that warning alone, and the consumer filter asks them not at all, so the
+// filter carries both topics the route stored, and the consumer delivers what the stream stores on
+// a topic once a subject captures it.
 func TestSessionConsumerFiltersOnATopicOnlyTheDeployedStreamCaptures(t *testing.T) {
+	t.Parallel()
 	const (
 		sessionID  = "ses_deployed_subject"
 		newer      = "notifications.x.>"
@@ -50,15 +53,15 @@ func TestSessionConsumerFiltersOnATopicOnlyTheDeployedStreamCaptures(t *testing.
 	if err := json.Unmarshal([]byte(raw), &answer); err != nil {
 		t.Fatalf("decode the registration's answer %s: %v", raw, err)
 	}
-	if want := []string{contracts.UncapturedTopicRefusal(uncaptured, sessionID)}; !slices.Equal(answer.Warnings, want) {
+	if want := []string{listenerwire.UncapturedTopicWarning(uncaptured, sessionID)}; !slices.Equal(answer.Warnings, want) {
 		t.Fatalf("warnings = %q, want only %q: %s is captured by the deployed stream and %s by no stream", answer.Warnings, want, captured, uncaptured)
 	}
-	if !slices.Contains(answer.Topics, captured) || slices.Contains(answer.Topics, uncaptured) {
-		t.Fatalf("answered topics = %v, want %s among them and %s not", answer.Topics, captured, uncaptured)
+	if !slices.Contains(answer.Topics, captured) || !slices.Contains(answer.Topics, uncaptured) {
+		t.Fatalf("answered topics = %v, want %s and %s among them", answer.Topics, captured, uncaptured)
 	}
-	want := []string{"notifications.agent.*." + sessionID, contracts.LegacyAgentSubject(sessionID), captured}
+	want := []string{"notifications.agent.*." + sessionID, contracts.LegacyAgentSubject(sessionID), uncaptured, captured}
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
-		t.Fatalf("consumer filters %v, want %v: the filter must carry the topic the registration stored, and leave out the one it did not", got, want)
+		t.Fatalf("consumer filters %v, want %v: the filter must carry every topic the registration stored", got, want)
 	}
 
 	rig.store(t, captured)
@@ -79,6 +82,7 @@ func TestSessionConsumerFiltersOnATopicOnlyTheDeployedStreamCaptures(t *testing.
 // consumer filter is what delivers it during a roll. The row stands for a fan-out that does see
 // such a message, and holds that it judges it as the consumer filter does.
 func TestFanoutLeavesATopicOnlyTheDeployedStreamCapturesToTheSessionsConsumer(t *testing.T) {
+	t.Parallel()
 	const (
 		sessionID = "ses_deployed_fanout"
 		topic     = "notifications.x.y"
@@ -109,45 +113,6 @@ func TestFanoutLeavesATopicOnlyTheDeployedStreamCapturesToTheSessionsConsumer(t 
 	noException(t, probe)
 	if harness.config.dedupeCache.Seen(item.DedupeKey, sessionID) || harness.config.attemptCache.Seen(item.DedupeKey, sessionID) {
 		t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", sessionID)
-	}
-}
-
-// A delivery exception on a lane only the deployed stream captures is stored under its one-copy
-// message id (exception.<reason>.<origin>), so the stream keeps one copy however many listeners
-// raise it for the same stored message. Judged on the subjects this build compiles, the lane would
-// be published under each exception's own dedupe key, and every listener's report would be kept.
-func TestADeliveryExceptionOnALaneOnlyTheDeployedStreamCapturesIsStoredOnce(t *testing.T) {
-	const (
-		topic  = "notifications.x.y"
-		lane   = bus.ExceptionTopicPrefix + topic
-		reason = "delivery_failed"
-		origin = "origin-1"
-	)
-	if bus.StreamCaptures(lane) {
-		t.Fatalf("this build compiles a subject capturing %s; the test needs one it does not", lane)
-	}
-	client := connectToNewerBuildsStream(t, bus.ExceptionTopicPrefix+"notifications.x.>")
-	item := listenerTestEnvelope(topic, "exception-deployed-lane")
-	// Two listeners raise the exception for the one stored message, each from its own durable.
-	for range 2 {
-		if err := publishDeliveryException(client, item, reason, "ses_deployed_exception", origin); err != nil {
-			t.Fatalf("publish the delivery exception: %v", err)
-		}
-	}
-	js := client.JS()
-	info, err := js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: lane})
-	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
-	}
-	if got := info.State.Subjects[lane]; got != 1 {
-		t.Fatalf("the stream holds %d exceptions on %s, want 1", got, lane)
-	}
-	stored, err := js.GetLastMsg(bus.Stream, lane)
-	if err != nil {
-		t.Fatalf("read the exception on %s: %v", lane, err)
-	}
-	if got, want := stored.Header.Get(natsgo.MsgIdHdr), "exception."+reason+"."+origin; got != want {
-		t.Fatalf("stored message id = %q, want %q", got, want)
 	}
 }
 

@@ -37,7 +37,6 @@ interface Options {
   readonly url: URL;
 }
 
-/** One answer to a comment POST, as the check prints it. */
 interface Answer {
   readonly echo: string | null;
   readonly id: string | null;
@@ -105,8 +104,6 @@ async function optionsFrom(argv: readonly string[]): Promise<Options> {
   };
 }
 
-/** Dispatch's `/healthz` says it judges the key (`idempotency_keys: true`), whatever its status:
- *  a Dispatch that does not would make a repeated write a second time. */
 async function checkHealthz(base: URL): Promise<void> {
   const response = await fetch(new URL("/healthz", base));
   const body: unknown = await response.json().catch(() => null);
@@ -135,8 +132,6 @@ async function answerOf(response: Response): Promise<Answer> {
   };
 }
 
-/** Posts the check's comment under `key` twice, as a page whose first answer was lost asks again,
- *  and checks the repeat is the first's stored answer. */
 async function postTwice(options: Options, key: string, body: string): Promise<void> {
   const post = async (): Promise<Answer> =>
     answerOf(
@@ -266,7 +261,6 @@ async function postThroughCli(options: Options, body: string): Promise<void> {
   }
 }
 
-/** How many of the issue's comments carry `body`: the check's, which names its key. */
 async function countComments(options: Options, body: string): Promise<void> {
   const response = await fetch(
     new URL(`/api/v1/issues/${encodeURIComponent(options.issue)}/comments`, options.url),

@@ -16,10 +16,6 @@ import (
 
 // setBackSequenceVersion is the version of 20261120012547_set_back_observed_seq, whose header
 // carries the way back of the release that lets the owning architect's status stand.
-// docs/kubernetes.md carries the same block under "Rolling back the release that lets the owning
-// architect's status stand", and internal/textcheck's
-// TestTheSetBackSequenceWayBackIsOneTextInTheHeaderAndTheGuide holds them to one text. This file
-// reads the header alone, so the guide stays out of this package's CI filter.
 const setBackSequenceVersion = 20261120012547
 
 // setBackSequenceRelease names that release, as a failure to read the header's block names it.
@@ -66,6 +62,7 @@ func decodedBeforeTheSequence(payload []byte) error {
 // What this cannot show is the earlier daemon running: its binary is not here, so its decode is the
 // copy above (statusWriteBeforeTheSequence).
 func TestTheSetBackSequenceWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	if _, err := store.Migrate(ctx); err != nil {

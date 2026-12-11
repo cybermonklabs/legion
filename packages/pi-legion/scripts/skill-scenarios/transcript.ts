@@ -4,13 +4,27 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 
+/** One part of a message's content: a text, a tool call (id, tool name, arguments), or another
+ * kind. */
+const ContentPart = z.looseObject({
+  type: z.string(),
+  text: z.string().optional(),
+  id: z.string().optional(),
+  name: z.string().optional(),
+  arguments: z.unknown().optional(),
+});
+type ContentPart = z.infer<typeof ContentPart>;
+
 /** An Oh My Pi session transcript line: a message, whose assistant content holds each tool call
  * whole (`toolCall`: id, tool name, arguments) and whose tool results name the call they answer,
  * whether the tool refused it (`isError`) and the tool's own record (`details`; a `bash` result's
  * holds its `exitCode`). Its `tool_execution_start` entries keep only the first 200 characters of
  * the arguments, so nothing here reads them. The first line is the header, `{"type":"session",
  * "id":"<session id>"}`. A background task's report arrives as a line of its own
- * (`"type":"custom_message"`, `"customType":"async-result"`) whose `content` is its text. */
+ * (`"type":"custom_message"`, `"customType":"async-result"`) whose `content` is its text. A
+ * message's `content` may be a string, as in the `custom` message Oh My Pi writes when the session
+ * uses the eval tool's JavaScript kernel: pi-ai takes a string content as one text part, and so
+ * does this schema, so every reader of a message's content gets its parts. */
 export const SessionEntry = z.looseObject({
   type: z.string().optional(),
   id: z.unknown().optional(),
@@ -23,17 +37,14 @@ export const SessionEntry = z.looseObject({
       toolName: z.string().optional(),
       toolCallId: z.string().optional(),
       isError: z.boolean().optional(),
+      stopReason: z.string().optional(),
+      errorMessage: z.string().optional(),
       details: z.unknown().optional(),
       content: z
-        .array(
-          z.looseObject({
-            type: z.string(),
-            text: z.string().optional(),
-            id: z.string().optional(),
-            name: z.string().optional(),
-            arguments: z.unknown().optional(),
-          })
-        )
+        .union([
+          z.array(ContentPart),
+          z.string().transform((text): ContentPart[] => [{ type: "text", text }]),
+        ])
         .optional(),
     })
     .optional(),
@@ -54,8 +65,9 @@ function sessionFile(runDir: string): string | undefined {
     : undefined;
   return file === undefined ? undefined : path.join(dir, file);
 }
-/** A transcript file, parsed whole. A line that does not parse is the rig's fault. */
-function parsedSession(full: string): SessionEntry[] {
+/** A transcript file, parsed whole. A line that does not parse is the rig's fault. Every reader of
+ * a transcript file parses it through this. */
+export function parsedSession(full: string): SessionEntry[] {
   return readFileSync(full, "utf8")
     .split("\n")
     .filter((line) => line.trim() !== "")
@@ -74,23 +86,27 @@ export function session(runDir: string): SessionEntry[] {
   return full === undefined ? [] : parsedSession(full);
 }
 
-/** Each subagent the run's session started, by its name, with its transcript parsed whole. Oh My Pi
- * writes every subagent's transcript to `<session file less .jsonl>/<name>.jsonl` beside the
- * session's own, whatever started it: a `task` tool call, or `tool.task(…)` or the `agent(…)`
- * helper inside an eval cell. A subagent's own subagents, one directory deeper, are left out. */
-export function subagentSessions(runDir: string): { name: string; entries: SessionEntry[] }[] {
+/** The run's subagent transcripts. Some scorers also use descendants of those subagents. */
+export function subagentSessions(
+  runDir: string,
+  descendants = false
+): { name: string; entries: SessionEntry[] }[] {
   const full = sessionFile(runDir);
   if (full === undefined) return [];
   const dir = full.replace(/\.jsonl$/, "");
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
-    .map((entry) => entry.name)
-    .sort()
-    .map((name) => ({
-      name: name.replace(/\.jsonl$/, ""),
-      entries: parsedSession(path.join(dir, name)),
-    }));
+  function read(dir: string, prefix = ""): { name: string; entries: SessionEntry[] }[] {
+    if (!existsSync(dir)) return [];
+    return readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
+      .map((entry) => entry.name)
+      .sort()
+      .flatMap((file) => {
+        const name = file.slice(0, -".jsonl".length);
+        const own = { name: `${prefix}${name}`, entries: parsedSession(path.join(dir, file)) };
+        return descendants ? [own, ...read(path.join(dir, name), `${own.name}/`)] : [own];
+      });
+  }
+  return read(dir);
 }
 
 /** Every tool result's text, in order: a bare `env`/`printenv` dump reaches the model only here, in

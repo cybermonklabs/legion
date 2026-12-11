@@ -1,17 +1,18 @@
 // A role claim's grant: every grant writes an id of its own into the claim it makes
 // (RoleClaim.GrantID), drawn at random and from no clock, which the holder's renewals, the adoption
 // of a claim that names no process and the hand-back's mark carry over untouched. A hand-back
-// whose mark lost its write reads the claim again and marks it only while that id is the one it
-// read, so a grant made since, in any millisecond, keeps the role it was just given. A claim the
-// release before grant ids stored carries none, and it still renews, releases and is marked; a
-// claim this release stored, which the release before rewrites without the field, is still marked
-// by the hand-back that read it.
+// whose mark lost its write, and a release whose delete lost its write, read the claim again and
+// write again only while that id is the one they read, so a grant made since, in any millisecond,
+// keeps the role it was just given. A claim the release before grant ids stored carries none, and
+// it still renews, releases and is marked; a claim this release stored, which the release before
+// rewrites without the field, is still marked and freed by the release that read it.
 
 package store
 
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -77,6 +78,7 @@ func grantClock(t *testing.T, holder, role string) (*Registry, func(time.Duratio
 // renewal, a renewal that states no process and the hand-back's mark each leave the id as the
 // grant wrote it, with the claim's ClaimedAt.
 func TestEveryGrantWritesAnIDOfItsOwnThatRenewalsTheAdoptionAndTheMarkKeep(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "legion-controller"
 		holder = "ses_grant_identity"
@@ -140,6 +142,7 @@ func TestEveryGrantWritesAnIDOfItsOwnThatRenewalsTheAdoptionAndTheMarkKeep(t *te
 // is that grant's id where the grant is this release's, which no millisecond can hide, and the
 // moment it was claimed at where the earlier release made it, as that release did.
 func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "legion-controller"
 		holder = "ses_claim_without_grant_id"
@@ -166,6 +169,7 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 	}
 
 	t.Run("a claim that names a process is renewed by that process and freed by its release", func(t *testing.T) {
+		t.Parallel()
 		reg, advance, stored := storeEarlierClaim(t, roleClaimInstance)
 
 		advance(beat)
@@ -184,7 +188,9 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 	})
 
 	t.Run("a claim that names no process", func(t *testing.T) {
+		t.Parallel()
 		t.Run("a hand-back that states no process marks it", func(t *testing.T) {
+			t.Parallel()
 			reg, _, stored := storeEarlierClaim(t, "")
 
 			if _, err := reg.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{}); err != nil {
@@ -193,12 +199,13 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 			marked := storedRoleClaim(t, reg, role)
 			want := stored
 			want.HandedBack, want.Revision = true, marked.Revision
-			if marked.Revision == stored.Revision || marked != want {
+			if marked.Revision == stored.Revision || !reflect.DeepEqual(marked, want) {
 				t.Fatalf("the claim after the hand-back is %+v, want %+v marked handed back and nothing else changed", marked, stored)
 			}
 		})
 
 		t.Run("a hand-back that races the holder's renewal marks the renewed claim", func(t *testing.T) {
+			t.Parallel()
 			reg, advance, stored := storeEarlierClaim(t, "")
 			advance(beat)
 			racing := raceFirstMarkWith(reg, func() {
@@ -221,6 +228,7 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 		})
 
 		t.Run("a hand-back that races the adoption by the first heartbeat marks the adopted claim", func(t *testing.T) {
+			t.Parallel()
 			reg, advance, stored := storeEarlierClaim(t, "")
 			advance(beat)
 			racing := raceFirstMarkWith(reg, func() {
@@ -255,6 +263,7 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 			},
 		} {
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				reg, advance, _ := storeEarlierClaim(t, "")
 				var granted RoleClaim
 				racing := raceFirstMarkWith(reg, func() {
@@ -269,7 +278,7 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 				if racing.updates != 1 {
 					t.Fatalf("the hand-back sent %d conditional writes, want one: a claim granted since the read is never marked", racing.updates)
 				}
-				if stood := storedRoleClaim(t, reg, role); stood != granted || stood.HandedBack {
+				if stood := storedRoleClaim(t, reg, role); !reflect.DeepEqual(stood, granted) || stood.HandedBack {
 					t.Fatalf("the claim after the hand-back is %+v, want the grant %+v standing and unmarked", stood, granted)
 				}
 			})
@@ -284,6 +293,7 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 // read. Control: a grant the earlier release made in a later millisecond is left standing and
 // unmarked.
 func TestAHandBackMarksAClaimTheEarlierReleaseRenewed(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "legion-controller"
 		holder = "ses_grant_renewed_by_earlier_release"
@@ -292,6 +302,7 @@ func TestAHandBackMarksAClaimTheEarlierReleaseRenewed(t *testing.T) {
 	lane := contracts.RoleTopicPrefix + role
 
 	t.Run("the earlier release's renewal under the mark's first write is marked", func(t *testing.T) {
+		t.Parallel()
 		reg, advance := grantClock(t, holder, role)
 		claimRoleAs(t, reg, holder, "example-host", role, roleClaimInstance)
 		granted := storedRoleClaim(t, reg, role)
@@ -316,6 +327,7 @@ func TestAHandBackMarksAClaimTheEarlierReleaseRenewed(t *testing.T) {
 	})
 
 	t.Run("control: the earlier release's grant in a later millisecond is left standing and unmarked", func(t *testing.T) {
+		t.Parallel()
 		reg, advance := grantClock(t, holder, role)
 		claimRoleAs(t, reg, holder, "example-host", role, roleClaimInstance)
 		var granted RoleClaim
@@ -335,8 +347,85 @@ func TestAHandBackMarksAClaimTheEarlierReleaseRenewed(t *testing.T) {
 		if racing.updates != 1 {
 			t.Fatalf("the hand-back sent %d conditional writes, want one: a claim granted since the read is never marked", racing.updates)
 		}
-		if stood := storedRoleClaim(t, reg, role); stood != granted || stood.HandedBack {
+		if stood := storedRoleClaim(t, reg, role); !reflect.DeepEqual(stood, granted) || stood.HandedBack {
 			t.Fatalf("the claim after the hand-back is %+v, want the earlier release's grant %+v standing and unmarked", stood, granted)
 		}
 	})
+}
+
+// The delete's side of the same race: a claim this release granted, which the release before
+// grant ids renews between a release's read of the claim and its conditional delete, dropping the
+// grant id. The delete loses its condition and reads the claim again, and the record it finds
+// carries no grant id, so its moment and its process are what say it is the claim the release
+// read (RoleClaim.sameGrant, asked of the record read again): the release sends its delete again
+// and frees the claim, under the holder's own release and the administrator's force alike.
+// Control: a grant the earlier release made in a later millisecond is left standing.
+func TestAReleaseFreesAClaimTheEarlierReleaseRenewedUnderItsDelete(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "legion-controller"
+		holder = "ses_released_under_an_earlier_release_renewal"
+		beat   = 20 * time.Second
+	)
+	lane := contracts.RoleTopicPrefix + role
+	for name, authority := range map[string]RoleReleaseAuthority{
+		"the holder's own process":  releasedByItsProcess,
+		"the administrator's force": {Force: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			t.Run("the earlier release's renewal under the delete is freed", func(t *testing.T) {
+				t.Parallel()
+				reg, advance := grantClock(t, holder, role)
+				claimRoleAs(t, reg, holder, "example-host", role, roleClaimInstance)
+				read := storedRoleClaim(t, reg, role)
+				advance(beat)
+				var renewed RoleClaim
+				racing := raceReleaseWith(t, reg, role, 1, func() {
+					writeAsTheEarlierRelease(t, reg, role, func(claim *earlierReleaseRoleClaim) {
+						claim.RenewedAt = noProcessClaimed.Add(beat).UnixMilli()
+					})
+					renewed = storedRoleClaim(t, reg, role)
+				})
+
+				if _, err := reg.Remove(context.Background(), holder, []string{lane}, authority); err != nil {
+					t.Fatalf("the release: %v", err)
+				}
+
+				if read.GrantID == "" || renewed.GrantID != "" || renewed.ClaimedAt != read.ClaimedAt {
+					t.Fatalf("the claim the release read is %+v and the earlier release's renewal %+v, want a grant id and then none, at the same moment", read, renewed)
+				}
+				if racing.deletes != 2 {
+					t.Fatalf("the release sent %d conditional deletes, want two: the one the earlier release's renewal beat and the one at the revision it left", racing.deletes)
+				}
+				assertClaimFreed(t, reg, role)
+			})
+
+			t.Run("control: the earlier release's grant in a later millisecond is left standing", func(t *testing.T) {
+				t.Parallel()
+				reg, advance := grantClock(t, holder, role)
+				claimRoleAs(t, reg, holder, "example-host", role, roleClaimInstance)
+				var granted RoleClaim
+				racing := raceReleaseWith(t, reg, role, 1, func() {
+					advance(time.Hour)
+					writeAsTheEarlierRelease(t, reg, role, func(claim *earlierReleaseRoleClaim) {
+						later := noProcessClaimed.Add(time.Hour).UnixMilli()
+						*claim = earlierReleaseRoleClaim{HolderSessionID: holder, ClaimedAt: later, ClientInstanceID: roleClaimInstance, RenewedAt: later}
+					})
+					granted = storedRoleClaim(t, reg, role)
+				})
+
+				if _, err := reg.Remove(context.Background(), holder, []string{lane}, authority); err != nil {
+					t.Fatalf("the release: %v", err)
+				}
+
+				if racing.deletes != 1 {
+					t.Fatalf("the release sent %d conditional deletes, want one: a claim granted since the read is never deleted", racing.deletes)
+				}
+				if stood := storedRoleClaim(t, reg, role); !reflect.DeepEqual(stood, granted) {
+					t.Fatalf("the claim after the release is %+v, want the earlier release's grant %+v untouched", stood, granted)
+				}
+			})
+		})
+	}
 }

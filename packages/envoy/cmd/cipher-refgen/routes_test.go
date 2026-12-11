@@ -1,12 +1,48 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestRefusalsPrintsEachRouteOfTheAPIPage(t *testing.T) {
+	a, err := readAPI(repoRoot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := writeRefusals(&out, a); err != nil {
+		t.Fatalf("write refusals: %v", err)
+	}
+	var printed struct {
+		Routes map[string][]string `json:"routes"`
+		Bodies map[string][]string `json:"bodies"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &printed); err != nil {
+		t.Fatalf("decode refusals: %v\n%s", err, out.Bytes())
+	}
+	if len(printed.Routes) != len(a.routes) {
+		t.Errorf("printed %d routes, want %d", len(printed.Routes), len(a.routes))
+	}
+	for _, r := range a.routes {
+		route := r.Method + " " + r.Pattern
+		if printed.Routes[route] == nil {
+			t.Errorf("no refusal list for %s", route)
+		}
+	}
+	const approve = "POST /v1/credential-requests/{record}/approve"
+	if !slices.Contains(printed.Routes[approve], "403 DECIDE_ON_BROKER_PAGE") {
+		t.Errorf("%s refusals = %q, want 403 DECIDE_ON_BROKER_PAGE", approve, printed.Routes[approve])
+	}
+	if fields := printed.Bodies["DECIDE_ON_BROKER_PAGE"]; !slices.Contains(fields, "approve_url") {
+		t.Errorf("DECIDE_ON_BROKER_PAGE fields = %q, want approve_url", fields)
+	}
+}
 
 // TestTheApprovalPagesRoutesAreReadInTheirOwnPackage reads the broker's own source, as the docs
 // build does. A route whose handler is a method of *approval.Page is read in the approval package,
@@ -71,7 +107,8 @@ func TestTheApprovalPagesRoutesAreReadInTheirOwnPackage(t *testing.T) {
 // an audit row's own detail object, passed through exactly as the row holds it, whose keys
 // belong to that row's kind rather than to the Go type carrying it. refgen has to name such a
 // field as the JSON it is; naming it by walking its fields is impossible, and refusing it would
-// leave the one route that answers the broker's audit trail undocumentable.
+// leave the one route that answers the broker's audit trail undocumentable. Its tag's omitzero
+// leaves it out of an event whose row holds no detail, so the page reads it as absent too.
 func TestAVerbatimJSONFieldIsNamedAsTheJSONItIs(t *testing.T) {
 	a, err := readAPI(filepath.Join("..", "..", "..", ".."))
 	if err != nil {
@@ -110,7 +147,7 @@ func TestAVerbatimJSONFieldIsNamedAsTheJSONItIs(t *testing.T) {
 	if raw < 0 {
 		t.Fatalf("the event object = %+v, want the audit row's own detail as raw", event)
 	}
-	if got, want := event[raw].Type, "any JSON value"; got != want {
+	if got, want := event[raw].Type, "any JSON value or absent"; got != want {
 		t.Errorf("the event's raw field is named %q, want %q: a document the broker passes through verbatim is named as the JSON it is", got, want)
 	}
 	if event[raw].Object != nil {
@@ -152,6 +189,30 @@ func TestTheSignInClassRefusesPastTheRateLimit(t *testing.T) {
 	}
 	if !strings.Contains(row, "429") {
 		t.Errorf("the %s row of the Authentication table is %q, want its 429 in the refusals column", class.Label, row)
+	}
+}
+
+// TestTheServiceClassRefusesAnUnreadableIssuer503 reads the broker's own source, as the docs build
+// does. authenticate's authService case answers a token whose issuer's discovery document or key
+// set the broker cannot read through refuseIssuerUnavailable, which writes 503 ISSUER_UNAVAILABLE
+// with one sentence, the answer every route that checks a ServiceAccount token gives that fault.
+// refgen has to read both through that call, so the routes page lists the 503 among the class's
+// refusals.
+func TestTheServiceClassRefusesAnUnreadableIssuer503(t *testing.T) {
+	a, err := readAPI(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(a.classes, func(c authClass) bool { return c.Wrapper == "serviceAuth" })
+	if i < 0 {
+		t.Fatalf("no serviceAuth class among %+v", a.classes)
+	}
+	class := a.classes[i]
+	const code, sentence = "ISSUER_UNAVAILABLE", "the broker could not check the token, because its issuer's discovery document or key set could not be read: send it again after Retry-After"
+	if !slices.ContainsFunc(class.Refusals, func(o outcome) bool {
+		return o.Status == http.StatusServiceUnavailable && o.Code == code && slices.Equal(o.Messages, []string{sentence})
+	}) {
+		t.Errorf("the %s class refuses %+v, want a 503 %s saying %q", class.Label, class.Refusals, code, sentence)
 	}
 }
 
@@ -254,5 +315,103 @@ func TestTheCarriedRouteNamesItsBodyAndItsRefusals(t *testing.T) {
 	}
 	for code := range want {
 		t.Errorf("the route answers no %s refusal", code)
+	}
+}
+
+// TestTheReleaseDocumentsEachNamesVariables reads the broker's own source, as the docs build
+// does. POST /v1/grants/{id}/values answers each name the airlock holds back with the variables
+// its kind declares, where a client puts the name's placeholder, so the page lists variables among
+// the fields of each name, which writeFields reaches from the route's answer through its airlock
+// and that airlock's names, with documentation saying what the list is. Its tag's omitzero leaves
+// it out of a capability's entry, so the page reads it as an array of strings or absent.
+func TestTheReleaseDocumentsEachNamesVariables(t *testing.T) {
+	a, err := readAPI(repoRoot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(a.routes, func(r route) bool { return r.Method == http.MethodPost && r.Pattern == "/v1/grants/{id}/values" })
+	if i < 0 {
+		t.Fatal("no route POST /v1/grants/{id}/values")
+	}
+	var answers []string
+	for _, o := range a.outcomes[i] {
+		if o.Code == "" && o.RespType != "" && !slices.Contains(answers, o.RespType) {
+			answers = append(answers, o.RespType)
+		}
+	}
+	if len(answers) != 1 {
+		t.Fatalf("POST /v1/grants/{id}/values answers the bodies %v; want the one body the page lists the release's fields of", answers)
+	}
+	answer, err := a.g.localStruct(answers[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// fieldsOf is ref's fields as the page lists them, and holding is the object ref's field name
+	// holds, which the page lists under that field's path.
+	fieldsOf := func(ref structRef) []jsonField {
+		t.Helper()
+		fields, err := a.g.fields(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fields
+	}
+	holding := func(ref structRef, name string) structRef {
+		t.Helper()
+		fields := fieldsOf(ref)
+		at := slices.IndexFunc(fields, func(f jsonField) bool { return f.Name == name })
+		if at < 0 || fields[at].Object == nil {
+			t.Fatalf("the fields of %s = %+v, want a %s field holding an object", ref.spec.Name.Name, fields, name)
+		}
+		return *fields[at].Object
+	}
+	name := holding(holding(answer, "airlock"), "names")
+	fields := fieldsOf(name)
+	at := slices.IndexFunc(fields, func(f jsonField) bool { return f.Name == "variables" })
+	if at < 0 {
+		t.Fatalf("the page lists the fields %+v of each name the airlock holds back, with no variables", fields)
+	}
+	if strings.TrimSpace(fields[at].Doc) == "" {
+		t.Errorf("the variables field of %s has no documentation", name.spec.Name.Name)
+	}
+	if got, want := fields[at].Type, "array of strings or absent"; got != want {
+		t.Errorf("the variables field of %s reads as %q; want %q, since a capability's entry leaves it out", name.spec.Name.Name, got, want)
+	}
+}
+
+func TestAnAliasedResponseWithNoDocNamesItsOwnSource(t *testing.T) {
+	t.Parallel()
+	g, err := newGraph(writeTree(t, map[string]string{
+		apiDir + "/api.go": `package api
+
+import "github.com/sjawhar/envoy/internal/cipher/wire"
+
+type response = wire.Response
+
+// alternative is another successful answer.
+type alternative struct{}
+
+type server struct{}
+func (*server) answer() {}
+`,
+		envoyDir + "/internal/cipher/wire/response.go": `package wire
+
+type Response struct{}
+`,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = apiPage(&api{
+		g:      g,
+		routes: []route{{Method: http.MethodPost, Pattern: "/answer", Handler: "answer", Dir: apiDir}},
+		outcomes: [][]outcome{{
+			{Status: http.StatusOK, RespType: "response"},
+			{Status: http.StatusAccepted, RespType: "alternative"},
+		}},
+	})
+	const want = "packages/envoy/internal/cipher/wire/response.go:3: "
+	if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), "needs a doc comment") {
+		t.Fatalf("missing aliased response documentation returned %v; want a missing-doc error starting %q", err, want)
 	}
 }

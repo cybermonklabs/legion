@@ -5,11 +5,9 @@ import (
 	"fmt"
 	"log/slog"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // restartPath is one path that keeps or restarts a session's consumer, run on the consumer of
@@ -39,17 +37,8 @@ type restartPath func(t *testing.T, consumers *SessionConsumers, session string,
 func restartAfterAWholeLossLeftItUnreconciled(t *testing.T, session string, path restartPath) {
 	t.Helper()
 	srv, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect the stream's owner: %v", err)
-	}
-	t.Cleanup(owner.Close)
 	logs := &capturedLogs{}
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, slog.New(slog.NewJSONHandler(logs, nil)))
-	if err != nil {
-		t.Fatalf("connect session consumers: %v", err)
-	}
-	t.Cleanup(consumers.Close)
+	owner, consumers := cutClients(t, uri, slog.New(slog.NewJSONHandler(logs, nil)))
 	ctx := context.Background()
 	// before is how many messages the stream holds when the consumer is created (N).
 	const before = 20
@@ -72,18 +61,10 @@ func restartAfterAWholeLossLeftItUnreconciled(t *testing.T, session string, path
 	waitForAckFloor(t, consumers, session, before)
 	waitForAckPending(t, consumers, session, 0)
 
+	ownerBefore, consumersBefore := reconnectsBeforeCut(owner, consumers)
 	srv.CutStream(t, Stream, func(int64) int64 { return 0 })
-
-	testwait.Eventually(t, "the stream's owner and the session consumers to reconnect", func() bool {
-		return owner.Connected() && consumers.client.Connected()
-	})
-	var state sessionStreamState
-	if !testwait.Holds(testwait.Bounded(t, time.Minute, time.Second), 100*time.Millisecond, func() bool {
-		state, err = consumers.streamState(ctx)
-		return err == nil
-	}) {
-		t.Fatalf("read the stream after the restart: %v", err)
-	}
+	awaitReconnectsAfterCut(t, owner, consumers, ownerBefore, consumersBefore)
+	state := streamStateAfterCut(t, consumers)
 	if state.lastSeq != 0 {
 		t.Fatalf("the stream's last sequence after the whole block was cut is %d, want 0", state.lastSeq)
 	}
@@ -108,7 +89,7 @@ func restartAfterAWholeLossLeftItUnreconciled(t *testing.T, session string, path
 	// The reconcile the restarted server made of the consumer kicked its state file's write.
 	waitForStoredState(t, owner, session)
 	restarted := path(t, consumers, session, filters)
-	if want := (SessionConsumerStart{Created: true, StartSeq: 1, StreamID: id, AckFloor: 0}); restarted != want {
+	if want := (SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: 1, StreamID: id, AckFloor: 0}); restarted != want {
 		t.Errorf("the restart of a consumer whose ack floor %d is above the stream's last sequence %d = %+v; want %+v, the consumer created again at the stream's first sequence", info.AckFloor.Stream, held[1], restarted, want)
 	}
 	requireConsumerStart(t, consumers, session, 1, "the stream's first sequence, where the restart created it again")
@@ -130,6 +111,7 @@ func restartAfterAWholeLossLeftItUnreconciled(t *testing.T, session string, path
 // server reports plus one, not past the stream's end, and the create of the restart that follows
 // clamps that next sequence to the stream's first sequence.
 func TestRestartAtFloorRestartsAConsumerAWholeLossLeftUnreconciledAtTheStreamsFirstSequence(t *testing.T) {
+	t.Parallel()
 	restartAfterAWholeLossLeftItUnreconciled(t, "ses_went_back_restarted", func(t *testing.T, consumers *SessionConsumers, session string, filters []string) SessionConsumerStart {
 		t.Helper()
 		start, err := consumers.RestartAtFloor(context.Background(), session, filters)
@@ -145,6 +127,7 @@ func TestRestartAtFloorRestartsAConsumerAWholeLossLeftUnreconciledAtTheStreamsFi
 // (RestartAtFloor, cmd/listener session_relay.go) restarts it at the stream's first sequence
 // (restartAfterAWholeLossLeftItUnreconciled).
 func TestKeepListedLeavesAConsumerAWholeLossLeftUnreconciledToARestartAtTheStreamsFirstSequence(t *testing.T) {
+	t.Parallel()
 	restartAfterAWholeLossLeftItUnreconciled(t, "ses_went_back_listed", func(t *testing.T, consumers *SessionConsumers, session string, filters []string) SessionConsumerStart {
 		t.Helper()
 		ctx := context.Background()

@@ -3,12 +3,8 @@ package capabilities
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	"flag"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -387,11 +383,11 @@ func TestDeploymentRowsArePresentDecidedOrOpen(t *testing.T) {
 		{"tmux sets no limits", Deployment{Runtime: "tmux"}, ResourceLimits, StatusOpen, "the tmux runtime sets no requests or limits on a pane"},
 		{"every pod reserved", satisfied, ResourceLimits, StatusPresent, "every pod has CPU and memory requests and limits under runtime.kubernetes.resources, each request equal to its limit, so every pod is Guaranteed"},
 		{"the issue pod burstable", Deployment{Runtime: "kubernetes", BurstablePods: []Pod{PodIssue}}, ResourceLimits, StatusPresent,
-			"every pod has CPU and memory requests and limits under runtime.kubernetes.resources; Burstable (a request below the limit): the issue pod; every other pod is Guaranteed"},
+			"every pod has CPU and memory requests and limits under runtime.kubernetes.resources; Burstable (a request below the limit): the issue pod; every other pod is Guaranteed" + noExtendedRunTime},
 		{"the controller's pod burstable", Deployment{Runtime: "kubernetes", BurstablePods: []Pod{PodController}}, ResourceLimits, StatusPresent,
 			"every pod has CPU and memory requests and limits under runtime.kubernetes.resources; Burstable (a request below the limit): the controller's pod; every other pod is Guaranteed"},
 		{"both pods burstable", Deployment{Runtime: "kubernetes", BurstablePods: []Pod{PodIssue, PodController}}, ResourceLimits, StatusPresent,
-			"every pod has CPU and memory requests and limits under runtime.kubernetes.resources; Burstable (a request below the limit): the issue pod and the controller's pod; every other pod is Guaranteed"},
+			"every pod has CPU and memory requests and limits under runtime.kubernetes.resources; Burstable (a request below the limit): the issue pod and the controller's pod; every other pod is Guaranteed" + noExtendedRunTime},
 		{"pods without a reservation", Deployment{Runtime: "kubernetes", UnreservedPods: []Pod{PodIssue, PodController}}, ResourceLimits, StatusOpen, "no CPU and memory requests and limits under runtime.kubernetes.resources for the issue pod and the controller's pod"},
 		{"a decided limits gap", Deployment{Runtime: "tmux", Decided: decided}, ResourceLimits, StatusDecided, "the tmux runtime sets no requests or limits on a pane"},
 
@@ -416,6 +412,38 @@ func TestDeploymentRowsArePresentDecidedOrOpen(t *testing.T) {
 			}
 			if got.Decision != wantDecision || got.ConfigLine != wantLine {
 				t.Fatalf("%s carries decision %q and config line %q, want %q and %q", tc.row, got.Decision, got.ConfigLine, wantDecision, wantLine)
+			}
+		})
+	}
+}
+
+// noExtendedRunTime is the sentence BurstableLine adds for a Burstable issue pod and for no other
+// pod: the annotation the daemon leaves off such a pod and what GKE Autopilot does about it
+// (the sandbox renderer's podKind.asksExtendedRunTime). It is written out here rather than read
+// from the line it pins, so a change to the wording an operator reads shows as a diff in this
+// file.
+const noExtendedRunTime = ". A Burstable issue pod also asks GKE Autopilot for no extended run time: it carries no cluster-autoscaler.kubernetes.io/safe-to-evict annotation, so it shares a node instead of holding one of its own"
+
+// BurstableLine, which `legion config check` prints after its OK line, names the Burstable
+// pods, and says what a Burstable issue pod gives up beside its class whenever the issue pod is
+// one of them. A deployment whose pods are all Guaranteed prints nothing at all, and one whose
+// controller's pod alone is Burstable prints no such sentence: that pod keeps both stop-eviction
+// annotations, so it loses no run time.
+func TestBurstableLineSaysAnIssuePodAsksForNoExtendedRunTime(t *testing.T) {
+	for name, tc := range map[string]struct {
+		pods []Pod
+		want string
+	}{
+		"every pod Guaranteed": {nil, ""},
+		"the issue pod alone":  {[]Pod{PodIssue}, "Burstable (a request below the limit): the issue pod; every other pod is Guaranteed" + noExtendedRunTime},
+		"the controller's pod alone": {[]Pod{PodController},
+			"Burstable (a request below the limit): the controller's pod; every other pod is Guaranteed"},
+		"both pods": {[]Pod{PodIssue, PodController},
+			"Burstable (a request below the limit): the issue pod and the controller's pod; every other pod is Guaranteed" + noExtendedRunTime},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := (Deployment{Runtime: "kubernetes", BurstablePods: tc.pods}).BurstableLine(); got != tc.want {
+				t.Errorf("BurstableLine() = %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -459,7 +487,7 @@ func TestOpenAndLogNameTheGapsAlone(t *testing.T) {
 // decides, each as Report renders it — secrets where no broker is configured, resource-limits where
 // a pod lacks a reservation — and never a configured broker's secrets row, whose login boot
 // measures, nor model fallback, which the probe or the plugin gate reads, nor pool capacity, which
-// the probe's run measures.
+// the probe's run measures, nor the repository caches' room, which their health reads measure.
 func TestOpenFromConfigurationNamesTheGapsTheFileAloneDecides(t *testing.T) {
 	lacking := []Pod{PodIssue}
 	for _, tc := range []struct {
@@ -476,6 +504,10 @@ func TestOpenFromConfigurationNamesTheGapsTheFileAloneDecides(t *testing.T) {
 		{"fallback unread alone", Deployment{Runtime: "kubernetes", AgentSecrets: true, ModelFallback: bootprobe.ModelFallbackUnread}, nil},
 		{"fallback never read alone", Deployment{Runtime: "kubernetes", AgentSecrets: true}, nil},
 		{"a probe that waited on capacity alone", Deployment{Runtime: "kubernetes", AgentSecrets: true, Probed: true, ProbeCapacityWaits: 1, ProbeCapacityReason: "the pool is full"}, nil},
+		{"a repository cache out of room alone", Deployment{Runtime: "kubernetes", AgentSecrets: true, Caches: []Cache{{
+			Repo: "acme/widgets", Claim: "cache-legion-acme-cache-acme-widgets-1234abcd", Read: true, Reported: true,
+			VolumeBytes: 20 << 30, AvailableBytes: 1 << 20, Bytes: 19 << 30, RepackOutOfSpaceAt: time.Date(2026, 11, 19, 2, 15, 33, 0, time.UTC),
+		}}}, nil},
 		{"tmux", Deployment{Runtime: "tmux"}, []Name{Secrets, ResourceLimits}},
 		{"tmux, both decided", Deployment{Runtime: "tmux", Decided: map[Name]string{Secrets: "later", ResourceLimits: "one tree per node"}}, nil},
 	} {
@@ -497,10 +529,11 @@ func TestOpenFromConfigurationNamesTheGapsTheFileAloneDecides(t *testing.T) {
 					t.Errorf("%s = %+v, want Report's %+v", state.Name, state, want)
 				}
 			}
-			// Every open row the check leaves out is boot's to measure, and says so.
+			// Every open row the check leaves out is boot's or the repository caches' to measure,
+			// and says so.
 			for _, state := range tc.deployment.openStates() {
-				if !slices.Contains(names, state.Name) && state.Source != SourceBoot {
-					t.Errorf("%s is open with Source %q and left out, want %q on every open row the check leaves out", state.Name, state.Source, SourceBoot)
+				if !slices.Contains(names, state.Name) && state.Source != SourceBoot && state.Source != SourceCaches {
+					t.Errorf("%s is open with Source %q and left out, want %q or %q on every open row the check leaves out", state.Name, state.Source, SourceBoot, SourceCaches)
 				}
 			}
 		})
@@ -517,36 +550,102 @@ func TestEveryDeploymentRowIsMeasured(t *testing.T) {
 	}
 }
 
-var updateGolden = flag.Bool("update", false, "rewrite the golden this package writes for scripts/e2e")
-
-// The web-search row as `legion state --json` carries it when tree 3's planner, in its issue pod,
-// reports web_search off: the row Stage 4b's full-agent-negative checkpoint reads
-// (web_search_open_for in scripts/e2e/stage4b-sandbox-tree.sh), written here from the producer so
-// scripts/e2e/lib/stage4b-capabilities.test.ts runs that predicate on what the daemon renders.
-func TestWebSearchOpenRowGolden(t *testing.T) {
-	d := satisfied
-	d.Sessions = []Session{podSession("LEGSMOKE-3", claim.RolePlanner, measured, map[Name]string{WebSearch: "web_search is not a registered tool"})}
-	row := states(d.Report())[WebSearch]
-	encoded, err := json.MarshalIndent(map[string]string{"name": string(row.Name), "status": row.Status, "detail": row.Detail}, "", "  ")
-	if err != nil {
-		t.Fatal(err)
+// The repository-cache-room row is read from each cache's last health read (Deployment.Caches),
+// and its source is the caches whatever it says. It is present under tmux, which runs no cache,
+// with no cache running, and while no cache that reports its room carries a failure for lack of
+// space: its detail then counts the caches read, those of an earlier release, which send no room
+// figures, and those unread, none of which opens it. It is open while one does, naming each failing
+// cache — its repository, volume size, claim, available bytes and clone's bytes in GiB with one
+// decimal, and each failed step with its time in RFC 3339 UTC — and where room comes from, and a
+// decision on it reads decided. `legion config check` never prints it, since the configuration
+// does not measure it.
+func TestTheRepositoryCacheRoomRow(t *testing.T) {
+	const reason = "the caches' claims are grown by hand each week"
+	const remedy = "Room comes from growing the cache's claim in place and raising runtime.kubernetes.repository_cache.volume"
+	repacked := time.Date(2026, 11, 19, 3, 15, 33, 0, time.FixedZone("CET", 60*60))
+	fetched := time.Date(2026, 11, 19, 4, 0, 0, 0, time.UTC)
+	claimOf := func(repo string) string {
+		return "cache-legion-acme-cache-" + strings.ReplaceAll(repo, "/", "-") + "-1234abcd"
 	}
-	encoded = append(encoded, '\n')
-	path := filepath.Join("testdata", "web-search-open-planner.json")
-	if *updateGolden {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, encoded, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return
+	roomy := func(repo string) Cache {
+		return Cache{Repo: repo, Claim: claimOf(repo), Read: true, Reported: true, VolumeBytes: 20 << 30, AvailableBytes: 12 << 30, Bytes: 6 << 30}
 	}
-	want, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read golden (run `go test ./internal/capabilities/ -update`): %v", err)
-	}
-	if !bytes.Equal(encoded, want) {
-		t.Fatalf("%s is stale\n got: %s\nwant: %s", path, encoded, want)
+	repackFull := roomy("acme/widgets")
+	repackFull.AvailableBytes, repackFull.Bytes, repackFull.RepackOutOfSpaceAt = 107374182, 20830591386, repacked
+	fetchFull := roomy("acme/gadgets")
+	fetchFull.AvailableBytes, fetchFull.Bytes, fetchFull.FetchOutOfSpaceAt = 512<<20, 19<<30, fetched
+	unreadable := Cache{Repo: "acme/widgets", Claim: claimOf("acme/widgets"), Read: true, Reported: true, VolumeError: "statfs /cache: input/output error",
+		Bytes: 20830591386, FetchOutOfSpaceAt: fetched, RepackOutOfSpaceAt: repacked}
+	// A cache on an older worker image answers its health with none of the room fields.
+	older := Cache{Repo: "acme/legacy", Claim: claimOf("acme/legacy"), Read: true, Bytes: 3 << 30}
+	// A cache whose /healthz could not be read, or that is not Ready, has no read.
+	unread := Cache{Repo: "acme/tools", Claim: claimOf("acme/tools")}
+	kubernetes := func(caches ...Cache) Deployment { return Deployment{Runtime: "kubernetes", Caches: caches} }
+	decided := kubernetes(roomy("acme/gadgets"), repackFull, roomy("acme/tools"))
+	decided.Decided = map[Name]string{RepositoryCacheRoom: reason}
+	for _, tc := range []struct {
+		name       string
+		deployment Deployment
+		status     string
+		// detail is the whole detail where it is pinned, "" where holds alone is checked.
+		detail string
+		holds  []string
+	}{
+		{"tmux", Deployment{Runtime: "tmux"}, StatusPresent, "the tmux runtime runs no repository cache", nil},
+		{"kubernetes, no caches", kubernetes(), StatusPresent, "no repository cache is running", nil},
+		{"kubernetes, 3 caches reported, none failed", kubernetes(roomy("acme/gadgets"), roomy("acme/tools"), roomy("acme/widgets")), StatusPresent,
+			"no repository cache reports a failure for lack of space (3 caches read)", nil},
+		{"one cache with no room fields (older image) and none failed", kubernetes(roomy("acme/gadgets"), older, roomy("acme/widgets")), StatusPresent,
+			"no repository cache reports a failure for lack of space (3 caches read, 1 sends no room figures)", nil},
+		{"one cache whose read failed", kubernetes(roomy("acme/gadgets"), unread, roomy("acme/widgets")), StatusPresent,
+			"no repository cache reports a failure for lack of space (2 caches read, 1 unread)", nil},
+		{"one of three caches with repackOutOfSpaceAt", kubernetes(roomy("acme/gadgets"), roomy("acme/tools"), repackFull), StatusOpen,
+			"1 of 3 repository caches ran out of room: acme/widgets on a 20.0 GiB volume (claim " + claimOf("acme/widgets") + ") with 0.1 GiB available, its clone 19.4 GiB; " +
+				"its repack failed for lack of space at 2026-11-19T02:15:33Z. " + remedy,
+			nil},
+		{"two failing caches, one by fetch", kubernetes(fetchFull, roomy("acme/tools"), repackFull), StatusOpen,
+			"2 of 3 repository caches ran out of room: acme/gadgets on a 20.0 GiB volume (claim " + claimOf("acme/gadgets") + ") with 0.5 GiB available, its clone 19.0 GiB; " +
+				"its fetch failed for lack of space at 2026-11-19T04:00:00Z. " +
+				"acme/widgets on a 20.0 GiB volume (claim " + claimOf("acme/widgets") + ") with 0.1 GiB available, its clone 19.4 GiB; " +
+				"its repack failed for lack of space at 2026-11-19T02:15:33Z. " + remedy,
+			nil},
+		{"a failing cache whose volume could not be read, both steps failed", kubernetes(unreadable), StatusOpen,
+			"1 of 1 repository caches ran out of room: acme/widgets on a volume (claim " + claimOf("acme/widgets") + ") whose room it could not read (statfs /cache: input/output error), its clone 19.4 GiB; " +
+				"its fetch failed for lack of space at 2026-11-19T04:00:00Z and its repack failed for lack of space at 2026-11-19T02:15:33Z. " + remedy,
+			nil},
+		{"a failing cache with capabilities.decided.repository-cache-room set", decided, StatusDecided, "", []string{"1 of 3 repository caches ran out of room: acme/widgets"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := states(tc.deployment.Report())[RepositoryCacheRoom]
+			if got.Status != tc.status || got.Source != SourceCaches {
+				t.Fatalf("%s = %s from %q (%s), want %s from %q", RepositoryCacheRoom, got.Status, got.Source, got.Detail, tc.status, SourceCaches)
+			}
+			if tc.detail != "" && got.Detail != tc.detail {
+				t.Errorf("detail\n got: %s\nwant: %s", got.Detail, tc.detail)
+			}
+			for _, clause := range tc.holds {
+				if !strings.Contains(got.Detail, clause) {
+					t.Errorf("detail %q lacks %q", got.Detail, clause)
+				}
+			}
+			wantDecision, wantLine := "", ""
+			switch tc.status {
+			case StatusDecided:
+				wantDecision = reason
+			case StatusOpen:
+				wantLine = `capabilities.decided.repository-cache-room: "<reason>"`
+			}
+			if got.Decision != wantDecision || got.ConfigLine != wantLine {
+				t.Errorf("the row carries decision %q and config line %q, want %q and %q", got.Decision, got.ConfigLine, wantDecision, wantLine)
+			}
+			if open := slices.Contains(tc.deployment.Open(), RepositoryCacheRoom); open != (tc.status == StatusOpen) {
+				t.Errorf("Open() names the row: %v, want %v", open, tc.status == StatusOpen)
+			}
+			for _, state := range tc.deployment.OpenFromConfiguration() {
+				if state.Name == RepositoryCacheRoom {
+					t.Errorf("OpenFromConfiguration() names %s, whose source is the caches, not the configuration", state.Name)
+				}
+			}
+		})
 	}
 }

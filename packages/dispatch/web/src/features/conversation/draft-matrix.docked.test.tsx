@@ -1,14 +1,12 @@
 /**
- * The draft matrix, docked composer row (INFRA-1503).
+ * The draft matrix, docked composer row.
  *
- * Every composer host is held to one rule (`.dispatch/architecture/dispatch-web.md`, "A composer's
- * draft - typed, refused or stopped - goes where the person takes it, and stays where the host
- * moved away from"): the reader's own move with the composer's own control takes the draft with
- * it, and a move of the host's carries nothing: the text stays with the address it was written
- * for, and is there when the reader comes back to it. A refused or stopped send's note
- * stays at its own address. Each cell below writes a draft in one state - typed and never sent,
- * refused by Dispatch, or stopped by the reader - makes one move, and asserts where the text
- * ends.
+ * Every composer host is held to one rule (`useKeptDrafts`): the reader's own move with the
+ * composer's own control takes the draft with it, and a move of the host's carries nothing: the
+ * text stays with the address it was written for, and is there when the reader comes back to it. A
+ * refused or stopped send's note stays at its own address. Each cell below writes a draft in one
+ * state - typed and never sent, refused by Dispatch, or stopped by the reader - makes one move, and
+ * asserts where the text ends.
  *
  * Host: the Conversation's docked composer, one box for the issue whose reply a message's Reply
  * moves, and above the phone layout a comment's Reply too (`ConversationTab`'s `beginReply`).
@@ -95,6 +93,7 @@ import {
   stubLists,
   tab,
 } from "../../__tests__/draft-matrix-fixture";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
 import type { Actor, Message } from "../../api/types";
@@ -102,6 +101,12 @@ import { PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { ReplyTarget } from "./composer-model";
 import type { SentRequest } from "./send-request";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 // The composer draws a message's text, the quote of the message it answers among it, through the
 // Markdown engine, a module loaded on first use (`markdown-engine.ts`). A cell reads what the
@@ -115,8 +120,8 @@ const HOST = "docked composer";
 const DOCKED_KEY: MutationKey = ["conversation-composer", "CORE-1"];
 
 /** What the composer says of a stopped reply the reader took off its message with the
- *  composer's own control. */
-const MOVED_NOTE = movedNote("as a reply");
+ *  composer's own control: a reply to a message is a message. */
+const MOVED_NOTE = movedNote("message", "as a reply");
 
 /** What Send says while the host has the composer away from the issue its refused comment is for. */
 const WRITTEN_FOR_ISSUE =
@@ -129,6 +134,7 @@ function message(id: string, body: string, createdAt: string, author: Actor): Me
     broadcast_id: null,
     created_at: createdAt,
     deliveries: [],
+    ...messageCorrectionFields(),
     id,
     in_reply_to: null,
     issue_key: "CORE-1",

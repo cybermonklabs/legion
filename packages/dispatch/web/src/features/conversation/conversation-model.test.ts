@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import type {
   Actor,
   Ask,
@@ -11,12 +12,23 @@ import type {
 } from "../../api/types";
 import { activityDescription } from "../activity/activity-model";
 import type { AgentPart } from "../refs/AgentName";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   buildConversations,
+  type Conversation,
   focusConversation,
   handoffFields,
+  isUnread,
+  listedReplies,
   matchesFilter,
+  sameConversation,
 } from "./conversation-model";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 // A writer carried by a frame's payload is one of the kinds Dispatch writes, where a route's
 // read states a plain string, so this one is written as the literal it is: a `block.invalid`
@@ -77,6 +89,8 @@ function comment(overrides: Partial<Comment> & Pick<Comment, "id" | "created_at"
     ask_id: null,
     author: bob,
     body: `body of ${overrides.id}`,
+    deleted_at: null,
+    deleted_by: null,
     deliveries: [],
     edited_at: null,
     issue_key: "CORE-1",
@@ -98,6 +112,7 @@ function message(overrides: Partial<Message> & Pick<Message, "id" | "created_at"
     reply_block: null,
     body: `body of ${overrides.id}`,
     deliveries: [],
+    ...messageCorrectionFields(),
     in_reply_to: null,
     issue_key: "CORE-1",
     target: null,
@@ -126,14 +141,12 @@ const build = (input: {
   comments?: Comment[];
   messages?: MessageRead[];
   handoffs?: HandoffSummary[];
-  unreadFrom?: string;
 }) =>
   buildConversations({
     asks: input.asks ?? [],
     comments: input.comments ?? [],
     messages: input.messages ?? [],
     handoffs: input.handoffs ?? [],
-    ...(input.unreadFrom === undefined ? {} : { unreadFrom: input.unreadFrom }),
   });
 
 test("an ask answered after a later comment thread sorts above it", () => {
@@ -313,25 +326,15 @@ test("a targeted message and its replies are one card, answered by the first ses
 });
 
 test("a conversation is unread from the boundary on, and read below it", () => {
-  const conversations = build({
-    comments: [
-      comment({ created_at: "2026-09-10T09:00:00Z", id: "read" }),
-      comment({ created_at: "2026-09-10T09:05:00Z", id: "boundary" }),
-      comment({ created_at: "2026-09-10T09:06:00Z", id: "unread" }),
-    ],
-    unreadFrom: "2026-09-10T09:05:00Z",
-  });
-
-  expect(conversations.filter((item) => item.unread).map((item) => item.id)).toEqual([
-    "comment:unread",
-    "comment:boundary",
-  ]);
-  // Without a boundary the reader has read the issue through its head: nothing is unread.
-  expect(
-    build({ comments: [comment({ created_at: "2026-09-10T09:06:00Z", id: "c" })] })[0]?.unread
-  ).toBe(false);
+  const boundary = "2026-09-10T09:05:00Z";
+  expect(isUnread("2026-09-10T09:00:00Z", boundary)).toBe(false);
+  expect(isUnread(boundary, boundary)).toBe(true);
+  expect(isUnread("2026-09-10T09:06:00Z", boundary)).toBe(true);
+  expect(isUnread("2026-09-10T09:06:00Z", undefined)).toBe(false);
 });
 
+// The Conversation's comments read is the paged route's, which answers no comment on an ask: an
+// ask's reply is in the asks read alone, in the ask's own thread, and a link to it still lands.
 test("an item id resolves to the conversation that holds it", () => {
   const askReply = comment({ ask_id: "ask-1", created_at: "2026-09-10T09:05:00Z", id: "reply-1" });
   const root = comment({ created_at: "2026-09-10T09:00:00Z", id: "comment-1" });
@@ -348,7 +351,7 @@ test("an item id resolves to the conversation that holds it", () => {
   });
   const lists = {
     asks: [askRow({}, [askReply])],
-    comments: [askReply, root, threadReply],
+    comments: [root, threadReply],
     messages: [thread(messageRoot, [messageReply])],
     handoffs: [handoff({ created_at: "2026-09-10T09:03:00Z", id: "handoff-1" })],
   };
@@ -366,6 +369,66 @@ test("an item id resolves to the conversation that holds it", () => {
   });
   expect(focusConversation("handoff-1", lists)).toEqual({ id: "handoff:handoff-1" });
   expect(focusConversation("nothing", lists)).toBeUndefined();
+});
+
+// A read can rebuild every conversation while keeping its records. Only cards over changed
+// records need to draw again.
+test("a conversation rebuilt over the same records is the same card, and one over a new reply or root is not", () => {
+  const root = comment({ created_at: "2026-09-10T09:00:00Z", id: "comment-1" });
+  const reply = comment({
+    created_at: "2026-09-10T09:01:00Z",
+    id: "comment-2",
+    reply_to: "comment-1",
+  });
+  const messageRoot = message({ created_at: "2026-09-10T09:02:00Z", id: "message-1" });
+  const ask = askRow({ created_at: "2026-09-10T09:03:00Z" });
+  const lists = { asks: [ask], comments: [root, reply], messages: [thread(messageRoot)] };
+  const before = build(lists);
+  const same = build(lists);
+  const pairs = before.map((card, index) => [card, same[index]] as const);
+  expect(pairs.map(([left, right]) => left !== right)).toEqual([true, true, true]);
+  expect(
+    pairs.map(([left, right]) => right !== undefined && sameConversation(left, right))
+  ).toEqual([true, true, true]);
+
+  const cardOf = (cards: readonly Conversation[]) =>
+    cards.find((card) => card.id === "comment:comment-1");
+  const commentCard = cardOf(before);
+  if (commentCard === undefined) throw new Error("expected comment-1's card");
+  const newReply = cardOf(build({ ...lists, comments: [root, { ...reply }] }));
+  const newRoot = cardOf(build({ ...lists, comments: [{ ...root }, reply] }));
+  if (newReply === undefined || newRoot === undefined) throw new Error("expected comment-1's card");
+  expect({
+    newReply: sameConversation(commentCard, newReply),
+    newRoot: sameConversation(commentCard, newRoot),
+  }).toEqual({ newReply: false, newRoot: false });
+});
+
+// A composer's host lists every comment and message its reads hold, each as it stands: a post its
+// author deleted keeps its place, so it is listed, as deleted, since Dispatch takes no reply to it
+// and a draft kept for it has no Reply to go on with (`ListedReplies`).
+test("the replies a host lists are every comment and message it reads, a deleted one as deleted", () => {
+  const deleted = { deleted_at: "2026-09-10T09:30:00Z", deleted_by: bob };
+  const listed = listedReplies(
+    [
+      thread(message({ created_at: "2026-09-10T09:00:00Z", id: "message-1" }), [
+        message({ created_at: "2026-09-10T09:01:00Z", id: "message-2", ...deleted }),
+      ]),
+      thread(message({ created_at: "2026-09-10T09:02:00Z", id: "message-3", ...deleted })),
+    ],
+    [
+      comment({ created_at: "2026-09-10T09:03:00Z", id: "comment-1" }),
+      comment({ created_at: "2026-09-10T09:04:00Z", id: "comment-2", ...deleted }),
+    ]
+  );
+
+  expect(Object.fromEntries(listed)).toEqual({
+    "comment-1": "standing",
+    "comment-2": "deleted",
+    "message-1": "standing",
+    "message-2": "deleted",
+    "message-3": "deleted",
+  });
 });
 
 test("each handoff version is a card of its own, closed, ordered by when it was written", () => {
@@ -395,18 +458,17 @@ test("each handoff version is a card of its own, closed, ordered by when it was 
   ).toEqual(["comment:comment-1"]);
 });
 
-test("a handoff is unread from the boundary on, as every other card is", () => {
+test("a handoff's activity is its creation time under the unread boundary", () => {
   const conversations = build({
     handoffs: [
       handoff({ created_at: "2026-09-10T09:00:00Z", id: "read" }),
       handoff({ created_at: "2026-09-10T09:05:00Z", id: "unread", version: 2 }),
     ],
-    unreadFrom: "2026-09-10T09:05:00Z",
   });
 
-  expect(conversations.filter((item) => item.unread).map((item) => item.id)).toEqual([
-    "handoff:unread",
-  ]);
+  expect(
+    conversations.filter((item) => isUnread(item.at, "2026-09-10T09:05:00Z")).map((item) => item.id)
+  ).toEqual(["handoff:unread"]);
 });
 
 test("a handoff body expands to one row per top-level field and one per proof entry", () => {
@@ -421,17 +483,32 @@ test("a handoff body expands to one row per top-level field and one per proof en
   });
 
   expect(handoffFields(body)).toEqual([
-    { field: "schemaVersion", json: false, label: "schemaVersion", text: "1" },
-    { field: "phase", json: false, label: "phase", text: "implement" },
-    { field: "verified", json: false, label: "verified", text: "true" },
-    { field: "note", json: false, label: "note", text: "null" },
-    { field: "files", json: true, label: "files", text: '[\n  "a.ts",\n  "b.ts"\n]' },
-    { field: "ci", json: true, label: "ci", text: '{\n  "status": "green"\n}' },
-    { field: "proof", json: false, label: "proof 1", text: "bun test passed" },
+    {
+      field: "schemaVersion",
+      label: "schemaVersion",
+      path: "/schemaVersion",
+      shape: "value",
+      text: "1",
+    },
+    { field: "phase", label: "phase", path: "/phase", shape: "prose", text: "implement" },
+    { field: "verified", label: "verified", path: "/verified", shape: "value", text: "true" },
+    { field: "note", label: "note", path: "/note", shape: "value", text: "null" },
+    {
+      field: "files",
+      label: "files",
+      path: "/files",
+      shape: "json",
+      text: '[\n  "a.ts",\n  "b.ts"\n]',
+    },
+    { field: "ci", label: "ci", path: "/ci", shape: "json", text: '{\n  "status": "green"\n}' },
+    // A proof entry's path is where the server keeps its reading: its JSON Pointer, `/proof/<n>`
+    // from 0.
+    { field: "proof", label: "proof 1", path: "/proof/0", shape: "prose", text: "bun test passed" },
     {
       field: "proof",
-      json: true,
       label: "proof 2",
+      path: "/proof/1",
+      shape: "json",
       text: '{\n  "command": "bun run typecheck",\n  "exit": 0\n}',
     },
   ]);
@@ -439,11 +516,23 @@ test("a handoff body expands to one row per top-level field and one per proof en
 
 test("a proof that is not a list is one row, and a body that is not a JSON object has none", () => {
   expect(handoffFields('{"proof":"see CI"}')).toEqual([
-    { field: "proof", json: false, label: "proof", text: "see CI" },
+    { field: "proof", label: "proof", path: "/proof", shape: "prose", text: "see CI" },
   ]);
   expect(handoffFields("{not json")).toBeUndefined();
   expect(handoffFields("[1, 2]")).toBeUndefined();
   expect(handoffFields("null")).toBeUndefined();
+});
+
+// The path is a JSON Pointer (RFC 6901), so a top-level field named `proof.0` and the first proof
+// entry have keys of their own, and a key holding `/` or `~` is written with the pointer's
+// escapes, `~1` and `~0`, as the server writes the key of its tree.
+test("each handoff row's path is its own JSON Pointer into the body", () => {
+  const body = JSON.stringify({ "a/b~c": "slashed", "proof.0": "x", proof: ["y"] });
+  expect(handoffFields(body)?.map(({ label, path }) => [label, path])).toEqual([
+    ["a/b~c", "/a~1b~0c"],
+    ["proof.0", "/proof.0"],
+    ["proof 1", "/proof/0"],
+  ]);
 });
 
 // The activity line is the Activity tab's (`features/activity/activity-model.ts`); these cases
@@ -616,7 +705,14 @@ test("an answer that replaced an earlier one reads as a change in the activity l
     seq: 5,
     type: "ask.answered",
   } as DispatchEvent;
-  expect(activityDescription(answered)).toEqual(["answered “Ship it?”"]);
+  // The question is a part of its own: the one reader draws it, as the ask's own record, so a
+  // mention in it reads as its target's name and never as the link's source (`SentenceParts`).
+  const question = {
+    prose: "Ship it?",
+    source: { id: "ask-1", issue: "CORE-1", kind: "ask" as const },
+    tree: undefined,
+  };
+  expect(activityDescription(answered)).toEqual(["answered “", question, "”"]);
   expect(
     activityDescription({
       ...answered,
@@ -627,5 +723,5 @@ test("an answer that replaced an earlier one reads as a change in the activity l
         state: "answered",
       },
     } as DispatchEvent)
-  ).toEqual(["changed the answer to “Ship it?”"]);
+  ).toEqual(["changed the answer to “", question, "”"]);
 });

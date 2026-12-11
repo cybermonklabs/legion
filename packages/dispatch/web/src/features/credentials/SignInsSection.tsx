@@ -3,10 +3,10 @@ import type { ReactNode } from "react";
 
 import { api } from "../../api/client";
 import type { PersonSignInResp } from "../../api/types";
-import { textSecondaryOnSurface } from "../../theme/classes";
+import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { Timestamp } from "../refs/Timestamp";
+import { shortThumbprint, signInsQuery } from "./logic/signins";
 import { type RevocableColumn, RevocableList } from "./RevocableList";
-import { shortThumbprint, signInsQuery } from "./signins";
 
 const columns: readonly RevocableColumn<PersonSignInResp>[] = [
   {
@@ -25,6 +25,7 @@ const columns: readonly RevocableColumn<PersonSignInResp>[] = [
   },
   { cell: (signIn) => <Timestamp at={signIn.created_at} />, header: "Signed in" },
   { cell: (signIn) => <Timestamp at={signIn.last_used_at} />, header: "Last used" },
+  { cell: (signIn) => (signIn.approve ? "approve" : null), header: "Approve scope" },
 ];
 
 /**
@@ -33,6 +34,8 @@ const columns: readonly RevocableColumn<PersonSignInResp>[] = [
  * broker lists that person's alone. Each row names the machine by the account its fleet signs in
  * as, the box key the sign-in is bound to, which is what tells two boxes of one fleet apart, when
  * the person signed in there and when that box last used the sign-in.
+ * The Approve scope column marks which sign-ins can act on approvals for the person.
+ *
  * Revoke ends one: that box trades no token for the viewer again and every access token already
  * minted under it ends with it, so the sessions running on it lose Dispatch and its secrets at
  * once. The viewer's sign-ins on their other machines keep working, and the box signs in again

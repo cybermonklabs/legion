@@ -16,9 +16,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // ───── one owner's writers across the two builds ───────────────────────────
@@ -149,11 +151,20 @@ func TestTheOwnerLockRowsDecideTheirCaseByThePreviousBuildsProtocol(t *testing.T
 	}
 }
 
-// The application_name each build's connections carry, so the test tells their backends apart in
-// pg_stat_activity.
+// The application_name each build's connections carry, so the test tells their backends apart
+// in pg_stat_activity.
 const (
 	previousApplication = "dispatch-previous-build"
 	currentApplication  = "dispatch-current-build"
+)
+
+// previousWriters and currentWriters are the application_names a write of each build shows:
+// its connections' startup name or, inside an issue write's transaction under the test hooks,
+// api.IssuePatchApplicationName. Both builds' writes share that transaction-local name, so
+// raceAcrossBuilds tells them apart by send order and by excluding the first write's pid.
+var (
+	previousWriters = []string{previousApplication, api.IssuePatchApplicationName}
+	currentWriters  = []string{currentApplication, api.IssuePatchApplicationName}
 )
 
 // previousRowLock is the statement the previous build's PATCH takes an issue's row with, first,
@@ -192,17 +203,17 @@ func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string) 
 	return b.b
 }
 
-// queuedBackend waits up to within for a backend whose connections carry application, and whose
-// current statement matches statement, to queue behind a lock holder holds (storetest.QueuedBehind),
-// and answers its process id and statement.
-func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, application string, statement *regexp.Regexp, within time.Duration) (uint32, string) {
+// queuedBackend waits up to within for a backend whose application_name is one of applications,
+// whose PID is not in except and whose current statement matches statement, to queue behind a
+// lock holder holds (storetest.QueuedBehind), and answers its process id and statement.
+func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applications []string, statement *regexp.Regexp, within time.Duration, except ...uint32) (uint32, string) {
 	t.Helper()
 	ctx := context.Background()
 	deadline := time.Now().Add(within)
 	for {
 		rows, err := database.Pool.Query(ctx, `
 			select pid, query from pg_stat_activity
-			where datname = current_database() and application_name = $1 and wait_event_type = 'Lock'`, application)
+			where datname = current_database() and application_name = any($1) and `+lockwaittest.Waiting, applications)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -215,7 +226,7 @@ func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applicati
 			t.Fatal(err)
 		}
 		for _, candidate := range backends {
-			if !statement.MatchString(candidate.Query) {
+			if slices.Contains(except, candidate.PID) || !statement.MatchString(candidate.Query) {
 				continue
 			}
 			if queued, err := storetest.QueuedBehind(ctx, holder, candidate.PID); err != nil {
@@ -225,8 +236,8 @@ func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applicati
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no backend of %s running a statement matching %s queued behind the lock the test holds within %s; its backends waiting on a lock: %+v",
-				application, statement, within, backends)
+			t.Fatalf("no backend of %v running a statement matching %s, excluding PIDs %v, queued behind the lock the test holds within %s; its backends waiting on a lock: %+v",
+				applications, statement, except, within, backends)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -309,9 +320,12 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, pairing ownerLockPairing,
 		t.Fatalf("hold the issue's row: %v", err)
 	}
 	firstAnswered := first.send()
-	firstPID, _ := queuedBackend(t, builds.database, holder, previousApplication, firstStatement, 20*time.Second)
+	firstPID, _ := queuedBackend(t, builds.database, holder, previousWriters, firstStatement, 20*time.Second)
 	secondAnswered := second.send()
-	secondPID, waitingOn := queuedBackend(t, builds.database, holder, currentApplication, secondStatement, 20*time.Second)
+	secondPID, waitingOn := queuedBackend(t, builds.database, holder, currentWriters, secondStatement, 20*time.Second, firstPID)
+	if secondPID == firstPID {
+		t.Fatalf("both writes queued on backend %d, want different backends", firstPID)
+	}
 	if pairing == sameProtocolPairing {
 		for _, queued := range []struct {
 			pid  uint32
@@ -448,12 +462,13 @@ func gateWaiter(t *testing.T, database *store.Store, blocker uint32) (uint32, st
 	return pid, query
 }
 
-// pauseLabelWrites holds each write of an issue's labels by a backend whose connections carry
-// application as that statement opens, before it reaches a row, until the transaction it returns
-// ends: a trigger has each UPDATE naming issues.labels on such a backend take a shared hold on a
-// key the returned transaction holds. A writer of the issue's row on a backend of the other build,
-// or of the test, passes through.
-func pauseLabelWrites(t *testing.T, database *store.Store, application string) pgx.Tx {
+// pauseLabelWrites holds each write of an issue's labels by a backend whose application_name is
+// one of applications as that statement opens, before it reaches a row, until the transaction it
+// returns ends: a trigger has each UPDATE naming issues.labels on such a backend take a shared
+// hold on a key the returned transaction holds. The trigger reads current_setting('application_name'),
+// so a transaction-local name counts. Writers with other application names, including the test's,
+// pass through.
+func pauseLabelWrites(t *testing.T, database *store.Store, applications []string) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
 	const holdLabels = int64(4815162346)
@@ -465,10 +480,10 @@ func pauseLabelWrites(t *testing.T, database *store.Store, application string) p
 		end;
 		$$`,
 		fmt.Sprintf(`create trigger dispatch_test_hold_labels before update of labels on issues for each statement
-			when (current_setting('application_name') = '%s') execute function dispatch_test_hold_labels('%d')`, application, holdLabels),
+			when (current_setting('application_name') in (%s)) execute function dispatch_test_hold_labels('%d')`, store.QuoteLiterals(applications), holdLabels),
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("hold the label writes of %s: %v", application, err)
+			t.Fatalf("hold the label writes of %v: %v", applications, err)
 		}
 	}
 	pause, err := database.Pool.Begin(ctx)
@@ -514,11 +529,11 @@ func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing
 	issue, _ := current.createIssueIn(t, project, "Labelled across a boot", "A spec.\n")
 	ctx := context.Background()
 
-	pause := pauseLabelWrites(t, builds.database, currentApplication)
+	pause := pauseLabelWrites(t, builds.database, currentWriters)
 	defer pause.Rollback(ctx)
 	patched := crossBuildWrite{process: current, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
 		body: `{"labels_add":["current-build"]}`}.send()
-	patchPID, waitingOn := queuedBackend(t, builds.database, pause, currentApplication, currentLabelWrite, 20*time.Second)
+	patchPID, waitingOn := queuedBackend(t, builds.database, pause, currentWriters, currentLabelWrite, 20*time.Second)
 	t.Logf("this build's PATCH waits in %q", waitingOn)
 
 	options := builds.options(nil)
@@ -701,11 +716,11 @@ func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *tes
 		t.Fatalf("read this build's registration: %v", err)
 	}
 
-	pause := pauseLabelWrites(t, builds.database, currentApplication)
+	pause := pauseLabelWrites(t, builds.database, currentWriters)
 	defer pause.Rollback(ctx)
 	patched := crossBuildWrite{process: current, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
 		body: `{"labels_add":["current-build"]}`}.send()
-	patchPID, waitingOn := queuedBackend(t, builds.database, pause, currentApplication, currentLabelWrite, 20*time.Second)
+	patchPID, waitingOn := queuedBackend(t, builds.database, pause, currentWriters, currentLabelWrite, 20*time.Second)
 	t.Logf("this build's PATCH waits in %q", waitingOn)
 	stopWatch := watchHeartbeat(t, builds.database, instance)
 

@@ -20,6 +20,7 @@ import (
 	"crypto/ecdsa"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 const testSessionID = "11111111-2222-4333-8444-555555555555"
@@ -97,6 +99,7 @@ func (r *rig) revokes(t *testing.T) []string {
 // runtime id is the same string on any machine, at any pid, after any reboot — which is the one
 // thing that lets the broker hand the same enrollment back.
 func TestANamedSessionEnrolsUnderItsSessionID(t *testing.T) {
+	t.Parallel()
 	r := startRig(t, "")
 	id := testSessionID
 	resp := r.call(t, Request{Op: "register", WaitSeconds: 10, SessionID: &id})
@@ -118,6 +121,7 @@ func TestANamedSessionEnrolsUnderItsSessionID(t *testing.T) {
 // enrolment's own session_id (enroll.Service.Create), so a session named at register states it
 // and a session with none states nothing and follows nothing.
 func TestTheEnrolmentOfANamedSessionStatesItsSessionID(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		sessionID string
@@ -157,6 +161,7 @@ func TestTheEnrolmentOfANamedSessionStatesItsSessionID(t *testing.T) {
 // TestAnUnnamedSessionIsUnchanged: a launcher that names no session gets exactly what it got
 // before — a pid-derived runtime id, and no key in the records file.
 func TestAnUnnamedSessionIsUnchanged(t *testing.T) {
+	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	r := startRig(t, state)
 	resp := r.call(t, Request{Op: "register", WaitSeconds: 10})
@@ -183,6 +188,7 @@ func TestAnUnnamedSessionIsUnchanged(t *testing.T) {
 // still its own. Before this, Recover minted a fresh key and lapsed the old enrollment, which
 // cancelled both.
 func TestARestartKeepsANamedSessionsEnrollment(t *testing.T) {
+	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	child := sleeper(t)
 	pid := child.Process.Pid
@@ -216,6 +222,7 @@ func TestARestartKeepsANamedSessionsEnrollment(t *testing.T) {
 // registers with the same key under the same runtime id, which is what makes the broker answer
 // with the enrollment it already has. Nothing is revoked in between.
 func TestARebootGivesTheResumedSessionItsIdentityBack(t *testing.T) {
+	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	// A pid that cannot be live: recorded with start ticks no live process of it could match.
 	gone := sleeper(t)
@@ -261,6 +268,7 @@ func TestARebootGivesTheResumedSessionItsIdentityBack(t *testing.T) {
 // a pending request goes dormant for BROKER_SESSION_CARRY_SECONDS and enroll.Service.EndCarried
 // is what finally ends it.
 func TestASessionThatDoesNotComeBackLosesItsGrants(t *testing.T) {
+	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	gone := sleeper(t)
 	gonePID := gone.Process.Pid
@@ -302,6 +310,7 @@ func TestASessionThatDoesNotComeBackLosesItsGrants(t *testing.T) {
 // TestASecondProcessMayNotTakeALiveSessionsIdentity: the identity is handed back to a session
 // that has come BACK, never shared with a second process while the first is signing with it.
 func TestASecondProcessMayNotTakeALiveSessionsIdentity(t *testing.T) {
+	t.Parallel()
 	r := startRig(t, "")
 	// The session root is a child process, and every other register here comes from a sibling
 	// of it: a register from there is a second root asking for the same name, not the session
@@ -339,6 +348,7 @@ func TestASecondProcessMayNotTakeALiveSessionsIdentity(t *testing.T) {
 // unnamed and is named from inside, which must move it to the session-scoped runtime id — ending
 // the pid-derived enrollment it held for those few seconds, before any grant exists to lose.
 func TestASessionNamedAfterItStartedEnrolsUnderThatName(t *testing.T) {
+	t.Parallel()
 	r := startRig(t, "")
 	first := r.call(t, Request{Op: "register", WaitSeconds: 10})
 	if !first.OK || first.EnrollmentID == "" {
@@ -346,8 +356,8 @@ func TestASessionNamedAfterItStartedEnrolsUnderThatName(t *testing.T) {
 	}
 	id := testSessionID
 	// No WaitSeconds: naming the session revokes its old enrollment before it enrols under the
-	// new name, two broker round trips, and Call's own read deadline is 10 s — a register that
-	// waits that long server-side races it and times out under load. Poll instead.
+	// new name, two broker round trips, and a register's wait is a span the helper ends by its own
+	// timer, which a loaded host can outlast. Poll instead.
 	named := r.call(t, Request{Op: "register", SessionID: &id})
 	if !named.OK || named.RuntimeID != SessionRuntimeID(testSessionID) {
 		t.Fatalf("naming the session: %+v", named)
@@ -373,6 +383,7 @@ func TestASessionNamedAfterItStartedEnrolsUnderThatName(t *testing.T) {
 // TestAnUnnamedSessionIsStillRevokedWhenItEnds: a session with no id cannot be claimed by
 // anything, so its enrollment ends the moment its process does, exactly as before.
 func TestAnUnnamedSessionIsStillRevokedWhenItEnds(t *testing.T) {
+	t.Parallel()
 	r := startRig(t, "")
 	child := sleeper(t)
 	pid := child.Process.Pid
@@ -391,6 +402,7 @@ func TestAnUnnamedSessionIsStillRevokedWhenItEnds(t *testing.T) {
 // parked — an omp restarted in its pane, a box move and a reboot all look exactly like this —
 // and revoked only when the grace passes without it.
 func TestANamedSessionThatEndsIsKeptForTheGraceThenRevoked(t *testing.T) {
+	t.Parallel()
 	r := startRig(t, "")
 	child := sleeper(t)
 	pid := child.Process.Pid
@@ -419,6 +431,7 @@ func TestANamedSessionThatEndsIsKeptForTheGraceThenRevoked(t *testing.T) {
 // TestTheRecordsFileIsOwnerOnlyUnderAnOwnerOnlyDirectory: it holds a named session's signing
 // key, so nothing but this user may read it or list the directory it is in.
 func TestTheRecordsFileIsOwnerOnlyUnderAnOwnerOnlyDirectory(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "state")
 	state := filepath.Join(dir, "sessions.json")
 	r := startRig(t, state)
@@ -458,6 +471,7 @@ func TestTheRecordsFileIsOwnerOnlyUnderAnOwnerOnlyDirectory(t *testing.T) {
 // TestARecordWhoseKeyWillNotReadStillGivesTheSessionAnIdentity: a records file edited or
 // truncated must cost a session its continuity, never its ability to run.
 func TestARecordWhoseKeyWillNotReadStillGivesTheSessionAnIdentity(t *testing.T) {
+	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	gone := sleeper(t)
 	gonePID := gone.Process.Pid
@@ -479,5 +493,172 @@ func TestARecordWhoseKeyWillNotReadStillGivesTheSessionAnIdentity(t *testing.T) 
 	}
 	if resp.EnrollmentID == "enr-before" {
 		t.Fatal("it cannot have been handed the old enrollment: it does not hold that key")
+	}
+}
+
+// tenDaysBehind is the moment the dormant rows start the server's clock at: ten days before the
+// wall clock, so a stamp, a cutoff or a tick that reads the wall clock where the server's own is
+// meant lands days away from the one the row reads. It carries no monotonic reading, as a moment
+// read back from the records file carries none.
+func tenDaysBehind() time.Time { return time.Now().Add(-10 * 24 * time.Hour).Round(0) }
+
+// dormantRig is a rig with the machine login held, whose server runs on a fake clock standing at
+// start, set before Recover (newLoggedRig's tune). The Broker keeps the fake of its own that
+// newLoggedRig gives it, so no move of the server's clock fires a timer of the Broker's.
+func dormantRig(t *testing.T, state string, start time.Time) (*rig, *clocktest.Fake) {
+	t.Helper()
+	fake := clocktest.New(start)
+	r := newLoggedRig(t, state, slog.New(slog.NewTextHandler(os.Stderr, nil)), func(s *Server) { s.Clock = fake })
+	r.login(t)
+	return r, fake
+}
+
+// requireTheGraceRunsOnTheServersClock moves r's server clock across the default grace of the
+// dormant record the rig holds for testSessionID, parked at goneAt, and sweeps at each step: the
+// record stays, with no DELETE, up to the grace itself (the cutoff is strictly before it), and
+// one nanosecond past it the sweep revokes enrollmentID and forgets the record, in memory and on
+// disk. Every sweep runs under a context the row's cleanup cancels, so a DELETE that fails
+// leaves no retry waiting on the fake when the rig shuts down.
+func requireTheGraceRunsOnTheServersClock(t *testing.T, r *rig, fake *clocktest.Fake, state string, goneAt time.Time, enrollmentID string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if rec, ok := r.srv.Registry.Dormant(testSessionID); !ok || rec.GoneAt == nil || !rec.GoneAt.Equal(goneAt) {
+		t.Fatalf("the parked record: %+v (held %v); want it gone at %s, the server's clock when it was parked", rec, ok, goneAt)
+	}
+	for _, step := range []struct {
+		at   time.Time
+		when string
+	}{
+		{goneAt.Add(DefaultDormantGrace - time.Nanosecond), "just before its grace ends"},
+		{goneAt.Add(DefaultDormantGrace), "when its grace ends"},
+	} {
+		fake.Set(step.at)
+		r.srv.SweepDormant(ctx)
+		if _, ok := r.srv.Registry.Dormant(testSessionID); !ok {
+			t.Fatalf("the sweep forgot the record %s (server clock %s, gone at %s)", step.when, step.at, goneAt)
+		}
+		if got := r.revokes(t); len(got) != 0 {
+			t.Fatalf("the sweep revoked %v %s", got, step.when)
+		}
+	}
+	fake.Set(goneAt.Add(DefaultDormantGrace + time.Nanosecond))
+	r.srv.SweepDormant(ctx)
+	// SweepDormant counts each revoke it fires off before it returns, so waiting for the count to
+	// fall to zero waits for the DELETE too.
+	r.srv.waitRevokes(t)
+	if got := r.revokes(t); len(got) != 1 || got[0] != enrollmentID {
+		t.Fatalf("the sweep just past the grace revoked %v, want [%s]", got, enrollmentID)
+	}
+	if _, ok := r.srv.Registry.Dormant(testSessionID); ok {
+		t.Fatal("a swept record must be forgotten")
+	}
+	recs, err := LoadRecords(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 0 {
+		t.Fatalf("the swept record is still on disk: %+v", recs)
+	}
+}
+
+// TestADormantSessionsGraceIsMeasuredOnTheServersClock: the moment a session goes dormant and
+// the cutoff the sweep measures its grace against are both read on the server's clock
+// (Server.Clock), whichever way the session went dormant: a recorded process found gone when the
+// helper starts (Recover), and a registered process that exits (retire). The server's clock
+// stands ten days behind the wall clock, so a wall-clock stamp or cutoff keeps the record for
+// ever or forgets it at once. The grace is the default.
+func TestADormantSessionsGraceIsMeasuredOnTheServersClock(t *testing.T) {
+	t.Parallel()
+	t.Run("recovered", func(t *testing.T) {
+		t.Parallel()
+		state := filepath.Join(t.TempDir(), "sessions.json")
+		gone := sleeper(t)
+		gonePID := gone.Process.Pid
+		_ = gone.Process.Kill()
+		_, _ = gone.Process.Wait()
+		recordNamed(t, state, gonePID, 1, testSessionID, "enr-before")
+
+		start := tenDaysBehind()
+		r, fake := dormantRig(t, state, start)
+		requireTheGraceRunsOnTheServersClock(t, r, fake, state, start, "enr-before")
+	})
+	t.Run("retired", func(t *testing.T) {
+		t.Parallel()
+		state := filepath.Join(t.TempDir(), "sessions.json")
+		start := tenDaysBehind()
+		r, fake := dormantRig(t, state, start)
+		child := sleeper(t)
+		r.callerPID.Store(int64(child.Process.Pid))
+		id := testSessionID
+		resp := r.call(t, Request{Op: "register", WaitSeconds: 10, SessionID: &id})
+		r.callerPID.Store(0)
+		if !resp.OK || resp.EnrollmentID == "" {
+			t.Fatalf("register: %+v", resp)
+		}
+		_ = child.Process.Kill()
+		_, _ = child.Process.Wait()
+		waitFor(t, func() bool { _, ok := r.srv.Registry.Dormant(testSessionID); return ok })
+		requireTheGraceRunsOnTheServersClock(t, r, fake, state, start, resp.EnrollmentID)
+	})
+}
+
+// TestDormantSweepLoopRunsOnTheServersClock: SweepLoop ticks on the server's clock. The record it
+// sweeps was parked an hour before the server's clock starts, so it is past its grace on the
+// server's clock and, with that clock ten days behind the wall clock, on the wall clock too: the
+// only thing that holds the sweep back is a tick that never comes. The first tick is armed a
+// whole interval on, the test moves the fake there, and the next tick's arm, which the loop makes
+// only once that sweep and the save it ends with have returned (clock.Ticker), is the row's
+// barrier before it reads the registry and the records file.
+func TestDormantSweepLoopRunsOnTheServersClock(t *testing.T) {
+	t.Parallel()
+	state := filepath.Join(t.TempDir(), "sessions.json")
+	start := tenDaysBehind()
+	goneAt := start.Add(-time.Hour)
+	// The record's process is nobody's: Recover keeps a record that is dormant already as it is.
+	recordNamed(t, state, 1<<22+1, 1, testSessionID, "enr-before")
+	recs, err := LoadRecords(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs[0].GoneAt = &goneAt
+	writeRecords(t, state, recs)
+
+	r, fake := dormantRig(t, state, start)
+	if rec, ok := r.srv.Registry.Dormant(testSessionID); !ok || rec.GoneAt == nil || !rec.GoneAt.Equal(goneAt) {
+		t.Fatalf("the persisted dormant record: %+v (held %v); want it kept as it was, gone at %s", rec, ok, goneAt)
+	}
+
+	const every = 24 * time.Hour
+	t0 := fake.Now()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	// Registered after the rig, so it runs before the rig's own cleanups: the loop and the revoke
+	// it fired off end under ctx, and the loop has returned, before the rig stops the server.
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	go func() {
+		defer close(done)
+		r.srv.SweepLoop(ctx, every)
+	}()
+
+	fireArmedAt(t, fake, t0.Add(every), "the sweep loop's first tick, an interval after it started")
+	fake.AwaitArmedAt(t, "the sweep loop's next tick, armed once its first sweep and save returned", t0.Add(2*every))
+
+	if _, ok := r.srv.Registry.Dormant(testSessionID); ok {
+		t.Fatal("the sweep loop left the expired record in memory")
+	}
+	recs, err = LoadRecords(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 0 {
+		t.Fatalf("the sweep loop left the expired record on disk: %+v", recs)
+	}
+	r.srv.waitRevokes(t)
+	if got := r.revokes(t); len(got) != 1 || got[0] != "enr-before" {
+		t.Fatalf("the sweep loop revoked %v, want [enr-before]", got)
 	}
 }

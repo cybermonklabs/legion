@@ -10,9 +10,19 @@ import {
   UsageError,
 } from "./types.ts";
 
+/** The daemon API version log: `version.go`'s numbered entries and `version.json`, the copy of
+ * their number each one wrote, and, from the change that numbers each new entry by main's merge
+ * order (INFRA-1569), the frozen list of the numbered entries beside them. `version.json` went with
+ * that change; it stays here for the merges before it that a window holds. */
 const VERSION_LOGS = [
   "packages/daemon/internal/api/version.go",
   "packages/contracts/fixtures/daemon-api/version.json",
+  "packages/contracts/fixtures/daemon-api/released-contracts.json",
+];
+const ENTRY_SLUG = "[a-z0-9]+(-[a-z0-9]+)*";
+const VERSION_LOG_ENTRIES = [
+  new RegExp(`^packages/daemon/internal/api/contract_\\d{14}_${ENTRY_SLUG}\\.go$`),
+  new RegExp(`^packages/contracts/fixtures/daemon-api/contracts/\\d{14}_${ENTRY_SLUG}\\.json$`),
 ];
 const LOCKFILES = [
   "bun.lock",
@@ -23,7 +33,6 @@ const LOCKFILES = [
   "pnpm-lock.yaml",
 ];
 
-/** The kind of file a conflicted path is: Python's categories, plus changie's `.changes/`. */
 export function category(path: string): string {
   const base = path.slice(path.lastIndexOf("/") + 1);
   if (base === "CHANGELOG.md" || `/${path}`.includes("/.changes/")) return "changelog";
@@ -34,7 +43,9 @@ export function category(path: string): string {
   ) {
     return "generated";
   }
-  if (VERSION_LOGS.includes(path)) return "version-log";
+  if (VERSION_LOGS.includes(path) || VERSION_LOG_ENTRIES.some((entry) => entry.test(path))) {
+    return "version-log";
+  }
   if (path.includes("/migrations/")) return "migration";
   if (LOCKFILES.includes(base)) return "lockfile";
   if (path.endsWith(".md") || path.startsWith("docs/")) return "doc";
@@ -79,8 +90,6 @@ function parseBound(flag: string, value: string, dayTime: string): number {
   return ms;
 }
 
-/** The inclusive window in epoch ms: a date since starts at 00:00:00Z, a date until ends at
- * 23:59:59Z, an instant is taken exactly. */
 export function resolveWindow(since: string, until: string): { since: number; until: number } {
   const window = {
     since: parseBound("--since", since, "00:00:00"),
@@ -166,14 +175,14 @@ export interface FileRow {
   path: string;
   category: string;
   events: number;
-  prs: number[]; // sorted
-  fix?: FixCounts; // when a --fixed spec matches the path
+  prs: number[];
+  fix?: FixCounts;
 }
 
 export interface Tables {
   events: number;
-  categories: CategoryRow[]; // events descending, ties by first appearance
-  files: FileRow[]; // events descending, then path
+  categories: CategoryRow[];
+  files: FileRow[];
 }
 
 export interface MergeSection {
@@ -188,7 +197,7 @@ export interface MergeSection {
   tiers: Tier[];
   otherBranch: number;
   internal: number;
-  perPr: Array<{ pr: number; conflicting: number }>; // sorted by PR
+  perPr: Array<{ pr: number; conflicting: number }>;
   tables: Tables;
 }
 
@@ -198,7 +207,7 @@ export interface ForcePushSection {
   conflicting: number;
   conflictingPrs: number;
   undeterminable: number;
-  errors: Array<{ error: string | null; count: number }>; // first seen first
+  errors: Array<{ error: string | null; count: number }>;
   tiers: Tier[];
   tables: Tables;
 }
@@ -208,7 +217,7 @@ export interface SnapshotSection {
   conflicting: number;
   tiers: Tier[];
   tables: Tables;
-  rows: Array<{ pr: number; base: string; conflicts: string[] }>; // sorted by PR
+  rows: Array<{ pr: number; base: string; conflicts: string[] }>;
 }
 
 /** A `--fixed` spec's totals over the combined section's conflicting forward merges with a
@@ -217,8 +226,8 @@ export interface FixTotal {
   glob: string;
   commit: string;
   merges: number;
-  prs: number; // distinct PRs carrying those merges
-  states: FixCounts | null; // each merge once, in its state; null without fix states
+  prs: number;
+  states: FixCounts | null;
 }
 
 export interface Summary {
@@ -240,11 +249,9 @@ export interface Summary {
 
 export interface SummaryOptions {
   prefix: string;
-  /** The totals carry no states and the file rows no `fix`; `applyFixStates` adds them. */
   fixes?: FixSpec[];
 }
 
-/** A counted thing with conflicted paths: a merge, a force push or an open head. */
 interface Conflicted {
   conflicts: string[];
   prs: ReadonlySet<number>;
@@ -254,7 +261,7 @@ interface MergeEvent {
   oid: string;
   kind: MergeKind;
   conflicts: MergeRecord["conflicts"];
-  record: MergeRecord; // the first PR's
+  record: MergeRecord;
   prs: Set<number>;
 }
 
@@ -365,14 +372,11 @@ function conflictingForward(events: MergeEvent[]): Array<MergeEvent & Conflicted
 
 const noFixes = (): FixCounts => ({ before: 0, transition: 0, after: 0 });
 
-/** The spec a path falls under: the first whose glob matches it, or undefined. */
 function fixMatcher(specs: FixSpec[]): (path: string) => FixSpec | undefined {
   const globs = specs.map((spec) => ({ spec, glob: new Bun.Glob(spec.glob) }));
   return (path) => globs.find(({ glob }) => glob.match(path))?.spec;
 }
 
-/** Totals each spec's matching merges, without states, and gives the (merge, glob) pairs it
- * counted; a path counts for the first spec matching it, a merge once per spec. */
 function countFixes(
   events: Map<string, MergeEvent>,
   specs: FixSpec[]
@@ -412,10 +416,6 @@ function countFixes(
   return { totals, pairs };
 }
 
-/**
- * The summary with the fix states of its pairs: each spec's totals count each of its merges once,
- * in its state, and each by-file row a spec takes counts each merge on it, in its state.
- */
 export function applyFixStates(summary: Summary, states: FixStates): Summary {
   const totals = new Map<string, FixCounts>();
   const byFile = new Map<string, FixCounts>();
@@ -496,7 +496,6 @@ function snapshotSection(open: PullRequestRecord[]): SnapshotSection {
   };
 }
 
-/** Whether an RFC 3339 time falls inside the run's window, bounds included. */
 function windowTest(window: { since: number; until: number }): (when: string) => boolean {
   return (when) => {
     const at = Date.parse(when);
@@ -541,11 +540,6 @@ function prsRead(
     : prs.filter((pr) => existedInWindow(pr, window, inWindow));
 }
 
-/**
- * Python's `summarise` as numbers: events are unique merge commits, a merge carried by several
- * PRs counts once and is attributed to each; only merges and force pushes dated inside the
- * window count, and only the PRs `prsRead` gives.
- */
 export function summarise(run: RawRun, options: SummaryOptions): Summary {
   const window = resolveWindow(run.since, run.until);
   const inWindow = windowTest(window);
@@ -585,7 +579,6 @@ export interface ComparisonWindow {
   until: string;
   start: number;
   end: number;
-  /** From start to `min(end, measured_at)`. */
   days: number;
 }
 
@@ -593,10 +586,10 @@ export interface ComparisonSide {
   window: ComparisonWindow;
   prsRead: number;
   carrying: number;
-  carryingShare: number; // of PRs read
+  carryingShare: number;
   conflicting: number;
-  conflictingPerPr: number; // per PR read
-  tiers: Array<{ name: string; events: number; share: number }>; // share of conflicting merges
+  conflictingPerPr: number;
+  tiers: Array<{ name: string; events: number; share: number }>;
 }
 
 export interface ComparisonFile {
@@ -606,20 +599,18 @@ export interface ComparisonFile {
   after: { events: number; prs: number; fix?: FixCounts };
 }
 
-/** A `--fixed` glob's matching merges and the PRs carrying them. */
 export interface ComparisonGlob {
   glob: string;
-  before: { merges: number; prs: number; prsShare: number }; // prsShare: of PRs read
+  before: { merges: number; prs: number; prsShare: number };
   after: { merges: number; prs: number; prsShare: number; states: FixCounts | null };
 }
 
 export interface Comparison {
   before: ComparisonSide;
   after: ComparisonSide;
-  /** True when the after summary carries fix states. */
   fixes: boolean;
-  files: ComparisonFile[]; // events before + after descending, then path
-  globs: ComparisonGlob[]; // the after summary's specs, in order; none without them
+  files: ComparisonFile[];
+  globs: ComparisonGlob[];
 }
 
 const share = (count: number, of: number) => (of === 0 ? 0 : count / of);
@@ -650,7 +641,6 @@ function side(summary: Summary): ComparisonSide {
   };
 }
 
-/** Before → after over each summary's combined section. */
 export function compare(before: Summary, after: Summary): Comparison {
   const beforeRows = new Map(before.combined.tables.files.map((row) => [row.path, row]));
   const afterRows = new Map(after.combined.tables.files.map((row) => [row.path, row]));

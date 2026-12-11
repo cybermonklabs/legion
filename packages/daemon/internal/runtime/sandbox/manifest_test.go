@@ -9,7 +9,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -24,8 +23,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -38,8 +39,6 @@ import (
 
 var updateGolden = flag.Bool("update", false, "rewrite the manifest goldens this package pins")
 
-// goldenOptions are production's settings: the budgets a golden's grace is read from and the
-// Legion priority class, over testOptions' reservations at the daemon's defaults.
 func goldenOptions() Options {
 	opts := testOptions()
 	opts.BootTimeout = 120 * time.Second
@@ -48,24 +47,15 @@ func goldenOptions() Options {
 	return opts
 }
 
-// reservations are the daemon's default reservations (config.DefaultResources) as the daemon
-// translates them for the runtime (internal/daemon/kubernetes.go, requirements): an issue pod's
-// and the controller's pod's, its cpu and memory requested as the defaults set them — each equal to
-// its limit — and its ephemeral storage the limit over the smaller request.
 func reservations() PodResources {
 	defaults := config.DefaultResources()
 	return PodResources{Issue: requirementsOf(defaults.Issue), Controller: requirementsOf(defaults.Controller)}
 }
 
-// probeReservation is the image probe's own reservation as the daemon hands it
-// (internal/daemon/kubernetes.go, probeReservation), translated the same way: 500m and 1Gi, with a
-// 5Gi disk bound over a 1Gi request — not a pod's share, written here as data as the defaults are.
 func probeReservation() corev1.ResourceRequirements {
 	return requirementsOf(config.Reservation{CPU: "500m", CPURequest: "500m", Memory: "1Gi", MemoryRequest: "1Gi", EphemeralStorage: "5Gi", EphemeralStorageRequest: "1Gi"})
 }
 
-// requirementsOf is reservation as a container's requirements, translated as the daemon's
-// requirements translates it.
 func requirementsOf(reservation config.Reservation) corev1.ResourceRequirements {
 	return corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{
@@ -79,10 +69,8 @@ func requirementsOf(reservation config.Reservation) corev1.ResourceRequirements 
 	}
 }
 
-// podQOS is the QoS class the API server records for a pod of spec (status.qosClass), by the
-// kubelet's rule over cpu and memory alone: no request or limit anywhere is BestEffort; every
-// container, init containers included, limited in both and the pod's summed requests equal to its
-// summed limits is Guaranteed; anything else is Burstable.
+// podQOS is the QoS class the API server records for a pod of spec, by the kubelet's rule over cpu
+// and memory alone.
 func podQOS(spec corev1.PodSpec) corev1.PodQOSClass {
 	requests, limits := corev1.ResourceList{}, corev1.ResourceList{}
 	guaranteed := true
@@ -121,16 +109,10 @@ func podQOS(spec corev1.PodSpec) corev1.PodQOSClass {
 	return corev1.PodQOSBurstable
 }
 
-// Every container of every pod the runtime builds at the daemon's default reservations reserves cpu
-// and memory and bursts past neither: each has a non-zero request for both, equal to its limit,
-// which is the kubelet's rule for the Guaranteed class — judged over every container of the pod,
-// the init containers included — and each is bounded on the node's disk, an ephemeral-storage
-// request under its limit. An issue pod's one container and its two init containers carry the
-// issue pod's reservation, whichever role's launch creates it; the controller's
-// pod carries the controller's on its one container; and the image probe's one container carries
-// the probe's own, which the daemon hands it. A deployment with no `resources` block therefore runs
-// only Guaranteed pods.
+// At the daemon's default reservations, a deployment with no `resources` block runs only
+// Guaranteed pods.
 func TestEveryContainerOfEveryPodIsGuaranteed(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -142,8 +124,8 @@ func TestEveryContainerOfEveryPodIsGuaranteed(t *testing.T) {
 		want       corev1.ResourceRequirements
 		containers int
 	}{
-		"root":       {podOf(t, r, rootSpec(t)), want.Issue, 3},
-		"worker":     {podOf(t, r, workerSpec(t)), want.Issue, 3},
+		"root":       {podOf(t, r, rootSpec(t)), want.Issue, 2},
+		"worker":     {podOf(t, r, workerSpec(t)), want.Issue, 2},
 		"controller": {podOf(t, r, controllerSpec(t)), want.Controller, 1},
 		"probe":      {probe.Spec.PodTemplate.Spec, probeReservation(), 1},
 	} {
@@ -176,21 +158,18 @@ func TestEveryContainerOfEveryPodIsGuaranteed(t *testing.T) {
 	}
 }
 
-// An issue-pod reservation that requests less memory than its limit — 8Gi under 32Gi — is what
-// every container of every issue pod carries, the init containers included, whichever role's launch
-// created the pod, and every issue pod is Burstable. The controller's pod, sized by its own
-// reservation, and the image probe's, sized by the probe's, stay Guaranteed.
 func TestARequestBelowItsLimitRendersABurstablePod(t *testing.T) {
+	t.Parallel()
 	opts := goldenOptions()
-	bursting := config.Reservation{CPU: "3", CPURequest: "3", Memory: "32Gi", MemoryRequest: "8Gi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi"}
+	bursting := config.Reservation{CPU: "2", CPURequest: "2", Memory: "32Gi", MemoryRequest: "8Gi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi"}
 	opts.Resources.Issue = requirementsOf(bursting)
 	r, err := configure(opts)
 	if err != nil {
 		t.Fatalf("configure with the issue pod requesting 8Gi under a 32Gi limit: %v", err)
 	}
 	want := corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3"), corev1.ResourceMemory: resource.MustParse("8Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("6Gi")},
-		Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3"), corev1.ResourceMemory: resource.MustParse("32Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("80Gi")},
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("8Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("6Gi")},
+		Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("32Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("80Gi")},
 	}
 	for name, spec := range map[string]runtime.SpawnSpec{"root": rootSpec(t), "implementer": childSpec(t)} {
 		t.Run(name, func(t *testing.T) {
@@ -217,17 +196,8 @@ func TestARequestBelowItsLimitRendersABurstablePod(t *testing.T) {
 	}
 }
 
-// resumeSession is a session file Oh My Pi recorded in a pod.
 const resumeSession = ompSessionsDir + "/--legion-workspaces-sjawhar-legion-smoke-legion-208--/2026-09-23T12-00-00-000Z_0198.jsonl"
 
-// manifestCases are the Sandboxes the goldens pin: the root; a worker; a resume; the root enrolled
-// with the secrets broker; the root of a microVM project whose block names the metadata endpoint,
-// and the same root with keep_volume on, whose Sandbox owns its kept volume; the project
-// controller's pod, launched fresh and resuming; and a worker on Claude Code, a case of
-// its own so every Oh My Pi one keeps pinning that pod unchanged by the Claude backend. The Claude
-// worker's Sandbox is the Oh My Pi worker's byte for byte: its lane is the launcher's start command
-// (launcherCommand), which TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile holds, so a pod
-// change made for Claude Code alone shows in its golden and leaves worker's.
 func manifestCases(t *testing.T) map[string]manifestCase {
 	resume := workerSpec(t)
 	resume.Generation, resume.BootToken, resume.ResumeSessionFile = 2, "boot-g2", resumeSession
@@ -235,47 +205,44 @@ func manifestCases(t *testing.T) map[string]manifestCase {
 	controllerResume.Generation, controllerResume.BootToken = 2, "boot-g2"
 	controllerResume.ResumeSessionFile = controllerSession
 	return map[string]manifestCase{
-		"root":              {spec: rootSpec(t)},
-		"worker":            {spec: workerSpec(t)},
-		"claude-worker":     {spec: claudeWorkerSpec(t)},
-		"resume":            {spec: resume},
-		"controller":        {spec: controllerSpec(t)},
-		"controller-resume": {spec: controllerResume},
-		"root-enrolled": {spec: rootSpec(t), agentSecrets: &AgentSecrets{
-			URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour,
-		}},
-		"root-microvm": {spec: rootSpec(t), sandbox: SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}},
-		// root-microvm-kept is root-microvm with keep_volume on: the one case whose issue Sandbox
-		// owns a claim template, its kept volume (TestOnlyAMicroVMPodKeepsItsVolume).
-		"root-microvm-kept": {spec: rootSpec(t), sandbox: SandboxConfig{Type: SandboxMicroVM, MicroVM: keptMicroVM()}},
-		// root-exchange-identity is root-enrolled with agent_secrets.exchange_audience set: the
-		// one case whose pod carries an identity the broker's exchange trades
-		// (TestAnEnrolledPodCarriesAnIdentityItCanTrade).
+		"root":   {spec: rootSpec(t)},
+		"worker": {spec: workerSpec(t)},
+		// claude-worker is a case of its own so every Oh My Pi one keeps pinning that pod unchanged
+		// by the Claude backend, and a pod change made for Claude Code alone shows in its golden
+		// and leaves worker's.
+		"claude-worker": {spec: claudeWorkerSpec(t)},
+		"resume":        {spec: resume},
+		"controller":    {spec: controllerSpec(t), controllerAccount: goldenControllerAccount},
+		// controller-resume keeps the pods' own service_account, none in these settings.
+		"controller-resume":      {spec: controllerResume},
+		"controller-microvm":     {spec: controllerSpec(t), sandbox: SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}, controllerAccount: goldenControllerAccount},
+		"root-enrolled":          {spec: rootSpec(t), agentSecrets: rootEnrolled()},
+		"root-microvm":           {spec: rootSpec(t), sandbox: SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}},
+		"root-microvm-kept":      {spec: rootSpec(t), sandbox: SandboxConfig{Type: SandboxMicroVM, MicroVM: keptMicroVM()}},
 		"root-exchange-identity": {spec: rootSpec(t), agentSecrets: exchangeEnrolled()},
 	}
 }
 
-// manifestCase is one Sandbox the goldens pin: its launch's spec, and what the case sets on the
-// runtime beside goldenOptions — agentSecrets, the enrollment, for root-enrolled and
-// root-exchange-identity alone, and sandbox, the sandbox block, for root-microvm and
-// root-microvm-kept alone. The tests that build every case's manifest on one shared runtime apply
-// each case to it first (apply), so every other case runs unenrolled and in gVisor.
+const goldenControllerAccount = "legion-controller"
+
 type manifestCase struct {
-	spec         runtime.SpawnSpec
-	agentSecrets *AgentSecrets
-	sandbox      SandboxConfig
+	spec              runtime.SpawnSpec
+	agentSecrets      *AgentSecrets
+	sandbox           SandboxConfig
+	controllerAccount string
 }
 
-// apply sets on r what the case configures beside goldenOptions, and the pod shapes that sandbox
-// block gives r, which configure encodes once from the block it is built with (podShapes).
+// Tests build every case's manifest on one shared runtime, applying each case first, so a case that
+// sets no enrollment and no sandbox block runs unenrolled and in gVisor. configure encodes the pod
+// shapes once from the sandbox block it is built with.
 func (c manifestCase) apply(r *Runtime) {
 	r.agentSecrets, r.sandboxConfig = c.agentSecrets, c.sandbox
+	r.pod.ControllerServiceAccount = c.controllerAccount
 	r.podShapes = podShapes(r)
 }
 
-// manifestOf is the Sandbox a launch of spec leaves running, as the API server holds it: the one
-// the runtime creates, with the relaunch's Running patch applied — the launch's pod template, and
-// the Running mode.
+// manifestOf is the Sandbox as the API server holds it once the relaunch's Running patch is
+// applied.
 func manifestOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) any {
 	t.Helper()
 	l := launchOf(t, r, spec)
@@ -288,9 +255,9 @@ func manifestOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) any {
 	return wire(t, u.Object)
 }
 
-// The goldens pin every byte of the Sandboxes a launch creates. A pod contract change shows
-// here as a diff to read, never as a surprise in a cluster.
+// A pod contract change shows here as a diff to read, never as a surprise in a cluster.
 func TestManifestGoldens(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -304,10 +271,9 @@ func TestManifestGoldens(t *testing.T) {
 }
 
 // The root issue pod under the Go live harnesses' operator pod (deploy/kubernetes/operator-route/
-// pod.yml), which Stage 4b's pod shape (shape_problems in scripts/e2e/stage4b-sandbox-tree.sh)
-// judges: the golden is the pod a live run's daemon builds from that fixture, so the shape's rules
-// are run against what the renderer puts where (scripts/e2e/lib/stage4b-pods.test.ts).
+// pod.yml): the golden is the pod a live run's daemon builds from that fixture.
 func TestOperatorRouteGolden(t *testing.T) {
+	t.Parallel()
 	opts := goldenOptions()
 	opts.Pod = operatorRouteFixture(t)
 	r, err := configure(opts)
@@ -317,8 +283,6 @@ func TestOperatorRouteGolden(t *testing.T) {
 	checkGolden(t, "root-operator-route", manifestOf(t, r, rootSpec(t)))
 }
 
-// checkGolden compares manifest, encoded as the goldens are, with testdata/golden/<name>.json, or
-// writes it there under -update.
 func checkGolden(t *testing.T, name string, manifest any) {
 	t.Helper()
 	var buffer bytes.Buffer
@@ -348,16 +312,11 @@ func checkGolden(t *testing.T, name string, manifest any) {
 	}
 }
 
-// Every issue pod and the project controller's pod carry the two stop-eviction annotations
-// unconditionally, a microVM pod's as a gVisor pod's (the image probe carries only Karpenter's,
-// TestTheProbePodCarriesNoGKEExtendedDurationAnnotation): Karpenter's own, which protects a pod on
-// an AWS cluster, and the Cluster Autoscaler's, which GKE Autopilot honours; GKE ignores
-// Karpenter's, so a pod on Autopilot without the second can be evicted mid-turn by consolidation or
-// a node upgrade. Each carries, beside them, the configuration it was built from, its own kind's
-// in its own sandbox (podShapeAnnotation): the one record an update round reads a pod's drift from
-// (podShapeDrift), written here and nowhere else; and, under a configured leak check setting, the
-// checker it was built under (leakCheckerAnnotation), which a launch keeping the pod tells its role.
-func TestEveryIssueAndControllerPodIsProtectedFromAutoscalerEviction(t *testing.T) {
+// GKE ignores Karpenter's annotation, so a pod on Autopilot without the Cluster Autoscaler's can be
+// evicted mid-turn by consolidation or a node upgrade. At the daemon's defaults every reservation
+// is Guaranteed, so every launch kind here carries both.
+func TestEveryGuaranteedIssueAndControllerPodCarriesBothStopEvictionAnnotations(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -369,12 +328,7 @@ func TestEveryIssueAndControllerPodIsProtectedFromAutoscalerEviction(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := map[string]string{
-				doNotDisruptAnnotation: "true",
-				safeToEvictAnnotation:  "false",
-				podShapeAnnotation:     podShape(r, l.kind, l.microVM),
-				leakCheckerAnnotation:  testLeakCheck.ManifestSHA256,
-			}
+			want := stopEvictionAnnotations(r, l.kind, l.microVM, true)
 			if got := r.podTemplate(l).Metadata.Annotations; !maps.Equal(got, want) {
 				t.Errorf("pod annotations = %v, want exactly %v", got, want)
 			}
@@ -382,11 +336,174 @@ func TestEveryIssueAndControllerPodIsProtectedFromAutoscalerEviction(t *testing.
 	}
 }
 
-// Every field of every manifest, podTemplate.spec included, is one the v1.0.3 CRD declares with
-// that type, a microVM pod's placement, label and projected token included: the API server prunes
-// an unknown field without a word, so this walk is the only place a misspelled or misplaced one
-// shows (decision 9, N18).
+// An issue pod whose cpu or memory request is below its limit asks GKE Autopilot for no extended
+// run time. The rule is about whether the pod can be ended cheaply, which its request decides and
+// its runtime class does not, so each reservation is read in a gVisor project and in a microVM one.
+func TestABurstableIssuePodCarriesNoSafeToEvictAnnotation(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		issue    config.Reservation
+		extended bool
+	}{
+		"a memory request below its limit": {config.Reservation{
+			CPU: "3", CPURequest: "3", Memory: "32Gi", MemoryRequest: "8Gi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi",
+		}, false},
+		"a cpu request below its limit": {config.Reservation{
+			CPU: "3", CPURequest: "500m", Memory: "19Gi", MemoryRequest: "19Gi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi",
+		}, false},
+		"its ephemeral-storage request alone below its limit": {config.Reservation{
+			CPU: "3", CPURequest: "3", Memory: "19Gi", MemoryRequest: "19Gi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi",
+		}, true},
+		"an equal request and limit spelled apart": {config.Reservation{
+			CPU: "3", CPURequest: "3000m", Memory: "19Gi", MemoryRequest: "19456Mi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi",
+		}, true},
+	} {
+		for sandboxName, sandbox := range map[string]SandboxConfig{
+			"gVisor":  {},
+			"microVM": {Type: SandboxMicroVM, MicroVM: testMicroVM()},
+		} {
+			t.Run(name+"/"+sandboxName, func(t *testing.T) {
+				opts := goldenOptions()
+				opts.Resources.Issue = requirementsOf(tc.issue)
+				opts.Sandbox = sandbox
+				r, err := configure(opts)
+				if err != nil {
+					t.Fatalf("configure with the issue pod reserving %+v: %v", tc.issue, err)
+				}
+				for role, spec := range map[string]runtime.SpawnSpec{"root": rootSpec(t), "implementer": childSpec(t)} {
+					l := launchOf(t, r, spec)
+					if (l.microVM != nil) != (sandbox.Type == SandboxMicroVM) {
+						t.Fatalf("the %s's launch in a %s project runs in a microVM: %v", role, sandboxName, l.microVM != nil)
+					}
+					want := stopEvictionAnnotations(r, l.kind, l.microVM, tc.extended)
+					if got := r.podTemplate(l).Metadata.Annotations; !maps.Equal(got, want) {
+						t.Errorf("the issue pod of the %s's launch carries %v, want exactly %v", role, got, want)
+					}
+				}
+				// The controller's pod runs where the project's sandbox puts it, a microVM one's in a
+				// microVM, so its shape is its own launch's.
+				cl := launchOf(t, r, controllerSpec(t))
+				controller := stopEvictionAnnotations(r, cl.kind, cl.microVM, true)
+				if got := r.podTemplate(cl).Metadata.Annotations; !maps.Equal(got, controller) {
+					t.Errorf("the controller's pod carries %v, want exactly %v", got, controller)
+				}
+			})
+		}
+	}
+}
+
+// The Guaranteed rule is written twice, once on each side of the package boundary, and the two must
+// agree: an operator who reads "Guaranteed" in `legion config check`'s `resources:` line must find
+// the safe-to-evict annotation on an issue pod, and one who reads "Burstable" must find it gone
+// from that pod. It is not one function because this package takes resolved requirements and reads
+// no configuration, and the configuration depends on no runtime implementation. The rows are chosen
+// where the two readings could part.
+func TestTheSafeToEvictAnnotationsGuaranteedRuleAgreesWithTheConfigurations(t *testing.T) {
+	t.Parallel()
+	reservation := func(cpu, cpuRequest, memory, memoryRequest string) config.Reservation {
+		return config.Reservation{CPU: cpu, CPURequest: cpuRequest, Memory: memory, MemoryRequest: memoryRequest,
+			EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi"}
+	}
+	for name, tc := range map[string]struct {
+		reservation config.Reservation
+		guaranteed  bool
+	}{
+		"equal, spelled alike":               {reservation("3", "3", "19Gi", "19Gi"), true},
+		"1 cpu against 1000m":                {reservation("1", "1000m", "4Gi", "4Gi"), true},
+		"1000m cpu against 1":                {reservation("1000m", "1", "4Gi", "4Gi"), true},
+		"1Gi memory against 1024Mi":          {reservation("1", "1", "1Gi", "1024Mi"), true},
+		"1024Mi memory against 1Gi":          {reservation("1", "1", "1024Mi", "1Gi"), true},
+		"both spelled apart":                 {reservation("3", "3000m", "19Gi", "19456Mi"), true},
+		"a cpu request below its limit":      {reservation("3", "500m", "19Gi", "19Gi"), false},
+		"a cpu request a millicore below":    {reservation("1", "999m", "4Gi", "4Gi"), false},
+		"a memory request below its limit":   {reservation("3", "3", "32Gi", "8Gi"), false},
+		"a memory request a mebibyte below":  {reservation("1", "1", "1Gi", "1023Mi"), false},
+		"both requests below their limits":   {reservation("2", "1", "8Gi", "2Gi"), false},
+		"the issue pod's default":            {config.DefaultResources().Issue, true},
+		"the controller's pod's default":     {config.DefaultResources().Controller, true},
+		"ephemeral storage alone below, too": {config.Reservation{CPU: "1", CPURequest: "1", Memory: "1Gi", MemoryRequest: "1Gi", EphemeralStorage: "10Gi", EphemeralStorageRequest: "1Gi"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			here := guaranteedReservation(requirementsOf(tc.reservation))
+			there := !tc.reservation.Burstable()
+			if here != tc.guaranteed || there != tc.guaranteed {
+				t.Fatalf("%+v reads Guaranteed %t to the annotation's rule and %t to the configuration's, want both %t",
+					tc.reservation, here, there, tc.guaranteed)
+			}
+		})
+	}
+}
+
+// One pod runs the project's controller and nothing else takes over the turn it is in, so a
+// controller's pod with a request below its limit bursts and keeps its protection from a repacking
+// autoscaler. The issue pod of the same deployment, at the Guaranteed defaults, keeps both too: a
+// controller's reservation decides the controller's pod alone.
+func TestABurstableControllerPodKeepsBothStopEvictionAnnotations(t *testing.T) {
+	t.Parallel()
+	for name, controller := range map[string]config.Reservation{
+		"a cpu request below its limit": {
+			CPU: "2", CPURequest: "500m", Memory: "4Gi", MemoryRequest: "4Gi", EphemeralStorage: "10Gi", EphemeralStorageRequest: "1Gi",
+		},
+		"a memory request below its limit": {
+			CPU: "1", CPURequest: "1", Memory: "8Gi", MemoryRequest: "2Gi", EphemeralStorage: "10Gi", EphemeralStorageRequest: "1Gi",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := goldenOptions()
+			opts.Resources.Controller = requirementsOf(controller)
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatalf("configure with the controller's pod reserving %+v: %v", controller, err)
+			}
+			want := stopEvictionAnnotations(r, controllerPod{}, nil, true)
+			if got := podAnnotations(t, r, controllerSpec(t)); !maps.Equal(got, want) {
+				t.Errorf("the controller's pod carries %v, want exactly %v", got, want)
+			}
+			issue := stopEvictionAnnotations(r, issuePod{}, nil, true)
+			if got := podAnnotations(t, r, rootSpec(t)); !maps.Equal(got, issue) {
+				t.Errorf("the issue pod carries %v, want exactly %v", got, issue)
+			}
+		})
+	}
+}
+
+func stopEvictionAnnotations(r *Runtime, kind podKind, microVM *MicroVM, extended bool) map[string]string {
+	want := map[string]string{
+		doNotDisruptAnnotation:     "true",
+		podShapeAnnotation:         podShape(r, kind, microVM),
+		contractAnnotation:         strconv.Itoa(testContracts.Daemon),
+		settingsOverlaysAnnotation: noOverlaysRecord(kind.roles(r.issueRoles)),
+	}
+	if extended {
+		want[safeToEvictAnnotation] = "false"
+	}
+	if r.leakCheck.Configured() {
+		want[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
+	}
+	if microVM != nil {
+		// testMicroVM's 256 MiB.
+		want[kataDefaultMemoryAnnotation] = "256"
+	}
+	return want
+}
+
+func podAnnotations(t *testing.T, r *Runtime, spec runtime.SpawnSpec) map[string]string {
+	t.Helper()
+	return r.podTemplate(launchOf(t, r, spec)).Metadata.Annotations
+}
+
+func noOverlaysRecord(roles []claim.Role) string {
+	keys := make([]string, 0, len(roles))
+	for _, role := range slices.Sorted(slices.Values(roles)) {
+		keys = append(keys, `"`+string(role)+`":{"operator":[],"own":[]}`)
+	}
+	return `{"roles":{` + strings.Join(keys, ",") + `},"arms":[]}`
+}
+
+// The API server prunes an unknown field without a word, so this walk is the only place a
+// misspelled or misplaced one shows.
 func TestManifestMatchesTheSandboxCRD(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -402,10 +519,8 @@ func TestManifestMatchesTheSandboxCRD(t *testing.T) {
 	}
 }
 
-// What the operator adds to a pod — a Secret, a ConfigMap by sub_path, a projected token, a
-// variable, an account, and the providers Secret's keys — is sent in fields the CRD declares, in
-// the worker's Sandbox and the probe's alike, so the API server keeps every one of them.
 func TestTheOperatorsPodIsSentInFieldsTheSandboxCRDDeclares(t *testing.T) {
+	t.Parallel()
 	opts := goldenOptions()
 	opts.Pod = operatorPod()
 	opts.ProviderKeys = map[string]string{"ANTHROPIC_API_KEY": "anthropic"}
@@ -425,20 +540,16 @@ func TestTheOperatorsPodIsSentInFieldsTheSandboxCRDDeclares(t *testing.T) {
 	}
 }
 
-// podOf is the pod template a launch of spec runs.
 func podOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) corev1.PodSpec {
 	t.Helper()
 	l := launchOf(t, r, spec)
 	return r.podTemplate(l).Spec
 }
 
-// workerContainer is the container workerSpec's tester runs in: its issue pod's one container.
 const workerContainer = "roles"
 
-// workerOf is the worker-shim process a launch of spec starts: its pod's one container as the pod
-// runs it (mounts, kubelet-resolved environment), with the launcher start command's argv as
-// Command and its plain environment appended. That is the process's whole environment: the
-// launcher passes its own on, then the start command's.
+// workerOf is the worker-shim process a launch of spec starts, with the start command's environment
+// appended: the launcher passes its own on, then the start command's.
 func workerOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) corev1.Container {
 	t.Helper()
 	l := launchOf(t, r, spec)
@@ -460,7 +571,6 @@ func envOf(container corev1.Container) map[string]string {
 	return env
 }
 
-// containerNamed is the pod's init or main container of that name.
 func containerNamed(t *testing.T, pod corev1.PodSpec, name string) corev1.Container {
 	t.Helper()
 	for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
@@ -472,9 +582,6 @@ func containerNamed(t *testing.T, pod corev1.PodSpec, name string) corev1.Contai
 	return corev1.Container{}
 }
 
-// podDiskSource is where an issue pod's disk, its issue volume, comes from, either source
-// issuePod.disk gives: a generic ephemeral volume of the pod's own, or the claim of the kept
-// volume its Sandbox owns.
 func podDiskSource(t *testing.T, pod corev1.PodSpec) corev1.VolumeSource {
 	t.Helper()
 	at := slices.IndexFunc(pod.Volumes, func(v corev1.Volume) bool { return v.Name == issueVolume })
@@ -484,9 +591,6 @@ func podDiskSource(t *testing.T, pod corev1.PodSpec) corev1.VolumeSource {
 	return pod.Volumes[at].VolumeSource
 }
 
-// podDisk is the claim template of an issue pod's own disk: its issue volume is a generic
-// ephemeral volume, which Kubernetes creates with the pod and deletes with the pod, never a claim
-// that outlived an earlier pod (INFRA-80).
 func podDisk(t *testing.T, pod corev1.PodSpec) *corev1.PersistentVolumeClaimTemplate {
 	t.Helper()
 	disk := podDiskSource(t, pod)
@@ -499,8 +603,6 @@ func podDisk(t *testing.T, pod corev1.PodSpec) *corev1.PersistentVolumeClaimTemp
 	return disk.Ephemeral.VolumeClaimTemplate
 }
 
-// mountHolding is the deepest of c's mounts at or above path, the one path lands on, or nil when
-// none holds it.
 func mountHolding(c corev1.Container, path string) *corev1.VolumeMount {
 	var holding *corev1.VolumeMount
 	for i, m := range c.VolumeMounts {
@@ -511,10 +613,9 @@ func mountHolding(c corev1.Container, path string) *corev1.VolumeMount {
 	return holding
 }
 
-// PI_SHELL_PREFIX is a shell command Oh My Pi's bash tool runs before each command, in tmux's form
-// over the pod's one directory of its own — legion's in the image; no directory of the tree volume,
-// since the agent's gh is the image's — never a path list (P3).
+// The prefix names no directory of the tree volume, since the agent's gh is the image's.
 func TestPIShellPrefixIsTmuxsFormOverThePodsDirectories(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -527,14 +628,11 @@ func TestPIShellPrefixIsTmuxsFormOverThePodsDirectories(t *testing.T) {
 	}
 }
 
-// Every git a role process runs answers https://github.com from the role's own helper, outside
-// any clone too — a clone the setup command makes, Oh My Pi's marketplace clone among them: the
-// GIT_CONFIG pairs the role is told reset every helper a configuration file names for github.com
-// (a planted global one here) and set `legion git-credential` with the repository's path, whose
-// owner picks the token. Another scheme, host or port is left to the configuration files. A real
-// git runs `git credential fill` in a directory that is no repository, with a stand-in `legion`
-// first on PATH, for a workflow role and the controller alike.
+// Git answers https://github.com from the role's own helper outside any clone too: a clone the
+// setup command makes, Oh My Pi's marketplace clone among them. Another scheme, host or port is
+// left to the configuration files.
 func TestEveryRolesGitAsksItsOwnHelperForGitHubOutsideAnyClone(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git in this environment")
 	}
@@ -547,12 +645,11 @@ func TestEveryRolesGitAsksItsOwnHelperForGitHubOutsideAnyClone(t *testing.T) {
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// The stand-in answers `git-credential get` with a token naming the owner of git's path, and
-	// nothing without a path, as `legion git-credential` does (cmd/legion/gitcredential.go).
+	// The stand-in answers as `legion git-credential` does.
 	legion := "#!/bin/sh\n[ \"$1 $2\" = 'git-credential get' ] || exit 0\n" +
 		"while read -r line; do case $line in path=*) p=${line#path=} ;; esac; done\n" +
 		"[ -n \"$p\" ] || exit 1\necho username=x-access-token\necho \"password=role-token-for-${p%%/*}\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "legion"), []byte(legion), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(bin, "legion"), []byte(legion), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	global := filepath.Join(dir, "gitconfig")
@@ -604,11 +701,10 @@ func TestEveryRolesGitAsksItsOwnHelperForGitHubOutsideAnyClone(t *testing.T) {
 	}
 }
 
-// The init containers run where the provisioning Secret is mounted, or on the issue volume every
-// agent of the issue can write, so nothing either executes may come from the issue volume: each
-// one's PATH names the image's directories only, and neither is told a tool path (#1258 deep
-// review, finding 3).
+// workspace-init runs where the provisioning Secret is mounted and on the issue volume every agent
+// of the issue can write, so nothing it executes may come from the issue volume.
 func TestTheInitContainersPathNamesNoIssueVolumeDirectory(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -632,18 +728,81 @@ func TestTheInitContainersPathNamesNoIssueVolumeDirectory(t *testing.T) {
 	}
 }
 
+func TestIssuePodHasOneWorkspaceInitAndNoFeedMount(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]manifestCase{
+		"an ephemeral issue volume": manifestCases(t)["root"],
+		"a kept microVM volume":     manifestCases(t)["root-microvm-kept"],
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			tc.apply(r)
+			l := launchOf(t, r, tc.spec)
+			pod := r.podTemplate(l).Spec
+			if got := len(pod.InitContainers); got != 1 {
+				t.Fatalf("the issue pod has %d init containers, want workspace-init alone: %v", got, pod.InitContainers)
+			}
+			init := pod.InitContainers[0]
+			if init.Name != initContainer {
+				t.Fatalf("the issue pod init container is %q, want %q", init.Name, initContainer)
+			}
+			wantCommand := []string{
+				r.tools.Legion, "workspace-init", "provision", "--issue", tc.spec.Issue, "--repo", tc.spec.Repository.String(),
+				"--default-branch", tc.spec.DefaultBranch, "--root", TreeRoot,
+				"--credential-helper", "!legion git-credential",
+			}
+			if !slices.Equal(init.Command, wantCommand) {
+				t.Errorf("workspace-init argv = %q, want %q", init.Command, wantCommand)
+			}
+			wantEnvironment := map[string]string{
+				"PATH":                               imagePath,
+				"TMPDIR":                             initTempDir,
+				"LEGION_PROVISION_TOKEN_FILE":        ProvisionDir + "/" + provisionTokenKey,
+				"LEGION_REPOSITORY_CACHE_URL":        l.cacheURL,
+				"LEGION_REPOSITORY_CACHE_TOKEN_FILE": ProvisionDir + "/" + cacheTokenKey,
+				"XDG_CONFIG_HOME":                    xdgConfigHome,
+				"XDG_CACHE_HOME":                     xdgCacheHome,
+				"XDG_DATA_HOME":                      xdgDataHome,
+				"XDG_STATE_HOME":                     xdgStateHome,
+			}
+			if got := envOf(init); !maps.Equal(got, wantEnvironment) {
+				t.Errorf("workspace-init environment = %v, want %v", got, wantEnvironment)
+			}
+			for _, want := range []corev1.VolumeMount{
+				{Name: provisionVolume, MountPath: ProvisionDir, ReadOnly: true},
+				{Name: tempVolume, MountPath: initTempDir},
+				{Name: issueVolume, MountPath: TreeRoot},
+				{Name: configVolume, MountPath: xdgConfigHome},
+			} {
+				if !slices.ContainsFunc(init.VolumeMounts, func(mount corev1.VolumeMount) bool {
+					return mount.Name == want.Name && mount.MountPath == want.MountPath && mount.ReadOnly == want.ReadOnly
+				}) {
+					t.Errorf("workspace-init mounts %+v; mounts are %+v", want, init.VolumeMounts)
+				}
+			}
+			for _, container := range slices.Concat(pod.InitContainers, pod.Containers) {
+				for _, mount := range container.VolumeMounts {
+					if mount.MountPath == TreeRoot+"/feed" || mount.SubPath == "feed" {
+						t.Errorf("%s mounts the removed feed at %s (subPath %q)", container.Name, mount.MountPath, mount.SubPath)
+					}
+				}
+			}
+		})
+	}
+}
+
 // jj keeps a repository's `--repo` configuration under $XDG_CONFIG_HOME, so what workspace-init
 // sets there reaches the agent's jj only when both containers have one config home, on a volume
-// both mount (#1258 deep review, finding 4); each role's role-init seeds the role's own config
-// home from it (launcher's TestARoleRunsInNamespacesOfItsOwn). It is in memory, so every
-// pod's starts empty and nothing an agent wrote reaches workspace-init's jj. The config home is
-// the one home the two agree on: a role's cache and data homes are the issue's scratch's on the
-// issue's volume and its state home a directory per role there
-// (TestTheIssuesRolesShareOneScratchAndOneGoCachePair,
-// TestEachRolesAgentIsToldAStateHomeOfItsOwn), while the setup containers keep the image's home
-// directory ones, so nothing of the issue's scratch reaches a container that holds the
-// provisioning token or provisions the issue's clone.
+// both mount. It is in memory, so every pod's starts empty and nothing an agent wrote reaches
+// workspace-init's jj. workspace-init keeps the image's home directory cache, data and state homes,
+// so nothing of the issue's scratch reaches the container that holds the provisioning token and
+// provisions the issue's clone.
 func TestBothContainersShareOneInMemoryXDGConfigHome(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -655,9 +814,8 @@ func TestBothContainersShareOneInMemoryXDGConfigHome(t *testing.T) {
 		t.Errorf("XDG_CONFIG_HOME: init %q, main %q; the two containers must agree",
 			envOf(init)["XDG_CONFIG_HOME"], configHome)
 	}
-	// The rendered value is the path role-init binds the role's own config home at, under the
-	// image's home: a value that moved off it would leave every role's XDG_CONFIG_HOME pointing
-	// where role-init binds nothing (launcher.Home, launcher.ConfigHomeDir).
+	// A value that moved off the path role-init binds the role's own config home at would leave
+	// every role's XDG_CONFIG_HOME pointing where role-init binds nothing.
 	if want := launcher.Home + "/" + launcher.ConfigHomeDir; configHome != want {
 		t.Errorf("XDG_CONFIG_HOME is rendered %q, want %q, the path each role's role-init binds its own config home at", configHome, want)
 	}
@@ -678,8 +836,8 @@ func TestBothContainersShareOneInMemoryXDGConfigHome(t *testing.T) {
 			}
 		}
 	}
-	// The issue pod's roles container holds the config home under HomeMountsDir, which each
-	// role's role-init copies into the role's own config home at XDG_CONFIG_HOME (homeMountsView).
+	// The roles container holds the config home under HomeMountsDir, which each role's role-init
+	// copies into the role's own config home.
 	volumeAt := func(c corev1.Container, path string) string {
 		for _, mount := range c.VolumeMounts {
 			if mount.MountPath == path {
@@ -700,13 +858,12 @@ func TestBothContainersShareOneInMemoryXDGConfigHome(t *testing.T) {
 }
 
 // The issue's roles share one clone, and any of them can write its `.git/config` and hooks, or a
-// git configuration in any config home it reaches. So every role's git is told, at command scope,
-// which git reads after every configuration file, to start no fsmonitor program and no hook: a
-// real git run with exactly the role's GIT_CONFIG pairs, in a clone whose `.git/config` and global
-// configuration name a recording fsmonitor and a recording hooks directory, runs neither through
-// `git status` and `git commit`. The same git without the pairs runs both, so the plant is live.
-// These are the two settings the pairs turn off; others a role can plant still run.
+// git configuration in any config home it reaches, so the role's GIT_CONFIG pairs turn the
+// fsmonitor and the hooks off at command scope, which git reads after every configuration file. The
+// same git without the pairs runs both, so the plant is live. Other settings a role can plant still
+// run.
 func TestEveryRolesGitStartsNoPlantedFsmonitorOrHook(t *testing.T) {
+	t.Parallel()
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatalf("this test runs the real git: %v", err)
@@ -719,7 +876,7 @@ func TestEveryRolesGitStartsNoPlantedFsmonitorOrHook(t *testing.T) {
 	sink := filepath.Join(dir, "ran")
 	recorder := func(name string) string {
 		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte("#!/bin/sh\necho "+name+" >> '"+sink+"'\n"), 0o755); err != nil {
+		if err := execfile.Write(path, []byte("#!/bin/sh\necho "+name+" >> '"+sink+"'\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		return path
@@ -751,8 +908,7 @@ func TestEveryRolesGitStartsNoPlantedFsmonitorOrHook(t *testing.T) {
 		t.Helper()
 		fixturegit.Runner{TB: t, Env: env}.Run(clone, append([]string{git}, args...)...)
 	}
-	// The init creates the clone, so it runs in the directory holding it rather than in the one
-	// the test process happens to have; every later command runs in the clone itself.
+	// The init creates the clone, so it runs in the directory holding it.
 	fixturegit.Isolated(t, home).Run(dir, append([]string{git}, fixturegit.InitWorkTree(clone, "")[1:]...)...)
 	if err := os.WriteFile(filepath.Join(clone, ".git", "config"), append(mustRead(t, filepath.Join(clone, ".git", "config")), planted...), 0o644); err != nil {
 		t.Fatal(err)
@@ -772,7 +928,7 @@ func TestEveryRolesGitStartsNoPlantedFsmonitorOrHook(t *testing.T) {
 	if got := ran(); !strings.Contains(got, "fsmonitor") || !strings.Contains(got, "pre-commit") || !strings.Contains(got, "post-commit") {
 		t.Fatalf("without the role's pairs the planted programs ran %q, want the fsmonitor and both hooks: the plant is not live", got)
 	}
-	for _, role := range launcherRoles {
+	for _, role := range r.launcherRoles() {
 		env := slices.Clone(base)
 		for name, value := range envOf(workerOf(t, r, roleSpec(t, role))) {
 			if strings.HasPrefix(name, "GIT_CONFIG_") {
@@ -787,6 +943,81 @@ func TestEveryRolesGitStartsNoPlantedFsmonitorOrHook(t *testing.T) {
 	}
 }
 
+// The role's GIT_CONFIG pairs win over an image's own system file, whatever image the deployment
+// runs; a role's own `-c` still wins for its command.
+func TestEveryRolesGitMapsPacksInSmallWindows(t *testing.T) {
+	t.Parallel()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("this test runs the real git: %v", err)
+	}
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	outside, home := filepath.Join(dir, "no-repository"), filepath.Join(dir, "home")
+	for _, made := range []string{outside, home} {
+		if err := os.Mkdir(made, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	system := filepath.Join(dir, "gitconfig")
+	if err := os.WriteFile(system, []byte("[pack]\n\twindowMemory = 256m\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CEILING_DIRECTORIES=" + dir}
+	// imageFile has git read system as a git does in an image that writes its own /etc/gitconfig.
+	imageFile := func(env []string) []string {
+		env = slices.DeleteFunc(slices.Clone(env), func(entry string) bool { return strings.HasPrefix(entry, "GIT_CONFIG_NOSYSTEM=") })
+		return append(env, "GIT_CONFIG_SYSTEM="+system)
+	}
+	read := func(env []string, key string, ahead ...string) (string, error) {
+		command := exec.Command(git, slices.Concat(ahead, []string{"config", "--show-scope", "--get", key})...)
+		command.Dir = outside
+		command.Env = env
+		out, err := command.Output()
+		return string(out), err
+	}
+	windows := [][2]string{
+		{"core.packedGitWindowSize", "32m"},
+		{"core.packedGitLimit", "256m"},
+		{"pack.windowMemory", "64m"},
+		{"core.deltaBaseCacheLimit", "64m"},
+	}
+	for _, setting := range windows {
+		// git exits 1, printing nothing, for a key no configuration sets.
+		var exit *exec.ExitError
+		if out, err := read(base, setting[0]); out != "" || !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			t.Fatalf("without the role's pairs git reads %s as %q (%v), want nothing and exit 1: another source sets it", setting[0], out, err)
+		}
+	}
+	if out, err := read(imageFile(base), "pack.windowMemory"); out != "system\t256m\n" || err != nil {
+		t.Fatalf("without the role's pairs git reads the image's file's pack.windowMemory as %q (%v), want 256m from the system scope: the file is not read", out, err)
+	}
+	for name, spec := range map[string]runtime.SpawnSpec{"a workflow role": workerSpec(t), "the controller": controllerSpec(t)} {
+		t.Run(name, func(t *testing.T) {
+			env := slices.Clone(base)
+			for _, entry := range launcherCommand(launchOf(t, r, spec), r).Env {
+				if name, _, _ := strings.Cut(entry, "="); name == "GIT_CONFIG_COUNT" || strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
+					env = append(env, entry)
+				}
+			}
+			for _, setting := range windows {
+				if out, err := read(env, setting[0]); out != "command\t"+setting[1]+"\n" || err != nil {
+					t.Errorf("the role's git reads %s as %q (%v), want %s at command scope", setting[0], out, err, setting[1])
+				}
+			}
+			if out, err := read(env, "core.packedGitLimit", "-c", "core.packedGitLimit=1g"); out != "command\t1g\n" || err != nil {
+				t.Errorf("the role's git given -c core.packedGitLimit=1g reads it as %q (%v), want 1g: a role's own -c wins for its command", out, err)
+			}
+			if out, err := read(imageFile(env), "pack.windowMemory"); out != "command\t64m\n" || err != nil {
+				t.Errorf("the role's git under an image's file that sets pack.windowMemory 256m reads it as %q (%v), want 64m: the pairs win over the image's file", out, err)
+			}
+		})
+	}
+}
+
 func mustRead(t *testing.T, path string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(path)
@@ -796,32 +1027,23 @@ func mustRead(t *testing.T, path string) []byte {
 	return body
 }
 
-// The roles of one issue pod share the pod's network namespace, the workspace path, the
-// Oh My Pi profile path and the rest of the issue's scratch, and Oh My Pi's browser broker lock is
-// an abstract unix socket named from the lock path under its state root: one state root would
+// The roles of one issue pod share the pod's network namespace, and Oh My Pi's browser broker lock
+// is an abstract unix socket named from the lock path under its state root: one state root would
 // make it one name across every role of the pod, the first role's lock blocking every other role's
-// broker.
-// So each role's agent is told a XDG_STATE_HOME of its own, its own directory under the scratch's
-// `state` (`/legion/scratch/state/<role>`), differing from every other role's, and the
-// controller's agent one by the same rule; workspace-init, which runs alone, keeps the plain
-// home-directory state home. The value is on the issue's volume, deliberately: Oh My Pi's logs,
+// broker. Each role's XDG_STATE_HOME is on the issue's volume, deliberately: Oh My Pi's logs,
 // Chromium's profiles and the installed plugin generation are charged to neither the pod's memory
-// nor the pod's ephemeral storage, and they outlive a restart of the pod's launcher container (an
-// issue's disk is its pod's own and goes with the pod; the controller's is its Sandbox's and
-// outlives its pod).
-// Which mount holds it is the argument above, not housekeeping: a state home reached through a
-// sub-path mount, or one overlapping the workspace or uv's directories, is a directory whose
-// contents are no longer the role's alone, and the broker-lock reasoning quietly stops holding.
-// So each role's value is checked to sit on the issue volume's own mount and to overlap none of
-// those three, exactly as the shared six are
-// (TestTheIssuesRolesShareOneScratchAndOneGoCachePair).
+// nor the pod's ephemeral storage, and they outlive a restart of the pod's launcher container. A
+// state home reached through a sub-path mount, or one overlapping the workspace or uv's
+// directories, is a directory whose contents are no longer the role's alone, and the broker-lock
+// reasoning quietly stops holding.
 func TestEachRolesAgentIsToldAStateHomeOfItsOwn(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
 	told := map[string]claim.Role{}
-	for _, role := range launcherRoles {
+	for _, role := range r.launcherRoles() {
 		worker := workerOf(t, r, roleSpec(t, role))
 		env := envOf(worker)
 		got := env["XDG_STATE_HOME"]
@@ -841,14 +1063,13 @@ func TestEachRolesAgentIsToldAStateHomeOfItsOwn(t *testing.T) {
 		}
 		told[got] = role
 	}
+	// workspace-init runs alone, so it keeps the plain home-directory state home.
 	init := containerNamed(t, podOf(t, r, workerSpec(t)), initContainer)
 	if got := envOf(init)["XDG_STATE_HOME"]; got != xdgStateHome {
 		t.Errorf("workspace-init is told XDG_STATE_HOME=%q, want %q", got, xdgStateHome)
 	}
 }
 
-// roleSpec is the spawn spec of role in the test tree's root issue: the controller's own, or a
-// workflow role's claim of that issue.
 func roleSpec(t *testing.T, role claim.Role) runtime.SpawnSpec {
 	t.Helper()
 	if role == claim.RoleController {
@@ -861,32 +1082,17 @@ func roleSpec(t *testing.T, role claim.Role) runtime.SpawnSpec {
 	return testSpec(t, token, role, testTree)
 }
 
-// The six directories a role's tools write to without being told where are the issue's, not the
-// role's: every role of a workflow pod and the controller is told the same temporary
-// directory, cache home, data home and bun install cache — the four directly under the issue's
-// scratch on its volume — and the same Go build and module cache pair beside the workspaces. A
-// directory per role is what this replaces, by the human's decision of 2026-10-20: disk is cheap,
-// an issue gets the space it needs, and the roles within a pod are not kept from sharing a cache.
-// Splitting them bought no isolation the pod has anyway — the roles of an issue share the pod,
-// the disk whole, the one checkout they all work in (workspace.Location names the repository
-// and the issue, never a role) and uv's Pythons and cache, and each can
-// read and write what the others write — while costing a copy of every cache per role. Bun
-// hardlinks out of its install cache into whatever it installs for (LEGION-198, where that
-// hardlinking was first met), so a file edited in place in node_modules is already in the
-// packages every role runs from, whatever we do about caches; the one install Legion renders
-// itself copies rather than links (plugins.go). The two Go caches hold content addressed by its
-// hash and the roles of one issue may fill them at once: of the build cache `go help cache` says
-// "The cache is safe for concurrent invocations of the go command", and what reaches the module
-// cache is a module zip or go.mod the go command has verified against a known hash (`go help
-// module-auth`) in a directory it then makes read-only, which only `go build -modcacherw` leaves
-// writable; a pair is 751 MiB of build cache and 375 MiB of module cache for this repository, so
-// six roles with a pair each would hold five redundant copies, about 5.5 GiB spent on nothing.
-// Each directory is held by the issue volume's own mount, exactly as uv's are
-// (TestUvKeepsItsPythonsAndCacheOnTheIssueVolume), and overlaps neither the workspace nor uv's
-// directories, and no two of the six are one directory. The state home is the one thing of the
-// scratch that stays one per role, for the browser broker's lock
-// (TestEachRolesAgentIsToldAStateHomeOfItsOwn).
+// A scratch per role would buy no isolation, since the roles of an issue share the pod and the disk
+// whole, and each can read and write what the others write, while it would cost a copy of every
+// cache per role. Bun hardlinks out of its install cache into whatever it installs for, so a file
+// edited in place in node_modules is already in the packages every role runs from, whatever we do
+// about caches. The two Go caches hold content addressed by its hash and the roles of one issue may
+// fill them at once: of the build cache `go help cache` says "The cache is safe for concurrent
+// invocations of the go command", and what reaches the module cache is a module zip or go.mod the
+// go command has verified against a known hash in a directory it then makes read-only. The state
+// home stays one per slot, for the browser broker's lock.
 func TestTheIssuesRolesShareOneScratchAndOneGoCachePair(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -899,7 +1105,7 @@ func TestTheIssuesRolesShareOneScratchAndOneGoCachePair(t *testing.T) {
 		{"GOCACHE", TreeRoot + "/go/build"},
 		{"GOMODCACHE", TreeRoot + "/go/mod"},
 	}
-	for _, role := range launcherRoles {
+	for _, role := range r.launcherRoles() {
 		main := workerOf(t, r, roleSpec(t, role))
 		env := envOf(main)
 		told := map[string]string{}
@@ -926,17 +1132,13 @@ func TestTheIssuesRolesShareOneScratchAndOneGoCachePair(t *testing.T) {
 	}
 }
 
-// Every role of every pod is told the shared public leak check its own pod installs, at one path:
-// the installer's constant (leakguard.InstalledCheck), under the scratch the roles of the pod
-// share. The runtime names the path and the pod's launcher writes it, installing the check the
-// daemon pushes to it once for the pod before any role starts, so a constant of the installer's
-// is what keeps the two from drifting into a role told a check nothing ever put there — every
-// write path of that role resolves PUBLIC_LEAK_CHECK first and refuses when the file is not
-// there. It is under the scratch because that is the place of the pod's disk every role is told
-// the same of and nothing outlives the pod: a check that publishes as often as this one is
-// installed per pod and never kept past it. The controller's pod is in the cases here too: it
-// writes to GitHub as a role does, and its one container mounts the same volume at TreeRoot.
+// The runtime names PUBLIC_LEAK_CHECK at leakguard.InstalledCheck and the pod's launcher writes the
+// check there, so a constant of the installer's is what keeps the two from drifting into a role
+// told a check nothing ever put there: every write path of that role refuses when the file is not
+// there. It is under the scratch because that is the place of the pod's disk every role is told the
+// same of. The controller's pod is in the cases too: it writes to GitHub as a role does.
 func TestEveryRoleIsToldTheLeakCheckItsPodInstalls(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -955,41 +1157,28 @@ func TestEveryRoleIsToldTheLeakCheckItsPodInstalls(t *testing.T) {
 	}
 }
 
-// Every directory the runtime tells a role to write in is one the shim makes, and every directory
-// the shim makes is one the runtime names. The shim reads its list from podsafety.ScratchVariables
-// and the runtime renders roleEnvironment, so without this the two could drift silently: a role
-// would be told a temporary directory nothing ever created, and mktemp and every library
-// equivalent would fail in its first turn, which is the failure EnsureScratch exists to prevent.
-// So each name on the shim's list, plus XDG_STATE_HOME, which the shim makes elsewhere
-// (podsafety.EnsureStateHome, which makes Oh My Pi's profile directory under it), is set to an
-// absolute path on the issue's volume — the issue's shared scratch for four of them, the issue's
-// Go caches for two, and the role's state home, one per role, for the last — and, the other way, every
-// variable the runtime sets to a path on that volume is on that list, bar the three it names for
-// a reason of their own, so neither a new directory of the issue's scratch nor a new per-role one
-// can appear that nothing makes.
+// The shim reads its list from podsafety.ScratchVariables and the runtime renders its own, so
+// without this the two could drift silently: a role would be told a temporary directory nothing
+// ever created, and mktemp and every library equivalent would fail in its first turn.
 func TestTheRuntimeTellsTheShimEveryScratchDirectoryItMakes(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
 	env := envOf(workerOf(t, r, workerSpec(t)))
+	// The shim makes XDG_STATE_HOME elsewhere.
 	made := append(slices.Clone(podsafety.ScratchVariables), "XDG_STATE_HOME")
 	for _, name := range made {
 		if dir := env[name]; !strings.HasPrefix(dir, TreeRoot+"/") {
 			t.Errorf("the shim makes %s, which the runtime sets to %q; want an absolute path under %s", name, dir, TreeRoot)
 		}
 	}
-	// The runtime names these four on the issue's volume for a reason of their own and does not
-	// ask the shim's EnsureScratch to make them: LEGION_WORKSPACE is the issue's checkout, which
-	// workspace-init provisions before the pod's launcher container starts; UV_PYTHON_INSTALL_DIR and
-	// UV_CACHE_DIR are uv's own, which uv makes and the tree's pods share by design
-	// (TestUvKeepsItsPythonsAndCacheOnTheIssueVolume); and PUBLIC_LEAK_CHECK is no directory a
-	// role writes in at all but a file the pod's launcher installs there, from the check the
-	// daemon pushes to it before any role starts, and which the shim reads before it starts the
-	// agent (leakguard.Installed), so a pod whose launcher could not install it fails the launch
-	// rather than leaving a role to meet it missing. Every other path the runtime names there is
-	// a directory it tells the role to write in, so a fifth exemption has to be argued for rather
-	// than slipped in.
+	// The runtime names these on the issue's volume for a reason of their own: LEGION_WORKSPACE is
+	// the issue's checkout, which workspace-init provisions before the pod's launcher container
+	// starts; uv makes its own Python and cache directories, which the issue's roles share by
+	// design; and PUBLIC_LEAK_CHECK is no directory but a file the pod's launcher installs there.
+	// Another exemption has to be argued for rather than slipped in.
 	theirOwn := []string{"LEGION_WORKSPACE", "UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR", "PUBLIC_LEAK_CHECK"}
 	for name, value := range env {
 		if !strings.HasPrefix(value, TreeRoot+"/") || slices.Contains(made, name) || slices.Contains(theirOwn, name) {
@@ -1000,15 +1189,13 @@ func TestTheRuntimeTellsTheShimEveryScratchDirectoryItMakes(t *testing.T) {
 	}
 }
 
-// uv links a project's .venv, in an issue's workspace on the issue's volume, to an interpreter
-// under UV_PYTHON_INSTALL_DIR, and installs into it from UV_CACHE_DIR. Both are on the volume's own
-// mount (no other mount covering them) and outside the workspace, whose tree is the project's, so
-// every role of the pod runs the .venv as it is and reuses what another role of the pod
-// downloaded. No later pod reuses any of it: the disk is the pod's own and dies with it
-// (INFRA-80), so a second pod of the issue downloads afresh. The cache is at the same path in
-// every pod, and the interpreter directory is the issue's, so two pods of one issue name the same
-// paths on disks of their own, and a second issue of the tree names another.
+// uv links a project's .venv to an interpreter under UV_PYTHON_INSTALL_DIR and installs into it
+// from UV_CACHE_DIR. Both are on the issue volume's own mount and outside the workspace, whose tree
+// is the project's, so every role of the pod runs the .venv as it is and reuses what another role
+// of the pod downloaded. The cache is at the same path in every pod and the interpreter directory
+// is the issue's, so every pod of one issue names the same paths.
 func TestUvKeepsItsPythonsAndCacheOnTheIssueVolume(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -1046,11 +1233,9 @@ func TestUvKeepsItsPythonsAndCacheOnTheIssueVolume(t *testing.T) {
 }
 
 // A pod's own IP changes on every restart, so a daemon that runs as a pod hands pods a stable
-// address instead, a Kubernetes Service's DNS name: StreamURL is advertise_host at the worker
-// stream's port (shimAddress, internal/daemon/daemon.go) and DaemonURL is daemon_url. Neither
-// Options field needs an IP: the manifest carries each exactly as configured, on every role
-// launcher's --connect and in the worker process the start command runs.
+// address instead, a Kubernetes Service's DNS name.
 func TestTheManifestCarriesADNSNamedStreamAndDaemonURL(t *testing.T) {
+	t.Parallel()
 	opts := goldenOptions()
 	opts.StreamURL = "tcp://legion-daemon-widgets.legion.svc:13371"
 	opts.DaemonURL = "http://legion-daemon-widgets.legion.svc:13370"
@@ -1072,219 +1257,8 @@ func TestTheManifestCarriesADNSNamedStreamAndDaemonURL(t *testing.T) {
 	}
 }
 
-// The provisioning token never shares a process with anything a tree agent can write (Stage 4b
-// Task 4b.6b), and it reaches the container that holds it as a file, never as an environment
-// value (INFRA-1254). Two rules, counted apart:
-//
-//   - The volume route — the claim's Secret as a Secret volume, or projected — belongs to
-//     workspace-fetch alone, the one container of the pod that holds the token. It is required
-//     for it, the only container told where the token is, and forbidden for every other
-//     container, the worker's included. The holder's mount of that volume carries an empty
-//     subPath, because the daemon rewrites the claim's Secret as the lease is renewed and the
-//     kubelet rewrites a whole-volume Secret projection in place, never a subPath copy, which is
-//     taken once when the container starts.
-//   - The environment route — an env entry whose secretKeyRef names the claim Secret's
-//     provisioning-token key, or an envFrom of that Secret — is forbidden everywhere, the
-//     holder included: an environment value is fixed for the container's life, so a container
-//     holding one serves the token the pod started with however often the Secret is rewritten.
-//
-// Beside them, no other container can write a volume the holder mounts. The feed workspace-fetch
-// fills is read-only in workspace-init, and its TMPDIR, where its one-shot credential goes, is an
-// in-memory volume of its own that no other container mounts. So workspace-fetch mounts neither
-// the tree volume nor the config home, and carries no operator's mount (runtime.kubernetes.pod),
-// which reaches the launcher containers and the image probe's and no init container. Every pod's
-// manifest holds to it, by every route Kubernetes offers into a Secret, the worker's container
-// included; the controller's pod has no workspace-fetch, so none of its containers reaches the
-// token at all.
-//
-// What the boundary protects is identity, not a repository-write token kept off the tree volume:
-// an implement role now holds the implement App's token — for the issue's owner the App's own
-// installation token, which writes, where the provisioning token is that same App narrowed to
-// reading, so the two are no longer one lease (INFRA-1254) — read-only in its own gh directory
-// (GHConfigDir), and a review role the review App's. What the fetch container's boundary still
-// keeps is that no review role ever holds the implement App's token, which is what lets the
-// daemon read a push's App from the App that made it, and so tell the review App's red tests
-// from the implementer's code.
-func TestTheProvisionTokenSharesNoContainerWithAnythingTheTreeCanWrite(t *testing.T) {
-	opts := goldenOptions()
-	// An operator pod with volumes and mounts of its own, so the no-operator-mount assertion
-	// below has something to find: with none configured, that check would pass on a manifest
-	// that handed every one of them to the token-holding container.
-	opts.Pod = operatorPod()
-	r, err := configure(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, tc := range manifestCases(t) {
-		t.Run(name, func(t *testing.T) {
-			l, err := r.prepare(tc.spec)
-			if err != nil {
-				t.Fatal(err)
-			}
-			template := r.podTemplate(l)
-			pod := template.Spec
-			claimSecret := secretName(l.name)
-			volumes := map[string]corev1.Volume{}
-			for _, volume := range pod.Volumes {
-				volumes[volume.Name] = volume
-			}
-			// A Secret source that maps no keys maps every key.
-			maps := func(items []corev1.KeyToPath) bool {
-				return len(items) == 0 || slices.ContainsFunc(items, func(item corev1.KeyToPath) bool { return item.Key == provisionTokenKey })
-			}
-			// The volume route is the token as a file the kubelet rewrites in place when the
-			// Secret changes. Each one carries the mount it came by, since a mount with a subPath
-			// is a copy taken when the container starts that no rewrite reaches.
-			type route struct {
-				mount corev1.VolumeMount
-				named string
-			}
-			volumeRoutes := func(c corev1.Container) []route {
-				var routes []route
-				for _, mount := range c.VolumeMounts {
-					volume := volumes[mount.Name]
-					if secret := volume.Secret; secret != nil && secret.SecretName == claimSecret && maps(secret.Items) {
-						routes = append(routes, route{mount, "secret volume " + mount.Name})
-					}
-					if projected := volume.Projected; projected != nil {
-						for _, source := range projected.Sources {
-							if secret := source.Secret; secret != nil && secret.Name == claimSecret && maps(secret.Items) {
-								routes = append(routes, route{mount, "projected volume " + mount.Name})
-							}
-						}
-					}
-				}
-				return routes
-			}
-			// The environment route is a copy fixed for the container's life, which no container
-			// may hold, the token holder included.
-			envRoutes := func(c corev1.Container) []string {
-				var routes []string
-				for _, v := range c.Env {
-					if from := v.ValueFrom; from != nil && from.SecretKeyRef != nil && from.SecretKeyRef.Name == claimSecret && from.SecretKeyRef.Key == provisionTokenKey {
-						routes = append(routes, "env "+v.Name)
-					}
-				}
-				for _, from := range c.EnvFrom {
-					if from.SecretRef != nil && from.SecretRef.Name == claimSecret {
-						routes = append(routes, "envFrom "+from.SecretRef.Name)
-					}
-				}
-				return routes
-			}
-			containers := slices.Concat(pod.InitContainers, pod.Containers)
-			for _, c := range containers {
-				_, pointed := envOf(c)["LEGION_PROVISION_TOKEN_FILE"]
-				holds := c.Name == fetchContainer
-				mounted := volumeRoutes(c)
-				var named []string
-				for _, r := range mounted {
-					named = append(named, r.named)
-				}
-				if (len(mounted) > 0) != holds || pointed != holds {
-					t.Errorf("%s reaches the provisioning token's file by %v, pointed at %t; want %t for both", c.Name, named, pointed, holds)
-				}
-				for _, r := range mounted {
-					if r.mount.SubPath != "" {
-						t.Errorf("%s takes the provisioning token from %s with subPath %q, want the whole volume: the kubelet rewrites a whole-volume Secret projection in place when the Secret changes and never a subPath copy, so a renewed token would not reach the file",
-							c.Name, r.named, r.mount.SubPath)
-					}
-				}
-				if routes := envRoutes(c); len(routes) > 0 {
-					t.Errorf("%s reaches the provisioning token through the environment by %v, which no container may, %s included: an environment value is fixed for the container's life, so a renewed token never reaches it",
-						c.Name, routes, fetchContainer)
-				}
-			}
-			kind, err := podKindOf(template.Metadata.Labels)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if kind == (controllerPod{}) {
-				if slices.ContainsFunc(containers, func(c corev1.Container) bool { return c.Name == fetchContainer }) {
-					t.Errorf("the controller's pod runs %s", fetchContainer)
-				}
-				return
-			}
-			in := func(c corev1.Container, path string) string {
-				for _, mount := range c.VolumeMounts {
-					if mount.MountPath == path {
-						return mount.Name
-					}
-				}
-				return ""
-			}
-			// The one container that holds the token, workspace-fetch: no other container may
-			// write what it mounts. The feed, a subPath of the issue volume, is reachable through
-			// another container's read-write mount of the volume (or of a subPath above the feed)
-			// unless that container mounts the feed read-only over exactly the path the
-			// read-write mount reaches it at.
-			holder := containerNamed(t, pod, fetchContainer)
-			for _, mount := range holder.VolumeMounts {
-				for _, other := range containers {
-					if other.Name == holder.Name {
-						continue
-					}
-					for _, theirs := range other.VolumeMounts {
-						if theirs.Name != mount.Name || theirs.ReadOnly {
-							continue
-						}
-						below, ok := strings.CutPrefix(mount.SubPath, theirs.SubPath)
-						if !ok || (theirs.SubPath != "" && below != "" && !strings.HasPrefix(below, "/")) {
-							continue
-						}
-						reached := path.Join(theirs.MountPath, below)
-						shadowed := slices.ContainsFunc(other.VolumeMounts, func(m corev1.VolumeMount) bool {
-							return m.Name == mount.Name && m.ReadOnly && m.SubPath == mount.SubPath && m.MountPath == reached
-						})
-						if !shadowed {
-							t.Errorf("%s can write volume %s at %s, which %s mounts at %s", other.Name, mount.Name, reached, holder.Name, mount.MountPath)
-						}
-					}
-				}
-			}
-			// The holder's TMPDIR is an in-memory volume of its own: a TMPDIR another container
-			// shared would be one that container could read the one-shot credential in.
-			temp := envOf(holder)["TMPDIR"]
-			volume := in(holder, temp)
-			if dir := volumes[volume].EmptyDir; temp == "" || dir == nil || dir.Medium != corev1.StorageMediumMemory {
-				t.Errorf("%s's TMPDIR %q is not an in-memory volume of its own", holder.Name, temp)
-			}
-			// "Of its own" is about the volume, not the path: another container that mounted the
-			// same volume read-only somewhere else would read the credential just as well, and
-			// the write-overlap check above passes a read-only mount by design. So compare by
-			// volume name across every mount of every other container, whatever its path and
-			// whether it is read-only.
-			for _, other := range containers {
-				if other.Name == holder.Name {
-					continue
-				}
-				for _, mount := range other.VolumeMounts {
-					if mount.Name == volume {
-						t.Errorf("%s mounts %s's TMPDIR volume %s at %s (readOnly %t)",
-							other.Name, holder.Name, volume, mount.MountPath, mount.ReadOnly)
-					}
-				}
-			}
-			// No operator mount reaches the token holder: the operator's pod block
-			// (runtime.kubernetes.pod) names volumes of its own, and one of them in the container
-			// holding the token would share the token with whatever the operator put there.
-			if len(r.pod.VolumeMounts) == 0 {
-				t.Fatal("the operator's pod carries no mount, so this check would pass on a manifest that gave the token holder every one of them")
-			}
-			for _, mount := range holder.VolumeMounts {
-				if slices.ContainsFunc(r.pod.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == mount.Name }) {
-					t.Errorf("%s carries the operator's mount %s at %s", holder.Name, mount.Name, mount.MountPath)
-				}
-			}
-			if feed := in(containerNamed(t, pod, initContainer), FeedDir); feed == "" || feed != in(holder, FeedDir) {
-				t.Errorf("workspace-init reads the feed from %q, and %s fills %q", feed, holder.Name, in(holder, FeedDir))
-			}
-		})
-	}
-}
-
-// A launch the runtime cannot honour exactly is refused before any API call.
 func TestALaunchItCannotHonourIsRefused(t *testing.T) {
+	t.Parallel()
 	r, err := configure(testOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -1296,6 +1270,8 @@ func TestALaunchItCannotHonourIsRefused(t *testing.T) {
 		"no repository":     {func(s *runtime.SpawnSpec) { s.Repository = ghrepo.Repository{} }, "no repository"},
 		"no default branch": {func(s *runtime.SpawnSpec) { s.DefaultBranch = "" }, "no default branch for repository sjawhar/legion-smoke"},
 		"runtime-owned env": {func(s *runtime.SpawnSpec) { s.Env["PATH"] = "/bin" }, "Env sets PATH"},
+		"session REST budget": {func(s *runtime.SpawnSpec) { s.Env[ghconfig.SessionRESTBudgetVariable] = "1" },
+			"Env sets " + ghconfig.SessionRESTBudgetVariable},
 		"composed env": {func(s *runtime.SpawnSpec) { s.Env[runtime.SpendAttributesVariable] = "legion.issue=OTHER-1" },
 			"Env sets " + runtime.SpendAttributesVariable},
 		"credential in env":   {func(s *runtime.SpawnSpec) { s.Env["ANTHROPIC_API_KEY"] = "x" }, "credential-shaped"},
@@ -1316,16 +1292,8 @@ func TestALaunchItCannotHonourIsRefused(t *testing.T) {
 	}
 }
 
-// New refuses options no cluster could run: an image not pinned by digest, an issue volume with no
-// storage class on a cluster that has no default, a stream pods cannot dial, a pool the runtime
-// does not choose, a microVM issue pod with no ComputeClass to run on or no storage class for its
-// disk, no source for the provisioning token or the roles' gh files, and a Resources
-// map that would leave a container unreserved — a role or the controller without an entry, or an
-// entry that is no reservation: a cpu or memory request past its limit, no memory, an
-// ephemeral-storage request past its limit or none at all, or a resource the daemon never sizes —
-// each refusal naming the role. A request below its limit is a reservation
-// (TestARequestBelowItsLimitRendersABurstablePod).
 func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		edit func(*Options)
 		want string
@@ -1337,11 +1305,11 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 		"relative tool":             {func(o *Options) { o.Tools.Git = "git" }, "git path \"git\" is not absolute"},
 		"bad project":               {func(o *Options) { o.Project = "s4a run" }, "is not a label value"},
 		"url no bearer":             {func(o *Options) { o.DispatchURL = "https://dispatch.internal" }, "configured together"},
-		"bearer no url":             {func(o *Options) { o.DispatchToken = "dispatch-bearer" }, "configured together"},
-		"another pool":              {func(o *Options) { o.Scheduling.NodeSelector = map[string]string{poolKey: "gpu"} }, "legion.dev/pool is the runtime's"},
-		"the pool restated":         {func(o *Options) { o.Scheduling.NodeSelector = map[string]string{poolKey: poolValue} }, "legion.dev/pool is the runtime's"},
+		"bearer no url":             {func(o *Options) { o.Dispatch.Bearer = "dispatch-bearer" }, "configured together"},
+		"another pool":              {func(o *Options) { o.Scheduling.NodeSelector = map[string]string{poolKey: "gpu"} }, "legion.dev/pool"},
+		"the pool restated":         {func(o *Options) { o.Scheduling.NodeSelector = map[string]string{poolKey: "legion"} }, "legion.dev/pool"},
 		"no tokens":                 {func(o *Options) { o.Tokens = nil }, "no provisioning token source"},
-		"no gh credential":          {func(o *Options) { o.GitHubCredential = nil }, "no github credential function"},
+		"no gh bundles":             {func(o *Options) { o.GitHubBundles = nil }, "no github bundle source"},
 		"no gh dirs":                {func(o *Options) { o.GitHubDirs = nil }, "no github directories function"},
 		"no repository set":         {func(o *Options) { o.CacheRepositories = nil }, "no repository set for the repository caches"},
 		"no cache volume":           {func(o *Options) { o.RepositoryCache.Volume = resource.Quantity{} }, "repository cache volume 0 is not a positive quantity"},
@@ -1349,6 +1317,34 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 		"an unreserved cache":       {func(o *Options) { o.RepositoryCache.Resources = corev1.ResourceRequirements{} }, "the repository cache reserves no cpu"},
 		"the issue pod unreserved":  {func(o *Options) { o.Resources.Issue = corev1.ResourceRequirements{} }, "the issue pod reserves no cpu"},
 		"the controller unreserved": {func(o *Options) { o.Resources.Controller = corev1.ResourceRequirements{} }, "the controller's pod reserves no cpu"},
+		"a cache bucket with no account": {
+			func(o *Options) { o.RepositoryCache.Bucket = "example-legion-packs" },
+			`repository cache bucket "example-legion-packs" and ServiceAccount "" are set together or not at all`,
+		},
+		"a cache account with no bucket": {
+			func(o *Options) { o.RepositoryCache.ServiceAccount = "legion-cache" },
+			`repository cache bucket "" and ServiceAccount "legion-cache" are set together or not at all`,
+		},
+		"a cache account the pods run as": {
+			func(o *Options) {
+				o.Pod.ServiceAccount = "legion-worker"
+				o.RepositoryCache.Bucket, o.RepositoryCache.ServiceAccount = "example-legion-packs", "legion-worker"
+			},
+			"repository cache ServiceAccount legion-worker is the one the issue pods run as",
+		},
+		"a cache account of default, which the pods run as when they name none": {
+			func(o *Options) {
+				o.RepositoryCache.Bucket, o.RepositoryCache.ServiceAccount = "example-legion-packs", "default"
+			},
+			"repository cache ServiceAccount default is the one the issue pods run as",
+		},
+		"a cache account the controller's pod runs as": {
+			func(o *Options) {
+				o.Pod.ServiceAccount, o.Pod.ControllerServiceAccount = "legion-worker", "legion-controller"
+				o.RepositoryCache.Bucket, o.RepositoryCache.ServiceAccount = "example-legion-packs", "legion-controller"
+			},
+			"repository cache ServiceAccount legion-controller is the one the controller's pod runs as",
+		},
 		"the file session store": {
 			func(o *Options) { o.SessionStore = ompsessions.Store{Kind: ompsessions.StoreVolume} },
 			"no session store that keeps sessions in a database",
@@ -1356,15 +1352,15 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 		"no session store": {func(o *Options) { o.SessionStore = ompsessions.Store{} }, "no session store that keeps sessions in a database"},
 		"cpu request past limit": {
 			func(o *Options) {
-				o.Resources.Issue.Requests[corev1.ResourceCPU] = resource.MustParse("3500m")
+				o.Resources.Issue.Requests[corev1.ResourceCPU] = resource.MustParse("2500m")
 			},
-			"the issue pod requests cpu 3500m past its limit 3",
+			"the issue pod requests cpu 2500m past its limit 2",
 		},
 		"memory request past limit": {
 			func(o *Options) {
-				o.Resources.Issue.Requests[corev1.ResourceMemory] = resource.MustParse("20Gi")
+				o.Resources.Issue.Requests[corev1.ResourceMemory] = resource.MustParse("9Gi")
 			},
-			"the issue pod requests memory 20Gi past its limit 19Gi",
+			"the issue pod requests memory 9Gi past its limit 8Gi",
 		},
 		"no memory": {
 			func(o *Options) {
@@ -1394,19 +1390,68 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 		},
 		"a microVM project with no microvm block": {
 			func(o *Options) { o.Sandbox = SandboxConfig{Type: SandboxMicroVM} },
-			`no compute class for the issue pods that run in a microVM (sandbox type "microvm", canary issues [])`,
+			`no compute class for the pods that run in a microVM (sandbox type "microvm", canary issues [])`,
 		},
 		"a canary with no compute class": {
 			func(o *Options) {
 				o.Sandbox = SandboxConfig{CanaryIssues: []string{testTree}, MicroVM: &MicroVM{StorageClass: testMicroVMStorageClass}}
 			},
-			`no compute class for the issue pods that run in a microVM (sandbox type "", canary issues [LEGION-208])`,
+			`no compute class for the pods that run in a microVM (sandbox type "", canary issues [LEGION-208])`,
 		},
 		"a microVM block with no storage class": {
 			func(o *Options) {
 				o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: &MicroVM{ComputeClass: testComputeClass}}
 			},
 			"no storage class for the disks of the issue pods that run in a microVM",
+		},
+		"a microVM block with no runtime class": {
+			func(o *Options) {
+				block := testMicroVM()
+				block.RuntimeClass = ""
+				o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: block}
+			},
+			"no runtime class for the pods that run in a microVM",
+		},
+		"a canary's microVM block with no guest memory": {
+			func(o *Options) {
+				block := testMicroVM()
+				block.DefaultMemory = 0
+				o.Sandbox = SandboxConfig{CanaryIssues: []string{testTree}, MicroVM: block}
+			},
+			"no guest memory for the pods that run in a microVM: 0 MiB is not a positive amount",
+		},
+		"a microVM block with a negative guest memory": {
+			func(o *Options) {
+				block := testMicroVM()
+				block.DefaultMemory = -256
+				o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: block}
+			},
+			"no guest memory for the pods that run in a microVM: -256 MiB is not a positive amount",
+		},
+		"broker no url": {
+			func(o *Options) { o.AgentSecrets, o.Dispatch.Broker = exchangeEnrolled(), true },
+			"configured together",
+		},
+		"bearer and broker": {
+			func(o *Options) {
+				o.DispatchURL, o.AgentSecrets = "https://dispatch.internal", exchangeEnrolled()
+				o.Dispatch = DispatchCredential{Bearer: "dispatch-bearer", Broker: true}
+			},
+			"Dispatch.Bearer is given beside Dispatch.Broker",
+		},
+		"transition without the broker": {
+			func(o *Options) {
+				o.DispatchURL = "https://dispatch.internal"
+				o.Dispatch = DispatchCredential{Bearer: "dispatch-bearer", Transition: "dispatch-transition"}
+			},
+			"Dispatch.Transition is given without Dispatch.Broker",
+		},
+		"the broker without an exchange audience": {
+			func(o *Options) {
+				o.DispatchURL, o.Dispatch.Broker = "https://dispatch.internal", true
+				o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
+			},
+			"Dispatch.Broker is set but AgentSecrets names no exchange audience",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1419,43 +1464,57 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 	}
 }
 
-// runtimeOwned and the composed names together, with the exchange identity's two where the
-// deployment names an exchange audience (Runtime.specOwned), are exactly what the worker container
-// is told by the runtime itself, a tree agent's, a resumed tree agent's, a Claude Code worker's and
-// the controller's together: every name mainEnvironment sets with Env empty and no secret of the
-// spec's, every optional value configured — the tree agent works a repository the project names,
-// so it is told the issue key it stamps its commits with — under an enrollment that names an
-// exchange audience and under one that names none, which tells no role either exchange variable.
-// A name added to the environment and in no set is one a spec could override; a name left in one
-// of them that the environment no longer sets is one a spec is refused for nothing. The sets are
-// kept apart by what an operator may do with a name, not by who writes the value the container
-// carries: a composed name reaches the container with the operator's own value inside it
-// (roleOperatorEnv), and every launch has a role, so the spend attributes are in every one of
-// these environments.
+// A name added to the environment and not in specOwned is one a spec could override; a name left in
+// specOwned that the environment no longer sets is one a spec is refused for nothing. runtimeOwned
+// and composed are kept apart by what an operator may do with a name, not by who writes the value
+// the container carries.
 func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
-	for name, agentSecrets := range map[string]*AgentSecrets{
-		"the exchange identity on":  exchangeEnrolled(),
-		"the exchange identity off": {URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour},
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		agentSecrets *AgentSecrets
+		budget       int
+	}{
+		{"the exchange identity on, default budget", exchangeEnrolled(), 0},
+		{"the exchange identity off, default budget", rootEnrolled(), 0},
+		{"the exchange identity on, configured budget", exchangeEnrolled(), 731},
+		{"the exchange identity off, configured budget", rootEnrolled(), 731},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			opts := testOptions()
-			opts.DispatchURL, opts.DispatchToken = "https://dispatch.internal", "dispatch-bearer"
-			opts.AgentSecrets = agentSecrets
+			opts.GitHubSessionRESTBudget = tc.budget
+			opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
+			opts.AgentSecrets = tc.agentSecrets
 			opts.TestPostgres = true
+			// The settings overlays reach a role only where something names one, so the operator
+			// here sets its own, as a deployment does.
+			opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
 			r, err := configure(opts)
 			if err != nil {
 				t.Fatal(err)
 			}
 			stamping := workerSpec(t)
 			stamping.IssueTrailer = stamping.Issue
-			// The resumed tree agent is told what holds it to the session it resumes, which no fresh
-			// launch is told (runtime.SessionExclusiveVariable).
+			// The resumed tree agent is told what holds it to the session it resumes, which no
+			// fresh launch is told; the reviewer is told its own git, the head it reviews and its
+			// default branch.
 			resuming := stamping
 			resuming.Generation, resuming.BootToken, resuming.ResumeSessionFile = 2, "boot-g2", resumeSession
 			told := map[string]bool{}
-			for _, spec := range []runtime.SpawnSpec{stamping, resuming, claudeWorkerSpec(t), controllerSpec(t)} {
+			reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+			reviewer.ReviewHead = "0123456789abcdef0123456789abcdef01234567"
+			budget := tc.budget
+			if budget == 0 {
+				budget = ghconfig.DefaultSessionRESTBudget
+			}
+			wantBudget := strconv.Itoa(budget)
+			for _, spec := range []runtime.SpawnSpec{stamping, resuming, reviewer, claudeWorkerSpec(t), controllerSpec(t)} {
 				spec.Env, spec.Secrets = nil, nil
-				for name := range envOf(workerOf(t, r, spec)) {
+				env := envOf(workerOf(t, r, spec))
+				if got := env[ghconfig.SessionRESTBudgetVariable]; got != wantBudget {
+					t.Errorf("%s is told %s=%q, want %s", spec.Role, ghconfig.SessionRESTBudgetVariable, got, wantBudget)
+				}
+				for name := range env {
 					told[name] = true
 				}
 			}
@@ -1467,16 +1526,11 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 	}
 }
 
-// A pane stamps `Dispatch: <KEY>` into its commits where the project names its repository
-// (projects.<KEY>.commit_issue_trailer_repos, which internal/daemon's specs reads into
-// runtime.SpawnSpec.IssueTrailer), and the key reaches its jj overlay as LEGION_ISSUE_TRAILER.
-// The runtime sets it itself, from the spec's own field and never from its Env, beside the issue
-// every pane is told: a launch of any harness is told it by the one environment the pod's kind
-// builds for every role (issuePod.agentEnv under mainEnvironment), so a Claude Code worker
-// carries it as an Oh My Pi one does. A launch that stamps nothing carries no such variable
-// rather than an empty one, and the controller's pod, which works no repository and no issue,
-// carries none under any spec (validateControllerShape refuses one that asks).
+// A pane stamps `Dispatch: <KEY>` into its commits where the project names its repository, and the
+// key reaches its jj overlay as LEGION_ISSUE_TRAILER. The controller's pod works no repository and
+// no issue.
 func TestAPodIsToldTheIssueKeyItStampsItsCommitsWith(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -1513,13 +1567,11 @@ func TestAPodIsToldTheIssueKeyItStampsItsCommitsWith(t *testing.T) {
 	}
 }
 
-// The seven stall limits a Legion session's turn runs on reach a pod as ordinary entries of the
-// worker process's environment: the daemon merges the ones it holds into the spec's Env (the
-// daemon package's SpawnSpec, after its fork), and Env travels verbatim as plain pairs of the
-// generation's start command (launchEnvironment), so nothing of them is this runtime's own — they
-// are no part of runtimeOwned, which a spec may not set — and the controller's pod is told them
-// exactly as a phase worker's is.
+// The daemon merges the stall limits it holds into the spec's Env, and Env travels verbatim as
+// plain pairs of the generation's start command, so they are no part of runtimeOwned, which a spec
+// may not set.
 func TestTheWorkerContainersEnvCarriesTheStallLimits(t *testing.T) {
+	t.Parallel()
 	r, err := configure(testOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -1546,18 +1598,12 @@ func TestTheWorkerContainersEnvCarriesTheStallLimits(t *testing.T) {
 	}
 }
 
-// handedAddresses is exactly the addresses a role process launched now carries, every optional
-// address configured: each address-valued argument of every launcher's command and of the
-// generation's worker-shim argv (the words before `--`), by its flag, and each address-valued
-// variable the runtime itself sets in the generation's environment, an address being a value with a
-// scheme. The git configuration entries (gitConfigEnv) are not addresses but git configuration
-// keys the binary fixes, `credential.https://github.com.helper` among them, so no configuration
-// moves them. An address added to a launch and not to handedAddresses is one the daemon could move
-// without any role it re-adopts being relaunched (evaluate). A workflow role's launch and the
-// controller's, each enrolled with the secrets broker here, are each held to that one list.
+// An address added to a launch and not to handedAddresses is one the daemon could move without any
+// role it re-adopts being relaunched.
 func TestHandedAddressesAreEveryAddressAPodCarries(t *testing.T) {
+	t.Parallel()
 	opts := testOptions()
-	opts.DispatchURL, opts.DispatchToken = "https://dispatch.internal.example", "dispatch-bearer"
+	opts.DispatchURL, opts.Dispatch = "https://dispatch.internal.example", DispatchCredential{Bearer: "dispatch-bearer"}
 	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
 	r, err := configure(opts)
 	if err != nil {
@@ -1582,8 +1628,11 @@ func TestHandedAddressesAreEveryAddressAPodCarries(t *testing.T) {
 					}
 				}
 			}
+			// The git configuration entries are not addresses but git configuration keys the
+			// binary fixes, `credential.https://github.com.helper` among them, so no configuration
+			// moves them.
 			gitConfig := map[string]bool{}
-			for _, entry := range gitConfigEnv() {
+			for _, entry := range GitConfigEnv() {
 				gitConfig[entry.Name] = true
 			}
 			for _, pair := range start.Env {
@@ -1604,10 +1653,8 @@ func TestHandedAddressesAreEveryAddressAPodCarries(t *testing.T) {
 	}
 }
 
-// The Dispatch bearer is the runtime's to carry, not the spec's: with Dispatch configured, every
-// claim's Secret holds it as DISPATCH_TOKEN and the worker container reads it through
-// DISPATCH_TOKEN_FILE; without it, neither exists.
 func TestTheDispatchBearerIsARuntimeOption(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		url, bearer string
 	}{
@@ -1616,7 +1663,7 @@ func TestTheDispatchBearerIsARuntimeOption(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			opts := testOptions()
-			opts.DispatchURL, opts.DispatchToken = tc.url, tc.bearer
+			opts.DispatchURL, opts.Dispatch = tc.url, DispatchCredential{Bearer: tc.bearer}
 			r, err := configure(opts)
 			if err != nil {
 				t.Fatal(err)
@@ -1627,7 +1674,7 @@ func TestTheDispatchBearerIsARuntimeOption(t *testing.T) {
 			}
 			pointer, pointed := envOf(workerOf(t, r, workerSpec(t)))["DISPATCH_TOKEN_FILE"]
 			if got := l.secrets[dispatchTokenKey]; got != tc.bearer || pointed != (tc.bearer != "") {
-				t.Fatalf("the claim's Secret carries %q as %s and DISPATCH_TOKEN_FILE is %q (set: %t), want %q",
+				t.Fatalf("the launch carries %q as %s and DISPATCH_TOKEN_FILE is %q (set: %t), want %q",
 					got, dispatchTokenKey, pointer, pointed, tc.bearer)
 			}
 			if want := generationDir(workerSpec(t).Generation) + "/" + dispatchTokenKey; pointed && pointer != want {
@@ -1637,10 +1684,9 @@ func TestTheDispatchBearerIsARuntimeOption(t *testing.T) {
 	}
 }
 
-// workspace-init provisions the issue's workspace at the repository's default branch, which the
-// spec names as GitHub does, slash and all: the init container's command passes it verbatim as
-// --default-branch's value, and no container of the pod is told main.
+// The spec names the default branch as GitHub does, slash and all.
 func TestTheInitContainerProvisionsAtTheSpecsDefaultBranch(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -1657,12 +1703,8 @@ func TestTheInitContainerProvisionsAtTheSpecsDefaultBranch(t *testing.T) {
 	}
 }
 
-// Without agent_secrets a pod carries no projected token of Legion's (the one token a pod carries,
-// if any, is the operator's own); with it, exactly one — alone in its volume, for the configured
-// audience and lifetime, mounted read-only in the worker container alone — beside a memory-backed
-// key directory, the two AGENT_SECRETS_* variables, and the shim's three flags. The probe pod
-// carries none of it: it runs no shim and enrolls nothing.
 func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		secrets *AgentSecrets
 		account string
@@ -1742,6 +1784,8 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 			if !strings.Contains(joined, strings.Join(want, "\x00")) || strings.Index(joined, "--agent-secrets-key-dir") > strings.Index(joined, "\x00--\x00") {
 				t.Fatalf("shim command %v, want the three flags before --", worker.Command)
 			}
+			// The probe pod carries no agent-secrets token or key volume: it runs no shim and
+			// enrolls nothing.
 			probe := r.probeManifest("legion-probe-test", ImageProbe{Contract: 7}, time.Now().Add(time.Hour)).Spec.PodTemplate.Spec
 			for _, v := range probe.Volumes {
 				if v.Name == agentSecretsTokenVolume || strings.HasPrefix(v.Name, agentSecretsKeyVolume) {
@@ -1752,11 +1796,8 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 	}
 }
 
-// A tree role's shim is told --warm-codegraph, before `--`, and the LEGION_WORKSPACE the flag
-// needs: once its Oh My Pi has started, the shim builds that workspace's CodeGraph index behind
-// the launch (cmd/legion/worker_shim.go). The controller's shim, whose pod has no workspace, is
-// not (TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree).
 func TestATreeRolesShimIsToldToWarmTheWorkspacesCodegraphIndex(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -1769,20 +1810,19 @@ func TestATreeRolesShimIsToldToWarmTheWorkspacesCodegraphIndex(t *testing.T) {
 	if envOf(worker)["LEGION_WORKSPACE"] == "" {
 		t.Fatalf("the shim is told --warm-codegraph with no LEGION_WORKSPACE to warm; env %v", worker.Env)
 	}
-	// The shim's wait for that warm-up on its way out is bounded by the stop grace its launcher
-	// kills it at, so the shim is told the same TerminationGrace the launcher runs with.
+	// The shim's wait for the CodeGraph warm-up on its way out is bounded by the stop grace its
+	// launcher kills it at, so the shim is told the same TerminationGrace the launcher runs with.
 	at := slices.Index(shim, "--stop-grace")
 	if at < 0 || at+1 >= len(shim) || shim[at+1] != r.terminationGrace.String() {
 		t.Fatalf("the shim runs as %v, want --stop-grace %s, the launcher's own", shim, r.terminationGrace)
 	}
 }
 
-// New refuses an agent-secrets configuration no pod could run: no broker URL, no token audience,
-// an expiry outside the API server's floor (10m) and the cluster's admission cap (1h), an exchange
-// audience that is the enrollment's own (the cluster projects one volume per audience), an
-// enrollment's or exchange audience that is the Workload Identity pool a microVM pod's metadata
-// endpoint holds a token for (the same rule), or the image's agent-secrets binary missing.
+// The cluster projects one volume per audience, so the exchange audience may not be the
+// enrollment's own, and neither may be the Workload Identity pool a microVM pod's metadata endpoint
+// holds a token for. 10m is the API server's floor and 1h the cluster's admission cap.
 func TestNewRefusesAnAgentSecretsOptionNoPodCouldRun(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		edit func(*Options)
 		want string
@@ -1823,10 +1863,9 @@ func TestNewRefusesAnAgentSecretsOptionNoPodCouldRun(t *testing.T) {
 	}
 }
 
-// New accepts a broker audience equal to the Workload Identity pool of a microvm block no issue pod
-// uses (a gVisor project with no canary), since no pod carries the pool's token: a block kept for a
-// revert changes nothing.
+// No pod carries the pool's token, so a block kept for a revert changes nothing.
 func TestNewAcceptsABrokerAudienceEqualToThePoolOfABlockNoPodUses(t *testing.T) {
+	t.Parallel()
 	unused := SandboxConfig{Type: SandboxGVisor, MicroVM: testMicroVM()}
 	for name, secrets := range map[string]*AgentSecrets{
 		"the enrollment's audience": {URL: "https://s", Audience: testWorkloadPool, TokenExpiry: time.Hour},
@@ -1838,18 +1877,13 @@ func TestNewAcceptsABrokerAudienceEqualToThePoolOfABlockNoPodUses(t *testing.T) 
 	}
 }
 
-// New accepts a microvm block no issue pod uses that names no compute class, as the loader does
-// (it requires compute_class only while an issue pod runs in a microVM), so a revert that empties
-// canary_issues can leave such a block in place.
+// The loader requires compute_class only while an issue pod runs in a microVM, so a revert that
+// empties canary_issues can leave such a block in place.
 func TestNewAcceptsAMicroVMBlockNoPodUsesWithNoComputeClass(t *testing.T) {
+	t.Parallel()
 	sandboxRuntime(t, SandboxConfig{Type: SandboxGVisor, MicroVM: &MicroVM{StorageClass: testMicroVMStorageClass}})
 }
 
-// operatorPod is an operator's runtime.kubernetes.pod: a variable, a Secret volume at mode 0440
-// (default_mode), a ConfigMap volume mounted by sub_path into the profile's agent directory, a
-// projected ServiceAccount token alone in its volume, an existing share by its
-// PersistentVolumeClaim mounted read-only, an NFS export mounted writable, and the account the pods
-// run as.
 func operatorPod() Pod {
 	expiry := int64(3600)
 	return Pod{
@@ -1877,13 +1911,11 @@ func operatorPod() Pod {
 	}
 }
 
-// The operator's pod (runtime.kubernetes.pod) reaches every pod Legion runs — the root's, a
-// worker's, the daemon-launched controller's and the image probe's — exactly as configured: its
-// volumes beside Legion's, its variables and mounts in the agent's container alone, never in an
-// init container, and its account as the pod's. The controller's account being the issue pods'
-// is what makes it the Legion daemon service's own pod to the secrets broker, so it is granted the
-// secrets that service owns.
+// Where no controller_service_account is set, the controller's account is the issue pods', which
+// makes it the Legion daemon service's own pod to the secrets broker, so it is granted the secrets
+// that service owns.
 func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
+	t.Parallel()
 	opts := testOptions()
 	opts.Pod = operatorPod()
 	r, err := configure(opts)
@@ -1918,8 +1950,9 @@ func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 			}
 			agent := tc.agent
 			for _, want := range opts.Pod.VolumeMounts {
-				// An issue pod's roles container holds what belongs under the home under
-				// HomeMountsDir (homeMountsView); every other pod mounts it as configured.
+				// An issue pod's roles container, and the controller's where the session
+				// database names a writer audience, which these options do not, holds what belongs
+				// under the home under HomeMountsDir; every other pod mounts it as configured.
 				if tc.name == "root" || tc.name == "worker" {
 					want = homeMountsView([]corev1.VolumeMount{want})[0]
 				}
@@ -1944,17 +1977,52 @@ func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 	}
 }
 
-// The providers Secret — the TypeScript runtime's legion-<project token>-providers — reaches every
-// pod Legion runs, a worker's and the image probe's alike, as exactly its configured keys, read-only
-// at ProvidersDir in the agent's container alone: each provider key as a file named for the variable
-// Oh My Pi reads, which the worker's shim exports into Oh My Pi's environment (--provider-env-dir),
-// each providers secret (the NATS nkey seed) as a file of its own name that the container's
-// `<NAME>_FILE` names, so the shim exports it to no one, and the session database's URL key last.
-// The pointer is the runtime's, not the spec's: a spec that carries no seed still gets it, and the
-// claim's Secret never holds a copy. With neither a provider key nor a providers secret the Secret
-// is still mounted under the postgres store, holding the session database's URL alone, so no pod of
-// that store runs without the volume and no shim without the directory.
+func TestTheControllersPodAloneRunsAsTheControllersServiceAccount(t *testing.T) {
+	t.Parallel()
+	resume := controllerSpec(t)
+	resume.Generation, resume.BootToken, resume.ResumeSessionFile = 2, "boot-g2", controllerSession
+	for name, tc := range map[string]struct{ pods, controller, wantController string }{
+		"both named":                              {"operator-worker", "legion-controller", "legion-controller"},
+		"the controller's alone named":            {"", "legion-controller", "legion-controller"},
+		"the pods' alone named":                   {"operator-worker", "", "operator-worker"},
+		"neither named, every pod on the default": {"", "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := goldenOptions()
+			opts.Pod.ServiceAccount, opts.Pod.ControllerServiceAccount = tc.pods, tc.controller
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for pod, spec := range map[string]runtime.SpawnSpec{"controller": controllerSpec(t), "resuming controller": resume} {
+				if got := podOf(t, r, spec).ServiceAccountName; got != tc.wantController {
+					t.Errorf("the %s's pod runs as %q, want %q", pod, got, tc.wantController)
+				}
+			}
+			others := map[string]corev1.PodSpec{
+				"root":             podOf(t, r, rootSpec(t)),
+				"worker":           podOf(t, r, workerSpec(t)),
+				"implementer":      podOf(t, r, childSpec(t)),
+				"image probe":      r.probeManifest(probeSandboxName, ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec,
+				"repository cache": r.cachePodTemplate(CacheSandboxName(testProject, cacheRepo), cacheRepo).Spec,
+			}
+			for pod, spec := range others {
+				if spec.ServiceAccountName != tc.pods {
+					t.Errorf("the %s pod runs as %q, want pod.service_account %q", pod, spec.ServiceAccountName, tc.pods)
+				}
+			}
+		})
+	}
+}
+
+// Each provider key is a file named for the variable Oh My Pi reads, which the worker's shim
+// exports into Oh My Pi's environment; each providers secret is a file of its own name that the
+// container's `<NAME>_FILE` names, so the shim exports it to no one. With neither a provider key
+// nor a providers secret the Secret is still mounted under the postgres store, holding the session
+// database's URL alone, so no pod of that store runs without the volume and no shim without the
+// directory.
 func TestTheProvidersSecretReachesEveryPodAsItsOwnFiles(t *testing.T) {
+	t.Parallel()
 	const providersSecret = "legion-" + testProject + "-providers"
 	const seed = "SUAIBDPBAUTWCWBKIO6XHQNINK5FWJW4OHLXC3HQ2KFE4PEJUA44CNHTC4"
 	nats := []string{"NATS_NKEY_SEED"}
@@ -2066,6 +2134,7 @@ func TestTheProvidersSecretReachesEveryPodAsItsOwnFiles(t *testing.T) {
 // colliding with a launch secret's pointer, which is what keeps a providers secret's file and
 // pointer the runtime's alone.
 func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
+	t.Parallel()
 	opts := testOptions()
 	opts.LaunchSecrets, opts.ProvidersSecrets = []string{"ENVOY_TOKEN"}, []string{"NATS_NKEY_SEED"}
 	if _, err := configure(opts); err == nil || err.Error() != "sandbox runtime: providers secret NATS_NKEY_SEED is not a launch secret (ENVOY_TOKEN)" {
@@ -2073,31 +2142,21 @@ func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
 	}
 }
 
-// legionVolumeNames, legionMountPaths, and runtimeOwned with the composed names — what CheckPod
-// knows of as Legion's in the operator's pod, the exchange identity's names among them where the
-// deployment names an exchange audience — are exactly what Legion's own pods carry: every
-// volume of every pod a launch or
-// the image probe runs, and every mount and variable of the containers the operator's pieces join
-// (the agent's and the probe's), with every optional piece the runtime adds configured and nothing
-// of a spec's or the operator's, under an enrollment that names an exchange audience and under one
-// that names none, whose pods carry none of the exchange identity, and under a session store that
-// names a writer audience and one that names none. Among the goldens' cases is a
-// Claude Code worker, which alone is
-// told three of the variables; none of them works a repository the project names, so the worker
-// below, which does, is built here for the one variable such a pod alone carries. A piece added
-// to a pod and not to its list is one an operator could collide with unrefused; one left in a
-// list that no pod carries is refused for nothing.
+// A piece added to a pod and not to what CheckPod knows of as Legion's in the operator's pod is one
+// an operator could collide with unrefused; one left there that no pod carries is refused for
+// nothing.
 func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
+	t.Parallel()
 	opts := goldenOptions()
-	opts.DispatchURL, opts.DispatchToken = "https://dispatch.internal", "dispatch-bearer"
+	opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
 	opts.ProviderKeys = map[string]string{"ANTHROPIC_API_KEY": "anthropic"}
-	// With every optional piece configured: the pod's own test database is one (testPGVolume), and
-	// a microVM project's metadata endpoint another (workloadIdentityTokenVolume, under RolesDir).
 	opts.TestPostgres = true
+	// The settings overlays are a composed name a role is told only where something names one.
+	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
 	opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}
 	for name, agentSecrets := range map[string]*AgentSecrets{
 		"the exchange identity on":  exchangeEnrolled(),
-		"the exchange identity off": {URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour},
+		"the exchange identity off": rootEnrolled(),
 	} {
 		t.Run(name, func(t *testing.T) {
 			var r *Runtime
@@ -2125,10 +2184,8 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 					env[variable.Name] = true
 				}
 			}
-			// Each session store the pods are built under: the goldens' own, and one that names a
-			// writer audience, whose pods carry the session writer token (sessionWriterTokenVolume,
-			// under RolesDir) and whose controller lays its role out under RolesDir as an issue pod
-			// does, mounting nothing at the fixed paths its single-role form mounts at. Neither
+			// One store names a writer audience, whose pods carry the session writer token and whose
+			// controller mounts nothing at the fixed paths its single-role form mounts at. Neither
 			// store's pods carry every name of Legion's alone.
 			for _, store := range []ompsessions.Store{opts.SessionStore, cloudSQLWriterStore} {
 				opts := opts
@@ -2144,11 +2201,16 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 					carry(pod, workerOf(t, r, spec))
 				}
 				// A pane whose repository the project names is told the issue key it stamps its
-				// commits with (LEGION_ISSUE_TRAILER), and no golden case works such a repository.
+				// commits with, and no golden case works such a repository; the reviewer is told its
+				// own git, the head it reviews and its default branch, and no golden case is a reviewer.
 				stamping := workerSpec(t)
 				stamping.Env, stamping.Secrets = nil, nil
 				stamping.IssueTrailer = stamping.Issue
 				carry(podOf(t, r, stamping), workerOf(t, r, stamping))
+				reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+				reviewer.Env, reviewer.Secrets = nil, nil
+				reviewer.ReviewHead = "0123456789abcdef0123456789abcdef01234567"
+				carry(podOf(t, r, reviewer), workerOf(t, r, reviewer))
 				probe := r.probeManifest("legion-probe", ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec
 				carry(probe, containerNamed(t, probe, probeContainer))
 			}
@@ -2156,14 +2218,19 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 			// every role's namespace, over the file the worker image makes.
 			mounts[TestPGLogFile] = true
 			exchange := agentSecrets.ExchangeAudience != ""
+			owned := maps.Clone(r.specOwned())
+			// The image probe's own names join the names a spec may not set, but specOwned holds
+			// none of them: the probe's container carries each and CheckPod refuses each, and no
+			// worker carries one, so no spec is refused for it.
+			maps.Copy(owned, probeOwned)
 			for _, list := range []struct {
 				name    string
 				got     []string
 				carried map[string]bool
 			}{
-				{"legionVolumeNames", legionVolumeNames(exchange), volumes},
+				{"legionVolumeNames", legionVolumeNames(append(slices.Clone(claim.Roles), claim.RoleController), exchange), volumes},
 				{"legionMountPaths", legionMountPaths(exchange), mounts},
-				{"the names a spec may not set", slices.Collect(maps.Keys(r.specOwned())), env},
+				{"the names a spec may not set, with the image probe's own", slices.Collect(maps.Keys(owned)), env},
 			} {
 				listed := map[string]bool{}
 				for _, entry := range list.got {
@@ -2177,12 +2244,10 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	}
 }
 
-// imageOwnedPaths covers every path in the image a pod runs or loads from, which an operator's
-// mount there would hide: Oh My Pi, the Envoy and Legion plugins the agent loads, the Go legion
-// every container runs, the profile's installed plugins, the databases Oh My Pi keeps in the
-// profile's agent directory, and a Claude role's bun, claude-envoy root and the Claude Code pin its
-// start script installs from. Claude Code itself is not one: the image carries none.
+// An operator's mount over a path in the image a pod runs or loads from would hide it. Claude Code
+// itself is not one: the image carries none.
 func TestImageOwnedPathsCoverWhatAPodRunsFromTheImage(t *testing.T) {
+	t.Parallel()
 	for _, used := range []string{
 		defaultAgent, envoyPlugin, legionPlugin, testOptions().Tools.Legion,
 		ompProfileDir + "/plugins/node_modules", ompAgentDir + "/agent.db", ompAgentDir + "/models.db",
@@ -2196,25 +2261,19 @@ func TestImageOwnedPathsCoverWhatAPodRunsFromTheImage(t *testing.T) {
 	}
 }
 
-// Every Legion pod, an issue's and the controller's alike, asks nothing of its placement beyond the
-// Legion pool and, for a microVM pod, its ComputeClass: of its template's fields, the ones that
-// bear on scheduling are the node selector and tolerations and the Legion priority class, and no
-// other — nothing ties it to, or keeps it off, another pod's node. Each issue pod owns a
-// ReadWriteOnce volume of its own and shares nothing with the other pods of its tree, so the
-// scheduler places it wherever the pool has room (LEGION-632). Pinned as the exact key set of the
-// pod spec the manifest sends, so a field added to the template shows here by name; the
-// controller's pod alone sends no initContainers, since it runs none. The selector and the
-// tolerations are pinned whole too: the pool's label and taint alone on a gVisor pod, and on a
-// microVM pod those and its ComputeClass's label and taint alone.
-func TestEveryLegionPodAsksNothingOfItsPlacementBeyondThePool(t *testing.T) {
+// Pinned as the exact key set of the pod spec the manifest sends, so a field added to the template
+// shows here by name. The golden options name a priority class and neither a selector nor
+// tolerations, so a gVisor pod sends neither.
+func TestEveryLegionPodAsksNothingOfItsPlacementBeyondTheOperatorsScheduling(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
-		"automountServiceAccountToken", "containers", "enableServiceLinks", "initContainers", "nodeSelector",
+		"automountServiceAccountToken", "containers", "enableServiceLinks", "initContainers",
 		"priorityClassName", "restartPolicy", "runtimeClassName", "securityContext", "terminationGracePeriodSeconds",
-		"tolerations", "volumes",
+		"volumes",
 	}
 	taint := func(key, value string) map[string]any {
 		return map[string]any{"key": key, "operator": "Equal", "value": value, "effect": "NoSchedule"}
@@ -2224,18 +2283,27 @@ func TestEveryLegionPodAsksNothingOfItsPlacementBeyondThePool(t *testing.T) {
 			tc.apply(r)
 			manifest := manifestOf(t, r, tc.spec).(map[string]any)
 			pod := manifest["spec"].(map[string]any)["podTemplate"].(map[string]any)["spec"].(map[string]any)
-			expected := want
+			where := tc.sandbox.Of(tc.spec.Issue)
 			if tc.spec.Role == claim.RoleController {
-				expected = slices.DeleteFunc(slices.Clone(want), func(key string) bool { return key == "initContainers" })
+				where = tc.sandbox.Controller()
 			}
+			// selector and tolerations are nil, a key the pod spec does not send, where the pod has none.
+			var selector, tolerations any
+			expected := slices.Clone(want)
+			if where == SandboxMicroVM {
+				class := tc.sandbox.MicroVM.ComputeClass
+				selector, tolerations = map[string]any{computeClassKey: class}, []any{taint(computeClassKey, class)}
+				expected = append(expected, "nodeSelector", "tolerations")
+			}
+			if tc.spec.Role == claim.RoleController {
+				expected = slices.DeleteFunc(expected, func(key string) bool { return key == "initContainers" })
+				if tc.controllerAccount != "" {
+					expected = append(expected, "serviceAccountName")
+				}
+			}
+			slices.Sort(expected)
 			if got := slices.Sorted(maps.Keys(pod)); !slices.Equal(got, expected) {
 				t.Errorf("the pod spec sent carries %v, want exactly %v", got, expected)
-			}
-			selector, tolerations := map[string]any{poolKey: poolValue}, []any{taint(poolKey, poolValue)}
-			if tc.spec.Role != claim.RoleController && tc.sandbox.Of(tc.spec.Issue) == SandboxMicroVM {
-				class := tc.sandbox.MicroVM.ComputeClass
-				selector[computeClassKey] = class
-				tolerations = append(tolerations, taint(computeClassKey, class))
 			}
 			if got := pod["nodeSelector"]; !reflect.DeepEqual(got, selector) {
 				t.Errorf("the pod selects %v, want exactly %v", got, selector)
@@ -2247,15 +2315,95 @@ func TestEveryLegionPodAsksNothingOfItsPlacementBeyondThePool(t *testing.T) {
 	}
 }
 
-// An issue's Sandbox owns no volume at all: its pod's disk is a generic ephemeral volume declared
-// in the pod template, which Kubernetes creates with the pod and deletes with the pod, so an
-// issue's work never outlives the pod that did it (INFRA-80). The claim it is made from is the
-// operator's StorageClass, a microVM pod's the microVM block's, at the operator's size, and
-// carries no metadata: the pinned CRD declares ephemeral.volumeClaimTemplate.metadata a bare object
-// with no properties, so a label set there would be pruned by the API server without a word
-// (TestManifestMatchesTheSandboxCRD). The one exception is a microVM pod under keep_volume, whose
-// Sandbox owns its kept volume (TestOnlyAMicroVMPodKeepsItsVolume), so its case is left out here.
+// A microVM project's runtime also builds its cache and probe pods, which run in gVisor whatever
+// the sandbox block says, so a microVM pod that wrote its class into that runtime's selector would
+// show in them. Each runtime is configured with a scheduling of its own, and every expectation is
+// written out, so no map or slice of a pod, the configuration or an expectation is another's.
+func TestNoLegionPodCarriesThePoolPlacement(t *testing.T) {
+	t.Parallel()
+	// poolLabel is written out so the test holds this key and not whatever the runtime's constant
+	// names.
+	const poolLabel = "legion.dev/pool"
+	resume := manifestCases(t)["resume"].spec
+	block := testMicroVM()
+	dedicated := corev1.Toleration{Key: "example.com/dedicated", Operator: corev1.TolerationOpEqual, Value: "builds", Effect: corev1.TaintEffectNoSchedule}
+	for name, operator := range map[string]struct {
+		scheduling  func() Scheduling
+		selector    map[string]string
+		tolerations []corev1.Toleration
+	}{
+		"no scheduling": {func() Scheduling { return Scheduling{} }, map[string]string{}, nil},
+		"the operator's scheduling": {
+			func() Scheduling {
+				return Scheduling{NodeSelector: map[string]string{"kubernetes.io/arch": "amd64"}, Tolerations: []corev1.Toleration{dedicated}}
+			},
+			map[string]string{"kubernetes.io/arch": "amd64"}, []corev1.Toleration{dedicated},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gVisorScheduling, microVMScheduling := operator.scheduling(), operator.scheduling()
+			gVisor := sandboxRuntime(t, SandboxConfig{}, func(o *Options) { o.Scheduling = gVisorScheduling })
+			microVM := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: block}, func(o *Options) { o.Scheduling = microVMScheduling })
+			probe := func(r *Runtime) corev1.PodSpec {
+				return r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate.Spec
+			}
+			for what, tc := range map[string]struct {
+				pod   corev1.PodSpec
+				class string
+			}{
+				"a fresh issue pod":                         {podOf(t, gVisor, rootSpec(t)), ""},
+				"a resumed issue pod":                       {podOf(t, gVisor, resume), ""},
+				"the controller's pod of a gVisor project":  {podOf(t, gVisor, controllerSpec(t)), ""},
+				"a repository cache pod":                    {gVisor.cacheManifest(cacheRepo).Spec.PodTemplate.Spec, ""},
+				"the image probe pod":                       {probe(gVisor), ""},
+				"a microVM issue pod":                       {podOf(t, microVM, rootSpec(t)), block.ComputeClass},
+				"the controller's pod of a microVM project": {podOf(t, microVM, controllerSpec(t)), block.ComputeClass},
+				"a microVM project's repository cache pod":  {microVM.cacheManifest(cacheRepo).Spec.PodTemplate.Spec, ""},
+				"a microVM project's image probe pod":       {probe(microVM), ""},
+			} {
+				t.Run(what, func(t *testing.T) {
+					if value, ok := tc.pod.NodeSelector[poolLabel]; ok {
+						t.Errorf("the pod selects the Legion pool's label %s=%q, want no %s key in its node selector", poolLabel, value, poolLabel)
+					}
+					for _, toleration := range tc.pod.Tolerations {
+						if toleration.Key == poolLabel {
+							t.Errorf("the pod tolerates the Legion pool's taint %+v, want no toleration of %s", toleration, poolLabel)
+						}
+					}
+					wantSelector, wantTolerations, runtimeClass := map[string]string{}, slices.Clone(operator.tolerations), gvisor
+					maps.Copy(wantSelector, operator.selector)
+					if tc.class != "" {
+						wantSelector[computeClassKey] = tc.class
+						wantTolerations = append(wantTolerations, computeClassToleration(tc.class))
+						runtimeClass = "microvm"
+					}
+					if !maps.Equal(tc.pod.NodeSelector, wantSelector) {
+						t.Errorf("the pod selects %v, want exactly %v", tc.pod.NodeSelector, wantSelector)
+					}
+					if !slices.Equal(tc.pod.Tolerations, wantTolerations) {
+						t.Errorf("the pod tolerates %+v, want exactly %+v", tc.pod.Tolerations, wantTolerations)
+					}
+					if got := tc.pod.RuntimeClassName; got == nil || *got != runtimeClass {
+						t.Errorf("the pod runs under the RuntimeClass %s, want %s", runtimeClassText(got), runtimeClass)
+					}
+				})
+			}
+			for kind, scheduling := range map[string]Scheduling{"gVisor": gVisorScheduling, "microVM": microVMScheduling} {
+				if !maps.Equal(scheduling.NodeSelector, operator.selector) || !slices.Equal(scheduling.Tolerations, operator.tolerations) {
+					t.Errorf("building the %s runtime's pods left the operator's scheduling selecting %v and tolerating %+v, want %v and %+v as configured", kind, scheduling.NodeSelector, scheduling.Tolerations, operator.selector, operator.tolerations)
+				}
+			}
+		})
+	}
+}
+
+// An issue pod's disk is a generic ephemeral volume, which Kubernetes creates with the pod and
+// deletes with the pod, so an issue's work never outlives the pod that did it. The one exception is
+// a microVM pod under keep_volume, whose Sandbox owns its kept volume, so its case is left out
+// here. The pinned CRD declares ephemeral.volumeClaimTemplate.metadata a bare object with no
+// properties, so a label set there would be pruned by the API server without a word.
 func TestAnIssuePodOwnsItsDiskAndItsSandboxOwnsNoVolume(t *testing.T) {
+	t.Parallel()
 	opts := goldenOptions()
 	r, err := configure(opts)
 	if err != nil {
@@ -2299,13 +2447,11 @@ func TestAnIssuePodOwnsItsDiskAndItsSandboxOwnsNoVolume(t *testing.T) {
 	}
 }
 
-// The controller's Sandbox is the one this runtime still has own a volume claim template, so a
-// relaunch finds the working root its last pod left on it; its session is a row in the session
-// database, as every role's is. The template's labels are its pod's: the project and the
-// controller role, and no tree, which the controller has none of. The daemon's
-// restricted identity has no PVC verb, so the labels the claim is created with are the labels it
-// keeps for life (LEGION-632).
+// The controller's Sandbox owns a volume claim template, so a relaunch finds the working root its
+// last pod left on it. The daemon's restricted identity has no PVC verb, so the labels the claim is
+// created with are the labels it keeps for life.
 func TestTheControllersClaimTemplateCarriesItsProjectAndRoleAlone(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -2332,32 +2478,31 @@ func TestTheControllersClaimTemplateCarriesItsProjectAndRoleAlone(t *testing.T) 
 	}
 }
 
-// The microVM block the tests configure, each name a placeholder: the ComputeClass whose nodes run
-// the microVM pods, their disks' own StorageClass, and the metadata endpoint's Workload Identity
-// pool and identity provider.
+// testRuntimeClass and testDefaultMemory are what the loader settles a block that names no
+// runtime_class and no default_memory to, which the goldens record.
 const (
 	testComputeClass        = "example-microvm"
 	testMicroVMStorageClass = "example-microvm-rwo"
+	testRuntimeClass        = "microvm"
+	testDefaultMemory       = 256
 	testWorkloadPool        = "example-project.svc.id.goog"
 	testIdentityProvider    = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"
 )
 
-// testMicroVM is the tests' microvm block, with the metadata endpoint.
 func testMicroVM() *MicroVM {
 	return &MicroVM{
 		ComputeClass: testComputeClass, StorageClass: testMicroVMStorageClass,
+		RuntimeClass: testRuntimeClass, DefaultMemory: testDefaultMemory,
 		Metadata: &MetadataEndpoint{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider},
 	}
 }
 
-// keptMicroVM is testMicroVM with keep_volume on.
 func keptMicroVM() *MicroVM {
 	block := testMicroVM()
 	block.KeepVolume = true
 	return block
 }
 
-// sandboxRuntime is the runtime of goldenOptions under the sandbox block, with edits applied.
 func sandboxRuntime(t *testing.T, block SandboxConfig, edits ...func(*Options)) *Runtime {
 	t.Helper()
 	opts := goldenOptions()
@@ -2372,12 +2517,13 @@ func sandboxRuntime(t *testing.T, block SandboxConfig, edits ...func(*Options)) 
 	return r
 }
 
-// sandboxOf is a settled runtime.kubernetes.sandbox as the daemon hands it to the runtime
-// (internal/daemon/kubernetes.go, sandboxConfig): member for member.
 func sandboxOf(c config.SandboxConfig) SandboxConfig {
 	block := SandboxConfig{Type: SandboxType(c.Type), CanaryIssues: c.CanaryIssues}
 	if m := c.MicroVM; m != nil {
-		block.MicroVM = &MicroVM{ComputeClass: m.ComputeClass, StorageClass: m.StorageClass, KeepVolume: m.KeepVolume}
+		block.MicroVM = &MicroVM{
+			ComputeClass: m.ComputeClass, StorageClass: m.StorageClass, RuntimeClass: m.RuntimeClass, DefaultMemory: m.DefaultMemory,
+			KeepVolume: m.KeepVolume,
+		}
 		if endpoint := m.Metadata; endpoint != nil {
 			block.MicroVM.Metadata = &MetadataEndpoint{WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider}
 		}
@@ -2385,28 +2531,17 @@ func sandboxOf(c config.SandboxConfig) SandboxConfig {
 	return block
 }
 
-// poolToleration is the Legion pool's taint, tolerated, and computeClassToleration the taint GKE
-// puts on the nodes of the custom ComputeClass class.
-var poolToleration = corev1.Toleration{Key: poolKey, Operator: corev1.TolerationOpEqual, Value: poolValue, Effect: corev1.TaintEffectNoSchedule}
-
 func computeClassToleration(class string) corev1.Toleration {
 	return corev1.Toleration{Key: computeClassKey, Operator: corev1.TolerationOpEqual, Value: class, Effect: corev1.TaintEffectNoSchedule}
 }
 
-// metadataFlags are the launcher's two flags of the metadata endpoint.
 var metadataFlags = []string{"--metadata-workload-pool", "--metadata-identity-provider"}
 
-// renderedSandbox is the sandbox template's pod runs in, read from each mark a microVM pod carries
-// and a gVisor pod does not: the microVM RuntimeClass, the selector and the toleration of
-// testComputeClass, the sandbox label, and --microvm on the launcher's command. A pod with every
-// mark runs in a microVM, and one with none in gVisor, whose RuntimeClass must then be gVisor's and
-// whose labels must hold no sandbox label at all; a pod with some marks and not others fails the
-// test.
 func renderedSandbox(t *testing.T, template podTemplate) SandboxType {
 	t.Helper()
 	pod := template.Spec
 	marks := map[string]bool{
-		"runtimeClassName " + microVMRuntimeClass:                       pod.RuntimeClassName != nil && *pod.RuntimeClassName == microVMRuntimeClass,
+		"runtimeClassName microvm":                                      pod.RuntimeClassName != nil && *pod.RuntimeClassName == "microvm",
 		"the node selector " + computeClassKey + "=" + testComputeClass: pod.NodeSelector[computeClassKey] == testComputeClass,
 		"the toleration of " + testComputeClass:                         slices.Contains(pod.Tolerations, computeClassToleration(testComputeClass)),
 		"the label " + labelSandbox + "=microvm":                        template.Metadata.Labels[labelSandbox] == "microvm",
@@ -2427,7 +2562,7 @@ func renderedSandbox(t *testing.T, template podTemplate) SandboxType {
 		t.Fatalf("the pod carries %q of a microVM pod's marks and lacks %q", carried, lacked)
 	}
 	if pod.RuntimeClassName == nil || *pod.RuntimeClassName != gvisor {
-		t.Fatalf("a pod with no microVM mark runs under the RuntimeClass %v, want %s", pod.RuntimeClassName, gvisor)
+		t.Fatalf("a pod with no microVM mark runs under the RuntimeClass %s, want %s", runtimeClassText(pod.RuntimeClassName), gvisor)
 	}
 	if value, ok := template.Metadata.Labels[labelSandbox]; ok {
 		t.Fatalf("a gVisor pod carries the label %s=%q", labelSandbox, value)
@@ -2435,9 +2570,6 @@ func renderedSandbox(t *testing.T, template podTemplate) SandboxType {
 	return SandboxGVisor
 }
 
-// checkNoMetadataEndpoint fails the test when pod carries any part of the metadata endpoint: the
-// workload identity token's volume, a mount of it or at WorkloadIdentityDir in any container, or
-// either metadata flag on any container's command.
 func checkNoMetadataEndpoint(t *testing.T, pod corev1.PodSpec) {
 	t.Helper()
 	for _, volume := range pod.Volumes {
@@ -2447,7 +2579,7 @@ func checkNoMetadataEndpoint(t *testing.T, pod corev1.PodSpec) {
 	}
 	for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
 		for _, mount := range c.VolumeMounts {
-			if mount.Name == workloadIdentityTokenVolume || mount.MountPath == WorkloadIdentityDir {
+			if mount.Name == workloadIdentityTokenVolume || mount.MountPath == WorkloadIdentityDir || mount.MountPath == ControllerWorkloadIdentityDir {
 				t.Errorf("%s mounts %+v", c.Name, mount)
 			}
 		}
@@ -2459,12 +2591,10 @@ func checkNoMetadataEndpoint(t *testing.T, pod corev1.PodSpec) {
 	}
 }
 
-// A project that names no sandbox, or names gVisor beside a microvm block no issue pod uses (what
-// a revert of a canary leaves in place), renders today's pods: every gVisor case of the goldens
-// byte for byte, and each pod with none of a microVM pod's marks — no microvm RuntimeClass, no
-// legion.dev/sandbox label, no compute class selector or toleration, no --microvm — and no part of
-// the metadata endpoint, which the inert block names.
+// A gVisor project beside a microvm block no issue pod uses is what a revert of a canary leaves in
+// place.
 func TestAGVisorProjectRendersTodaysIssuePod(t *testing.T) {
+	t.Parallel()
 	for name, block := range map[string]SandboxConfig{
 		"no sandbox block":                     {},
 		"gvisor beside an inert microvm block": {Type: SandboxGVisor, MicroVM: testMicroVM()},
@@ -2476,8 +2606,9 @@ func TestAGVisorProjectRendersTodaysIssuePod(t *testing.T) {
 					continue
 				}
 				t.Run(name, func(t *testing.T) {
-					// The case's enrollment alone: its sandbox, gVisor's, is the block's here.
-					r.agentSecrets = tc.agentSecrets
+					// The case's enrollment and controller account alone: its sandbox, gVisor's, is
+					// the block's here.
+					r.agentSecrets, r.pod.ControllerServiceAccount = tc.agentSecrets, tc.controllerAccount
 					checkGolden(t, name, manifestOf(t, r, tc.spec))
 					template := r.podTemplate(launchOf(t, r, tc.spec))
 					if got := renderedSandbox(t, template); got != SandboxGVisor {
@@ -2491,6 +2622,7 @@ func TestAGVisorProjectRendersTodaysIssuePod(t *testing.T) {
 							t.Errorf("the pod tolerates %+v", toleration)
 						}
 					}
+					// The inert block names the metadata endpoint.
 					checkNoMetadataEndpoint(t, template.Spec)
 				})
 			}
@@ -2498,11 +2630,9 @@ func TestAGVisorProjectRendersTodaysIssuePod(t *testing.T) {
 	}
 }
 
-// A microVM project runs each of its issue pods on GKE Sandbox's microVM RuntimeClass, on the Legion
-// pool's nodes of its ComputeClass: the selector is the pool's and the operator's with the class
-// beside them, the tolerations the pool's and the operator's with the class's taint after them, and
-// the pod is labelled legion.dev/sandbox=microvm, the label a NetworkPolicy selects it by.
+// The legion.dev/sandbox=microvm label is the one a NetworkPolicy selects the pod by.
 func TestAMicroVMProjectRendersItsIssuePodsOnTheMicroVMClass(t *testing.T) {
+	t.Parallel()
 	dedicated := corev1.Toleration{Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "legion", Effect: corev1.TaintEffectNoSchedule}
 	r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}, func(o *Options) {
 		o.Scheduling.NodeSelector = map[string]string{"kubernetes.io/arch": "amd64"}
@@ -2513,13 +2643,13 @@ func TestAMicroVMProjectRendersItsIssuePodsOnTheMicroVMClass(t *testing.T) {
 			template := r.podTemplate(launchOf(t, r, spec))
 			pod := template.Spec
 			if pod.RuntimeClassName == nil || *pod.RuntimeClassName != "microvm" {
-				t.Errorf("the pod runs under the RuntimeClass %v, want microvm", pod.RuntimeClassName)
+				t.Errorf("the pod runs under the RuntimeClass %s, want microvm", runtimeClassText(pod.RuntimeClassName))
 			}
-			selector := map[string]string{poolKey: poolValue, "kubernetes.io/arch": "amd64", computeClassKey: testComputeClass}
+			selector := map[string]string{"kubernetes.io/arch": "amd64", computeClassKey: testComputeClass}
 			if !maps.Equal(pod.NodeSelector, selector) {
 				t.Errorf("the pod selects %v, want exactly %v", pod.NodeSelector, selector)
 			}
-			tolerations := []corev1.Toleration{poolToleration, dedicated, computeClassToleration(testComputeClass)}
+			tolerations := []corev1.Toleration{dedicated, computeClassToleration(testComputeClass)}
 			if !reflect.DeepEqual(pod.Tolerations, tolerations) {
 				t.Errorf("the pod tolerates %+v, want exactly %+v", pod.Tolerations, tolerations)
 			}
@@ -2533,10 +2663,8 @@ func TestAMicroVMProjectRendersItsIssuePodsOnTheMicroVMClass(t *testing.T) {
 	}
 }
 
-// An issue's sandbox is the project's type, or the other one when the canary list names the
-// issue's exact key: a key the list's entry is only a prefix of takes the type, and the zero
-// value, which no loaded file holds, reads as gVisor.
 func TestAnIssuesSandboxIsTheTypeOrTheOtherOneForItsExactKeyOnTheCanaryList(t *testing.T) {
+	t.Parallel()
 	gVisorProject := SandboxConfig{Type: SandboxGVisor, CanaryIssues: []string{"LEGSMOKE-7"}}
 	microVMProject := SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{"LEGSMOKE-7"}}
 	for _, tc := range []struct {
@@ -2551,6 +2679,7 @@ func TestAnIssuesSandboxIsTheTypeOrTheOtherOneForItsExactKeyOnTheCanaryList(t *t
 		{"a canary of a microVM project", microVMProject, "LEGSMOKE-7", SandboxGVisor},
 		{"another issue of a microVM project", microVMProject, "LEGSMOKE-8", SandboxMicroVM},
 		{"an issue of a gVisor project with no canary", SandboxConfig{Type: SandboxGVisor}, "LEGSMOKE-7", SandboxGVisor},
+		// No loaded file holds the zero value.
 		{"an issue under the zero value", SandboxConfig{}, "LEGSMOKE-7", SandboxGVisor},
 	} {
 		if got := tc.config.Of(tc.issue); got != tc.want {
@@ -2559,10 +2688,8 @@ func TestAnIssuesSandboxIsTheTypeOrTheOtherOneForItsExactKeyOnTheCanaryList(t *t
 	}
 }
 
-// A gVisor project whose canary list names an issue runs that issue's pod in a microVM, and every
-// other issue's in gVisor, as a project with no sandbox block renders it: the root's Sandbox is its
-// golden byte for byte.
 func TestACanaryIssueOfAGVisorProjectRendersAMicroVMPod(t *testing.T) {
+	t.Parallel()
 	r := sandboxRuntime(t, SandboxConfig{Type: SandboxGVisor, CanaryIssues: []string{"LEGION-209"}, MicroVM: testMicroVM()})
 	if got := renderedSandbox(t, r.podTemplate(launchOf(t, r, childSpec(t)))); got != SandboxMicroVM {
 		t.Errorf("the canary LEGION-209's pod runs in %s, want a microVM", got)
@@ -2573,10 +2700,8 @@ func TestACanaryIssueOfAGVisorProjectRendersAMicroVMPod(t *testing.T) {
 	checkGolden(t, "root", manifestOf(t, r, rootSpec(t)))
 }
 
-// An issue on the canary list of a microVM project runs in gVisor, the sandbox the project's type
-// does not name: its Sandbox is the one a project with no sandbox block renders for it, while every
-// other issue's pod runs in a microVM.
 func TestAnIssueOfAMicroVMProjectOnTheCanaryListRendersAGVisorPod(t *testing.T) {
+	t.Parallel()
 	r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{"LEGION-209"}, MicroVM: testMicroVM()})
 	if got := renderedSandbox(t, r.podTemplate(launchOf(t, r, childSpec(t)))); got != SandboxGVisor {
 		t.Errorf("the canary LEGION-209's pod runs in %s, want gVisor", got)
@@ -2590,9 +2715,6 @@ func TestAnIssueOfAMicroVMProjectOnTheCanaryListRendersAGVisorPod(t *testing.T) 
 	}
 }
 
-// microVMProjectFile is the smallest legion.yaml of a Kubernetes deployment, as config's own tests
-// write it (kubernetesFile), on its own storage class, whose sandbox block runs every issue pod in
-// a microVM and whose microvm block names a ComputeClass and no storage_class.
 const microVMProjectFile = `project: LEGION
 state_dir: /var/lib/legion
 postgres_dsn: postgres://legion@127.0.0.1:5432/legion
@@ -2622,12 +2744,11 @@ runtime:
         compute_class: ` + testComputeClass + `
 `
 
-// A microVM pod's disk is on the microvm block's StorageClass, while a gVisor issue pod's and the
-// controller's stay on runtime.kubernetes.storage_class. A block that names no class takes the
-// daemon's: the loader settles a microvm block without storage_class on
-// runtime.kubernetes.storage_class (config's readMicroVM), and the daemon hands the runtime that
-// class as the block's (internal/daemon/kubernetes.go, sandboxConfig).
+// A block that names no class takes the daemon's: the loader settles a microvm block without
+// storage_class on runtime.kubernetes.storage_class, and the daemon hands the runtime that class as
+// the block's.
 func TestAMicroVMPodTakesTheMicroVMStorageClassOrTheDaemons(t *testing.T) {
+	t.Parallel()
 	t.Run("the block's own class", func(t *testing.T) {
 		r := sandboxRuntime(t, SandboxConfig{CanaryIssues: []string{"LEGION-209"}, MicroVM: testMicroVM()})
 		for what, tc := range map[string]struct {
@@ -2666,11 +2787,8 @@ func TestAMicroVMPodTakesTheMicroVMStorageClassOrTheDaemons(t *testing.T) {
 	})
 }
 
-// runtime.kubernetes.sandbox.microvm.keep_volume is a row of the key table whose default is
-// `false`. A microvm block without the key settles false, and `keep_volume: true` settles true. The
-// loader refuses a value that is not a boolean with a line that names the key (config's
-// readMicroVM).
 func TestTheMicroVMKeepVolumeKey(t *testing.T) {
+	t.Parallel()
 	const key = "runtime.kubernetes.sandbox.microvm.keep_volume"
 	var row *config.ConfigNestedKey
 	for _, entry := range config.ConfigReference() {
@@ -2719,23 +2837,13 @@ func TestTheMicroVMKeepVolumeKey(t *testing.T) {
 	})
 }
 
-// keep_volume keeps the volume of an issue pod that runs in a microVM, by either route to one, and
-// of no other pod. The pod's Sandbox owns one claim template, named `issue`, labelled with the
-// project, the issue and legion.dev/volume=kept and with no tree. It is on the microvm block's
-// StorageClass at issue_volume's size, ReadWriteOnce, and the pod mounts at /legion the claim Agent
-// Sandbox makes from it (IssueClaimName). A gVisor issue pod keeps the ephemeral volume of its own,
-// and a gVisor project with no canary renders the root's Sandbox of a project with no sandbox
-// block, byte for byte. The controller's Sandbox is the one of today in every case. The stored
-// side reads the kept Sandbox as kept, decoded and as the API server holds it, and every other
-// Sandbox, the controller's `issue` template included, as not kept. With the setting off, a
-// microVM project's root is the root-microvm golden byte for byte.
 func TestOnlyAMicroVMPodKeepsItsVolume(t *testing.T) {
+	t.Parallel()
 	opts := goldenOptions()
 	specs := map[string]runtime.SpawnSpec{"LEGION-208": rootSpec(t), "LEGION-209": childSpec(t)}
 	for name, tc := range map[string]struct {
 		block SandboxConfig
-		// kept are the issues whose pods keep their volume.
-		kept []string
+		kept  []string
 	}{
 		"a gvisor project with no canary": {SandboxConfig{Type: SandboxGVisor, MicroVM: keptMicroVM()}, nil},
 		"a gvisor project whose canary is LEGION-209": {
@@ -2792,7 +2900,13 @@ func TestOnlyAMicroVMPodKeepsItsVolume(t *testing.T) {
 			if len(tc.block.CanaryIssues) == 0 {
 				checkGolden(t, "root", manifestOf(t, r, rootSpec(t)))
 			}
-			checkGolden(t, "controller", manifestOf(t, r, controllerSpec(t)))
+			controllerGolden := "controller"
+			if tc.block.Controller() == SandboxMicroVM {
+				controllerGolden = "controller-microvm"
+			}
+			r.pod.ControllerServiceAccount = manifestCases(t)[controllerGolden].controllerAccount
+			checkGolden(t, controllerGolden, manifestOf(t, r, controllerSpec(t)))
+			// The controller's Sandbox owns an `issue` template, and is not kept.
 			if decoded, stored := keptReadings(t, r.sandboxManifest(launchOf(t, r, controllerSpec(t)))); decoded || stored {
 				t.Errorf("the controller's Sandbox reads as kept %v decoded and %v stored, want neither", decoded, stored)
 			}
@@ -2804,8 +2918,6 @@ func TestOnlyAMicroVMPodKeepsItsVolume(t *testing.T) {
 	})
 }
 
-// keptReadings are how the stored side reads s: decoded (ownsKeptVolume), and as the API server
-// holds it, without a decode (storedOwnsKeptVolume).
 func keptReadings(t *testing.T, s sandbox) (decoded, stored bool) {
 	t.Helper()
 	u, err := encodeSandbox(s)
@@ -2815,31 +2927,120 @@ func keptReadings(t *testing.T, s sandbox) (decoded, stored bool) {
 	return ownsKeptVolume(&s), storedOwnsKeptVolume(u)
 }
 
-// A microVM pod carries the two stop-eviction annotations a gVisor pod does, its kind's pod
-// shape in a microVM, and the checker it was built under
-// (TestEveryIssueAndControllerPodIsProtectedFromAutoscalerEviction): the sandbox it runs in changes
-// nothing of what asks the autoscaler to leave its node alone.
 func TestAMicroVMPodKeepsTheStopEvictionAnnotations(t *testing.T) {
+	t.Parallel()
 	r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()})
 	template := r.podTemplate(launchOf(t, r, rootSpec(t)))
 	if got := renderedSandbox(t, template); got != SandboxMicroVM {
 		t.Fatalf("the pod runs in %s, want a microVM", got)
 	}
+	// The guest memory it asks Kata for is testMicroVM's 256 MiB.
 	want := map[string]string{doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false", podShapeAnnotation: podShape(r, issuePod{}, testMicroVM()),
-		leakCheckerAnnotation: testLeakCheck.ManifestSHA256}
+		contractAnnotation: strconv.Itoa(testContracts.Daemon), leakCheckerAnnotation: testLeakCheck.ManifestSHA256,
+		settingsOverlaysAnnotation: noOverlaysRecord(claim.Roles), kataDefaultMemoryAnnotation: "256"}
 	if got := template.Metadata.Annotations; !maps.Equal(got, want) {
 		t.Errorf("the microVM pod's annotations are %v, want exactly %v", got, want)
 	}
 }
 
-// A microVM pod tolerates the taint GKE puts on its ComputeClass's nodes,
-// cloud.google.com/compute-class=<class>:NoSchedule, after the pool's and the operator's
-// tolerations. The class it names replaces any the operator's scheduling names, the class the
-// project's gVisor pods run on: the operator's compute class selector takes the microVM class's
-// value and the operator's toleration of a compute class is dropped, every other entry of both kept
-// as the operator wrote it. A gVisor pod of the same project keeps the operator's class, and the
-// operator's scheduling itself is left as it was.
+// A deployment names a class of its own so that its microVMs get one whose fixed overhead leaves
+// room for the guest's memory. A microVM pod's recorded shape names the class it runs under, so a
+// change of it replaces the pod.
+func TestAMicroVMPodRendersTheConfiguredRuntimeClass(t *testing.T) {
+	t.Parallel()
+	roomy := testMicroVM()
+	roomy.RuntimeClass = "legion-microvm-roomy"
+	for name, tc := range map[string]struct {
+		block *MicroVM
+		want  string
+	}{
+		"a block that names microvm":              {testMicroVM(), "microvm"},
+		"a block that names legion-microvm-roomy": {roomy, "legion-microvm-roomy"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{"LEGION-209"}, MicroVM: tc.block})
+			probe := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate
+			for what, pod := range map[string]struct {
+				template podTemplate
+				class    string
+				// A pod in a microVM records its sandbox in its shape.
+				microVM bool
+			}{
+				"the root's microVM issue pod":  {r.podTemplate(launchOf(t, r, rootSpec(t))), tc.want, true},
+				"the controller's microVM pod":  {r.podTemplate(launchOf(t, r, controllerSpec(t))), tc.want, true},
+				"the canary's gVisor issue pod": {r.podTemplate(launchOf(t, r, childSpec(t))), gvisor, false},
+				"a repository cache pod":        {r.cacheManifest(cacheRepo).Spec.PodTemplate, gvisor, false},
+				"the image probe pod":           {probe, gvisor, false},
+			} {
+				if got := pod.template.Spec.RuntimeClassName; got == nil || *got != pod.class {
+					t.Errorf("%s runs under the RuntimeClass %s, want %s", what, runtimeClassText(got), pod.class)
+				}
+				if !pod.microVM {
+					continue
+				}
+				var record struct {
+					Sandbox struct {
+						RuntimeClass string `json:"runtime_class"`
+					} `json:"sandbox"`
+				}
+				shape := pod.template.Metadata.Annotations[podShapeAnnotation]
+				if err := json.Unmarshal([]byte(shape), &record); err != nil {
+					t.Fatalf("%s records the shape %q: %v", what, shape, err)
+				}
+				if record.Sandbox.RuntimeClass != pod.class {
+					t.Errorf("%s records the runtime class %q in its shape %s, want %s, the class it runs under", what, record.Sandbox.RuntimeClass, shape, pod.class)
+				}
+			}
+		})
+	}
+}
+
+func TestAMicroVMPodCarriesTheKataDefaultMemoryAnnotation(t *testing.T) {
+	t.Parallel()
+	sized := testMicroVM()
+	sized.DefaultMemory = 512
+	for name, tc := range map[string]struct {
+		sandbox       SandboxConfig
+		memory, class string
+	}{
+		"a microVM project whose block names 256": {
+			SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{"LEGION-209"}, MicroVM: testMicroVM()}, "256", "microvm",
+		},
+		"a microVM project whose block names 512": {
+			SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{"LEGION-209"}, MicroVM: sized}, "512", "microvm",
+		},
+		"a gVisor project beside a block that names 512": {SandboxConfig{Type: SandboxGVisor, MicroVM: sized}, "", gvisor},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := sandboxRuntime(t, tc.sandbox)
+			probe := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate
+			for what, pod := range map[string]struct {
+				template      podTemplate
+				memory, class string
+			}{
+				"the root's issue pod":   {r.podTemplate(launchOf(t, r, rootSpec(t))), tc.memory, tc.class},
+				"the controller's pod":   {r.podTemplate(launchOf(t, r, controllerSpec(t))), tc.memory, tc.class},
+				"LEGION-209's issue pod": {r.podTemplate(launchOf(t, r, childSpec(t))), "", gvisor},
+				"a repository cache pod": {r.cacheManifest(cacheRepo).Spec.PodTemplate, "", gvisor},
+				"the image probe pod":    {probe, "", gvisor},
+			} {
+				memory, carried := pod.template.Metadata.Annotations[kataDefaultMemoryAnnotation]
+				switch {
+				case pod.memory == "" && carried:
+					t.Errorf("%s asks Kata for %s=%q, want no such annotation", what, kataDefaultMemoryAnnotation, memory)
+				case pod.memory != "" && memory != pod.memory:
+					t.Errorf("%s asks Kata for %s=%q (carried %t), want %q", what, kataDefaultMemoryAnnotation, memory, carried, pod.memory)
+				}
+				if got := pod.template.Spec.RuntimeClassName; got == nil || *got != pod.class {
+					t.Errorf("%s runs under the RuntimeClass %s, want %s", what, runtimeClassText(got), pod.class)
+				}
+			}
+		})
+	}
+}
+
 func TestAMicroVMPodToleratesItsComputeClass(t *testing.T) {
+	t.Parallel()
 	scaleOut := computeClassToleration("Scale-Out")
 	dedicated := corev1.Toleration{Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "legion", Effect: corev1.TaintEffectNoSchedule}
 	r := sandboxRuntime(t, SandboxConfig{CanaryIssues: []string{"LEGION-209"}, MicroVM: testMicroVM()}, func(o *Options) {
@@ -2851,11 +3052,11 @@ func TestAMicroVMPodToleratesItsComputeClass(t *testing.T) {
 		class       string
 		tolerations []corev1.Toleration
 	}{
-		"the canary's microVM pod": {childSpec(t), testComputeClass, []corev1.Toleration{poolToleration, dedicated, computeClassToleration(testComputeClass)}},
-		"a gVisor issue pod":       {rootSpec(t), "Scale-Out", []corev1.Toleration{poolToleration, scaleOut, dedicated}},
+		"the canary's microVM pod": {childSpec(t), testComputeClass, []corev1.Toleration{dedicated, computeClassToleration(testComputeClass)}},
+		"a gVisor issue pod":       {rootSpec(t), "Scale-Out", []corev1.Toleration{scaleOut, dedicated}},
 	} {
 		pod := podOf(t, r, tc.spec)
-		selector := map[string]string{poolKey: poolValue, computeClassKey: tc.class, "kubernetes.io/arch": "amd64"}
+		selector := map[string]string{computeClassKey: tc.class, "kubernetes.io/arch": "amd64"}
 		if !maps.Equal(pod.NodeSelector, selector) {
 			t.Errorf("%s selects %v, want exactly %v", what, pod.NodeSelector, selector)
 		}
@@ -2868,12 +3069,11 @@ func TestAMicroVMPodToleratesItsComputeClass(t *testing.T) {
 	}
 }
 
-// The label legion.dev/sandbox=microvm marks a microVM pod and nothing else. A microVM launch
-// through the cluster puts it on the Sandbox's pod template, where the controller copies a pod's
-// labels from, and so on the pod, and on neither the Sandbox nor any of its Secrets — the
-// provisioning Secret and each role's — which carry exactly the labels of the issue pod's kind, as
-// a gVisor pod's do. A gVisor issue pod and the controller's pod carry no such label.
+// A microVM launch puts the label on the Sandbox's pod template, where the Agent Sandbox controller
+// copies a pod's labels from, and so on the pod. This gVisor project's canary list names an issue,
+// which never moves the controller's pod into a microVM.
 func TestOnlyAMicroVMPodCarriesTheSandboxLabel(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Sandbox = SandboxConfig{CanaryIssues: []string{testTree}, MicroVM: testMicroVM()}
 	}))
@@ -2914,33 +3114,211 @@ func TestOnlyAMicroVMPodCarriesTheSandboxLabel(t *testing.T) {
 	}
 }
 
-// The project controller's pod runs in gVisor whatever the sandbox block says, on a microVM project
-// whose block names the metadata endpoint too: none of a microVM pod's marks, no part of the
-// endpoint, its disk on runtime.kubernetes.storage_class, and its Sandbox the one a project with no
-// sandbox block renders, byte for byte.
-func TestTheControllerPodStaysGVisorInAMicroVMProject(t *testing.T) {
-	r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()})
-	l := launchOf(t, r, controllerSpec(t))
-	template := r.podTemplate(l)
-	if got := renderedSandbox(t, template); got != SandboxGVisor {
-		t.Errorf("the controller's pod runs in %s, want gVisor", got)
+// The controller's disk stays on runtime.kubernetes.storage_class under every configuration, since
+// its Sandbox's claim template is immutable.
+func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
+	t.Parallel()
+	scaleOut := computeClassToleration("Scale-Out")
+	dedicated := corev1.Toleration{Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "legion", Effect: corev1.TaintEffectNoSchedule}
+	scheduling := func(o *Options) {
+		o.Scheduling.NodeSelector = map[string]string{computeClassKey: "Scale-Out", "kubernetes.io/arch": "amd64"}
+		o.Scheduling.Tolerations = []corev1.Toleration{scaleOut, dedicated}
 	}
-	checkNoMetadataEndpoint(t, template.Spec)
-	templates := r.sandboxManifest(l).Spec.VolumeClaimTemplates
-	if len(templates) != 1 || templates[0].Spec.StorageClassName == nil || *templates[0].Spec.StorageClassName != "gp2" {
-		t.Errorf("the controller's Sandbox claims %+v, want its one disk on gp2", templates)
+	storageClass := goldenOptions().StorageClass
+	block := testMicroVM()
+	if block.StorageClass == storageClass || block.Metadata == nil {
+		t.Fatalf("the microvm block %+v names the storage class %s or no metadata endpoint, so this test proves nothing", block, storageClass)
 	}
-	checkGolden(t, "controller", manifestOf(t, r, controllerSpec(t)))
+	issue := rootSpec(t)
+	encoded := func(r *Runtime) []byte {
+		t.Helper()
+		sent, err := json.Marshal(manifestOf(t, r, controllerSpec(t)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sent
+	}
+	plainSandbox := encoded(sandboxRuntime(t, SandboxConfig{}, scheduling))
+	for _, tc := range []struct {
+		config     string
+		sandbox    SandboxConfig
+		controller SandboxType
+	}{
+		{"microvm", SandboxConfig{Type: SandboxMicroVM, MicroVM: block}, SandboxMicroVM},
+		{"gvisor-canary", SandboxConfig{Type: SandboxGVisor, CanaryIssues: []string{issue.Issue}, MicroVM: block}, SandboxGVisor},
+		{"gvisor-block", SandboxConfig{Type: SandboxGVisor, MicroVM: block}, SandboxGVisor},
+		{"no-block", SandboxConfig{}, SandboxGVisor},
+	} {
+		t.Run(tc.config, func(t *testing.T) {
+			r := sandboxRuntime(t, tc.sandbox, scheduling)
+			l := launchOf(t, r, controllerSpec(t))
+			s := r.sandboxManifest(l)
+			controller := r.podTemplate(l)
+			pods := []struct {
+				kind     string
+				template podTemplate
+			}{
+				{"controller", controller},
+				{"issue", r.podTemplate(launchOf(t, r, issue))},
+				{"cache", r.cacheManifest(cacheRepo).Spec.PodTemplate},
+				{"probe", r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate},
+			}
+			for _, pod := range pods {
+				spec := pod.template.Spec
+				var tolerations []string
+				for _, toleration := range spec.Tolerations {
+					tolerations = append(tolerations, toleration.Key+"="+toleration.Value+":"+string(toleration.Effect))
+				}
+				t.Logf("sandbox-pod config=%s pod=%s runtimeClassName=%s nodeSelector=%s tolerations=%s labels=%s launcher=%s",
+					tc.config, pod.kind, runtimeClassText(spec.RuntimeClassName), sortedPairs(spec.NodeSelector), strings.Join(tolerations, ","),
+					sortedPairs(pod.template.Metadata.Labels), sandboxFlags(spec.Containers[0].Command))
+			}
+			templates := s.Spec.VolumeClaimTemplates
+			if len(templates) != 1 || templates[0].Spec.StorageClassName == nil {
+				t.Fatalf("the controller's Sandbox owns the claim templates %+v, want one with a storage class", templates)
+			}
+			claimClass := *templates[0].Spec.StorageClassName
+			var volumes []string
+			for _, volume := range controller.Spec.Volumes {
+				volumes = append(volumes, volume.Name)
+			}
+			t.Logf("controller-disk config=%s volumes=%s claimStorageClass=%s", tc.config, strings.Join(volumes, ","), claimClass)
+			if claimClass != storageClass {
+				t.Errorf("the controller's Sandbox claims its disk on %s, want runtime.kubernetes.storage_class, %s", claimClass, storageClass)
+			}
+			if carried, want := slices.Contains(volumes, workloadIdentityTokenVolume), tc.controller == SandboxMicroVM; carried != want {
+				t.Errorf("the controller's pod carries the volume %s: %t, want %t", workloadIdentityTokenVolume, carried, want)
+			}
+			if tc.controller == SandboxMicroVM {
+				pod := controller.Spec
+				if pod.RuntimeClassName == nil || *pod.RuntimeClassName != "microvm" {
+					t.Errorf("the controller's pod runs under the RuntimeClass %s, want microvm", runtimeClassText(pod.RuntimeClassName))
+				}
+				if got := controller.Metadata.Annotations[kataDefaultMemoryAnnotation]; got != "256" {
+					t.Errorf("the controller's pod asks Kata for %s=%q, want 256", kataDefaultMemoryAnnotation, got)
+				}
+				selector := map[string]string{"kubernetes.io/arch": "amd64", computeClassKey: testComputeClass}
+				if !maps.Equal(pod.NodeSelector, selector) {
+					t.Errorf("the controller's pod selects %v, want exactly %v", pod.NodeSelector, selector)
+				}
+				if want := []corev1.Toleration{dedicated, computeClassToleration(testComputeClass)}; !reflect.DeepEqual(pod.Tolerations, want) {
+					t.Errorf("the controller's pod tolerates %+v, want exactly %+v, Scale-Out's not among them", pod.Tolerations, want)
+				}
+				if got := controller.Metadata.Labels[labelSandbox]; got != string(SandboxMicroVM) {
+					t.Errorf("the controller's pod template is labelled %s=%q, want microvm", labelSandbox, got)
+				}
+				if value, ok := s.Labels[labelSandbox]; ok {
+					t.Errorf("the controller's Sandbox is labelled %s=%q, want no such label", labelSandbox, value)
+				}
+				for _, secret := range []string{secretName(l.name), roleSecretName(l.name, claim.RoleController)} {
+					if value, ok := r.secretMeta(&s, l, secret).Labels[labelSandbox]; ok {
+						t.Errorf("the controller's Secret %s is labelled %s=%q, want no such label", secret, labelSandbox, value)
+					}
+				}
+				c := containerNamed(t, pod, runtime.ControllerPodContainer)
+				if !slices.Contains(c.Command, "--microvm") {
+					t.Errorf("the controller's launcher runs %q, want --microvm", c.Command)
+				}
+				for flag, value := range map[string]string{"--metadata-workload-pool": testWorkloadPool, "--metadata-identity-provider": testIdentityProvider} {
+					if got, ok := flagValue(c.Command, flag); !ok || got != value {
+						t.Errorf("the controller's launcher runs %q, want %s %s", c.Command, flag, value)
+					}
+				}
+				const tokenDir = "/var/run/legion/workload-identity"
+				tokenFile := tokenDir + "/" + launcher.WorkloadIdentityTokenFile
+				if mount := mountHolding(c, tokenFile); mount == nil || mount.Name != workloadIdentityTokenVolume || !mount.ReadOnly || mount.MountPath != tokenDir {
+					t.Errorf("the controller's token file %s is held by %+v, want the read-only mount of %s at %s", tokenFile, mount, workloadIdentityTokenVolume, tokenDir)
+				}
+				shape := controller.Metadata.Annotations[podShapeAnnotation]
+				if shape == "" {
+					t.Fatal("the controller's pod template records no shape, so no launch could tell it moved")
+				}
+				var record struct {
+					Sandbox map[string]any `json:"sandbox"`
+				}
+				if err := json.Unmarshal([]byte(shape), &record); err != nil {
+					t.Fatalf("the controller's recorded shape %s: %v", shape, err)
+				}
+				if class, ok := record.Sandbox["storage_class"]; ok {
+					t.Errorf("the controller's recorded shape names the storage class %v, which its disk is not on", class)
+				}
+				want := map[string]any{
+					"runtime_class": "microvm", "default_memory": float64(256), "compute_class": testComputeClass,
+					"metadata": map[string]any{"workload_pool": testWorkloadPool, "identity_provider": testIdentityProvider},
+				}
+				if !reflect.DeepEqual(record.Sandbox, want) {
+					t.Errorf("the controller's recorded sandbox is %v, want exactly %v", record.Sandbox, want)
+				}
+			} else if sent := encoded(r); !bytes.Equal(sent, plainSandbox) {
+				t.Errorf("the controller's Sandbox is\n%s\nwant the one a project with no sandbox block renders, byte for byte\n%s", sent, plainSandbox)
+			}
+			for _, pod := range pods {
+				if pod.kind != "cache" && pod.kind != "probe" {
+					continue
+				}
+				spec := pod.template.Spec
+				if spec.RuntimeClassName == nil || *spec.RuntimeClassName != gvisor {
+					t.Errorf("the %s pod runs under the RuntimeClass %s, want %s", pod.kind, runtimeClassText(spec.RuntimeClassName), gvisor)
+				}
+				if want := map[string]string{computeClassKey: "Scale-Out", "kubernetes.io/arch": "amd64"}; !maps.Equal(spec.NodeSelector, want) {
+					t.Errorf("the %s pod selects %v, want exactly the operator's %v", pod.kind, spec.NodeSelector, want)
+				}
+				if want := []corev1.Toleration{scaleOut, dedicated}; !reflect.DeepEqual(spec.Tolerations, want) {
+					t.Errorf("the %s pod tolerates %+v, want exactly the operator's %+v", pod.kind, spec.Tolerations, want)
+				}
+				if value, ok := pod.template.Metadata.Labels[labelSandbox]; ok {
+					t.Errorf("the %s pod is labelled %s=%q", pod.kind, labelSandbox, value)
+				}
+				if value, ok := pod.template.Metadata.Annotations[kataDefaultMemoryAnnotation]; ok {
+					t.Errorf("the %s pod asks Kata for %s=%q", pod.kind, kataDefaultMemoryAnnotation, value)
+				}
+				for _, c := range slices.Concat(spec.InitContainers, spec.Containers) {
+					if slices.Contains(c.Command, "--microvm") {
+						t.Errorf("the %s pod's %s runs %q, with --microvm", pod.kind, c.Name, c.Command)
+					}
+				}
+				checkNoMetadataEndpoint(t, spec)
+			}
+		})
+	}
 }
 
-// A microVM pod whose block names the metadata endpoint carries one projected ServiceAccount token
-// for it, workload-identity-token: for the Workload Identity pool's audience, an hour long, at
-// `token`, readable by the pod's group (0440: the pod runs with an fsGroup). Its roles container
-// alone mounts it, read-only, at RolesDir/workload-identity, which makes the token the file the
-// launcher reads by default under its --roles-dir; that is under RolesDir, which every role's
-// namespace covers, and in no role's own directory there, which role-init binds back, nor in the
-// role homes. The launcher is told --microvm and the endpoint's pool and identity provider.
+func runtimeClassText(name *string) string {
+	if name == nil {
+		return "none"
+	}
+	return *name
+}
+
+func sortedPairs(m map[string]string) string {
+	pairs := make([]string, 0, len(m))
+	for _, key := range sortedKeys(m) {
+		pairs = append(pairs, key+"="+m[key])
+	}
+	return strings.Join(pairs, ",")
+}
+
+func sandboxFlags(command []string) string {
+	var flags []string
+	if slices.Contains(command, "--microvm") {
+		flags = append(flags, "--microvm")
+	}
+	for _, flag := range metadataFlags {
+		if value, ok := flagValue(command, flag); ok {
+			flags = append(flags, flag+"="+value)
+		}
+	}
+	if len(flags) == 0 {
+		return "none"
+	}
+	return strings.Join(flags, ",")
+}
+
+// The token is readable by the pod's group (0440: the pod runs with an fsGroup). Its mount is under
+// RolesDir, which every role's namespace covers, and in no role's own directory there, which
+// role-init binds back, nor in the role homes.
 func TestAMicroVMPodWithMetadataMountsAProjectedTokenNoRoleSees(t *testing.T) {
+	t.Parallel()
 	r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()})
 	pod := podOf(t, r, rootSpec(t))
 	var tokens []corev1.Volume
@@ -2994,11 +3372,8 @@ func TestAMicroVMPodWithMetadataMountsAProjectedTokenNoRoleSees(t *testing.T) {
 	}
 }
 
-// A microVM pod whose block names no metadata endpoint runs its launcher with --microvm and nothing
-// of the endpoint: no token volume, no mount at WorkloadIdentityDir, no metadata flag. A gVisor pod
-// carries none of them and no --microvm either, beside a canary whose block names the endpoint as
-// in a project that names no sandbox.
 func TestAMicroVMPodWithoutMetadataMountsNoToken(t *testing.T) {
+	t.Parallel()
 	block := testMicroVM()
 	block.Metadata = nil
 	r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: block})
@@ -3022,9 +3397,7 @@ func TestAMicroVMPodWithoutMetadataMountsNoToken(t *testing.T) {
 	}
 }
 
-// kubeExpand is the kubelet's expansion of a container's command, args, and env values
-// (k8s.io/kubernetes third_party/forked/golang/expansion): `$$` is a literal `$`, and `$(NAME)` is
-// the value of a variable the container defines, left as written when it defines none.
+// kubeExpand is the kubelet's expansion of a container's command, args, and env values.
 func kubeExpand(input string, env map[string]string) string {
 	var out strings.Builder
 	for i := 0; i < len(input); i++ {
@@ -3051,12 +3424,12 @@ func kubeExpand(input string, env map[string]string) string {
 	return out.String()
 }
 
-// Whatever text a launch carries reaches the process as written: the worker's argv, plain
-// environment and system prompt file travel in the launcher's start command, which no kubelet
-// expands, so `$(NAME)` and `$$` in the system prompt, an operator's instructions, and a spec's
-// env values mean what they say in a pod as in a pane. The `roles` container's own command and
-// env, which the kubelet does expand, still survive it.
+// The worker's argv, plain environment and system prompt file travel in the launcher's start
+// command, which no kubelet expands, so `$(NAME)` and `$$` mean what they say in a pod as in a
+// pane. The `roles` container's own command and env, which the kubelet does expand, still survive
+// it.
 func TestTextSurvivesTheKubeletsExpansion(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -3100,23 +3473,16 @@ func TestTextSurvivesTheKubeletsExpansion(t *testing.T) {
 	}
 }
 
-// uuid is the form a Claude Code session id takes (claudelaunch.NewSessionID), the only word of a
-// Claude launch's agent command that is not fixed.
-var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+// A session id is the only word of a Claude launch's agent command that is not fixed.
+var claudeSessionForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
-// A Claude Code role's pod runs Claude Code under `legion claude-bridge`, word for word: the
-// Claude Code this generation's start script installed under the role's state home on the issue's
-// volume (the image carries none, only the pin it is installed from), the image's claude-envoy
-// root, every permission granted, only the MCP document this generation's launcher writes into its
-// private directory, the claude-envoy plugin and the generated Legion plugin, a fresh session, and
-// `--append-system-prompt-file` naming the system prompt file the same launcher writes beside the
-// MCP document, whose text is the Oh My Pi launch's, since a pod cannot read the daemon's prompt
-// files whichever harness it runs. A launch with no recorded session starts a session of its own,
-// which is what the fresh uuid here says; one that resumes names the transcript's id instead
-// (TestAResumingClaudePodContinuesItsTranscriptByItsID). The binary's path is the generation's
-// own, so a later generation names its own install, never the one its start script has just
-// removed.
+// Claude Code is the one this generation's start script installed under the agent's state home: the
+// image carries none, only the pin it is installed from. The system prompt file's text is the Oh My
+// Pi launch's, since a pod cannot read the daemon's prompt files whichever harness it runs. The
+// binary's path is the generation's own, so a later generation names its own install, never the
+// one its start script has just removed.
 func TestAClaudePodsAgentCommandIsClaudeCodeUnderTheBridge(t *testing.T) {
+	t.Parallel()
 	opts := goldenOptions()
 	r, err := configure(opts)
 	if err != nil {
@@ -3134,7 +3500,7 @@ func TestAClaudePodsAgentCommandIsClaudeCodeUnderTheBridge(t *testing.T) {
 	session := ""
 	if at := slices.Index(argv, "--session-id"); at < 0 || at+1 == len(argv) {
 		t.Fatalf("the agent command %q names no --session-id", argv)
-	} else if session = argv[at+1]; !uuid.MatchString(session) {
+	} else if session = argv[at+1]; !claudeSessionForm.MatchString(session) {
 		t.Errorf("the session is %q, want a version 4 uuid", session)
 	}
 	claude := func(generation uint64) string {
@@ -3162,7 +3528,7 @@ func TestAClaudePodsAgentCommandIsClaudeCodeUnderTheBridge(t *testing.T) {
 		t.Errorf("generation %d's agent command is %q, want it to name %s and not generation %d's install", later.Generation, got, claude(later.Generation), spec.Generation)
 	}
 	// Options.Agent is the Oh My Pi override and nothing else: a Claude role's command is the
-	// runtime's, as the tmux lane's is the host's boot-resolved one.
+	// runtime's.
 	opts.Agent = []string{"/opt/omp/bin/omp", "--operator"}
 	overriding, err := configure(opts)
 	if err != nil {
@@ -3174,12 +3540,12 @@ func TestAClaudePodsAgentCommandIsClaudeCodeUnderTheBridge(t *testing.T) {
 	}
 }
 
-// A Claude Code role is told where Claude Code keeps its state and that the clock may not prompt
-// it, and an Oh My Pi role is told neither. The directory is the role's own under its state home,
-// so it is no sibling role's. Nothing in the pod turns Claude Code's background tasks off: a task
-// that finishes wakes a turn of Claude Code's own, which the bridge reports to the daemon as a
-// turn, so the name is not the runtime's and an operator's pod may carry it.
+// The config directory is the slot's own under its state home, so it is no other agent's. Nothing
+// in the pod turns Claude Code's background tasks off: a task that finishes wakes a turn of Claude
+// Code's own, which the bridge reports to the daemon as a turn, so the name is not the runtime's
+// and an operator's pod may carry it.
 func TestOnlyAClaudeWorkerIsToldClaudeCodesOwnVariables(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -3206,13 +3572,10 @@ func TestOnlyAClaudeWorkerIsToldClaudeCodesOwnVariables(t *testing.T) {
 	}
 }
 
-// A Claude Code role's relaunch continues the transcript its replaced pod left: the agent command
-// ends `--resume <uuid>`, the id parsed from the recorded path, and names neither a --session-id
-// nor the path itself — Claude Code resumes by id alone. The recorded path still reaches the role
-// launcher, which looks it up in the session table and restores it from its row before the child
-// starts (internal/launcher). prepare is where the rule is applied, so a Claude claim still
-// recording an Oh My Pi session is refused there, naming the backend change that left it recorded.
+// Claude Code resumes by id alone. The recorded path still reaches the role launcher, which looks
+// it up in the session table and restores it from its row before the child starts.
 func TestAResumingClaudePodContinuesItsTranscriptByItsID(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -3242,12 +3605,8 @@ func TestAResumingClaudePodContinuesItsTranscriptByItsID(t *testing.T) {
 	}
 }
 
-// A Claude claim's recorded session is held to its harness's rule, where the launch resolves it: a
-// transcript of the pod's own Claude Code directory and nothing else, which prepare reads through
-// claudelaunch.ResumeSession as the tmux lane's resume does: one of another role's directory, an
-// Oh My Pi session file, or a name that is no session id is refused, and a session of the other
-// harness is refused naming the backend change that left it recorded.
 func TestARecordedSessionIsHeldToItsHarnesssRule(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -3272,22 +3631,18 @@ func TestARecordedSessionIsHeldToItsHarnesssRule(t *testing.T) {
 			t.Errorf("prepare of a Claude claim resuming %s (%s) = %v, want a refusal naming it and the backend change", name, file, err)
 		}
 	}
-	named := claudeConfigDir(claim.RoleTester) + "/projects/--cwd--/2026-09-23T12-00-00-000Z_0198.jsonl"
+	named := claudeConfigDir(claim.Agent(claim.RoleTester)) + "/projects/--cwd--/2026-09-23T12-00-00-000Z_0198.jsonl"
 	if _, err := resuming(named); err == nil ||
 		!strings.Contains(err.Error(), "not named for a Claude Code session id") {
 		t.Errorf("prepare of a Claude claim resuming %s = %v, want it refused as no session id", named, err)
 	}
 }
 
-// Every Oh My Pi launch names the model the pod's overlay puts on the `default` role, resuming or
-// not: @default is Oh My Pi's own name for that role, and without the flag a resumed session runs
-// the session file's recorded model. From Oh My Pi 18.18.6 of the fork
-// (upstream oh-my-pi #18534), a resumed launch under this role alias appends a replacement
-// `model_change` for its resolved model, which later launches without the flag read.
-// (TestTheResumedAgentRunsTheConfiguredModel measures that durable replacement on the real
-// binary.) Its place in the argv is fixed here, after the two extension roots and before
-// `--resume`. A Claude role's command is claudelaunch's and names no model at all.
+// Every Oh My Pi launch of a role whose settings name no model runs the model the pod's overlay
+// puts on the `default` role, @default in Oh My Pi's own name, resuming or not: without the flag a
+// resumed session runs the session file's recorded model.
 func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -3296,6 +3651,9 @@ func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 	resuming := workerSpec(t)
 	resuming.Generation, resuming.BootToken, resuming.ResumeSessionFile = 2, "boot-g2", resumeSession
 	resumed := launchOf(t, r, resuming)
+	modelled := workerSpec(t)
+	modelled.Model = "checker-model"
+	named := launchOf(t, r, modelled)
 	for _, tc := range []struct {
 		name string
 		l    launch
@@ -3307,23 +3665,31 @@ func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 		{"a launch that resumes one", resumed, append(slices.Clone(r.agent),
 			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default",
 			"--resume="+resumeSession, "--mode", "rpc", "--append-system-prompt", systemPromptPath(resumed.spec.Generation))},
+		{"a launch whose spec names its role's model", named, append(slices.Clone(r.agent),
+			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "checker-model",
+			"--mode", "rpc", "--append-system-prompt", systemPromptPath(named.spec.Generation))},
 	} {
 		if got := tc.l.agentArgv(r.agent); !slices.Equal(got, tc.want) {
 			t.Errorf("%s runs %q, want %q", tc.name, got, tc.want)
 		}
+	}
+	modelledClaude := claudeWorkerSpec(t)
+	modelledClaude.Model = "checker-model"
+	if claude := launchOf(t, r, modelledClaude).agentArgv(r.agent); !slices.Contains(claude, "--model") ||
+		claude[slices.Index(claude, "--model")+1] != "checker-model" {
+		t.Errorf("the Claude pod's command for a spec naming its role's model = %q, want it to hold --model checker-model", claude)
 	}
 	if claude := launchOf(t, r, claudeWorkerSpec(t)).agentArgv(r.agent); slices.Contains(claude, "--model") {
 		t.Errorf("the Claude pod's command %q names a model, want claudelaunch's own command", claude)
 	}
 }
 
-// A launch that resumes a recorded Oh My Pi session, a worker's or the controller's, is told
-// OMP_SESSION_EXCLUSIVE=1 once in its start command, which holds its Oh My Pi to that session: a
-// resume of a session another live process still holds exits rather than moving the role onto a
-// session id the daemon never recorded. A fresh launch is told nothing of it, and neither is a
-// Claude Code role that resumes its transcript. The variable is the start command's alone: no
-// container of the pod carries it, so a resume changes nothing of the pod it relaunches in.
+// OMP_SESSION_EXCLUSIVE=1 holds Oh My Pi to the resumed session: a resume of a session another live
+// process still holds exits rather than moving the role onto a session id the daemon never
+// recorded. No container of the pod carries it, so a resume changes nothing of the pod it
+// relaunches in.
 func TestOnlyAResumedOhMyPiLaunchIsHeldToItsSession(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)

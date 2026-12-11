@@ -32,9 +32,9 @@ func waitingLineState() State {
 		"LEGION-40": {Part: "returned", Kind: "answered", PartPlace: 1, PartLength: 1,
 			HoldsSlot: &holds, Since: &answeredAt},
 		"LEGION-20": {Part: "starting", Kind: "queued_root", PartPlace: 1, PartLength: 2,
-			HoldsSlot: &waits, RootRank: "C", OwnRank: "C", RootKey: "LEGION-20"},
+			HoldsSlot: &waits, OwnRank: "C", RootKey: "LEGION-20"},
 		"LEGION-30": {Part: "starting", Kind: "queued_root", PartPlace: 2, PartLength: 2,
-			HoldsSlot: &waits, RootRank: "E", OwnRank: "E", RootKey: "LEGION-30"},
+			HoldsSlot: &waits, OwnRank: "E", RootKey: "LEGION-30"},
 	}
 	issues := map[string]Issue{
 		"LEGION-10": {Key: "LEGION-10", Phase: phase.Implementing, Status: "in_progress",
@@ -104,7 +104,7 @@ func issueKeyServed(t *testing.T, body []byte, name string) map[string]json.RawM
 // holding a slot and an issue the line does not name are served no `waitingLine` key at all.
 func TestTheWaitingLinePlaceIsServedOnEachIssue(t *testing.T) {
 	state := waitingLineState()
-	body := stateFrom(t, state, "10.1.24.9:4100", podClaims(DaemonAPIVersion))
+	body := stateFrom(t, state, "10.1.24.9:4100", podClaims(DaemonAPIVersion()))
 	line, served := state.Admission.Waiting, waitingLinesServed(t, body)
 
 	if blocked := state.Admission.Blocked; len(blocked) != 1 || blocked[0].Issue != "LEGION-30" ||
@@ -165,15 +165,15 @@ func TestWaitingLineContractIsTheContractThatAddedTheField(t *testing.T) {
 		t.Fatalf("waitingLineContract = %d, want %d, the contract whose entry in version.go added each waiting issue's place in the line",
 			waitingLineContract, addedWaitingLine)
 	}
-	if waitingLineContract > DaemonAPIVersion {
+	if waitingLineContract > DaemonAPIVersion() {
 		t.Fatalf("waitingLineContract = %d, above DaemonAPIVersion %d: no caller could be served the field",
-			waitingLineContract, DaemonAPIVersion)
+			waitingLineContract, DaemonAPIVersion())
 	}
 }
 
 // mergeWaitState is a state whose two reviewing issues each carry what their round waits on from
 // GitHub — one waiting for GitHub's first answer about the head the approval stands on, one
-// GitHub has held on `blocked`, whose architect and reviewer have been told of it — beside an
+// GitHub has held `behind` its base, whose architect and reviewer have been told of it — beside an
 // implementing issue, whose round waits on nothing there and carries no such object.
 func mergeWaitState() State {
 	const (
@@ -193,9 +193,9 @@ func mergeWaitState() State {
 				MergeWait: &MergeWaitView{WaitsOn: waitingHead, HeadUpdatedAt: &pushed}},
 			"LEGION-30": {Key: "LEGION-30", Phase: phase.Reviewing, Status: "needs_review",
 				PullRequest: &PullRequestView{Repo: "acme/widgets", Number: 30, Head: stuckHead,
-					State: "open", MergeState: "blocked", ReviewDecision: "approved"},
-				MergeWait: &MergeWaitView{WaitsOn: stuckHead, MergeState: "blocked", StateReadAt: &read,
-					HeadUpdatedAt: &stood, CheckRuns: 2, ToldHead: stuckHead, ToldState: "blocked"}},
+					State: "open", MergeState: "behind", ReviewDecision: "approved"},
+				MergeWait: &MergeWaitView{WaitsOn: stuckHead, MergeState: "behind", StateReadAt: &read,
+					HeadUpdatedAt: &stood, CheckRuns: 2, ToldHead: stuckHead, ToldState: "behind"}},
 		},
 	}
 }
@@ -275,9 +275,9 @@ func TestMergeWaitContractIsTheContractThatAddedTheObject(t *testing.T) {
 		t.Fatalf("mergeWaitContract = %d, want %d, the contract whose entry in version.go added what a review round waits on from GitHub",
 			mergeWaitContract, addedMergeWait)
 	}
-	if mergeWaitContract > DaemonAPIVersion {
+	if mergeWaitContract > DaemonAPIVersion() {
 		t.Fatalf("mergeWaitContract = %d, above DaemonAPIVersion %d: no caller could be served the object",
-			mergeWaitContract, DaemonAPIVersion)
+			mergeWaitContract, DaemonAPIVersion())
 	}
 }
 
@@ -315,13 +315,9 @@ func TestMergeWaitContractIsTheContractThatAddedTheObject(t *testing.T) {
 //
 // The texts of packages/daemon are read here; every other text is read out of
 // waiting_line_contract_extract.txt, the copy of their windows committed beside this package.
-// It is read there and never in the text itself: a test that reads a shipped text puts that
-// text in this job's filter — a declared read applies to every compiled source file of a run —
-// and an edit of a guide page or a changelog fragment would then start the whole daemon Go
-// lane. The copy holds those windows in their own bytes, so the scan below reads a section as
-// it read the file, and internal/textcheck's
-// TestTheWaitingLineContractExtractIsEveryWindowOfTheShippedTexts is what keeps the copy the
-// texts', in the job whose subject is a file's words (INFRA-1413).
+// The copy holds those windows in their own bytes, so the scan below reads a section as it read
+// the file. internal/textcheck's TestTheWaitingLineContractExtractIsEveryWindowOfTheShippedTexts
+// holds the copy to the texts.
 //
 // What it does not catch: a number more than 220 bytes from the field's name. A passage that
 // states the boundary a paragraph away from the word `waitingLine` is outside every window this

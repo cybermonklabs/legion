@@ -14,11 +14,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"golang.org/x/sys/unix"
 )
 
@@ -44,12 +43,15 @@ const saveTimeout = 10 * time.Second
 const tailWindow = 4096
 
 // resumeLookupTimeout bounds the session table lookup a resume's start waits on, retries included;
-// a test shortens it. A start's whole budget is the proof dial, at most proofTimeout (StopGrace/2),
-// then this lookup: 35 s at the daemon's defaults, inside its wait on the start, its boot timeout
-// plus its stop grace (120 s + 10 s: runtime/sandbox's relaunch), whenever the launcher is connected
-// as that wait begins, which is every relaunch into a running pod. Only a launcher that connects late
-// in a new pod's boot window has less: at least the grace remains, and the proof's half of it is
-// still inside.
+// a test shortens it. A start spends the proof dial, at most proofTimeout (StopGrace/2), and this
+// lookup, 35 s together at the daemon's defaults. The daemon's wait on the start bounds both: its
+// boot timeout plus its stop grace (120 s + 10 s: runtime/sandbox's relaunch), whenever the
+// launcher is connected as that wait begins, which is every relaunch into a running pod. Only a
+// launcher that connects late in a new pod's boot window has less: at least the grace remains, and
+// the proof's half of it is still inside. A start that names the credential its role's gh files
+// must hold also waits for them to hold it (awaitGitHubCredential), and the start itself bounds
+// that wait: it ends at the bound the start names, which its sender must set to end before its own
+// wait on the start does, at a stop of the start's generation, or at the end of its connection.
 var resumeLookupTimeout = 30 * time.Second
 
 // resumeLookupBackoff is the wait before each retry of a session table lookup that could not reach
@@ -69,7 +71,7 @@ func newSessionDial(env []string, clientURL string) (sessionDial, error) {
 	if clientURL != "" {
 		return sessionDial{clientURL: clientURL}, nil
 	}
-	if file := strings.TrimSpace(envValue(env, ompsessions.DSNFileVariable)); file != "" {
+	if file := strings.TrimSpace(shimwire.EnvValue(env, ompsessions.DSNFileVariable)); file != "" {
 		return sessionDial{dsnFile: file}, nil
 	}
 	return sessionDial{}, fmt.Errorf("%s names no file", ompsessions.DSNFileVariable)
@@ -84,7 +86,7 @@ func (d sessionDial) url() (string, error) {
 }
 
 // connect opens one connection to the database.
-func (d sessionDial) connect(ctx context.Context) (*pgx.Conn, error) {
+func (d sessionDial) connect(ctx context.Context) (*ompsessions.Conn, error) {
 	dsn, err := d.url()
 	if err != nil {
 		return nil, err
@@ -97,7 +99,7 @@ func (d sessionDial) connect(ctx context.Context) (*pgx.Conn, error) {
 // resumeLookupTimeout, as a database that is briefly unreachable must not fail the launch; a URL
 // file that is missing or empty is refused at once. parent's end (the container's stop) ends the
 // wait as the timeout does.
-func (d sessionDial) dial(parent context.Context, ready func(context.Context, *pgx.Conn) error) (*pgx.Conn, error) {
+func (d sessionDial) dial(parent context.Context, ready func(context.Context, *ompsessions.Conn) error) (*ompsessions.Conn, error) {
 	ctx, cancel := context.WithTimeout(parent, resumeLookupTimeout)
 	defer cancel()
 	for attempt := 0; ; attempt++ {
@@ -122,7 +124,7 @@ func (d sessionDial) dial(parent context.Context, ready func(context.Context, *p
 
 // closeSessions closes conn, a session database connection if any, bounded by the proxy's own
 // drain.
-func closeSessions(conn *pgx.Conn) {
+func closeSessions(conn *ompsessions.Conn) {
 	if conn != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), sessionDrain)
 		_ = conn.Close(ctx)
@@ -144,7 +146,7 @@ type claudeKeeper struct {
 	sessions  sessionDial
 	configDir string
 	session   string
-	conn      *pgx.Conn
+	conn      *ompsessions.Conn
 	// transcript and record are the two kept files: the transcript and the phase-reminder record.
 	transcript, record *keptFile
 	// appendRow and replaceRow write a kept file's row: ompsessions.Append and Replace, which a
@@ -159,7 +161,7 @@ type claudeKeeper struct {
 
 // rowWrite is ompsessions.Append's and Replace's shape: a compare-and-set write of content at path
 // over the byte_len its writer last saved.
-type rowWrite func(ctx context.Context, conn *pgx.Conn, path string, saved int64, content []byte, mtime time.Time) error
+type rowWrite func(ctx context.Context, conn *ompsessions.Conn, path string, saved int64, content []byte, mtime time.Time) error
 
 // keptFile is one kept file as its writer last saved it.
 type keptFile struct {
@@ -211,14 +213,14 @@ type keptState struct {
 // resume, which must be `<CLAUDE_CONFIG_DIR>/projects/<dir>/<id>.jsonl` for the session's own id
 // (claudelaunch.ResumeSession), and a fresh one is found once Claude Code writes it (find).
 func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*claudeKeeper, error) {
-	session := envValue(env, claudelaunch.SessionVariable)
-	if session == "" || envValue(env, ompsessions.StorageVariable) != ompsessions.SQLStorage {
+	session := shimwire.EnvValue(env, claudelaunch.SessionVariable)
+	if session == "" || shimwire.EnvValue(env, ompsessions.StorageVariable) != ompsessions.SQLStorage {
 		return nil, nil
 	}
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("keep Claude Code session %s: "+format, append([]any{session}, args...)...)
 	}
-	configDir := envValue(env, "CLAUDE_CONFIG_DIR")
+	configDir := shimwire.EnvValue(env, "CLAUDE_CONFIG_DIR")
 	if !filepath.IsAbs(configDir) {
 		return nil, refuse("CLAUDE_CONFIG_DIR %q is no absolute directory", configDir)
 	}
@@ -257,7 +259,7 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 // the child starts on the session the table holds, and the transcript's marker is written: the
 // table already holds what the claim records. parent's end (the container's stop) ends the wait as
 // the timeout does. A nil keeper, a generation that keeps nothing, closes conn.
-func (k *claudeKeeper) open(parent context.Context, conn *pgx.Conn) error {
+func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) error {
 	if k == nil {
 		closeSessions(conn)
 		return nil

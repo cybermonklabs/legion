@@ -1,24 +1,38 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  jest,
+  setSystemTime,
+  test,
+} from "bun:test";
+import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import {
-  LegionCapabilityReport,
-  type LegionCapabilityReportBody,
-} from "@legion/contracts/legion-api";
+import { LegionCapabilityReport } from "@legion/contracts/legion-api";
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
+import { turn } from "@legion/test-fixtures/fake-clock";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import {
   CAPABILITY_CHECK_TIMEOUT_MS,
   CAPABILITY_REPORT_TIMEOUT_MS,
   type CapabilityHost,
   type CapabilityInput,
   type CommandResult,
+  CREDENTIAL_RULES,
   cleanDetail,
+  credentialRuleCharacters,
   ENVOY_TOOL_NAMES,
+  HELD_READINGS,
   LIVE_CAPABILITIES,
   type LiveCapability,
+  MAX_DETAIL_BYTES,
   measureCapabilities,
+  ompCapabilityHost,
+  type RunOptions,
   WEB_SEARCH_PROBE_QUERY,
 } from "./capability-report";
 
@@ -27,6 +41,7 @@ interface RecordedRun {
   readonly args: readonly string[];
   readonly cwd: string;
   readonly signal: AbortSignal;
+  readonly env: Readonly<Record<string, string>> | undefined;
 }
 
 interface RecordedSearch {
@@ -35,7 +50,8 @@ interface RecordedSearch {
 }
 
 /** A host where every check passes: three task agents, a provider answering the search, no MCP
- * server, nothing discovered, and both commands exiting 0. `overrides` replace members. */
+ * server, a workspace holding nothing to discover, and both commands exiting 0. Every member
+ * answers from memory, so no check waits on the machine's disk. `overrides` replace members. */
 function fakeHost(overrides: Partial<CapabilityHost> = {}): CapabilityHost & {
   readonly runs: RecordedRun[];
   readonly searches: RecordedSearch[];
@@ -62,8 +78,10 @@ function fakeHost(overrides: Partial<CapabilityHost> = {}): CapabilityHost & {
     },
     discoverExtensionPaths: async () => [],
     loadSkills: async () => ({ skills: [] }),
+    namesIn: async () => [],
+    kindOf: async () => undefined,
     run: async (command, args, options) => {
-      runs.push({ command, args, cwd: options.cwd, signal: options.signal });
+      runs.push({ command, args, cwd: options.cwd, signal: options.signal, env: options.env });
       return command === "gh"
         ? { code: 0, stdout: "legion-implementer[bot]\n", stderr: "" }
         : { code: 0, stdout: "LEGION-663 · Capability report\n", stderr: "" };
@@ -83,7 +101,13 @@ afterAll(async () => {
 });
 afterEach(() => {
   process.env.PATH = originalPath;
+  // A row that holds the clock hands it back here too, so a failure inside it leaves no later
+  // row on a clock that does not move.
+  jest.useRealTimers();
 });
+
+/** The moment a row that holds the clock (Bun's fake timers) starts it at. */
+const CLOCK_START = 1_793_000_000_000;
 
 function input(overrides: Partial<CapabilityInput> = {}): CapabilityInput {
   return {
@@ -109,34 +133,60 @@ async function measure(
   return rows;
 }
 
-/**
- * The names of the rows that passed, less `repository-extensions`: alone among the live checks it
- * awaits the filesystem — a `readdir`, then a `stat` for each entry — so its outcome lands on a
- * macrotask a loaded event loop can defer past a short budget, the budget working as designed, not
- * a defect. `checkDispatchEnvoyTools` reads the disk too, but synchronously, through `whichOnPath`
- * (`Bun.which`); every other check settles in microtasks alone under `fakeHost`, so no timer can
- * defer one and its row reads the same on any machine.
- */
-function passingNamesExceptTheDiskCheck(report: LegionCapabilityReportBody): string[] {
-  return report.rows
-    .filter((row) => row.ok && row.name !== "repository-extensions")
-    .map((row) => row.name);
+/** `fakeHost` with its gh call answered by `gh`, which is handed the call's options and runs as
+ * the call starts, so a step file it writes is there before the check's budget starts counting. */
+function ghHost(
+  gh: (options: RunOptions) => CommandResult | Promise<CommandResult>
+): CapabilityHost {
+  return fakeHost({
+    run: async (command, _args, options) =>
+      command === "gh"
+        ? gh(options)
+        : { code: 0, stdout: "LEGION-663 · Capability report\n", stderr: "" },
+  });
+}
+
+/** The step file the github row's call names for `legion gh` (LEGION_GH_STEP_FILE). */
+function stepFile(options: RunOptions): string {
+  const file = options.env?.LEGION_GH_STEP_FILE;
+  if (file === undefined) throw new Error("the gh call names no LEGION_GH_STEP_FILE");
+  return file;
+}
+
+/** A command that runs until its signal aborts and then ends as a killed child does, with no exit
+ * code: what `Bun.spawn` answers once a check's budget aborts the call. */
+function untilAborted(signal: AbortSignal): Promise<CommandResult> {
+  const ended = Promise.withResolvers<CommandResult>();
+  signal.addEventListener("abort", () => ended.resolve({ code: null, stdout: "", stderr: "" }), {
+    once: true,
+  });
+  return ended.promise;
 }
 
 describe("the report", () => {
   test("carries the six live rows in the daemon's table order, when it started and how long it took, in the wire's shape", async () => {
-    const before = Date.now();
-    const report = await measureCapabilities(fakeHost(), input());
-    const after = Date.now();
+    // The report reads the time from this process's clock, so the row holds that clock (Bun's
+    // fake timers) and moves it while the two commands are out: the moments are the ones it set.
+    const measuredMs = 1_234;
+    const answered = Promise.withResolvers<void>();
+    const answers = fakeHost();
+    const host = fakeHost({
+      run: async (command, args, options) => {
+        await answered.promise;
+        return answers.run(command, args, options);
+      },
+    });
+    jest.useFakeTimers({ now: CLOCK_START });
+    const measuring = measureCapabilities(host, input());
+    jest.advanceTimersByTime(measuredMs);
+    answered.resolve();
+    const report = await measuring;
+    jest.useRealTimers();
 
     expect(report.rows.map((row) => row.name)).toEqual([...LIVE_CAPABILITIES]);
     expect(report.rows.every((row) => row.ok)).toBe(true);
-    const measuredAt = Date.parse(report.measuredAt);
-    expect(measuredAt).toBeGreaterThanOrEqual(before);
-    expect(measuredAt).toBeLessThanOrEqual(after);
-    expect(Number.isInteger(report.elapsedMs)).toBe(true);
-    expect(report.elapsedMs).toBeGreaterThanOrEqual(0);
-    expect(report.elapsedMs).toBeLessThanOrEqual(after - measuredAt + 1);
+    expect(report.measuredAt).toBe(new Date(CLOCK_START).toISOString());
+    expect(report.elapsedMs).toBe(measuredMs);
     expect(LegionCapabilityReport.parse(report)).toEqual(report);
   });
 
@@ -175,12 +225,14 @@ describe("the report", () => {
         discoverMCPServers: refuse,
         discoverExtensionPaths: refuse,
         loadSkills: refuse,
+        namesIn: refuse,
+        kindOf: refuse,
         run: refuse,
       },
       input()
     );
     expect(report.rows).toHaveLength(6);
-    expect(report.rows.map((row) => row.ok)).toEqual([false, false, false, true, false, false]);
+    expect(report.rows.map((row) => row.ok)).toEqual([false, false, false, false, false, false]);
     expect(report.rows[0]?.detail).toBe("host.discoverAgents is not a function");
   });
 
@@ -196,9 +248,10 @@ describe("the report", () => {
     const row = report.rows.find((candidate) => candidate.name === "web-search");
     expect(row).toEqual({ name: "web-search", ok: false, detail: "did not finish within 20 ms" });
     expect(seen?.aborted).toBe(true);
-    expect(passingNamesExceptTheDiskCheck(report)).toEqual([
+    expect(report.rows.filter((row) => row.ok).map((row) => row.name)).toEqual([
       "subagents",
       "mcp",
+      "repository-extensions",
       "dispatch-envoy-tools",
       "github",
     ]);
@@ -207,28 +260,59 @@ describe("the report", () => {
   test("a row still pending at the report's budget is a failing row naming that budget, and the report does not wait for it", async () => {
     const pending = Promise.withResolvers<CommandResult>();
     const host = fakeHost({ run: () => pending.promise });
-    // Nothing but a budget can end the two command rows, and the check budget is six times the
-    // per-test limit below: a report that ends them on its own 20 ms budget comes back at once,
-    // while one that waited for its checks could not come back inside that limit at all, so the
-    // limit is the hang guard this row's proof rests on.
-    const report = await measureCapabilities(host, input(), { checkMs: 30_000, reportMs: 20 });
-    // The report is back: resolving lets the abandoned checks settle, so their 30 s timers clear.
+    // Nothing but a budget can end the two command rows, and the row holds the clock both budgets
+    // run on (Bun's fake timers): it moves it past the report's 20 ms and never to the checks'
+    // 30 s, and answers the commands only after that. The order of the two is the verdict: a
+    // report that waited for its checks could come back only once the commands had answered.
+    const order: string[] = [];
+    jest.useFakeTimers({ now: CLOCK_START });
+    const measuring = measureCapabilities(host, input(), { checkMs: 30_000, reportMs: 20 }).then(
+      (report) => {
+        order.push("the report came back");
+        return report;
+      }
+    );
+    // Every check that answers at once has answered before the report's budget passes.
+    await turn();
+    jest.advanceTimersByTime(20);
+    await turn();
+    order.push("the commands answered");
+    // Resolving lets the abandoned checks settle, so their 30 s timers clear.
     pending.resolve({ code: 0, stdout: "", stderr: "" });
+    const report = await measuring;
+    jest.useRealTimers();
 
+    expect(order).toEqual(["the report came back", "the commands answered"]);
+    // And by the report's own reading of that clock, it ended at its budget.
+    expect(report.elapsedMs).toBe(20);
     for (const name of ["github", "dispatch-envoy-tools"])
       expect(report.rows.find((row) => row.name === name)).toEqual({
         name,
         ok: false,
         detail: "did not finish within 20 ms",
       });
-    expect(passingNamesExceptTheDiskCheck(report)).toEqual(["subagents", "web-search", "mcp"]);
-  }, 5_000);
+    expect(report.rows.filter((row) => row.ok).map((row) => row.name)).toEqual([
+      "subagents",
+      "web-search",
+      "mcp",
+      "repository-extensions",
+    ]);
+  });
 
   test("a whole-second budget reads in seconds", async () => {
     const host = fakeHost({ run: () => Promise.withResolvers<never>().promise });
     const report = await measureCapabilities(host, input(), { checkMs: 1_000, reportMs: 1_500 });
-    const github = report.rows.find((row) => row.name === "github");
-    expect(github).toEqual({ name: "github", ok: false, detail: "did not finish within 1 s" });
+    expect(report.rows.find((row) => row.name === "dispatch-envoy-tools")).toEqual({
+      name: "dispatch-envoy-tools",
+      ok: false,
+      detail: "did not finish within 1 s",
+    });
+    // This gh wrote no step file, as no `legion gh` stood behind it.
+    expect(report.rows.find((row) => row.name === "github")).toEqual({
+      name: "github",
+      ok: false,
+      detail: "did not finish within 1 s; legion gh wrote no step",
+    });
   });
 
   // INFRA-927: the session measures again while a row is missing (src/capability-schedule.ts), so
@@ -251,8 +335,15 @@ describe("the report", () => {
     });
     const budgets = { checkMs: 20, reportMs: 500 };
 
-    const first = await measureCapabilities(host, input(), budgets);
+    // The row holds the clock both measurements read (Bun's fake timers) and moves it once: past
+    // the first search's budget, after every check that answers at once has answered.
+    jest.useFakeTimers({ now: CLOCK_START });
+    const measuringFirst = measureCapabilities(host, input(), budgets);
+    await turn();
+    jest.advanceTimersByTime(budgets.checkMs);
+    const first = await measuringFirst;
     const second = await measureCapabilities(host, input(), budgets);
+    jest.useRealTimers();
 
     expect(first.rows.find((row) => row.name === "web-search")).toEqual({
       name: "web-search",
@@ -260,17 +351,13 @@ describe("the report", () => {
       detail: "did not finish within 20 ms",
     });
     expect(second.rows.map((row) => row.name)).toEqual([...LIVE_CAPABILITIES]);
-    expect(passingNamesExceptTheDiskCheck(second)).toEqual([
-      "subagents",
-      "web-search",
-      "mcp",
-      "dispatch-envoy-tools",
-      "github",
-    ]);
+    expect(second.rows.every((row) => row.ok)).toBe(true);
     // The second report is its own measurement, not the first with one row patched: it started
-    // after the first ended, and every check asked the host a second time.
-    expect(Date.parse(second.measuredAt)).toBeGreaterThan(Date.parse(first.measuredAt));
-    expect(first.elapsedMs).toBeGreaterThanOrEqual(20);
+    // when the first ended, at the moment the first's search budget passed, and every check asked
+    // the host a second time.
+    expect(first.measuredAt).toBe(new Date(CLOCK_START).toISOString());
+    expect(first.elapsedMs).toBe(budgets.checkMs);
+    expect(second.measuredAt).toBe(new Date(CLOCK_START + budgets.checkMs).toISOString());
     expect(searches).toBe(2);
     // `dispatch` and `gh`, once each per measurement, in the order the checks start them.
     expect(host.runs.map((run) => run.command)).toEqual(["dispatch", "gh", "dispatch", "gh"]);
@@ -594,6 +681,9 @@ describe("mcp", () => {
 });
 
 describe("repository-extensions", () => {
+  /** The production host's own reads of the workspace, so the rows below walk a repository on
+   * disk. */
+  const { namesIn, kindOf } = ompCapabilityHost();
   let repository: string;
   beforeAll(async () => {
     repository = path.join(workspace, "repository");
@@ -616,11 +706,13 @@ describe("repository-extensions", () => {
     await writeFile(path.join(repository, ".claude", "skills", "beta", "SKILL.md"), "# beta\n");
   });
 
-  test("passes when the repository carries nothing to load, asking the host nothing", async () => {
+  test("passes when the repository carries nothing to load, asking the host to discover nothing", async () => {
     const empty = path.join(workspace, "empty");
     await mkdir(empty, { recursive: true });
     const rows = await measure(
       fakeHost({
+        namesIn,
+        kindOf,
         discoverExtensionPaths: async () => {
           throw new Error("must not be asked");
         },
@@ -636,6 +728,8 @@ describe("repository-extensions", () => {
   test("passes when every module and skill on disk is among what the host discovers", async () => {
     const rows = await measure(
       fakeHost({
+        namesIn,
+        kindOf,
         discoverExtensionPaths: async (cwd) => [
           path.join(cwd, ".omp", "extensions", "flat.ts"),
           path.join(cwd, ".omp", "extensions", "dirext", "index.ts"),
@@ -659,6 +753,8 @@ describe("repository-extensions", () => {
   test("fails naming what is on disk and not discovered", async () => {
     const rows = await measure(
       fakeHost({
+        namesIn,
+        kindOf,
         discoverExtensionPaths: async (cwd) => [
           path.join(cwd, ".omp", "extensions", "dirext", "index.ts"),
         ],
@@ -672,6 +768,25 @@ describe("repository-extensions", () => {
       ok: false,
       detail:
         "not discovered: .claude/skills/beta/SKILL.md, .omp/extensions/flat.ts; discovered: .omp/extensions/dirext, .omp/skills/alpha/SKILL.md",
+    });
+  });
+
+  test("walks the workspace through the host's reads, never around them", async () => {
+    // A workspace only the host holds: nothing is at this path on disk, so a walk that read the
+    // disk itself would find nothing to load and pass.
+    const cwd = path.join(workspace, "only-in-the-host");
+    const skills = path.join(cwd, ".claude", "skills");
+    const rows = await measure(
+      fakeHost({
+        namesIn: async (directory) => (directory === skills ? ["gamma"] : []),
+        kindOf: async (file) =>
+          file === path.join(skills, "gamma", "SKILL.md") ? "file" : undefined,
+      }),
+      { cwd }
+    );
+    expect(rows["repository-extensions"]).toEqual({
+      ok: false,
+      detail: "not discovered: .claude/skills/gamma/SKILL.md",
     });
   });
 });
@@ -759,7 +874,7 @@ describe("github", () => {
       "--jq",
       ".data.viewer.login",
     ]);
-    expect(run?.cwd).toBe(workspace);
+    expect(run?.cwd).toBe("/");
   });
 
   test("fails with gh's first stderr line, else its exit code", async () => {
@@ -795,9 +910,7 @@ describe("github", () => {
     // A role's gh runs on its App's installation token (appauth: the App's `<slug>[bot]`), and
     // GitHub answers REST `GET /user` to an installation token with 403 "Resource not accessible
     // by integration" — read in a Legion pod on 2026-10-10 through the reviewer App's token.
-    // GraphQL `{viewer{login}}` is how such a token reads its own identity, and how the
-    // repository's proofs read it (internal/api/real_github_test.go,
-    // scripts/e2e/stage4b-sandbox-tree.sh), so the row passes with the bot login it answers.
+    // GraphQL `{viewer{login}}` reads the bot login, so the row passes with that login.
     const installationToken = async (command: string, args: readonly string[]) => {
       if (command !== "gh") return { code: 0, stdout: "", stderr: "" };
       if (
@@ -816,6 +929,260 @@ describe("github", () => {
     const rows = await measure(fakeHost({ run: installationToken }));
     expect(rows.github.ok).toBe(true);
     expect(rows.github.detail).toContain("legion-reviewer[bot]");
+  });
+
+  // The row's call is `legion gh` in a pod, and it tells that command where to write the step it
+  // is in (LEGION_GH_STEP_FILE) and when the row gives up on it (LEGION_GH_DEADLINE, Unix
+  // milliseconds), so that a miss names the step and the leak guard waits for no rate-limit reset
+  // the row would not see. The command and its argv stay as above.
+  test("the call's environment names a step file in a directory of mode 0700 and the row's own deadline; dispatch's names neither", async () => {
+    const runs: RecordedRun[] = [];
+    let stepDirectory:
+      | { readonly mode: number; readonly uid: number; readonly link: boolean }
+      | undefined;
+    let ranAt = 0;
+    const host = fakeHost({
+      run: async (command, args, options) => {
+        runs.push({ command, args, cwd: options.cwd, signal: options.signal, env: options.env });
+        if (command !== "gh")
+          return { code: 0, stdout: "LEGION-663 · Capability report\n", stderr: "" };
+        ranAt = Date.now();
+        const info = lstatSync(path.dirname(stepFile(options)));
+        stepDirectory = { mode: info.mode & 0o7777, uid: info.uid, link: info.isSymbolicLink() };
+        return { code: 0, stdout: "legion-implementer[bot]\n", stderr: "" };
+      },
+    });
+    const before = Date.now();
+    const report = await measureCapabilities(host, input());
+
+    expect(report.rows.find((row) => row.name === "github")?.ok).toBe(true);
+    const gh = runs.find((run) => run.command === "gh");
+    expect(gh?.args).toEqual([
+      "api",
+      "graphql",
+      "-f",
+      "query={viewer{login}}",
+      "--jq",
+      ".data.viewer.login",
+    ]);
+    expect(Object.keys(gh?.env ?? {}).sort()).toEqual([
+      "LEGION_GH_DEADLINE",
+      "LEGION_GH_STEP_FILE",
+    ]);
+    expect(path.isAbsolute(gh?.env?.LEGION_GH_STEP_FILE ?? "")).toBe(true);
+    expect(stepDirectory).toEqual({ mode: 0o700, uid: process.getuid?.() ?? -1, link: false });
+    // The check started between `before` and its call, and its deadline is that start plus its
+    // budget, 8 s.
+    expect(gh?.env?.LEGION_GH_DEADLINE).toMatch(/^[1-9][0-9]*$/);
+    const deadline = Number(gh?.env?.LEGION_GH_DEADLINE);
+    expect(deadline).toBeGreaterThanOrEqual(before + CAPABILITY_CHECK_TIMEOUT_MS);
+    expect(deadline).toBeLessThanOrEqual(ranAt + CAPABILITY_CHECK_TIMEOUT_MS);
+    expect(runs.find((run) => run.command === "dispatch")?.env).toBeUndefined();
+  });
+
+  test("a call that answers before its deadline reads its login, and its step file's directory is gone", async () => {
+    const host = fakeHost();
+    const rows = await measure(host);
+    expect(rows.github).toEqual({ ok: true, detail: "gh viewer login: legion-implementer[bot]" });
+    const file = host.runs.find((run) => run.command === "gh")?.env?.LEGION_GH_STEP_FILE ?? "";
+    expect(file).not.toBe("");
+    expect(existsSync(path.dirname(file))).toBe(false);
+  });
+
+  test("a call that fails before its deadline reads gh's first stderr line, and its step file's directory is gone", async () => {
+    let file = "";
+    const rows = await measure(
+      ghHost((options) => {
+        file = stepFile(options);
+        writeFileSync(file, "gh 2210\n");
+        return { code: 1, stdout: "", stderr: "gh: HTTP 502: Bad Gateway\nsecond line\n" };
+      })
+    );
+    expect(rows.github).toEqual({
+      ok: false,
+      detail: "gh viewer login failed: gh: HTTP 502: Bad Gateway",
+    });
+    expect(existsSync(path.dirname(file))).toBe(false);
+  });
+
+  // `legion gh` runs the leak guard under the row's own deadline (LEGION_GH_DEADLINE) and stops
+  // the guard's children there, so a call can end with legion gh's own failure, exit 2, at that
+  // deadline, before the row's own timer fires: that timer started once the call had been started,
+  // which on a loaded machine is longer after the deadline's start than legion gh takes to exit. It
+  // is the row's miss all the same, and reads as one, with the step its step file holds, so the
+  // production check counts it with every other miss.
+  test("a call that fails at its deadline reads the missed budget and its step, as a call still running there does", async () => {
+    let file = "";
+    const rows = await measure(
+      ghHost((options) => {
+        file = stepFile(options);
+        writeFileSync(file, "visibility 7990\n");
+        // The call ends at the row's deadline on the clock the row reads its end by; the row's
+        // timer, on the event loop's own clock, is still 8 s away.
+        setSystemTime(new Date(Number(options.env?.LEGION_GH_DEADLINE)));
+        return {
+          code: 2,
+          stdout: "",
+          stderr:
+            "legion gh: LEAK CHECK SETUP ERROR: the gh call: the visibility of invented-org/invented-repo could not be read: gh api exited -1: signal: terminated\n",
+        };
+      })
+    ).finally(() => setSystemTime());
+    expect(rows.github).toEqual({
+      ok: false,
+      detail: "did not finish within 8 s; at visibility, 7990 ms after legion gh started",
+    });
+    expect(existsSync(path.dirname(file))).toBe(false);
+  });
+
+  test("a call still running at its deadline names the step its step file holds, and the deadline removes its step file's directory", async () => {
+    let file = "";
+    const report = await measureCapabilities(
+      ghHost((options) => {
+        file = stepFile(options);
+        writeFileSync(file, "visibility 6120\n");
+        // A call that outlives its abort as well, so the directory is gone at the deadline and
+        // not only once the call ends.
+        return Promise.withResolvers<never>().promise;
+      }),
+      input(),
+      { checkMs: 20, reportMs: 500 }
+    );
+    expect(report.rows.find((row) => row.name === "github")).toEqual({
+      name: "github",
+      ok: false,
+      detail: "did not finish within 20 ms; at visibility, 6120 ms after legion gh started",
+    });
+    expect(existsSync(path.dirname(file))).toBe(false);
+  });
+
+  test("a call still running at its deadline with no step file says legion gh wrote no step, read before the abort", async () => {
+    let file = "";
+    const report = await measureCapabilities(
+      ghHost((options) => {
+        file = stepFile(options);
+        // A step written once the signal aborts is past the deadline's reading, which has
+        // removed the directory by then, so the write finds no directory.
+        const lateStep = () => {
+          try {
+            writeFileSync(file, "gh 9999\n");
+          } catch {
+            // The directory is gone.
+          }
+        };
+        options.signal.addEventListener("abort", lateStep, { once: true });
+        return untilAborted(options.signal);
+      }),
+      input(),
+      { checkMs: 20, reportMs: 500 }
+    );
+    expect(report.rows.find((row) => row.name === "github")).toEqual({
+      name: "github",
+      ok: false,
+      detail: "did not finish within 20 ms; legion gh wrote no step",
+    });
+    expect(existsSync(path.dirname(file))).toBe(false);
+  });
+
+  // The file holds at most 64 bytes, one line `<step> <ms>`: one of the six steps `legion gh`
+  // starts, one space, and a count of milliseconds as Go's %d writes it. Anything else is no step.
+  const longest = `visibility ${"1".repeat(52)}`;
+  for (const [name, text, detail] of [
+    ["64 bytes", `${longest}\n`, `at visibility, ${"1".repeat(52)} ms after legion gh started`],
+    ["65 bytes", `${longest}1\n`, "legion gh wrote no step"],
+    ["empty", "", "legion gh wrote no step"],
+    ["two lines", "check 10\nvisibility 20\n", "legion gh wrote no step"],
+    ["no line end", "visibility 6120", "legion gh wrote no step"],
+    ["a carriage return before the line end", "visibility 6120\r\n", "legion gh wrote no step"],
+    ["a step legion gh does not start", "waiting 6120\n", "legion gh wrote no step"],
+    ["a negative count", "visibility -1\n", "legion gh wrote no step"],
+    ["a count with a leading zero", "visibility 06120\n", "legion gh wrote no step"],
+    ["two spaces", "visibility  6120\n", "legion gh wrote no step"],
+    ["no count", "visibility\n", "legion gh wrote no step"],
+  ] as const) {
+    test(`a call still running at its deadline whose step file holds ${name} reads ${detail}`, async () => {
+      const report = await measureCapabilities(
+        ghHost((options) => {
+          writeFileSync(stepFile(options), text);
+          return untilAborted(options.signal);
+        }),
+        input(),
+        { checkMs: 20, reportMs: 500 }
+      );
+      expect(report.rows.find((row) => row.name === "github")?.detail).toBe(
+        `did not finish within 20 ms; ${detail}`
+      );
+    });
+  }
+
+  test("every other row that misses its deadline reads the budget alone", async () => {
+    const never = () => Promise.withResolvers<never>().promise;
+    const report = await measureCapabilities(
+      fakeHost({
+        discoverAgents: never,
+        runSearchQuery: never,
+        loadMCPConfigs: never,
+        run: async (command, _args, options) => {
+          if (command === "gh") writeFileSync(stepFile(options), "gh 15\n");
+          return untilAborted(options.signal);
+        },
+      }),
+      input(),
+      { checkMs: 20, reportMs: 500 }
+    );
+    const details = Object.fromEntries(report.rows.map((row) => [row.name, row.detail]));
+    for (const name of ["subagents", "web-search", "mcp", "dispatch-envoy-tools"])
+      expect({ name, detail: details[name] }).toEqual({
+        name,
+        detail: "did not finish within 20 ms",
+      });
+    expect(details.github).toBe(
+      "did not finish within 20 ms; at gh, 15 ms after legion gh started"
+    );
+  });
+
+  test("measures the credential from a fork checkout whose remotes name two owners", async () => {
+    // A fork checkout's remotes name two owners (origin cybermonklabs, upstream can1357), and the
+    // `legion gh` wrapper, given a command that names no repository, reads the working directory's
+    // remotes and refuses to send a token when they name more than one owner. The row measures the
+    // role's credential, so it must pass from such a workspace. Git runs with no gitconfig of the
+    // machine's: an `insteadOf` rewriting https://github.com/ would leave the remotes naming no
+    // owner, and the test would pass whatever directory the row ran its command from.
+    const repo = path.join(workspace, "fork");
+    await mkdir(repo, { recursive: true });
+    const env = {
+      PATH: process.env.PATH ?? "",
+      ...versionControlEnvironment(path.join(workspace, "fork-git-home")),
+    };
+    for (const args of [
+      ["init", "--quiet"],
+      ["remote", "add", "origin", "https://github.com/cybermonklabs/oh-my-pi"],
+      ["remote", "add", "upstream", "https://github.com/can1357/oh-my-pi"],
+    ]) {
+      expect(Bun.spawnSync(["git", "-C", repo, ...args], { env, stderr: "pipe" }).exitCode).toBe(0);
+    }
+    const wrapper: CapabilityHost["run"] = async (command, args, options) => {
+      if (command !== "gh") return fakeHost().run(command, args, options);
+      const remotes = Bun.spawnSync(["git", "-C", options.cwd, "remote", "-v"], {
+        env,
+        stderr: "pipe",
+      });
+      const owners = new Set<string>();
+      if (remotes.exitCode === 0) {
+        for (const match of remotes.stdout.toString().matchAll(/github\.com[/:]([^/\s]+)\//g))
+          owners.add(match[1] as string);
+      }
+      return owners.size >= 2
+        ? {
+            code: 2,
+            stdout: "",
+            stderr:
+              "legion gh: the command names more than one owner, can1357 (...) and cybermonklabs (...), so it sends no token; name one repository\n",
+          }
+        : { code: 0, stdout: "legion-implementer[bot]\n", stderr: "" };
+    };
+    const rows = await measure(fakeHost({ run: wrapper }), { cwd: repo });
+    expect(rows.github).toEqual({ ok: true, detail: "gh viewer login: legion-implementer[bot]" });
   });
 });
 
@@ -888,33 +1255,43 @@ describe("cleanDetail", () => {
   }
 
   // A rule that may start inside a run its own value class reads through makes JavaScriptCore,
-  // which backtracks, read that run once per start: time quadratic in the detail, which the plugin
+  // which backtracks, read that run once per start: work quadratic in the detail, which the plugin
   // cleans before it cuts it to 1,024 bytes, so one such detail stalls a session's start. Each
-  // fixture unit, repeated, holds a start for every repetition. Measured from 4 to 128 KiB, every
-  // case here doubles its cost when its text doubles, below and above one step where the engine
-  // leaves a fast path and the cost jumps about 40x in a single doubling; a quadratic rule would
-  // read four times the cost at every doubling instead. That step falls at a different size for
-  // each case, so at the 64 KiB this row cleans two cases land just above it and take about 369 and
-  // 383 ms on an idle machine.
+  // fixture unit, repeated, holds a start for every repetition.
   //
-  // What this row holds is that `cleanDetail` comes back on the largest input the fixture builds,
-  // inside the hang guard below. What it does not hold is that a rule has stayed linear: a
-  // quadratic rule is not caught here. The JWT rule made quadratic by hand costs 13,570 to
-  // 14,088 ms on a 2-CPU gVisor agent pod, which the 10 s guard does fail; but CI is about 4.5
-  // times faster (job 128346885451 ran the two cases above at 83.20 and 80.76 ms), where that same
-  // regression would cost about 3 s and pass — an estimate from those ratios, not a run on CI. One
-  // bound at 64 KiB cannot hold both machines: it would have to sit above the 2,633 ms a linear
-  // rule costs on that pod under load and below that 3 s, which is no room to stand on.
-  // INFRA-985's architect ruled on 2026-11-07 that this is not fixed here: an accepted risk of this
-  // change, recorded in the pull request body, not an oversight.
+  // Each row holds `cleanDetail`'s own count of the characters its rules' passes are handed
+  // (`credentialRuleCharacters`) to one pass of every rule over the detail, one more after each of
+  // `HELD_READINGS`, and one over what the cut keeps. A unit spends less than that where a reading
+  // shrinks its text or changes nothing, which sends nothing to the rules again: the three units
+  // where only `HELD_READINGS[2]` changes the text (the two U+FFFD units and BEL) spend two passes
+  // fewer, so the count allows them two extra passes over the whole detail, and every other unit
+  // at most one. A pass loop that did not stop at a pass that changes nothing would hand the rules
+  // eight passes for each, which every row fails. JavaScriptCore counts no step a regular
+  // expression takes, so the count does not catch a pass that backtracks within itself.
+  //
+  // No clock carries the verdict, since no limit on time holds a 2-CPU pod and CI alike: the count
+  // above is one verdict, and recheck's reading of each pattern
+  // (`capability-report-patterns.test.ts`) is the other, which holds each pass linear where no
+  // count reaches. Four rules have no verdict from recheck, a risk INFRA-3149's architect accepted
+  // (`WITHOUT_VERDICT` there): for those, this count is the one check, and it does not see a pass
+  // that backtracks within itself.
+  const RULES = CREDENTIAL_RULES.length;
+  const READINGS = HELD_READINGS.length;
   for (const { name, unit } of redaction.linear) {
-    test(`cleans 64 KiB of ${name} without stalling`, () => {
+    test(`cleans 64 KiB of ${name} in rule passes bounded by its length`, () => {
       const text = unit.repeat(Math.ceil((64 * 1024) / unit.length));
-      cleanDetail(text);
-      // The limit is a hang guard: on bun 1.4.4 a per-test limit is reported for a body that
-      // blocks the thread only once that body comes back, so it ends a blow-up that returns at
-      // all, and a rule that never returns is ended by the pi-legion job's own timeout-minutes: 10.
-    }, 10_000);
+      const before = credentialRuleCharacters();
+      const cleaned = cleanDetail(text);
+      const handed = credentialRuleCharacters() - before;
+      // No rule redacts anything in these texts, so each reading settles in its first pass.
+      expect(cleaned).not.toContain("***");
+      // The cut keeps at most MAX_DETAIL_BYTES UTF-8 bytes, and so at most that many characters.
+      const allowed = RULES * ((1 + READINGS) * text.length + MAX_DETAIL_BYTES);
+      expect(
+        handed,
+        `cleaning 64 KiB of ${name} handed the rules ${handed} characters, where at most ${allowed} (${RULES} rules, each over the ${text.length} characters once and once more after each of ${READINGS} readings, and over the ${MAX_DETAIL_BYTES} the cut keeps) are allowed`
+      ).toBeLessThanOrEqual(allowed);
+    });
   }
 });
 
@@ -962,9 +1339,14 @@ describe("credential redaction", () => {
     for (const { credential } of redaction.branches) expect(wire).not.toContain(credential);
 
     const sent = { rows: report.rows };
+    const written = `${JSON.stringify(sent, null, 2)}\n`;
     if (process.env.UPDATE_FIXTURES === "1") {
-      writeFileSync(PLUGIN_REPORT, `${JSON.stringify(sent, null, 2)}\n`);
+      writeFileSync(PLUGIN_REPORT, written);
     }
-    expect(JSON.parse(readFileSync(PLUGIN_REPORT, "utf8"))).toEqual(sent);
+    const committed = readFileSync(PLUGIN_REPORT, "utf8");
+    expect(JSON.parse(committed)).toEqual(sent);
+    // The file is what UPDATE_FIXTURES=1 writes, byte for byte: biome.json's formatter excludes it,
+    // as it does the other generated JSON, so neither a formatter nor a hand edit moves it.
+    expect(committed).toBe(written);
   });
 });

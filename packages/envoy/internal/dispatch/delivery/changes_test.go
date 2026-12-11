@@ -15,17 +15,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // latestChange is the change log's newest seq, which a test reads after its setup so its
 // assertions see only what it did.
 func latestChange(t *testing.T, ctx context.Context, pool *store.Pool) int64 {
 	t.Helper()
-	seq, err := LatestChangeSeq(ctx, pool)
+	head, err := ChangesHead(ctx, pool)
 	if err != nil {
-		t.Fatalf("LatestChangeSeq: %v", err)
+		t.Fatalf("ChangesHead: %v", err)
 	}
-	return seq
+	return head.Seq
 }
 
 func changesAfter(t *testing.T, ctx context.Context, pool *store.Pool, seq int64) []Change {
@@ -59,10 +61,11 @@ func sameTime(a *time.Time, b time.Time) bool { return a != nil && a.Equal(b) }
 // clock, as a database server's clock may run behind a server process's: a schema of the test's
 // own, dropped after it, holds a now() answering pg_catalog.now() - lag, and the pool's search_path
 // names that schema ahead of pg_catalog, so every unqualified now() a statement on the pool runs
-// reads the lagging clock.
+// reads the lagging clock. The pool is storetest's reopened one, closed as the test ends, before the
+// schema is dropped.
 func laggingDatabaseClock(t *testing.T, ctx context.Context, pool *store.Pool, lag time.Duration) *store.Pool {
 	t.Helper()
-	schema := fmt.Sprintf("lagging_clock_%d", time.Now().UnixNano())
+	schema := fmt.Sprintf("lagging_clock_%d", testSerials.Add(1))
 	if _, err := pool.Exec(ctx, fmt.Sprintf(`
 		create schema %[1]s;
 		create function %[1]s.now() returns timestamptz language sql stable as $$ select pg_catalog.now() - interval '%[2]d microseconds' $$;
@@ -74,15 +77,9 @@ func laggingDatabaseClock(t *testing.T, ctx context.Context, pool *store.Pool, l
 			t.Errorf("drop the lagging clock's schema %s: %v", schema, err)
 		}
 	})
-	config := pool.Config()
-	config.ConnConfig.RuntimeParams["search_path"] = schema + ", public, pg_catalog"
-	opened, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open a pool on the lagging clock: %v", err)
-	}
-	lagging := store.NewPool(opened)
-	t.Cleanup(lagging.Close)
-	return lagging
+	return storetest.Reopened(t, &store.Store{Pool: pool}, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = schema + ", public, pg_catalog"
+	}).Pool
 }
 
 // databaseAge is how long before the database's now() the timestamp query reads was, as the
@@ -114,25 +111,78 @@ func listenConn(t *testing.T, ctx context.Context, pool *store.Pool, channel str
 	return conn
 }
 
-// nextNotification is the next notification conn receives within wait, or nil.
-func nextNotification(t *testing.T, ctx context.Context, conn *pgx.Conn, wait time.Duration) *pgconn.Notification {
+// nextNotification waits through the shared wait for the next notification conn receives, what
+// naming it in the failure.
+func nextNotification(t *testing.T, conn *pgx.Conn, what string) *pgconn.Notification {
 	t.Helper()
-	waitCtx, cancel := context.WithTimeout(ctx, wait)
-	defer cancel()
-	notification, err := conn.WaitForNotification(waitCtx)
+	notification, err := conn.WaitForNotification(testwait.Context(t))
 	if err != nil {
-		if waitCtx.Err() != nil && ctx.Err() == nil {
-			return nil
-		}
-		t.Fatalf("wait for a notification: %v", err)
+		t.Fatalf("wait for %s: %v", what, err)
 	}
 	return notification
+}
+
+// notifyMarker notifies channel from pool with a marker of the test's own, in a transaction that
+// commits after every write the test has made, and returns the marker.
+func notifyMarker(t *testing.T, ctx context.Context, pool *store.Pool, channel string) string {
+	t.Helper()
+	marker := "marker " + testID(t)
+	if _, err := pool.Exec(ctx, `select pg_notify($1, $2)`, channel, marker); err != nil {
+		t.Fatalf("notify %s with the marker: %v", channel, err)
+	}
+	return marker
+}
+
+// notifiedBeforeMarker notifies channel with a marker from pool (notifyMarker), and returns what
+// conn receives before the marker, or nil. Postgres hands a listener the notifications of
+// different transactions in the order they committed, so a notification any earlier write made is
+// received before the marker: this is the later action whose effect proves that nothing more was
+// notified.
+func notifiedBeforeMarker(t *testing.T, ctx context.Context, pool *store.Pool, conn *pgx.Conn, channel string) *pgconn.Notification {
+	t.Helper()
+	marker := notifyMarker(t, ctx, pool, channel)
+	notification := nextNotification(t, conn, "the marker notified on "+channel)
+	if notification.Channel == channel && notification.Payload == marker {
+		return nil
+	}
+	return notification
+}
+
+// notificationsBeforeMarker is every notification conn receives before a marker notified on
+// channel from pool, in the order received: notifiedBeforeMarker's proof for a row that counts
+// what its writes notified. Each of those writes committed before the marker's transaction, so
+// Postgres hands conn each of their notifications before the marker.
+func notificationsBeforeMarker(t *testing.T, ctx context.Context, pool *store.Pool, conn *pgx.Conn, channel string) []*pgconn.Notification {
+	t.Helper()
+	marker := notifyMarker(t, ctx, pool, channel)
+	var before []*pgconn.Notification
+	for {
+		notification := nextNotification(t, conn, "the marker notified on "+channel)
+		if notification.Channel == channel && notification.Payload == marker {
+			return before
+		}
+		before = append(before, notification)
+	}
+}
+
+// requireNotifiedBeforeMarker is notifiedBeforeMarker's verdict on name, the write the test made
+// last: it fails the test when conn receives a notification before the marker and heard is false,
+// or none and heard is true.
+func requireNotifiedBeforeMarker(t *testing.T, ctx context.Context, pool *store.Pool, conn *pgx.Conn, channel, name string, heard bool) {
+	t.Helper()
+	switch notified := notifiedBeforeMarker(t, ctx, pool, conn, channel); {
+	case heard && notified == nil:
+		t.Fatalf("%s: nothing was notified before the marker, want a notification on %s", name, channel)
+	case !heard && notified != nil:
+		t.Fatalf("%s: notified %q on %s before the marker, want nothing", name, notified.Payload, notified.Channel)
+	}
 }
 
 // TestAPullRequestUpsertWithNewContentLogsOneChange: a new pull request logs one change carrying
 // its merge time, and a later upsert that changes its title logs a second with that time on both
 // sides.
 func TestAPullRequestUpsertWithNewContentLogsOneChange(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	merged := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 	before := latestChange(t, ctx, pool)
@@ -164,6 +214,7 @@ func TestAPullRequestUpsertWithNewContentLogsOneChange(t *testing.T) {
 // attribution pass over rows whose issue did not change, and a run and its jobs written again with
 // the same facts -- logs no change.
 func TestAReconcileReupsertOfTheSameFactsLogsNothing(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	merged := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 
@@ -200,7 +251,7 @@ func TestAReconcileReupsertOfTheSameFactsLogsNothing(t *testing.T) {
 		}
 	}
 	for range 2 {
-		if _, err := AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
+		if _, err := unrenamed().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
 			t.Fatalf("AttributePullRequests: %v", err)
 		}
 	}
@@ -218,6 +269,7 @@ func TestAReconcileReupsertOfTheSameFactsLogsNothing(t *testing.T) {
 // TestARunChangeLogsItsKindAndItsLaterTime: a run logs its kind and the later of its head commit
 // and its start, and a job of it logs the run's kind and the same time.
 func TestARunChangeLogsItsKindAndItsLaterTime(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 	before := latestChange(t, ctx, pool)
@@ -258,6 +310,7 @@ type freshnessPayload struct {
 // every reconcile pass make log no change, and each committed one notifies delivery_freshness with
 // the row's three freshness values.
 func TestFreshnessOnlySettingsWritesLogNoChangeButNotify(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	conn := listenConn(t, ctx, pool, "delivery_freshness")
@@ -289,10 +342,7 @@ func TestFreshnessOnlySettingsWritesLogNoChangeButNotify(t *testing.T) {
 		if err := write.write(); err != nil {
 			t.Fatalf("%s: %v", write.name, err)
 		}
-		notification := nextNotification(t, ctx, conn, 5*time.Second)
-		if notification == nil {
-			t.Fatalf("%s notified nothing", write.name)
-		}
+		notification := nextNotification(t, conn, write.name+"'s notification")
 		var payload freshnessPayload
 		if err := json.Unmarshal([]byte(notification.Payload), &payload); err != nil {
 			t.Fatalf("%s's payload %q: %v", write.name, notification.Payload, err)
@@ -300,7 +350,7 @@ func TestFreshnessOnlySettingsWritesLogNoChangeButNotify(t *testing.T) {
 		if !write.want(payload) {
 			t.Fatalf("%s notified %s", write.name, notification.Payload)
 		}
-		if extra := nextNotification(t, ctx, conn, 200*time.Millisecond); extra != nil {
+		if extra := notifiedBeforeMarker(t, ctx, pool, conn, "delivery_freshness"); extra != nil {
 			t.Fatalf("%s notified twice: %s", write.name, extra.Payload)
 		}
 	}
@@ -314,6 +364,7 @@ func TestFreshnessOnlySettingsWritesLogNoChangeButNotify(t *testing.T) {
 // moment the database's clock reached just now. It never moves backward: a later stamp already
 // in the row stays.
 func TestRecordEventAtStampsTheDatabasesClock(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	pool = laggingDatabaseClock(t, ctx, pool, 2*time.Hour)
 	seedDeliverySettings(t, ctx, pool)
@@ -339,6 +390,7 @@ func TestRecordEventAtStampsTheDatabasesClock(t *testing.T) {
 // ahead of the database's, a change the database dates 25 hours old goes and one it dates 23 hours
 // old stays.
 func TestPruneChangesCutsAtTheDatabasesClock(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	pool = laggingDatabaseClock(t, ctx, pool, 2*time.Hour)
 	if _, err := pool.Exec(ctx, `delete from delivery_changes`); err != nil {
@@ -378,6 +430,7 @@ func TestPruneChangesCutsAtTheDatabasesClock(t *testing.T) {
 // and one of four-byte characters, each commit and notify a payload under Postgres's 8,000-byte
 // limit, rather than failing the settings write.
 func TestTheFreshnessPayloadStaysUnderTheNotifyLimit(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	conn := listenConn(t, ctx, pool, "delivery_freshness")
@@ -388,10 +441,7 @@ func TestTheFreshnessPayloadStaysUnderTheNotifyLimit(t *testing.T) {
 		if err := RecordReconcileError(ctx, pool, message); err != nil {
 			t.Fatalf("RecordReconcileError with 5,000 %s: %v", name, err)
 		}
-		notification := nextNotification(t, ctx, conn, 5*time.Second)
-		if notification == nil {
-			t.Fatalf("5,000 %s notified nothing", name)
-		}
+		notification := nextNotification(t, conn, "the notification of 5,000 "+name)
 		if size := len(notification.Payload); size >= 8000 {
 			t.Fatalf("5,000 %s notified %d bytes, want under 8,000", name, size)
 		}
@@ -401,6 +451,7 @@ func TestTheFreshnessPayloadStaysUnderTheNotifyLimit(t *testing.T) {
 // TestEveryLoggedChangeNotifiesAtCommit: a change notifies delivery_changes once its transaction
 // commits, and not before.
 func TestEveryLoggedChangeNotifiesAtCommit(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	conn := listenConn(t, ctx, pool, "delivery_changes")
 	tx, err := pool.Begin(ctx)
@@ -414,24 +465,27 @@ func TestEveryLoggedChangeNotifiesAtCommit(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
-	if early := nextNotification(t, ctx, conn, 300*time.Millisecond); early != nil {
+	if early := notifiedBeforeMarker(t, ctx, pool, conn, "delivery_changes"); early != nil {
 		t.Fatalf("notified before commit: %+v", early)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	if nextNotification(t, ctx, conn, 5*time.Second) == nil {
-		t.Fatal("the commit notified nothing")
-	}
-	if extra := nextNotification(t, ctx, conn, 300*time.Millisecond); extra != nil {
+	nextNotification(t, conn, "the commit's notification")
+	if extra := notifiedBeforeMarker(t, ctx, pool, conn, "delivery_changes"); extra != nil {
 		t.Fatalf("one change notified twice: %+v", extra)
 	}
 }
 
-// TestChangeSeqsFollowCommitOrder: a second writer's change waits on the trigger's advisory lock
-// until the first writer commits, so it cannot take a seq a reader could pass before the first
-// writer's lands.
-func TestChangeSeqsFollowCommitOrder(t *testing.T) {
+// TestADirectChangeWaitsForTheWriterBeforeItSoNoCursorSkipsIt: a second writer's change waits on
+// the change log's lock in its trigger until the first writer commits, so it cannot take a seq a
+// reader could pass before the first writer's lands: a reader's cursor never skips a change row.
+// B runs on a connection of its own, and the row commits A only once that backend has queued
+// behind A (storetest.WaitForQueuedBehind) and is then the one waiter on the change log's advisory
+// lock (classid 6900, objid 0, objsubid 2) in the test's database, read from pg_locks: no other
+// backend queued behind A ends the wait, and B queued on any other lock of A's fails it.
+func TestADirectChangeWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	before := latestChange(t, ctx, pool)
 	insert := `
@@ -447,12 +501,13 @@ func TestChangeSeqsFollowCommitOrder(t *testing.T) {
 		t.Fatalf("A's insert: %v", err)
 	}
 
+	bPool, bPID := oneConnectionPool(t, pool)
 	var wg sync.WaitGroup
 	bErr := make(chan error, 1)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		b, err := pool.Begin(ctx)
+		b, err := bPool.Begin(ctx)
 		if err != nil {
 			bErr <- err
 			return
@@ -465,19 +520,27 @@ func TestChangeSeqsFollowCommitOrder(t *testing.T) {
 		bErr <- b.Commit(ctx)
 	}()
 
-	waitFor(t, 10*time.Second, func() bool {
-		var waiting int
-		err := pool.QueryRow(ctx, `
-			select count(*) from pg_locks
-			where locktype = 'advisory' and not granted and classid = 6900 and objid = 0 and objsubid = 2
-		`).Scan(&waiting)
-		return err == nil && waiting == 1
-	}, func() string { return "B never waited on the change log's advisory lock" })
+	if err, early := storetest.WaitForQueuedBehind(t, a, bPID, bErr); early {
+		t.Fatalf("B answered (%v) before it waited on the change log's advisory lock A holds", err)
+	}
+	// An advisory lock's pg_locks row is the whole server's, so the count is of the test's own
+	// database; it reads through A's own connection, as the wait did.
+	var waiting, waitingB int
+	if err := a.QueryRow(ctx, `
+		select count(*), count(*) filter (where pid = $1) from pg_locks
+		where locktype = 'advisory' and not granted and classid = 6900 and objid = 0 and objsubid = 2
+		  and database = (select oid from pg_database where datname = current_database())
+	`, bPID).Scan(&waiting, &waitingB); err != nil {
+		t.Fatalf("read the waiters on the change log's advisory lock: %v", err)
+	}
+	if waiting != 1 || waitingB != 1 {
+		t.Fatalf("%d backends wait on the change log's advisory lock, B (backend %d) among them %d times; want B alone", waiting, bPID, waitingB)
+	}
 
 	if err := a.Commit(ctx); err != nil {
 		t.Fatalf("commit A: %v", err)
 	}
-	wg.Wait()
+	testwait.Returns(t, "B's insert and commit to return once A committed and let the change log's lock go", wg.Wait)
 	if err := <-bErr; err != nil {
 		t.Fatalf("B: %v", err)
 	}
@@ -491,6 +554,7 @@ func TestChangeSeqsFollowCommitOrder(t *testing.T) {
 // members' writes, and a settings change each log their change; settings written again unchanged
 // log none.
 func TestRunJobAndGroupAndSettingsChangesAreLogged(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
@@ -574,9 +638,69 @@ func TestRunJobAndGroupAndSettingsChangesAreLogged(t *testing.T) {
 	assertKinds("a settings change", before, "settings")
 }
 
+func TestACursorAtSeqZeroIsLostOnceThePruneTookAChange(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `truncate delivery_changes restart identity`); err != nil {
+		t.Fatal(err)
+	}
+	cursor, err := ChangesHead(ctx, pool)
+	if err != nil || cursor.Seq != 0 {
+		t.Fatalf("empty log head = %+v, %v", cursor, err)
+	}
+	var checked time.Time
+	if err := pool.QueryRow(ctx, `select now()`).Scan(&checked); err != nil {
+		t.Fatal(err)
+	}
+	cursor.ReadAt = checked.Add(-26 * time.Hour)
+	if _, err := pool.Exec(ctx, `insert into delivery_changes (kind, at) values ('settings', now() - interval '25 hours')`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := PruneChanges(ctx, pool); n != 1 || err != nil {
+		t.Fatalf("prune removed %d changes, %v; want one", n, err)
+	}
+	if lost, err := CursorLost(ctx, pool, cursor, checked); !lost || err != nil {
+		t.Errorf("CursorLost at seq 0 after pruning an unread change = %t, %v; want true", lost, err)
+	}
+	cursor.ReadAt = checked
+	if lost, err := CursorLost(ctx, pool, cursor, checked); lost || err != nil {
+		t.Errorf("CursorLost after reading the empty log again = %t, %v; want false", lost, err)
+	}
+}
+
+func TestAChangeCursorStampsOnlyAPageThatReadsToTheEnd(t *testing.T) {
+	t.Parallel()
+	before := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	stamped := before.Add(time.Minute)
+	checked := before.Add(2 * time.Minute)
+	cursor := ChangeCursor{Seq: 1, At: &before, ReadAt: before}
+	for _, tc := range []struct {
+		name     string
+		page     []Change
+		seq      int64
+		at, read time.Time
+	}{
+		{"full", []Change{{Seq: 2, At: before}, {Seq: 3, At: stamped}}, 3, stamped, before},
+		{"short", []Change{{Seq: 2, At: stamped}}, 2, stamped, checked},
+		{"empty", nil, 1, before, checked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := cursor.Through(tc.page, 2, checked)
+			if n := len(tc.page); n > 0 {
+				tc.page[n-1].At = checked
+			}
+			if got.Seq != tc.seq || got.At == nil || !got.At.Equal(tc.at) || !got.ReadAt.Equal(tc.read) {
+				t.Errorf("Through returned seq %d, at %v, read at %v; want %d, %v, %v",
+					got.Seq, got.At, got.ReadAt, tc.seq, tc.at, tc.read)
+			}
+		})
+	}
+}
+
 // TestDeletingAPullRequestLogsItsOldMergeTime: a deleted pull request logs its merge time as the
 // time before and none after.
 func TestDeletingAPullRequestLogsItsOldMergeTime(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	merged := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 	if err := UpsertPullRequest(ctx, pool, changeTestPR(13, merged, "chore: task")); err != nil {

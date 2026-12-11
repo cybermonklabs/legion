@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -64,48 +65,65 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // tells the next why their write is safe, and whoever adds an entry writes the reason the entry
 // above theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Ten entries take no owner lock - five exceptions, since cmd/dispatch-seed's three loaders share
-// one and the migration runners' four writers of their version tables share another - and each
-// says why. Everything else on the list holds the item's owner, which is what makes the advisory
-// lock at refs.LockItemOwner enough: those that take it in a transaction they open are rows of
-// the lock table, which proves it by holding it (item_row_owner_lock_test.go),
-// and those that write inside a transaction their caller opened rest on the lock that caller
-// took, which no test here or there drives; the gap map (itemRowLockNoRow) names each with why,
-// and TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in one of the two. That
-// any of them still takes or holds it is read off no entry here.
+// Nineteen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
+// share one, the boot rename pass's three statement builders share another, the migration
+// runners' four writers of their version tables share a third and the broker's hold store's five
+// writers share a fourth - and each says why. Everything else on the list holds the item's owner,
+// which is what makes the advisory lock at refs.LockItemOwner enough: those that take it in a
+// transaction they open are rows of the lock table, which proves it by holding it
+// (item_row_owner_lock_test.go), and those that write inside a transaction their caller opened
+// rest on the lock that caller took, which no test here or there drives; the gap map
+// (itemRowLockNoRow) names each with why, and TestTheLockTablePlacesEveryWriterTheCensusNames
+// keeps every entry in one of the two. That any of them still takes or holds it is read off no
+// entry here.
 var itemRowWriters = map[string]map[string]string{
 	"cmd/dispatch-seed/write_items.go": {
 		"writeAsks":     seedLoaderException,
 		"writeComments": seedLoaderException,
 		"writeMessages": seedLoaderException,
 	},
+	"internal/cipher/natshold/store.go": {
+		"DeleteCohort": holdTableException,
+		"Move":         holdTableException,
+		"PutCutover":   holdTableException,
+		"PutRecord":    holdTableException,
+		"Restore":      holdTableException,
+	},
 	"internal/dispatch/api/ask_asked_of.go": {
-		"putAskAskedOf": "the ask's owner lock, taken with the read of the owner it guards " +
+		"handAskOn": "the ask's owner lock, taken with the read of the owner it guards " +
 			"(requireOpenOwner, store.LockOwnerAndRead)",
 	},
-	"internal/dispatch/api/ask_transitions.go": {
-		"answerTransition": "the ask's owner lock, which transitionAskTx takes before the " +
-			"transition reads the ask (requireOpenOwner)",
-	},
 	"internal/dispatch/api/asks.go": {
-		"createAskFor": "the owner's lock (requireOpenOwnerStatus)",
-		"editAsk":      "the ask's owner lock, taken before the document's (requireOpenOwner)",
+		"openAsk": "the owner's lock (requireOpenOwnerStatus)",
+		"writeAskEdit": "the ask's owner lock, which every caller takes before it reads the ask it " +
+			"hands over: the edit route, before the document's (rewordAsk, requireOpenOwner), and a " +
+			"person's Rewrite as it applies (applyAskRewrite, rewriteDecisionBlock)",
 	},
 	"internal/dispatch/api/broadcasts.go": {
 		"writeBroadcast": "none, and none to take: each copy is a direct message, whose " +
-			"conversation is no owner (store.OwnerOf), and nothing rewrites a message's body",
+			"conversation is no owner (store.OwnerOf), and nothing rewrites a direct message's " +
+			"body: only an issue message is edited or deleted",
 	},
 	"internal/dispatch/api/comment_actions.go": {
-		"commentAction": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
-		"editComment":   "the comment's owner lock (lockedComment, lockOwnerOfComment)",
-		"reopenComment": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
+		"commentActionAs": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
+		"editCommentAs":   "the comment's owner lock (lockedCommentForCorrection, lockOwnerOfComment)",
+		"recordOrphanedCommentAnchor": "the comment's owner lock, which both its callers hold " +
+			"(commentActionAs's lockedComment, deleteCommentAs's lockedCommentForCorrection)",
+		"reopenCommentAs": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
 	},
 	"internal/dispatch/api/comment_create.go": {
-		"createCommentFor": "the owner's lock, taken inside the comment's transaction " +
+		"writeComment": "the owner's lock, taken inside the comment's transaction " +
 			"(lockCommentOwner)",
+		"queueCommentRow": "the owner's lock, which every caller holds: the comment route's, " +
+			"taken inside its transaction (createCommentFor, lockCommentOwner), and the issue " +
+			"write's that leaves a comment (writeIssue, lockIssueOwners)",
 	},
 	"internal/dispatch/api/comment_delivery.go": {
-		"replyComment": "the comment's owner lock (lockedCommentForDelivery, lockOwnerOfComment)",
+		"answerCommentDelivery": "the comment's owner lock (lockedCommentAllowingClosed, lockOwnerOfComment)",
+	},
+	"internal/dispatch/api/message_corrections.go": {
+		"editMessageAs": "the issue's owner lock (lockedMessageForCorrection's lockIssue); a " +
+			"direct message is refused before anything is written",
 	},
 	"internal/dispatch/api/message_delivery.go": {
 		"insertSessionReply": "the issue's owner lock where the conversation names an issue " +
@@ -115,9 +133,24 @@ var itemRowWriters = map[string]map[string]string{
 		"createStoredMessage": "the issue's owner lock where the message names an issue " +
 			"(lockIssue); a direct message has no owner and needs none",
 	},
+	"internal/dispatch/api/post_history.go": {
+		"clearDeletedPostBody": "the post's owner lock, which both deletes hold before they plan " +
+			"it (deleteComment's lockedCommentForCorrection, deleteMessage's " +
+			"lockedMessageForCorrection)",
+		"queueDeletedPostSettlement": "the post's owner lock, which both deletes hold; its tables " +
+			"are comment_deliveries and message_deliveries, no item row",
+	},
 	"internal/dispatch/api/reviews.go": {
 		"handBackApprovalAsk": "the document's owner lock (requireOpenOwner)",
 		"openApprovalAsk":     "the document's owner lock (requireOpenOwner)",
+	},
+	"internal/dispatch/asks/settle.go": {
+		"Queue": "the ask's owner lock, which every caller holds before it plans the change " +
+			"(asks.PlanSettle, docs.Ledger.PlanSettle): the answer route (transitionAskTx, " +
+			"requireOpenOwner), an ask's resolution (docs.WriteAskResolution), the reopen's restore " +
+			"(docs.WriteRestoredAsks, under api's lockIssue), the approval carry and " +
+			"settlement's restore of a retracted ask (lockArtifactOwner), and the seed's delivery " +
+			"batch (cmd/dispatch-seed's writeDeliveries, store.LockOwners)",
 	},
 	"internal/dispatch/docs/anchor_blocks.go": {
 		"backfillAnchorBlock": "the row's owner lock, taken in the row's own transaction before " +
@@ -132,21 +165,9 @@ var itemRowWriters = map[string]map[string]string{
 			"the request, by the reopen that follows a closed issue's versions or by the route " +
 			"that hands it back (lockArtifactOwner, api's lockIssue, requireOpenOwner)",
 	},
-	"internal/dispatch/docs/approval_carry.go": {
-		"answerApprovalAsk": "the document's owner lock, which the version write holds " +
-			"(lockArtifactOwner), or the issue's, which the reopen that follows a closed issue's " +
-			"versions holds (api's lockIssue)",
-	},
 	"internal/dispatch/docs/ask_blocks.go": {
-		"createAskBlock":      "the document's owner lock, which settlement holds (lockArtifactOwner)",
-		"reconcileAskBlocks":  "the document's owner lock, which settlement holds (lockArtifactOwner)",
-		"restoreRetractedAsk": "the document's owner lock, which settlement holds (lockArtifactOwner)",
-	},
-	"internal/dispatch/docs/ask_row.go": {
-		"queueAskResolution": "the ask's owner lock, which every caller holds: the route that " +
-			"resolves it (WriteAskResolution) and settlement (lockArtifactOwner)",
-		"WriteRestoredAsks": "the issue's owner lock, which the reopen holds " +
-			"(api's prepareRestoration, under lockIssue)",
+		"createAskBlock":     "the document's owner lock, which settlement holds (lockArtifactOwner)",
+		"reconcileAskBlocks": "the document's owner lock, which settlement holds (lockArtifactOwner)",
 	},
 	"internal/dispatch/docs/decided_wording.go": {
 		"restoreWordings": "none at boot, which is the boot restoration's exception: " +
@@ -155,9 +176,24 @@ var itemRowWriters = map[string]map[string]string{
 			"it (errDecidedWordingsMoved). Settlement's own call holds the document's owner lock " +
 			"(restoreDocumentDecidedWordings, lockArtifactOwner)",
 	},
+	"internal/dispatch/docs/decision_restore.go": {
+		"moveRows": "the issue's owner lock, which the decisions step's restore takes first in the " +
+			"transaction it opens (restoreIssueDecisions, lockArtifactOwner)",
+	},
+	"internal/dispatch/graphcensus/backfill_asks.go": {
+		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
+			"opens (lockAskOwners, events.LockOwnerRows)",
+	},
+	"internal/dispatch/refs/comment_nodes.go": {
+		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
+			"reads the rows (LockCommentOwners): the backfill's comment batch (graphcensus's " +
+			"writeCommentBatch) and the block-index tick's read of the events after its cursor " +
+			"(docs' readEventsAfterCursor)",
+	},
 	"internal/dispatch/refs/item_blocks.go": {
-		"clearItemWindowsOwed": "the item's owner lock, which the window arm takes (LockItemOwner)",
-		"markItemBlocksOwed":   "the item's owner lock, which the window arm takes (LockItemOwner)",
+		"clearItemWindowsOwed": "the item's owner lock, which the window arm takes (LockItemOwner) " +
+			"and the post delete that queues TombstoneItem holds (api's clearDeletedPostBody)",
+		"markItemBlocksOwed": "the item's owner lock, which the window arm takes (LockItemOwner)",
 		"queueBlockRefs": "the item's owner lock, which the caller holds (LockItemOwner, " +
 			"readSourceUnderOwner, or the writing route's own); its tables are the item's block " +
 			"and block-ref tables, no item row",
@@ -168,6 +204,9 @@ var itemRowWriters = map[string]map[string]string{
 			"readSourceUnderOwner, or the writing route's own)",
 		"queueStateLock": "the item's owner lock, which the caller holds (LockItemOwner, " +
 			"readSourceUnderOwner, or the writing route's own)",
+		"TombstoneItem": "the post's owner lock, which the delete that queues it holds " +
+			"(api's clearDeletedPostBody); its tables are the item's block and block-text " +
+			"tables, no item row, and the state row it stamps is clearItemWindowsOwed's",
 	},
 	"internal/dispatch/refs/rebuild.go": {
 		"RebuildAll": "none, which is rebuild-refs' exception: it raises the owed markers " +
@@ -180,6 +219,14 @@ var itemRowWriters = map[string]map[string]string{
 	"internal/dispatch/refs/refs.go": {
 		"queueStamp": "the source's owner lock, which every caller holds before its write phase; " +
 			"its tables are refs and the item block-ref tables, no item row",
+	},
+	"internal/dispatch/store/cursor_fill.go": {
+		"batch": cursorFillException,
+	},
+	"internal/dispatch/store/repo_rename_pass.go": {
+		"collisionsOn": repoRenamePassException,
+		"nameWrite":    repoRenamePassException,
+		"urlWrite":     repoRenamePassException,
 	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     versionTableException,
@@ -204,6 +251,174 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 	"there is no other writer for a lock to serialise it against; pointed at a database a " +
 	"server serves it would take the owner lock like every serving writer"
 
+// repoRenamePassException is why the boot rename pass's three statement builders are on the
+// census with no lock. They build the statements of store.RewriteRenamedRepositories from a table
+// name, which is the shape this scan cannot read (unspelledTableWrites), and every table they are
+// given holds one of the stored repository fields repoRenameLines lists, none of them an item
+// row: the pass writes no comment, message or ask and no block-state row of one, so there is no
+// owner lock for it to take. The only advisory lock it takes is its own, one line at a time
+// (repoRenameLockNamespace), and cmd/dispatch runs it once at boot, before the process serves.
+const repoRenamePassException = "none, and none to take: these build the statements of the boot " +
+	"rename pass (store.RewriteRenamedRepositories), whose tables are those of the stored " +
+	"repository fields repoRenameLines lists, no item row. It runs once at boot, before " +
+	"the process serves (cmd/dispatch's renameRepositories boot task)"
+
+// cursorFillException is why a boot fill's batch (store's CursorFill.batch) is on the census with
+// no lock. It advances the fill's cursor and done flag in the fill's progress row, whose table
+// the fill names at run time (CursorFill.table), which is the shape this scan cannot read
+// (unspelledTableWrites), and that table is one cursorFillTables declares, priority_members_fill,
+// priority_members_fields_fill, priority_members_order_fill or issue_resolved_fill, no item row
+// (requireEveryCursorFillDeclared holds every fill to the list). The batch's other writes are the
+// fill's own statements over its issues: the recompute (priority_members_recompute,
+// issue_resolved_recompute), the fields fill's update of priority_members' rows and, in its last
+// batch, its delete of the rows whose issue is gone, or the order fill's update of
+// priority_members' rows, which write priority_members or issue_resolved, no item row either, so
+// there is no owner lock for the batch to take. The locks it takes are priority_members_lock held
+// exclusive, the advisory lock the projections' triggers take shared or exclusive, and its
+// progress row's, for the length of the batch.
+const cursorFillException = "none, and none to take: its table is a boot fill's progress row " +
+	"(priority_members_fill, priority_members_fields_fill, priority_members_order_fill or " +
+	"issue_resolved_fill), no item row, and the batch's other writes are the fill's own statements " +
+	"(priority_members_recompute, issue_resolved_recompute, the fields fill's update of " +
+	"priority_members' rows and its last batch's delete of the rows whose issue is gone, or the " +
+	"order fill's update of priority_members' rows), which write priority_members or " +
+	"issue_resolved, no item row either"
+
+// cursorFillTables are the progress tables of the boot fills this release declares on store's
+// CursorFill: priority_members_fill (store.PriorityMembersFill), priority_members_fields_fill
+// (store.PriorityMembersFieldsFill), priority_members_order_fill (store.PriorityMembersOrderFill)
+// and issue_resolved_fill (store.IssueResolvedFill). The guards that admit CursorFill.batch's update
+// of a progress row whose table it names at run time admit it
+// for these fills alone: this census (cursorFillException) and
+// TestNoProjectionRowIsWrittenWithoutTheStore (runtimeTableSites) each call
+// requireEveryCursorFillDeclared, which fails a CursorFill on any other table until that table is
+// named here, with its progress row and the tables its recompute and last statements write shown
+// to be no item row and no projected table in the two guards' words.
+var cursorFillTables = []string{"priority_members_fill", "priority_members_fields_fill", "priority_members_order_fill", "issue_resolved_fill"}
+
+// requireEveryCursorFillDeclared holds every CursorFill the store package's non-test sources
+// declare to a table cursorFillTables names, and every table of that list to a fill that declares
+// it, so the list cannot keep a fill nothing declares any longer. It reads the files of
+// internal/dispatch/store among the module's parsed sources (moduleSources), the one package
+// CursorFill is declared in, so the one a fill on it can be declared in.
+//
+// A fill is a composite literal of the type, and the check reads the literal's own `table` field,
+// which must be a string literal: a literal written as CursorFill{…} or &CursorFill{…}, and one
+// whose type is left out as the element of an array or slice literal, or the key or value of a map
+// literal, whose element type is CursorFill or *CursorFill (`[]CursorFill{{…}}`,
+// `map[string]CursorFill{"k": {…}}`), at any depth of such literals. It reads no later assignment
+// to the field (`fill.table = …`), and no literal of a named type defined over CursorFill.
+func requireEveryCursorFillDeclared(t *testing.T) {
+	t.Helper()
+	storeDir := filepath.Join(moduleRoot, "internal", "dispatch", "store")
+	declared := map[string]bool{}
+	var undeclared []string
+	files := 0
+	for _, source := range moduleSources(t) {
+		if filepath.Dir(source.path) != storeDir {
+			continue
+		}
+		files++
+		ast.Inspect(source.file, func(node ast.Node) bool {
+			literal, ok := node.(*ast.CompositeLit)
+			if !ok || literal.Type == nil {
+				return true
+			}
+			for _, fill := range cursorFillLiterals(literal, literal.Type) {
+				at := source.positions.Position(fill.Pos())
+				table, spelled := cursorFillTable(fill)
+				switch {
+				case !spelled:
+					undeclared = append(undeclared, fmt.Sprintf("%s:%d: a CursorFill whose table is no string literal", at.Filename, at.Line))
+				case !slices.Contains(cursorFillTables, table):
+					undeclared = append(undeclared, fmt.Sprintf("%s:%d: a CursorFill on table %q", at.Filename, at.Line, table))
+				default:
+					declared[table] = true
+				}
+			}
+			return true
+		})
+	}
+	if files == 0 {
+		t.Fatalf("the module's sources hold no file of %s, so the scan reads the wrong directory", storeDir)
+	}
+	if len(undeclared) > 0 {
+		t.Errorf("a boot fill on store's CursorFill writes a progress table cursorFillTables does not declare:\n\t%s\n"+
+			"CursorFill.batch updates its fill's progress row by a table it names at run time, which no scan "+
+			"reads, so the guards admit it for the fills cursorFillTables declares alone. Name the table "+
+			"there once its progress row and the tables its recompute and last statements write are shown "+
+			"to be no item row (cursorFillException) and no projected table (runtimeTableSites).", strings.Join(undeclared, "\n\t"))
+	}
+	for _, table := range cursorFillTables {
+		if !declared[table] {
+			t.Errorf("cursorFillTables names %s, and no CursorFill of %s declares it: take it out of the list, or the scan reads the wrong directory",
+				table, storeDir)
+		}
+	}
+}
+
+// cursorFillLiterals are the CursorFill literals of literal, whose type is typ: literal itself
+// where typ is CursorFill or *CursorFill, and each literal with its type left out among its
+// elements, keys and values, read the same way at the array, slice or map type that gives it its
+// type. A literal that spells its own type is no element read here: the scan reaches it itself.
+func cursorFillLiterals(literal *ast.CompositeLit, typ ast.Expr) []*ast.CompositeLit {
+	if namesCursorFill(typ) {
+		return []*ast.CompositeLit{literal}
+	}
+	var fills []*ast.CompositeLit
+	elided := func(element, elementType ast.Expr) {
+		if inner, ok := element.(*ast.CompositeLit); ok && inner.Type == nil {
+			fills = append(fills, cursorFillLiterals(inner, elementType)...)
+		}
+	}
+	for _, element := range literal.Elts {
+		pair, keyed := element.(*ast.KeyValueExpr)
+		switch typ := typ.(type) {
+		case *ast.ArrayType:
+			if keyed {
+				element = pair.Value
+			}
+			elided(element, typ.Elt)
+		case *ast.MapType:
+			if keyed {
+				elided(pair.Key, typ.Key)
+				elided(pair.Value, typ.Value)
+			}
+		}
+	}
+	return fills
+}
+
+// namesCursorFill reports whether typ is CursorFill or *CursorFill.
+func namesCursorFill(typ ast.Expr) bool {
+	if pointer, ok := typ.(*ast.StarExpr); ok {
+		typ = pointer.X
+	}
+	name, ok := typ.(*ast.Ident)
+	return ok && name.Name == "CursorFill"
+}
+
+// cursorFillTable is the table a CursorFill literal names in its `table` field, and false where
+// the field is missing or no string literal.
+func cursorFillTable(literal *ast.CompositeLit) (string, bool) {
+	for _, element := range literal.Elts {
+		field, ok := element.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		if key, ok := field.Key.(*ast.Ident); !ok || key.Name != "table" {
+			continue
+		}
+		value, ok := field.Value.(*ast.BasicLit)
+		if !ok || value.Kind != token.STRING {
+			return "", false
+		}
+		table, err := strconv.Unquote(value.Value)
+		return table, err == nil
+	}
+	return "", false
+}
+
 // versionTableException is why the migration runners' writers of their version tables are on the
 // census with no lock. The table is the one each store's runner names at run time, Dispatch's
 // schema_migrations or the broker's broker_schema_migrations, which this scan cannot read
@@ -214,6 +429,17 @@ const versionTableException = "none, and none to take: the table is a migration 
 	"version table, which the store's runner names at run time (schema_migrations, " +
 	"broker_schema_migrations), never an item row; the runner writes it under the store's " +
 	"migration lock, and the test helpers in a test's own database"
+
+// holdTableException is why the broker's hold store's writers are on the census with no lock. Its
+// tables are the NATS writer hold's (nats_hold, nats_hold_log, nats_hold_records,
+// nats_hold_record_deletes and nats_cutover, migration 0044 of the broker's store), which
+// natshold.Store names at run time with its schema (Store.table), so this scan cannot read them
+// (unspelledTableWrites). None is an item row, and they live in the broker's database, which no
+// item's owner lock reaches.
+const holdTableException = "none, and none to take: the tables are the broker's NATS writer " +
+	"hold tables (nats_hold, nats_hold_log, nats_hold_records, nats_hold_record_deletes, " +
+	"nats_cutover), which natshold.Store names at run time with its schema, never an item row, " +
+	"in the broker's database, which no item's owner lock reaches"
 
 // TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus holds the names half of the invariant the
 // advisory owner lock rests on: every writer of a comment, a message, an ask or one of their
@@ -227,8 +453,8 @@ const versionTableException = "none, and none to take: the table is a migration 
 // without taking its owner. No writer a server runs is one: the lock table holds those that open
 // their own transaction behind a held owner lock (item_row_owner_lock_test.go), those that write
 // inside a transaction their caller opened rest on the lock that caller took, which that table
-// does not drive (itemRowLockNoRow names each with why), and the ten entries here that take no
-// owner lock each say why they take none. What this test keeps out is a writer arriving unnamed:
+// does not drive (itemRowLockNoRow names each with why), and the nineteen entries here that take
+// no owner lock each say why they take none. What this test keeps out is a writer arriving unnamed:
 // a `delete from comments` added tomorrow (dispatch://INFRA-1523) reds here until its function is
 // on the census with the lock it takes.
 //
@@ -266,11 +492,17 @@ const versionTableException = "none, and none to take: the table is a migration 
 // writer whatever its label does - and a function on the census for a table that is never an
 // item row says so in its reason.
 //
+// One entry admits a writer on more than its name: store's CursorFill.batch writes the progress
+// row of whichever fill it runs for, so the census admits it for the fills cursorFillTables
+// declares alone, and a CursorFill on any other table reds here (requireEveryCursorFillDeclared).
+//
 // A statement declared outside any function - a package-level const holding SQL - is not a
 // writer, and is passed over: the function that runs it resolves that constant through the same
 // map and is found there, which is how docs/decided_wording.go's restore is found in
 // restoreWordings.
 func TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus(t *testing.T) {
+	t.Parallel()
+	requireEveryCursorFillDeclared(t)
 	sources := moduleSources(t)
 	constants, err := stringConstants(sources)
 	if err != nil {
@@ -347,18 +579,26 @@ const itemRowNoOwnerLock = "takes no owner lock at all, which is its census entr
 // it needs - and either way nobody has to read the table to find out which writers it left out.
 var itemRowLockNoRow = map[string]map[string]string{
 	// Writers whose statements run in a transaction some other writer opened and locked.
+	"internal/dispatch/api/comment_actions.go": {"recordOrphanedCommentAnchor": itemRowCallersTransaction},
+	"internal/dispatch/api/comment_create.go":  {"queueCommentRow": itemRowCallersTransaction},
+	"internal/dispatch/api/post_history.go":    {"queueDeletedPostSettlement": itemRowCallersTransaction},
 	"internal/dispatch/docs/anchor_refresh.go": {"refreshAnchors": itemRowCallersTransaction},
 	"internal/dispatch/docs/approval_ask.go":   {"rewriteApprovalAsk": itemRowCallersTransaction},
-	"internal/dispatch/docs/approval_carry.go": {"answerApprovalAsk": itemRowCallersTransaction},
 	"internal/dispatch/docs/ask_blocks.go": {
-		"createAskBlock":      itemRowCallersTransaction,
-		"reconcileAskBlocks":  itemRowCallersTransaction,
-		"restoreRetractedAsk": itemRowCallersTransaction,
+		"createAskBlock":     itemRowCallersTransaction,
+		"reconcileAskBlocks": itemRowCallersTransaction,
 	},
-	"internal/dispatch/docs/ask_row.go": {
-		"queueAskResolution": itemRowCallersTransaction,
-		"WriteRestoredAsks":  itemRowCallersTransaction,
+	"internal/dispatch/docs/decision_restore.go": {
+		"moveRows": "runs in the decisions step's restore of one issue, a background pass no " +
+			"request makes; its lock-step driver holds the restore behind the issue's owner lock " +
+			"(docs' TestTheDecisionsStepsWritersTakeTheStoreLockOrder)",
 	},
+	"internal/dispatch/graphcensus/backfill_asks.go": {
+		"writeAskBatch": "a boot pass of graphcensus.Backfill, no request's; its lock-step test " +
+			"holds it behind both owners' locks (graphcensus' " +
+			"TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows)",
+	},
+	"internal/dispatch/refs/comment_nodes.go": {"Queue": itemRowCallersTransaction},
 	"internal/dispatch/refs/item_blocks.go": {
 		"clearItemWindowsOwed": itemRowCallersTransaction,
 		"markItemBlocksOwed":   itemRowCallersTransaction,
@@ -366,6 +606,7 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"queueBlocks":          itemRowCallersTransaction,
 		"queueRecordIndexed":   itemRowCallersTransaction,
 		"queueStateLock":       itemRowCallersTransaction,
+		"TombstoneItem":        itemRowCallersTransaction,
 	},
 	"internal/dispatch/refs/refs.go": {"queueStamp": itemRowCallersTransaction},
 
@@ -377,6 +618,13 @@ var itemRowLockNoRow = map[string]map[string]string{
 	},
 	"internal/dispatch/api/broadcasts.go":       {"writeBroadcast": itemRowNoOwnerLock},
 	"internal/dispatch/docs/decided_wording.go": {"restoreWordings": itemRowNoOwnerLock},
+	"internal/cipher/natshold/store.go": {
+		"DeleteCohort": itemRowNoOwnerLock,
+		"Move":         itemRowNoOwnerLock,
+		"PutCutover":   itemRowNoOwnerLock,
+		"PutRecord":    itemRowNoOwnerLock,
+		"Restore":      itemRowNoOwnerLock,
+	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     itemRowNoOwnerLock,
 		"writeFixes": itemRowNoOwnerLock,
@@ -389,6 +637,12 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"RebuildAll": itemRowNoOwnerLock,
 		// The drain's settle runs under the owner lock the drain took for the row it settles.
 		"settleOwedStatement": itemRowCallersTransaction,
+	},
+	"internal/dispatch/store/cursor_fill.go": {"batch": itemRowNoOwnerLock},
+	"internal/dispatch/store/repo_rename_pass.go": {
+		"collisionsOn": itemRowNoOwnerLock,
+		"nameWrite":    itemRowNoOwnerLock,
+		"urlWrite":     itemRowNoOwnerLock,
 	},
 }
 
@@ -408,6 +662,7 @@ var itemRowLockNoRow = map[string]map[string]string{
 // It reads names alone and needs no database, as the census does: what the rows prove about locks
 // is TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites's half.
 func TestTheLockTablePlacesEveryWriterTheCensusNames(t *testing.T) {
+	t.Parallel()
 	placed := map[string]string{}
 	var unknown, twice []string
 	place := func(file, function, where string) {

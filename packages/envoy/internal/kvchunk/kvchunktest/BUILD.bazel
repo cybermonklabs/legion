@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "kvchunktest",
+    srcs = ["kvchunktest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/kvchunk/kvchunktest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/kvchunk",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

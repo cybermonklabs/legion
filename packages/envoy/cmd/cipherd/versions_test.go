@@ -1,12 +1,12 @@
 package main
 
 import (
-	"context"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // `broker versions` is the check an operator runs before an image with another set of migrations
@@ -17,7 +17,8 @@ import (
 // under a version reads REFUSED, exit 1, and stays as it was; an unmigrated database reads as
 // nothing checked, exit 1, and gains no table; and an argument is a usage error, exit 2.
 func TestTheBinaryVersionsJudgesTheRecordedMigrationsAndWritesNothing(t *testing.T) {
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testwait.Context(t)
 	binary := buildBroker(t)
 
 	unmigrated := storetest.DatabaseURL(t)

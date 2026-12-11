@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -118,7 +119,13 @@ func (d *bootClaimDispatch) ListIssues(context.Context, string, []string) ([]dis
 	return slices.Clone(d.listing), nil
 }
 
-func (d *bootClaimDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *bootClaimDispatch) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return childrenIn(d.listing, parent), nil
+}
+
+func (d *bootClaimDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.shown[key], nil
@@ -210,8 +217,12 @@ func newBootClaimRig(t *testing.T, fixtures []bootClaimFixture, answer func(int)
 	}
 	seedSessionClaim(t, pool, "elsewhere-architect", "CAPTURE", bootOtherTree, bootOtherTree, bootOtherSession)
 	clock := microClock()
+	// The runner's project is the claims' own spelling of it, which the executor reads
+	// claim_sessions by. Every issue's claim records bootOwnSession, which claim_sessions holds for
+	// the first of them alone; each release meets it as its own tree's current session before it
+	// asks whose claim the name is held for.
 	return &bootClaimRig{t: t, pool: pool, w: w, client: client, clock: clock,
-		runner: &outbox{pool: pool, dispatchProject: "CAPTURE", records: records, dispatch: client,
+		runner: &outbox{pool: pool, dispatchProject: "CAPTURE", project: "CAPTURE", records: records, dispatch: client,
 			log: quietLogger(), now: clock.Now}}
 }
 
@@ -226,7 +237,8 @@ func bootClaimConsumers(t *testing.T, pool *store.Pool) *intake.Consumers {
 	}
 	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")},
-		AckWait: time.Second, NakDelay: time.Millisecond, Logger: quietLogger(),
+		AckWait: time.Second, NakDelay: time.Millisecond, Logger: quietLogger(), ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "bootClaimConsumers"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "bootClaimConsumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -289,6 +301,7 @@ func (r *bootClaimRig) drain() {
 // row still waits on its holder queues a second one, and that the repository recovery starts no
 // pass at all.
 func TestBootReleasesParkedClaims(t *testing.T) {
+	t.Parallel()
 	t.Run("one boot over the board", testBootQueuesTheParkedClaims)
 	t.Run("a second boot while the first row waits", testASecondBootQueuesASecondRelease)
 	t.Run("the repository recovery", testTheRecoveryStartsNoClaimReleasePass)
@@ -360,7 +373,7 @@ func testASecondBootQueuesASecondRelease(t *testing.T) {
 	if got := rig.client.releasesOf(parked.key); got != 2 {
 		t.Fatalf("Dispatch was sent %d claim releases in all, want the refused one and the one it took", got)
 	}
-	if shown, _ := rig.client.GetIssue(context.Background(), parked.key); shown.Claim != nil {
+	if shown, _ := rig.client.IssueRow(context.Background(), parked.key); shown.Claim != nil {
 		t.Fatalf("%s is still claimed by %s, want the claim off the board", parked.key, shown.Claim.Holder())
 	}
 }
@@ -372,7 +385,7 @@ func testTheRecoveryStartsNoClaimReleasePass(t *testing.T) {
 	fixtures := bootClaimListing()
 	rig := newBootClaimRig(t, fixtures, nil)
 	keep := func(map[string]*record.Issue, dispatch.IssueSummary) bool { return true }
-	if err := rig.w.reconcileListing(context.Background(), rig.client.listing, keep, false); err != nil {
+	if _, _, err := rig.w.reconcileListing(context.Background(), rig.client.listing, keep, false); err != nil {
 		t.Fatalf("recovery reconcile: %v", err)
 	}
 	if got := rig.queued(); len(got) != 0 {

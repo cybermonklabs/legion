@@ -13,10 +13,11 @@
 // trade rather than once.
 //
 // What it refuses to do: hand out a token it could not renew. `token()` answers the token in hand
-// while that token is live and the broker is merely unreachable, busy (its 429), refusing this
-// moment's proof (`invalid_dpop_proof`, `use_dpop_nonce`), refusing a person Dispatch holds until
-// they sign in again (`membership_held`), or holding no registration for this pod's session yet
-// (`pod_session_not_registered:`), or the source of the identity could not be read this once.
+// while that token is live and the broker is merely unreachable, busy (a 408 or its 429),
+// refusing this moment's proof (`invalid_dpop_proof`, `use_dpop_nonce`), refusing a person
+// Dispatch holds until they sign in again (`membership_held`), or holding no registration for
+// this pod's session yet (`pod_session_not_registered:`), or the source of the identity could not
+// be read this once.
 // With nothing live in hand, a caller that fails fast (the default) is told the
 // retry loop's last failure at once, and one that waits for ready, or for a missing registration,
 // waits until a token lands or its own signal ends; it is then told what the last trade came to,
@@ -25,9 +26,17 @@
 // has been refused in a way no retry can cure (`isFinalRefusal`): by the broker, or by the issuer
 // that no longer honours a person's sign-in. So a caller that writes only with what `token()`
 // gave it never writes with no identity, nor with one that has been ended.
+//
+// When it waits: the broker answers a trade 503 with `Retry-After` when it could not check the
+// identity's token because the discovery document or the key set of that token's issuer could not
+// be read, and the token may well be sound once that wait has passed. The client keeps the moment
+// the wait ends, read as at most a minute on (`MAX_RETRY_AFTER_MS`), and sends no trade before
+// it: the retry loop waits the larger of its own step and that wait, and `proxyPlaceholder` waits
+// for it until its signal ends, or for two minutes in all where it is given none
+// (`PLACEHOLDER_CALL_BOUND_MS`). The Go client keeps the same rule.
 
 import { holdSecret, holdUrlUserinfo, scrub } from "@legion/contracts/held-secrets";
-import { errorClass, isHttpUrl, urlForText } from "@legion/contracts/log-text";
+import { isHttpUrl, urlForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import {
   allowInsecureRequests,
@@ -36,9 +45,9 @@ import {
   customFetch,
   genericGrantRequest,
   None,
-  ResponseBodyError,
   type TokenEndpointResponse,
 } from "openid-client";
+import { BROKER_URL_SETTING, brokerRefusal, type DpopNonce, sendWithProof } from "./broker-request";
 import type { DpopKey } from "./dpop";
 import { messageOf } from "./error-text";
 import type { SubjectToken, TokenSource } from "./source";
@@ -46,6 +55,7 @@ import {
   BrokerRefusedError,
   BrokerTradeFailedError,
   isFinalRefusal,
+  LockHeldError,
   RegistrationPendingError,
   TokenClientClosedError,
   TradeRetryingError,
@@ -54,24 +64,54 @@ import {
 import {
   ACTOR_TOKEN_TYPE_MACHINE,
   EXCHANGE_CLIENT_ID,
+  FORM_APPROVE,
+  FORM_AS_OF,
   FORM_LAUNCHER_CREDENTIAL,
   FORM_LAUNCHER_CREDENTIAL_DECLINED,
   FORM_PROJECTS,
+  FORM_REQUESTED_TOKEN_TYPE,
+  FORM_SCOPE,
   FORM_SESSION,
   GRANT_TYPE_TOKEN_EXCHANGE,
+  HEADER_DPOP_HOLDER,
+  PLACEHOLDER_PREFIX,
+  SCOPE_READ,
   SUBJECT_TOKEN_TYPE_GOOGLE,
   TOKEN_PATH,
   TOKEN_TYPE_DPOP,
+  TOKEN_TYPE_NOT_APPLICABLE,
+  TOKEN_TYPE_PROXY_PLACEHOLDER,
 } from "./wire";
 
 /**
  * How long before an access token's expiry the client trades again, so a renewal lands with the
- * token in hand still good and nothing of the caller's restarts. The broker mints a machine's
- * token for an hour or less.
+ * token in hand still good and nothing of the caller's restarts; a token that lands with less than
+ * twice this left is traded again at half its life instead ({@link renewalAt}). The broker mints a
+ * machine's token for an hour or less.
  */
 export const DEFAULT_RENEW_BEFORE_MS = 5 * 60_000;
 
-/** One of the broker's access tokens as this client holds it. The five members here are the whole
+/**
+ * When a token that lands at `now` and lapses at `expiresAt` is traded again: `renewBeforeMs`
+ * ahead of its expiry, and never before half of what it had left when it landed; at once for a
+ * token already past its expiry. A token of at least twice the window renews the window ahead of
+ * its expiry, and a shorter one at its half life, so a client handed short tokens, by the broker
+ * or by a subject near its own end, trades again no sooner than half a token's life after it
+ * landed, never at every call.
+ * It is the Go client's `renewalAt` (packages/envoy/internal/cipherclient/brokerclient.go), and
+ * the corpus beside it, `testdata/renewal.json`, holds both clients to it.
+ */
+export function renewalAt(expiresAt: number, now: number, renewBeforeMs: number): number {
+  const left = expiresAt - now;
+  if (left <= 0) return now;
+  return Math.max(expiresAt - renewBeforeMs, now + left / 2);
+}
+
+/** The broker writes `expires_in` in whole seconds, truncated, so a read token's computed expiry
+ *  can fall up to this much before that of the access token it was traded from. */
+export const EXPIRES_IN_STEP_MS = 1_000;
+
+/** One of the broker's access tokens as this client holds it. These members are the whole
  *  of what a client reads out of an answer, as `testdata/wire.json`'s `expect.token` names them. */
 export interface BrokerToken {
   /** The token itself, presented as `Authorization: DPoP <token>` beside a proof of the key it is
@@ -86,16 +126,36 @@ export interface BrokerToken {
   readonly credentialId: string;
   /** When that credential lapses, null where the answer carries none. */
   readonly credentialExpiresAt: Date | null;
+  /** The space-separated OAuth scope the broker granted, empty if it granted none. */
+  readonly scope: string;
+  /** The box sign-in's approve request, or null if the answer carries none. */
+  readonly approveRequest: {
+    readonly state: string;
+    readonly code?: string;
+    readonly expiresAt?: string;
+    readonly verificationUri?: string;
+  } | null;
 }
 
-/** What names the broker's URL in a text where it does not parse (`urlForText`); the constructor
- *  refuses such a URL, and `brokerTokenClient` names AGENT_SECRETS_URL in its refusal. */
-const BROKER_URL_SETTING = "the broker URL";
-
+/**
+ * A placeholder of Cipher's proxy, as a placeholder trade answers it (`proxyPlaceholder`): the
+ * string a request carries where a token would be, which the broker's proxy swaps a token of its
+ * own in for on each request its rule allows, and how the session reaches the proxy - its URL, the
+ * certificate its hosts' certificates are signed by, and each name behind it with the hosts it may
+ * reach. The proxy's password is the placeholder itself, and so is each name's value, so neither
+ * is kept beside it. The answer's grant id and lifetime are checked (`#readPlaceholder`) and not
+ * kept: a caller asks for a placeholder at the moment it sends the one request it is for.
+ */
+export interface ProxyPlaceholder {
+  readonly placeholder: string;
+  readonly proxyUrl: string;
+  readonly caCertificate: string;
+  readonly names: Readonly<Record<string, { readonly hosts: readonly string[] }>>;
+}
 /** The first wait before trading again after a trade the broker did not answer, answered with a
- *  5xx, its 429 or a DPoP refusal, or that failed before it reached the broker, doubling to
- *  {@link RETRY_MAX_WAIT_MS} until a trade lands: the Go client's `defaultRetryWait` and
- *  `maxRetryWait` (packages/envoy/internal/cipherclient/brokerclient.go). */
+ *  5xx, a 408 or a 429, a DPoP refusal or a 4xx naming no OAuth error, or that failed before it
+ *  reached the broker, doubling to {@link RETRY_MAX_WAIT_MS} until a trade lands: the Go client's
+ *  `defaultRetryWait` and `maxRetryWait` (packages/envoy/internal/cipherclient/brokerclient.go). */
 export const RETRY_FIRST_WAIT_MS = 15_000;
 export const RETRY_MAX_WAIT_MS = 5 * 60_000;
 
@@ -116,11 +176,18 @@ const UNREGISTERED_LOG_EVERY_MS = 30 * 60_000;
  *  (packages/envoy/internal/cipherclient/environment.go). */
 export const TRADE_ATTEMPT_MS = 30_000;
 
+/** How long one {@link BrokerTokenClient.proxyPlaceholder} given no signal waits out the
+ *  broker's 503s before it answers the outage, so a caller that set no deadline of its own still
+ *  learns of an outage within it: the Go client's `callBound`. */
+const PLACEHOLDER_CALL_BOUND_MS = 2 * 60_000;
+
 /** Waits `ms`, or less when `signal` aborts first: the default of
- *  {@link BrokerTokenClientOptions.sleep}. Its timer holds no process open: the wait runs behind
- *  the calls that need it, and a `dispatch` command that is done exits rather than waiting out a
- *  retry nobody awaits. */
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+ *  {@link BrokerTokenClientOptions.sleep}, of the device login's poll and of its lock's wait.
+ *  `holdsProcess` says whether its timer holds the process open. The retry loop's does not: the
+ *  wait runs behind the calls that need it, and a `dispatch` command that is done exits rather
+ *  than waiting out a retry nobody awaits. A wait its caller awaits to go on (a poll of a code, a
+ *  lock another process holds) does, or the process would exit printing nothing of why. */
+export function sleep(ms: number, signal?: AbortSignal, holdsProcess = false): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   if (signal?.aborted) {
     resolve();
@@ -132,7 +199,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     resolve();
   };
   const timer = setTimeout(done, ms);
-  timer.unref();
+  if (!holdsProcess) timer.unref();
   signal?.addEventListener("abort", done, { once: true });
   return promise;
 }
@@ -140,10 +207,11 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 /**
  * A failed trade of the retry loop that a later trade may cure, by its class, with the text that
  * says what it was (`#failure`): `pending`, a pod session the broker holds no registration for
- * yet; `busy`, the broker's 429, a DPoP refusal or a person Dispatch holds (`membership_held`,
- * which the person's next Dispatch sign-in ends); `unanswered`, no answer within the attempt's
- * time, no connection, a 5xx, or an answer that is not this grant's; `unsent`, a trade that
- * failed before it reached the broker, its identity's source unreadable this once.
+ * yet; `busy`, an outage the broker or a proxy answered with an OAuth error (a 408 or a 429), a
+ * DPoP refusal or a person Dispatch holds (`membership_held`, which the person's next Dispatch
+ * sign-in ends); `unanswered`, no answer within the attempt's time, no connection, a 5xx, a 4xx
+ * naming no OAuth error, or an answer that is not this grant's; `unsent`, a trade that failed
+ * before it reached the broker, its identity's source unreadable this once.
  */
 type Retried =
   | { readonly kind: "pending"; readonly said: string; readonly refusal: BrokerRefusedError }
@@ -202,9 +270,9 @@ export interface BrokerTokenClientOptions {
    * TypeScript clients want a Dispatch access token and nothing else, and none of them reads
    * `credentialId`. Each trade that asks writes a `launcher_credentials` row keyed by the
    * machine and the key it proved and a `launcher_credential.token_login` audit row, and this
-   * client makes a key per process and per session, so asking would put a row on an operator's
-   * machine-logins list for every `dispatch` call, every hook run and every session of a
-   * long-lived process — rows nothing removes.
+   * client proves a key of one process, or a pod role's own agent-secrets key, so asking would
+   * put a row on an operator's machine-logins list for every `dispatch` call, every hook run and
+   * every session of a long-lived process — rows nothing removes.
    *
    * A person's client leaves it unset, because the broker refuses a person's trade that declines
    * with `400 invalid_request` (`personDeclinesNothing`,
@@ -213,6 +281,25 @@ export interface BrokerTokenClientOptions {
    * `launcher_credential.token_login` audit row, which the broker writes for every one of them.
    */
   readonly launcherCredential?: boolean | undefined;
+  /**
+   * The scope this trade asks for ({@link FORM_SCOPE}): `read` (`SCOPE_READ`) narrows the minted
+   * token to reading, on the identity the same trade would have had. Empty or absent asks for
+   * none and sends no parameter, which is the token every trade got before the parameter.
+   */
+  readonly scope?: string | undefined;
+  /** The cut a read trade asks for ({@link FORM_AS_OF}): an RFC 3339 time, sent as written. Empty
+   *  or absent sends no parameter. The broker refuses a cut beside any scope but `read`. */
+  readonly asOf?: string | undefined;
+  /** Sends `approve=true` on a trade that opens a box sign-in's approve request. */
+  readonly approveRequest?: boolean;
+  /**
+   * The key the minted token is bound to, where it is not {@link key}: a read trade whose proof
+   * key holds a launcher credential, as a person's box key and a device login's key do, sends a
+   * second proof of the same request signed with this key ({@link HEADER_DPOP_HOLDER}), and the
+   * broker binds the token to it. {@link BrokerTokenClient.key} is then this key, so every proof
+   * presented beside the token is signed with it, and {@link key} signs the trade alone.
+   */
+  readonly holderKey?: DpopKey | undefined;
   /** Overrides {@link DEFAULT_RENEW_BEFORE_MS}. Only a test shortens it. */
   readonly renewBeforeMs?: number | undefined;
   /** `Date.now` unless a test replaces it. */
@@ -222,8 +309,12 @@ export interface BrokerTokenClientOptions {
    *  replaces it. */
   readonly attemptMs?: number | undefined;
   /** Waits `ms` before the retry loop's next trade, returning early when `signal` aborts (the
-   *  client's {@link BrokerTokenClient.close}); a timer unless a test replaces it. */
-  readonly sleep?: ((ms: number, signal?: AbortSignal) => Promise<void>) | undefined;
+   *  client's {@link BrokerTokenClient.close}), and before a placeholder trade's next try after a
+   *  503 asked for a wait (`holdsProcess`: its caller awaits it), returning early at the call's
+   *  own signal; a timer unless a test replaces it. */
+  readonly sleep?:
+    | ((ms: number, signal?: AbortSignal, holdsProcess?: boolean) => Promise<void>)
+    | undefined;
   /** A number in [0, 1) for each wait's jitter; `Math.random` unless a test replaces it. */
   readonly random?: (() => number) | undefined;
   /** Where the retry loop says, at each wait, what its last trade came to and when it trades
@@ -235,63 +326,37 @@ export interface BrokerTokenClientOptions {
   readonly fetch?: typeof fetch | undefined;
 }
 
-/**
- * The HTTP status behind `error`, or 0 where it carries none: a status `openid-client` reports
- * as an unconforming answer is left in the response it hangs off the error's `cause` chain. The
- * person's identity source reads its issuer's errors with it too (`person-identity.ts`).
- */
-export function statusOf(error: unknown): number {
-  let cause: unknown = error;
-  for (let depth = 0; depth < 4; depth += 1) {
-    if (cause instanceof Response) return cause.status;
-    if (typeof cause !== "object" || cause === null || !("cause" in cause)) return 0;
-    cause = cause.cause;
-  }
-  return 0;
-}
-
-/**
- * The request `openid-client` asked for in `options`, sent with `headers`: its method, its body,
- * its redirect rule, and its own signal beside the caller's `signal`, either of which aborts it.
- * The broker's exchange and the person's identity source (`person-identity.ts`) both send what
- * the library asks through it.
- */
-export function requestInit(
-  options: CustomFetchOptions,
-  signal: AbortSignal | undefined,
-  headers: Headers | Record<string, string>
-): RequestInit {
-  const signals = [options.signal, signal].filter((one) => one !== undefined);
-  return {
-    method: options.method,
-    headers,
-    // openid-client's own body union is wider than one `fetch` typing or another admits; the
-    // bytes are the form it encoded, and every runtime this package runs on sends them.
-    body: options.body as RequestInit["body"],
-    redirect: options.redirect,
-    ...(signals.length === 0 ? {} : { signal: AbortSignal.any(signals) }),
-  };
+/** The token a client holds, and when it trades again: {@link renewalAt} as of the moment the
+ *  token landed, worked out once, so a token held to its half life is not halved again at every
+ *  call. */
+interface HeldToken {
+  readonly token: BrokerToken;
+  readonly renewsAt: number;
 }
 
 /** Trades this client's identity for the broker's access tokens and keeps one live. */
 export class BrokerTokenClient {
   readonly #brokerUrl: string;
   readonly #key: DpopKey;
+  readonly #holderKey: DpopKey | undefined;
   readonly #subject: TokenSource;
   readonly #actor: TokenSource | undefined;
   readonly #session: string;
   readonly #projects: readonly string[];
   readonly #launcherCredential: boolean;
+  readonly #scope: string;
+  readonly #asOf: string;
+  readonly #approveRequest: boolean;
   readonly #renewBeforeMs: number;
   readonly #now: () => number;
   readonly #attemptMs: number;
-  readonly #sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
+  readonly #sleep: (ms: number, signal?: AbortSignal, holdsProcess?: boolean) => Promise<void>;
   readonly #log: (line: string) => void;
   readonly #fetch: typeof fetch;
   readonly #random: () => number;
   /** The most recent `DPoP-Nonce` the broker sent, carried in every later proof. */
-  #nonce = "";
-  #held: BrokerToken | null = null;
+  readonly #nonce: DpopNonce = { value: "" };
+  #held: HeldToken | null = null;
   /** The retry loop under way (`#run`), so the callers that need a token make one trade per slot
    *  of its schedule however many they are. It runs on no caller's signal: each caller stops
    *  waiting for it on its own (`#joined`). */
@@ -315,6 +380,10 @@ export class BrokerTokenClient {
   #nextAt = 0;
   #pendingWait = PENDING_FIRST_WAIT_MS;
   #retryWait = RETRY_FIRST_WAIT_MS;
+  /** The wait the broker's last 503 with a `Retry-After` asked for, whichever trade of this
+   *  client it answered: no trade goes to the broker before `until`, and one that would is
+   *  answered `error`, that 503, with nothing sent (`#gated`). The Go client's `outageGate`. */
+  #outage: { readonly until: number; readonly error: BrokerTradeFailedError } | null = null;
   /** Ended by {@link close}, which stops the retry loop. */
   readonly #closed = new AbortController();
 
@@ -328,11 +397,15 @@ export class BrokerTokenClient {
     // carries no header of its own (`holdUrlUserinfo`).
     this.#brokerUrl = holdUrlUserinfo(brokerUrl);
     this.#key = options.key;
+    this.#holderKey = options.holderKey;
     this.#subject = options.subject;
     this.#actor = options.actor;
     this.#session = options.session ?? "";
     this.#projects = [...(options.projects ?? [])];
     this.#launcherCredential = options.launcherCredential ?? true;
+    this.#scope = options.scope ?? "";
+    this.#asOf = options.asOf ?? "";
+    this.#approveRequest = options.approveRequest === true;
     this.#renewBeforeMs = options.renewBeforeMs ?? DEFAULT_RENEW_BEFORE_MS;
     this.#now = options.now ?? Date.now;
     this.#attemptMs = options.attemptMs ?? TRADE_ATTEMPT_MS;
@@ -342,9 +415,11 @@ export class BrokerTokenClient {
     this.#random = options.random ?? Math.random;
   }
 
-  /** The key this client proves, whose public half the broker records. */
+  /** The key the tokens this client trades are bound to, whose public half the broker records:
+   *  the holder key where the client has one, else the key its trades prove. Every proof a caller
+   *  presents beside one of those tokens is signed with it. */
   get key(): DpopKey {
-    return this.#key;
+    return this.#holderKey ?? this.#key;
   }
 
   /** Names the identity traded, without naming a token. */
@@ -353,19 +428,25 @@ export class BrokerTokenClient {
   }
 
   /**
-   * A live access token: the one in hand while it is good for longer than the renewal window, and
+   * A live access token: the one in hand until it is due for renewal ({@link renewalAt}), and
    * otherwise the answer of this client's one retry loop (`#run`), which trades until a token
    * lands or a refusal no trade cures ends it. A caller never starts a second loop and never cuts
    * the loop's wait short, so however many callers ask — a NATS connection's every reconnect,
    * each Dispatch request — the broker sees one trade per slot of the loop's schedule.
    *
-   * - Inside the renewal window, a caller waits for the loop's trade; once a trade of the loop has
-   *   failed, a caller takes the token in hand at once while it is live, since a client that
+   * - Once the token in hand is due, a caller waits for the loop's trade; once a trade of the loop
+   *   has failed, a caller takes the token in hand at once while it is live, since a client that
    *   already holds an identity need not stop for a broker that is merely down or busy, and the
    *   loop trades again on its schedule.
    * - With no live token in hand, a fail-fast caller (the default) is told the loop's last
    *   failure at once where it was one the loop trades again on, other than a pod session not
    *   registered yet; a wait-for-ready caller waits on ({@link TokenCallOptions}).
+   * - A 503 that asks for a wait (`Retry-After`, the broker's answer when it could not read the
+   *   discovery document or the key set of the identity's issuer among them) is such a failure:
+   *   the token in hand is answered at once while it is live, with no trade and no wait, and the
+   *   loop trades no sooner than that wait allows (`#retried`). A caller that waits for ready
+   *   waits as long as the loop does: no bound of the client's own ends that wait, only its
+   *   signal.
    * - A refusal no trade cures ({@link isFinalRefusal}) ends the loop: it drops the token in hand
    *   and answers every caller with the refusal, and a caller arriving before the schedule's next
    *   slot is answered the same, with no trade.
@@ -383,8 +464,10 @@ export class BrokerTokenClient {
     const waitForReady = options.waitForReady === true;
     const now = this.#now();
     const held = this.#held;
-    if (held !== null && now < held.expiresAt.getTime() - this.#renewBeforeMs) return held;
-    if (held !== null && now < held.expiresAt.getTime() && this.#last !== null) return held;
+    if (held !== null && now < held.renewsAt) return held.token;
+    if (held !== null && now < held.token.expiresAt.getTime() && this.#last !== null) {
+      return held.token;
+    }
     // A closed client trades no more, and says so to a caller with nothing live in hand.
     const closed = this.#closed.signal;
     if (closed.aborted) throw closed.reason;
@@ -422,7 +505,7 @@ export class BrokerTokenClient {
 
   /**
    * The loop's answer, or, when the caller's `signal` ends first, the token in hand where it is
-   * still live (a caller inside the renewal window need not wait out a broker that is slow to
+   * still live (a caller whose token is due need not wait out a broker that is slow to
    * answer), else what `#stopped` says. The loop goes on either way; the caller leaves the
    * waiting set, so nothing of it stays behind.
    */
@@ -431,7 +514,7 @@ export class BrokerTokenClient {
     const stop = (): void => {
       this.#waiters.delete(waiter);
       const held = this.#held;
-      if (held !== null && this.#now() < held.expiresAt.getTime()) resolve(held);
+      if (held !== null && this.#now() < held.token.expiresAt.getTime()) resolve(held.token);
       else reject(this.#stopped(signal?.reason));
     };
     const waiter: Waiter = {
@@ -492,7 +575,7 @@ export class BrokerTokenClient {
    * token it brings back is a fresh one.
    */
   drop(accessToken?: string): void {
-    if (accessToken !== undefined && this.#held?.accessToken !== accessToken) return;
+    if (accessToken !== undefined && this.#held?.token.accessToken !== accessToken) return;
     this.#held = null;
   }
 
@@ -500,6 +583,20 @@ export class BrokerTokenClient {
    *  together do not trade again together. */
   #jittered(ms: number): number {
     return Math.round(ms / 2 + this.#random() * (ms / 2));
+  }
+
+  /** What is left at `now` of the wait the broker's last 503 with a `Retry-After` asked for
+   *  (`#outage`), in milliseconds; 0 once it has passed, or where none asked for one. The Go
+   *  client's `outageLeft`. */
+  #outageLeft(now: number): number {
+    const gate = this.#outage;
+    return gate !== null && now < gate.until ? gate.until - now : 0;
+  }
+
+  /** Throws the 503 whose wait is still running (`#outageLeft`), so a trade that would go to the
+   *  broker before that wait has passed sends nothing and reads no identity token for it. */
+  #gated(): void {
+    if (this.#outage !== null && this.#outageLeft(this.#now()) > 0) throw this.#outage.error;
   }
 
   /**
@@ -514,9 +611,14 @@ export class BrokerTokenClient {
    * - a refusal no trade cures: the loop ends, answering every caller with it;
    * - a pod session the broker holds no registration for yet: traded again on its own schedule,
    *   {@link PENDING_FIRST_WAIT_MS} doubling to {@link PENDING_MAX_WAIT_MS};
-   * - no answer, no connection, a 5xx, the broker's 429 or a DPoP refusal, an answer that is not
-   *   this grant's, or a trade that could not be made: traded again on the Go client's schedule,
-   *   {@link RETRY_FIRST_WAIT_MS} doubling to {@link RETRY_MAX_WAIT_MS}.
+   * - no answer, no connection, a 5xx, a 408 or a 429, a DPoP refusal, a 4xx naming no OAuth
+   *   error, an answer that is not this grant's, or a trade that could not be made: traded again
+   *   on the Go client's schedule, {@link RETRY_FIRST_WAIT_MS} doubling to
+   *   {@link RETRY_MAX_WAIT_MS}.
+   *
+   * No trade goes before the wait a 503 asked for with `Retry-After` has passed, whichever trade
+   * of this client the 503 answered: the loop waits the larger of its schedule's step and what is
+   * left of that wait (`#retried`), and a trade that would go sooner sends nothing (`#gated`).
    *
    * It says at each wait what the trade came to, naming the session, and when it trades again.
    * Only a token landing starts a schedule over: no caller arriving, and no trade failing
@@ -544,7 +646,11 @@ export class BrokerTokenClient {
           `the secrets broker answered this pod's session ${this.#session} once it was registered, ${Math.round((this.#now() - this.#since) / 1000)} s and ${this.#failed} failed trades after the first`
         );
       }
-      this.#held = token;
+      // Its renewal is worked out once, as it lands, as the Go client's `Run` works it out.
+      this.#held = {
+        token,
+        renewsAt: renewalAt(token.expiresAt.getTime(), this.#now(), this.#renewBeforeMs),
+      };
       this.#last = null;
       this.#since = null;
       this.#failed = 0;
@@ -560,10 +666,11 @@ export class BrokerTokenClient {
    * Reads a trade that failed, `timedOut` where its own time ran out, and says whether the loop
    * trades again. A refusal no trade cures does not: the token in hand is dropped, and the next
    * loop waits out the longer schedule's slot, answering a caller before it with the refusal.
-   * Any other failure is traded again at the next slot of its schedule, with a line saying so: a
-   * live token in hand answers every waiting caller; otherwise a failure other than a pending
-   * registration answers a fail-fast caller `TradeRetryingError` at once, and a wait-for-ready
-   * caller waits on. Both kinds wait out a pending registration within their own signals.
+   * Any other failure is traded again at the next slot of its schedule, or once the wait a 503
+   * asked for has passed where that is later, with a line saying so: a live token in hand answers
+   * every waiting caller; otherwise a failure other than a pending registration answers a
+   * fail-fast caller `TradeRetryingError` at once, and a wait-for-ready caller waits on. Both
+   * kinds wait out a pending registration within their own signals.
    */
   #retried(error: unknown, timedOut: boolean): boolean {
     const now = this.#now();
@@ -591,13 +698,15 @@ export class BrokerTokenClient {
       wait = this.#jittered(this.#retryWait);
       this.#retryWait = Math.min(this.#retryWait * 2, RETRY_MAX_WAIT_MS);
     }
+    // Never before the wait a 503 asked for, whichever trade of this client it answered.
+    wait = Math.max(wait, this.#outageLeft(now));
     this.#nextAt = now + wait;
     this.#last = failure;
     this.#since ??= now;
     this.#failed += 1;
     const held = this.#held;
-    if (held !== null && now < held.expiresAt.getTime()) {
-      this.#tell((waiter) => waiter.resolve(held));
+    if (held !== null && now < held.token.expiresAt.getTime()) {
+      this.#tell((waiter) => waiter.resolve(held.token));
     } else {
       this.#held = null;
       // A fail-fast caller is told this failure now; a wait-for-ready caller waits on. Each kind
@@ -629,8 +738,9 @@ export class BrokerTokenClient {
    * refusal no trade cures ({@link isFinalRefusal}). Each class's text names the identity traded
    * and the session and nothing the broker wrote: a refusal prints as it prints
    * (`BrokerRefusedError.said`), a trade that got no answer as cipher-client words it
-   * (`BrokerTradeFailedError`), and a trade its identity's source could not make in that
-   * source's own words, scrubbed: the words a caller of `token` was always handed.
+   * (`BrokerTradeFailedError`), a trade whose time ran out while its source waited for a lock
+   * (`LockHeldError`) as a trade never sent, and a trade its identity's source could not make in
+   * that source's own words, scrubbed: the words a caller of `token` was always handed.
    */
   #failure(error: unknown, timedOut: boolean): Retried | null {
     if (isFinalRefusal(error)) return null;
@@ -643,6 +753,12 @@ export class BrokerTokenClient {
         };
       }
       return { kind: "busy", said: error.message };
+    }
+    if (error instanceof LockHeldError) {
+      return {
+        kind: "unsent",
+        said: `the trade of ${this.describe()} could not be made: ${scrub(error.message)}`,
+      };
     }
     if (timedOut) {
       return {
@@ -658,23 +774,139 @@ export class BrokerTokenClient {
   }
 
   /**
-   * One RFC 8693 exchange: the subject token this moment's source answers, the actor token where a
-   * person is signing in, the session name, whether this trade declines the launcher credential
-   * its identity holds, and a DPoP proof of this client's key.
+   * One RFC 8693 exchange of this moment's subject token: through the source's own `spend`
+   * where it has one, so a token another process can end stays good until the exchange settles
+   * (a device login's), and otherwise of the token the source reads (`#exchange`).
+   *
+   * A read trade asks `spend` for a subject token with at least this client's renewal window
+   * left, and {@link EXPIRES_IN_STEP_MS} more: the broker ends a read token no later than its
+   * subject and writes its life in whole seconds, so one traded from a subject with less left
+   * would land with less than the window and be renewed at its half life ({@link renewalAt}),
+   * with less of its subject left each time. A device login caps that ask
+   * (`DeviceLoginIdentity.spend` says at what, and why).
+   *
+   * A refresh this ask brings on can end other processes' read tokens before they renew them:
+   * a request such a process sends through `DispatchClient` (its `#send`,
+   * packages/envoy-client/src/dispatch-http.ts) or through `dispatch proxy`
+   * (packages/envoy-client/src/dispatch-proxy.ts) is refused once with
+   * `401 BROKER_TOKEN_NOT_ACTIVE` and sent again on a fresh trade.
+   */
+  async #trade(signal: AbortSignal | undefined): Promise<BrokerToken> {
+    this.#gated();
+    const source = this.#subject;
+    if (source.spend !== undefined) {
+      const leastLifeMs =
+        this.#scope === SCOPE_READ ? this.#renewBeforeMs + EXPIRES_IN_STEP_MS : undefined;
+      return await source.spend((subject) => this.#exchange(subject, signal), signal, leastLifeMs);
+    }
+    return await this.#exchange(await source.read(signal), signal);
+  }
+
+  /**
+   * One RFC 8693 exchange: `subject`, the actor token where a person is signing in, the session
+   * name, whether this trade declines the launcher credential its identity holds, the scope and
+   * the cut a read trade asks for, and a DPoP proof of this client's key, with a proof of its
+   * holder key beside it where it has one, answered as an access token (`#read`).
+   */
+  async #exchange(subject: SubjectToken, signal: AbortSignal | undefined): Promise<BrokerToken> {
+    const { endpoint, answered, raw } = await this.#grant(
+      subject,
+      signal,
+      this.#approveRequest ? { [FORM_APPROVE]: "true" } : {}
+    );
+    return this.#read(endpoint, answered, raw);
+  }
+
+  /**
+   * A trade of this client's identity for a placeholder of Cipher's proxy: the exchange of
+   * `#exchange` asking for {@link TOKEN_TYPE_PROXY_PLACEHOLDER} rather than an access token. The
+   * broker grants it to a person's sign-in alone, on a broker that serves a capability it mints
+   * and holds (the approve capability), and answers the placeholder, the grant it stands for and
+   * how the session reaches the proxy that holds the grant's token; no token that can act ever
+   * reaches this process. A client narrowed to reading sends its scope, its cut and its holder
+   * proof here as on every trade, and the broker refuses the trade: a session narrowed to reading
+   * approves nothing. Each call is one grant, outside the retry loop of {@link token}: a caller
+   * asks for a placeholder at the moment it sends the one request it is for. A refusal is thrown
+   * as `#exchange` throws one; an answer that is not a placeholder is
+   * {@link BrokerTradeFailedError} (`#readPlaceholder`).
+   *
+   * A 503 that asks for a wait (`Retry-After`, the broker's answer when it could not read the key
+   * set of the identity's issuer among them) is waited out: no trade goes before the wait has
+   * passed, then the trade goes again, until `signal` ends, or for
+   * {@link PLACEHOLDER_CALL_BOUND_MS} in all where the call is given no signal and the next wait
+   * would run past it. It then throws the outage, a {@link BrokerTradeFailedError} whose words
+   * name it and how long the call tried; never a refusal. Every other failure is thrown as it
+   * came.
+   */
+  async proxyPlaceholder(signal?: AbortSignal): Promise<ProxyPlaceholder> {
+    const trade = async (subject: SubjectToken): Promise<ProxyPlaceholder> => {
+      const { endpoint, answered, raw } = await this.#grant(subject, signal, {
+        [FORM_REQUESTED_TOKEN_TYPE]: TOKEN_TYPE_PROXY_PLACEHOLDER,
+      });
+      return this.#readPlaceholder(endpoint, answered, raw);
+    };
+    const once = async (): Promise<ProxyPlaceholder> => {
+      this.#gated();
+      const source = this.#subject;
+      if (source.spend !== undefined) return await source.spend(trade, signal);
+      return await trade(await source.read(signal));
+    };
+    const started = this.#now();
+    while (true) {
+      try {
+        return await once();
+      } catch (error) {
+        const now = this.#now();
+        const left = this.#outageLeft(now);
+        if (!(error instanceof BrokerTradeFailedError) || error.retryAfterMs === 0 || left === 0) {
+          throw error;
+        }
+        if (signal === undefined && now + left >= started + PLACEHOLDER_CALL_BOUND_MS) {
+          throw new BrokerTradeFailedError(
+            `${error.message}; tried for ${Math.round((now - started) / 1000)} s, and the wait of ${Math.ceil(left / 1000)} s the broker asked for runs past the ${PLACEHOLDER_CALL_BOUND_MS / 1000} s a call with no signal tries for`,
+            error.retryAfterMs
+          );
+        }
+        await this.#sleep(left, signal, true);
+        if (signal?.aborted) {
+          throw new BrokerTradeFailedError(
+            `${error.message}; tried for ${Math.round((this.#now() - started) / 1000)} s, until the call's signal ended`,
+            error.retryAfterMs
+          );
+        }
+      }
+    }
+  }
+
+  /**
+   * One RFC 8693 exchange request of `subject`, with the members `asked` adds to its form, and
+   * the answer `openid-client` validated beside the answer's own body. The form is the subject
+   * token, the actor token where a person is signing in, the session name, whether this trade
+   * declines the launcher credential its identity holds, and the scope and the cut a read trade
+   * asks for; a DPoP proof of this client's key goes with it, with a proof of its holder key
+   * beside it where it has one.
    *
    * `openid-client` makes the request and reads the answer — the grant type, the client id, the
    * form encoding, the endpoint and the shape of what came back — and the proof is signed by the
    * fetch it is given, so one signer serves the token endpoint and every later request this
    * process makes with the token it got.
+   *
+   * No request goes while the wait a 503 asked for is still running (`#gated`), and a 503 that
+   * asks for one starts that wait (`#outage`).
    */
-  async #trade(signal: AbortSignal | undefined): Promise<BrokerToken> {
-    const subject = await this.#subject.read(signal);
+  async #grant(
+    subject: SubjectToken,
+    signal: AbortSignal | undefined,
+    asked: Readonly<Record<string, string>>
+  ): Promise<{ endpoint: string; answered: TokenEndpointResponse; raw: unknown }> {
+    this.#gated();
     // Held, with the actor's and the minted token, so every line this process prints is scrubbed
     // of them (`@legion/contracts/held-secrets`): a broker at the wrong URL can echo them. Each is
     // held until an hour past its lapse (`heldUntil`), so a session that trades all its life holds
     // the tokens of its last hours, not every one it ever traded.
     holdSecret(subject.token, heldUntil(subject.token));
     const form: Record<string, string> = {
+      ...asked,
       subject_token: subject.token,
       subject_token_type: subject.tokenType,
     };
@@ -682,6 +914,10 @@ export class BrokerTokenClient {
     // Sent only when there is a list: a trade naming none reads exactly as one written before the
     // parameter existed.
     if (this.#projects.length > 0) form[FORM_PROJECTS] = this.#projects.join(" ");
+    // Each sent only when set: a trade that asks for neither reads exactly as one written before
+    // the parameters existed.
+    if (this.#scope !== "") form[FORM_SCOPE] = this.#scope;
+    if (this.#asOf !== "") form[FORM_AS_OF] = this.#asOf;
     if (!this.#launcherCredential) {
       // Sent only to decline: an absent parameter asks, so a broker that has never heard of this
       // parameter answers a client that does ask exactly as it always has.
@@ -718,51 +954,33 @@ export class BrokerTokenClient {
     try {
       answered = await genericGrantRequest(config, GRANT_TYPE_TOKEN_EXCHANGE, form);
     } catch (error) {
-      throw this.#refusal(endpoint, error);
-    }
-    // Named as every text of a trade names the broker (`urlForText`).
-    return this.#read(urlForText(endpoint, BROKER_URL_SETTING), answered, raw.body);
-  }
-
-  /**
-   * What a failed trade is. An OAuth error the broker answered with a 4xx is a refusal of the
-   * identity, which no retry can cure; everything else — a broker that did not answer, a 5xx, an
-   * answer that is not this grant's — is an error a renewal may ask about again. A status the
-   * library reports without naming it is named here, since "the broker answered HTTP 503" is what
-   * tells a reader to look at the broker rather than at this process.
-   */
-  #refusal(endpoint: string, error: unknown): Error {
-    if (error instanceof ResponseBodyError && error.status >= 400 && error.status < 500) {
-      // The library checks only that `error` is a string; a description of any other type is a
-      // peer's value the client reads as none.
-      const description: unknown = error.error_description;
-      return new BrokerRefusedError(
-        error.status,
-        error.error,
-        typeof description === "string" ? description : "",
+      const failed = brokerRefusal(
+        "trade",
         this.#subject.describe(),
+        endpoint,
+        error,
         {
           ...(this.#subject.person === undefined ? {} : { person: this.#subject.person }),
           ...(this.#session === "" ? {} : { session: this.#session }),
-        }
+        },
+        raw.body
       );
+      // A 503 that asks for a wait closes the gate for that long (`#outage`).
+      if (failed instanceof BrokerTradeFailedError && failed.retryAfterMs > 0) {
+        this.#outage = { until: this.#now() + failed.retryAfterMs, error: failed };
+      }
+      throw failed;
     }
-    const status = statusOf(error);
-    const said = status === 0 ? errorClass(error) : `HTTP ${status}: ${errorClass(error)}`;
-    // The broker as `urlForText` names it, and the failure by its class: the library's or the
-    // runtime's message can repeat the URL it was handed. No `cause`: an answer the library
-    // refused hangs off its error (oauth4webapi's `cause` is the body it read), and that answer can
-    // hold the minted token, which no log of this error may carry.
-    return new BrokerTradeFailedError(
-      `trade ${this.#subject.describe()} at ${urlForText(endpoint, BROKER_URL_SETTING)}: ${said}`
-    );
+    // Named as every text of a trade names the broker (`urlForText`).
+    return { endpoint: urlForText(endpoint, BROKER_URL_SETTING), answered, raw: raw.body };
   }
 
   /**
-   * One request through the caller's fetch with a DPoP proof of this client's key, retried once
-   * when the broker answers `use_dpop_nonce` with a nonce to carry (RFC 9449 Section 8). The
-   * answer's own body is kept in `raw`, since `openid-client` lowercases `token_type` (RFC 6749
-   * makes it case-insensitive) while the corpus names the spelling the broker wrote.
+   * One request with a proof of this client's key, and of its holder key where it has one
+   * ({@link sendWithProof}). The answer's own body is kept in `raw`, since `openid-client`
+   * lowercases `token_type` (RFC 6749 makes it case-insensitive) while the corpus names the
+   * spelling the broker wrote, and reads no body of a 5xx, whose `code` names the broker's outage
+   * (`brokerRefusal`).
    */
   async #send(
     url: string,
@@ -770,29 +988,12 @@ export class BrokerTokenClient {
     signal: AbortSignal | undefined,
     raw: { body: unknown }
   ): Promise<Response> {
-    const send = async (): Promise<Response> => {
-      const headers = new Headers(options.headers);
-      headers.set(
-        "DPoP",
-        await this.#key.proof({ method: options.method, url, nonce: this.#nonce })
-      );
-      return await this.#fetch(url, requestInit(options, signal, headers));
-    };
-    let answer = await send();
-    const given = answer.headers.get("DPoP-Nonce") ?? "";
-    if (given !== "") this.#nonce = given;
-    if (answer.status === 400 && given !== "") {
-      const body: unknown = await answer
-        .clone()
-        .json()
-        .catch(() => null);
-      const asked =
-        typeof body === "object" &&
-        body !== null &&
-        "error" in body &&
-        body.error === "use_dpop_nonce";
-      if (asked) answer = await send();
-    }
+    const answer = await sendWithProof(
+      { key: this.#key, holderKey: this.#holderKey, fetch: this.#fetch, nonce: this.#nonce },
+      url,
+      options,
+      signal
+    );
     raw.body = await answer
       .clone()
       .json()
@@ -845,6 +1046,25 @@ export class BrokerTokenClient {
         );
       }
     }
+    const request = answered["approve_request"];
+    const approveRequest =
+      typeof request === "object" &&
+      request !== null &&
+      "state" in request &&
+      typeof request["state"] === "string"
+        ? {
+            state: request["state"],
+            ...("code" in request && typeof request["code"] === "string"
+              ? { code: request["code"] }
+              : {}),
+            ...("expires_at" in request && typeof request["expires_at"] === "string"
+              ? { expiresAt: request["expires_at"] }
+              : {}),
+            ...("verification_uri" in request && typeof request["verification_uri"] === "string"
+              ? { verificationUri: request["verification_uri"] }
+              : {}),
+          }
+        : null;
     return {
       // Lapsing on the real clock, which the held-secret registry forgets by.
       accessToken: holdSecret(answered.access_token, Date.now() + seconds * 1000),
@@ -852,7 +1072,89 @@ export class BrokerTokenClient {
       expiresAt: new Date(this.#now() + seconds * 1000),
       credentialId: typeof answered["credential_id"] === "string" ? answered["credential_id"] : "",
       credentialExpiresAt,
+      scope: answered.scope ?? "",
+      approveRequest,
     };
+  }
+
+  /**
+   * The answer of a placeholder trade, refusing one that is not a placeholder of Cipher's proxy:
+   * an issued type other than {@link TOKEN_TYPE_PROXY_PLACEHOLDER}, a `token_type` other than
+   * {@link TOKEN_TYPE_NOT_APPLICABLE} (read from the answer's own body, as `#read` reads it), no
+   * usable expiry, a refresh token, a placeholder without {@link PLACEHOLDER_PREFIX}, no grant id,
+   * or a proxy release that is not whole - a proxy URL that is no http URL, no authority, a
+   * password other than the placeholder, a name with no host or whose value is not the
+   * placeholder. A string that does not open with the prefix could be a token, and a client that
+   * sent it through a proxy would hand it out. A name's hosts are the hosts its airlock entry
+   * allows for that name's value (`oauthwire.AirlockName`), so they are this placeholder's hosts
+   * only where that value is the placeholder. No value the broker wrote is quoted in these
+   * refusals, as in `#read`'s.
+   */
+  #readPlaceholder(
+    endpoint: string,
+    answered: TokenEndpointResponse,
+    raw: unknown
+  ): ProxyPlaceholder {
+    const refused = (what: string): BrokerTradeFailedError =>
+      new BrokerTradeFailedError(
+        `the broker at ${endpoint} answered a proxy placeholder trade with ${what}`
+      );
+    const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+    if (answered["issued_token_type"] !== TOKEN_TYPE_PROXY_PLACEHOLDER) {
+      throw refused("an issued_token_type that is not the proxy placeholder's");
+    }
+    if (body["token_type"] !== TOKEN_TYPE_NOT_APPLICABLE) {
+      throw refused(`a token_type other than ${TOKEN_TYPE_NOT_APPLICABLE}`);
+    }
+    if (answered.refresh_token !== undefined && answered.refresh_token !== "") {
+      throw refused("a refresh token, which this grant never issues");
+    }
+    const seconds = answered.expires_in ?? 0;
+    if (!(seconds > 0)) throw refused("no usable expires_in (a positive number of seconds)");
+    const placeholder = answered.access_token;
+    if (
+      !placeholder.startsWith(PLACEHOLDER_PREFIX) ||
+      placeholder.length <= PLACEHOLDER_PREFIX.length
+    ) {
+      throw refused("an access_token that is no placeholder");
+    }
+    // Held before anything else is read, so no refusal below and no line after prints it.
+    holdSecret(placeholder, Date.now() + seconds * 1000);
+    if (typeof body["grant_id"] !== "string" || body["grant_id"] === "")
+      throw refused("no grant_id");
+    const release = body["proxy"];
+    if (typeof release !== "object" || release === null) throw refused("no proxy release");
+    const {
+      proxy_url: proxyUrl,
+      ca_certificate: caCertificate,
+      proxy_password: password,
+      names,
+    } = release as Record<string, unknown>;
+    if (typeof proxyUrl !== "string" || !isHttpUrl(proxyUrl))
+      throw refused("a proxy_url that is no http URL");
+    if (typeof caCertificate !== "string" || caCertificate.trim() === "")
+      throw refused("no ca_certificate");
+    if (password !== placeholder) throw refused("a proxy_password other than the placeholder");
+    if (typeof names !== "object" || names === null || Object.keys(names).length === 0) {
+      throw refused("no name behind the proxy");
+    }
+    const read: Record<string, { readonly hosts: readonly string[] }> = {};
+    for (const [name, entry] of Object.entries(names as Record<string, unknown>)) {
+      const { value, hosts } = (typeof entry === "object" && entry !== null ? entry : {}) as Record<
+        string,
+        unknown
+      >;
+      if (
+        value !== placeholder ||
+        !Array.isArray(hosts) ||
+        hosts.length === 0 ||
+        !hosts.every((host) => typeof host === "string" && host !== "")
+      ) {
+        throw refused("a name holding no host, or a value other than the placeholder");
+      }
+      read[name] = { hosts: hosts as string[] };
+    }
+    return { placeholder, proxyUrl, caCertificate, names: read };
   }
 }
 

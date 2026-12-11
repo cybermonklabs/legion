@@ -2,9 +2,12 @@
 // the tests of everything that drives the guard are run against. The real check is a script no
 // clone of this repository holds — the daemon reads it from a private repository and the pod's
 // launcher installs what the daemon served — and the guard refuses a write it can run no check
-// for, so every test that reaches the guard carries a stand-in of its own: a shell script under
-// the real check's name, which reads its standard input as the real one does, so nothing is left
-// in a pipe when it exits, and whose exit status is the verdict.
+// for under a deployment that names one, so every test whose write reaches the shared check
+// carries a stand-in of its own (a push through the pre-push hook that can only write to a local
+// path reaches none: the hook clears it first, Guard.StaysLocal; an in-process Guard.Push still
+// runs the check): a shell script under the real check's name, which reads its standard input as
+// the real one does, so nothing is left in a pipe when it exits, and whose exit status is the
+// verdict.
 //
 // What a caller needs of that stand-in differs, so the shapes are offered rather than flattened
 // into one: Passes, Refuses and CannotFinish are the plain ones, Refusing is a refusal whose
@@ -15,6 +18,10 @@
 // one of a shape GitHub's is not. GhReadNotFound and GhReadServerError are what gh prints for
 // the guard's own REST visibility read of a repository GitHub answers 404 and 500 for, which a
 // stand-in gh of the guard's tests and of `legion gh`'s prints in the real gh's place.
+//
+// It also holds the fixture private-name rule file (Rules, written by WriteRules) and the
+// invented names its rules refuse and allow: the guard runs the rule file a deployment names, and
+// no Legion binary carries one of its own.
 //
 // It is an ordinary package rather than a _test.go file of one of them because cmd/legion is
 // package main, which can import no other package's test-only helpers (internal/fixturegit says
@@ -28,6 +35,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 )
 
 // CheckName is the shared check's file name, which is how the guard finds it on PATH. The guard
@@ -136,7 +145,7 @@ func Reading(status int, report string) string {
 // stand-in, written once for the package's own home).
 func WriteFile(dir, script string) (string, error) {
 	path := filepath.Join(dir, CheckName)
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o700); err != nil {
+	if err := execfile.Write(path, []byte("#!/bin/sh\n"+script), 0o700); err != nil {
 		return "", err
 	}
 	return path, nil

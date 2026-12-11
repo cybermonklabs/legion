@@ -1,3 +1,5 @@
+/** @stack real the rows record and withdraw results and file a child through the server, and the
+ *  view draws its coverage and results reads */
 import AxeBuilder from "@axe-core/playwright";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -14,7 +16,7 @@ import {
   STATE_LINES,
   VERIFICATION_WORDS,
 } from "../web/src/features/issue-page/page-words";
-import { blockNodeId } from "../web/src/features/issue-page/tree-drafts";
+import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import {
   createComment,
   createIssue,
@@ -25,6 +27,7 @@ import {
   recordCheckResult,
   retractCheckResult,
 } from "./api";
+import { tabWalk } from "./focus";
 import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
 import { HEAD_SHA, PROJECT } from "./issue-layout-seed-support";
@@ -33,6 +36,7 @@ import { gotoIssue, issuePage, phase } from "./issue-page";
 import {
   DESKTOP,
   expectIssuePageDrawn,
+  expectOpeningLanded,
   focusThePage,
   longWords,
   nodeRows,
@@ -62,7 +66,6 @@ import {
   refuseBlocksRead,
   STATEMENT_B_WORDS,
   seedLinkedChecks,
-  tabWalk,
   verificationBody,
   verificationCard,
   verificationCardBoxes,
@@ -392,6 +395,7 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         `the line does not open the earlier result in place at ${width} px`
       ).toBe(2);
       await folded.click();
+      await page.mouse.move(0, 0);
       await expect
         .poll(async () => (await drawnChecksNow()).find((check) => check.id === twice)?.results, {
           message: `a second press on the line does not fold the earlier result at ${width} px`,
@@ -478,6 +482,7 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         rowBody(failing),
         `the pointer over check 2's words opened its facts at ${width} px`
       ).toHaveCount(0);
+      await page.mouse.move(0, 0);
 
       // Nothing the body draws is told apart by colour alone: with the colours forced, each
       // state's word and shape in the cards is still painted where a reader sees it.
@@ -608,6 +613,7 @@ test("the Verification view draws a check's links, its agent's role and a child'
     for (const width of [1440, 390]) {
       await page.setViewportSize({ height: width < 1024 ? PHONE.height : DESKTOP.height, width });
       await openPreset(page, seeded.key, "verification");
+      await expectOpeningLanded(page);
       const statementA = verificationCard(page, a);
       await expect(
         statementA,
@@ -654,16 +660,17 @@ test("the Verification view draws a check's links, its agent's role and a child'
         6 * 24 + 1
       );
       const link = statementA.locator(`[data-verification-check-words] a[href="${RUNBOOK}"]`);
-      const tabTo = tabWalk(page, 20);
+      const walk = tabWalk(page, 20);
       if (width === 1440) {
         await verificationChip(page, "all").focus();
-        await tabTo(
+        await walk(
           more,
           `Tab from the chip All does not reach statement A's "more" at ${width} px`
         );
         await page.keyboard.press("Enter");
       } else {
         await more.click();
+        await page.mouse.move(0, 0);
       }
       await expect(more, `"more" does not open statement A at ${width} px`).toHaveText(
         CONTROL_LABELS.read_less
@@ -683,7 +690,7 @@ test("the Verification view draws a check's links, its agent's role and a child'
         `two pieces of text are drawn over each other with statement A opened at ${width} px`
       ).toEqual([]);
       if (width === 1440) {
-        await tabTo(
+        await walk(
           link,
           `Tab from statement A's "more" does not reach the link in the check's words at ${width} px`
         );
@@ -823,6 +830,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
     await expectIssuePageDrawn(page);
     const loaded = new Set(traffic.requests.map((request) => request.path));
     traffic.reset();
+    await expectOpeningLanded(page);
     await focusThePage(page);
     await page.keyboard.press("t");
     await page.keyboard.press("k");
@@ -859,12 +867,12 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
     ).toEqual([]);
 
     // Tab alone, at most 40 presses, reaches each control in reading order, and Enter works it.
-    const tabTo = tabWalk(page, 40);
+    const walk = tabWalk(page, 40);
     expect(
-      await tabTo(verificationChip(page, "all"), "Tab does not reach the chip All"),
+      await walk(verificationChip(page, "all"), "Tab does not reach the chip All"),
       "the first Tab after t k reaches another control than the chip All"
     ).toBe(1);
-    await tabTo(verificationChip(page, "not_met"), "Tab does not reach the chip Not met");
+    await walk(verificationChip(page, "not_met"), "Tab does not reach the chip Not met");
     await page.keyboard.press("Enter");
     await expect
       .poll(async () => (await verificationCards(page)).map((card) => card.id), {
@@ -878,7 +886,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       })
       .toBe(statements.length);
     const check1 = verificationCheck(page, checkOf(1));
-    await tabTo(
+    await walk(
       check1.locator("[data-verification-check-words]"),
       "Tab does not reach check 1's words"
     );
@@ -886,7 +894,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       rowBody(check1).first(),
       "the focus on check 1's words does not open its facts"
     ).toBeVisible();
-    await tabTo(
+    await walk(
       rowBody(check1)
         .getByRole("button", { exact: true, name: CONTROL_LABELS.copy_command })
         .first(),
@@ -898,7 +906,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
         message: "Enter on the copy control does not put check 1's whole command on the clipboard",
       })
       .toBe(command);
-    await tabTo(
+    await walk(
       check1.locator("[data-verification-earlier]"),
       "Tab does not reach check 1's line of earlier results"
     );
@@ -964,6 +972,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       "false"
     );
     await rowWords(verificationCard(page, nodeOf(3))).click();
+    await page.mouse.move(0, 0);
     await expect(
       check3,
       "a click on statement 3's words does not open check 3's facts"
@@ -1006,6 +1015,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
 
     // The view's own address, opened with nothing focused, leaves the focus on the issue's row.
     await gotoIssue(page, presetPath(seeded.key, "verification"));
+    await expectOpeningLanded(page);
     await expect(
       verificationIssueRow(page),
       "the view's own address leaves the focus elsewhere than on the issue's row"
@@ -1226,6 +1236,7 @@ test("the Verification view gives no tab stop to a link its cut statement hides"
   };
   await phase(browser, seed, async (page, seeded) => {
     await openPreset(page, seeded.key, "verification");
+    await expectOpeningLanded(page);
     const card = verificationCardBoxes(page).first();
     const words = card.locator("[data-node-words]").first();
     const more = card.locator("[data-node-more]");
@@ -1298,6 +1309,9 @@ test("the Verification view keeps the focus in the view when Retry is pressed by
   test.setTimeout(180_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     const blocksRead = await refuseBlocksRead(page, seeded.verificationArtifactId);
+    // no opening focus: the view's take (`slots/stage.tsx`) focuses the refused read's Retry, not
+    // a row, as the Retry is drawn, which the count below waits for; it gives that focus once more
+    // a frame later, which the frames `focusThePage` waits before its blur cover.
     await openPreset(page, seeded.key, "verification");
     const body = verificationBody(page);
     const retry = verificationUnreadable(page, "blocks").getByRole("button", {

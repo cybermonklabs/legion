@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,7 +30,7 @@ type MarkSpec struct {
 	Kind  MarkKind
 	ID    string
 	By    model.Actor
-	Attrs pmdoc.Attrs
+	Attrs *pmdoc.MarkAttrs
 }
 
 // MarkReply is a reply projected to Proof's stored-mark format.
@@ -57,6 +57,11 @@ var (
 	ErrAnchorMissing = errors.New("anchor mark is not in the document")
 	// ErrAnchorOrphaned reports a suggestion mark that no longer exists.
 	ErrAnchorOrphaned = errors.New("anchor mark no longer exists")
+	// ErrRetiredDocumentKeepsText answers RejectDeletedCommentSuggestion for a suggestion in a
+	// retired document (RetireDocument): a retired document takes no new text, so the suggestion
+	// can never apply there, and its mark, an insert's words with it, stays in the frozen text.
+	// The reject writes nothing.
+	ErrRetiredDocumentKeepsText = errors.New("a retired document keeps the suggestion in its text")
 )
 
 type skippedAnchorRefreshKey struct{}
@@ -68,13 +73,14 @@ func ActorRef(actor model.Actor) string {
 
 func (m MarkSpec) pmMark() pmdoc.Mark {
 	if m.Attrs != nil {
-		return pmdoc.Mark{Type: string(m.Kind), Attrs: m.Attrs}
+		return pmdoc.Mark{Type: string(m.Kind), Attrs: *m.Attrs}
 	}
-	attrs := pmdoc.Attrs{"id": m.ID, "by": ActorRef(m.By)}
+	id, by := pmdoc.Some(m.ID), pmdoc.Some(ActorRef(m.By))
+	var core pmdoc.CoreMarkAttrs = pmdoc.RecordMarkAttrs{ID: id, By: by}
 	if m.Kind == MarkSuggestion {
-		attrs["kind"] = "replace"
+		core = pmdoc.SuggestionMarkAttrs{ID: id, By: by, Kind: pmdoc.Some("replace")}
 	}
-	return pmdoc.Mark{Type: string(m.Kind), Attrs: attrs}
+	return pmdoc.Mark{Type: string(m.Kind), Attrs: pmdoc.MarkAttrs{Core: core}}
 }
 
 // Anchored is what an inline mark anchors to: the text it covers and the stable block that
@@ -198,8 +204,8 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 		s.afterReadWarm(artifactID)
 	}
 
-	timer := time.NewTimer(s.markWait)
-	defer timer.Stop()
+	wait, stop := s.markTimer(s.markWait)
+	defer stop()
 	final := false
 	for {
 		tree, err := s.anchorTree(ctx, artifactID, fromStore)
@@ -216,14 +222,38 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 		if final {
 			return Anchored{}, ErrAnchorMissing
 		}
+		if s.afterMarkMiss != nil {
+			s.afterMarkMiss(artifactID)
+		}
 
 		select {
 		case <-updates:
-		case <-timer.C:
+		case <-wait:
 			final = true
 		case <-ctx.Done():
 			return Anchored{}, ctx.Err()
 		}
+	}
+}
+
+// wallMarkTimer is the timer VerifyMark arms for a browser's update (Service.markTimer): a wall
+// timer of d, and the function that stops it.
+func wallMarkTimer(d time.Duration) (<-chan time.Time, func() bool) {
+	timer := time.NewTimer(d)
+	return timer.C, timer.Stop
+}
+
+// markTimerOn is the timer VerifyMark arms for a browser's update on a service whose Deps.Clock is
+// c (Service.markTimer): wallMarkTimer where c is nil, as in production, and where a test hands a
+// clock, a timer of d on c, and the function that stops it, so the test fires the wait by moving
+// c past d.
+func markTimerOn(c clock.Clock) func(time.Duration) (<-chan time.Time, func() bool) {
+	if c == nil {
+		return wallMarkTimer
+	}
+	return func(d time.Duration) (<-chan time.Time, func() bool) {
+		timer := c.NewTimer(d)
+		return timer.C(), timer.Stop
 	}
 }
 
@@ -251,13 +281,14 @@ func (s *Service) BlockForQuote(ctx context.Context, artifactID, quote string) (
 }
 
 // SuggestionKind returns the kind recorded on a verified browser or server suggestion mark. A
-// reply's projection of its thread root reads it under WithCommentMarks on a closed issue too.
+// projection reads it under WithCommentMarks on a closed issue too: of its thread root, where
+// a reply projects, and of the comment's own mark, where its author's edit does.
 func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (string, error) {
 	tree, err := s.docTree(commentMarkOperation(ctx), artifactID)
 	if err != nil {
 		return "", err
 	}
-	attrs, found := pmdoc.MarkAttrs(tree, string(MarkSuggestion), id)
+	attrs, found := pmdoc.FindMarkAttrs(tree, string(MarkSuggestion), id)
 	if !found {
 		return "", ErrAnchorMissing
 	}
@@ -266,16 +297,56 @@ func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (st
 
 // AcceptSuggestion applies the replacement for a suggestion mark.
 func (s *Service) AcceptSuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor) error {
-	return s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, replaceWith, actor, true)
+	_, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, replaceWith, actor, true)
+	return err
 }
 
 // RejectSuggestion removes a suggestion mark and its inserted text when necessary.
 func (s *Service) RejectSuggestion(ctx context.Context, artifactID, id string, actor model.Actor) error {
-	return s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, "", actor, false)
+	_, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, "", actor, false)
+	return err
 }
 
-func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor, accept bool) error {
-	return s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+// RejectDeletedCommentSuggestion rejects the pending suggestion of a comment its author is
+// deleting: the mark goes and an insert suggestion's text goes with it, as RejectSuggestion
+// does. Its caller's joined transaction holds the document owner's lock and has decided under that
+// lock that the comment is its author's to delete - the same standing a comment's own anchor
+// writes have - and the caller marks the context it passes here as theirs (WithCommentMarks). So
+// this reject runs as those writes run, owner-verified under the caller's mark
+// (commentMarkOperation), and a closed issue's document takes it: a closed issue still takes the
+// delete of its comment, and the suggestion's replacement text is the comment's text too, so it
+// leaves the document with the body. Owner-verified, the write meets no closed refusal
+// (allowInject); a comment's mark write, it forks the stored document cold (closedIssueCommentMark,
+// readFork says why). RejectSuggestion is refused on a closed issue as it always was, and so is
+// this reject under a context no caller marked.
+//
+// It answers the kind the suggestion's mark recorded: "insert", "replace" or "delete"
+// (suggestionKind). Only an insert's mark wraps text the suggestion itself put in the document,
+// which this reject takes out again (rejectedInsert); a replace's and a delete's wrap document
+// text, which an accept would replace and a reject leaves. So only an insert's anchor quote, the
+// text its mark wrapped, is a copy of the comment's own text.
+//
+// A retired document (RetireDocument), read under its owner's lock as ProjectMark reads it
+// (retiredUnderOwnerLock), takes no new text, so its suggestion can never apply and stays in the
+// frozen text: the reject writes nothing and answers ErrRetiredDocumentKeepsText. A transaction
+// that holds its write to the document already read the document standing under that lock
+// (joinLiveWrite), so it reads nothing again.
+func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID, id string, actor model.Actor) (string, error) {
+	retired, err := retiredOutsideLiveWrite(ctx, artifactID)
+	if err != nil {
+		return "", err
+	}
+	if retired {
+		return "", ErrRetiredDocumentKeepsText
+	}
+	return s.applySuggestion(context.WithValue(commentMarkOperation(ctx), skippedAnchorRefreshKey{}, id), artifactID, id, "", actor, false)
+}
+
+// applySuggestion accepts or rejects the suggestion mark id, and answers the kind that mark
+// recorded (suggestionKind).
+func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor, accept bool) (string, error) {
+	var kind string
+	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		// Read before the Yjs transaction opens: the state vector takes the document lock.
 		since := authoredClock(ctx, artifactID, doc)
@@ -288,11 +359,11 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		if !ok {
 			return ErrAnchorOrphaned
 		}
-		attrs, ok := pmdoc.MarkAttrs(tree, string(MarkSuggestion), id)
+		attrs, ok := pmdoc.FindMarkAttrs(tree, string(MarkSuggestion), id)
 		if !ok {
 			return fmt.Errorf("%w: suggestion mark %q has no attributes", ErrDocSchema, id)
 		}
-		kind, err := suggestionKind(attrs, id)
+		kind, err = suggestionKind(attrs, id)
 		if err != nil {
 			return err
 		}
@@ -345,24 +416,36 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		// The replacement's markdown and the tables its splice cuts are this accept's to pad.
 		budget := pmdoc.NewWriteBudget()
 		at, _ := pmdoc.ContainingTextblock(tree, range_.From)
+		if err := refuseCutLink(tree, at, range_, with); err != nil {
+			return err
+		}
 		code := at.Node.Type == "code_block"
 		var replacement *pmdoc.Node
 		if code {
 			replacement = codeReplacement(acceptedCode(tree, with, at, range_))
-		} else if replacement, err = inlineAware(with, edgesOf(at, range_), opensDocument(tree, range_.From), budget); err != nil {
+		} else if replacement, err = inlineAware(with, edgesOf(at, range_), opensDocument(tree, range_.From), budget, tree); err != nil {
 			return err
 		}
 		// Accepted text stays inside every ask and comment anchor the suggestion lay wholly inside,
 		// as an edit's replacement does, and the suggestion's own mark goes with the text it
-		// replaced. Only text that stays in the textblock carries them: a block replacement can
-		// land a code block, which an ask's mark cannot cover.
+		// replaced. It stays inside every bold, italic, struck, link or code span the suggestion
+		// lay wholly inside too, as an edit's replacement does (applyReplace), so the span stays
+		// whole; text that writes a mark of the span's type itself keeps its own. Only text that
+		// stays in the textblock carries them: a block replacement can land a code block, which an
+		// ask's mark cannot cover. A suggestion over part of a link written as its own text is
+		// refused before this (refuseCutLink), and one over the whole of it leaves the link to the
+		// replacement, as an edit's find does (pmdoc.WithoutWholeLinkWrittenAsItsText): an address
+		// in it is a link of its own, and words are written with no link.
 		inline := code || isInlineDocument(replacement)
 		if inline {
-			pmdoc.AddMarks(replacement, slices.DeleteFunc(pmdoc.AnchorMarksCovering(tree, range_), func(mark pmdoc.Mark) bool {
-				return mark.Type == string(MarkSuggestion) && mark.Attrs["id"] == id
+			anchors, spans := pmdoc.MarksCovering(tree, range_)
+			pmdoc.AddMarks(replacement, slices.DeleteFunc(anchors, func(mark pmdoc.Mark) bool {
+				markID, held := mark.Attrs.ID().Get()
+				return mark.Type == string(MarkSuggestion) && held && markID == id
 			}))
+			pmdoc.AddSpanMarks(replacement, pmdoc.WithoutWholeLinkWrittenAsItsText(tree, spans, range_))
 		}
-		next, err := valid.Splice(range_, replacement)
+		next, cut, err := valid.SpliceCut(range_, replacement)
 		if err != nil {
 			return acceptSpliceRefusal(err)
 		}
@@ -376,7 +459,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		// after a reject, before anything reads the accept back, where the browser's accept writes
 		// the replacement where Splice does (padsLikeTheBrowser).
 		if padsLikeTheBrowser(tree, range_, at, inline) {
-			if next, err = padCutTables(next, found, budget); err != nil {
+			if next, err = padCutTables(next, found, cut, budget); err != nil {
 				return acceptSpliceRefusal(err)
 			}
 		}
@@ -412,6 +495,10 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		}
 		return write(next)
 	})
+	if err != nil {
+		return "", err
+	}
+	return kind, nil
 }
 
 // refuseBrokenAsks refuses the first ask a write left unreadable whose id the document could read
@@ -443,14 +530,17 @@ func refuseBrokenAsks(before, after *pmdoc.Node) error {
 	return nil
 }
 
-func suggestionKind(attrs pmdoc.Attrs, id string) (string, error) {
-	value, ok := attrs["kind"]
-	if !ok {
+func suggestionKind(attrs pmdoc.MarkAttrs, id string) (string, error) {
+	suggestion, _ := attrs.Core.(pmdoc.SuggestionMarkAttrs)
+	kind, held := suggestion.Kind.Get()
+	if !held {
+		if value, malformed := attrs.MalformedSuggestionKind(); malformed {
+			return "", fmt.Errorf("%w: suggestion mark %q kind is %T", ErrDocSchema, id, value)
+		}
+		if suggestion.Kind.Present() {
+			return "", fmt.Errorf("%w: suggestion mark %q kind is <nil>", ErrDocSchema, id)
+		}
 		return "replace", nil
-	}
-	kind, ok := value.(string)
-	if !ok {
-		return "", fmt.Errorf("%w: suggestion mark %q kind is %T", ErrDocSchema, id, value)
 	}
 	switch kind {
 	case "replace", "delete", "insert":
@@ -462,8 +552,16 @@ func suggestionKind(attrs pmdoc.Attrs, id string) (string, error) {
 
 // ProjectMark writes a comment or suggestion record for Proof's margin projection. Under
 // WithCommentMarks - a comment's own record, or its thread root's that a reply adds itself to -
-// it is written on a closed issue's document too.
+// it is written on a closed issue's document too. A document that is retired (RetireDocument),
+// read under its owner's lock (retiredUnderOwnerLock), is written nothing: a thread's resolve,
+// reopen, edit and reply change the thread's own rows, and the retired document, which takes no new
+// text, keeps the record it holds. A transaction that holds its write to the document already read
+// the document standing under that lock (joinLiveWrite), which no retirement passes before the
+// transaction ends, so it reads nothing again.
 func (s *Service) ProjectMark(ctx context.Context, artifactID, markID string, record MarkRecord, actor model.Actor) error {
+	if retired, err := retiredOutsideLiveWrite(ctx, artifactID); err != nil || retired {
+		return err
+	}
 	plain, err := toPlain(record)
 	if err != nil {
 		return err
@@ -602,7 +700,7 @@ func (s *Service) recordedMarkRefs(ctx context.Context, artifactID string) (map[
 func (s *Service) sweepUnrecordedMarks(room string, tree *pmdoc.Node) {
 	recordedRefs, err := s.recordedMarkRefs(context.Background(), room)
 	if err != nil {
-		slog.Error("dispatch: list recorded marks for sweep", "room", room, "error", err)
+		s.log().Error("dispatch: list recorded marks for sweep", "room", room, "error", err)
 		return
 	}
 	now := s.now()
@@ -667,7 +765,7 @@ func (s *Service) sweepUnrecordedMarks(room string, tree *pmdoc.Node) {
 		return
 	}
 	if err := s.unmarkExpired(room, expired); err != nil {
-		slog.Error("dispatch: sweep unrecorded marks", "room", room, "error", err)
+		s.log().Error("dispatch: sweep unrecorded marks", "room", room, "error", err)
 	}
 }
 

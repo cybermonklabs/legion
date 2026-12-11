@@ -50,6 +50,15 @@
 # no-delay case the ordering is not left to chance at all: the run waits until the server says the
 # consumer owes no ack for what the transport offered it (wait_for_acks_settled) before each
 # delete.
+#
+# ENVOY_CONSUMER_NAMES names how the listener names its session consumers, and this run reads a
+# session's consumer by the same rule. fixed, the default and the value when it is unset, is
+# s-<session id>. fresh is a new name at each creation, which the session's selection record in the
+# bucket envoy_session_consumers names as its current: the listener starts once to create
+# ENVOY_NOTIFICATIONS, the run makes that bucket and its sentinel from the stream as the operator's
+# create-bucket does, and the listener starts again, before any session registers. The run reads
+# the record's current wherever it reads a session's consumer (readCurrent,
+# scripts/e2e/lib/nats-stream.ts), and refuses any other value by name, as the listener does.
 set -euo pipefail
 # This rig's NATS is a throwaway server with no users. nats.go refuses an nkey when the server sends
 # no nonce ("nats: nkeys not supported by the server"), so no process here inherits an operator's
@@ -71,6 +80,12 @@ if [[ ! "$ack_delay_ms" =~ ^(0|[1-9][0-9]{0,3})$ ]] ||
     ((ack_delay_ms < ack_delay_min_ms || ack_delay_ms > ack_delay_max_ms)); }; then
   printf 'ERR: E2E_SESSION_ACK_DELAY_MS is %s; it must be 0, or a decimal from %s to %s written without a leading zero. Below %s the ack can reach the server before the clean stop reads the consumer floor, so this run would assert the re-offer case against a build that is right; above %s the windows own waits run out on the injection.\n' \
     "$ack_delay_ms" "$ack_delay_min_ms" "$ack_delay_max_ms" "$ack_delay_min_ms" "$ack_delay_max_ms" >&2
+  exit 2
+fi
+
+readonly consumer_names="${ENVOY_CONSUMER_NAMES:-fixed}"
+if [[ "$consumer_names" != fixed && "$consumer_names" != fresh ]]; then
+  printf 'ERR: ENVOY_CONSUMER_NAMES is %s; it must be fixed or fresh (unset means fixed).\n' "$consumer_names" >&2
   exit 2
 fi
 
@@ -175,7 +190,11 @@ readonly lapsed_role_response_file="${out_dir}/lapsed-role-response.json"
 readonly lapsed_role_lookup_response_file="${out_dir}/lapsed-role-lookup-response.json"
 readonly lapsed_role_reclaim_response_file="${out_dir}/lapsed-role-reclaim-response.json"
 readonly keep_false_role_response_file="${out_dir}/keep-false-role-response.json"
+readonly sessionless_role_response_file="${out_dir}/sessionless-role-response.json"
 readonly listener_log_file="${out_dir}/listener.log"
+# The log of the fresh naming mode's first listener start, the one that creates the stream the
+# selection bucket's sentinel reads (below), kept apart from the listener the run asserts on.
+readonly stream_listener_log_file="${out_dir}/listener-stream.log"
 readonly session_log_file="${out_dir}/session.log"
 readonly subscriber_log_file="${out_dir}/subscriber.log"
 readonly nats_log_file="${out_dir}/nats.log"
@@ -272,7 +291,7 @@ rm -f "$envelopes_file" "$session_frames_file" "$session_offers_file" "$session_
   "$nocursor_frames_file" "$nocursor_offers_file" "$nocursor_cursor_file" "${nocursor_cursor_file}.tmp" \
   "$nocursor_subscribe_response_file" "$nocursor_send_response_file" "$nocursor_registry_response_file" \
   "$nocursor_relaunch_response_file" "$nocursor_session_log_file" "$nocursor_ready_fifo" \
-  "$listener_log_file" "$session_log_file" "$subscriber_log_file" "$nats_log_file" \
+  "$listener_log_file" "$stream_listener_log_file" "$session_log_file" "$subscriber_log_file" "$nats_log_file" \
   "$listener_binary" "$nats_binary" "$session_ready_fifo" "$subscriber_ready_fifo"
 rm -rf "$nats_store_dir"
 : >"$envelopes_file"
@@ -288,6 +307,7 @@ rm -rf "$nats_store_dir"
 # still fails the moment its own process is gone, and still fails on its own deadline.
 : >"$nats_log_file"
 : >"$listener_log_file"
+: >"$stream_listener_log_file"
 : >"$session_log_file"
 : >"$subscriber_log_file"
 : >"$nocursor_session_log_file"
@@ -360,16 +380,66 @@ nats_url="nats://127.0.0.1:${nats_port}"
 readonly nats_url
 printf 'NATS: %s\n' "$nats_url"
 
+# start_listener LOG starts the listener, its log in LOG, and sets listener_pid to it. The verdict
+# App is 2, an App no fixture names, so the listener still records the check suites of App 1
+# (check-suite-first.json, check-suite-second.json) rather than leaving them out as the verdict
+# App's own.
+start_listener() {
+  PORT="${E2E_PORT:-0}" \
+    ENVOY_MACHINE_ID=e2e-local \
+    NATS_URLS="$nats_url" \
+    ENVOY_WEBHOOKS=github \
+    ENVOY_GITHUB_WEBHOOK_SECRET="$webhook_secret" \
+    ENVOY_VERDICT_APP_ID=2 \
+    ENVOY_CI_DEBOUNCE=250ms \
+    ENVOY_CONSUMER_NAMES="$consumer_names" \
+    "$listener_binary" >"$1" 2>&1 &
+  listener_pid=$!
+}
+
+# make_session_bucket makes, in the fresh naming mode, the selection bucket the listener refuses
+# every session-consumer call without, as the operator's create-bucket makes it
+# (createSessionBucket, scripts/e2e/lib/nats-stream.ts): it waits for ENVOY_NOTIFICATIONS to exist,
+# reads where the stream starts, and only then makes the bucket and its sentinel. On a failure it
+# prints LOG, the log of the listener that was to create the stream.
+make_session_bucket() {
+  local sentinel
+  sentinel="$(
+    cd "$repo_root"
+    exec env E2E_NATS_URL="$nats_url" bun -e '
+      import { connect } from "nats";
+      import { createSessionBucket } from "./scripts/e2e/lib/nats-stream.ts";
+
+      const connection = await connect({ servers: process.env.E2E_NATS_URL, name: "envoy-e2e-session-bucket" });
+      const state = await createSessionBucket(connection, "ENVOY_NOTIFICATIONS", 30);
+      await connection.close();
+      process.stdout.write(`${JSON.stringify(state)}\n`);
+    '
+  )" || {
+    printf 'ERR: the session consumer selection bucket could not be made.\n' >&2
+    cat "$1" >&2
+    exit 1
+  }
+  printf 'session consumer selection bucket envoy_session_consumers made, sentinel %s\n' "$sentinel"
+}
+
+# The fresh naming mode: the stream exists before the bucket, as it does wherever an operator runs
+# create-bucket, so the listener starts once to create ENVOY_NOTIFICATIONS, the bucket is made from
+# that stream, and the listener is stopped and started again: the order a deployment meets, a
+# fresh-mode listener started once the operator has made the bucket. The second start is the one
+# the run serves on and asserts. No session registers before it.
+if [[ "$consumer_names" == fresh ]]; then
+  printf 'starting a first listener to create ENVOY_NOTIFICATIONS\n'
+  start_listener "$stream_listener_log_file"
+  printf 'making the session consumer selection bucket\n'
+  make_session_bucket "$stream_listener_log_file"
+  kill "$listener_pid" 2>/dev/null || true
+  wait "$listener_pid" 2>/dev/null || true
+  listener_pid=""
+fi
+
 printf 'starting listener\n'
-PORT="${E2E_PORT:-0}" \
-  ENVOY_MACHINE_ID=e2e-local \
-  NATS_URLS="$nats_url" \
-  ENVOY_WEBHOOKS=github \
-  ENVOY_GITHUB_WEBHOOK_SECRET="$webhook_secret" \
-  ENVOY_REVIEWER_APP_ID=1 \
-  ENVOY_CI_DEBOUNCE=250ms \
-  "$listener_binary" >"$listener_log_file" 2>&1 &
-listener_pid=$!
+start_listener "$listener_log_file"
 
 # wait_for_listener returns once the listener this script started logs the address it is bound to,
 # and sets listener_url from it; it fails the moment that process is gone, as it is when E2E_PORT
@@ -482,7 +552,7 @@ start_session_standin() {
       for await (const message of frames) {
         // The send route probes a target whose entry records consumer delivery on this subject
         // with the one header Envoy-Probe: 1 and no body (bus.ConnectionProbeHeader, and
-        // RelayHeader.probe in packages/envoy-client/src/consumer-delivery.ts). It is no frame,
+        // RelayHeader.probe in packages/envoy-client/src/relay-frame.ts). It is no frame,
         // so it is answered done, as a plugin answers it before it decodes anything, and is
         // written to no file.
         if (message.headers?.get("Envoy-Probe") === "1") {
@@ -743,6 +813,11 @@ wait_for_consumer_frame_count() {
 # again would meet the same answer. The deadline is read after the connection is made and a
 # request already under way runs its own 2 s out, with a 100 ms pause behind it, so a wait that
 # runs out ends about 17 seconds after it starts, by name rather than by hanging.
+#
+# The consumer is the session's fixed name, s-<session id>, or in the fresh naming mode the current
+# its selection record names (readCurrent), read once before the first request: nothing between
+# the frames this waits on and this wait registers the session again. A record that names no
+# current ends the wait at once, as an answer that cannot change.
 wait_for_acks_settled() {
   local settle_session_id=$1
   local offers_file=$2
@@ -757,8 +832,10 @@ wait_for_acks_settled() {
   fi
   settled="$(
     cd "$repo_root"
-    exec env E2E_NATS_URL="$nats_url" E2E_SESSION_ID="$settle_session_id" E2E_TARGET_SEQ="$target" bun -e '
+    exec env E2E_NATS_URL="$nats_url" E2E_SESSION_ID="$settle_session_id" E2E_TARGET_SEQ="$target" \
+      E2E_CONSUMER_NAMES="$consumer_names" bun -e '
       import { connect, StringCodec } from "nats";
+      import { readCurrent } from "./scripts/e2e/lib/nats-stream.ts";
 
       const url = process.env.E2E_NATS_URL;
       const sessionID = process.env.E2E_SESSION_ID;
@@ -767,7 +844,12 @@ wait_for_acks_settled() {
       const target = Number(process.env.E2E_TARGET_SEQ);
       const codec = StringCodec();
       const connection = await connect({ servers: url, name: `envoy-e2e-acks-${sessionID}` });
-      const subject = `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.s-${sessionID}`;
+      let subject = `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.s-${sessionID}`;
+      if (process.env.E2E_CONSUMER_NAMES === "fresh") {
+        const current = await readCurrent(connection, sessionID);
+        if (current === "") throw new Error(`the selection record of ${sessionID} names no current consumer`);
+        subject = `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.${current}`;
+      }
       const deadline = Date.now() + 15000;
       let last = "no answer";
       while (Date.now() < deadline) {
@@ -882,6 +964,8 @@ if [[ "$absent_status" != 404 ]] || ! jq -e --arg session_id "$absent_session_id
   exit 1
 fi
 
+direct_event_id="$(jq -er '.event_id | strings | select(length > 0)' "$direct_response_file")"
+
 # Why this step reads the listener's own log, which nothing in this script read before: a refused
 # send publishes nothing at all, so no envelope, no stream entry and no "listener received" line
 # will ever name it, and this record is the only server-side trace it leaves. The issue exists
@@ -895,7 +979,16 @@ count_listener_records() {
   # of non-record line instead of failing the whole read over them.
   jq -R 'fromjson? // empty | select(type == "object")' "$listener_log_file" \
     | jq -s --arg session_id "$session_id" --arg absent_session_id "$absent_session_id" \
-      "[.[] | select(${selector})] | length"
+      --arg direct_event_id "$direct_event_id" '
+      def caller_metadata:
+        .credential == "none" and .principal == ""
+        and ((.request_id // "") | test("^[0-9a-f]{32}$"))
+        and ((.peer // "") | test("^127\\.0\\.0\\.1:[1-9][0-9]*$"))
+        and ((has("message") or has("payload") or has("payload_summary") or has("payload_ref")) | not);
+      [.[] | select('"${selector}"')]
+      | if all(.[]; caller_metadata) then length
+        else error("listener caller record is missing metadata or contains a message field")
+        end'
 }
 
 # Each record is written after its response is sent, so the assertion can reach the log a moment
@@ -923,11 +1016,11 @@ printf 'asserting the listener request records\n'
 wait_for_listener_record 'accepted send' \
   '.msg == "listener send" and .level == "INFO" and .outcome == "accepted" and .status == 200
    and .target_session == $session_id and .source == "agent" and .source_session == "octocat"
-   and .payload_summary == "Direct acceptance summary." and (.event_id | length) > 0'
+   and .route == "/v1/messages/send" and .event_id == $direct_event_id'
 wait_for_listener_record 'refused send' \
   '.msg == "listener send" and .level == "WARN" and .outcome == "no_live_session" and .status == 404
    and .target_session == $absent_session_id and .source == "agent" and .source_session == "octocat"
-   and .payload_summary == "Absent session acceptance summary." and (.event_id | length) > 0'
+   and .route == "/v1/messages/send" and (.event_id | length) > 0'
 
 # The one question a caller holding a session id asks before it addresses that session: is this
 # session live? The per-session registry read answers with the row GET /v1/sessions would carry,
@@ -1046,13 +1139,14 @@ wait_for_unregistered() {
 
 # Window (i): nobody holds the role. The publish is answered 202 with the envelope the listener
 # kept, kept true and kept_reason unclaimed, on the role topic it was sent to — not the 404 every
-# sender needed a fallback of its own for.
+# sender needed a fallback of its own for. It names a sender session, which is where the listener
+# sends the dead letter of a kept copy no session takes within its hour.
 printf 'publishing to a role nobody holds\n'
 role="e2e-reviewer"
 unheld_status="$(curl -sS -o "$unheld_role_response_file" -w '%{http_code}' \
   -X POST -H 'Content-Type: application/json' \
   "${listener_url}/v1/messages/publish" \
-  -d "{\"topic\":\"notifications.role.${role}\",\"message\":\"Role delivery.\"}")"
+  -d "{\"topic\":\"notifications.role.${role}\",\"source_session\":\"e2e-sender\",\"message\":\"Role delivery.\"}")"
 if [[ "$unheld_status" != 202 ]] || ! jq -e --arg role "$role" \
   '.kept == true and .kept_reason == "unclaimed" and .topic == ("notifications.role." + $role) and (.event_id | length) > 0' \
   "$unheld_role_response_file" >/dev/null; then
@@ -1070,6 +1164,29 @@ jq -e --arg session_id "$session_id" '.session_id == $session_id' "$role_claim_r
   exit 1
 }
 wait_for_kept_delivery 'unclaimed-role window' "$unheld_event_id"
+
+# A publish that names no sender session is not kept: a kept copy no session took within its hour
+# would expire with no notice to anyone, so the listener refuses it at once with the 404 a keep
+# false publish gets, its error saying why, and records it under its own outcome. The body is an
+# exact object, so a field that appears or goes is seen here.
+printf 'publishing to a role nobody holds, naming no sender session\n'
+sessionless_role="e2e-sessionless"
+sessionless_status="$(curl -sS -o "$sessionless_role_response_file" -w '%{http_code}' \
+  -X POST -H 'Content-Type: application/json' \
+  "${listener_url}/v1/messages/publish" \
+  -d "{\"topic\":\"notifications.role.${sessionless_role}\",\"message\":\"Sessionless role delivery.\"}")"
+if [[ "$sessionless_status" != 404 ]] || ! jq -e --arg role "$sessionless_role" \
+  '. == {error: ("no holder for role " + $role + "; nothing was kept, because the publish names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender"), reason: "unclaimed", claim_revision: 0}' \
+  "$sessionless_role_response_file" >/dev/null; then
+  printf 'ERR: a publish naming no sender session to a role nobody holds answered HTTP %s, not the 404 that says nothing was kept and why.\n' \
+    "$sessionless_status" >&2
+  cat "$sessionless_role_response_file" >&2
+  exit 1
+fi
+wait_for_listener_record 'sessionless role publish' \
+  '.msg == "listener publish" and .level == "WARN" and .outcome == "role_no_source_session" and .status == 404
+   and .topic == ("notifications.role.e2e-sessionless") and .source_session == ""
+   and .route == "/v1/messages/publish" and (.event_id | length) > 0'
 
 # The control for the kept window above, on the same route and the same unheld state: a sender
 # that keeps its own queue asks for keep false and gets exactly today's refusal, and the listener
@@ -1149,7 +1266,7 @@ wait_for_unregistered
 lapsed_status="$(curl -sS -o "$lapsed_role_response_file" -w '%{http_code}' \
   -X POST -H 'Content-Type: application/json' \
   "${listener_url}/v1/messages/publish" \
-  -d "{\"topic\":\"notifications.role.${lapsed_role}\",\"message\":\"Lapsed-claim role delivery.\"}")"
+  -d "{\"topic\":\"notifications.role.${lapsed_role}\",\"source_session\":\"e2e-sender\",\"message\":\"Lapsed-claim role delivery.\"}")"
 if [[ "$lapsed_status" != 202 ]] || ! jq -e --arg session_id "$session_id" --arg role "$lapsed_role" \
   '.kept == true and .kept_reason == "holder_lapsed" and .holder == $session_id and .holder_state == "gone"
     and (.kept_until | type) == "number" and .kept_until > 0
@@ -1176,8 +1293,12 @@ fi
 printf 'lapsed-claim window: the publish was kept for the role, 202 holder_lapsed naming %s, and the claim stands\n' "$session_id"
 
 # The session registers again, with the registration it first made and its own resume point, and
-# claims the role again: its own claim never left it, so the claim answers as the same session's,
-# and that claim hands the session the message kept while it was gone (runKeptRoleDrain).
+# claims the role again: its own claim never left it, so the claim answers as the same session's.
+# The first of those registrations makes the session live again, so it starts a handover of the kept
+# lane of each role whose claim record it read for the session, this role's among them
+# (runKeptRoleDrain), and the claim, which lands, starts one of its own (runTakenRoleDrain);
+# whichever handover walks the lane first once the session is live again (one of those two, or the
+# sweep's) hands the session the message kept while it was gone.
 #
 # The resume point is the cursor the stand-in keeps (session_cursor_file): the stream the frames
 # it took came from, and the sequence of the last one it answered done. A real session sends the
@@ -1278,13 +1399,19 @@ wait_for_topic_count "notifications.github.example-org.example-repo.pr.42.checks
 post_github pull_request "${fixture_dir}/pull-request-closed-merged.json"
 post_github workflow_run "${fixture_dir}/workflow-run-with-pr.json"
 post_github workflow_run "${fixture_dir}/workflow-run-without-pr.json"
+# Three real runs of a repository, named here as the placeholder one: a scheduled run and a push
+# run on its default branch, of its own head, and a workflow_dispatch run on another branch.
+post_github workflow_run "${fixture_dir}/e2e-workflow-run-default-branch-schedule.json"
+post_github workflow_run "${fixture_dir}/e2e-workflow-run-default-branch-push.json"
+post_github workflow_run "${fixture_dir}/e2e-workflow-run-other-branch-dispatch.json"
 post_github check_run "${fixture_dir}/check-run-actions-job-without-pr.json"
 post_github check_run "${fixture_dir}/check-run-actions-job-merge-queue.json"
 post_github push "${fixture_dir}/push.json"
-# Nineteen frames: the five before window (ii) (three direct messages, two reviewer-role forwards),
-# the escalation role's kept copy its claim was handed after the relaunch, and the thirteen GitHub
-# deliveries the tally below names.
-wait_for_consumer_frame_count 19
+# Twenty-four frames: the five before window (ii) (three direct messages, two reviewer-role
+# forwards), the escalation role's kept copy its claim was handed after the relaunch, and the
+# eighteen GitHub frames the tally below names - one for each of sixteen deliveries, and one more
+# for each of the two default-branch runs, whose default-branch copy is a message of its own.
+wait_for_consumer_frame_count 24
 
 # The keep-false control, read now the consumer's frame count has settled: its claim went in
 # before the lapsed window, so a drain of the unkept role would have run by now. The session was
@@ -1299,9 +1426,10 @@ if jq -e 'select(.payload_summary == "Unkept role delivery.")' "$envelopes_file"
 fi
 printf 'keep-false control: the unheld role answered 404, nothing was stored and its claimant was handed nothing\n'
 
-# What the session itself took, which is the whole point of a consumer: every GitHub delivery, the
-# three direct messages and the three role forwards reached it as frames of its own consumer, each
-# exactly once, with no connection opened to it from anywhere. Two of the role forwards are the
+# What the session itself took, which is the whole point of a consumer: every message the stream
+# stored of a GitHub delivery, the three direct messages and the three role forwards reached it as
+# frames of its own consumer, each exactly once, with no connection opened to it from anywhere. A
+# default-branch run's copy is a stored message of its own (below). Two of the role forwards are the
 # reviewer role's - the copy kept while nobody held it and the publish its live holder took - and
 # one is the escalation role's: the copy kept while its holder's claim stood with the holder gone,
 # handed to that session when it claimed the role again. The unkept role has no frame, since its
@@ -1321,9 +1449,32 @@ jq -es --arg session_id "$session_id" --arg role_topic "notifications.role.${rol
   and (map(select(.topic == $role_topic)) | length) == 2
   and (map(select(.topic == $lapsed_role_topic)) | length) == 1
   and (map(select(.topic == $unkept_role_topic)) | length) == 0
-  and (map(select(.topic | startswith("notifications.github.example-org.example-repo."))) | length) == 13
+  and (map(select(.topic | startswith("notifications.github.example-org.example-repo."))) | length) == 18
 ' "$session_frames_file" >/dev/null || {
   printf 'ERR: the session did not take its GitHub deliveries, its three direct messages carrying one expects_reply vocabulary, its two reviewer-role forwards and the one copy kept for the lapsed role from its consumer, with nothing for the unkept one.\n' >&2
+  exit 1
+}
+
+# A run of the default branch, of the repository's own head, is stored twice: its default-branch
+# copy, on a topic that names the run's event, and then its workflow envelope, under one event id
+# and one dedupe key. The session's consumer relays each message the stream stores, so the session
+# took both, the copy first; a real client writes the second as one it holds already, since its
+# ledger keys by event id and dedupe key (alreadyWritten in
+# packages/envoy-client/src/consumer-delivery.ts), which this stand-in does not. A run on another
+# branch is stored, and taken, once, on its workflow topic.
+jq -es --arg prefix "notifications.github.example-org.example-repo." '
+  def taken($delivery): map(select(.dedupe_key == "github.e2e-workflow_run-" + $delivery));
+  (taken("e2e-workflow-run-default-branch-schedule")
+    | map(.topic) == [$prefix + "default_branch.workflow.e2e_yaml.completed.schedule", $prefix + "workflow.e2e_yaml.completed"]
+      and (map(.event_id) | unique | length) == 1)
+  and (taken("e2e-workflow-run-default-branch-push")
+    | map(.topic) == [$prefix + "default_branch.workflow.release-envoy-listener_yaml.completed.push", $prefix + "workflow.release-envoy-listener_yaml.completed"]
+      and (map(.event_id) | unique | length) == 1)
+  and (taken("e2e-workflow-run-other-branch-dispatch")
+    | map(.topic) == [$prefix + "workflow.dispatch-browser-nightly_yaml.completed"])
+' "$session_frames_file" >/dev/null || {
+  printf 'ERR: the session did not take each default-branch run as its copy and then its workflow envelope under one event id, and the other-branch run once on its workflow topic; the workflow runs it took:\n' >&2
+  jq -c 'select(.dedupe_key | startswith("github.e2e-workflow_run-e2e-")) | {topic, dedupe_key, event_id}' "$session_frames_file" >&2
   exit 1
 }
 

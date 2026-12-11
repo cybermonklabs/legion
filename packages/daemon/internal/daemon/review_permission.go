@@ -11,11 +11,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // reviewPermissionTTL is how long an account GitHub gave no write access stands so for its
@@ -60,9 +63,10 @@ type permissionKey struct{ repository, login string }
 // GitHub asks for, which intake waits out before the review's delivery is tried again, and is
 // held: while it stands, every account with no answer kept is answered with the wait left and no
 // call is made, since GitHub warns that calling on through a limit can get an integration banned.
-// Any other failure - a mint that failed transiently, a network error, a 5xx, the pull request's
-// record unread - is returned, and intake retries the delivery after its nak delay rather than
-// applying it with a permission nobody read.
+// Any other failure - a network error, a 5xx, the pull request's record unread - is returned,
+// and intake retries the delivery after its nak delay rather than applying it with a permission
+// nobody read. A mint that failed as GitHub's trouble is a one-minute intake.RetryLater
+// (reviewAppClient).
 func (w *workflowRuntime) reviewerCanWrite(ctx context.Context, review intake.PullRequestReview) (bool, error) {
 	if review.Author == w.reviewAppLogin {
 		return false, nil
@@ -91,26 +95,27 @@ func (w *workflowRuntime) reviewerCanWrite(ctx context.Context, review intake.Pu
 	return canWrite, nil
 }
 
-// reviewedRepository reads the record of the pull request review is on and parses its repository,
-// the one lookup reviewerCanWrite and reviewBody both need before either reads GitHub. The record
-// is read under the name the review carries and then, when that finds nothing, under the other
-// name of the pair that names it (ghrepo.Under, repositories.renames): a pull request already
-// open when its repository was transferred is recorded under the name it moved from, while the
-// review names the one it moved to. A review on a pull request neither name finds answers
-// recorded=false, which both callers take as nothing left to do: the workflow drops such a review
-// unread, so no check of it is ever read.
+// reviewedRepository says whether the pull request review is on is recorded, and parses its
+// repository, the one lookup reviewerCanWrite and reviewBody both need before either reads
+// GitHub. Whether it is recorded is all either reads of the record, so it asks that alone
+// (record.PullRequestRecorded, PullRequestByNumber's lookup), in one read-only transaction for
+// every name it asks under. It asks under the name the review carries and then, when that finds
+// nothing, under the other name of the pair that names it (ghrepo.Under, repositories.renames): a
+// pull request already open when its repository was transferred is recorded under the name it
+// moved from, while the review names the one it moved to. A review on a pull request neither name
+// finds answers recorded=false, which both callers take as nothing left to do: the workflow drops
+// such a review unread, so no check of it is ever read.
 func (w *workflowRuntime) reviewedRepository(ctx context.Context, review intake.PullRequestReview) (repository ghrepo.Repository, recorded bool, err error) {
-	var pr *record.PullRequest
-	if err := pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		pr, err = ghrepo.Under(w.repositories.renames, review.Repo, func(name string) (*record.PullRequest, error) {
-			return w.records.PullRequestByNumber(ctx, tx, name, review.Number)
+		recorded, err = ghrepo.Under(w.repositories.renames, review.Repo, func(name string) (bool, error) {
+			return record.PullRequestRecorded(ctx, tx, name, review.Number)
 		})
 		return err
 	}); err != nil {
 		return ghrepo.Repository{}, false, fmt.Errorf("read the record of pull request %s#%d: %w", review.Repo, review.Number, err)
 	}
-	if pr == nil {
+	if !recorded {
 		return ghrepo.Repository{}, false, nil
 	}
 	repository, err = ghrepo.Parse("the review's repository", review.Repo)
@@ -165,18 +170,26 @@ const tokenRefusedWait = 5 * time.Second
 // under the name the repository moved away from, whose owner's installation no longer covers it.
 // A token minted for that owner reaches the repository under neither name, and GitHub answers
 // the read 404, which reviewerCanWrite would take as the author having no write access and
-// reviewBody would nak and have redelivered without bound. A repository GitHub already serves is
+// reviewBody would nak and have redelivered. A repository GitHub already serves is
 // its own serving repository, so a review published after the transfer is read exactly as it is
 // today.
 //
 // A mint that fails as GitHub's trouble rather than an answer (appauth.TransientError) is
 // returned as an intake.RetryLater naming a minute's wait, since minting on through the App's own
-// rate limit risks the same ban GitHub warns a repeated call does. A mint that fails for any
-// other reason is returned as is.
+// rate limit risks the same ban GitHub warns a repeated call does, and that wait is held for every
+// owner (holdRateLimit). A token_command's grant that waits instead (appauth.Pending: the command
+// still running, or the secrets broker's request for this owner waiting on a person) is the same
+// one-minute RetryLater with no hold: GitHub refused nothing, and the broker answers each owner's
+// grant apart, so a review on another owner is read at once. A mint that fails for any other
+// reason is returned as is.
 func (w *workflowRuntime) reviewAppClient(ctx context.Context, repository ghrepo.Repository) (githubrest.Client, appauth.Lease, ghrepo.Repository, error) {
 	serving := w.repositories.serving(repository)
 	lease, err := w.tokens.Token(ctx, appauth.Review, serving.Owner())
 	if err != nil {
+		if appauth.Pending(err) {
+			return githubrest.Client{}, appauth.Lease{}, serving, &intake.RetryLater{After: time.Minute,
+				Err: fmt.Errorf("mint the review App token for %s: its token_command's grant waits, retry in %s: %w", serving, time.Minute, err)}
+		}
 		var transient *appauth.TransientError
 		if errors.As(err, &transient) {
 			w.holdRateLimit(time.Minute)
@@ -190,6 +203,7 @@ func (w *workflowRuntime) reviewAppClient(ctx context.Context, repository ghrepo
 
 // readPermission reads login's permission on repository from GitHub, as reviewerCanWrite says.
 func (w *workflowRuntime) readPermission(ctx context.Context, repository ghrepo.Repository, login string) (bool, error) {
+	ctx = githubrate.WithCaller(ctx, callerReviewPermission)
 	// The mint and every call below are made on the repository GitHub holds this one under now,
 	// so repository is that one from here on and each log line and refusal names what was read.
 	client, lease, repository, err := w.reviewAppClient(ctx, repository)
@@ -214,9 +228,10 @@ func (w *workflowRuntime) readPermission(ctx context.Context, repository ghrepo.
 		}
 		switch {
 		case refused.RateLimited:
-			w.holdRateLimit(refused.RetryAfter)
-			return false, &intake.RetryLater{After: refused.RetryAfter,
-				Err: fmt.Errorf("read %s's permission on %s: GitHub's rate limit, retry in %s: %w", login, repository.String(), refused.RetryAfter, err)}
+			wait := w.rateLimitWait(refused)
+			w.holdRateLimit(wait)
+			return false, &intake.RetryLater{After: wait,
+				Err: fmt.Errorf("read %s's permission on %s: GitHub's rate limit, retry in %s: %w", login, repository.String(), wait, err)}
 		case refused.Status == http.StatusNotFound:
 			w.log.Info("workflow: GitHub gives the review's author no write access to the repository",
 				"repo", repository.String(), "login", login, "status", refused.Status)
@@ -273,13 +288,22 @@ func (w *workflowRuntime) keepNoWriteAccess(key permissionKey) {
 	w.permissions[key] = now.Add(ttl)
 }
 
-// rateLimitLeft is how long GitHub's last rate limit still asks to be left alone, zero when none
-// stands. GitHub's documentation warns that calling on while a limit stands can get an integration
-// banned, so no read is made within it.
+// rateLimitLeft is how long GitHub's last rate limit still asks to be left alone, zero or less
+// when none stands. GitHub's documentation warns that calling on while a limit stands can get an
+// integration banned, so no read is made within it.
 func (w *workflowRuntime) rateLimitLeft() time.Duration {
 	w.permissionsMu.Lock()
 	defer w.permissionsMu.Unlock()
 	return time.Until(w.limitedUntil)
+}
+
+// rateLimitWait is the wait refused, GitHub's rate-limit refusal, asks for, read from its headers
+// at the runtime's clock (clockNow; githubrest.LimitHeaders.WaitAt), a minute where they name no
+// time. It is not refused.RetryAfter, which githubrest read at the host's clock when the answer
+// arrived: a reset epoch is waited for from the instant of the clock the runtime keeps.
+func (w *workflowRuntime) rateLimitWait(refused *githubrest.Answer) time.Duration {
+	wait, _ := refused.Limit.WaitAt(w.clockNow())
+	return wait
 }
 
 // holdRateLimit records that GitHub's rate limit stands for another after, keeping the later of

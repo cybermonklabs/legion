@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# The last step of ci.yaml's `ci-ok` job: it sets every other ci-ok check run on this head to the
+# The last step of `.github/workflows/ci.yaml#ci-ok` job but on the one run the hold step ends instead (a merge
+# group's first attempt whose verdict failed, where every ci-ok posted on the head is failure
+# already: ci-ok-hold.sh's header): it sets every other ci-ok check run on this head to the
 # conclusion that job just reached, so exactly one verdict stands at the end of every attempt.
 #
 # Why there can be another one at all. ci-ok-report.sh posts a failing ci-ok from the job whose
@@ -20,13 +22,11 @@
 # Why it is not every other ci-ok on the head. One of them can be another workflow run's own
 # ci-ok job check run: main-bypass-check.yaml starts this workflow with `gh workflow run ci.yaml
 # --ref main`, so that dispatched run's github.sha is main's tip, and the queue landed that tip
-# carrying its own merge group's green ci-ok. GitHub will not let this step rewrite it, which the
-# k28 probe of INFRA-1066 measured on 2026-11-06: an unfiltered copy of this step, run under
-# GITHUB_TOKEN against another run's completed ci-ok job check run (127883380092), was refused
-# three times with "Check run status and conclusions can only be updated internally by GitHub
-# Actions". So the rewrite is impossible rather than merely wrong, and what an unfiltered step
-# costs is the whole retry ladder against a call that cannot succeed, under this job's
-# timeout-minutes, and a warning saying a verdict stands that was never this step's to change.
+# carrying its own merge group's green ci-ok. GitHub owns that job check run's conclusion and
+# refuses a rewrite with "Check run status and conclusions can only be updated internally by
+# GitHub Actions". A known permanent refusal ends after one request, while an ordinary transient
+# failure can cost the whole ladder. Either leaves a warning about a verdict this step cannot
+# change.
 #
 # The external_id is what separates the two, by what wrote the check run rather than by what it
 # says, and post-check-run.sh's header gives its three shapes. This step PATCHes a
@@ -96,7 +96,7 @@ esac
 if ! runs=$(gh_read gh api --paginate \
   "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=ci-ok&filter=all&per_page=100" \
   --jq '.check_runs[] | "\(.id) \(.status) \(.conclusion) \(.external_id // "" | if . == "" then "-" else . end)"'); then
-  echo "::warning::GitHub refused this head's ci-ok check runs three times, so any ci-ok beside this job's own stands as it was; this job's own conclusion ($CONCLUSION) is this attempt's verdict"
+  echo "::warning::GitHub refused this head's ci-ok check runs at every attempt gh-read.sh made, so any ci-ok beside this job's own stands as it was; this job's own conclusion ($CONCLUSION) is this attempt's verdict"
   exit 0
 fi
 
@@ -114,6 +114,10 @@ jq -n --arg conclusion "$CONCLUSION" \
     output: {title: $title, summary: $summary}}' >"$body"
 
 reconciled=0
+# Duplicate rows keep their order and eligibility tests. Only an eligible PATCH refused with
+# status 77 records its ID in this action's process-local set. Successes and transient failures
+# do not.
+declare -A permanently_refused=()
 while read -r id status was marker; do
   [ -n "$id" ] || continue
   if [ "$id" = "$CHECK_RUN_ID" ]; then
@@ -135,11 +139,14 @@ while read -r id status was marker; do
       continue
       ;;
   esac
+  [ -z "${permanently_refused[$id]:-}" ] || continue
   if gh_read gh api --silent --method PATCH "repos/$GITHUB_REPOSITORY/check-runs/$id" --input "$body"; then
     echo "set ci-ok check run $id from $was to $CONCLUSION"
     reconciled=$((reconciled + 1))
   else
-    echo "::warning::GitHub refused the PATCH of ci-ok check run $id three times, so it stands at $was while this attempt's verdict is $CONCLUSION"
+    refused_status=$?
+    if [ "$refused_status" -eq 77 ]; then permanently_refused[$id]=yes; fi
+    echo "::warning::GitHub refused the PATCH of ci-ok check run $id at every attempt gh-read.sh made, so it stands at $was while this attempt's verdict is $CONCLUSION"
   fi
 done <<<"$runs"
 echo "ci-ok on $HEAD_SHA is $CONCLUSION; $reconciled other check run(s) of that name were set to it"

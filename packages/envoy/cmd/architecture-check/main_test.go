@@ -20,7 +20,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/testcheckout"
 )
+
+func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 // The bound refuses a set holding a note of notes.MaxFileSize + 1 bytes before any note is read,
 // so the note beside it, whose front matter holds an unknown key, is never parsed and its problem
@@ -243,13 +246,16 @@ const binaryLimit = 20 * time.Second
 
 // runBinary runs the built binary with args in the working directory dir, the test's own when
 // empty, and answers its exit status and output. A run past binaryLimit is killed and fails the
-// test.
+// test. The binary runs on one P (GOMAXPROCS=1): the parallel rows keep every run alive at once,
+// and a run left to size GOMAXPROCS to the host starts a thread for each P its collector's idle
+// mark workers take, about 80 on a 288-CPU host.
 func runBinary(t *testing.T, binary, dir string, args ...string) result {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), binaryLimit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOMAXPROCS=1")
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -291,14 +297,11 @@ func expectNoCommand(t *testing.T, stream, out string) {
 }
 
 // testdataDir is the absolute path of name under the notes package's testdata directory, the note
-// sets notes.ReadSet's own tests read.
+// sets notes.ReadSet's own tests read: the checkout's copy, since under Bazel each file of the
+// runfiles tree is a link, which ReadSet refuses.
 func testdataDir(t *testing.T, name string) string {
 	t.Helper()
-	dir, err := filepath.Abs(filepath.Join("..", "..", "internal", "dispatch", "architecture", "notes", "testdata", name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir
+	return testcheckout.In(t, filepath.Join("..", "..", "internal", "dispatch", "architecture", "notes", "testdata", name))
 }
 
 // writeFile writes content to path.

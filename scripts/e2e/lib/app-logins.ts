@@ -14,21 +14,23 @@
 //     <legion.yaml>, or with a --roles it does not know, it exits 2 with its usage. The API URL
 //     defaults to https://api.github.com, the one the daemon calls. An App whose id is not the
 //     configured app_id is refused, naming both ids, and so is an App without the write permission
-//     its role's work needs (roleWrites), which also refuses the two Apps swapped whole.
+//     its role's work needs (roleWrites). Two roles on one App are refused unless `github_apps`
+//     sets one_app_for_both_roles: true, as the daemon refuses them at boot.
 //
 // An App's credential is one of the two command fields, and exactly one of them, as the daemon
 // admits exactly one (internal/config, readGitHubApp):
-//   `token_command`, which lib/github-apps.sh writes for the implement role, is run as the daemon
-//     runs it (internal/appauth, runTokenCommand): `sh -c`, stdin closed, the environment less the
-//     NATS seed variables (internal/runtime, WithoutNATSSeeds) and less every inherited
-//     LEGION_GITHUB_ variable, with LEGION_GITHUB_OWNER and LEGION_GITHUB_READ_ONLY then set by
-//     this runner alone, as the daemon sets those two and drops what it inherited under them. The
-//     one difference, which is this proof's own ask rather than the daemon's shape: both are set
-//     empty here, where a daemon mint names the owner it is minting on, because AppLogin proves
-//     the release of every installation. So a command branching on `${LEGION_GITHUB_OWNER:+…}`
-//     takes the broad branch here and the owner's branch under the daemon.
-//     Its stdout is read as the secrets broker's release, whose first installation token is the
-//     one proved.
+//   `token_command`, which lib/github-apps.sh writes for the implement role (and for both roles on
+//     its proxy route, whose release holds an airlock placeholder in place of a token), is run as
+//     the daemon runs it (internal/appauth, runTokenCommand): `sh -c`, stdin closed, the
+//     environment less the NATS seed variables (internal/runtime, WithoutNATSSeeds) and less every
+//     inherited LEGION_GITHUB_ variable, with LEGION_GITHUB_OWNER and LEGION_GITHUB_READ_ONLY then
+//     set by this runner alone, as the daemon sets those two and drops what it inherited under
+//     them. The one difference, which is this proof's own ask rather than the daemon's shape: both
+//     are set empty here, where a daemon mint names the owner it is minting on, because AppLogin
+//     proves the release of every installation. So a command branching on
+//     `${LEGION_GITHUB_OWNER:+…}` takes the broad branch here and the owner's branch under the
+//     daemon. Its stdout is read as the secrets broker's release, whose first installation token
+//     is the one proved.
 //   `private_key_command`, which lib/github-apps.sh writes for the review role so that the daemon
 //     mints and renews that App's tokens out of its key by itself, as a reviewer pod does, is run
 //     as the daemon runs that one (internal/config, executePrivateKeyCommand): the same `sh -c`
@@ -50,11 +52,15 @@ export type AppRole = "implement" | "review";
 export type AppLogins = Partial<Record<AppRole, string>>;
 const appRoles: readonly AppRole[] = ["implement", "review"];
 /** The App permission each role's work cannot run without: the implement App pushes the issue's
- * branch, and the review App posts the tester's and architect's check runs. The implement App
- * holds `checks: read` alone, so the review role configured with it, the two swapped whole, is
- * refused here rather than hours later at the first check run. `GET /apps/<slug>` answers the
- * App's declared permissions, not one installation's granted set, so this catches a wrong App and
- * not an installation that has not accepted a permission the App has since asked for. */
+ * branch, and the review App posts the tester's and architect's check runs. An App that lacks its
+ * role's permission is refused here rather than hours later at the first push or check run.
+ * Legion's own two Apps each hold both at write (GitHub's `GET /apps/legion-implementer` answers
+ * `checks`, `contents`, `pull_requests` and `statuses` at write, and so does `GET
+ * /apps/legion-reviewer`), so this tells neither from the other, which the configured id does,
+ * and the implement App passes the review role's check where one App runs both roles
+ * (`one_app_for_both_roles`). `GET /apps/<slug>` answers the App's declared permissions, not one
+ * installation's granted set, so this catches a wrong App and not an installation that has not
+ * accepted a permission the App has since asked for. */
 const roleWrites: Record<AppRole, string> = { implement: "contents", review: "checks" };
 
 /** The credential fields an App of `github_apps` may configure, in the order a message names
@@ -141,8 +147,15 @@ const commandLimitMs = 35 * 60 * 1000;
  * synchronously, so a caller that is behind holds one write for as long as it stays behind, and
  * one 300,008-byte line relayed into a pipe whose reader slept eight seconds blocked for those
  * eight seconds. Every time the bound is made of — the exit, the blocked time, and each re-arm
- * of its timer — is read from performance.now(), the clock no step of the wall clock moves. */
-const drainLimitMs = 5000;
+ * of its timer — is read from performance.now(), the clock no step of the wall clock moves.
+ * APP_LOGINS_DRAIN_MS, a whole number of milliseconds from 1 to MAX_DRAIN_LIMIT_MS, sets another
+ * bound for one run. */
+const DEFAULT_DRAIN_LIMIT_MS = 5000;
+/** The longest bound APP_LOGINS_DRAIN_MS may set: the longest delay a timer takes, 2^31 - 1 ms. A
+ * longer one fires at once (Bun 1.4.4: a 2^31 ms setTimeout fired after 10 ms), so a longer
+ * bound would end every drain at the exit. */
+const MAX_DRAIN_LIMIT_MS = 2 ** 31 - 1;
+let drainLimitMs = DEFAULT_DRAIN_LIMIT_MS;
 /** The GitHub token forms, which a command's stderr may carry and no log or error may. */
 const tokenPattern = /(gh[opsur]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})/g;
 /** A GitHub account login: what a release may name an installation by (internal/appauth,
@@ -314,7 +327,7 @@ async function runCredentialCommand(
   })();
   // The command's own process may exit while a descendant that left its process group still
   // holds the pipes open, which the group kill cannot reach: the run holds the streams to
-  // drainLimitMs, measured as that constant defines it, and fails rather than wait on them past
+  // drainLimitMs, measured as its comment defines it, and fails rather than wait on them past
   // it. Only the blocks after the exit are given back, because the bound runs from the exit as
   // the continuation below reads it: a block that ended before that read is no part of the
   // bound, and one that is still running at the exit delays that read itself by the rest of it.
@@ -436,7 +449,10 @@ async function githubRead(
     });
     body = await response.text();
   } catch (error) {
-    throw new Error(`${read} failed: ${error instanceof Error ? error.message : String(error)}`);
+    // No answer at all, or none whole: the connection refused or reset, or the 30 s passed. Named
+    // as that, so a reader tells it from an answer GitHub gave and this run refused.
+    const cause = error instanceof Error ? error.message : String(error);
+    throw new Error(`${read}: GitHub did not answer (${cause})`);
   }
   const head = redactTokens(body.split(credential).join("<credential>")).slice(0, 300);
   if (!response.ok) throw new Error(`${read} answered ${response.status}: ${head}`);
@@ -617,21 +633,36 @@ export async function appLogin(
   return login;
 }
 
+/** Whether `github_apps` in the legion.yaml text `text` sets `one_app_for_both_roles: true`, the
+ * test deployment's setting under which one App runs both roles (internal/config,
+ * readGitHubApps). Only a YAML boolean true counts. */
+function oneAppForBothRoles(text: string): boolean {
+  return member(member(Bun.YAML.parse(text), "github_apps"), "one_app_for_both_roles") === true;
+}
+
 /** The bot logins of the Apps of `roles`, refusing a config whose two roles resolve to one App,
- * which the daemon refuses at boot too (internal/daemon, mintAtBoot). */
+ * which the daemon refuses at boot too (internal/daemon, appLoginsAtBoot), unless the config sets
+ * `one_app_for_both_roles: true`, under which the daemon takes that one login for both roles. */
 export async function appLogins(
   configPath: string,
   api: string,
   roles: readonly AppRole[] = appRoles
 ): Promise<AppLogins> {
-  const sources = appCredentialSources(await Bun.file(configPath).text(), roles);
+  const text = await Bun.file(configPath).text();
+  const sources = appCredentialSources(text, roles);
   const logins: AppLogins = {};
   for (const role of roles) {
     const source = sources[role];
     if (source !== undefined) logins[role] = await appLogin(role, source, api);
   }
-  if (logins.implement !== undefined && logins.implement === logins.review) {
-    throw new Error(`both github_apps roles are the App ${logins.review}: the workflow needs two`);
+  if (
+    logins.implement !== undefined &&
+    logins.implement === logins.review &&
+    !oneAppForBothRoles(text)
+  ) {
+    throw new Error(
+      `both github_apps roles are the App ${logins.review}: the workflow needs two, unless github_apps.one_app_for_both_roles is true`
+    );
   }
   return logins;
 }
@@ -658,6 +689,19 @@ if (import.meta.main) {
       "usage: bun scripts/e2e/lib/app-logins.ts [--roles <role>[,<role>]] <legion.yaml> [<GitHub API URL>]\n"
     );
     process.exit(2);
+  }
+  const drain = process.env.APP_LOGINS_DRAIN_MS;
+  if (drain !== undefined) {
+    // The spelling first, so that a digit string too long for a number is refused by its text
+    // rather than read as Infinity or a rounded value.
+    if (!/^[1-9][0-9]{0,9}$/.test(drain) || Number(drain) > MAX_DRAIN_LIMIT_MS) {
+      writeAll(
+        2,
+        `app-logins: APP_LOGINS_DRAIN_MS is '${drain}', not a whole number of milliseconds from 1 to ${MAX_DRAIN_LIMIT_MS}\n`
+      );
+      process.exit(2);
+    }
+    drainLimitMs = Number(drain);
   }
   // Exit explicitly: a stream reader a token command's escaped descendant still feeds would keep
   // the event loop, and so the run, alive past the drain bound.

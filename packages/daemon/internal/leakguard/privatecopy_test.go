@@ -8,30 +8,37 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 	"unsafe"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
 
 // The stand-in check of these rows is a launcher and a program, as the real check is: the launcher
 // runs the program beside itself, found as the real launcher finds it (`readlink -f "$0"`), and the
-// program is a shell script under the real program's name. swapLauncher first waits, at most 10 s,
-// for the file SWAP_GO names, when one is named: that is the word of the writer that replaces the
-// program (swapper), which makes the race that writer wins at once on the real check — whose
-// launcher starts python before python reads its program — a certain one here, so a row counts
-// writes and never timing.
-const swapLauncher = `#!/bin/sh
-i=0
-while [ -n "${SWAP_GO:-}" ] && [ ! -e "$SWAP_GO" ] && [ "$i" -lt 1000 ]; do sleep 0.01; i=$((i+1)); done
+// program is a shell script under the real program's name. swapLauncher waits for the file SWAP_GO
+// names, when one is named: that is the word of the writer that replaces the program (swapper),
+// which makes the race that writer wins at once on the real check — whose launcher starts python
+// before python reads its program — a certain one here, so a row counts writes and never timing.
+// The generated launcher checks the Go test binary's explicit PID while waiting, so owner death
+// ends it without running the program when the marker never arrives.
+func swapLauncher() string {
+	return `#!/bin/sh
+while [ -n "${SWAP_GO:-}" ] && [ ! -e "$SWAP_GO" ]; do
+  kill -0 ` + strconv.Itoa(os.Getpid()) + ` 2>/dev/null || exit 1
+  sleep 0.01
+done
 exec /bin/sh "$(dirname "$(readlink -f "$0")")/public_leak_check.py" "$@"
 `
+}
 
 // swapRefuses is the deployment's program: it refuses every write, as the real check refuses a
 // write that names a credential. swapClears is the writer's own, which clears every write and
@@ -57,7 +64,7 @@ func swapInstall(t *testing.T, launcher, program string) (string, string) {
 		"README.md":           "# the check's readme\n",
 		"must-pass-lines.txt": "a line the self-test must pass\n",
 	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+		if err := testexec.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -71,15 +78,12 @@ func swapInstall(t *testing.T, launcher, program string) (string, string) {
 
 // swapPlace puts body at dir/name the way a writer replaces a file another process may be reading:
 // a new file beside it, renamed over it.
-func swapPlace(t *testing.T, dir, name, body string) {
+func swapPlace(dir, name, body string) error {
 	next := filepath.Join(dir, ".next")
-	if err := os.WriteFile(next, []byte(body), 0o755); err != nil {
-		t.Error(err)
-		return
+	if err := testexec.WriteFile(next, []byte(body), 0o755); err != nil {
+		return err
 	}
-	if err := os.Rename(next, filepath.Join(dir, name)); err != nil {
-		t.Error(err)
-	}
+	return os.Rename(next, filepath.Join(dir, name))
 }
 
 // watchInstall is an inotify descriptor watching dir for every close of a file read there, in
@@ -97,17 +101,15 @@ func watchInstall(t *testing.T, dir string) int {
 	return fd
 }
 
-// swapper is that writer, reading the watch fd holds of the install dir. Once armed, the moment a
-// reader has closed README.md and then must-pass-lines.txt — the last two files of the manifest,
-// in the order the guard reads them, so the guard's digest of the install has just held — it
-// renames its own program over public_leak_check.py, makes the file go names, counts the swap and
-// disarms. The row restores the deployment's program and removes go before it arms the next round.
-func swapper(t *testing.T, ctx context.Context, fd int, dir, evil, goFile string, armed *atomic.Bool, swaps *atomic.Int64) {
+// readInotifyNames reads the watch fd holds until ctx ends or each answers false, handing each
+// the name in each event in the order the kernel queued them. A read that finds no event yet
+// (EAGAIN, the descriptor being non-blocking) or that a signal interrupted (EINTR) is asked
+// again; any other failure is the test's error and ends the read.
+func readInotifyNames(t *testing.T, ctx context.Context, fd int, each func(name string) bool) {
 	buf := make([]byte, 64<<10)
-	prev := ""
 	for ctx.Err() == nil {
 		n, err := unix.Read(fd, buf)
-		if errors.Is(err, unix.EAGAIN) {
+		if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR) {
 			time.Sleep(50 * time.Microsecond)
 			continue
 		}
@@ -119,17 +121,36 @@ func swapper(t *testing.T, ctx context.Context, fd int, dir, evil, goFile string
 			event := (*unix.InotifyEvent)(unsafe.Pointer(&buf[off]))
 			raw := buf[off+unix.SizeofInotifyEvent : off+unix.SizeofInotifyEvent+int(event.Len)]
 			off += unix.SizeofInotifyEvent + int(event.Len)
-			name := strings.TrimRight(string(raw), "\x00")
-			if name == "must-pass-lines.txt" && prev == "README.md" && armed.CompareAndSwap(true, false) {
-				swapPlace(t, dir, checkProgram, evil)
-				if err := os.WriteFile(goFile, nil, 0o600); err != nil {
-					t.Error(err)
-				}
-				swaps.Add(1)
+			if !each(strings.TrimRight(string(raw), "\x00")) {
+				return
 			}
-			prev = name
 		}
 	}
+}
+
+// swapper is that writer, reading the watch fd holds of the install dir (readInotifyNames). Once armed,
+// the moment a reader has closed README.md and then must-pass-lines.txt — the last two files of the
+// manifest, in the order the guard reads them, so the guard's digest of the install has just held
+// — it disarms, renames its own program over public_leak_check.py, counts the swap, then makes
+// the file goFile names. That marker means replacement and accounting are complete. The row restores
+// the deployment's program and removes goFile before it arms the next round.
+func swapper(t *testing.T, ctx context.Context, fd int, dir, evil, goFile string, armed *atomic.Bool, swaps *atomic.Int64) {
+	prev := ""
+	readInotifyNames(t, ctx, fd, func(name string) bool {
+		if name == "must-pass-lines.txt" && prev == "README.md" && armed.CompareAndSwap(true, false) {
+			if err := swapPlace(dir, checkProgram, evil); err != nil {
+				t.Error(err)
+				return false
+			}
+			swaps.Add(1)
+			if err := os.WriteFile(goFile, nil, 0o600); err != nil {
+				t.Error(err)
+				return false
+			}
+		}
+		prev = name
+		return true
+	})
 }
 
 // A writer of the shared install replaces public_leak_check.py the moment the guard's manifest
@@ -143,41 +164,55 @@ func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
 	const rounds = 10
 	for _, shape := range []struct {
 		name  string
-		write func(t *testing.T, g *Guard) error
+		write func(t *testing.T, ctx context.Context, g *Guard) error
 	}{
-		{"a text", func(t *testing.T, g *Guard) error {
-			return g.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
+		{"a text", func(t *testing.T, ctx context.Context, g *Guard) error {
+			return g.Text(ctx, TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
 		}},
-		{"a push", func(t *testing.T, g *Guard) error {
-			return g.Push(bound(t), PushRequest{Dir: t.TempDir(), Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
+		{"a push", func(t *testing.T, ctx context.Context, g *Guard) error {
+			return g.Push(ctx, PushRequest{Dir: t.TempDir(), Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
 				Updates: []Update{{LocalRef: "refs/heads/x", LocalSHA: strings.Repeat("1", 40), RemoteRef: "refs/heads/x", RemoteSHA: noSHA}}})
 		}},
-		{"a gh call", func(t *testing.T, g *Guard) error {
-			_, err := g.GhCall(bound(t), GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}, Repo: "invented-org/invented-repo", Files: []GhFile{}})
+		{"a gh call", func(t *testing.T, ctx context.Context, g *Guard) error {
+			_, err := g.GhCall(ctx, GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}, Repo: "invented-org/invented-repo", Sent: &GhSent{}})
 			return err
 		}},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
-			check, digest := swapInstall(t, swapLauncher, swapRefuses)
+			check, digest := swapInstall(t, swapLauncher(), swapRefuses)
 			dir := filepath.Dir(check)
 			marks := t.TempDir()
 			goFile, ranFile := filepath.Join(marks, "go"), filepath.Join(marks, "ran")
 			env := append(fixtureenv.Isolated(t.TempDir()), CheckVar+"="+check, CheckerVar+"="+digest, "SWAP_GO="+goFile, "SWAP_RAN="+ranFile)
 			// Private, so a write the check clears is cleared whole: no rule pass, and no git read
 			// of a push's commits, stands between the check's answer and the call's.
-			guard := func() *Guard { return New(Options{Visibility: answers(Private, nil), Env: env}) }
+			guard := func() *Guard {
+				return New(Options{Visibility: answers(Private, nil), RoleState: t.TempDir(), Env: env})
+			}
 
 			fd := watchInstall(t, dir)
-			ctx, stop := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(testwait.Context(t))
 			var armed atomic.Bool
 			var swaps atomic.Int64
 			done := make(chan struct{})
-			go func() { defer close(done); swapper(t, ctx, fd, dir, swapClears, goFile, &armed, &swaps) }()
+			// Each guarded call runs under ctx, which the swapper's end cancels: a swapper that ends
+			// early, on an error before it makes goFile, ends the call whose stand-in waits for it.
+			go func() {
+				defer close(done)
+				defer cancel()
+				swapper(t, ctx, fd, dir, swapClears, goFile, &armed, &swaps)
+			}()
+			stop := func() {
+				cancel()
+				<-done
+			}
+			// Join before watchInstall closes the descriptor or earlier cleanups remove the fixtures.
+			t.Cleanup(stop)
 
 			cleared, refused, other := 0, 0, []string{}
 			for round := range rounds {
 				armed.Store(true)
-				err := shape.write(t, guard())
+				err := shape.write(t, ctx, guard())
 				var refusal *Refusal
 				switch {
 				case err == nil:
@@ -189,16 +224,16 @@ func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
 				}
 				if swaps.Load() != int64(round+1) {
 					stop()
-					<-done
 					t.Fatalf("round %d: the writer swapped %d times in %d rounds, so this row proves nothing (inotify saw no read of the install)", round, swaps.Load(), round+1)
 				}
-				swapPlace(t, dir, checkProgram, swapRefuses)
+				if err := swapPlace(dir, checkProgram, swapRefuses); err != nil {
+					t.Fatal(err)
+				}
 				if err := os.Remove(goFile); err != nil {
 					t.Fatal(err)
 				}
 			}
 			stop()
-			<-done
 			ran, _ := os.ReadFile(ranFile)
 			t.Logf("%s: %d rounds, %d swaps: %d cleared, %d refused, %d other %q; the writer's program ran %d times",
 				shape.name, rounds, swaps.Load(), cleared, refused, len(other), other, strings.Count(string(ran), "ran"))
@@ -223,12 +258,12 @@ func TestAReadIsProvenByTheProgramTheDigestCovered(t *testing.T) {
 	env := append(fixtureenv.Isolated(t.TempDir()), CheckVar+"="+check, CheckerVar+"="+digest, "SWAP_INSTALL="+filepath.Dir(check))
 	var asked []string
 	guard := New(Options{Visibility: answers(Public, &asked), Env: env})
-	answer, err := guard.GhCall(bound(t), GhRequest{Args: []string{"search", "code", "x"}, Repo: "invented-org/invented-repo", Files: []GhFile{},
+	answer, err := guard.GhCall(bound(t), GhRequest{Args: []string{"search", "code", "x"}, Repo: "invented-org/invented-repo", Sent: &GhSent{},
 		WritesNothing: true, ProvenCheck: hexSHA256(program)})
 	if now, _ := os.ReadFile(filepath.Join(filepath.Dir(check), checkProgram)); string(now) == program {
 		t.Fatalf("the launcher did not rewrite the install's program, so this row proves nothing")
 	}
-	if err != nil || !answer.CheckedOnly || len(asked) != 0 {
+	if err != nil || answer.Read != GhReadCheckedOnly || len(asked) != 0 {
 		t.Fatalf("GhCall = %+v, %v, visibility asked of %q; want the read cleared by the check alone, proven by the program the digest covered", answer, err, asked)
 	}
 }
@@ -326,13 +361,13 @@ func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
 		{"a push the check refuses", refuses, push, func(t *testing.T, err error) { refusal(t, err) }, 1},
 		{"a gh call the check asks twice", leakguardtest.Reading(0, ""), func(t *testing.T, g *Guard) error {
 			_, err := g.GhCall(bound(t), GhRequest{Args: []string{"pr", "comment", "1", "--body-file", "-"}, Stdin: strings.NewReader("a body\n"),
-				Repo: "invented-org/invented-repo", Files: []GhFile{}})
+				Repo: "invented-org/invented-repo", Sent: &GhSent{}})
 			return err
 		}, cleared, 2},
 	}
 	guard := func(t *testing.T, check, record string, extra ...string) *Guard {
 		env := append(fixtureenv.Isolated(t.TempDir()), CheckVar+"="+check, "LEAK_CHECK_RECORD="+record, "TMPDIR="+tmpdir)
-		return New(Options{Visibility: answers(Private, nil), Env: append(env, extra...)})
+		return New(Options{Visibility: answers(Private, nil), RoleState: t.TempDir(), Env: append(env, extra...)})
 	}
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
@@ -385,47 +420,113 @@ func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
 	})
 }
 
+// A caller that is no role names the directory the copy is made under (Options.PrivateCopyBase),
+// and a guard under a deployment's digest makes its copy there and runs the check, though the
+// role's private directory is there and cannot be written: the daemon's own container, run from
+// the worker image, holds that directory root-owned and empty, with nothing bound over it. The
+// package's constant cannot be pointed elsewhere, so the row stands for it by setting the guard's
+// own privateBase and privateFallback, which New fills from the constant, to a 0555 directory of
+// its own after New; with no Options.PrivateCopyBase the same guard is refused for the copy it
+// cannot make.
+func TestACallersPrivateCopyBaseIsWhereTheCopyIsMade(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes a 0555 directory, so it cannot stand for one the daemon's user cannot write")
+	}
+	unwritable := filepath.Join(t.TempDir(), "private")
+	if err := os.Mkdir(unwritable, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(unwritable, 0o755) })
+	text := func(g *Guard) error {
+		return g.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
+	}
+	guard := func(t *testing.T, check, digest, record, base string) *Guard {
+		env := append(fixtureenv.Isolated(t.TempDir()), CheckVar+"="+check, CheckerVar+"="+digest, "LEAK_CHECK_RECORD="+record)
+		g := New(Options{Visibility: answers(Private, nil), Env: env, PrivateCopyBase: base})
+		if base == "" {
+			g.privateBase, g.privateFallback = unwritable, unwritable
+		}
+		return g
+	}
+
+	t.Run("the caller's directory", func(t *testing.T) {
+		mine := t.TempDir()
+		if err := os.Chmod(mine, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		check, digest := swapInstall(t, recordingLauncher, passes)
+		record := filepath.Join(t.TempDir(), "record")
+		g := guard(t, check, digest, record, mine)
+		if g.privateBase != mine || g.privateFallback != mine {
+			t.Fatalf("New made the copy's base %s and its fallback %s, want %s for both", g.privateBase, g.privateFallback, mine)
+		}
+		if err := text(g); err != nil {
+			t.Fatalf("the write under the caller's directory = %v, want it cleared", err)
+		}
+		ran := readRunRecord(t, record)
+		resolved, err := filepath.EvalSymlinks(mine)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ran.from) != 1 || filepath.Dir(ran.from[0]) != resolved {
+			t.Fatalf("the check ran from %q, want once from a copy under %s", ran.from, resolved)
+		}
+	})
+	t.Run("no directory of the caller's", func(t *testing.T) {
+		check, digest := swapInstall(t, recordingLauncher, passes)
+		record := filepath.Join(t.TempDir(), "record")
+		failed := setupFailure(t, text(guard(t, check, digest, record, "")))
+		if !strings.Contains(failed.Error(), "could not be copied where only this role can reach it") || !strings.Contains(failed.Error(), unwritable) {
+			t.Fatalf("the write with no directory of the caller's = %q, want the copy under %s refused", failed.Error(), unwritable)
+		}
+		if _, err := os.Stat(record); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("the check ran with no copy made (%v)", err)
+		}
+	})
+}
+
 // A private copy that fails removes the directory it made as sharedRun.remove removes the copy
 // (rolefile.RemoveTree): without a plain open of the directory's parent, which would wait on a fifo
 // there until a writer came. os.RemoveAll makes that open whenever it cannot unlink its path
 // outright. In a pod the parent is the role's private directory, a mount point nothing can rename,
-// so this row's parent is a directory of its own, swapped for a fifo once the copy has made its
-// directory and before it writes the first file: that write then fails (ENOTDIR), and the removal
-// meets the fifo. writeCopyFile holds syscall.ForkLock for reading while it writes, so the row
-// holds it for writing until the swap is made, which is only how the row times the swap.
+// so this row's parent is a directory of its own, swapped for a fifo after the copy's directory is
+// chmodded and before it writes the first file (beforeTheFirstWrite). The chmod is not protected
+// by ForkLock, so the test watches for it before replacing the parent; then the write fails
+// (ENOTDIR), and the removal meets the fifo.
 func TestAFailedPrivateCopyAnswersAParentSwappedForAFifo(t *testing.T) {
 	root := t.TempDir()
 	base, out := filepath.Join(root, "private"), filepath.Join(root, "out")
 	if err := os.Mkdir(base, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	held := heldCheck{files: map[string][]byte{}}
-	for _, name := range ManifestFiles {
-		held.files[name] = []byte("the copy of " + name + "\n")
+	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		t.Fatal(err)
 	}
-	swapped := make(chan error, 1)
-	syscall.ForkLock.Lock()
-	go func() {
-		defer syscall.ForkLock.Unlock()
-		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-			if made, _ := filepath.Glob(filepath.Join(base, "leak-check-*")); len(made) != 0 {
-				if err := os.Rename(base, out); err != nil {
-					swapped <- err
-					return
-				}
-				swapped <- unix.Mkfifo(base, 0o600)
-				return
-			}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	if _, err := unix.InotifyAddWatch(fd, base, unix.IN_ATTRIB); err != nil {
+		t.Fatal(err)
+	}
+	held := aHeldCheck()
+	err = beforeTheFirstWrite(t, filepath.Join(base, "leak-check-*"), func(dir string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		chmodded := false
+		readInotifyNames(t, ctx, fd, func(name string) bool {
+			chmodded = name == filepath.Base(dir)
+			return !chmodded
+		})
+		if !chmodded {
+			return base, errors.New("the private copy directory was not chmodded")
 		}
-		swapped <- errors.New("the copy made no directory within 10s")
-	}()
-	err := returnsWithoutAWriter(t, base, "the failed private copy", func() error {
+		if err := os.Rename(base, out); err != nil {
+			return base, err
+		}
+		return base, unix.Mkfifo(base, 0o600)
+	}, "the failed private copy with "+base+" swapped for a fifo", func() error {
 		_, err := held.privateCopy(base, base)
 		return err
 	})
-	if swap := <-swapped; swap != nil {
-		t.Fatalf("the swap: %v", swap)
-	}
 	if !errors.Is(err, unix.ENOTDIR) {
 		t.Errorf("the private copy answered %v, want its first file refused once the parent is no directory (ENOTDIR)", err)
 	}

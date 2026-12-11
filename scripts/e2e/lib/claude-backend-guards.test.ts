@@ -1,9 +1,10 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
+import { hostGate, hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { ownGroup } from "./own-group";
+import { rowWaits } from "./row-waits";
 import { scriptFunctions } from "./script-functions";
 
 // The Claude Code backend proof's process guards (claude-backend-tmux.sh), taken from the script by
@@ -29,13 +30,12 @@ const guards = [
 const dir = temporaryDirectory("claude-backend-guards-test");
 // The stand-in processes are copies of two real programs, and sh runs one wrapper, so a host
 // without any of the three has nothing to start and every row here is skipped, as on a host without
-// perl, which starts every harness in a group of its own (ownGroup, lib/own-group.ts).
+// perl, which starts every harness in a group of its own (ownGroup, lib/own-group.ts), or mkfifo,
+// which holds each pre-exec stage in the chain row until its refusal has been observed.
 // The gate is given every name: it walks each one and names the missing ones in its warning.
 // `found` is the run's own walk, whose real binaries the stand-ins below are copies of.
 const found = new Map(["bash", "sleep", "sh"].map((name) => [name, hostTool(name)] as const));
-const skip = skipWithout("bash", "sleep", "sh", "perl");
-// Only the unreadable-environment case needs an interpreter.
-const withoutPython = skipWithout("python3");
+const host = hostGate({ programs: ["bash", "sleep", "sh", "perl", "mkfifo"] });
 function tool(name: string): string {
   const path = found.get(name) ?? null;
   if (path === null) throw new Error(`${name} is not on PATH`);
@@ -45,17 +45,17 @@ function tool(name: string): string {
 // with `claude-bridge` as its first argument: bash runs the script of that name from its working
 // directory, which starts its second argument as its child and waits on it, as the bridge waits on
 // Claude Code, under the name CLAUDE_ARGV0 gives it when that is set (`exec -a`, as a wrapper or
-// another argv[0] gives the real Claude Code), or after holding its own fork a second when
-// CLAUDE_FORK_HOLD is set, as the real bridge's child is the bridge until it execs. `pane-shim` runs
-// the rest of its arguments, after its `--`, as its child, as a pane's `legion worker-shim` runs the
-// bridge.
+// another argv[0] gives the real Claude Code), or after announcing and holding its own fork at the
+// FIFO pair CLAUDE_STAGE_HOLD names, as the real bridge's child is the bridge until it execs.
+// `pane-shim` runs the rest of its arguments, after its `--`, as its child, as a pane's
+// `legion worker-shim` runs the bridge.
 const work = join(dir, "work");
 // The run's claude is a copy of sleep, under a directory whose name holds a space. Beside it: a
 // chain of two wrapper scripts, as a devbox's dotfiles shim is one, the first run by bash and the
-// second by sh, each running two seconds as only itself before it execs the next, the last a copy
-// of sleep elsewhere; a Claude Code that is a copy of bash, which runs the cwd's script `600` (the
-// bridge hands it that argument) and so runs an Oh My Pi tool below itself; and that Oh My Pi, a
-// copy of sleep.
+// second by sh, each holding at CLAUDE_STAGE_HOLD before it execs the next, the last a
+// copy of sleep elsewhere; a Claude Code that is a copy of bash, which runs the cwd's script `600`
+// (the bridge hands it that argument) and so runs an Oh My Pi tool below itself; and that Oh My Pi,
+// a copy of sleep.
 const claudeDir = join(dir, "bin with space");
 const claude = join(claudeDir, "claude");
 const wrapper = join(claudeDir, "claude-wrapper");
@@ -64,8 +64,10 @@ const wrapped = join(dir, "real", "claude");
 const claudeWithTool = join(claudeDir, "claude-with-tool");
 const ompTool = join(dir, "real", "omp");
 const cwd = join(dir, "cwd");
+const holdAt = (stage: string, pidExpression: string) =>
+  `printf "${stage} %s\\n" "${pidExpression}" >"$CLAUDE_STAGE_HOLD/arrived"; IFS= read -r _ <"$CLAUDE_STAGE_HOLD/release"; `;
 beforeAll(() => {
-  if (skip) return;
+  if (host.missing) return;
   mkdirSync(work);
   copyFileSync(tool("bash"), join(work, "legion"));
   mkdirSync(claudeDir);
@@ -74,17 +76,25 @@ beforeAll(() => {
   copyFileSync(tool("sleep"), wrapped);
   copyFileSync(tool("sleep"), ompTool);
   copyFileSync(tool("bash"), claudeWithTool);
-  writeFileSync(wrapper, `#!${tool("bash")}\nsleep 2\nexec ${JSON.stringify(wrapper2)} "$@"\n`, {
-    mode: 0o755,
-  });
-  writeFileSync(wrapper2, `#!${tool("sh")}\nsleep 2\nexec ${JSON.stringify(wrapped)} "$@"\n`, {
-    mode: 0o755,
-  });
+  writeFileSync(
+    wrapper,
+    `#!${tool("bash")}\n` +
+      `${holdAt("wrapper1", "$$")}\n` +
+      `exec ${JSON.stringify(wrapper2)} "$@"\n`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    wrapper2,
+    `#!${tool("sh")}\n` +
+      `${holdAt("wrapper2", "$$")}\n` +
+      `exec ${JSON.stringify(wrapped)} "$@"\n`,
+    { mode: 0o755 }
+  );
   mkdirSync(cwd);
   writeFileSync(join(cwd, "worker-shim"), '"$2" 600\n:\n');
   writeFileSync(
     join(cwd, "claude-bridge"),
-    'if [ -n "$CLAUDE_FORK_HOLD" ]; then (sleep 1; exec "$2" 600)\n' +
+    `if [ -n "$CLAUDE_STAGE_HOLD" ]; then (${holdAt("fork", "$BASHPID")}exec "$2" 600)\n` +
       'elif [ -n "$CLAUDE_ARGV0" ]; then (exec -a "$CLAUDE_ARGV0" "$2" 600)\n' +
       'else "$2" 600; fi\n:\n'
   );
@@ -99,59 +109,69 @@ beforeAll(() => {
 // carries its parent's command line until it execs, and a guard asked about it then answers for the
 // parent. Every process spawn started goes, with everything below it, when BODY ends (stop_tree,
 // lib/process-tree.sh, which signals a process only while its parent is the one it was started
-// under).
+// under). Each wait of BODY ends on its event, and gives up at until_true_deadline, the end of the
+// row's waits (lib/row-waits.ts): how soon a process the row started runs its program is a loaded
+// host's.
 function run(body: string, vars: Record<string, string> = {}) {
   const prelude = `set -Eeuo pipefail
 root=${JSON.stringify(root)} evidence=$SCRATCH timeout_hook=
 note() { :; }
 fail() { echo "fail: $*" >&2; exit 1; }
 . ${JSON.stringify(rig)}
+until_true_deadline=$((SECONDS + ${waits.secondsLeft()}))
 ${guards}
 work=$WORK claude_bin=$CLAUDE claude_exe=$(realpath -e -- "$CLAUDE") port_dispatch=1 port_listener=2 port_nats=3 state=/rig
 scratch=$(mktemp -d "$SCRATCH/run.XXXXXX")
 started=()
 # The shell's own notice of each job the trap stops goes nowhere: it is no output of a row.
 trap '{ for p in \${started[@]+"\${started[@]}"}; do stop_tree "$p"; done; } 2>/dev/null' EXIT
+# args_laid_out PID holds once PID's command line reads: the kernel names an exec's program
+# (/proc/<pid>/exe) before it lays out that program's arguments, and /proc/<pid>/cmdline reads
+# nothing until then.
+args_laid_out() { local -a words; process_args "$1" words; }
 spawn() {
   "$@" </dev/null >/dev/null 2>&1 &
   pid=$!
   started+=("$pid")
 }
 await_child() {
-  local want seen= i
+  local want seen=
   want=$(realpath -e -- "$1")
   child=
-  for i in $(seq 1 200); do
+  while :; do
     child=$(cat "/proc/$pid/task/$pid/children" 2>/dev/null) || true
     child=\${child%% *}
     if [ -n "$child" ]; then
       seen=$(readlink "/proc/$child/exe" 2>/dev/null) || seen=
       [ "$seen" != "$want" ] || break
     fi
+    [ "$SECONDS" -lt "$until_true_deadline" ] || break
     sleep 0.05
   done
   [ -z "$child" ] || started+=("$child")
   [ -n "$child" ] && [ "$seen" = "$want" ] ||
-    { echo "no child of $pid running $want within 10 s (child \${child:-none}, running \${seen:-nothing})" >&2; exit 1; }
+    { echo "no child of $pid running $want by the end of the row's waits (child \${child:-none}, running \${seen:-nothing})" >&2; exit 1; }
 }
-# await_below EXE sets below to the process anywhere below pid that runs EXE once one does, read
-# through every process's children and the kernel's record of what each runs, never a name.
+# await_below EXE sets below to the process anywhere below pid that runs EXE, once one does and its
+# command line, which the rows read, is laid out (args_laid_out); read through every process's
+# children and the kernel's record of what each runs, never a name.
 await_below() {
-  local want i p queue
+  local want p queue
   want=$(realpath -e -- "$1")
   below=
-  for i in $(seq 1 200); do
+  while :; do
     queue=("$pid")
     while [ "\${#queue[@]}" -gt 0 ] && [ -z "$below" ]; do
       for p in $(cat /proc/"\${queue[0]}"/task/*/children 2>/dev/null || :); do
-        if [ "$(readlink "/proc/$p/exe" 2>/dev/null || :)" = "$want" ]; then below=$p; else queue+=("$p"); fi
+        if [ "$(readlink "/proc/$p/exe" 2>/dev/null || :)" = "$want" ] && args_laid_out "$p"; then below=$p; else queue+=("$p"); fi
       done
       queue=("\${queue[@]:1}")
     done
     [ -z "$below" ] || return 0
+    [ "$SECONDS" -lt "$until_true_deadline" ] || break
     sleep 0.05
   done
-  echo "no process below $pid running $want within 10 s" >&2
+  echo "no process below $pid running $want by the end of the row's waits" >&2
   exit 1
 }
 `;
@@ -166,8 +186,9 @@ await_below() {
 }
 
 const slow = 60_000;
+const waits = rowWaits(slow);
 
-describe.skipIf(skip)("bridged", () => {
+host.describe("bridged", () => {
   test(
     "accepts the run's legion claude-bridge -- <claude> every time, with a pane-sized multi-line argument",
     () => {
@@ -220,7 +241,7 @@ if bridged "$child"; then echo "other claude: accepted"; else echo "other claude
   );
 });
 
-describe.skipIf(skip)("claude_pid", () => {
+host.describe("claude_pid", () => {
   // A pane stand-in: bash for the pane's own `sh -c`, the run's legion running pane-shim for its
   // `legion worker-shim`, and the run's legion running claude-bridge, whose one child is the run's
   // claude.
@@ -252,31 +273,71 @@ printf 'argv[0] %s\\n' "$(tr '\\0' '\\n' <"/proc/$below/cmdline" | sed -n 1p)"`;
   test(
     "answers no process until the bridge's child runs Claude Code itself, past the bridge's fork and a chain of two wrapper scripts",
     () => {
-      // Each poll before the last exec must answer nothing: the child is first the bridge's own fork,
-      // then the first wrapper's bash, then the second wrapper's sh, and none of them is Claude Code.
-      const r = run(`export CLAUDE_FORK_HOLD=1
+      // Each pre-exec stage announces its arrival and blocks on a FIFO until claude_pid has been
+      // observed refusing that exact process: first the bridge's own fork, then the first
+      // wrapper's bash, then the second wrapper's sh, before the final exec runs Claude Code.
+      const r = run(`hold=$scratch/hold
+mkdir -p "$hold"
+mkfifo "$hold/arrived" "$hold/release"
+exec {arrived_fd}<>"$hold/arrived"
+exec {release_fd}<>"$hold/release"
+export CLAUDE_STAGE_HOLD=$hold
 claude_bin=${JSON.stringify(wrapper)} claude_exe=$(realpath -e -- ${JSON.stringify(wrapped)})
 spawn bash -c '"$@"; :' pane "$work/legion" pane-shim -- "$work/legion" claude-bridge -- "$claude_bin"
-: >"$scratch/stages"
+chain_pid=
+hold_stage() {
+  local want_stage=$1 label=$2 want_exe=$3 left got_stage got_pid exe answer
+  left=$((until_true_deadline - SECONDS))
+  [ "$left" -gt 0 ] || { echo "timed out before $label arrived" >&2; exit 1; }
+  if ! IFS=' ' read -r -t "$left" -u "$arrived_fd" got_stage got_pid; then
+    echo "timed out waiting for $label to arrive" >&2
+    exit 1
+  fi
+  [ "$got_stage" = "$want_stage" ] || { echo "expected stage $want_stage, got $got_stage (pid $got_pid)" >&2; exit 1; }
+  if [ -z "$chain_pid" ]; then
+    chain_pid=$got_pid
+  elif [ "$got_pid" != "$chain_pid" ]; then
+    echo "$label ran as pid $got_pid, expected chain pid $chain_pid" >&2
+    exit 1
+  fi
+  exe=$(readlink "/proc/$got_pid/exe" 2>/dev/null || echo nothing)
+  [ "$exe" = "$want_exe" ] || { echo "$label (pid $got_pid) ran $exe, expected $want_exe" >&2; exit 1; }
+  if answer=$(claude_pid "$pid"); then
+    echo "accepted while it was $label: $answer running $(readlink "/proc/$answer/exe" 2>/dev/null || echo nothing)"
+  else
+    case $answer in
+      "the child $got_pid of the bridge "*" does not run Claude Code yet: it runs $want_exe")
+        echo "refused while it was $label"
+        ;;
+      *)
+        echo "unexpected refusal while it was $label: $answer"
+        ;;
+    esac
+  fi
+  printf 'go\\n' >&"$release_fd"
+}
+hold_stage fork "the bridge's fork" "$(realpath -e -- "$work/legion")"
+hold_stage wrapper1 "the first wrapper" "$(realpath -e -- ${JSON.stringify(tool("bash"))})"
+hold_stage wrapper2 "the second wrapper" "$(realpath -e -- ${JSON.stringify(tool("sh"))})"
 found=
-SECONDS=0
-while [ "$SECONDS" -lt 60 ]; do
+while :; do
   if found=$(claude_pid "$pid"); then break; fi
-  case $found in *"does not run Claude Code yet: it runs "*) printf '%s\\n' "\${found##*it runs }" >>"$scratch/stages" ;; esac
   found=
+  [ "$SECONDS" -lt "$until_true_deadline" ] || break
   sleep 0.02
 done
-[ -n "$found" ] || { echo "no Claude Code within 60 s" >&2; exit 1; }
-[ "$(readlink "/proc/$found/exe")" = "$claude_exe" ] && echo "first answer: the program the chain ends in" || echo "first answer: $found, running $(readlink "/proc/$found/exe")"
-for stage in "the bridge's fork:$(realpath -e -- "$work/legion")" "the first wrapper:$(realpath -e -- "$(command -v bash)")" "the second wrapper:$(realpath -e -- "$(command -v sh)")"; do
-  if grep -qxF -- "\${stage#*:}" "$scratch/stages"; then echo "refused while it was \${stage%%:*}"; else echo "never saw \${stage%%:*}"; fi
-done`);
+if [ -z "$found" ]; then echo "no Claude Code by the end of the row's waits" >&2; exit 1; fi
+if [ "$found" = "$chain_pid" ] && [ "$(readlink "/proc/$found/exe")" = "$claude_exe" ]; then
+  echo "first answer: the program the chain ends in"
+else
+  echo "first answer: $found (chain pid $chain_pid), running $(readlink "/proc/$found/exe" 2>/dev/null || echo nothing)"
+fi`);
       expect(r.err).toBe("");
       expect(r.out).toBe(
-        "first answer: the program the chain ends in\n" +
-          "refused while it was the bridge's fork\n" +
+        "refused while it was the bridge's fork\n" +
           "refused while it was the first wrapper\n" +
-          "refused while it was the second wrapper\n"
+          "refused while it was the second wrapper\n" +
+          "first answer: the program the chain ends in\n"
       );
     },
     slow
@@ -302,7 +363,7 @@ esac`);
   );
 });
 
-describe.skipIf(skip)("endpoint_mismatch", () => {
+host.describe("endpoint_mismatch", () => {
   const rig = [
     "DISPATCH_URL=http://127.0.0.1:1",
     "DISPATCH_TOKEN_FILE=/rig/secrets/dispatch-token",
@@ -314,7 +375,7 @@ describe.skipIf(skip)("endpoint_mismatch", () => {
   const agent = (env: string[]) => `
 spawn env -i ${env.join(" ")} "$(command -v sleep)" 600
 ready=
-for i in $(seq 1 200); do grep -qz '^ENVOY_NATS_URL=' "/proc/$pid/environ" 2>/dev/null && { ready=1; break; }; sleep 0.05; done
+while :; do grep -qz '^ENVOY_NATS_URL=' "/proc/$pid/environ" 2>/dev/null && { ready=1; break; }; [ "$SECONDS" -lt "$until_true_deadline" ] || break; sleep 0.05; done
 [ -n "$ready" ] || { echo "the agent stand-in $pid never carried its environment" >&2; exit 1; }
 ${check}`;
   const check = `status=0
@@ -345,7 +406,7 @@ printf 'status %s: %s\\n' "$status" "$found"`;
     slow
   );
 
-  test.skipIf(withoutPython)(
+  test(
     "reports an environment it cannot read as not checked, never clean, while the agent still runs with a credential variable in it",
     () => {
       // A process that makes itself non-dumpable (prctl PR_SET_DUMPABLE 0) has its /proc entries
@@ -355,6 +416,7 @@ printf 'status %s: %s\\n' "$status" "$found"`;
       // It runs the interpreter python3 reports as sys.executable, resolved here with the caller's
       // environment and passed as data, not the first python3 on PATH: under `env -i` a version
       // manager's shim there (mise's, with no python selected) has no version and starts nothing.
+      requireHostTools("python3");
       const resolved = Bun.spawnSync(["python3", "-I", "-c", "import sys; print(sys.executable)"]);
       const python = resolved.stdout.toString().trim();
       if (resolved.exitCode !== 0 || !isAbsolute(python)) {
@@ -380,9 +442,10 @@ time.sleep(600)
 pid=$!
 started+=("$pid")
 state() { local s; s=$(cat "/proc/$1/stat" 2>/dev/null) || { echo gone; return; }; s=\${s##*) }; echo "\${s%% *}"; }
-for i in $(seq 1 200); do
+while :; do
   [ ! -s "$ready" ] || break
   case $(state "$pid") in Z | X | gone) break ;; esac
+  [ "$SECONDS" -lt "$until_true_deadline" ] || break
   sleep 0.05
 done
 [ -s "$ready" ] || { echo "the stand-in $pid did not start (state $(state "$pid")): $(cat "$err")" >&2; exit 1; }

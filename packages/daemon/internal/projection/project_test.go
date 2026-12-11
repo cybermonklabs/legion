@@ -1,11 +1,14 @@
 package projection
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,21 +31,47 @@ type projectionStore struct {
 	pullRequests map[string]*record.PullRequest
 	checks       []record.ProductionCheck
 	held         []record.HeldRow
+	// sets is the set of pull requests of each issue a test gives one for, in the order the real
+	// store answers it (record.Store.PullRequestSetsOf); an issue it names none for has its one
+	// pull request of pullRequests, its merge, as its set.
+	sets map[string][]record.PullRequest
+	// waitingForPod is each issue's starts that wait for its pod, each by its role and the claim it
+	// acts on (record.Store.StartsWaitingForPodSince).
+	waitingForPod map[string][]record.WaitingStart
 	// mirror is what Dispatch says each issue of the project waits on, as the store lists it: by
 	// key, which is the order the state's `blocked` is judged from. DispatchIssuesOf serves the rows
 	// of the keys asked for and of what they wait on, as the real store does.
 	mirror []record.DispatchIssueRow
 	// lifecycles names the trees whose lifecycle stands open under the workflow, which is what
 	// says a tree runs (record.TreeLive); gates is each issue's design gates by step, as
-	// record.Store.GatesOf and record.Store.Gates answer them; owed is the start each issue owes
+	// record.Store.Gates answers them; owed is the start each issue owes
 	// a worker of it, which is a returning issue's place in the waiting line. The three are what
 	// record.ReadLineFacts reads for the line.
 	lifecycles []string
 	gates      map[string]map[record.DesignStep]record.DesignGate
 	owed       []record.OwedStart
+	rank       record.RankState
 	// assignments is every experiment answer the store holds, by the key of the unit it covers,
 	// in experiment order, as record.Store.Assignments answers them.
 	assignments map[string][]record.Assignment
+	// planTasks is the task of each issue that has plan rows at its generation, as
+	// record.Store.PlanTasksOf answers them.
+	planTasks []record.PlanTask
+	// branchRefusals is the refusal of each issue's branch row at the generation it stands in, as
+	// record.Store.BranchRefusals answers them.
+	branchRefusals []record.BranchRefusal
+}
+
+func (s projectionStore) RankState(context.Context, pgx.Tx, string) (record.RankState, error) {
+	return s.rank, nil
+}
+
+func (s projectionStore) PlanTasksOf(context.Context, pgx.Tx, string) ([]record.PlanTask, error) {
+	return s.planTasks, nil
+}
+
+func (s projectionStore) BranchRefusals(context.Context, pgx.Tx, string) ([]record.BranchRefusal, error) {
+	return s.branchRefusals, nil
 }
 
 func (s projectionStore) Assignments(context.Context, pgx.Tx, string) (map[string][]record.Assignment, error) {
@@ -83,14 +112,40 @@ func (projectionStore) PendingStatusWrites(context.Context, pgx.Tx, string) ([]r
 func (s projectionStore) HeldRows(context.Context, pgx.Tx, string, string, time.Time) ([]record.HeldRow, error) {
 	return s.held, nil
 }
-func (s projectionStore) Phases(_ context.Context, _ pgx.Tx, issue string) ([]record.PhaseRow, error) {
-	return s.phases[issue], nil
+func (s projectionStore) StartsWaitingForPodSince(context.Context, pgx.Tx, string) (map[string][]record.WaitingStart, error) {
+	return s.waitingForPod, nil
 }
-func (s projectionStore) PullRequest(_ context.Context, _ pgx.Tx, issue string) (*record.PullRequest, error) {
-	return s.pullRequests[issue], nil
+
+// AllPhases is every issue's phases rows, by issue, as the real store answers them in one
+// statement for the project's issues (record.Postgres.AllPhases). Every issue of this store is
+// the project's.
+func (s projectionStore) AllPhases(context.Context, pgx.Tx, string) (map[string][]record.PhaseRow, error) {
+	return s.phases, nil
 }
-func (s projectionStore) GatesOf(_ context.Context, _ pgx.Tx, issue string) (map[record.DesignStep]record.DesignGate, error) {
-	return s.gates[issue], nil
+
+// PullRequestSetsAndMergesOf answers the set and the merge of each of issues the store holds a
+// pull request for, by key, as the real store reads them in one read: an issue it holds none for
+// has no entry. The fake's one pull request of an issue is its merge's, and the set answers that
+// same row as the issue's only one, unless sets gives the issue a set of its own.
+func (s projectionStore) PullRequestSetsAndMergesOf(_ context.Context, _ pgx.Tx, issues []string) (map[string][]record.PullRequest, map[string]record.PullRequest, error) {
+	sets := make(map[string][]record.PullRequest, len(issues))
+	merges := make(map[string]record.PullRequest, len(issues))
+	for _, issue := range issues {
+		if pr := s.pullRequests[issue]; pr != nil {
+			sets[issue] = []record.PullRequest{*pr}
+			merges[issue] = *pr
+		}
+		if set, given := s.sets[issue]; given {
+			sets[issue] = set
+		}
+	}
+	return sets, merges, nil
+}
+
+// OpenIntakeGiveUps answers no give-up open: the projection's reading of real records is
+// intake_giveups_test.go's, on PostgreSQL.
+func (projectionStore) OpenIntakeGiveUps(context.Context, pgx.Tx, string, int) (record.IntakeGiveUps, error) {
+	return record.IntakeGiveUps{}, nil
 }
 func (s projectionStore) OpenProductionChecks(context.Context, pgx.Tx) ([]record.ProductionCheck, error) {
 	return s.checks, nil
@@ -119,7 +174,7 @@ func (s projectionStore) DispatchIssuesOf(_ context.Context, _ pgx.Tx, keys []st
 // DispatchChildren groups the mirror's rows under the parent each names, as the real store does:
 // the children-first judgement reads it for every issue whose own first phase has not started
 // (record.ChildWaitsOf).
-func (s projectionStore) DispatchChildren(_ context.Context, _ pgx.Tx, _ string, parents []string) (map[string][]record.DispatchIssueRow, error) {
+func (s projectionStore) DispatchChildren(_ context.Context, _ pgx.Tx, parents []string) (map[string][]record.DispatchIssueRow, error) {
 	children := make(map[string][]record.DispatchIssueRow, len(parents))
 	for _, row := range s.mirror {
 		if row.Parent != "" && slices.Contains(parents, row.Parent) {
@@ -142,6 +197,73 @@ func (s projectionStore) IssuesOf(_ context.Context, _ pgx.Tx, _ string, keys []
 	return issues, nil
 }
 
+// LiveIssues is every record of project that is not finished, by key, as the real store reads
+// them (record.Postgres.LiveIssues): each not in phase done, each set back to todo, and each done
+// one that still holds a slot. It is the read the admission block is judged from
+// (blockers.JudgeAdmission).
+func (s projectionStore) LiveIssues(_ context.Context, _ pgx.Tx, project string) ([]record.Issue, error) {
+	slotted := make(map[string]bool, len(s.slots))
+	for _, slot := range s.slots {
+		slotted[slot.Issue] = true
+	}
+	var live []record.Issue
+	for _, issue := range s.issues {
+		if issue.Project == project && (issue.Phase != phase.Done || issue.Status == "todo" || slotted[issue.Key]) {
+			live = append(live, issue)
+		}
+	}
+	slices.SortFunc(live, func(a, b record.Issue) int { return cmp.Compare(a.Key, b.Key) })
+	return live, nil
+}
+
+// AncestorsOf is the record of each of keys and of every issue above it on the chain of recorded
+// parents, for the issues of project, by key, as the real store walks it: the read the line's facts
+// make of a done parent the live records leave out (record.ReadParents).
+func (s projectionStore) AncestorsOf(_ context.Context, _ pgx.Tx, project string, keys []string) ([]record.Issue, error) {
+	byKey := make(map[string]record.Issue, len(s.issues))
+	for _, issue := range s.issues {
+		if issue.Project == project {
+			byKey[issue.Key] = issue
+		}
+	}
+	chain := map[string]record.Issue{}
+	for _, key := range keys {
+		for issue, ok := byKey[key]; ok; {
+			if _, walked := chain[issue.Key]; walked {
+				break
+			}
+			chain[issue.Key] = issue
+			if issue.Parent == nil {
+				break
+			}
+			issue, ok = byKey[*issue.Parent]
+		}
+	}
+	return slices.SortedFunc(maps.Values(chain), func(a, b record.Issue) int { return cmp.Compare(a.Key, b.Key) }), nil
+}
+
+// GatesRestingOn is every gate this store holds that rests on one of ancestors
+// (record.DesignGate.RestsOnIssue), in issue and then step order, as the real store reads them:
+// the read of the roots that rest on a parent held before its retro (record.RestingRootsOn).
+func (s projectionStore) GatesRestingOn(_ context.Context, _ pgx.Tx, ancestors ...string) ([]record.DesignGate, error) {
+	var resting []record.DesignGate
+	for _, issue := range slices.Sorted(maps.Keys(s.gates)) {
+		for _, step := range record.DesignSteps {
+			gate, held := s.gates[issue][step]
+			if held && slices.ContainsFunc(ancestors, gate.RestsOnIssue) {
+				resting = append(resting, gate)
+			}
+		}
+	}
+	return resting, nil
+}
+
+// IssuesByKey is the record of each of keys this store holds, as the real store reads them by
+// primary key.
+func (s projectionStore) IssuesByKey(ctx context.Context, tx pgx.Tx, keys []string) ([]record.Issue, error) {
+	return s.IssuesOf(ctx, tx, "", keys)
+}
+
 // projectedAt is the fixed instant every test here projects at.
 var projectedAt = time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
 
@@ -158,6 +280,12 @@ func TestProjectShowsOnlySlotlessTodoIssuesInDispatchRankOrder(t *testing.T) {
 			{Key: "LEGION-214", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-214", Phase: phase.Admitted, Status: "todo", Rank: "00002", HandedOver: true},
 		},
 		slots: []record.Slot{{Issue: "LEGION-214", Index: 0, AdmittedAt: now}},
+		rank: record.RankState{Decision: &record.RankDecision{
+			Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
+			Bands: []record.RankBand{{Band: "none", Starting: []string{"LEGION-213", "LEGION-212"}}},
+			First: "LEGION-213", Waiting: []string{"LEGION-212", "LEGION-213"},
+			Holders: []record.RankHolder{{Issue: "LEGION-214"}},
+		}},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{}, Now: projectedAt})
 	if err != nil {
@@ -340,6 +468,37 @@ func TestProjectNamesEachClaimsOwnWakeAndRoundState(t *testing.T) {
 	}
 }
 
+// A launch the daemon holds out of the pacing for its claim's failed launches is in the list of
+// every wake a claim waits on, and the state's `wakesWaiting` leaves it out: that list is every
+// wake the pacing holds, and the held launch takes no turn. The claim's own view names it, kind
+// `launch-held`, due at the moment the hold ends, beside a paced launch that both name.
+func TestProjectNamesALaunchHeldForItsFailedLaunchesOnItsClaimAlone(t *testing.T) {
+	const issue = "S2-4"
+	planner := claim.Token("legion-s2-4-planner")
+	reviewer := claim.Token("legion-s2-4-reviewer")
+	paced := api.WakeWaiting{Claim: planner, Issue: issue, Role: claim.RolePlanner, Kind: supervise.WakeLaunch, DueAt: projectedAt.Add(time.Minute)}
+	held := api.WakeWaiting{Claim: reviewer, Issue: issue, Role: claim.RoleReviewer, Kind: supervise.WakeLaunchHeld, DueAt: projectedAt.Add(40 * time.Minute)}
+
+	got, err := Project(context.Background(), Inputs{Store: projectionStore{}, Project: "LEGION", Claims: []supervise.Claim{
+		{Token: planner, Issue: issue, Role: claim.RolePlanner, State: supervise.StateQueued},
+		{Token: reviewer, Issue: issue, Role: claim.RoleReviewer, State: supervise.StateLaunching},
+	}, Wakes: []api.WakeWaiting{paced, held}, Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+
+	if want := []api.WakeWaiting{paced}; !reflect.DeepEqual(got.WakesWaiting, want) {
+		t.Fatalf("wakesWaiting = %#v, want the paced launch alone, %#v", got.WakesWaiting, want)
+	}
+	view := got.Issues[issue]
+	if want := (&api.WakeView{Kind: supervise.WakeLaunch, DueAt: paced.DueAt}); !reflect.DeepEqual(view.Workers[claim.RolePlanner].Claim.Wake, want) {
+		t.Errorf("the planner's wake = %#v, want %#v", view.Workers[claim.RolePlanner].Claim.Wake, want)
+	}
+	if want := (&api.WakeView{Kind: supervise.WakeLaunchHeld, DueAt: held.DueAt}); !reflect.DeepEqual(view.Workers[claim.RoleReviewer].Claim.Wake, want) {
+		t.Errorf("the reviewer's wake = %#v, want its held launch due at the hold's end, %#v", view.Workers[claim.RoleReviewer].Claim.Wake, want)
+	}
+}
+
 func TestProjectShowsLaunchUncertainClaimsWithoutALocator(t *testing.T) {
 	token := claim.Token("legion-208-architect")
 	store := projectionStore{
@@ -368,7 +527,7 @@ func TestProjectShowsLaunchUncertainClaimsWithoutALocator(t *testing.T) {
 // completion reported; a worker whose phase has not completed shows neither.
 func TestProjectShowsTheHandoffRecordAWorkerNamed(t *testing.T) {
 	const record1 = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
-	tester, implementer, reviewer := claim.Token("legion-208-tester"), claim.Token("legion-208-implementer"), claim.Token("legion-208-reviewer")
+	tester, implementer, reviewer := realToken("LEGION-208", claim.RoleTester), realToken("LEGION-208", claim.RoleImplementer), realToken("LEGION-208", claim.RoleReviewer)
 	store := projectionStore{
 		issues: []record.Issue{{Key: "LEGION-208", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Status: "needs_review", Phase: phase.Reviewing}},
 		phases: map[string][]record.PhaseRow{"LEGION-208": {
@@ -428,6 +587,88 @@ func TestProjectShowsTheReviewRoundsDecisionOnThePullRequest(t *testing.T) {
 	}
 }
 
+// An issue's set of pull requests is served under `pullRequests`, each with its task, whether the
+// issue links it and the decision of its own review round, and `pullRequest` is the task's own, its
+// merge, with the decision of its own round. LEGION-208's one task, a, holds its branch, on which
+// stand its own acme/widgets#40 onto main, its merge, whose decision is the reviewer's row's, and
+// acme/widgets#41 onto another base, which the issue does not link and no round reviews; the issue
+// links acme/gadgets#7, which holds its own approval and which GitHub changed last. The set of
+// LEGION-209 holds its merge alone, closed unmerged: it serves that merge as its pull request.
+//
+// The faults it catches: a newer open pull request of the set served as `pullRequest` in place of
+// the merge, the reviewer's decision served on every pull request of the set, and a set served
+// without its task or its link.
+func TestTheStateServesEachPullRequestOfTheSetWithItsOwnDecision(t *testing.T) {
+	issue := func(key string) record.Issue {
+		return record.Issue{Key: key, Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
+			Status: "in_progress", Phase: phase.Implementing}
+	}
+	own := record.PullRequest{Issue: "LEGION-208", Repo: "acme/widgets", Number: 40, Branch: "legion/LEGION-208", Base: "main", Task: "a",
+		HeadSHA: "head-40", State: record.PullRequestOpen, MergeState: record.MergeStateBlocked, HeadUpdatedAt: projectedAt.Add(-2 * time.Hour)}
+	other := record.PullRequest{Issue: "LEGION-208", Repo: "acme/widgets", Number: 41, Branch: "legion/LEGION-208", Base: "legion/LEGION-208-ci-base",
+		Task: "a", HeadSHA: "head-40", State: record.PullRequestOpen, HeadUpdatedAt: projectedAt.Add(-3 * time.Hour)}
+	linked := record.PullRequest{Issue: "LEGION-208", Repo: "acme/gadgets", Number: 7, Branch: "fix/widgets", Base: "main", Linked: true,
+		HeadSHA: "head-7", State: record.PullRequestOpen, HeadUpdatedAt: projectedAt.Add(-time.Hour),
+		ReviewDecision: &record.ReviewDecision{State: "approved", Head: "head-7"}}
+	closed := record.PullRequest{Issue: "LEGION-209", Repo: "acme/widgets", Number: 43, Branch: "legion/LEGION-209", Base: "main",
+		HeadSHA: "head-43", State: record.PullRequestClosed}
+	store := projectionStore{
+		issues: []record.Issue{issue("LEGION-208"), issue("LEGION-209")},
+		phases: map[string][]record.PhaseRow{
+			"LEGION-208": {{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "gone-reviewer",
+				Decision: &record.ReviewDecision{State: "changes_requested", Body: "rename it", Head: "head-40"}}},
+		},
+		pullRequests: map[string]*record.PullRequest{"LEGION-208": &own, "LEGION-209": &closed},
+		sets:         map[string][]record.PullRequest{"LEGION-208": {linked, own, other}},
+	}
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{}, Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	newest := api.PullRequestView{Repo: "acme/gadgets", Number: 7, Head: "head-7", State: "open", ReviewDecision: "approved"}
+	ownView := api.PullRequestView{Repo: "acme/widgets", Number: 40, Head: "head-40", State: "open", MergeState: "blocked",
+		ReviewDecision: "changes_requested"}
+	if pr := got.Issues["LEGION-208"].PullRequest; pr == nil || !reflect.DeepEqual(*pr, ownView) {
+		t.Errorf("LEGION-208's pull request = %+v, want its task's own, its merge, %+v, with its own round's decision", pr, ownView)
+	}
+	wantSet := []api.SetPullRequestView{
+		{PullRequestView: newest, Linked: true},
+		{PullRequestView: api.PullRequestView{Repo: "acme/widgets", Number: 40, Head: "head-40", State: "open", MergeState: "blocked",
+			ReviewDecision: "changes_requested"}, Task: "a"},
+		{PullRequestView: api.PullRequestView{Repo: "acme/widgets", Number: 41, Head: "head-40", State: "open"}, Task: "a"},
+	}
+	if set := got.Issues["LEGION-208"].PullRequests; !reflect.DeepEqual(set, wantSet) {
+		t.Errorf("LEGION-208's pull requests = %+v, want %+v", set, wantSet)
+	}
+	wantMerge := &api.PullRequestView{Repo: "acme/widgets", Number: 43, Head: "head-43", State: "closed"}
+	if pr := got.Issues["LEGION-209"].PullRequest; !reflect.DeepEqual(pr, wantMerge) {
+		t.Errorf("LEGION-209's pull request = %+v, want its merge %+v: none of its set is open", pr, wantMerge)
+	}
+}
+
+func TestTheStateServesEachOpenCheckOfAnIssue(t *testing.T) {
+	first, second := projectedAt.Add(-2*time.Hour), projectedAt.Add(-time.Hour)
+	const key = "LEGION-208"
+	store := projectionStore{
+		issues: []record.Issue{{Key: key, Tree: key, Project: "LEGION", Phase: phase.Done, Status: "done"}},
+		checks: []record.ProductionCheck{
+			{Issue: key, OpenedAt: first, BoundAt: projectedAt, Number: 42, Role: claim.RoleTester},
+			{Issue: key, OpenedAt: second, BoundAt: projectedAt, Number: 43, Role: claim.RoleTester},
+		},
+	}
+	state, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := state.Issues[key]
+	if len(got.ProductionChecks) != 2 || got.ProductionChecks[0].PullRequest != 42 || got.ProductionChecks[1].PullRequest != 43 {
+		t.Fatalf("productionChecks = %+v, want checks #42 then #43", got.ProductionChecks)
+	}
+	if got.Check == nil || !reflect.DeepEqual(*got.Check, got.ProductionChecks[1]) {
+		t.Fatalf("check = %+v, want the newest open check (#43)", got.Check)
+	}
+}
+
 // An issue's open production check shows on its record as the check view: the repository, pull
 // request and merge commit, the role the check records as the one that works it, the looks and
 // whether the latest is open, what woke it — absent before a look wakes — the next look as the
@@ -471,6 +712,42 @@ func TestProjectShowsTheOpenProductionCheckOnItsIssue(t *testing.T) {
 	}
 	if check := got.Issues["LEGION-210"].Check; check != nil {
 		t.Fatalf("LEGION-210's check = %+v, want none", check)
+	}
+}
+
+// The state shows an open production check without the look id of its current look
+// (record.ProductionCheck.LookID): only that look's task gives the id to the checking role, so no
+// field of the projected state, marshalled to the JSON the state route serves, holds the id. The
+// check holds the look and the check instance the id was made for, so the id is the current
+// look's (CurrentLookID), the one a report gives.
+func TestTheProjectedCheckHoldsNoLookID(t *testing.T) {
+	const lookID = "LOOKIDOFTHEPROJECTEDCHECK1"
+	opened := projectedAt.Add(-2 * time.Hour)
+	woke := projectedAt.Add(-time.Hour)
+	check := record.ProductionCheck{Issue: "LEGION-208", Project: "LEGION", Tree: "LEGION-208", Repo: "acme/widgets", Number: 42,
+		MergeSHA: "merge-208", OpenedAt: opened, BoundAt: opened.Add(336 * time.Hour), Role: claim.RoleTester, Looks: 2, LookOpen: true,
+		LookWakeAt: &woke, LastWakeKind: "check wake", LastWakeDetail: "the tester's own wake", LastWakeAt: &woke,
+		LookID: lookID, LookIDLook: 2, LookIDOpenedAt: opened, OpenedGeneration: 1}
+	if got := check.CurrentLookID(); got != lookID {
+		t.Fatalf("the check's current look id = %q, want %q", got, lookID)
+	}
+	store := projectionStore{
+		issues: []record.Issue{{Key: "LEGION-208", Project: "LEGION", Tree: "LEGION-208", Status: "done", Phase: phase.Done}},
+		checks: []record.ProductionCheck{check},
+	}
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{}, Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	if view := got.Issues["LEGION-208"].Check; view == nil || view.Looks != 2 || !view.LookOpen {
+		t.Fatalf("LEGION-208's check = %+v, want the open check at look 2", view)
+	}
+	body, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("marshal the projected state: %v", err)
+	}
+	if strings.Contains(string(body), lookID) {
+		t.Fatalf("the projected state holds the look id %q: %s", lookID, body)
 	}
 }
 
@@ -631,6 +908,13 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 			"LEGION-50": {record.DesignStepSpec: {Issue: "LEGION-50", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 8, At: opened}, EverOpened: true}},
 		},
 		owed: []record.OwedStart{{Issue: "LEGION-12", ID: 42, CreatedAt: projectedAt.Add(-time.Hour)}},
+		rank: record.RankState{Decision: &record.RankDecision{
+			Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
+			Bands: []record.RankBand{{Band: "none", Returned: []string{"LEGION-10", "LEGION-12"},
+				Starting: []string{"LEGION-20", "LEGION-11", "LEGION-30"}}},
+			First: "LEGION-10", Waiting: []string{"LEGION-10", "LEGION-11", "LEGION-12", "LEGION-20", "LEGION-30"},
+			Returned: []string{"LEGION-10", "LEGION-12"},
+		}},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {
@@ -644,12 +928,32 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 
 	// The gate opened before the child's start came back, so the root goes first; an approval
 	// that lands after it puts the root behind the child, which is the one axis the two share.
+	// No key joins or leaves the line, but its returned keys swap their order, which the decision
+	// was not read for: it no longer orders the line, which keeps its own order until Dispatch
+	// is read again.
 	gate := store.gates["LEGION-10"][record.DesignStepSpec]
 	gate.ApprovedMark.At = projectedAt
 	store.gates["LEGION-10"] = map[record.DesignStep]record.DesignGate{record.DesignStepSpec: gate}
 	got, err = Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project with the gate opened last: %v", err)
+	}
+	if rank := got.Admission.Rank; rank == nil || rank.Unread == nil || rank.Unread.Reason != record.RankReasonLineChanged {
+		t.Fatalf("admission.rank with the returned keys swapped = %+v, want the decision not current: %q", rank, record.RankReasonLineChanged)
+	}
+	if want := []string{"LEGION-12", "LEGION-10", "LEGION-11", "LEGION-20", "LEGION-30"}; !reflect.DeepEqual(got.Admission.Waiting, want) {
+		t.Fatalf("admission.waiting with the gate opened last and no current decision = %#v, want the line's own order %#v", got.Admission.Waiting, want)
+	}
+	if slots := got.Admission.Slots; slots == nil || slots.BelowFirstWaiting != nil {
+		t.Fatalf("admission.slots with no current decision = %+v, want no belowFirstWaiting", slots)
+	}
+
+	// The decision read for the new order orders the line again.
+	store.rank.Decision.Bands[0].Returned = []string{"LEGION-12", "LEGION-10"}
+	store.rank.Decision.First, store.rank.Decision.Returned = "LEGION-12", []string{"LEGION-12", "LEGION-10"}
+	got, err = Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project with the decision read for the new order: %v", err)
 	}
 	if want := []string{"LEGION-12", "LEGION-10", "LEGION-20", "LEGION-11", "LEGION-30"}; !reflect.DeepEqual(got.Admission.Waiting, want) {
 		t.Fatalf("admission.waiting with the gate opened last = %#v, want %#v", got.Admission.Waiting, want)
@@ -704,8 +1008,9 @@ func TestProjectJudgesAdmissionOverThisProjectsRecordsAlone(t *testing.T) {
 
 // Every root answers the deployment's gated steps as its own rows stand, a step it holds no row
 // for included, and a child answers none: the gate is the root's, and its tree's work is held at
-// its steps. A row of a step the deployment no longer gates is kept in the record and is in no
-// entry, while the spec row still fills `designGate` beside the list.
+// its steps. A row of a step the deployment no longer gates — here the spec's, under a deployment
+// that gates the criteria alone — is kept in the record and is in no entry, while that spec row
+// still fills `designGate` beside the list.
 func TestProjectAnswersEveryRootsGatedStepsAndNoChildsOwn(t *testing.T) {
 	approved := 3
 	store := projectionStore{
@@ -717,7 +1022,6 @@ func TestProjectAnswersEveryRootsGatedStepsAndNoChildsOwn(t *testing.T) {
 		},
 		gates: map[string]map[record.DesignStep]record.DesignGate{
 			"LEGION-208": {
-				record.DesignStepDecisions: {Issue: "LEGION-208", Step: record.DesignStepDecisions, ArtifactID: "decisions-doc", LatestVersion: 1},
 				record.DesignStepSpec: {Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "spec-doc",
 					LatestVersion: 3, ApprovedVersion: &approved},
 			},
@@ -725,21 +1029,69 @@ func TestProjectAnswersEveryRootsGatedStepsAndNoChildsOwn(t *testing.T) {
 	}
 
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION",
-		Steps: []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}, Now: projectedAt})
+		Steps: []record.DesignStep{record.DesignStepCriteria}, Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
-	want := []api.GatedStepView{
-		{Step: record.DesignStepCriteria, Status: api.GatedStepUnregistered},
-		{Step: record.DesignStepSpec, ArtifactID: "spec-doc", CurrentVersion: 3, ApprovedVersion: &approved, Status: api.GatedStepApproved},
-	}
+	want := []api.GatedStepView{{Step: record.DesignStepCriteria, Status: api.GatedStepUnregistered}}
 	if root := got.Issues["LEGION-208"]; !reflect.DeepEqual(root.GatedSteps, want) {
-		t.Errorf("the root's gatedSteps = %+v, want %+v: the two steps the deployment gates, and not its decisions row", root.GatedSteps, want)
+		t.Errorf("the root's gatedSteps = %+v, want %+v: the one step the deployment gates, and not its spec row", root.GatedSteps, want)
 	} else if root.DesignGate == nil || root.DesignGate.ArtifactID != "spec-doc" || root.DesignGate.CurrentVersion != 3 {
 		t.Errorf("the root's designGate = %+v, want the spec row beside the list", root.DesignGate)
 	}
 	if child := got.Issues["LEGION-209"]; len(child.GatedSteps) != 0 {
 		t.Errorf("the child's gatedSteps = %+v, want none: its tree is held at its root's steps", child.GatedSteps)
+	}
+}
+
+// Under `root-issues` a root that registered its Verification document as criteria is held on it
+// as on the spec (record.TreeSteps), so it answers two gated steps, the spec's first, and the
+// criteria row is waiting on a person; a root that registered none answers the spec alone. The
+// list is what a reader of the state or of `read_record` sees of the gate, so a criteria row that
+// held work and was in no entry would hold the tree where no reader could see why.
+func TestProjectAnswersARootsRegisteredCriteriaRowUnderRootIssues(t *testing.T) {
+	approved, approvedBelow := 3, 1
+	spec := func(root string) record.DesignGate {
+		return record.DesignGate{Issue: root, Step: record.DesignStepSpec, ArtifactID: "spec-" + root, LatestVersion: 3, ApprovedVersion: &approved}
+	}
+	store := projectionStore{
+		issues: []record.Issue{
+			{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
+				Phase: phase.Implementing, Status: "in_progress", Rank: "A", HandedOver: true},
+			{Key: "LEGION-300", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-300",
+				Phase: phase.Implementing, Status: "in_progress", Rank: "B", HandedOver: true},
+		},
+		gates: map[string]map[record.DesignStep]record.DesignGate{
+			"LEGION-208": {
+				record.DesignStepSpec: spec("LEGION-208"),
+				record.DesignStepCriteria: {Issue: "LEGION-208", Step: record.DesignStepCriteria, ArtifactID: "verification-LEGION-208",
+					LatestVersion: 2, ApprovedVersion: &approvedBelow},
+			},
+			"LEGION-300": {record.DesignStepSpec: spec("LEGION-300")},
+		},
+	}
+
+	// The one step spec, the list `gates.design: root-issues` resolves to.
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Steps: []record.DesignStep{record.DesignStepSpec}, Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	specView := func(root string) api.GatedStepView {
+		return api.GatedStepView{Step: record.DesignStepSpec, ArtifactID: "spec-" + root, CurrentVersion: 3, ApprovedVersion: &approved,
+			Status: api.GatedStepApproved}
+	}
+	for _, tc := range []struct {
+		root string
+		want []api.GatedStepView
+	}{
+		{root: "LEGION-208", want: []api.GatedStepView{specView("LEGION-208"),
+			{Step: record.DesignStepCriteria, ArtifactID: "verification-LEGION-208", CurrentVersion: 2, ApprovedVersion: &approvedBelow,
+				Status: api.GatedStepWaiting}}},
+		{root: "LEGION-300", want: []api.GatedStepView{specView("LEGION-300")}},
+	} {
+		if view := got.Issues[tc.root]; !reflect.DeepEqual(view.GatedSteps, tc.want) {
+			t.Errorf("%s's gatedSteps = %+v, want %+v", tc.root, view.GatedSteps, tc.want)
+		}
 	}
 }
 
@@ -820,11 +1172,13 @@ func TestTheWaitingLinePlaceIsOnEachListedIssue(t *testing.T) {
 
 // admission.active is every issue the slots table holds a row for: the projection names the row
 // holders it finds and reads no phase of its own. An issue holds one of the cap's rows from the
-// moment the daemon starts it until its work is past its review (record.KeepsSlot), except while
-// it waits on another issue before then, when it gives the row back and is not named here
+// moment the daemon starts it while it stands in a phase that keeps one (record.KeepsSlot),
+// except while it waits on another issue there, when it gives the row back and is not named here
 // (admit's releaseSlotsForWaits), so a root waiting on a person is named there though no worker
-// of it is running this second. An issue with no row of its own waits for nothing here: it
-// stands in neither list.
+// of it is running this second. The fixture gives a row to an issue in accepting and one in
+// merging as well, which keep none and whose rows admission's release would take back; the
+// projection names them all the same, since it reads the rows. An issue with no row of its own
+// waits for nothing here: it stands in neither list.
 func TestAdmissionActiveNamesTheIssuesHoldingARow(t *testing.T) {
 	waiting := lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.AwaitingPerson, "A")
 	waiting.Awaiting = &record.Awaiting{Ask: "ask-q", Since: record.EventMark{Seq: 5, At: projectedAt.Add(-time.Hour)}}
@@ -867,7 +1221,7 @@ func TestAdmissionActiveNamesTheIssuesHoldingARow(t *testing.T) {
 // build the view themselves, so a build that counted every move back and served none - the join
 // below left out - passes every one of them and serves a fleet with no counts in it at all.
 func TestProjectShowsEachWorkerItsIssuesBackwardMoveCounts(t *testing.T) {
-	implementer, tester := claim.Token("legion-208-implementer"), claim.Token("legion-208-tester")
+	implementer, tester := realToken("LEGION-208", claim.RoleImplementer), realToken("LEGION-208", claim.RoleTester)
 	counts := map[string]int{"testing-implementing": 4, "reviewing-implementing": 2}
 	store := projectionStore{
 		issues: []record.Issue{{Key: "LEGION-208", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main",
@@ -897,13 +1251,59 @@ func TestProjectShowsEachWorkerItsIssuesBackwardMoveCounts(t *testing.T) {
 	}
 }
 
+// An issue with plan rows counts its returns on its task (record.ReturnCounts), so the implementer's
+// view of it shows the task's counts, read for every issue in one statement
+// (record.Store.PlanTasksOf); its implementer's phases row counts nothing. An issue with no plan
+// rows shows the counts its implementer's phases row holds, as before plans.
+func TestProjectShowsATasksCountsAndAnIssueWithNoPlanRowsItsImplementersRow(t *testing.T) {
+	planned, unplanned := realToken("LEGION-208", claim.RoleImplementer), realToken("LEGION-209", claim.RoleImplementer)
+	taskMoves := map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}
+	rowMoves := map[string]int{"testing-implementing": 1}
+	issue := func(key string) record.Issue {
+		return record.Issue{Key: key, Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Tree: key, Status: "in_progress", Phase: phase.Implementing, Generation: 1}
+	}
+	store := projectionStore{
+		issues: []record.Issue{issue("LEGION-208"), issue("LEGION-209")},
+		phases: map[string][]record.PhaseRow{
+			"LEGION-208": {{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: planned}},
+			"LEGION-209": {{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: unplanned, Pass: 2, Rounds: 1, BackwardMoves: rowMoves}},
+		},
+		planTasks: []record.PlanTask{{Issue: "LEGION-208", Generation: 1, Task: "a", State: record.TaskRunning,
+			Place:  record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+			Counts: record.ReturnCounts{Pass: 5, Rounds: 3, BackwardMoves: taskMoves, CapTold: 3}}},
+	}
+
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{
+		{Token: planned, Issue: "LEGION-208", Role: claim.RoleImplementer, State: supervise.StateIdle, Session: "ses_208"},
+		{Token: unplanned, Issue: "LEGION-209", Role: claim.RoleImplementer, State: supervise.StateIdle, Session: "ses_209"},
+	}, Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	for _, want := range []struct {
+		key          string
+		pass, rounds int
+		moves        map[string]int
+		where        string
+	}{
+		{"LEGION-208", 5, 3, taskMoves, "its task's"},
+		{"LEGION-209", 2, 1, rowMoves, "its implementer's phases row's"},
+	} {
+		view := got.Issues[want.key].Workers[claim.RoleImplementer]
+		if view.Pass != want.pass || view.Rounds != want.rounds || !reflect.DeepEqual(view.BackwardMoves, want.moves) {
+			t.Fatalf("the implementer's view of %s counts pass %d, rounds %d, moves %v; want %s %d, %d and %v",
+				want.key, view.Pass, view.Rounds, view.BackwardMoves, want.where, want.pass, want.rounds, want.moves)
+		}
+	}
+}
+
 // Every issue of a live tree is served that tree's quiet time (contract 111): `treeMovedAt`, the
 // newest movement the daemon has seen anywhere in the tree, and `quietHours`, how long the tree
 // has been still at the instant the state is measured at. The pair is the tree's, so the root
-// and a child of it past its own review carry the same two values, though that child holds no
-// admission slot and the root holds one: what has stopped is the tree, and an issue past its
-// review is measured like every other member of it. The child's own record is the newest
-// movement here, which is what makes the two values the tree's rather than each issue's.
+// and its child in retro carry the same two values. The child has no live binding and holds
+// no slot, but the root does. The child's record has the newest movement, so both issues
+// report that movement rather than the newest movement of each issue.
 //
 // An issue whose tree has left the workflow carries neither key: it is the root of no live tree,
 // there is nothing of the deployment's left waiting on it, and a quiet time for it would be the
@@ -931,7 +1331,7 @@ func TestTheStateReportsEachTreesQuietTime(t *testing.T) {
 		t.Fatalf("admission.trees = %v, want LEGION-10 alone: the tree that left the workflow must be no live root, or this test proves nothing", trees)
 	}
 	if got.Issues["LEGION-10"].Slot == nil || got.Issues["LEGION-11"].Slot != nil {
-		t.Fatalf("the root holds slot %+v and the child past its review holds %+v, want a row on the root and none on the child; this test proves nothing",
+		t.Fatalf("the root holds slot %+v and the child in retro holds %+v, want a row on the root and none on the child; this test proves nothing",
 			got.Issues["LEGION-10"].Slot, got.Issues["LEGION-11"].Slot)
 	}
 	for _, key := range []string{"LEGION-10", "LEGION-11"} {
@@ -971,8 +1371,8 @@ func TestTheStateReportsEachTreesQuietTime(t *testing.T) {
 // views themselves, so a build that recorded every cause and served none passes every one of
 // them.
 func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
-	running, lingering := claim.Token("legion-220-implementer"), claim.Token("legion-221-implementer")
-	unfailed := claim.Token("legion-220-tester")
+	running, lingering := realToken("LEGION-220", claim.RoleImplementer), realToken("LEGION-221", claim.RoleImplementer)
+	unfailed := realToken("LEGION-220", claim.RoleTester)
 	lingerUntil := projectedAt.Add(time.Hour)
 	failedAt := projectedAt.Add(-10 * time.Minute)
 	held := func(key string, from phase.Phase) record.Issue {
@@ -1042,11 +1442,12 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 // An issue's view carries a mergeWait object for exactly the review rounds that wait on GitHub's
 // answer about merging the head (classify.RoundWaitsOnMergeState over a pull request the record
 // holds open), and for no other: an approval standing on a head GitHub has answered nothing for
-// yet (LEGION-208) and one standing on a head GitHub will not merge from, whose architect and
-// reviewer have been told (LEGION-209, which carries the told marks the first does not). A round
-// whose issue is not reviewing (LEGION-210), one no approval decided (LEGION-211), one whose
-// head GitHub reports mergeable (LEGION-212) and one whose pull request the record no longer
-// holds open (LEGION-213) carry none.
+// yet (LEGION-208) and one standing on a head GitHub will not merge from and the round does not
+// end on, `behind`, whose architect and reviewer have been told (LEGION-209, which carries the
+// told marks the first does not). A round whose issue is not reviewing (LEGION-210), one no
+// approval decided (LEGION-211), one whose head GitHub reports mergeable (LEGION-212), one whose
+// pull request the record no longer holds open (LEGION-213) and one whose `blocked` answer ends the
+// round (LEGION-215, classify.MergeOutcomeOf) carry none.
 //
 // checkRuns counts the fence's runs stamped with the current head alone: LEGION-209 counts the
 // two reported on its own head and not the third, of a name reported on the head before it, and
@@ -1054,7 +1455,7 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 // has reported nothing yet. stateReadAt is absent for LEGION-208, whose pull request no read has
 // ever answered for: the zero instant is no time a read happened at. It is absent for LEGION-214
 // for a reason of its own: that row was written before the migration that added the stamp, so
-// the record holds a merge state GitHub gave — `blocked` — beside a zero moment, which is the
+// the record holds a merge state GitHub gave — `behind` — beside a zero moment, which is the
 // row `api.MergeWaitView.StateReadAt` and the schema's `stateReadAt` both describe. Such a view
 // carries the state and no `stateReadAt` at all, so a reader is never handed a read at the zero
 // instant for a state that was truly read.
@@ -1071,27 +1472,33 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 	approved := func() *record.ReviewDecision {
 		return &record.ReviewDecision{State: "approved", Body: "ship it", Head: "h2"}
 	}
-	blocked := func(key string, number int) *record.PullRequest {
+	behind := func(key string, number int) *record.PullRequest {
 		return &record.PullRequest{Issue: key, Repo: "acme/widgets", Number: number, HeadSHA: "h2",
-			State: record.PullRequestOpen, MergeState: record.MergeStateBlocked, StateReadAt: read, HeadUpdatedAt: updated,
+			State: record.PullRequestOpen, MergeState: record.MergeStateBehind, StateReadAt: read, HeadUpdatedAt: updated,
 			CheckRuns: []record.AttemptRun{{Name: "unit", ID: 11, Head: "h2"}, {Name: "lint", ID: 12, Head: "h2"},
 				{Name: "e2e", ID: 13, Head: "h1"}}}
 	}
 	told := approved()
-	told.ToldStuckHead, told.ToldStuckState = "h2", record.MergeStateBlocked
-	merged := blocked("LEGION-213", 47)
+	told.ToldStuckHead, told.ToldStuckState = "h2", record.MergeStateBehind
+	merged := behind("LEGION-213", 47)
 	merged.State = record.PullRequestMerged
-	mergeable := blocked("LEGION-212", 46)
+	mergeable := behind("LEGION-212", 46)
 	mergeable.MergeState = record.MergeStateClean
+	// The head GitHub holds `blocked` and MERGEABLE, nothing of it running, once both of its own
+	// check runs have concluded, with no review asked for: the merger's merge answers that state,
+	// so the approval ends the round.
+	concluded := behind("LEGION-215", 49)
+	concluded.Mergeability, concluded.MergeState = record.MergeabilityMergeable, record.MergeStateBlocked
+	concluded.ReviewsRequested, concluded.HeadChecks, concluded.EvidenceReadAt = new(0), record.HeadChecksConcluded, concluded.StateReadAt
 	// The row a daemon wrote before the migration that added the read stamp: GitHub's answer is
 	// recorded and the moment of the read is not, which no row written since can be.
-	premigration := blocked("LEGION-214", 48)
+	premigration := behind("LEGION-214", 48)
 	premigration.StateReadAt = time.Time{}
 	store := projectionStore{
 		issues: []record.Issue{
 			issue("LEGION-208", phase.Reviewing), issue("LEGION-209", phase.Reviewing), issue("LEGION-210", phase.Testing),
 			issue("LEGION-211", phase.Reviewing), issue("LEGION-212", phase.Reviewing), issue("LEGION-213", phase.Reviewing),
-			issue("LEGION-214", phase.Reviewing),
+			issue("LEGION-214", phase.Reviewing), issue("LEGION-215", phase.Reviewing),
 		},
 		phases: map[string][]record.PhaseRow{
 			"LEGION-208": reviewer("LEGION-208", approved()),
@@ -1101,6 +1508,7 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 			"LEGION-212": reviewer("LEGION-212", approved()),
 			"LEGION-213": reviewer("LEGION-213", approved()),
 			"LEGION-214": reviewer("LEGION-214", approved()),
+			"LEGION-215": reviewer("LEGION-215", approved()),
 		},
 		pullRequests: map[string]*record.PullRequest{
 			// The head a push has just moved to: GitHub has answered nothing for it, and the
@@ -1108,12 +1516,13 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 			"LEGION-208": {Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, HeadSHA: "h2",
 				State: record.PullRequestOpen, MergeState: record.MergeStateUnread, HeadUpdatedAt: updated,
 				CheckRuns: []record.AttemptRun{{Name: "unit", ID: 9, Head: "h1"}}},
-			"LEGION-209": blocked("LEGION-209", 43),
-			"LEGION-210": blocked("LEGION-210", 44),
-			"LEGION-211": blocked("LEGION-211", 45),
+			"LEGION-209": behind("LEGION-209", 43),
+			"LEGION-210": behind("LEGION-210", 44),
+			"LEGION-211": behind("LEGION-211", 45),
 			"LEGION-212": mergeable,
 			"LEGION-213": merged,
 			"LEGION-214": premigration,
+			"LEGION-215": concluded,
 		},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{}, Now: projectedAt})
@@ -1125,13 +1534,13 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 		t.Fatalf("LEGION-208's mergeWait = %+v, want %+v: the round waits for GitHub's first answer about the head, which no read has given and no CI settlement has brought a run for",
 			wait, waiting)
 	}
-	stuck := &api.MergeWaitView{WaitsOn: "h2", MergeState: "blocked", StateReadAt: &read, HeadUpdatedAt: &updated,
-		CheckRuns: 2, ToldHead: "h2", ToldState: "blocked"}
+	stuck := &api.MergeWaitView{WaitsOn: "h2", MergeState: "behind", StateReadAt: &read, HeadUpdatedAt: &updated,
+		CheckRuns: 2, ToldHead: "h2", ToldState: "behind"}
 	if wait := got.Issues["LEGION-209"].MergeWait; !reflect.DeepEqual(wait, stuck) {
 		t.Fatalf("LEGION-209's mergeWait = %+v, want %+v: the stuck round carries the state read, when it was read, the head's own two check runs and the marks it was told by",
 			wait, stuck)
 	}
-	unstamped := &api.MergeWaitView{WaitsOn: "h2", MergeState: "blocked", HeadUpdatedAt: &updated, CheckRuns: 2}
+	unstamped := &api.MergeWaitView{WaitsOn: "h2", MergeState: "behind", HeadUpdatedAt: &updated, CheckRuns: 2}
 	if wait := got.Issues["LEGION-214"].MergeWait; !reflect.DeepEqual(wait, unstamped) {
 		t.Fatalf("LEGION-214's mergeWait = %+v, want %+v: a row written before the migration holds the state GitHub gave with no moment of the read, and the view carries that state without a stateReadAt",
 			wait, unstamped)
@@ -1141,9 +1550,142 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 		{"LEGION-211", "no approval decided the round"},
 		{"LEGION-212", "GitHub reports the head one the issue may advance on"},
 		{"LEGION-213", "the record no longer holds the pull request open"},
+		{"LEGION-215", "GitHub answers blocked with both of the head's own check runs concluded, which ends the round"},
 	} {
 		if wait := got.Issues[tc.key].MergeWait; wait != nil {
 			t.Fatalf("%s's mergeWait = %+v, want none: %s", tc.key, wait, tc.why)
 		}
+	}
+}
+
+// The served issue names each start whose row waits because the issue's pod was built before the
+// deployment defined its role, by the role of its step and the token of the claim it starts: such a
+// start has no claim to show among `workers`, and its row waits on its backoff, which no other part
+// of the state lists. An issue with no such start names none, and its JSON holds no such key.
+func TestTheServedIssueNamesTheStartThatWaitsForItsPod(t *testing.T) {
+	token := claim.Token("legion-legion-legion-208-checker")
+	store := projectionStore{
+		issues: []record.Issue{
+			{Key: "LEGION-208", Project: "LEGION", Tree: "LEGION-208", Status: "in_progress", Phase: phase.Implementing},
+			{Key: "LEGION-209", Project: "LEGION", Tree: "LEGION-209", Status: "in_progress", Phase: phase.Implementing},
+		},
+		waitingForPod: map[string][]record.WaitingStart{"LEGION-208": {{Role: "checker", Token: token, Slot: "checker"}}},
+	}
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	if waiting := got.Issues["LEGION-208"].StartWaitsForPod; !slices.Equal(waiting, []api.StartWaitView{{Role: "checker", Token: token}}) {
+		t.Errorf("LEGION-208's startWaitsForPod = %v, want the checker's start by its token", waiting)
+	}
+	if waiting := got.Issues["LEGION-209"].StartWaitsForPod; waiting != nil {
+		t.Errorf("LEGION-209's startWaitsForPod = %v, want none", waiting)
+	}
+	waiting, err := json.Marshal(got.Issues["LEGION-208"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(waiting), `"startWaitsForPod":[{"role":"checker","token":"legion-legion-legion-208-checker"}]`) {
+		t.Errorf("LEGION-208's JSON = %s, want it to hold the checker's start by its role and token", waiting)
+	}
+	other, err := json.Marshal(got.Issues["LEGION-209"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(other), "startWaitsForPod") {
+		t.Errorf("LEGION-209's JSON = %s, want no startWaitsForPod key", other)
+	}
+}
+
+// An issue at step is worked by the role of its running step, which no phase names
+// (phase.RoleFor answers none for step), so the served issue names that role (`stepRole`,
+// record.Issue.ObservedStepRole) and carries that role's entry and the entry its claim was given, as an
+// issue at testing carries its tester's; a child at step carries that role's handshake too, as a
+// child at testing carries its tester's. An issue held from step names the role too, as it names
+// `heldFrom`, and carries neither number, as every held issue does. An issue at a phase of
+// Legion's names no `stepRole`, whatever its plan rows say runs there: its phase names the role.
+func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
+	const project, checker = "LEGION", claim.Role("checker")
+	// issue stands at p with one running step of role at place 2, the step its phase, or the phase
+	// its hold is from, runs (record.RunningStep, as a read of its plan rows answers it), and the
+	// step role its last write recorded (record.Issue.ObservedStepRole), which the route serves.
+	issue := func(key string, p phase.Phase, running claim.Role) record.Issue {
+		at := p
+		if p == phase.Held {
+			at = phase.Step
+		}
+		return record.Issue{Key: key, Project: project, Tree: key, Phase: p, Status: "in_progress",
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: key,
+			Running: []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: running,
+				Phase: at, Agent: claim.Agent(running)}},
+			ObservedStepRole: running}
+	}
+	held := issue("LEGION-71", phase.Held, checker)
+	held.Hold = &record.Hold{From: phase.Step, Reason: record.HoldEscalated}
+	child := issue("LEGION-73", phase.Step, checker)
+	child.Tree, child.Generation = "LEGION-70", 1
+	queuedAt, confirmedAt := projectedAt.Add(-20*time.Minute), projectedAt.Add(-15*time.Minute)
+	store := projectionStore{
+		issues: []record.Issue{issue("LEGION-70", phase.Step, checker), held, issue("LEGION-72", phase.Testing, claim.RoleTester), child},
+		phases: map[string][]record.PhaseRow{
+			"LEGION-70": {
+				{Issue: "LEGION-70", Role: claim.RoleImplementer, Claim: realToken("LEGION-70", claim.RoleImplementer), Entry: 2},
+				{Issue: "LEGION-70", Role: checker, Claim: realToken("LEGION-70", checker), Entry: 3},
+			},
+			"LEGION-71": {{Issue: "LEGION-71", Role: checker, Claim: realToken("LEGION-71", checker), Entry: 4}},
+			"LEGION-72": {{Issue: "LEGION-72", Role: claim.RoleTester, Claim: realToken("LEGION-72", claim.RoleTester), Entry: 2}},
+			"LEGION-73": {{Issue: "LEGION-73", Role: checker, Claim: realToken("LEGION-73", checker), Entry: 2}},
+		},
+	}
+	claims := []supervise.Claim{
+		{Token: realToken("LEGION-70", claim.RoleImplementer), Issue: "LEGION-70", Role: claim.RoleImplementer, State: supervise.StateIdle,
+			Session: "ses_implementer_70", GivenEntry: 2},
+		{Token: realToken("LEGION-70", checker), Issue: "LEGION-70", Role: checker, State: supervise.StateSuspended,
+			Session: "ses_checker_70", GivenEntry: 1},
+		{Token: realToken("LEGION-71", checker), Issue: "LEGION-71", Role: checker, State: supervise.StateSuspended,
+			Session: "ses_checker_71", GivenEntry: 1},
+		{Token: realToken("LEGION-72", claim.RoleTester), Issue: "LEGION-72", Role: claim.RoleTester, State: supervise.StateWorking,
+			Session: "ses_tester_72", GivenEntry: 2},
+		{Token: realToken("LEGION-73", checker), Issue: "LEGION-73", Role: checker, State: supervise.StateWorking,
+			Session: "ses_checker_73", GivenEntry: 2,
+			Handshake: supervise.EntryHandshake{Entry: 2, Generation: 1, QueuedAt: queuedAt, ConfirmedAt: confirmedAt}},
+	}
+
+	got, err := Project(context.Background(), Inputs{Store: store, Project: project, Claims: claims, Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	for _, want := range []struct {
+		key                    string
+		stepRole, heldFrom     string
+		phaseEntry, givenEntry int64
+	}{
+		// The checker's own row and claim, not the implementer's that ran the step before.
+		{key: "LEGION-70", stepRole: "checker", phaseEntry: 3, givenEntry: 1},
+		{key: "LEGION-71", stepRole: "checker", heldFrom: "step"},
+		{key: "LEGION-72", phaseEntry: 2, givenEntry: 2},
+		{key: "LEGION-73", stepRole: "checker", phaseEntry: 2, givenEntry: 2},
+	} {
+		view, known := got.Issues[want.key]
+		if !known {
+			t.Fatalf("%s is in no issue of the projected state; this test proves nothing", want.key)
+		}
+		document := wire(t, view)
+		served, carried := document["stepRole"]
+		if want.stepRole == "" && carried {
+			t.Errorf("%s is served stepRole %v, want no stepRole: its phase names its role", want.key, served)
+		}
+		if want.stepRole != "" && served != want.stepRole {
+			t.Errorf("%s is served stepRole %v, want %q: %s", want.key, served, want.stepRole, canonical(t, document))
+		}
+		if view.HeldFrom != want.heldFrom || view.PhaseEntry != want.phaseEntry || view.GivenEntry != want.givenEntry {
+			t.Errorf("%s is projected held from %q with entry %d given %d, want held from %q with entry %d given %d",
+				want.key, view.HeldFrom, view.PhaseEntry, view.GivenEntry, want.heldFrom, want.phaseEntry, want.givenEntry)
+		}
+	}
+	if view := got.Issues["LEGION-73"]; view.EntryQueuedAt == nil || !view.EntryQueuedAt.Equal(queuedAt) ||
+		view.EntryConfirmedAt == nil || !view.EntryConfirmedAt.Equal(confirmedAt) {
+		t.Errorf("the child LEGION-73 at step carries the handshake queued %v confirmed %v, want its checker's, queued %s confirmed %s",
+			view.EntryQueuedAt, view.EntryConfirmedAt, queuedAt, confirmedAt)
 	}
 }

@@ -34,13 +34,14 @@ import (
 // generation-1 rows run, they must finish without acting, never suspending the new generation's
 // worker (nothing would restart it: the phase waits for that worker's handoff).
 func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing},
 		Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, root)
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()})
 	}); err != nil {
 		t.Fatalf("put slot: %v", err)
@@ -82,7 +83,11 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 			t.Fatalf("%s: %v", observed.Status, err)
 		}
 	}
-	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer, Task: "Continue. Phase: implementing.", Generation: 2}, time.Now())
+	// The two refused spawns filled the implementer's hour of failed launches. Generation 2 is the
+	// person's re-admission of the root, the todo at sequence 7, and its start of the implementer
+	// names it, which starts that hour over at once (record.SuperviseRequest.Readmission).
+	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer, Task: "Continue. Phase: implementing.", Generation: 2,
+		Readmission: &record.Readmission{Issue: root.Key, Seq: 7}}, time.Now())
 	start.ID = 9001
 	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("start the implementer in generation 2: %v", err)
@@ -114,6 +119,7 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 // of a held tree's failed worker finishes, instead of being refused and retried for as long as the
 // daemon runs.
 func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
@@ -150,6 +156,7 @@ func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 // implementing and nothing relaunched; a completion it reports for a phase it no longer works is
 // refused. Only the issue's close stops it, and its session is kept.
 func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
@@ -160,7 +167,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	// This test runs no admission pass of its own, so the slot is seeded here.
 	holdSlot(t, pool, issue.Key)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds // exactly what the daemon wires
+	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
 	planner, err := claim.NewToken("legion", issue.Key, claim.RolePlanner)
 	if err != nil {
 		t.Fatal(err)
@@ -326,6 +333,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 // no stop; once the turn ends the worker is suspended once with its session kept, and the row's
 // retry finishes it.
 func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
@@ -409,6 +417,7 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 // move's task while the tester is still working. The tester's turn is its own — nothing interrupts
 // it and nothing stops it — and it keeps its launch, its session and its capability.
 func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
@@ -417,7 +426,7 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 	// The issue is at work in testing and at work in implementing after the move back, so it holds
 	// its admission slot throughout: the implementer's task is delivered rather than held for one.
 	holdSlot(t, pool, issue.Key)
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "acme/widgets", Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-1",
 			HeadUpdatedAt: time.Now(), Failing: []string{}, CheckRuns: []record.AttemptRun{}})
 	}); err != nil {
@@ -528,12 +537,13 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 // works. When its relaunches run out, the claim fails, and the architect is told in a worker-died
 // that says the phase is not that role's; the issue is not held, since the phase's own worker is fine.
 func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
 	putOutboxIssue(t, pool, records, issue)
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RolePlanner, Claim: "planner", HandoffRecord: "plan-1", HandoffVersion: 1, LastHandoff: "plan-1"})
 	}); err != nil {
 		t.Fatal(err)
@@ -672,6 +682,7 @@ func unfinishedSuperviseRows(t *testing.T, pool *store.Pool) int {
 // (only a merged or closed one belongs to the earlier generation), so the new generation's
 // implementer completion reaches testing on it.
 func TestAReadmittedTreeKeepsItsOpenPullRequest(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
@@ -679,7 +690,7 @@ func TestAReadmittedTreeKeepsItsOpenPullRequest(t *testing.T) {
 	approved := 1
 	root := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: key, Title: "Workflow", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, root)
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: time.Now()}); err != nil {
 			return err
 		}
@@ -700,13 +711,11 @@ func TestAReadmittedTreeKeepsItsOpenPullRequest(t *testing.T) {
 		{"backlog", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: "U"}},
 		{"todo", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: "U", HandedOver: true}},
 		{"gate", intake.GateRegistered{Issue: key, ArtifactID: artifact, Version: 2}},
-		{"approve", intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: 2}},
+		{"approve", intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: 2, Actor: dispatch.Actor{Kind: "user", ID: "alice"}}},
 		{"plan", intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RolePlanner, Summary: "plan", HandoffRecord: "plan-1", HandoffVersion: 1}},
 		{"implement", intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RoleImplementer, Summary: "impl", Commit: "impl-1", HandoffRecord: "implement-1", HandoffVersion: 1}},
 	} {
-		if _, err := intake.ApplyFact(ctx, pool, "test", step.id, step.fact, engine, admission); err != nil {
-			t.Fatalf("apply %s: %v", step.id, err)
-		}
+		applyFact(t, pool, "test", step.id, step.fact, engine, admission)
 	}
 	var current phase.Phase
 	var generation uint64
@@ -729,6 +738,7 @@ func TestAReadmittedTreeKeepsItsOpenPullRequest(t *testing.T) {
 // are suspended and its phase parked, so its tester's next completion advances nothing and no
 // status write lands over the human's backlog.
 func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
@@ -741,7 +751,7 @@ func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testin
 	// that no slot can reach and take the whole tree out of it, which is not what this test moves.
 	openTree(t, pool, "LEGION", "LEGION-208")
 	holdSlot(t, pool, "LEGION-208", "LEGION-209")
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "acme/widgets", Number: 90, Branch: "legion/LEGION-209", HeadSHA: "sha",
 			HeadUpdatedAt: time.Now(), Failing: []string{}, CheckRuns: []record.AttemptRun{}})
 	}); err != nil {
@@ -783,11 +793,12 @@ func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testin
 		if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
 			t.Fatal(err)
 		}
+		row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
 		statusRows = append(statusRows, row)
 	}
 	rows.Close()
 	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-209", Status: "backlog"}}
-	runner := &outbox{dispatch: client}
+	runner := &outbox{pool: pool, records: records, dispatch: client}
 	for _, row := range statusRows {
 		if err := runner.execute(ctx, row); err != nil {
 			t.Fatal(err)
@@ -806,6 +817,7 @@ func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testin
 // takes whatever task it is sent; then the runtime recovers and every row runs to its end, and the
 // worker is still running with the implementing task.
 func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
@@ -817,13 +829,13 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	// is the handoff between two phases of one worker, so the implementing task is given its row
 	// up front and waits for nothing.
 	holdSlot(t, pool, issue.Key)
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "claim"})
 	}); err != nil {
 		t.Fatal(err)
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds // exactly what the daemon wires
+	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
 	clock := time.Now()
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	runner := &outbox{
@@ -923,6 +935,7 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 // task, leaving the phase with nobody in it. The claim records the newest start run against it,
 // so the stop knows it is superseded whatever the timing was: no ordering, no window.
 func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
@@ -1010,6 +1023,7 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 // suspended with the root in done, a phase no role works. Found by #1347's review, whose test this
 // extends.
 func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
@@ -1018,7 +1032,7 @@ func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Parent: &parent, Title: "Child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, root)
 	putOutboxIssue(t, pool, records, child)
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()})
 	}); err != nil {
 		t.Fatal(err)
@@ -1100,6 +1114,7 @@ func retryHeldPhase(t *testing.T, issue record.Issue) record.OutboxRow {
 // writes a start of its own for the same phase and run: its task would come behind the kept one as
 // a second prompt for work already under way, so the row relaunches the claim and delivers nothing.
 func TestARetryOfAClaimThatKeptItsPhasesTaskDeliversNothingMore(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
@@ -1127,6 +1142,7 @@ func TestARetryOfAClaimThatKeptItsPhasesTaskDeliversNothingMore(t *testing.T) {
 // a check made before the relaunch, seeing the task still held, would relaunch the claim with
 // nothing to do.
 func TestARetryOfAClaimWhoseKeptTasksTurnWasOverDeliversItsTask(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
@@ -1149,6 +1165,7 @@ func TestARetryOfAClaimWhoseKeptTasksTurnWasOverDeliversItsTask(t *testing.T) {
 // the claim its own task: the delivery waits behind the kept task (the claim refuses a second
 // pending one), and the row is retried until it goes.
 func TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask(t *testing.T) {
+	t.Parallel()
 	for name, edit := range map[string]func(*supervise.Delivery){
 		"another phase": func(d *supervise.Delivery) { d.Phase = phase.Planning },
 		"another run":   func(d *supervise.Delivery) { d.Generation = 1 },
@@ -1173,11 +1190,135 @@ func TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask(t *testing.T) {
 	}
 }
 
+// A failed or retired claim can keep the task of a plan task a later version removed, in the
+// phase and run the start of the replacing plan task names: an owner stopped t-pr-b while its
+// worker held t-pr-b's resume task, which carries no entry, and a later version gave t-mechanism
+// in t-pr-b's place. The start of t-mechanism's step, at a higher entry of that run, is no second
+// prompt for the kept work, so the retry relaunches the claim and delivers the start's own task,
+// which takes the kept task's place (supervise.Delivery.SupersededByPlanTask). The claim holds
+// t-mechanism's start, and nothing of t-pr-b's.
+//
+// The task-first cases keep the launching-state assertions. The fast-ready cases register and
+// report ready inside beforeStartTask, after the retry launches but before Handle receives the
+// start's task. In either order only the replacing task may be sent, and its delivery is stored.
+func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		state           supervise.ClaimState
+		readyBeforeTask bool
+	}{
+		{"failed", supervise.StateFailed, false},
+		{"retired", supervise.StateRetired, false},
+		{"failed with ready before task handover", supervise.StateFailed, true},
+		{"retired with ready before task handover", supervise.StateRetired, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, state := context.Background(), tc.state
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 2, Status: "in_progress"}
+			putOutboxIssue(t, pool, records, issue)
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+			kept := supervise.Delivery{ID: "kept-task", Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task: t-pr-b.",
+				PlanTask: "t-pr-b", Phase: phase.Implementing, Generation: issue.Generation, QueuedAt: time.Now(), Interrupted: true}
+			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+				Role: claim.RoleImplementer, State: state, Generation: 3, GivenEntry: 1, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl",
+				Pending: &kept}, "")
+			if err != nil {
+				t.Fatalf("create the %s implementer: %v", state, err)
+			}
+			replacing := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
+				Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task: t-mechanism.", Phase: phase.Implementing,
+				Generation: issue.Generation, Entry: 2, PlanTask: "t-mechanism"}
+			row := mustOutboxRow(t, issue.Key, replacing, time.Now())
+			row.ID = 93
+			conn := fake.NewConn()
+			ready := func() {
+				t.Helper()
+				sup.deps.Conns.(*fake.Conns).Register(token, conn)
+				generation := machine.Claim().Generation
+				for _, event := range []supervise.Event{
+					supervise.StreamHello{Claim: token, Generation: generation},
+					supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl",
+						CapabilityHash: []byte("capability"), PluginContract: sup.deps.PluginContract},
+					supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-impl"},
+				} {
+					if err := machine.Handle(ctx, event); err != nil {
+						t.Fatalf("bring up the %s claim with %T: %v", state, event, err)
+					}
+					machine.Wait()
+				}
+				prompts := conn.Prompts()
+				if len(prompts) != 1 || prompts[0].DeliveryID != "outbox:93" ||
+					!strings.HasSuffix(prompts[0].Message, replacing.Task) || strings.Contains(prompts[0].Message, "Task: t-pr-b.") {
+					t.Fatalf("the %s claim was sent %+v, want only t-mechanism's start outbox:93 and nothing of t-pr-b's", state, prompts)
+				}
+				stored, found, err := sup.deps.Store.ReadClaim(ctx, token)
+				if err != nil || !found || stored.Pending == nil || stored.Pending.ID != "outbox:93" ||
+					stored.Pending.PlanTask != replacing.PlanTask || stored.GivenEntry != replacing.Entry {
+					t.Fatalf("the stored %s claim = %+v (found %t, error %v), want the replacing start at entry %d",
+						state, stored, found, err, replacing.Entry)
+				}
+			}
+			handedOver := false
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{},
+				project: "legion", stateDir: t.TempDir(),
+				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+				},
+				remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
+				beforeStartTask: func(context.Context, record.OutboxRow, record.SuperviseRequest) {
+					handedOver = true
+					if got := machine.Claim(); got.State != supervise.StateLaunching || len(rt.CallsOf("Resume")) != 1 {
+						t.Fatalf("the %s claim before task handover = %s after %d resumes, want its session relaunched once",
+							state, got.State, len(rt.CallsOf("Resume")))
+					}
+					if tc.readyBeforeTask {
+						ready()
+					}
+				},
+			}
+
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("start the %s claim: %v", state, err)
+			}
+			machine.Wait()
+			if !handedOver {
+				t.Fatal("the start did not reach the task handover")
+			}
+
+			got := machine.Claim()
+			wantState := supervise.StateLaunching
+			if tc.readyBeforeTask {
+				wantState = supervise.StateReady
+			}
+			if got.State != wantState || len(rt.CallsOf("Resume")) != 1 {
+				t.Fatalf("the %s claim after the start = %s after %d resumes, want %s after one session relaunch",
+					state, got.State, len(rt.CallsOf("Resume")), wantState)
+			}
+			if got.Pending == nil || got.Pending.ID != "outbox:93" || got.Pending.PlanTask != replacing.PlanTask ||
+				got.Pending.Task != replacing.Task || got.Pending.Entry != replacing.Entry || got.GivenEntry != replacing.Entry {
+				t.Fatalf("the %s claim holds %+v given entry %d, want t-mechanism's start outbox:93 of entry %d in place of t-pr-b's kept task",
+					state, got.Pending, got.GivenEntry, replacing.Entry)
+			}
+			if !tc.readyBeforeTask {
+				ready()
+			}
+			if prompts := conn.Prompts(); len(prompts) != 1 {
+				t.Fatalf("the %s claim after task handover was sent %+v, want the replacing start once", state, prompts)
+			}
+		})
+	}
+}
+
 // An operator's suspension keeps the claim's queued phase task, and a re-admission can restart
 // the issue in the phase it stood in. The operator's resume then must not send the run that is
 // over's task into the new run: it is dropped (phaseHolds compares the run), and the new run's
 // start gives the worker its own task.
 func TestAnOperatorResumeAfterAReadmissionDropsTheOldRunsTask(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
@@ -1200,7 +1341,7 @@ func TestAnOperatorResumeAfterAReadmissionDropsTheOldRunsTask(t *testing.T) {
 	// The issue is re-admitted and restarts in testing at generation 2.
 	issue.Generation = 2
 	putOutboxIssue(t, pool, records, issue)
-	if err := machine.Handle(ctx, supervise.RequestResume{Claim: tester}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestResume{Claim: tester, By: supervise.SuspendedByOperator}); err != nil {
 		t.Fatalf("the operator's resume: %v", err)
 	}
 	if resumes := resumesOf(rt, tester); len(resumes) != 1 {

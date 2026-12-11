@@ -1,11 +1,9 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -45,14 +43,19 @@ import (
 // store (testnats.Server.CutStream), and on a one-copy stream, which has no other copy for the
 // server to recover the cut block from.
 func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSequence(t *testing.T) {
+	t.Parallel()
 	srv, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	// Each connection uses the bus client's prompt redial option. The test waits for what
+	// the reconnected clients can read, regardless of how long redial takes.
+	reconnect := bus.WithPromptReconnect()
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), reconnect)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	rig := newSessionConsumerRigOn(t, client, url)
-	ctx := context.Background()
+	options := []bus.ConnectOption{reconnect}
+	rig := newSessionConsumerRigWithConnections(t, client, url, url, options, options)
+	ctx := testwait.Context(t)
 	const sessionID = "ses_went_back_registered"
 	agent := contracts.LegacyAgentSubject(sessionID)
 
@@ -67,16 +70,14 @@ func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSeque
 	for range 3 {
 		taken = append(taken, rig.store(t, agent))
 	}
-	pullCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	pull, err := rig.consumers.Pull(pullCtx, sessionID)
+	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
 	if err != nil {
 		t.Fatalf("pull the session's consumer: %v", err)
 	}
 	for _, seq := range taken {
-		msg, err := pull.Next(pullCtx)
+		msg, err := pull.Next(ctx)
 		if err != nil || msg.StreamSeq != seq {
-			t.Fatalf("the session's consumer handed over seq %d, %v; want the message stored at %d on its agent subject within 5s", msg.StreamSeq, err, seq)
+			t.Fatalf("the session's consumer handed over seq %d, %v; want the message stored at %d on its agent subject", msg.StreamSeq, err, seq)
 		}
 		if err := msg.Ack(); err != nil {
 			t.Fatalf("ack %d: %v", seq, err)
@@ -88,7 +89,7 @@ func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSeque
 	awaitAcked(t, rig.consumers, sessionID, resume)
 
 	awaitSessionConsumerStored(t, client.Conn, sessionID)
-	rig.deregister(t, sessionID, "")
+	rig.deregisterWithoutWaiting(t, sessionID, "")
 	rig.awaitNoConsumer(t, sessionID)
 	// The deregistration deletes the consumer off its own goroutine (deleteAfterAnswer), which
 	// holds the session's lock until the delete's reply comes. The server can drop the consumer
@@ -101,19 +102,33 @@ func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSeque
 		t.Fatalf("the session's resume record after its deregistration holds floor %d, %v; want %d, the last message it acked", floor, err, resume)
 	}
 
+	opened := openConnectionNames(t, srv)
 	srv.CutStream(t, bus.Stream, func(int64) int64 { return 0 })
 
-	// Each of the rig's connections reconnects on its own: the listener's bus, its
-	// session-consumer connection and the test's view of the session consumers. The interest
-	// bucket is a stream of its own, which the restarted server can answer after the notification
-	// stream, and the registration below reads the session's row from it first: a read made
-	// before it answers is refused 503, "the message bus did not answer". So the wait ends only
-	// once that read answers too, with the row or with none, since the deregistration removed it.
+	// Each of the rig's connections reconnects on its own: the listener's bus, which the interest
+	// registry reads through too, its session-consumer connection and the test's view of the
+	// session consumers. A CONNECTED status is not that reconnect: a connection the stop cut still
+	// reports it until nats.go reads the relay's EOF, a request sent on it meanwhile is never
+	// answered, and each read below waits for its answer until the test's deadline. So the wait
+	// sends none of them until the restarted server holds an open connection for each one the
+	// server held before the cut, matched by name, as many of each name as there were
+	// (openConnectionNames): the restarted server is a new process, so every connection it lists
+	// was made after the restart. The interest bucket is a stream of its own, which the restarted
+	// server can answer after the notification stream, and the registration below reads the
+	// session's row from it first: a read made before it answers is refused 503, "the message bus
+	// did not answer". So the wait ends only once that read answers too, with the row or with
+	// none, since the deregistration removed it.
 	testwait.Eventually(t, "the listener's connections to reconnect and read the stream and the interest bucket", func() bool {
+		reopened := openConnectionNames(t, srv)
+		for name, count := range opened {
+			if reopened[name] < count {
+				return false
+			}
+		}
 		if !client.Connected() {
 			return false
 		}
-		if _, err := client.JS().StreamInfo(bus.Stream); err != nil {
+		if _, err := client.JS().StreamInfo(bus.Stream, natsgo.Context(ctx)); err != nil {
 			return false
 		}
 		if _, err := rig.deps.consumers.consumers.StreamID(ctx); err != nil {
@@ -122,9 +137,7 @@ func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSeque
 		if _, err := rig.consumers.StreamID(ctx); err != nil {
 			return false
 		}
-		readCtx, cancelRead := context.WithTimeout(ctx, time.Second)
-		defer cancelRead()
-		_, _, err := rig.deps.registry.RefreshAt(readCtx, sessionID)
+		_, _, err := rig.deps.registry.RefreshAt(ctx, sessionID)
 		return err == nil || errors.Is(err, natsgo.ErrKeyNotFound)
 	})
 	if _, last := rig.streamSeqs(t); last != 0 {
@@ -157,15 +170,13 @@ func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSeque
 		"stream_id":       streamID,
 		"consumer_start":  first,
 	})
-	pullCtx, cancel = context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	again, err := rig.consumers.Pull(pullCtx, sessionID)
+	again, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
 	if err != nil {
 		t.Fatalf("pull the session's consumer after the loss: %v", err)
 	}
 	defer again.Stop()
-	if msg, err := again.Next(pullCtx); err != nil || msg.StreamSeq != held {
-		t.Fatalf("the session's consumer handed over seq %d, %v; want the message stored at %d after the loss within 5s: a consumer created past the stream's end, or at the sequence after its last, skips it", msg.StreamSeq, err, held)
+	if msg, err := again.Next(ctx); err != nil || msg.StreamSeq != held {
+		t.Fatalf("the session's consumer handed over seq %d, %v; want the message stored at %d after the loss: a consumer created past the stream's end, or at the sequence after its last, skips it", msg.StreamSeq, err, held)
 	}
 }
 
@@ -182,4 +193,17 @@ func resumeRecordFloor(client *bus.Client, sessionID string) (uint64, error) {
 		return 0, err
 	}
 	return record.Floor, nil
+}
+
+// openConnectionNames is how many client connections srv holds open under each connection name,
+// read from its settled record of them (testnats.Server.Connections).
+func openConnectionNames(t *testing.T, srv *testnats.Server) map[string]int {
+	t.Helper()
+	open := map[string]int{}
+	for _, connection := range srv.Connections(t) {
+		if connection.Stop == nil {
+			open[connection.Name]++
+		}
+	}
+	return open
 }

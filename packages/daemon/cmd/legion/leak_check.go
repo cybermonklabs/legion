@@ -1,15 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
@@ -22,18 +27,28 @@ const (
 // pre-push, the text itself for a text: the process's own standard input, which a test replaces.
 var leakCheckStdin io.Reader = os.Stdin
 
+// prepushCheckPath is the push step the hook's command execs for a push the leak check cleared
+// to a destination the trusted list holds (runLeakCheckPrePush): the worker image's root-owned
+// script beside the pre-push hook (packages/daemon/docker/githooks/prepush-check). A build moves
+// it only at link time, with `-ldflags "-X main.prepushCheckPath=<path>"`, as a test does; no
+// environment variable, git setting or file the role can write names it.
+var prepushCheckPath = "/opt/legion/githooks/prepush-check"
+
 // newLeakCheckCommand is `legion leak-check`, the image's shell door to
 // packages/daemon/internal/leakguard: the guard the daemon runs in process is the one a pod's git
-// hook and a pod's own scripts run here, so one set of rules answers for every write. Its two
-// commands are the two shapes a write reaches the guard in from a shell: a push, which git's
-// pre-push hook runs, and a piece of text, which anything about to publish one runs.
+// hook and a pod's own scripts run here, so one set of rules answers for every write the guard
+// reads. Its two commands are the two shapes a write reaches the guard in from a shell: a push,
+// which git's pre-push hook runs, and a piece of text, which anything about to publish one runs.
+// The pre-push form clears with no check a push that can only write to a path on this machine,
+// and the guard reads no such push; for a push the guard cleared to a destination the
+// deployment's trusted list holds, it then execs the push step (runLeakCheckPrePush).
 func newLeakCheckCommand(stderr io.Writer) *cobra.Command {
 	return group(&cobra.Command{
 		Use:    "leak-check",
 		Short:  "run the leak guard over a write the shell is about to make: git's pre-push hook runs its pre-push form, and the rule file's port test runs its text form (never a person)",
 		Hidden: true,
 	},
-		leakCheckCommand("pre-push <remote> <url>", 2, leakCheckPrePushUsage, "check a push before git makes it", runLeakCheckPrePush, stderr),
+		leakCheckCommand("pre-push <remote> <url>", 2, leakCheckPrePushUsage, "check a push before git makes it, and clear with no check one that can only write to a path on this machine", runLeakCheckPrePush, stderr),
 		leakCheckCommand("text <kind>", 1, leakCheckTextUsage, "check a text about to be published", runLeakCheckText, stderr),
 	)
 }
@@ -70,25 +85,171 @@ func leakCheckCommand(use string, words int, usage, short string, do func(ctx co
 
 // runLeakCheckPrePush is the hook's half: git hands it the remote's name and URL and the update
 // lines it computed, and the repository it runs the hook in is the working directory, which is
-// the repository the guard reads the push's commits from.
+// the repository the guard reads the push's commits from. It is the leak check (leakCheckPrePush)
+// and then the push step's start: where the leak check names a push step (prepushStep), the
+// command execs it only once the leak check has ended, its call's record and the record of a TLS
+// handshake timeout written (ghCallRecord.end and recordGuardTLSTimeout run before
+// leakCheckPrePush returns), since the exec replaces the process and runs nothing deferred.
 func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) int {
+	status, step := leakCheckPrePush(ctx, args, stderr)
+	if step == nil {
+		return status
+	}
+	return step.run(stderr)
+}
+
+// leakCheckPrePush is the leak check of the push git hands the hook, and the push step it names:
+// nil where none runs. A push that can only write to a path on this machine (leakguard's
+// Guard.StaysLocal) is cleared before the guard runs: no shared check is found or run, no commit
+// is read, nothing is printed and no push step runs, since it copies bytes already on this
+// machine's disk and a later push of them to a host through the pod's git wrapper meets this hook
+// again. Every other push gets the guard (leakguard's Guard.Push), whose range Guard.pushRecords
+// bounds, over the update lines read once from standard input, which the push step gets as they
+// were read. A stall of the TLS handshake the guard's own gh read met, gh's own timeout line or
+// the guard's own 8 s bound stopping that read before GitHub sent any answer
+// (leakguard.Options.OnTLSTimeout, guardTLSTimeout), is recorded after the guard's answer is
+// reported, as `legion gh` records one once its call is over (recordGuardTLSTimeout): the push is
+// cleared or refused as it is without the record, and a signal that ends ctx during the record
+// ends its probes and the command, with 128+<signal>, as one that came during the guard does. In a
+// pane or a pod, which names LEGION_GH_PATH and puts the wrapper that runs `legion gh` first on
+// PATH, the guard reads the destination's visibility with the real gh itself, as `legion gh`
+// routes that read (ghGuardRead), and starts no `legion gh` for it; elsewhere it runs `gh` from
+// PATH. Only a push the guard cleared goes on to the push step's decision (prepushStepOf).
+func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (status int, step *prepushStep) {
 	remote, url := args[0], args[1]
 	what := leakguard.PushName(remote)
-	updates, err := leakguard.ParseUpdates(leakCheckStdin)
+	setupFailure := func(why string, err error) (int, *prepushStep) {
+		return leakCheckReport(ctx, stderr, "", &leakguard.SetupFailure{What: what, Why: why, Err: err}), nil
+	}
+	lines, err := io.ReadAll(leakCheckStdin)
 	if err != nil {
-		return leakCheckReport(ctx, stderr, "", &leakguard.SetupFailure{What: what, Why: "git's update lines could not be read", Err: err})
+		return setupFailure("git's update lines could not be read", err)
+	}
+	updates, err := leakguard.ParseUpdates(bytes.NewReader(lines))
+	if err != nil {
+		return setupFailure("git's update lines could not be read", err)
 	}
 	dir, err := os.Getwd()
 	if err != nil {
-		return leakCheckReport(ctx, stderr, "", &leakguard.SetupFailure{What: what, Why: "the repository the hook runs in could not be read", Err: err})
+		return setupFailure("the repository the hook runs in could not be read", err)
 	}
-	guard := leakguard.New(leakguard.Options{Curl: leakguardCurl})
-	return leakCheckReport(ctx, stderr, "", guard.Push(ctx, leakguard.PushRequest{
+	var guardTLS guardTLSTimeout
+	environ := ghRoutedEnviron(os.Environ())
+	env := environmentOf(environ)
+	call, err := newGhCall(env, stderr)
+	call.kind, call.command = ghKindPrePush, "leak-check pre-push"
+	call.repository = leakguard.RepoFromURL(url)
+	if ghroute.CallerToken(env) == "" {
+		dir := env["GH_CONFIG_DIR"]
+		owner, name, _ := strings.Cut(call.repository, "/")
+		if call.repository != "" {
+			if routed, err := ghroute.DirFor(env["LEGION_GH_OWNERS_DIR"], owner, name); err == nil {
+				dir = routed
+			}
+		}
+		call.owner = ghCallOwner(env, dir, owner)
+	}
+	defer func() { call.end(status) }()
+	if err != nil {
+		fmt.Fprintln(stderr, "legion leak-check: "+err.Error())
+		return 2, nil
+	}
+	guard := leakguard.New(leakguard.Options{
+		Curl: leakguardCurl, BeforeCurl: call.curlRead(ghKindPrePush),
+		RoleState: ghRoleStateBase, GhRead: ghGuardRead(env, call.relays, call.guardRepository), Env: environ,
+		OnVisibility: call.guardAnswered, OnTLSTimeout: guardTLS.told, Stderr: stderr,
+	})
+	if guard.StaysLocal(ctx, dir, url) {
+		return leakguard.StatusClean, nil
+	}
+	status = leakCheckReport(ctx, stderr, "", guard.Push(ctx, leakguard.PushRequest{
 		Dir:     dir,
 		Remote:  remote,
 		URL:     url,
 		Updates: updates,
 	}))
+	if signal, ok := recordGuardTLSTimeout(ctx, guardTLS, stderr); ok {
+		return signal, nil
+	}
+	if status != leakguard.StatusClean {
+		return status, nil
+	}
+	step = prepushStepOf(ctx, guard, dir, remote, url, lines, stderr)
+	if signal, ok := signalled(ctx); ok {
+		return signal, nil
+	}
+	return status, step
+}
+
+// prepushStep is one run of the push step, prepushCheckPath: git's update lines as the hook read
+// them, and its three arguments, the remote's name and the URL git handed the hook and the
+// remote-tracking ref of the destination's default branch, "" for none.
+type prepushStep struct {
+	lines            []byte
+	remote, url, ref string
+}
+
+// prepushStepOf is the push step of a push the leak check cleared, which is not local, or nil for
+// none. It reads the deployment's trusted list at prepushRepositoriesFile alone
+// (ghconfig.ReadPrepushRepositories), and a destination whose URL the list does not hold
+// (prepushTrusted) gets none, with nothing printed and nothing more read; a list that cannot be
+// read trusts no repository, with one line that says so. For a listed destination it reads the ref
+// (leakguard's Guard.DefaultBranchRef), through the guard's own git, for a push to a URL from the
+// first remote whose URL names the repository that URL names (prepushSameRepository). A `git
+// remote` that fails, or a read the bound stops, prints one line and leaves the ref empty, so the
+// step runs and says that it checked nothing; a remote whose `git remote get-url` fails is passed
+// over, with nothing printed.
+func prepushStepOf(ctx context.Context, guard *leakguard.Guard, dir, remote, url string, lines []byte, stderr io.Writer) *prepushStep {
+	list, err := ghconfig.ReadPrepushRepositories(prepushRepositoriesFile)
+	if err != nil {
+		fmt.Fprintln(stderr, "prepush: the trusted list could not be read, so no repository is trusted: "+err.Error())
+		return nil
+	}
+	if !prepushTrusted(list, url) {
+		return nil
+	}
+	ref, err := guard.DefaultBranchRef(ctx, dir, remote, func(remoteURL string) bool { return prepushSameRepository(url, remoteURL) })
+	if err != nil {
+		fmt.Fprintln(stderr, "prepush: "+err.Error())
+	}
+	return &prepushStep{lines: lines, remote: remote, url: url, ref: ref}
+}
+
+// run execs the push step in place of this process: prepushCheckPath with argv
+// [prepushCheckPath, remote, URL, ref], the process's own environment, and git's update lines on
+// its standard input, from a temporary file that is unlinked before the exec, so nothing is left
+// of it once the step ends. The hook's exit status is then the step's. It returns only when the
+// step could not start, its standard input or the exec failing: the push step then ran no check,
+// which is an incomplete check and no FAIL, so it prints one line that says what failed and
+// answers 0, the leak check having cleared the push.
+func (s *prepushStep) run(stderr io.Writer) int {
+	if err := s.exec(); err != nil {
+		fmt.Fprintf(stderr, "prepush: the push step could not start (%v), not checked\n", err)
+	}
+	return leakguard.StatusClean
+}
+
+// exec is run's exec, and why it failed where it returns.
+func (s *prepushStep) exec() error {
+	keepFailure := func(err error) error {
+		return fmt.Errorf("keep git's update lines for it: %w", err)
+	}
+	file, err := unlinkedTemp("legion-prepush-lines-")
+	if err != nil {
+		return keepFailure(err)
+	}
+	defer file.Close()
+	if _, err := file.Write(s.lines); err != nil {
+		return keepFailure(err)
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return keepFailure(err)
+	}
+	if err := ontoStandardInput(file); err != nil {
+		return fmt.Errorf("hand it git's update lines: %w", err)
+	}
+	err = syscall.Exec(prepushCheckPath, []string{prepushCheckPath, s.remote, s.url, s.ref}, os.Environ())
+	return fmt.Errorf("run %s: %w", prepushCheckPath, err)
 }
 
 // runLeakCheckText is the text half: the whole of standard input is the text, its first line the
@@ -108,10 +269,19 @@ func runLeakCheckText(ctx context.Context, args []string, stderr io.Writer) int 
 }
 
 // leakCheckReport prints one answer of the guard and is the status to exit with. A cleared write
-// prints nothing. A refusal prints the guard's own report, which names the record and the class
-// and never the text that matched; a setup failure prints the guard's own line, which says it is
-// one, so a person reading a log tells a broken pod from a write that names something private; and
-// a not-found prints the guard's line for a destination GitHub answers 404 for, which is neither.
+// prints nothing here, and so does one cleared with no rule file named: the guard then ran the
+// shared check alone, where one runs, and the daemon's boot has said once that the deployment
+// names no rule file.
+// Separately, a push can print one `legion leak-check:` line if the guard could not read a fork
+// parent, and one if it could not remove a scratch repository. Neither line refuses the push.
+//
+// A refusal prints the guard's own report. One by the private-name rules — the deployment's rule
+// file, which LEGION_PRIVATE_NAME_RULES_FILE names — shows, for each finding, the record, the
+// rule's description, the text that matched and the line it stands on: the agent about to make
+// the write wrote that text, so there is nothing in it to hide from the agent the refusal is shown
+// to. A setup failure prints the guard's own line, which says it is one, so a person reading a log
+// tells a broken pod from a write that names something private; and a not-found prints the
+// guard's line for a destination GitHub answers 404 for, which is neither.
 //
 // The statuses are the shared public leak check's own vocabulary, which is what a pre-push hook
 // needs, and they are the guard's exported constants rather than a second copy of the three

@@ -34,6 +34,7 @@ import (
 // holds its shapes. Every count of each corpus is pinned, so a text that moves from one count to
 // another fails too.
 func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
+	t.Parallel()
 	for _, corpus := range []struct {
 		name  string
 		texts []string
@@ -54,7 +55,7 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 					continue
 				}
 				counts.cut++
-				content, held := blockTextContent(whole, false), heldByItsOneBlock(t, whole)
+				content, held := blockTextContent(whole, false, ""), heldByItsOneBlock(t, whole)
 				if content == "" {
 					counts.empty++
 					if same, _ := sameNodes(decodedTree(t, held), decodedTree(t, blockHoldingNothing)); !same {

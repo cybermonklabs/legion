@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -35,6 +36,9 @@ type seedPlan struct {
 	issueAsks     []int
 	issueComments []int
 
+	// The first open standalone issue asks get long reply threads for the answer trace.
+	hotAskThreads []int
+
 	// hub is the issue with HubLinks children and HubLinks blockers, the heavily linked node
 	// sjawhar/legion#2177 measured; chainHead the first document of the longest mention chain;
 	// anchored the document carrying anchored comments and a table-row anchor; deepest an issue
@@ -45,8 +49,8 @@ type seedPlan struct {
 	deepest   int
 }
 
-// projectPlan is one project with its default repository mapping and the second repository the
-// issues that carry one of their own use.
+// projectPlan is one project with its default repository and the second repository the issues
+// that carry one of their own use.
 type projectPlan struct {
 	Key        string
 	Name       string
@@ -72,6 +76,13 @@ type issuePlan struct {
 	Primary   int // index into documents
 }
 
+// closed is whether the seed writes the issue closed: a done issue is the one writeIssues writes
+// with closed_at set, as a close leaves it. planAsks reads it too, since a close leaves no ask of
+// its issue open.
+func (issue issuePlan) closed() bool {
+	return issue.Status == "done"
+}
+
 // documentPlan is one `doc` artifact: its uuid, the owner it hangs under (an issue, or a project
 // when Issue is -1), its slug and ref_key, how many versions it holds and whether its latest
 // version is one of the large ones.
@@ -84,14 +95,18 @@ type documentPlan struct {
 	Versions int
 	Primary  bool
 	Large    bool
-	// Chain is the document this one's text mentions, for the chains refs.Closure walks, or -1.
+	Tail     int // paragraphs after the two tables
+	// Chain is the document this one's text mentions, for the chains main's eight-hop closure
+	// statement walked (mainClosureQuery in refs/closure_test.go), or -1.
 	Chain int
 }
 
 // askPlan is one ask. Exactly one of Issue and Document owns it (asks_one_owner); an anchored ask
-// is owned by the document it is anchored in, and a block ask names a document and a block of it
-// through block_artifact_id. Options is how many options it offers, each of them a part of the
-// ask beside its question (refs.AskParts); an ask with none takes a free-text answer alone.
+// is owned by the document it is anchored in. A block ask belongs to its block document's issue,
+// or to the block document itself if it has no issue. Options is how many options it offers.
+// Each is a part beside its question (refs.AskParts). An ask with none takes a free-text answer alone.
+// Withdrawn marks a resolved ask as one its issue's close withdrew (api's planWithdrawal), whose
+// resolution is of kind withdrawn rather than resolved (drawAsk).
 type askPlan struct {
 	ID        string
 	Issue     int
@@ -102,6 +117,7 @@ type askPlan struct {
 	TableRow  bool
 	Options   int
 	State     string
+	Withdrawn bool
 	CreatedAt time.Time
 	Follower  string
 }
@@ -152,9 +168,10 @@ type componentPlan struct {
 	Depends string
 }
 
-// chainLength is how many documents one mention chain holds. refs.Closure follows mentions for
-// eight hops and marks a ninth truncated, so a chain of nine documents is exactly a closure that
-// reaches its bound.
+// chainLength is how many documents one mention chain holds. main's closure statement
+// (mainClosureQuery in refs/closure_test.go) followed mentions for eight hops and marked a ninth
+// truncated, so a chain of nine documents is exactly a walk of that statement that reaches its
+// bound. refs.Closure reads one hop, so it follows no chain past the first document it reaches.
 const chainLength = 9
 
 // parentChainCap is the deepest parent chain the seed writes. The spec asks for chains of one to
@@ -198,6 +215,12 @@ func (p *seedPlan) planProjects() {
 			Issues:  issues,
 		}
 	}
+}
+
+// expertPressPrivateProjects picks two private projects. The seed author owns both; the
+// restricted reader is listed on only the first.
+func (p *seedPlan) expertPressPrivateProjects() []projectPlan {
+	return p.projects[len(p.projects)-2:]
 }
 
 func (p *seedPlan) planSessions() {
@@ -293,7 +316,8 @@ func removeIndex(values []int, value int) []int {
 
 // planDocuments gives every issue its primary document and spreads the rest over the issues and
 // the projects. The first documents are the ones with 28 versions and the ones whose latest
-// version is large, and the first chains of them are the mention chains the closure walks.
+// version is large, and the first chains of them are the mention chains main's closure statement
+// walked.
 func (p *seedPlan) planDocuments() {
 	s := p.sizes
 	p.documents = make([]documentPlan, s.Documents)
@@ -304,6 +328,9 @@ func (p *seedPlan) planDocuments() {
 			Versions: s.versions(index),
 			Large:    index < s.LargeDocuments,
 			Chain:    -1,
+		}
+		if s.expertPress {
+			document.Tail = share(index, s.Documents, s.DocumentBlocks-s.Documents*blocksPerLatestVersion)
 		}
 		switch {
 		case index < len(p.issues):
@@ -326,8 +353,8 @@ func (p *seedPlan) planDocuments() {
 		}
 		p.documents[index] = document
 	}
-	// The chains: document j of a chain mentions document j+1, so a closure from the head walks
-	// chainLength-1 hops of artifact-to-artifact mentions and the same number of
+	// The chains: document j of a chain mentions document j+1, so main's closure statement walked
+	// chainLength-1 hops of artifact-to-artifact mentions from the head and the same number of
 	// artifact-to-block ones.
 	chains := max(1, len(p.documents)/200)
 	for chain := range chains {
@@ -367,10 +394,35 @@ func (p *seedPlan) planComponents() {
 // The options cycle none, one, two and three, so the parts of the asks (refs.AskParts) hold every
 // shape a reader of them meets: an ask that is its question alone, one that offers options, and,
 // where the cycle of the states falls on answered, one whose answer is a part of its own.
+//
+// Another tenth are block asks: asks whose row names a paragraph of a document (block_artifact_id,
+// block_id), each owned by that document's issue, or by the document where it has none. That
+// document is one planDocuments lays out after the issues' primary specs, a project's brief or an
+// issue's notes, and never a spec. The decisions step's
+// restore (docs.DecisionStep's third phase, whose work graphcensus.ReadRestoreWork reads) writes
+// back into its spec every answered ask whose row names its own issue's spec and whose block id
+// the spec does not hold as an ask block, and the seed's documents hold no ask block. So an
+// answered block ask on its issue's spec would be work the server's step takes up on its ticks,
+// writing into a spec the seed wrote, or failing and logging an error on every tick, and /healthz
+// would count it in decisions_step_owed.
+//
+// The states cycle open, answered and resolved over every owner, but an issue the seed writes
+// closed (issuePlan.closed) holds no open ask: a close withdraws every open ask of its issue, and
+// api's RepairIssueAsks lists a closed issue still holding one, withdraws it on the server's boot,
+// and logs the issue when no issue.closed event names its closer, which the seed writes none of.
+// So an ask the cycle leaves open on a closed issue is resolved and withdrawn, as its issue's
+// close leaves it (api's planWithdrawal). An ask of an open issue or of a document keeps the state
+// the cycle gives it, so no open issue holds a withdrawn ask, which RepairIssueAsks would restore.
+// planIssues has settled every issue's status by now, so this reads the plan alone.
 func (p *seedPlan) planAsks() {
 	s := p.sizes
 	p.asks = make([]askPlan, s.Asks)
 	states := []string{"open", "answered", "resolved"}
+	var pickIssue func() int
+	if s.expertPress {
+		pickIssue = p.expertPressIssuePicker(true)
+	}
+	briefsAndNotes := len(p.documents) - len(p.issues)
 	for index := range p.asks {
 		ask := askPlan{
 			ID:        uuidFor("ask", index),
@@ -391,12 +443,41 @@ func (p *seedPlan) planAsks() {
 			ask.Document = index % len(p.documents)
 		case 2:
 			ask.Issue = index % len(p.issues)
-			// asks_block_id_unique holds one ask to a block, so each block ask takes a
-			// document of its own and, once the documents run out, the next paragraph of it.
-			ask.BlockDoc = index % len(p.documents)
-			ask.BlockID = fmt.Sprintf("b%d", 2+(index/len(p.documents))%paragraphsPerVersion)
+			// Block asks are every tenth ask, so where briefsAndNotes is a multiple of 10, as at
+			// the tests' pairScale (0.0025) and at --scale 1, they fall on a tenth of the briefs
+			// and notes and take successive paragraphs of each: the 20 block asks of pairScale
+			// take 4 paragraphs of each of 5 of its 50, and the 8,000 of --scale 1 take 4 of each
+			// of 2,000 of its 20,000. asks_block_id_unique, which holds one ask to a block, holds
+			// all the same: two block asks on one document differ in index by a multiple of
+			// briefsAndNotes, so their quotients by it differ, and newSizes makes the asks fewer
+			// than paragraphsPerVersion times the briefs and notes at every scale (four times at
+			// --scale 1), so every quotient is below paragraphsPerVersion and the two take
+			// different paragraphs among the paragraphsPerVersion paragraphs b2 to b18. A block
+			// ask belongs to its document's owner. A scale small enough to round the documents
+			// down to one for each issue (newSizes) leaves none, and there a block ask is an ask
+			// of its issue with no block.
+			if briefsAndNotes > 0 {
+				ask.BlockDoc = len(p.issues) + index%briefsAndNotes
+				ask.BlockID = fmt.Sprintf("b%d", 2+(index/briefsAndNotes)%paragraphsPerVersion)
+				ask.Issue = p.documents[ask.BlockDoc].Issue
+				if ask.Issue < 0 {
+					ask.Document = ask.BlockDoc
+				}
+			}
 		default:
-			ask.Issue = index % len(p.issues)
+			switch {
+			case !s.expertPress:
+				ask.Issue = index % len(p.issues)
+			case ask.State == "open" && len(p.hotAskThreads) < len(expertPressThreadRoots):
+				// Reserve standalone questions that the write trace can answer.
+				ask.Issue = p.hub
+				p.hotAskThreads = append(p.hotAskThreads, index)
+			default:
+				ask.Issue = pickIssue()
+			}
+		}
+		if ask.Issue >= 0 && ask.State == "open" && p.issues[ask.Issue].closed() {
+			ask.State, ask.Withdrawn = "resolved", true
 		}
 		p.asks[index] = ask
 	}
@@ -412,6 +493,38 @@ func (p *seedPlan) documentForAnchor(index int) int {
 	return index % len(p.documents)
 }
 
+// These weights are synthetic. The hub, roughly 1% busy, 9% active and 90% ordinary issues
+// get decreasing shares of independently placed asks and comments. Document ownership and
+// inherited replies are outside this draw.
+func (p *seedPlan) expertPressIssuePicker(asks bool) func() int {
+	cumulative := make([]int, len(p.issues))
+	total := 0
+	for index := range p.issues {
+		weight := 1
+		switch {
+		case index == p.hub:
+			weight = 320
+		case index%100 == 0:
+			weight = 40
+		case index%10 == 0:
+			weight = 8
+		case asks && index%2 != 0:
+			weight = 0
+		}
+		total += weight
+		cumulative[index] = total
+	}
+	return func() int {
+		draw := p.random.IntN(total)
+		index, _ := slices.BinarySearch(cumulative, draw+1)
+		return index
+	}
+}
+
+// Each root has one reply. At scale 1 these single-ask threads have at least 512, 256 and
+// 128 comments; the small fixture keeps a few roots so it also exercises threaded reads.
+var expertPressThreadRoots = [...]int{256, 128, 64}
+
 // planComments spreads the comments over the issues and the documents, and gives each tenth of
 // them one of the arms graph_edges reads a comment through: a reply, an answer to an ask, a reply
 // naming a block of another comment, and an anchor. Every other reply under an ask also names
@@ -421,6 +534,11 @@ func (p *seedPlan) planComments() {
 	s := p.sizes
 	p.comments = make([]commentPlan, s.Comments)
 	mentioned := 0
+	var pickIssue func() int
+	if s.expertPress {
+		pickIssue = p.expertPressIssuePicker(false)
+	}
+	hotThread, hotRoots, readyAsks := 0, 0, 0
 	for index := range p.comments {
 		comment := commentPlan{
 			ID:        uuidFor("comment", index),
@@ -451,6 +569,21 @@ func (p *seedPlan) planComments() {
 			comment.ReplyTo = index - 1
 		case 4:
 			comment.Ask = index % len(p.asks)
+			if s.expertPress {
+				for readyAsks < len(p.asks) && !p.asks[readyAsks].CreatedAt.After(comment.CreatedAt) {
+					readyAsks++
+				}
+				if hotThread < len(p.hotAskThreads) && p.hotAskThreads[hotThread] < readyAsks {
+					comment.Ask = p.hotAskThreads[hotThread]
+					hotRoots++
+					if hotRoots == max(8, scaled(expertPressThreadRoots[hotThread], s.Scale)) {
+						hotThread++
+						hotRoots = 0
+					}
+				} else {
+					comment.Ask = p.random.IntN(readyAsks)
+				}
+			}
 			ask := p.asks[comment.Ask]
 			comment.Issue, comment.Document = ask.Issue, ask.Document
 			comment.AskPart = index%20 == 4
@@ -458,8 +591,14 @@ func (p *seedPlan) planComments() {
 			parent := p.comments[index-1]
 			comment.Issue, comment.Document, comment.Ask = parent.Issue, parent.Document, parent.Ask
 			comment.RepliesTo = index - 1
+			if s.expertPress && index%20 == 5 {
+				comment.ReplyTo, comment.RepliesTo = index-1, -1
+			}
 		default:
 			comment.Issue = index % len(p.issues)
+			if s.expertPress {
+				comment.Issue = pickIssue()
+			}
 		}
 		if want := share(index, s.Comments, s.CommentMentions); want > 0 {
 			comment.MentionTo = mentioned % len(mentionKinds)

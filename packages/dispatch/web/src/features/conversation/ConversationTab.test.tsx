@@ -1,4 +1,5 @@
-import { afterEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -6,8 +7,16 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { type Lists, newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fixture";
+import { displayTree } from "../../__tests__/display-trees";
+import {
+  type Lists,
+  newQueryClient,
+  STOPPED_NOTES,
+  stubLists,
+  tab,
+} from "../../__tests__/draft-matrix-fixture";
 import { jump, settle } from "../../__tests__/fake-clock";
+import { pressHeld } from "../../__tests__/held-press";
 import {
   dwellOn,
   type IntersectionControl,
@@ -15,12 +24,15 @@ import {
   type Placement,
 } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { ownReplies } from "../../__tests__/own-replies";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
-import { ApiError, api } from "../../api/client";
-import { userStateQuery } from "../../api/queries";
+import { ApiError, api, commentBodyRequest } from "../../api/client";
+import { askThreadQuery, userStateQuery } from "../../api/queries";
 import type {
   Actor,
   Agent,
@@ -29,6 +41,7 @@ import type {
   Comment,
   CommentDelivery,
   DispatchEvent,
+  DisplayTree,
   Handoff,
   IssueAskRow,
   IssueAskThreadRow,
@@ -39,16 +52,22 @@ import type {
   UserState,
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { thePageLeftItThere } from "../doc/readers-place";
 import { PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
-import { SendStoppedError } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
 import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
 import { threadReplySendKey } from "./usePhoneThread";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 const alice: Actor = { id: "alice", kind: "user" };
 
@@ -90,6 +109,7 @@ function message(id: string, overrides: Partial<Message> = {}): Message {
     body: `Body of ${id}`,
     created_at: "2026-09-09T00:00:00Z",
     deliveries: [],
+    ...messageCorrectionFields(),
     id,
     in_reply_to: null,
     issue_key: "CORE-1",
@@ -341,7 +361,9 @@ test("Conversation holds Reply while its composer sends", async () => {
     await user.click(field);
     await user.paste("Status please");
     await user.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(field.closest("fieldset")?.disabled).toBe(true));
+    await waitFor(() =>
+      expect(field.closest("fieldset")?.getAttribute("aria-disabled")).toBe("true")
+    );
     const reply = screen.getByRole("button", { name: "Reply" }) as HTMLButtonElement;
     expect(reply.disabled).toBe(true);
     await user.click(reply);
@@ -462,57 +484,89 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
   }
 });
 
-test("a scroll event measures the reader position in O(1) rect reads", async () => {
+/** How tall each card stands in `readsOfOneScroll`. */
+const STACKED_CARD_HEIGHT = 100;
+
+/**
+ * The elements whose rects one scroll of the reader's reads, down a Conversation of `cards`
+ * message cards, and the card the focus is in. happy-dom lays nothing out, so each card stands
+ * `STACKED_CARD_HEIGHT` px tall one under the other down the page, an element inside a card
+ * where its card stands, and the window is scrolled to the last ten cards, every card above
+ * them out of the view. The focus is on the first card's Pin, far above the view, so the
+ * reader's scroll names that card and the anchor keeps the first card in view in its stead
+ * (`rowToKeep`).
+ */
+async function readsOfOneScroll(cards: number): Promise<{ focused: Element; read: unknown[] }> {
   const stub = stubLists({
-    messages: Array.from({ length: 250 }, (_, index) =>
+    messages: Array.from({ length: cards }, (_, index) =>
       thread(
         message(`message-${index}`, {
-          body: `Message ${index}`,
-          created_at: `2026-09-09T00:00:${String(index % 60).padStart(2, "0")}Z`,
+          created_at: new Date(Date.UTC(2026, 8, 9) + index * 1000).toISOString(),
         })
       )
     ),
   });
-  const rectSpy = spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
-    bottom: 10,
-    height: 10,
-    left: 0,
-    right: 10,
-    toJSON: () => ({}),
-    top: 0,
-    width: 10,
-    x: 0,
-    y: 0,
+  const order = new Map<Element, number>();
+  const rects = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const card = this.closest("[data-turn]");
+    const index = card === null ? undefined : order.get(card);
+    return index === undefined
+      ? new DOMRect()
+      : new DOMRect(0, index * STACKED_CARD_HEIGHT - window.scrollY, 100, STACKED_CARD_HEIGHT);
   });
-  const elementFromPointSpy = spyOn(document, "elementFromPoint").mockImplementation(() =>
-    document.querySelector("[data-turn]")
-  );
+  const setScrollY = (y: number) =>
+    Object.defineProperty(window, "scrollY", { configurable: true, value: y, writable: true });
+  setScrollY(0);
   const queryClient = newQueryClient();
   queryClient.setQueryData<UserState>(["user-state"], { "CORE-1": issueState() });
-  let unmount: (() => void) | undefined;
-
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   try {
-    unmount = render(tab({ "CORE-1": issueState() }, true, queryClient)).unmount;
-    await screen.findByText("Message 0");
-
-    rectSpy.mockClear();
-    // The scroll listener sets the follow state, as a reader's scroll does, so the event goes
-    // inside `act` like every other scroll of this file.
+    // The list is drawn a few cards a step, and the scroll comes once every card is drawn. The
+    // wait counts the cards by their attribute: a text query walks every node of the page.
+    await waitFor(() => expect(document.querySelectorAll("[data-turn]")).toHaveLength(cards));
+    const drawn = [...document.querySelectorAll<HTMLElement>("[data-turn]")];
+    for (const [index, card] of drawn.entries()) order.set(card, index);
+    const focused = drawn[0];
+    const at = (cards - 10) * STACKED_CARD_HEIGHT + STACKED_CARD_HEIGHT / 2;
+    setScrollY(at);
+    // The browser's scroll event for the page at the last ten cards, which user-event has no
+    // form for: the tab reads that the reader has left the newest card.
+    fireEvent.scroll(document);
     act(() => {
-      window.dispatchEvent(new Event("scroll"));
+      within(focused).getByRole("button", { name: "Pin" }).focus({ preventScroll: true });
     });
 
-    // ViewportAnchor measures only in the commit phase, immediately before a content reflow; a
-    // scroll alone must do no layout reads. This guards both against O(n) scans over every card
-    // and unnecessary per-scroll layout work.
-    expect(rectSpy.mock.calls.length).toBe(0);
+    // The reader turns the wheel, which makes the scroll that follows theirs; user-event has no
+    // wheel.
+    fireEvent.wheel(document, { deltaY: STACKED_CARD_HEIGHT });
+    setScrollY(at + STACKED_CARD_HEIGHT);
+    rects.mockClear();
+    // The browser's scroll event for the reader's scroll, which user-event has no form for.
+    fireEvent.scroll(document);
+    return { focused, read: [...rects.mock.contexts] };
   } finally {
-    unmount?.();
-    rectSpy.mockRestore();
-    elementFromPointSpy.mockRestore();
+    view.unmount();
+    rects.mockRestore();
     stub.restore();
   }
-});
+}
+
+test(
+  "a reader's scroll with the focus above the view reads rects by the cards in view, not by the cards above it",
+  withScrollY(async () => {
+    const short = await readsOfOneScroll(25);
+    const long = await readsOfOneScroll(100);
+    // The scroll read the focus's card, which it names, and so looked for the card to keep in
+    // its stead.
+    expect(short.read).toContain(short.focused);
+    expect(long.read).toContain(long.focused);
+    // Four times the cards, 90 above the view against 15, cost a binary search over their tops
+    // about two reads more, where a walk down every card above the view would read about 75 more.
+    expect(long.read.length).toBeLessThanOrEqual(short.read.length + 4);
+  })
+);
 
 test("agent authors render the registry title and fall back to a short id", async () => {
   const stub = stubLists({
@@ -539,6 +593,36 @@ test("agent authors render the registry title and fall back to a short id", asyn
     const turns = await screen.findByRole("list", { name: "Conversation turns" });
     await within(turns).findByText("Planner");
     expect(within(turns).getByText("session:fedcba98…")).toBeTruthy();
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+// Each issue a status change's option moves or unlinks, and each issue R25's fix changes, gets a
+// comment written as Dispatch's system actor: no person and no session. Its thread names it as
+// `AgentName` names every actor that is not a session, by its id, and reads no registry for it.
+test("a comment from Dispatch's system actor shows its author", async () => {
+  const user = userEvent.setup();
+  const body =
+    "Dispatch moved this issue from `todo` to `done`, because alice's status change of its parent passed `include_children`.";
+  const stub = stubLists({
+    comments: [
+      comment("comment-1", { author: { id: "parent-status-rule", kind: "system" }, body }),
+    ],
+  });
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    const turns = await screen.findByRole("list", { name: "Conversation turns" });
+    const turn = (await within(turns).findByText(/Dispatch moved this issue/)).closest<HTMLElement>(
+      "[data-turn]"
+    );
+    if (turn === null) throw new Error("the comment is drawn in no turn");
+    // A thread names its comments' authors once it is open.
+    await user.click(within(turn).getByRole("button", { name: "Expand thread" }));
+    expect(await within(turn).findByText(/^parent-status-rule ·/)).toBeInTheDocument();
   } finally {
     view.unmount();
     stub.restore();
@@ -669,6 +753,78 @@ test("a mention its session answered with an error is pointed at a new comment, 
   }
 });
 
+// A delete ends each send of its post still pending, with its own words, and Dispatch refuses
+// every new delivery of a deleted post (409 POST_DELETED). So the attempt a comment's delete
+// ended reads the delete's words alone, never that it failed, with no Retry, while a standing
+// comment's failed mention still reads as failed and keeps its Retry; and a deleted targeted
+// message's card says the delete ended it and offers neither Retry nor a mode change.
+test("an attempt a post's delete ended offers no Retry or mode change, and a standing post's still does", async () => {
+  const deletion = { deleted_at: "2026-09-20T00:05:00Z", deleted_by: alice };
+  const stub = stubLists({
+    comments: [
+      comment("comment-1", {
+        ...deletion,
+        body: "",
+        deliveries: [
+          mentionAttempt({
+            comment_id: "comment-1",
+            error: DELETED_POST_DELIVERY_ERROR,
+            session_id: "worker",
+            target: "session:worker",
+          }),
+        ],
+        mentions: [{ delivery: "btw", session_id: "worker", target: "session:worker" }],
+      }),
+      comment("comment-2", {
+        body: "@reviewer take a look",
+        deliveries: [
+          mentionAttempt({
+            comment_id: "comment-2",
+            error: "reviewer failed",
+            session_id: "reviewer",
+            target: "session:reviewer",
+          }),
+        ],
+        mentions: [{ delivery: "btw", session_id: "reviewer", target: "session:reviewer" }],
+      }),
+    ],
+    messages: [
+      thread(
+        message("message-1", {
+          ...deletion,
+          body: "",
+          deliveries: [attempt({ error: DELETED_POST_DELIVERY_ERROR, state: "failed" })],
+          target: "session:s1",
+        })
+      ),
+    ],
+  });
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    await screen.findByText(wholeText("session:worker… · Ended by the post's delete"));
+    expect(
+      screen.queryByText(wholeText(`session:worker… · failed · ${DELETED_POST_DELIVERY_ERROR}`))
+    ).toBeNull();
+    screen.getByText(
+      wholeText(
+        `session:reviewer… · failed · reviewer failed. ${safeRetryGuidance("mention", "reviewer failed")}`
+      )
+    );
+    const card = (await screen.findByText("Ended by the post's delete")).closest(
+      "[data-turn]"
+    ) as HTMLElement;
+    expect(within(card).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: /instead/ })).not.toBeInTheDocument();
+    // The one Retry on the page is the standing comment's.
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
 test("a targeted message asked by a session names that session as the asker", async () => {
   const asker = { id: "s2", kind: "session", origin: { session_title: "reviewer" } } as const;
   const stub = stubLists({
@@ -769,6 +925,46 @@ test("renders an anchored comment with the owner controls in Conversation", asyn
       "href",
       "/issues/CORE-1/artifacts/supporting-document?v=1&comment=comment-1"
     );
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+test("View original text keeps a comment id that holds an ampersand or a number sign whole", async () => {
+  const user = userEvent.setup();
+  const id = "a&b#c?d e";
+  const stub = stubLists({
+    comments: [
+      comment(id, {
+        anchor: {
+          artifact_id: "artifact-secondary",
+          block_id: null,
+          mark_id: "mark-1",
+          orphaned: true,
+          quote: "Anchored source",
+          version: 1,
+        },
+        body: "Please revise this.",
+      }),
+    ],
+  });
+  const view = render(
+    tab(
+      { "CORE-1": issueState() },
+      true,
+      newQueryClient(),
+      false,
+      new Map([["artifact-secondary", secondaryDocument]])
+    )
+  );
+
+  try {
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
+    const link = await screen.findByRole<HTMLAnchorElement>("link", { name: "View original text" });
+    const { searchParams } = new URL(link.href);
+    expect(searchParams.get("v")).toBe("1");
+    expect(searchParams.get("comment")).toBe(id);
   } finally {
     view.unmount();
     stub.restore();
@@ -978,7 +1174,7 @@ test("each handoff version is a card naming its phase, version and author, and e
   }
 });
 
-test("a handoff body that is not a JSON object shows as its raw text", async () => {
+test("a handoff body that is not a JSON object is drawn whole by the renderer", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
     handoffs: [handoffRecord("handoff-1", 1, "not { json", "2026-09-10T09:00:00Z")],
@@ -989,8 +1185,129 @@ test("a handoff body that is not a JSON object shows as its raw text", async () 
   try {
     await user.click(await screen.findByRole("button", { name: "Show fields" }));
     const raw = await screen.findByText("not { json");
-    expect(raw.hasAttribute("data-handoff-raw")).toBe(true);
+    expect(raw.closest("[data-handoff-raw]")).not.toBeNull();
     expect(view.container.querySelector("[data-handoff-field]")).toBeNull();
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+// The words a handoff's session wrote are drawn by the renderer from the reading the server
+// sends for each (`field_trees`, keyed by the text's JSON Pointer into the body - `/summary` for a
+// field, `/proof/<n>` for a proof entry - and `` for a body that is no JSON object), so a
+// reference in them reads as its target's name and the page parses none of them: the tree here
+// reads `**Second** pass` where the field says `Second pass`. A field of JSON stays the JSON it
+// is (`conversation-handoff-data`).
+test("a handoff's words are drawn from the trees the server sends, its JSON as JSON", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const record = {
+    ...handoffRecord(
+      "handoff-1",
+      1,
+      JSON.stringify({ files: ["a.ts"], proof: ["CI is green"], summary: "Second pass" }),
+      "2026-09-10T09:00:00Z"
+    ),
+    field_trees: {
+      "/proof/0": displayTree("CI is *green*") as DisplayTree,
+      "/summary": displayTree("**Second** pass") as DisplayTree,
+    },
+  };
+  const stub = stubLists({ handoffs: [record] });
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    const summary = await waitFor(() => {
+      const found = view.container.querySelector('[data-handoff-field="summary"] strong');
+      if (found === null) throw new Error("the summary is not drawn from its tree yet");
+      return found;
+    });
+    expect(summary.textContent).toBe("Second");
+    expect(view.container.querySelector('[data-handoff-field="proof"] em')?.textContent).toBe(
+      "green"
+    );
+    expect(view.container.querySelector('[data-handoff-field="files"] pre')?.textContent).toBe(
+      '[\n  "a.ts"\n]'
+    );
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+// A field named `proof.0` and the first entry of `proof` are two texts with two keys
+// (`/proof.0`, `/proof/0`), so each draws its own tree: here a word in strong type for the one
+// and in emphasis for the other, which their own words write neither of.
+test("a handoff field named like a proof entry and the entry draw their own trees", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const record = {
+    ...handoffRecord(
+      "handoff-1",
+      1,
+      JSON.stringify({ "proof.0": "x one", proof: ["y two"] }),
+      "2026-09-10T09:00:00Z"
+    ),
+    field_trees: {
+      "/proof.0": displayTree("**x** one") as DisplayTree,
+      "/proof/0": displayTree("*y* two") as DisplayTree,
+    },
+  };
+  const stub = stubLists({ handoffs: [record] });
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    const field = await waitFor(() => {
+      const found = view.container.querySelector('[data-handoff-field="proof.0"] strong');
+      if (found === null) throw new Error("the field is not drawn from its tree yet");
+      return found;
+    });
+    expect(field.textContent).toBe("x");
+    expect(view.container.querySelector('[data-handoff-field="proof.0"] em')).toBeNull();
+    const entry = view.container.querySelector('[data-handoff-field="proof"] em');
+    expect(entry?.textContent).toBe("y");
+    expect(view.container.querySelector('[data-handoff-field="proof"] strong')).toBeNull();
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+// A tree is looked up among the answer's own keys alone: a field named after a member every
+// object inherits - `constructor`, `toString` - whose tree the answer does not hold (an empty
+// string has none) reads no such member as its tree, and is drawn from its own words.
+test("a handoff field named after an inherited member reads no member as its tree", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const record = {
+    ...handoffRecord(
+      "handoff-1",
+      1,
+      JSON.stringify({ constructor: "**bold** words", toString: "" }),
+      "2026-09-10T09:00:00Z"
+    ),
+    field_trees: {},
+  };
+  const stub = stubLists({ handoffs: [record] });
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    const words = await waitFor(() => {
+      const found = view.container.querySelector('[data-handoff-field="constructor"] strong');
+      if (found === null) throw new Error("the field is not drawn from its words yet");
+      return found;
+    });
+    expect(words.textContent).toBe("bold");
+    expect(view.container.querySelector('[data-handoff-field="toString"] dd')?.textContent).toBe(
+      ""
+    );
   } finally {
     view.unmount();
     stub.restore();
@@ -1158,7 +1475,8 @@ function ownResolveOverAReply() {
   const stub = stubLists({ comments: [root] });
   const resolution = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<Comment>();
-  const listComments = api.listComments as Mock<typeof api.listComments>;
+  // The Conversation's comments read: the paged route's (`conversationCommentsQuery`).
+  const commentsRead = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
   const spies = [
     spyOn(api, "createComment").mockImplementation(() => reply.promise),
     spyOn(api, "resolveComment").mockImplementation(async () => {
@@ -1171,13 +1489,13 @@ function ownResolveOverAReply() {
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   return {
     land: async () => {
-      const reads = listComments.mock.calls.length;
+      const reads = commentsRead.mock.calls.length;
       await act(async () => {
         resolution.resolve();
         await resolution.promise;
       });
       // The read after the Resolve lists the comment resolved, so only a hold keeps its thread.
-      await waitFor(() => expect(listComments.mock.calls.length).toBeGreaterThan(reads));
+      await waitFor(() => expect(commentsRead.mock.calls.length).toBeGreaterThan(reads));
     },
     refuse: async () => {
       await act(async () => {
@@ -1370,9 +1688,9 @@ test("on a phone, another comment's Reply opens the thread whose reply was refus
 });
 
 // At a desktop width a comment's Reply answers the same docked composer and send name the phone
-// thread composer uses on a phone (`CommentTurn`'s `onReply` prop in `ConversationTab.tsx`), so
-// the same hazard applies: a refusal the composer holds for one comment must redirect, not be
-// silently overwritten, when the reader taps Reply on a different one.
+// thread composer uses on a phone, so the same hazard applies: a refusal the composer holds for
+// one comment must redirect, not be silently overwritten, when the reader taps Reply on a
+// different one.
 test("at a desktop width, another comment's Reply redirects onto the one whose refusal it holds", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -1421,7 +1739,9 @@ test("at a desktop width, another comment's Reply redirects onto the one whose r
 });
 
 // A comment's Reply prefills its mention as the mention picker names the session
-// (`useAgentText().sessionText`): by its registry title, else as `@session <id>`.
+// (`useAgentText().sessionText`): the link's words are its registry title, else the shortened
+// `session:<id>` the picker shows, and its address names the session whole whatever the words
+// read.
 test("a comment's Reply names its session author's mention as the picker does", async () => {
   const user = userEvent.setup();
   const untitled = "01234567-89ab-7def-8000-000000000001";
@@ -1444,6 +1764,8 @@ test("a comment's Reply names its session author's mention as the picker does", 
       }),
     ],
   });
+  // The prefilled mention's pill asks once about the session the registry does not list.
+  const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   const turn = (id: string) => {
@@ -1458,19 +1780,21 @@ test("a comment's Reply names its session author's mention as the picker does", 
     const composer = screen.getByRole("form", { name: "Comment composer" });
     const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await user.click(within(turn("comment-a")).getByRole("button", { name: "Reply" }));
-    await waitFor(() => expect(field.value).toBe(`@session ${untitled}`));
+    await waitFor(() =>
+      expect(field.value).toBe(`[@session:01234567…](dispatch://agent/${untitled}) `)
+    );
     await user.click(within(composer).getByRole("button", { name: "Cancel reply" }));
     await user.click(within(turn("comment-b")).getByRole("button", { name: "Reply" }));
-    await waitFor(() => expect(field.value).toBe("@Planner"));
+    await waitFor(() => expect(field.value).toBe("[@Planner](dispatch://agent/planner-session) "));
   } finally {
     view.unmount();
     stub.restore();
+    known.mockRestore();
   }
 });
 
-// A message's Reply answers the same docked composer at every width (`MessageTurn`'s `onReply`
-// prop in `ConversationTab.tsx`, unconditional - not gated on phone viewport the way a
-// comment's is), so the hazard, and the redirect that closes it, hold here too.
+// A message's Reply answers the same docked composer at every width, not gated on the phone
+// viewport the way a comment's is, so the hazard, and the redirect that closes it, hold here too.
 test("another message's Reply redirects onto the one whose refusal the docked composer holds", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -1729,9 +2053,10 @@ test("on a phone, Cancel reply over a docked draft of its own keeps both, and th
   }
 });
 
-/** What a send the reader stopped says in its composer at its own address: Dispatch has not
- *  confirmed it, and its Retry asks again under its own key. */
-const stoppedText = new SendStoppedError().message;
+/** What a send the reader stopped says in its composer at its own address, in a comment's words:
+ *  Dispatch has not confirmed it, it may have been posted, and its Retry asks again under its own
+ *  key. */
+const stoppedText = STOPPED_NOTES.comment;
 
 /** The phone thread composer's send name, and the one of `Comment A`'s thread card's own reply. */
 const threadComposerKey: MutationKey = ["conversation-composer", "CORE-1", "phone-thread"];
@@ -2114,14 +2439,49 @@ test("a comment-delivery retry guards a same-tick double click to exactly one at
 
   try {
     const retry = await screen.findByRole("button", { name: "Retry" });
-    // Both clicks fire in the same task, before any re-render could disable the button - the
-    // window a disabled-prop check (which lags on React state) cannot catch. user-event has no
-    // form for this: each `await user.click` lets React re-render between the two presses.
+    // Both clicks fire in the same task, before any re-render could hold the button - the window
+    // a check of the held state (which lags on React state) cannot catch. user-event has no form
+    // for this: each `await user.click` lets React re-render between the two presses.
     fireEvent.click(retry);
     fireEvent.click(retry);
     resolve();
     await waitFor(() => expect(sends).toBe(1));
   } finally {
+    view.unmount();
+    createCommentDelivery.mockRestore();
+    stub.restore();
+  }
+});
+
+// A mention's Retry is held while its retry is out, by `aria-disabled`, never `disabled`
+// (`pressHeld`): the pressed Retry keeps the focus through the write, and a second press, by key or
+// by pointer, sends nothing.
+test("a mention's held Retry keeps the focus while its retry is out, and a second press sends nothing", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({
+    agents: [agent("worker-session", "Worker", ["steer"])],
+    comments: [
+      comment("comment-1", {
+        body: "@Worker take a look",
+        deliveries: [mentionAttempt({ error: "no live session worker" })],
+      }),
+    ],
+  });
+  const queryClient = newQueryClient();
+  // The retry's answer, held until the case gives it inside `act`.
+  const answer = Promise.withResolvers<CommentDelivery>();
+  const createCommentDelivery = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    await pressHeld(user, await screen.findByRole("button", { name: "Retry" }), {
+      name: "Retry",
+      sent: () => createCommentDelivery.mock.calls.length,
+    });
+  } finally {
+    await act(async () =>
+      answer.resolve(mentionAttempt({ attempt: 2, error: null, state: "sent" }))
+    );
     view.unmount();
     createCommentDelivery.mockRestore();
     stub.restore();
@@ -2221,7 +2581,7 @@ test("Conversation hides reply editing while its owner saves a comment", async (
   const reply = comment("reply-comment", { body: "Reply comment", reply_to: "root-comment" });
   const stub = stubLists({ comments: [root, reply] });
   const save = Promise.withResolvers<Comment>();
-  const editComment = spyOn(api, "editComment").mockImplementation(() => save.promise);
+  const editComment = spyOn(api, "saveCommentBody").mockImplementation(() => save.promise);
   const queryClient = newQueryClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
@@ -2240,8 +2600,7 @@ test("Conversation hides reply editing while its owner saves a comment", async (
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
-        "root-comment",
-        { body: "Updated root" },
+        commentBodyRequest("root-comment", { body: "Updated root" }, '"0"'),
         keyedAttempt
       )
     );
@@ -2271,7 +2630,7 @@ test("Conversation restores edit controls and the draft when its owner save reje
   const reply = comment("reply-comment", { body: "Reply comment", reply_to: "root-comment" });
   const stub = stubLists({ comments: [root, reply] });
   const save = Promise.withResolvers<Comment>();
-  const editComment = spyOn(api, "editComment").mockImplementation(() => save.promise);
+  const editComment = spyOn(api, "saveCommentBody").mockImplementation(() => save.promise);
   const queryClient = newQueryClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
@@ -2290,8 +2649,7 @@ test("Conversation restores edit controls and the draft when its owner save reje
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
-        "root-comment",
-        { body: "Draft survives" },
+        commentBodyRequest("root-comment", { body: "Draft survives" }, '"0"'),
         keyedAttempt
       )
     );
@@ -2476,6 +2834,9 @@ test("at a desktop width, landing on a comment opens its thread inline and readi
     expect(
       page.turn("comment:root-comment").querySelector("article")?.getAttribute("aria-expanded")
     ).toBe("true");
+    // The reply can draw before the sign-in read enables its dwell watch. A browser reports the
+    // element when observation starts; this test drives that report only after the watch exists.
+    await waitFor(() => expect(page.viewport.observed()).toContain(replyItem));
     await dwellOnFakeClock(page.viewport, replyItem);
     expect(page.mark.mock.calls).toEqual([
       ["root-comment", { read_through: reply.created_at }, keyedAttempt],
@@ -2796,3 +3157,501 @@ test("a Conversation turn links the `#q2` the question map of its message names"
     getReferenceQuestions.mockRestore();
   }
 });
+
+/** Where the card a link names is drawn in the page, how tall it is, and how tall the window
+ *  is: happy-dom lays nothing out and scrolls nothing, so the rectangle the landing measures
+ *  and the page's own scroll are stated here (`features/doc/readers-place.ts`). The page's
+ *  placing port is `documentElement.clientHeight` - the window less a horizontal scrollbar,
+ *  and there is none here - which happy-dom lays out as 0 and the row states with the window's
+ *  height. */
+const CARD_TOP = 1_200;
+const CARD_HEIGHT = 100;
+const WINDOW_HEIGHT = 800;
+
+test("landing on the card a link names is the page's own move, and the reader's scroll is not", async () => {
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  const innerHeight = window.innerHeight;
+  const scrollBy = window.scrollBy;
+  const scrollTo = window.scrollTo;
+  let scrolled = 0;
+  Object.defineProperty(window, "scrollY", { configurable: true, get: () => scrolled });
+  Object.defineProperty(window, "innerHeight", {
+    configurable: true,
+    value: WINDOW_HEIGHT,
+    writable: true,
+  });
+  const pagePort = Object.getOwnPropertyDescriptor(document.documentElement, "clientHeight");
+  Object.defineProperty(document.documentElement, "clientHeight", {
+    configurable: true,
+    get: () => WINDOW_HEIGHT,
+  });
+  window.scrollBy = ((_x: number, y: number) => {
+    scrolled += y;
+  }) as typeof window.scrollBy;
+  window.scrollTo = ((options?: ScrollToOptions | number, y?: number) => {
+    const top = typeof options === "number" ? y : options?.top;
+    if (top !== undefined) scrolled = top;
+  }) as typeof window.scrollTo;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const card = this.hasAttribute("data-turn");
+    const top = (card ? CARD_TOP : 0) - scrolled;
+    const height = card ? CARD_HEIGHT : 0;
+    return { bottom: top + height, height, top } as DOMRect;
+  });
+  const stub = stubLists({
+    comments: [comment("comment-1", { body: "An open thread" })],
+    handoffs: [handoffRecord("handoff-1", 1, "{}", "2026-09-10T09:00:00Z")],
+  });
+  const queryClient = newQueryClient();
+  const view = render(
+    tab({ "CORE-1": issueState() }, true, queryClient, false, new Map(), "handoff-1")
+  );
+
+  try {
+    await screen.findByText("implement handoff, version 1");
+
+    // The card a comment link names is brought to the middle of the window. That is the page
+    // moving what it draws, written through the one call that records it (`placeInView`,
+    // `features/doc/readers-place.ts`), which measures what the browser's own
+    // `scrollIntoView({ block: "center" })` would do, so a landing correction watching the page
+    // goes on watching rather than reading the landing as the reader taking the page over
+    // (`refocus-when-settled.ts`).
+    await waitFor(() =>
+      expect(window.scrollY).toBe(CARD_TOP + CARD_HEIGHT / 2 - WINDOW_HEIGHT / 2)
+    );
+    expect(thePageLeftItThere(null)).toBe(true);
+
+    // The reader scrolls on, and the correction stops.
+    scrolled = 120;
+    expect(thePageLeftItThere(null)).toBe(false);
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    stub.restore();
+    window.scrollBy = scrollBy;
+    window.scrollTo = scrollTo;
+    window.innerHeight = innerHeight;
+    if (pagePort === undefined) {
+      Reflect.deleteProperty(document.documentElement, "clientHeight");
+    } else {
+      Object.defineProperty(document.documentElement, "clientHeight", pagePort);
+    }
+    if (scrollY === undefined) {
+      Reflect.deleteProperty(window, "scrollY");
+    } else {
+      Object.defineProperty(window, "scrollY", scrollY);
+    }
+  }
+});
+
+test("the Conversation marks an edited message and reads a deleted one as deleted", async () => {
+  const root = message("message-1", { edited_at: "2026-09-09T01:00:00Z" });
+  // The deleted reply keeps its body, "Body of message-2", beside the marks, so only the
+  // Conversation's own reading of the marks keeps it off the page.
+  const deletedReply = message("message-2", {
+    created_at: "2026-09-09T02:00:00Z",
+    deleted_at: "2026-09-09T03:00:00Z",
+    deleted_by: { id: "alice", kind: "user" },
+    in_reply_to: "message-1",
+  });
+  const stub = stubLists({ messages: [thread(root, [deletedReply])] });
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    const turn = await screen.findByText("Body of message-1");
+    const card = turn.closest("[data-turn]") as HTMLElement;
+    expect(card.textContent).toContain("edited");
+    await waitFor(() => expect(card.textContent).toContain("Deleted by alice"));
+    expect(card.textContent).not.toContain("Body of message-2");
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+// An author who edits a reply and then deletes it leaves both marks on the record, and the
+// reader meets only the deleted line: ` · edited` points at a body no read of the reply gives any more.
+test("a deleted reply its author had edited reads as deleted, with no edited mark", async () => {
+  const root = message("message-1");
+  const deletedReply = message("message-2", {
+    body: "",
+    created_at: "2026-09-09T02:00:00Z",
+    deleted_at: "2026-09-09T04:00:00Z",
+    deleted_by: alice,
+    edited_at: "2026-09-09T03:00:00Z",
+    in_reply_to: "message-1",
+  });
+  const stub = stubLists({ messages: [thread(root, [deletedReply])] });
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    const deletedLine = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>("[data-post-deleted]");
+      if (found === null) throw new Error("the deleted reply is not on the page yet");
+      return found;
+    });
+    const reply = deletedLine.closest("[data-reply]") as HTMLElement;
+    expect(reply.textContent).toContain("Deleted by alice");
+    expect(reply.textContent).not.toContain("edited");
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+// The quote under a reply prints its parent, so a parent its author edited carries ` · edited`
+// there too, as its own byline does; a parent nobody edited does not.
+test("a reply's quote of an edited parent marks the parent as edited, and of a standing one does not", async () => {
+  const reply = (id: string, parent: string) =>
+    message(id, { body: `Answer ${id}.`, created_at: "2026-09-09T02:00:00Z", in_reply_to: parent });
+  const stub = stubLists({
+    messages: [
+      thread(message("message-1", { body: "Alpha.", edited_at: "2026-09-09T01:00:00Z" }), [
+        reply("message-2", "message-1"),
+      ]),
+      thread(message("message-3", { body: "Gamma." }), [reply("message-4", "message-3")]),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  const turn = (id: string) => view.container.querySelector(`[data-turn="message:${id}"]`);
+
+  try {
+    await waitFor(() =>
+      expect(turn("message-2")?.textContent).toContain("Replying to alice · edited — Alpha.")
+    );
+    await waitFor(() =>
+      expect(turn("message-4")?.textContent).toContain("Replying to alice — Gamma.")
+    );
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+// Reply takes the message as it stands when it is pressed, and a draft can be open when its
+// author deletes it. The composer's quote reads the message from the Conversation's own read, so
+// once the delete lands it says the message is deleted and gives no part of the body the draft
+// took; until then it quotes the standing message as ever.
+test("the composer's quote of a message deleted while the draft is open reads as deleted, with no part of its body", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({ messages: [thread(message("message-1", { body: "Alpha." }))] });
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  const composer = () => screen.getByRole("form", { name: "Comment composer" });
+
+  try {
+    const turn = (await screen.findByText("Alpha.")).closest("[data-turn]") as HTMLElement;
+    await user.click(within(turn).getByRole("button", { name: "Reply" }));
+    await waitFor(() => expect(composer().textContent).toContain("Replying to alice — Alpha."));
+
+    stub.lists.messages = [
+      thread(
+        message("message-1", { body: "", deleted_at: "2026-09-09T03:00:00Z", deleted_by: alice })
+      ),
+    ];
+    await act(() => queryClient.invalidateQueries({ queryKey: ["issue-messages", "CORE-1"] }));
+
+    await waitFor(() => expect(composer().textContent).toContain("Deleted by alice"));
+    expect(composer().textContent).toContain("Replying to alice");
+    expect(composer().textContent).not.toContain("Alpha.");
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+// A post its author deleted takes no reply (409 POST_DELETED), so the Conversation offers no
+// Reply on one - a message, a reply to one, a comment - as the margin's card draws no reply
+// composer under a deleted root; a standing post beside each keeps its Reply.
+test("the Conversation offers no Reply on a deleted message, reply or comment, and a standing one keeps it", async () => {
+  const deleted = { deleted_at: "2026-09-21T00:00:00Z", deleted_by: alice };
+  const stub = stubLists({
+    comments: [
+      comment("comment-1", deleted),
+      comment("comment-2", { created_at: "2026-09-20T01:00:00Z" }),
+    ],
+    messages: [
+      thread(message("message-1", deleted), [
+        message("message-2", { created_at: "2026-09-09T01:00:00Z", in_reply_to: "message-1" }),
+      ]),
+      thread(message("message-3", { created_at: "2026-09-09T02:00:00Z" }), [
+        message("message-4", {
+          ...deleted,
+          created_at: "2026-09-09T03:00:00Z",
+          in_reply_to: "message-3",
+        }),
+      ]),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  const turn = (id: string) => view.container.querySelector(`[data-turn="${id}"]`);
+
+  try {
+    await screen.findByText("Body of message-2");
+    await screen.findByText("Body of comment-2");
+    expect({
+      deletedComment: ownReplies(turn("comment:comment-1")),
+      deletedMessage: ownReplies(turn("message:message-1")),
+      deletedReply: ownReplies(turn("message:message-4")),
+      standingComment: ownReplies(turn("comment:comment-2")),
+      standingMessage: ownReplies(turn("message:message-3")),
+      standingReply: ownReplies(turn("message:message-2")),
+    }).toEqual({
+      deletedComment: 0,
+      deletedMessage: 0,
+      deletedReply: 0,
+      standingComment: 1,
+      standingMessage: 1,
+      standingReply: 1,
+    });
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+// A reply open when its message is deleted can no longer go: the message takes no reply (409
+// POST_DELETED), so Send says so and sends nothing, and Cancel reply takes the words the reader
+// wrote to the issue's own address, where they go as a message that answers none.
+test("a reply open when its message is deleted sends nothing, and Cancel reply takes its words to the issue", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({ messages: [thread(message("message-1", { body: "Alpha." }))] });
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  const composer = () => screen.getByRole("form", { name: "Comment composer" });
+  const send = () => within(composer()).getByRole("button", { name: "Send" });
+  const field = () =>
+    within(composer()).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+
+  try {
+    const turn = (await screen.findByText("Alpha.")).closest("[data-turn]") as HTMLElement;
+    await user.click(within(turn).getByRole("button", { name: "Reply" }));
+    await user.click(field());
+    await user.keyboard("{Control>}a{/Control}");
+    await user.paste("Ship it.");
+    stub.lists.messages = [
+      thread(
+        message("message-1", { body: "", deleted_at: "2026-09-09T03:00:00Z", deleted_by: alice })
+      ),
+    ];
+    await act(() => queryClient.invalidateQueries({ queryKey: ["issue-messages", "CORE-1"] }));
+    await waitFor(() => expect(composer().textContent).toContain("Deleted by alice"));
+    const deleted = { refusal: send().getAttribute("title"), text: field().value };
+    await user.click(within(composer()).getByRole("button", { name: "Cancel reply" }));
+    expect({
+      cancelled: {
+        quoted: composer().textContent?.includes("Replying to") ?? false,
+        refusal: send().getAttribute("title"),
+        text: field().value,
+      },
+      deleted,
+    }).toEqual({
+      cancelled: { quoted: false, refusal: null, text: "Ship it." },
+      deleted: {
+        refusal:
+          "The message this reply answers was deleted, so it takes no reply. Press Cancel reply to send it as a message that answers none.",
+        text: "Ship it.",
+      },
+    });
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+/** How far each reply added to the newest card's own thread read grows that card. */
+const REPLY_GROWTH = 300;
+
+/**
+ * Two answered asks, the newest card above the one the reader is on, and that card's reply
+ * control (`point`): its Write a reply, or the Reply box Write a reply opens. happy-dom lays
+ * nothing out, so the cards' boxes are stated here, 300 px down what carries them: the page, or
+ * a reading column 800 px tall (`carrier`) that carries them only once they overflow it
+ * (`whatScrolls`), since until then they fill it exactly. `addReply` answers the newest card's
+ * own thread read with one more reply, which grows that card once it is drawn, and the frame's
+ * resize observation follows.
+ */
+async function drawAskCards(point: "button" | "textbox", carrier: "column" | "page") {
+  const user = userEvent.setup();
+  const layout = installScrollLayoutMocks();
+  const sizes = installResizeObserver();
+  const newest = askRow({
+    id: "newest-ask",
+    created_at: "2026-09-10T10:00:00Z",
+    question: "The newest question?",
+    answer: { at: "2026-09-10T10:05:00Z", selected: ["Ship"], text: null, user: "alice" },
+    state: "answered",
+  });
+  const reading = askRow({
+    id: "reading-ask",
+    question: "The question being read?",
+    answer: { at: "2026-09-10T09:05:00Z", selected: ["Ship"], text: null, user: "alice" },
+    state: "answered",
+  });
+  const stub = stubLists({ asks: [newest, reading] });
+  const queryClient = newQueryClient();
+  const innerHeight = window.innerHeight;
+  const scrollBy = window.scrollBy;
+  Object.defineProperty(window, "innerHeight", {
+    configurable: true,
+    value: 800,
+    writable: true,
+  });
+  window.scrollBy = ((x: number | ScrollToOptions, y?: number) => {
+    const top = typeof x === "number" ? y : x.top;
+    if (top !== undefined) {
+      Object.defineProperty(window, "scrollY", {
+        configurable: true,
+        value: window.scrollY + top,
+        writable: true,
+      });
+    }
+  }) as typeof window.scrollBy;
+  const column = document.createElement("div");
+  const container = document.createElement("div");
+  column.append(container);
+  document.body.append(column);
+  let grown = 0;
+  let scrolled = 0;
+  if (carrier === "column") {
+    column.style.overflowY = "auto";
+    Object.defineProperty(column, "clientHeight", { configurable: true, value: 800 });
+    Object.defineProperty(column, "scrollHeight", { configurable: true, get: () => 800 + grown });
+    Object.defineProperty(column, "scrollTop", {
+      configurable: true,
+      get: () => scrolled,
+      set: (next: number) => {
+        scrolled = Math.max(0, Math.min(next, column.scrollHeight - column.clientHeight));
+      },
+    });
+    column.getBoundingClientRect = () => new DOMRect(0, 0, 100, 800);
+  }
+  const offset = () => (carrier === "column" ? column.scrollTop : window.scrollY);
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient), { container });
+  const restore = () => {
+    view.unmount();
+    column.remove();
+    window.scrollBy = scrollBy;
+    window.innerHeight = innerHeight;
+    sizes.restore();
+    layout.restore();
+    stub.restore();
+  };
+  try {
+    await screen.findByText(reading.question);
+    const above = view.container.querySelector<HTMLElement>('[data-turn="ask:newest-ask"]');
+    const row = view.container.querySelector<HTMLElement>('[data-turn="ask:reading-ask"]');
+    const root = screen.getByRole("region", { name: "Conversation" });
+    if (above === null || row === null) throw new Error("the ask cards are missing");
+    above.getBoundingClientRect = () =>
+      new DOMRect(0, NEWEST_TURN_DOC_TOP - offset(), 100, 200 + grown);
+    row.getBoundingClientRect = () =>
+      new DOMRect(0, NEWEST_TURN_DOC_TOP + 220 + grown - offset(), 100, 200);
+    root.getBoundingClientRect = () =>
+      new DOMRect(0, NEWEST_TURN_DOC_TOP - offset(), 100, 420 + grown);
+    const reply = within(row).getByRole("button", { name: "Write a reply" });
+    if (point === "textbox") await user.click(reply);
+    const control =
+      point === "textbox" ? await within(row).findByRole("textbox", { name: "Reply" }) : reply;
+    control.getBoundingClientRect = () =>
+      new DOMRect(0, row.getBoundingClientRect().top + 156, 100, 44);
+    const replies: Comment[] = [];
+    return {
+      // Only the per-card query answers: no list refetch, new ordering or parent rerender is
+      // needed to deliver the reply. The root's resize observation must keep the reading point.
+      addReply: async (body: string) => {
+        replies.push(comment(`reply-${replies.length + 1}`, { ask_id: newest.id, body }));
+        await act(async () => {
+          queryClient.setQueryData(askThreadQuery(newest.id).queryKey, {
+            ask: newest,
+            ...newest.thread,
+            replies: [...replies],
+          });
+        });
+        await within(above).findByText(body);
+        grown += REPLY_GROWTH;
+        sizes.resize(root);
+      },
+      column,
+      control,
+      restore,
+    };
+  } catch (error) {
+    restore();
+    throw error;
+  }
+}
+
+for (const point of ["button", "textbox"] as const) {
+  test(
+    `a focused ask reply ${point} stays in place when the newest card's own thread read grows it`,
+    withScrollY(async () => {
+      const cards = await drawAskCards(point, "page");
+      try {
+        Object.defineProperty(window, "scrollY", {
+          configurable: true,
+          value: 400,
+          writable: true,
+        });
+        act(() => {
+          // The browser's scroll event for the page at 400 px, which user-event has no form for;
+          // then the focus moves to the control.
+          fireEvent.scroll(document);
+          cards.control.focus({ preventScroll: true });
+        });
+        const top = cards.control.getBoundingClientRect().top;
+        expect(top).toBe(276);
+        expect(document.documentElement.style.overflowAnchor).toBe("none");
+
+        await cards.addReply("A reply read asynchronously in the newest card");
+        expect(cards.control.getBoundingClientRect().top).toBe(top);
+        expect(cards.control).toHaveFocus();
+        expect(window.scrollY).toBe(700);
+      } finally {
+        cards.restore();
+      }
+    })
+  );
+
+  // The Inbox's reading column carries the Conversation only once its turns overflow it
+  // (`whatScrolls`). The cards fill this one exactly, so the reader, at its top, follows the
+  // newest card, and the first reply read into that card lands in place and makes the column
+  // scroll. From then on the column carries the turns.
+  test(
+    `a focused ask reply ${point} in a reading column the cards first fit stays in place once a card's own read makes the column scroll, and the window does not move`,
+    withScrollY(async () => {
+      const cards = await drawAskCards(point, "column");
+      try {
+        const windowAt = window.scrollY;
+        expect(cards.control.getBoundingClientRect().top).toBe(676);
+        await cards.addReply("A first reply, which makes the column scroll");
+        expect(cards.column.scrollTop).toBe(0);
+        expect(cards.control.getBoundingClientRect().top).toBe(976);
+
+        // The reader scrolls the column, and the browser says so with the column's own scroll
+        // event, which user-event has no form for; then the focus moves to the control.
+        act(() => {
+          cards.column.scrollTop = 250;
+          fireEvent.scroll(cards.column);
+          cards.control.focus({ preventScroll: true });
+        });
+        const top = cards.control.getBoundingClientRect().top;
+        expect(top).toBe(726);
+        expect(cards.column.style.overflowAnchor).toBe("none");
+        expect(document.documentElement.style.overflowAnchor).toBe("");
+
+        await cards.addReply("A second reply, read while the column carries the cards");
+        expect(cards.control.getBoundingClientRect().top).toBe(top);
+        expect(cards.control).toHaveFocus();
+        expect(cards.column.scrollTop).toBe(550);
+        expect(window.scrollY).toBe(windowAt);
+      } finally {
+        cards.restore();
+      }
+    })
+  );
+}

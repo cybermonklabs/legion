@@ -9,7 +9,7 @@ import (
 
 // A live write's own updates are stored directly after the room state its fork was read at (its
 // read point), and the browser updates the room commits after that read and before it takes the
-// write are stored after the write's. The room's update observer measured each of
+// write are stored after the write's. The room's commit note measured each of
 // those against a room without the write, while its stored prefix holds the write, so each is
 // measured again, as it is stored, against a state that holds the write: the room's shadow. Nothing
 // waits for the write's publish to reach the room instead: the publish's apply can block on ygo's
@@ -25,7 +25,7 @@ import (
 //
 // cursor, load, from, until and repairs are guarded by the mu of the state holding the shadow
 // (roomState.shadow); doc and what follows it by the shadow's own mu, which is taken holding no
-// other lock: never under a state's mu or a replica's. A state holds one shadow, freed once no
+// other lock: never under a state's mu or a room's deliver. A state holds one shadow, freed once no
 // provisional class is left (dropDrainedShadowLocked), when the write's publish ends without
 // reaching the instance (closeShadow), or when the room fails (failRoomLocked). A shadow freed
 // by either of the first two lets go of its document and measures nothing on it again (release).
@@ -40,6 +40,10 @@ type roomShadow struct {
 	// repairs are the repair updates the instance took inside the window, in commit order: the
 	// classes after one are measured on a state that holds it (classifyDrained).
 	repairs []shadowRepair
+	// logger is the service's logger as the service holds it (Service.logger), set as the shadow
+	// is installed, before any measure reads it (installShadowLocked), and resolved at each line
+	// (logTo).
+	logger *slog.Logger
 
 	mu  sync.Mutex
 	doc *crdt.Doc
@@ -52,17 +56,11 @@ type roomShadow struct {
 	released bool
 }
 
-// shadowRepair is one repair update a room instance took inside a shadow's window, at the commit
-// position seq.
 type shadowRepair struct {
 	seq    uint64
 	update []byte
 }
 
-// newShadow is the shadow w leaves its room at its commit, or nil when it leaves none: it wrote
-// nothing, its fork is gone (an operation abandoned it), or its warm read found no room instance.
-// A cold write's shadow measures from the room instance's first commit, and names that instance
-// at its commit (installShadowLocked).
 func (w *liveWrite) newShadow() *roomShadow {
 	if w.finished || len(w.updates) == 0 || w.fork == nil || (!w.cold && w.point.cursor == nil) {
 		return nil
@@ -78,8 +76,9 @@ func (w *liveWrite) newShadow() *roomShadow {
 // earlier write's last published update, which the write's read held. A cold write's shadow names
 // the instance resident now, else the load under way; with neither, the room that loads next reads
 // the write from the store and needs none. A shadow it does not install lets go of its document,
-// so a cold write's fork is collected at releaseFork, before the publish loads the room. The
-// caller holds state.mu.
+// so a cold write's fork is collected at releaseFork, before the publish, which loads no room
+// (publishLiveWrite): the room loads later, from the store, when the settlement the publish arms
+// warms it or a browser opens the document. The caller holds state.mu.
 func (s *Service) installShadowLocked(room string, state *roomState, shadow *roomShadow) {
 	if state.released || state.failed != nil {
 		// An uninstalled shadow is shared with no one, so its doc needs no sh.mu.
@@ -97,6 +96,7 @@ func (s *Service) installShadowLocked(room string, state *roomState, shadow *roo
 			return
 		}
 	}
+	shadow.logger = s.logger
 	state.shadow = shadow
 }
 
@@ -136,7 +136,6 @@ func (state *roomState) shadowWindowLocked() shadowWindow {
 	return shadowWindow{shadow: shadow, cursor: shadow.cursorLocked(), from: shadow.from, until: shadow.until, repairs: shadow.repairs}
 }
 
-// provisional is whether the update at seq of the instance cursor names lies inside the window.
 func (w shadowWindow) provisional(cursor *roomCursor, seq uint64) bool {
 	return w.cursor != nil && cursor == w.cursor && seq > w.from && (w.until == 0 || seq < w.until)
 }
@@ -264,7 +263,7 @@ func storedClasses(room string, window shadowWindow, classes []*queuedClass) []s
 
 // measure applies class's update to the shadow, after the repairs before it, and reports whether
 // it changed the rendered markdown: true when either side does not render, the measure the room's
-// replica uses (updateChangesMarkdown). A class is measured once: a flush that rolled back leaves
+// commit note uses (roomRendering.note). A class is measured once: a flush that rolled back leaves
 // its measure for the next, since the shadow holds the update already.
 //
 // A shadow released since the flush copied the room's window (release) has no document left to
@@ -306,7 +305,7 @@ func (sh *roomShadow) applyLocked(room string, update []byte) {
 		return
 	}
 	if err := crdt.ApplyUpdateV1(sh.doc, update, nil); err != nil {
-		slog.Error("dispatch: apply a room update to a live write's shadow; later updates it measures count as content changes", "room", room, "error", err)
+		logTo(sh.logger).Error("dispatch: apply a room update to a live write's shadow; later updates it measures count as content changes", "room", room, "error", err)
 		sh.doc = nil
 	}
 }

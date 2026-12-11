@@ -22,6 +22,7 @@ import (
 // whether the other repository's pull request is on the issue's branch or a record names the other
 // repository for the issue (one written before the record carried the issue's repository).
 func TestAGitHubFactFromAnotherRepositoryChangesNothing(t *testing.T) {
+	t.Parallel()
 	updated := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
 	for _, recorded := range []string{"acme/widgets", "acme/other"} {
 		facts := []intake.Fact{
@@ -58,6 +59,7 @@ func TestAGitHubFactFromAnotherRepositoryChangesNothing(t *testing.T) {
 // Acme/Widgets is the pull request of an issue whose record keeps acme/widgets, the spelling the
 // backfill kept from its clone.
 func TestAPullRequestInAnotherSpellingOfTheIssuesRepositoryIsItsOwn(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	openTree(t, pool)
 	parent := "LEGION-208"
@@ -124,6 +126,7 @@ var renamedUpdated = time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
 // negative control, where it changes nothing at all, as any other repository's fact does
 // (TestAGitHubFactFromAnotherRepositoryChangesNothing).
 func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldName(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// prRepo is the repository the pull request is recorded on before the fact, empty for the
@@ -141,8 +144,11 @@ func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldN
 			},
 			want: func(t *testing.T, repo string, after recordSnapshot) {
 				t.Helper()
-				if pr := after.PR; pr == nil || pr.Repo != repo || pr.Number != 42 || pr.Branch != "legion/LEGION-209" || pr.State != record.PullRequestOpen {
-					t.Fatalf("LEGION-209's pull request = %+v, want #42 open on %s from its branch", pr, repo)
+				// The row is of the issue's own repository, so the record keeps it in the issue's
+				// spelling, sjawhar/legion, whichever name of the pair the open named: the record's
+				// reads of the issue's pull requests count a row of its repository by that name.
+				if pr := after.PR; pr == nil || pr.Repo != "sjawhar/legion" || pr.Number != 42 || pr.Branch != "legion/LEGION-209" || pr.State != record.PullRequestOpen {
+					t.Fatalf("LEGION-209's pull request = %+v, want #42 open on sjawhar/legion, the issue's spelling, from its branch, opened under %s", pr, repo)
 				}
 			},
 		},
@@ -176,7 +182,7 @@ func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldN
 				if pr := after.PR; pr == nil || pr.ReviewSeen.ID != 7 {
 					t.Fatalf("LEGION-209's pull request = %+v, want the review it has seen recorded as 7", pr)
 				}
-				reviewer := phaseRowIn(t, after.Phases, claim.RoleReviewer)
+				reviewer := snapshotPhaseRow(t, after.Phases, claim.RoleReviewer)
 				if reviewer.Decision == nil || reviewer.Decision.State != "approved" || reviewer.Decision.Head != headOne {
 					t.Fatalf("the reviewer's row = %+v, want its round decided by an approval of head", reviewer)
 				}
@@ -234,6 +240,7 @@ func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldN
 // today; and under no pair against the name it moved to, the negative control, where it changes
 // nothing at all.
 func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		fact func(repo string) intake.Fact
@@ -294,7 +301,7 @@ func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(
 				if pr := after.PR; pr == nil || pr.ReviewSeen.ID != 7 {
 					t.Fatalf("LEGION-209's pull request = %+v, want the review it has seen recorded as 7", pr)
 				}
-				reviewer := phaseRowIn(t, after.Phases, claim.RoleReviewer)
+				reviewer := snapshotPhaseRow(t, after.Phases, claim.RoleReviewer)
 				if reviewer.Decision == nil || reviewer.Decision.State != "approved" || reviewer.Decision.Head != headOne {
 					t.Fatalf("the reviewer's row = %+v, want its round decided by an approval of head", reviewer)
 				}
@@ -339,9 +346,9 @@ func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(
 	}
 }
 
-// phaseRowIn is role's row among rows, which a snapshot already read; handoff_test.go's
+// snapshotPhaseRow is role's row among rows, which a snapshot already read; handoff_test.go's
 // phaseRowOf reads the record itself.
-func phaseRowIn(t *testing.T, rows []record.PhaseRow, role claim.Role) record.PhaseRow {
+func snapshotPhaseRow(t *testing.T, rows []record.PhaseRow, role claim.Role) record.PhaseRow {
 	t.Helper()
 	for _, row := range rows {
 		if row.Role == role {

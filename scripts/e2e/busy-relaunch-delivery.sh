@@ -60,13 +60,13 @@
 #
 # --base-commit <rev> is the negative control, and an empty <rev> is refused with exit 2. The tree
 # of <rev> is taken with `git archive` into a directory of the run's own under TMPDIR (removed on
-# any exit), this checkout's driver file is laid over it, `bun install --frozen-lockfile` gives it
-# node_modules of its own, and the same run is made there: the driver, `legion` and both plugins
-# are built from that tree. The driver names no Go symbol the base lacks — it reads the new claim
-# column through SQL and the relaunch sentence as literals — so it builds there. The control passes
-# when that run fails and each of five steps fails at the assertion it names: busy-late-turn at
-# stale-result (the base drops the late turn's result and sends the task again), newer-task at
-# accepted (`a delivery is already pending`), relaunch-subagent-worker and
+# any exit), this checkout's driver file is laid over it, `bun install --frozen-lockfile
+# --ignore-scripts` gives it node_modules of its own, and the same run is made there: the driver,
+# `legion` and both plugins are built from that tree. The driver names no Go symbol the base lacks
+# — it reads the new claim column through SQL and the relaunch sentence as literals — so it builds
+# there. The control passes when that run fails and each of five steps fails at the assertion it
+# names: busy-late-turn at stale-result (the base drops the late turn's result and sends the task
+# again), newer-task at accepted (`a delivery is already pending`), relaunch-subagent-worker and
 # relaunch-subagent-architect at sentence (the base names no work in what it sends a relaunched
 # process), and relaunch-task at claim-row (the base's schema has no ended_work); what
 # busy-own-turn and idle-control did there is printed as it came. A proof.log an earlier run left
@@ -131,19 +131,21 @@ base_failures=(
 base_work=''
 base_evidence=''
 
+# control_cleanup prints the negative control's last line through lib/run-verdict.sh, which
+# lib/live-daemon-proof.sh sources: PASS only for a control that reached run_end, negative_control's
+# last statement, once every step failed where it must. A control a signal ended reads FAIL, never
+# the control biting.
 control_cleanup() {
   local status=$?
   [ -z "$base_work" ] || rm -rf "$base_work"
-  if [ "$status" -eq 0 ]; then
-    echo "busy relaunch delivery negative control: PASS in $((SECONDS - started))s (evidence: $base_evidence)"
-  else
-    echo "busy relaunch delivery negative control: FAIL at $check after $((SECONDS - started))s (evidence: $base_evidence)" >&2
-  fi
+  run_verdict "$status" \
+    "busy relaunch delivery negative control: PASS in $((SECONDS - started))s (evidence: $base_evidence)" \
+    "busy relaunch delivery negative control: FAIL at $check after $((SECONDS - started))s (evidence: $base_evidence)"
 }
 
 # negative_control makes the run over the base tree in a subshell of its own — live_daemon_proof
-# ends the shell it runs in, and its EXIT trap is that subshell's — and then reads the base run's
-# proof.log for each step's own failure.
+# ends the shell it runs in, and its EXIT trap and its end mark are that subshell's — and then reads
+# the base run's proof.log for each step's own failure.
 negative_control() {
   local base_sha status expected step assertion line detail tool db_host
   started=$SECONDS
@@ -155,15 +157,16 @@ negative_control() {
   begin base-tree
   # The base run's own prerequisites read the DSN too, but only after the archive and the install
   # below; a DSN it would refuse is refused here first, with the same guard and the same exit 2.
-  [ -n "${LEGION_TEST_PG_DSN:-}" ] ||
+  [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
     refuse "LEGION_TEST_PG_DSN is required: it names the PostgreSQL the daemon migrates and runs on (postgres://<user>@<host>:<port>/<database>?sslmode=disable). This script starts no database."
   for tool in git tar bun python3; do
     command -v "$tool" >/dev/null || fail "$tool is not on PATH"
   done
   # require_loopback_dsn in lib/loopback-dsn.sh says why a caller of the loopback guard clears
-  # these three, and why the call comes after the tool check above.
+  # these three, and why the call comes after the tool check above. The call names the variable
+  # and not its value (require_loopback_env), so a run under `bash -x` traces no DSN.
   unset PGHOSTADDR PGSERVICE PGSERVICEFILE
-  require_loopback_dsn db_host LEGION_TEST_PG_DSN "$LEGION_TEST_PG_DSN" "this run creates and drops a database there" ||
+  require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops a database there" ||
     refuse "$db_host"
   base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null) ||
     refuse "--base-commit '$base_commit' names no commit of this repository"
@@ -172,7 +175,7 @@ negative_control() {
     fail "could not take the tree of $base_sha"
   cp "$root/$driver_file" "$base_work/$driver_file" ||
     fail "could not lay $driver_file over the tree of $base_sha"
-  (cd "$base_work" && bun install --frozen-lockfile) >"$base_evidence/bun-install.log" 2>&1 ||
+  (cd "$base_work" && bun install --frozen-lockfile --ignore-scripts) >"$base_evidence/bun-install.log" 2>&1 ||
     fail "bun install in the tree of $base_sha failed; see $base_evidence/bun-install.log"
   note "the tree of $base_sha in $base_work, with this checkout's $driver_file laid over it and node_modules of its own"
   pass
@@ -223,6 +226,7 @@ negative_control() {
     note "as it came: $line"
   done
   pass
+  run_end
 }
 
 if [ -z "$base_commit" ]; then

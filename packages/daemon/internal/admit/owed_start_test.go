@@ -17,21 +17,29 @@ import (
 )
 
 // midPhaseStart is one supervise start row of an issue, with whether a lane may run it now
-// (record.Store.DueRows, the predicate the outbox claims by).
+// (record.Store.DueRows, the predicate the outbox claims by) and whether it is a news-only start,
+// which brings no work (workflow's startsWork).
 type midPhaseStart struct {
 	role      claim.Role
 	task      string
 	needsSlot bool
 	claimable bool
+	news      bool
 }
 
 // startsOf is every supervise start row issue holds, oldest first.
 func startsOf(t *testing.T, pool *pgxpool.Pool, issue string) []midPhaseStart {
 	t.Helper()
+	return startsOfForProject(t, pool, testProject, issue)
+}
+
+// startsOfForProject is startsOf under a Dispatch project key of its own.
+func startsOfForProject(t *testing.T, pool *pgxpool.Pool, project, issue string) []midPhaseStart {
+	t.Helper()
 	var rows []midPhaseStart
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx := context.Background()
-		due, err := record.NewStore().DueRows(ctx, tx, testProject, issue, []record.OutboxKind{record.OutboxKindSupervise}, fixedNow)
+		due, err := record.NewStore().DueRows(ctx, tx, project, issue, []record.OutboxKind{record.OutboxKindSupervise}, fixedNow)
 		if err != nil {
 			t.Fatalf("list what a lane may run for %s: %v", issue, err)
 		}
@@ -40,7 +48,7 @@ func startsOf(t *testing.T, pool *pgxpool.Pool, issue string) []midPhaseStart {
 			runnable[row.ID] = struct{}{}
 		}
 		all, err := tx.Query(ctx, `select id, coalesce(payload->>'role', ''), coalesce(payload->>'task', ''),
-			coalesce(payload->>'needsSlot', '') = 'true'
+			coalesce(payload->>'needsSlot', '') = 'true', coalesce(payload->>'news', '') = 'true'
 			from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' order by id`, issue)
 		if err != nil {
 			t.Fatalf("list the starts of %s: %v", issue, err)
@@ -49,7 +57,7 @@ func startsOf(t *testing.T, pool *pgxpool.Pool, issue string) []midPhaseStart {
 		for all.Next() {
 			var id int64
 			var row midPhaseStart
-			if err := all.Scan(&id, &row.role, &row.task, &row.needsSlot); err != nil {
+			if err := all.Scan(&id, &row.role, &row.task, &row.needsSlot, &row.news); err != nil {
 				t.Fatalf("scan a start of %s: %v", issue, err)
 			}
 			_, row.claimable = runnable[id]
@@ -114,25 +122,18 @@ func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands ph
 		t.Fatal(err)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
-		ctx := context.Background()
-		if err := record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, Claim: token}); err != nil {
+		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: key, Role: role, Claim: token}); err != nil {
 			t.Fatalf("seed the %s's row of %s: %v", role, key, err)
 		}
-		if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-			values ($1, $2, $3, $4, $5, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 1, 0, 0, 0, 0, 'daemon')`,
-			string(token), project, root, key, string(role)); err != nil {
-			t.Fatalf("seed the %s of %s: %v", role, key, err)
-		}
 	})
+	putClaimRow(t, pool, root, key, "", role, 1, "suspended")
 	return token
 }
 
 // A3's eighth return, which is admission's own start rather than a transition: a re-admitted
-// tree whose two children stand mid-phase. The child short of its review waits for a slot of
-// its own, because the cap counts the issues whose change is still to write and the tree's one
-// root slot no longer carries its children; the child past its review waits for none
-// (record.KeepsSlot), so its start is claimable as soon as the branch row ahead of it is run.
+// tree whose two children stand mid-phase. The child in testing waits for a slot of its own;
+// the tree's root slot does not cover it. The retro child has no live binding, so its start
+// needs no slot and is claimable as soon as the branch row ahead of it runs.
 //
 // The promotion writes everything but the tasks in the fact's own transaction: the root's new
 // generation and Dispatch status, each child's branch row, and a task-less start of each role of
@@ -144,14 +145,15 @@ func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands ph
 //
 // Two assertions of the table in internal/workflow (owed_start_test.go) read differently here,
 // and the rule is the re-admission's. The re-admission cleared the work each role's entry named
-// with the rest of the generation (record.ClearTreeGeneration), so the promotion raises the
-// entry and writes the resume task it hands the role as the work of that entry
+// with the rest of the generation (workflow.Engine.ClearTreeGeneration), so the promotion raises
+// the entry and writes the resume task it hands the role as the work of that entry
 // (workflow.StartPromotedWorker): the row names the entry the start carries, and no completion
 // in flight is refused for an entry nothing ever delivered, since every earlier entry is below
 // it. And the claim this start brings back is the suspended one the tree's close left: the
 // promotion itself stops and resumes nothing, and the start row is what resumes it, when the
 // child's slot comes.
 func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
+	t.Parallel()
 	const root, testing_, retro = "LEGION-208", "LEGION-209", "LEGION-211"
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
@@ -190,10 +192,9 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	for child, want := range map[string]struct {
 		role  claim.Role
 		phase phase.Phase
-		// waits says the child's start waits for an admission slot, which the phase it stands
-		// in decides (record.PhaseKeepsSlot, read by workflow.StartOrOwe): the tester's start
-		// waits, and the retro implementer's does not, since an issue past its review holds no
-		// row for that start to wait for.
+		// waits says whether the child's start waits for an admission slot. workflow.StartOrOwe
+		// reads record.SlotRule.KeepsSlotAt for the child and the phase of its start. The tester
+		// waits, but the retro implementer has no live binding and does not wait.
 		waits bool
 	}{testing_: {role: claim.RoleTester, phase: phase.Testing, waits: true}, retro: {role: claim.RoleImplementer, phase: phase.Retro}} {
 		// The re-admission rewrites no phase: the phase a member's record carries is the phase it

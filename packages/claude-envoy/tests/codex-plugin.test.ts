@@ -1,8 +1,7 @@
 // The Codex plugin's package, `@sjawhar/codex-envoy`, as scripts/build.ts writes it:
 // the rules of Codex's own plugin validator (`validate_plugin.py` of the `plugin-creator` skill
-// Codex CLI 0.154.0 installs), which CI cannot run since nothing in CI installs Codex, held here on
-// a build of this tree. The real validator and the real binary are run by hand and by
-// tests/codex-real.test.ts.
+// Codex CLI 0.154.0 installs), held here on a build of this tree. The real validator is run by
+// hand; tests/codex-real.test.ts runs the real binary in CI's claude-envoy-share lane.
 
 import { beforeAll, describe, expect, test } from "bun:test"
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -122,11 +121,13 @@ describe("the built Codex plugin", () => {
     })
     expect(writable.map((path) => path.slice(out.length))).toEqual([])
     expect(lstatSync(join(out, "package.json")).mode & 0o777).toBe(0o644)
+    // The `dispatch` command keeps execute for every user, which a terminal and npm's bin need.
+    expect(lstatSync(join(out, "bin", "dispatch")).mode & 0o777).toBe(0o755)
   })
 
   test("holds the manifests, the hooks, the skills and the given dist/", () => {
     expect(readdirSync(out).sort()).toEqual(
-      [".codex-plugin", "README.md", "dist", "hooks", "package.json", "skills"].sort(),
+      [".codex-plugin", "README.md", "bin", "dist", "hooks", "package.json", "skills"].sort(),
     )
     expect(readFileSync(join(out, "dist", "envoy-channel.js"), "utf8")).toBe(
       "// a stand-in bundle\n",
@@ -135,7 +136,22 @@ describe("the built Codex plugin", () => {
       readdirSync(join(packageRoot, "skills")).sort(),
     )
     const hooks = JSON.parse(readFileSync(join(out, "hooks", "hooks.json"), "utf8"))
-    expect(Object.keys(hooks.hooks).sort()).toEqual(["PostToolUse", "SessionEnd", "SessionStart"])
+    expect(Object.keys(hooks.hooks).sort()).toEqual([
+      "PostToolUse",
+      "SessionEnd",
+      "SessionStart",
+      "Stop",
+    ])
+    const stopHooks = (
+      hooks.hooks["Stop"] as { hooks: { type: string; command: string; timeout: number }[] }[]
+    ).flatMap((group) => group.hooks)
+    expect(stopHooks).toEqual([
+      {
+        type: "command",
+        command: `bun "\${PLUGIN_ROOT}/dist/session-hook.js" stop-open-asks --host codex`,
+        timeout: 20,
+      },
+    ])
     const commands: string[] = Object.values(hooks.hooks)
       .flat()
       .flatMap((group) =>

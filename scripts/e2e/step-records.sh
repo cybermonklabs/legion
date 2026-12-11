@@ -11,21 +11,32 @@
 #   - walk-to-the-second-review-with-dispatch-up: planning, implementing and testing complete, a
 #     person's review requests changes, and implementing and testing complete again; each of those
 #     completions reads its handoff record from Dispatch, so Dispatch is up for them;
-#   - a-phase-moves-while-dispatch-is-down: with the Dispatch process stopped the second review
-#     approves, the architect signs off, the retro completes and GitHub merges the pull request, so
-#     the issue reaches done; control: `dispatch steps` then exits non-zero naming the unreachable
-#     server, and the daemon's outbox holds the issue's step records unfinished; Dispatch started
-#     on the same database, the records of those four steps reach it, each ended, within the
-#     outbox's longest backoff and one lease;
+#   - a-phase-moves-while-dispatch-is-down: The whole Dispatch server stops and the second review
+#     approves. Sign-off is refused 502 DISPATCH_FAILED, leaving the issue accepting with no applied
+#     sign-off fact. The same server restarts for the acceptance status write, then stops after that
+#     write lands and before the sign-off fact applies. The sign-off applies and the retro completes
+#     in that outage. `dispatch steps` exits non-zero naming the unreachable server, and the daemon's
+#     outbox holds unfinished step records. Dispatch restarts again on the same database and port.
+#     The ended second review, acceptance and retro records must appear within the outbox's longest
+#     backoff and one lease after that restart. Only then does the merge run, with the merger's start
+#     reading the design approval from Dispatch. The merge closes nothing by itself: the issue waits
+#     in verifying for the read of its checks, which closes it, done, since the project runs no
+#     production check and the issue has no check to wait for. The ended merge record must appear
+#     within the same bound after the merge.
 #   - walk-to-done-with-one-failed-review: `dispatch steps --issue <KEY>` prints the header
-#     `<KEY>: 10 steps in 1 tasks` and one line for each run (steps 1 to 5, the review and the
-#     implementing and testing before it twice, the retro and the merge), each ended with its
-#     result, each with an agent, each of kind step with the model that answered; control: the
-#     failed review's record deleted from Dispatch's database (its node and its tuples), the same
-#     parse reports `4 step reviewer review attempt 1 … failed` missing;
+#     `<KEY>: 10 steps in 1 tasks`, the line `task default needs …` of the default plan, and one
+#     line for each run (steps 1 to 5, the review and the implementing and testing before it twice,
+#     the retro and the merge), each ended with its result, each with an agent, each of kind step
+#     with the model that answered; the task line is no run, and the parse passes over it; control:
+#     the failed review's record deleted from Dispatch's database (its node and its tuples), the
+#     same parse reports `4 step reviewer review attempt 1 … failed` missing;
 #   - a-write-that-names-another-session-is-refused: a step write sent with the agent's bearer
 #     and the actor ses_step_agent is refused 403 STEP_WRITER and leaves no record; control: the
 #     same body with the daemon's own credential and the actor legion-daemon:<PROJECT> is taken.
+# Each read of the runs also wants each step and the retro to print
+# `set stand-in/model answered stand-in/model=1(100%)`: each agent answers once a run. The merge
+# prints `set - answered unknown`, since its agent never registers and no read of its calls is
+# answered.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), bun (after `bun install` at the checkout's root), awk and python3, as
@@ -41,9 +52,7 @@
 # installed with `go install`. STEP_RECORDS_EVIDENCE_DIR (default a fresh directory under TMPDIR,
 # or /tmp when it is unset, kept and printed) keeps the transcript, the nats-server's log, the
 # daemon's, Dispatch's (dispatch.log) and the driver's output. Nothing reaches github.com or a
-# deployed Dispatch. A run takes two to five minutes, most of it building Dispatch and the driver,
-# and up to a minute and a half waiting for the outbox's backoff after the outage. The run around
-# the driver is lib/live-daemon-proof.sh's.
+# deployed Dispatch. The run around the driver is lib/live-daemon-proof.sh's.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

@@ -15,9 +15,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -28,8 +29,8 @@ const defaultDeliveryWindow = 7 * 24 * time.Hour
 // maxDeliveryWindow bounds how wide [from, to) may be: CONTRACT.md measures 28 days of this
 // population at roughly 3,500 pull requests, so three times that backfill window is generous
 // headroom for a real dashboard query while still refusing the unbounded "from the epoch" request
-// an authenticated-but-careless caller (any agent session; GET /api/v1/delivery/timeline is
-// authAny) could otherwise send against the shared pool.
+// an authenticated-but-careless caller (any agent session; GET /api/v1/delivery/timeline and GET
+// /api/v2/delivery/timeline are authAny) could otherwise send against the shared pool.
 const maxDeliveryWindow = 3 * 28 * 24 * time.Hour
 
 // The timeline's facets, by the query parameter that selects each and the facet_counts key that
@@ -98,13 +99,6 @@ func parseRFC3339(name, text string) (time.Time, error) {
 	return parsed, nil
 }
 
-// deliveryNotConfiguredCode and deliveryNotConfiguredMessage are the one refusal a Dispatch with
-// no delivery settings gives, from this route and from the live hub's worker alike.
-const (
-	deliveryNotConfiguredCode    = "DELIVERY_NOT_CONFIGURED"
-	deliveryNotConfiguredMessage = "delivery is not configured; set delivery_settings through PUT /api/v1/settings/delivery"
-)
-
 // parseOptionalWindow is a record route's [from, to) window (parseWindow).
 func parseOptionalWindow(query url.Values) (from, to *time.Time, err error) {
 	return parseWindow(windowBound{name: "from", text: query.Get("from")}, windowBound{name: "to", text: query.Get("to")})
@@ -149,24 +143,32 @@ func (s *server) deliverySettings(w http.ResponseWriter, r *http.Request) (deliv
 	settings, err := delivery.GetSettings(r.Context(), s.deps.Store.Pool)
 	if err != nil {
 		if errors.Is(err, delivery.ErrNoSettings) {
-			writeError(w, deliveryNotConfiguredCode, http.StatusNotFound, deliveryNotConfiguredMessage)
+			writeError(w, r, apicode.DeliveryNotConfigured, deliveryNotConfigured(requestAPIVersion(r)))
 			return delivery.DeliverySettings{}, false
 		}
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return delivery.DeliverySettings{}, false
 	}
 	return settings, true
 }
 
-// getDeliveryTimeline answers GET /api/v1/delivery/timeline: merges, deploys, pipeline failures
-// and waiting-to-deploy PRs within [from, to) and the given facets and search, computed from
+// deliveryNotConfigured is the refusal of a delivery read made before its settings are written,
+// naming the write of the version that answers: PUT <version>/settings/delivery. The live socket,
+// which no version serves, names /api/v2's, the version that outlives /api/v1.
+func deliveryNotConfigured(version apiVersion) string {
+	return "delivery is not configured; set delivery_settings through PUT " + versionPrefix(version) + "/settings/delivery"
+}
+
+// getDeliveryTimeline answers GET /api/v1/delivery/timeline and GET /api/v2/delivery/timeline, one
+// row served in both versions (OfINFRA979): merges, deploys, pipeline failures and
+// waiting-to-deploy PRs within [from, to) and the given facets and search, computed from
 // stored facts at request time (deployed_status, root_failing_job, the Parent agent and session
 // labels, the issue facts and every count are never stored -- "the server computes every
 // measure from stored facts on request"), and the measures of that same window and selection, so a
-// page showing both reads the population once. GET /api/v1/delivery/measures is the measures
-// alone, for another window. The answer is readDeliveryPopulation's read and
-// deliveryTimelineCompute's compute, the two halves the live hub calls too, so a live page's
-// snapshot is this body.
+// page showing both reads the population once. GET /api/v1/delivery/measures and GET
+// /api/v2/delivery/measures are the measures alone, for another window. The answer is
+// readDeliveryPopulation's read and deliveryTimelineCompute's compute, the two halves the live hub
+// calls too, so a live page's snapshot is this body.
 func (s *server) getDeliveryTimeline(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -174,7 +176,7 @@ func (s *server) getDeliveryTimeline(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	from, to, err := parseDeliveryWindow(query)
 	if err != nil {
-		writeError(w, "INVALID_QUERY", http.StatusBadRequest, err.Error())
+		writeError(w, r, apicode.InvalidQuery, err.Error())
 		return
 	}
 	settings, ok := s.deliverySettings(w, r)
@@ -183,20 +185,20 @@ func (s *server) getDeliveryTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 	population, err := s.readDeliveryPopulation(r.Context(), settings, from, to, query, true)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, deliveryTimelineCompute(settings, population, from, to, time.Now().UTC()))
 }
 
-// deliveryTimelineCompute is GET /api/v1/delivery/timeline's body (deliveryTimelineWithMeasures)
-// for [from, to) from a population read for that window or narrowed to it. It reads nothing; now
-// is only the measures' computed_at.
+// deliveryTimelineCompute is the body of GET /api/v1/delivery/timeline and GET
+// /api/v2/delivery/timeline (deliveryTimelineWithMeasures) for [from, to) from a population read
+// for that window or narrowed to it. It reads nothing; now is only the measures' computed_at.
 func deliveryTimelineCompute(settings delivery.DeliverySettings, pop deliveryPopulation, from, to, now time.Time) deliveryTimelineWithMeasures {
 	derived := pop.derive(settings)
 
-	// A run's prs[] is every window pull request it shipped first, whatever the facets: the page
-	// sizes a deploy and lists its drill-down by everything it shipped.
+	// A run's prs[] is every window pull request attributed to its deploy, whatever the facets:
+	// the page sizes a deploy and lists its drill-down by everything it shipped.
 	prViews := make([]delivery.DeliveryPRView, 0, len(derived.rows))
 	for _, row := range derived.rows {
 		if row.matches(derived.selection, "") {
@@ -235,7 +237,7 @@ func deliveryTimelineCompute(settings delivery.DeliverySettings, pop deliveryPop
 		})
 	}
 	// Listed by head commit time, then id, which the page's live merge mirrors
-	// (applyDelta.ts's ORDERS); applyRuns itself is in ListRuns' creation order.
+	// (applyDelta.ts's ORDERS); applyRuns itself is in delivery.ReadWindowRows' creation order.
 	slices.SortFunc(runViews, func(a, b delivery.DeliveryRunView) int {
 		return cmp.Or(a.HeadAt.Compare(b.HeadAt), cmp.Compare(a.ID, b.ID))
 	})
@@ -260,9 +262,9 @@ func deliveryTimelineCompute(settings delivery.DeliverySettings, pop deliveryPop
 }
 
 // deliveryTimelineWithMeasures is the timeline's wire shape: delivery.DeliveryTimelineResponse
-// with the window's measures beside it (packages/contracts/src/dispatch-api.ts's
-// DeliveryTimelineResponse.measures). The measures' type lives in this package, since the
-// measures package imports delivery, so the field is added here rather than in delivery/model.go.
+// with the window's measures. The contracts package generates DeliveryTimelineWithMeasures
+// from this Go type (packages/contracts/scripts/gen-api.ts).
+// The measures type stays here because the measures package imports delivery.
 type deliveryTimelineWithMeasures struct {
 	delivery.DeliveryTimelineResponse
 	Measures deliveryMeasuresResponse `json:"measures"`
@@ -271,11 +273,12 @@ type deliveryTimelineWithMeasures struct {
 // deliveryPopulation is every read the timeline's and the measures' answers for one window and
 // query make, as stored, before anything is computed from them: the population pull requests
 // merged in the window, the deploy repository's pull requests still waiting at its start, the
-// deploy runs on main GitHub created from its start (containment's input) and those started inside
-// it (the measures'), each with its jobs, the open unowned P0 issues, the session groups, the titles
-// of the sessions and the facts of the issues those pull requests name, and the components of
-// those issues' projects. Nothing that computes from it reads again (derive), so the live hub
-// keeps it and computes a later window from it narrowed (narrowedTo) without a read.
+// deploy runs on main GitHub created from its start (the timeline's runs) and those started inside
+// it (the measures'), each with its jobs, the open unowned P0 issues, the session groups, and, where
+// the answer shows them, the titles of the sessions and the facts of the issues those pull requests
+// name, and the components of those issues' projects. Nothing that computes from it reads again
+// (derive), so the live hub keeps it and computes a later window from it narrowed (narrowedTo)
+// without a read.
 type deliveryPopulation struct {
 	query url.Values
 	// prs is every population pull request merged in the window, oldest merge first.
@@ -284,17 +287,31 @@ type deliveryPopulation struct {
 	// the window that had not shipped by its start, oldest merge first, which only the timeline
 	// reads.
 	withWaiting bool
-	waiting     []delivery.WaitingPullRequest
-	// applyRuns is every deploy run on main GitHub created at or after the window's start
-	// (delivery.ListRuns), oldest creation first, and jobsByRun their jobs.
+	waiting     []delivery.DeliveryPullRequest
+	// applyRuns is every deploy run on main GitHub created from the window's start up to the
+	// bound delivery.MergedRows.ApplyRuns names (delivery.ReadWindowRows; no bound for a window
+	// ending at the present), oldest creation first, and jobsByRun their jobs: the production
+	// jobs of each, and in the timeline's read (withWaiting), which lists the runs with their
+	// failed jobs, each of their jobs that failed too (readDeliveryRows).
 	applyRuns []delivery.DeliveryRun
 	jobsByRun map[int64][]delivery.DeliveryRunJob
 	// windowRuns is every deploy run on main started in the window, oldest start first, and
-	// windowJobs their jobs: the measures' deploys.
-	windowRuns []delivery.DeliveryRun
-	windowJobs map[int64][]delivery.DeliveryRunJob
-	unownedP0  []delivery.UnownedIssue
-	groups     []delivery.SessionGroup
+	// windowJobs their production jobs: the measures' deploys. windowShipped is how many
+	// population pull requests are attributed to each of the window's deploys, whenever they merged
+	// (delivery.Deploys.ShippedBy): the deploys with pull requests. It is counted once, when the
+	// population is read, so a narrowed population keeps the count a deploy has whatever window
+	// holds it.
+	windowRuns    []delivery.DeliveryRun
+	windowJobs    map[int64][]delivery.DeliveryRunJob
+	windowShipped map[int64]int
+	// deployedRepos is every repository that has a deploy (delivery.ReadDeployedRepositories): a
+	// pull request of one is tracked, waiting until a deploy is attributed to it.
+	deployedRepos map[string]bool
+	unownedP0     []delivery.UnownedIssue
+	groups        []delivery.SessionGroup
+	// titles, issues and components are the session titles, the facts of the issues the pull
+	// requests name and the components of those issues' projects, read where the population is
+	// labeled and nil elsewhere.
 	titles     map[string]string
 	issues     map[string]deliveryIssue
 	components map[string]delivery.DeliveryComponentView
@@ -302,9 +319,18 @@ type deliveryPopulation struct {
 	unfetchable int
 }
 
+// labeled is whether titles, issues and components were read: the session titles, the facts of
+// the issues the pull requests name and the components of those issues' projects, which label
+// the timeline's rows and decide which rows a facet or the search selects. A read that lists no
+// waiting line (the measures, the Pipeline's lead times) and selects nothing shows none of them,
+// so it reads none (readDeliveryRows), and each is nil.
+func (p deliveryPopulation) labeled() bool {
+	return p.withWaiting || parseDeliverySelection(p.query, nil).selects()
+}
+
 // deliveryDerived is what the timeline and the measures compute from a deliveryPopulation: each
 // pull request with its view and its facet values, the request's search and facet selection, the
-// waiting rows, which window pull requests each deploy run shipped first, the labels of every
+// waiting rows, which window pull requests are attributed to each deploy run, the labels of every
 // component and issue the pull requests name, and the freshness.
 type deliveryDerived struct {
 	// rows is every population pull request merged in the window, before the facets, in merge
@@ -312,9 +338,8 @@ type deliveryDerived struct {
 	// row.matches(selection, "") is one the timeline's prs[] shows and the measures' pull-request
 	// figures count.
 	rows []deliveryRow
-	// shipped is, for each deploy run, every row whose first shipping apply it is, whatever the
-	// facets: the timeline sizes a deploy and lists its drill-down by it, and the measures count a
-	// deploy as one that shipped a pull request by it, so deploys_with_prs belongs to the deploy.
+	// shipped is, for each deploy run, every row whose attributed deploy is that run's, whatever
+	// the facets: the timeline sizes a deploy and lists its drill-down by it.
 	shipped     map[int64][]delivery.DeliveryShippedPRView
 	selection   deliverySelection
 	waiting     []deliveryWaitingRow
@@ -344,7 +369,10 @@ type deliveryWaitingRow struct {
 // unowned P0 list); nothing that computes from it reads again. With withWaiting it also reads the
 // deploy repository's pull requests still waiting at `from` (ListPullRequestsWaitingAt), resolved
 // through the same issue and session lookups so the timeline's waiting line filters them alike;
-// the measures read none.
+// the measures read none. withWaiting is the timeline's read, the one that lists the deploy runs,
+// so it is also the one that reads the failed jobs of the runs GitHub created from `from` on
+// beside their production jobs; every other read takes their production jobs alone
+// (readDeliveryRows).
 func (s *server) readDeliveryPopulation(ctx context.Context, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting bool) (deliveryPopulation, error) {
 	return s.readDeliveryRows(ctx, settings, from, to, query, withWaiting, true)
 }
@@ -359,47 +387,41 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	// statement on the pool, so each already read its own snapshot), so running them at once
 	// loses no consistency they had. Each takes one connection under a hold mark of its own
 	// (store.ForConcurrentRead): on the request's shared mark one read's open cursor would refuse
-	// the rest. The run jobs depend on the runs, so they follow the runs in the same goroutine.
+	// the rest. The run jobs depend on the runs, so they follow the runs within the runs' own read.
 	//
-	// A timeline request therefore holds up to seven of the shared pool's connections
-	// (store.sharedPoolSize) for the length of its longest read, where it held one at a time. That
-	// is fine because none of them holds a lock or opens a transaction, so none waits on
-	// another caller or makes another caller wait on it: the deadlock the pool's guard exists to
-	// prevent needs a caller already holding a connection, which ForConcurrentRead refuses. A read
-	// past the pool's free connections waits for one, as any request does.
-	runsWithJobs := func(list func(ctx context.Context) ([]delivery.DeliveryRun, error), runs *[]delivery.DeliveryRun, jobs *map[int64][]delivery.DeliveryRunJob) func(ctx context.Context) error {
-		return func(ctx context.Context) error {
-			listed, err := list(ctx)
-			if err != nil {
-				return err
-			}
-			runIDs := make([]int64, len(listed))
-			for i, run := range listed {
-				runIDs[i] = run.RunID
-			}
-			byRun, err := delivery.ListRunJobsForRuns(ctx, pool, settings.DeployRepo, runIDs)
-			if err != nil {
-				return err
-			}
-			*runs, *jobs = listed, byRun
-			return nil
-		}
-	}
+	// A timeline request therefore holds up to eight of the shared pool's connections
+	// (store.sharedPoolSize) for the length of its longest read, where it held one at a time (the
+	// window's pull requests beside its runs, and its runs' two reads of jobs, run side by side
+	// within their own read). That is fine because none of them holds a lock or opens a
+	// transaction, so none waits on another caller or makes another caller wait on it: the
+	// deadlock the pool's guard exists to prevent needs a caller already holding a connection,
+	// which ForConcurrentRead refuses. A read past the pool's free connections waits for one, as
+	// any request does.
+	var deploys delivery.Deploys
 	independent := []func(ctx context.Context) error{
-		func(ctx context.Context) (err error) {
-			pop.prs, err = delivery.ListPullRequestsInWindow(ctx, pool, from, to)
+		// The pull requests merged in the window, each with its attributed deploy, every deploy
+		// run on main GitHub created from `from` up to the bound delivery.MergedRows.ApplyRuns
+		// names (no bound for a window ending at the present) and, for the measures, the
+		// window's deploys with the deploy repository's pull requests merged before the window
+		// whose stored deploy is one of them (delivery.Deploys.Earlier).
+		// The measures judge a run by its production jobs alone
+		// (delivery.Production.JudgedJobNames says why that judges every run as its every job
+		// would); the timeline lists each deploy run it shows with its failed jobs and the job
+		// that failed first, which can be any job the run holds, so its read takes every failed
+		// job beside them (delivery.FailedJobs and RootFailingJob keep the failed jobs alone, so
+		// they answer from these what they answer from every job). The timeline's runs[] list is
+		// filtered to [from, to) separately.
+		func(ctx context.Context) error {
+			merged, window, err := delivery.ReadWindowRows(ctx, pool, settings, from, to, withWaiting, withMeasures)
+			pop.prs, pop.applyRuns, pop.jobsByRun, deploys = merged.PullRequests, merged.ApplyRuns, merged.ApplyJobs, window
 			return err
 		},
-		// Every deploy run on main GitHub created at or after `from`: the containment
-		// algorithm needs every apply from there forward, unbounded past `to`, since a PR merged
-		// just before `to` may first ship after it -- bounding this query to [from, to) would
-		// wrongly read such a PR as "waiting". A production job on another branch ships no PR
-		// (decision 7). The timeline's runs[] list is filtered to [from, to) separately.
-		runsWithJobs(func(ctx context.Context) ([]delivery.DeliveryRun, error) {
-			return delivery.ListRuns(ctx, pool, settings.DeployRepo, delivery.DeliveryRunKindDeploy, "main", from)
-		}, &pop.applyRuns, &pop.jobsByRun),
 		func(ctx context.Context) (err error) {
 			pop.unfetchable, err = delivery.CountUnfetchablePullRequests(ctx, pool)
+			return err
+		},
+		func(ctx context.Context) (err error) {
+			pop.deployedRepos, err = delivery.ReadDeployedRepositories(ctx, pool)
 			return err
 		},
 		func(ctx context.Context) (err error) {
@@ -408,48 +430,42 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 		},
 	}
 	if withMeasures {
-		// Whether a run reached production is decided on the window's own runs and their jobs,
-		// never on the creation-time list containment reads, so every run the window counts is
-		// judged.
-		independent = append(independent,
-			runsWithJobs(func(ctx context.Context) ([]delivery.DeliveryRun, error) {
-				return delivery.ListRunsStartedIn(ctx, pool, settings.DeployRepo, delivery.DeliveryRunKindDeploy, "main", "", from, to)
-			}, &pop.windowRuns, &pop.windowJobs),
-			func(ctx context.Context) (err error) {
-				pop.unownedP0, err = delivery.ListUnownedP0(ctx, pool)
-				return err
-			})
+		// Every project's: the delivery measures follow no project.
+		independent = append(independent, func(ctx context.Context) (err error) {
+			pop.unownedP0, err = delivery.ListUnownedP0(ctx, pool, "")
+			return err
+		})
 	}
 	if withWaiting {
 		// The deploy repository's pull requests still waiting at `from`, so the waiting line
 		// starts the window at their count rather than at zero.
 		independent = append(independent, func(ctx context.Context) (err error) {
-			pop.waiting, err = delivery.ListPullRequestsWaitingAt(ctx, pool, settings.DeployRepo, settings.Production(), from)
+			pop.waiting, err = delivery.ListPullRequestsWaitingAt(ctx, pool, settings.DeployRepo, from)
 			return err
 		})
 	}
-	reads, readsCtx := errgroup.WithContext(ctx)
-	read := func(fn func(ctx context.Context) error) error {
-		readCtx, err := store.ForConcurrentRead(readsCtx)
-		if err != nil {
-			return err
-		}
-		reads.Go(func() error { return fn(readCtx) })
-		return nil
-	}
-	for _, fn := range independent {
-		if err := read(fn); err != nil {
-			_ = reads.Wait()
-			return deliveryPopulation{}, err
-		}
-	}
-	if err := reads.Wait(); err != nil {
+	if err := store.ReadSideBySide(ctx, independent...); err != nil {
 		return deliveryPopulation{}, err
+	}
+	if withMeasures {
+		pop.windowRuns, pop.windowJobs = deploys.Started.Runs, deploys.Started.Jobs
+		shipped := deploys.ShippedBy(pop.prs)
+		pop.windowShipped = make(map[int64]int, len(shipped))
+		for runID, prs := range shipped {
+			pop.windowShipped[runID] = len(prs)
+		}
 	}
 	// Warned here, once per run, rather than in the compute, which runs again on every expiry.
 	s.productionApplies(ctx, pop.applyRuns, pop.jobsByRun, settings.Production())
 	s.productionApplies(ctx, pop.windowRuns, pop.windowJobs, settings.Production())
 
+	// The labels are the timeline's, and a selection's: the measures and the lead times answer
+	// the same without them where nothing is selected, so those reads leave them out. They cost
+	// the 84-day compare range's measures 6 to 17 ms of their 69 to 88 ms of database time at
+	// INFRA's size (dispatch://INFRA-2916, R8).
+	if !pop.labeled() {
+		return pop, nil
+	}
 	sessionIDs := []string{}
 	issueKeys := []string{}
 	for _, pr := range pop.prs {
@@ -488,13 +504,12 @@ func deliveryIssueProjects(issues map[string]deliveryIssue) []string {
 	return projects
 }
 
-// derive computes, from the population alone, each pull request's deploy from the deploy runs'
-// applies, its issue's facts, its Parent agent and its facet values, the waiting rows, and the
-// labels and selection the timeline reads beside them. The issue titles and components are those
-// of the issues the population's pull requests name, so a narrowed population derives what a fresh
-// read of its window would.
+// derive computes, from the population alone, each pull request's deploy (the deploy attributed to
+// it, delivery.DeliveryPullRequest.Deploy), its issue's facts, its Parent agent and its facet
+// values, the waiting rows, and the labels and selection the timeline reads beside them. The issue
+// titles and components are those of the issues the population's pull requests name, so a
+// narrowed population derives what a fresh read of its window would.
 func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryDerived {
-	applies := delivery.ProductionApplies(p.applyRuns, p.jobsByRun, settings.Production()).Applies
 	parentAgents := delivery.NewParentAgents(p.groups, p.titles)
 	sessionTitles := map[string]string{}
 	sessionPRCounts := map[string]int{}
@@ -519,7 +534,7 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 		sessionTitles[first] = delivery.SessionTitle(p.titles, first)
 	}
 	for _, pr := range p.waiting {
-		nameIssue(pr.DeliveryPullRequest)
+		nameIssue(pr)
 	}
 	components := map[string]delivery.DeliveryComponentView{}
 	for key, component := range p.components {
@@ -528,23 +543,28 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 		}
 	}
 
-	// viewOf is a pull request as the timeline shows it, shipped by deployRun at deployedAt.
-	viewOf := func(pr delivery.DeliveryPullRequest, status delivery.DeployedStatus, deployRun *int64, deployedAt *time.Time) delivery.DeliveryPRView {
+	// viewOf is a pull request as the timeline shows it, with the deploy attributed to it.
+	viewOf := func(pr delivery.DeliveryPullRequest) delivery.DeliveryPRView {
 		view := delivery.DeliveryPRView{
 			ID: pr.Repo + "#" + strconv.Itoa(pr.Number), Repo: pr.Repo, Number: pr.Number, Title: pr.Title, URL: pr.URL,
 			Author: pr.Author, CreatedAt: pr.CreatedAt, MergedAt: pr.MergedAt, FirstCommitAt: pr.FirstCommitAt,
 			Additions: pr.Additions, Deletions: pr.Deletions, Partial: pr.Partial, Rework: pr.Rework,
 			Issue: pr.IssueKey, Components: []string{}, Sessions: pr.Sessions,
-			DeployRun: deployRun, DeployedAt: deployedAt, DeployedStatus: status,
+			DeployedStatus:    delivery.ComputeDeployedStatus(pr, settings.DeployRepo, p.deployedRepos),
 			UnfetchableReason: pr.UnfetchableReason,
+			LeadTimed:         new(pr.Deploy != nil && pr.Deploy.LeadTimed),
+		}
+		if pr.Deploy != nil {
+			deployedAt := pr.Deploy.DeployedAt
+			view.DeployRun, view.DeployedAt = pr.Deploy.RunID, &deployedAt
 		}
 		if pr.IssueKey != nil {
 			if issue, found := p.issues[*pr.IssueKey]; found {
 				view.IssueTitle = &issue.title
 				view.Components = issue.components
-				if issue.priority != nil {
-					label := "P" + strconv.Itoa(*issue.priority)
-					view.Priority = &label
+				if issue.resolvedPriority != nil {
+					label := "P" + strconv.Itoa(*issue.resolvedPriority)
+					view.Priority, view.PriorityFrom = &label, issue.priorityFrom
 				}
 			}
 		}
@@ -558,29 +578,19 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 	rows := make([]deliveryRow, 0, len(p.prs))
 	shipped := map[int64][]delivery.DeliveryShippedPRView{}
 	for _, pr := range p.prs {
-		apply := delivery.ContainingRun(pr, settings.DeployRepo, applies)
-		var deployRun *int64
-		var deployedAt *time.Time
-		if apply != nil {
-			runID, completedAt := apply.RunID, apply.CompletedAt
-			deployRun, deployedAt = &runID, &completedAt
-		}
-		view := viewOf(pr, delivery.ComputeDeployedStatus(pr, settings.DeployRepo, apply), deployRun, deployedAt)
-		if deployRun != nil {
-			shipped[*deployRun] = append(shipped[*deployRun], delivery.DeliveryShippedPRView{ID: view.ID, Title: view.Title})
+		view := viewOf(pr)
+		if view.DeployRun != nil {
+			shipped[*view.DeployRun] = append(shipped[*view.DeployRun], delivery.DeliveryShippedPRView{ID: view.ID, Title: view.Title})
 		}
 		rows = append(rows, newDeliveryRow(view))
 	}
 
 	waitingRows := make([]deliveryWaitingRow, 0, len(p.waiting))
 	for _, pr := range p.waiting {
-		status := delivery.DeployedStatusWaiting
-		if pr.DeployRun != nil {
-			status = delivery.DeployedStatusDeployed
-		}
+		view := viewOf(pr)
 		waitingRows = append(waitingRows, deliveryWaitingRow{
-			row:  newDeliveryRow(viewOf(pr.DeliveryPullRequest, status, pr.DeployRun, pr.DeployedAt)),
-			view: delivery.DeliveryWaitingPRView{MergedAt: *pr.MergedAt, DeployedAt: pr.DeployedAt},
+			row:  newDeliveryRow(view),
+			view: delivery.DeliveryWaitingPRView{MergedAt: *pr.MergedAt, DeployedAt: view.DeployedAt},
 		})
 	}
 
@@ -607,11 +617,9 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 // before from' leaves them. A run started before from', or one GitHub created before from', leaves
 // the lists that filter on that time. The maps keep only the keys the remaining rows and runs name
 // (derive reads them by those keys). This is ListPullRequestsWaitingAt's rule: a pull request
-// shipped by from' exactly when its ship time (the earliest successful production job of a run
-// created after its merge) is before from'. A leaving row's ship is read from the runs read here,
-// which hold every run created after its merge, since it merged at or after the start they were
-// read from. The window's end moves with from', past the read's end: a preset's read ends at the
-// present, so nothing stored lies past it.
+// shipped by from' exactly when the deploy attributed to it (delivery.DeliveryPullRequest.Deploy)
+// was deployed before from'. The window's end moves with from', past the read's end: a preset's
+// read ends at the present, so nothing stored lies past it.
 func (p deliveryPopulation) narrowedTo(settings delivery.DeliverySettings, from time.Time) deliveryPopulation {
 	narrowed := p
 	narrowed.prs = make([]delivery.DeliveryPullRequest, 0, len(p.prs))
@@ -628,26 +636,19 @@ func (p deliveryPopulation) narrowedTo(settings delivery.DeliverySettings, from 
 	if !p.withWaiting {
 		return narrowed
 	}
-	narrowed.waiting = make([]delivery.WaitingPullRequest, 0, len(p.waiting)+len(left))
+	waitsAt := func(pr delivery.DeliveryPullRequest) bool {
+		return pr.Deploy == nil || !pr.Deploy.DeployedAt.Before(from)
+	}
+	narrowed.waiting = make([]delivery.DeliveryPullRequest, 0, len(p.waiting)+len(left))
 	for _, waiting := range p.waiting {
-		if waiting.DeployedAt == nil || !waiting.DeployedAt.Before(from) {
+		if waitsAt(waiting) {
 			narrowed.waiting = append(narrowed.waiting, waiting)
 		}
 	}
-	applies := delivery.ProductionApplies(p.applyRuns, p.jobsByRun, settings.Production()).Applies
 	for _, pr := range left {
-		if pr.Repo != settings.DeployRepo {
-			continue
+		if pr.Repo == settings.DeployRepo && waitsAt(pr) {
+			narrowed.waiting = append(narrowed.waiting, pr)
 		}
-		waiting := delivery.WaitingPullRequest{DeliveryPullRequest: pr}
-		if apply := delivery.ContainingRun(pr, settings.DeployRepo, applies); apply != nil {
-			if apply.CompletedAt.Before(from) {
-				continue
-			}
-			runID, completedAt := apply.RunID, apply.CompletedAt
-			waiting.DeployRun, waiting.DeployedAt = &runID, &completedAt
-		}
-		narrowed.waiting = append(narrowed.waiting, waiting)
 	}
 	return narrowed
 }
@@ -671,10 +672,10 @@ func runsWhere(runs []delivery.DeliveryRun, jobs map[int64][]delivery.DeliveryRu
 // nextExpiry is the first moment after now at which a preset window of length n, ending at the
 // present, loses something the population holds or its daily series moves: just past the oldest
 // row's merge + n, the oldest run start (each list that filters on starts) + n, the oldest creation
-// among the runs ListRuns read + n, and each waiting entry's ship time + n; and the next UTC
-// midnight (measures.DailySeries, measures.go:240), where a whole-day window's first and last days
-// move together. Nothing else in the timeline or the measures reads the present (the LEGION-690 PR's
-// Task 0 checks, Step 17).
+// among the apply runs delivery.ReadWindowRows read + n, and each waiting entry's ship time + n;
+// and the next UTC midnight (measures.DailySeries's days, which measures' windowDays lays out),
+// where a whole-day window's first and last days move together. Nothing else in the timeline or
+// the measures reads the present (the LEGION-690 PR's Task 0 checks, Step 17).
 func nextExpiry(pop deliveryPopulation, n time.Duration, now time.Time) time.Time {
 	next := nextUTCMidnight(now)
 	consider := func(leaves time.Time) {
@@ -695,8 +696,8 @@ func nextExpiry(pop deliveryPopulation, n time.Duration, now time.Time) time.Tim
 		consider(run.StartedAt)
 	}
 	for _, waiting := range pop.waiting {
-		if waiting.DeployedAt != nil {
-			consider(*waiting.DeployedAt)
+		if waiting.Deploy != nil {
+			consider(waiting.Deploy.DeployedAt)
 		}
 	}
 	return next
@@ -708,16 +709,18 @@ func nextUTCMidnight(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, 1)
 }
 
-// getDeliveryRun answers GET /api/v1/delivery/runs/{id}: one run of the deploy repository with
-// every job it ran, in ListRunJobs' order (by when each started, a job that never started last,
-// then by name), for the drill-down's job lists.
+// getDeliveryRun answers GET /api/v1/delivery/runs/{id} and GET /api/v2/deploy-runs/{id}: one run
+// of the deploy repository with every job it ran, in ListRunJobs' order (by when each started, a
+// job that never started last, then by name), for the drill-down's job lists. A run of the
+// deploy repository Dispatch holds no record of is 404 NOT_FOUND on /api/v1 and
+// DEPLOY_RUN_NOT_FOUND on /api/v2 (apicode.DeployRunNotFound).
 func (s *server) getDeliveryRun(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	runID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || runID < 1 {
-		writeError(w, "RUN_ID_INPUT", http.StatusBadRequest, "run id must be a positive integer")
+		writeError(w, r, apicode.RunIDInput, "run id must be a positive integer")
 		return
 	}
 	settings, ok := s.deliverySettings(w, r)
@@ -729,15 +732,15 @@ func (s *server) getDeliveryRun(w http.ResponseWriter, r *http.Request) {
 	run, err := delivery.ScanRun(pool.QueryRow(ctx, `select `+delivery.RunColumns+` from delivery_runs where repo = $1 and run_id = $2`, settings.DeployRepo, runID))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, "NOT_FOUND", http.StatusNotFound, "no run "+strconv.FormatInt(runID, 10)+" of "+settings.DeployRepo)
+			writeError(w, r, apicode.DeployRunNotFound, "no run "+strconv.FormatInt(runID, 10)+" of "+settings.DeployRepo)
 			return
 		}
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	jobs, err := delivery.ListRunJobs(ctx, pool, settings.DeployRepo, runID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	views := make([]delivery.DeliveryRunJobDetailView, len(jobs))
@@ -775,11 +778,17 @@ func deliveryProductionView(jobs []delivery.DeliveryRunJob, production delivery.
 
 // productionApplies is delivery.ProductionApplies for a read. It warns once per run and
 // configuration across every process serving the database (firstToWarn) about each successful run
-// with no listed production job, naming every listed name, and about each run whose production
-// job lists no step named the configured apply step: the timeline and the measures judge the same
-// runs on every read, on whichever process the read reached, so a line would otherwise repeat on
-// every page load. A changed list or step is a new key, so a misconfiguration is named again under
-// its new value.
+// with no listed production job, naming every listed name and every job the run holds, and about
+// each run whose production job lists no step named the configured apply step: the timeline and
+// the measures judge the same runs on every read, on whichever process the read reached, so a line
+// would otherwise repeat on every page load. A changed list or step is a new key, so a
+// misconfiguration is named again under its new value.
+//
+// Most reads hand it a run's production jobs alone (readDeliveryRows), which judge the run as its
+// every job would but leave an unmatched run's own job names out, and those names are what an
+// operator fixes the setting from. So the run's every job is read here, once per process the
+// warning is logged on, for a run that is normally none. A read that fails still logs the
+// warning, with the names it was given and the error.
 func (s *server) productionApplies(ctx context.Context, runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, production delivery.Production) []delivery.Apply {
 	judged := delivery.ProductionApplies(runs, jobsByRun, production)
 	names := strings.Join(production.JobNames, "\x00")
@@ -787,8 +796,17 @@ func (s *server) productionApplies(ctx context.Context, runs []delivery.Delivery
 		if !s.firstToWarn(ctx, warnedProductionRun{repo: missing.Run.Repo, runID: missing.Run.RunID, jobNames: names}, production.JobNames) {
 			continue
 		}
-		slog.Warn("dispatch delivery: a successfully concluded run has no job matching the configured production_job_names -- it will never count as a deploy",
-			"repo", missing.Run.Repo, "run_id", missing.Run.RunID, "configured_job_names", production.JobNames, "job_names_seen", missing.JobNames)
+		attributes := []any{"repo", missing.Run.Repo, "run_id", missing.Run.RunID, "configured_job_names", production.JobNames}
+		if jobs, err := delivery.ListRunJobs(ctx, s.deps.Store.Pool, missing.Run.Repo, missing.Run.RunID); err != nil {
+			attributes = append(attributes, "job_names_seen", missing.JobNames, "job_names_read_error", err)
+		} else {
+			seen := make([]string, len(jobs))
+			for i, job := range jobs {
+				seen[i] = job.Name
+			}
+			attributes = append(attributes, "job_names_seen", seen)
+		}
+		slog.Warn("dispatch delivery: a successfully concluded run has no job matching the configured production_job_names -- it will never count as a deploy", attributes...)
 	}
 	for _, run := range judged.StepMissing {
 		key := warnedProductionRun{repo: run.Repo, runID: run.RunID, jobNames: names, applyStep: *production.ApplyStep}
@@ -830,24 +848,31 @@ func (s *server) firstToWarn(ctx context.Context, key warnedProductionRun, jobNa
 }
 
 // deliveryIssue is what the timeline reads of one issue a pull request names: its project, title,
-// priority, and effective components (qualified `<project>/<id>`, resolved as every issue read
-// resolves them: the nearest issue on its parent chain that chose, through issueComponentsTerms).
+// the priority it resolves to and the issue that priority comes from (refs.IssuePriorityTerms:
+// its own, else the nearest issue's above it, with that issue's key), and its effective components
+// (qualified `<project>/<id>`, resolved as every issue read resolves them: the nearest issue on
+// its parent chain that chose, through issueComponentsTerms). The priority is the resolved one
+// because it is what the priority facet labels, selects and counts a pull request by: work under
+// a P0 issue is P0 work.
 type deliveryIssue struct {
-	project    string
-	title      string
-	priority   *int
-	components []string
+	project          string
+	title            string
+	resolvedPriority *int
+	priorityFrom     *string
+	components       []string
 }
 
 // deliveryIssueFactsQuery is the pull-request timeline's read of the issues a delivery names,
-// with their components. The text is built once, at start, for the reason issueRowStatement
-// gives.
+// with their components and resolved priorities. The text is built once, at start, for the reason
+// issueRowStatement gives.
 var deliveryIssueFactsQuery = `
 		with recursive subjects as (select i.key from issues i where i.key = any($1)),
-		` + issueComponentsTerms + `
-		select i.key, i.project_key, i.title, i.priority, coalesce(comp.ids, '{}'::text[])
+		` + issueComponentsTerms + `,
+		` + refs.IssuePriorityTerms + `
+		select i.key, i.project_key, i.title, ` + refs.IssuePriorityColumns + `, coalesce(comp.ids, '{}'::text[])
 		from issues i
 		` + issueComponentsJoin + `
+		` + refs.IssuePriorityJoin + `
 		where i.key = any($1)
 	`
 
@@ -865,7 +890,7 @@ func (s *server) deliveryIssueFacts(ctx context.Context, keys []string) (map[str
 		var key string
 		var issue deliveryIssue
 		var ids []string
-		if err := rows.Scan(&key, &issue.project, &issue.title, &issue.priority, &ids); err != nil {
+		if err := rows.Scan(&key, &issue.project, &issue.title, &issue.resolvedPriority, &issue.priorityFrom, &ids); err != nil {
 			return nil, err
 		}
 		issue.components = make([]string, len(ids))
@@ -964,6 +989,12 @@ func newDeliveryRow(view delivery.DeliveryPRView) deliveryRow {
 type deliverySelection struct {
 	facets map[string][]string
 	search string
+}
+
+// selects is whether the selection can keep a row out: a search, or a facet holding a value.
+// Where it selects nothing, every row matches whatever its labels (row.matches).
+func (s deliverySelection) selects() bool {
+	return s.search != "" || len(s.facets) > 0
 }
 
 func parseDeliverySelection(query url.Values, components map[string]delivery.DeliveryComponentView) deliverySelection {

@@ -24,54 +24,21 @@ var (
 	_ oauth2.DPoPBoundSession = (*ExchangeSession)(nil)
 )
 
-// ErrSessionHeld is a session name another principal holds and the claimant may not take: its
-// holder is no account paired with the claimant (SetSessionPairs; a claim reads the claimant's own
-// pairs, so a pair does not chain), or the configuration fixes the name, which no pair takes. It
-// is the one refusal BindSession has, and the text names the session so an operator reading it
-// knows which name is taken without having to find the request again.
-var ErrSessionHeld = errors.New("oauthstore: another identity holds this session name")
-
-// SessionRetention is how long a session name stays its principal's after the last token minted
-// under it expires: 90 days. Until then the name is refused to every other principal but an
-// account paired with its principal (SetSessionPairs), which takes it unless the configuration
-// fixes it, and a pair does not chain: an account paired only with the principal's pair is
-// refused too. After it, the sweep deletes the row and the name is anyone's to claim.
-//
-// It bounds how many names the table keeps, and it is safe to state because a name moves to a
-// principal not paired with its own only once its principal has stopped using it for longer than
-// any credential the exchange accepts can sit unused: the longest, a machine login, lapses at
-// most 30 days after its last refresh (BROKER_LAUNCHER_CREDENTIAL_SECONDS' ceiling), a pod's
-// projected token at most a day after it was minted, a workflow run's within the hour. A
-// principal coming back after 90 days comes back through a new login approved by a person, a new
-// pod or a new run, and nothing it held before is still spendable. It is far past how long a
-// Legion role sits idle between assignments, which is hours or days.
-//
-// It is a constant rather than a setting because the bound follows from those ceilings, not from
-// anything a deployment chooses: shorter would hand a name over while its principal could still
-// return, and longer only keeps rows. An operator who must free a name sooner deletes its row
-// from oauth_session_bindings.
-const SessionRetention = 90 * 24 * time.Hour
-
 // PodSessionRetention is how long a pod's registration to write under a session name
 // (RegisterPodSession) is kept past the last write of it: 24 hours.
 //
-// It is the longest a subject token the exchange accepts from a pod can live
-// (oauth.kubernetesTolerance, which admits a projected service-account token's whole life,
-// Kubernetes bounding one at 24 hours), so a registration outlives every token the pod it was
-// written for can still present. Shorter would refuse a pod still holding a token the exchange
-// accepts; longer would let a pod write under the name after every token naming it had been
-// refused for age anyway.
+// It is the longest a subject token the exchange accepts from a pod can live (the kubernetes
+// identity provider's token-type tolerance, which admits a projected service-account token's
+// whole life, Kubernetes bounding one at 24 hours), so a registration outlives every token the
+// pod it was written for can still present. Shorter would refuse a pod still holding a token the
+// exchange accepts; longer would let a pod write under the name after every token naming it had
+// been refused for age anyway.
 //
 // It is a constant rather than a setting because the bound follows from that tolerance and from
 // nothing a deployment chooses. What it means for an operator: the authority is the registrar's,
 // so a daemon that stops registering costs its pods their writes within this window, and a
 // registration is renewed by writing it again.
 const PodSessionRetention = 24 * time.Hour
-
-// heldByConfiguration is the expires_at of a session name an entry fixes, which ReserveSessions
-// and a fixed entry's own BindSession write and nothing lets lapse: the name is its entry's for as
-// long as the configuration says so, and Sweep's expires_at <= now() never selects it.
-const heldByConfiguration = "'infinity'::timestamptz"
 
 // claimActor is the RFC 8693 Section 4.1 'act' claim, which names the party acting for the
 // subject in a delegation. The library spells it in a package its users cannot import.
@@ -115,18 +82,85 @@ type ExchangeSession struct {
 	// token and is not stored.
 	Instance string `json:"-"`
 
+	// Registrar is the registrar whose registration of the pod the exchange proved
+	// (oauth.Provider.registeredPodSession), empty for a trade no registration gates. The name's
+	// claim reads it to match a declared handover. Like Instance it is no claim of the token and
+	// is not stored.
+	Registrar string `json:"-"`
+
 	// Fleet is the service the machine's Google account is listed for
 	// (exchange.Claims.Fleet), empty for every other kind of caller. The provider records it on
 	// the launcher credential it mints for that machine in the exchange's own transaction, which
 	// is what lets the machine enroll afterwards. Like Principal it is no claim of the token and
 	// is not stored.
 	Fleet string `json:"-"`
+
+	// AccessLifetime is the longest the access token this exchange issues may live
+	// (exchange.Claims.Lifetime): a restricted member's machine login's is held to
+	// exchange.RestrictedLifetime, and zero leaves every other token the provider's own lifetime.
+	// The library sets the issued token's expiry through SetExpiresAt below, before it stores the
+	// token or answers expires_in, so the row, the introspection's exp and the answer all carry
+	// the shorter expiry. Like Principal it is no claim of the token and is not stored.
+	AccessLifetime time.Duration `json:"-"`
+
+	// AccessDeadline is the latest the access token may expire: AccessLifetime counted from the
+	// moment the exchange's check of the token's projects against Dispatch returned
+	// (StartAccessLifetime), not from the mint, which waits on the exchange's transaction after it.
+	// So a token held to AccessLifetime ends that long after the last answer that admitted it,
+	// however long the transaction took. Zero with a lifetime decided is a start that never ran, and
+	// its token expires at once (SetExpiresAt). Like Principal it is not stored.
+	AccessDeadline time.Time `json:"-"`
+
+	// SubjectSignature is the signature of the machine login's access token a narrowed token is
+	// traded from (the access-token subject type), and empty for every other trade, whose subject
+	// is a JWT the broker keeps no row of. CreateAccessTokenSession stores it beside a narrowed
+	// token (oauth_narrowed_access_tokens.subject_signature), so the narrowed token ends when that
+	// row is revoked, retired or expired. Like Principal it is no claim of the token and is not
+	// stored in the session's JSON.
+	SubjectSignature string `json:"-"`
+
+	// SubjectExpiresAt is when the subject token a narrowed token is traded from expires: a JWT
+	// subject's `exp`, or the stored expiry of a machine login's access token. The zero time is
+	// none. CreateAccessTokenSession clamps a narrowed token's expiry to it, so a narrowed token
+	// never outlives its subject. It is not stored either.
+	SubjectExpiresAt time.Time `json:"-"`
 }
 
 // NewExchangeSession is an empty exchange session with its extra claims ready to be written, the
 // shape the provider's session factory hands every request.
 func NewExchangeSession() *ExchangeSession {
 	return &ExchangeSession{DefaultSession: &oauth2.DefaultSession{Extra: map[string]any{}}}
+}
+
+// StartAccessLifetime sets AccessDeadline, AccessLifetime from checked, the moment the exchange's
+// project check returned, when the exchange decided a lifetime; it leaves every other token's alone.
+func (s *ExchangeSession) StartAccessLifetime(checked time.Time) {
+	if s.AccessLifetime > 0 {
+		s.AccessDeadline = checked.UTC().Add(s.AccessLifetime)
+	}
+}
+
+// SetExpiresAt sets the expiry of the token of kind key, as the embedded session does, except that
+// an access token's is held to AccessDeadline when the expiry asked for is later: the library asks
+// for its own lifetime, and a shorter one the exchange decided wins. It never lengthens an expiry,
+// so a token's lifetime is the lesser of the two. An exchange that decided a lifetime and never
+// started it (StartAccessLifetime) has no moment to count it from, so its token expires at once:
+// a trade that skipped the start mints a token that lives no time, which every caller and row
+// reading its expires_in sees, rather than one living the lifetime from its mint, past the bound.
+func (s *ExchangeSession) SetExpiresAt(key oauth2.TokenType, exp time.Time) {
+	if s.DefaultSession == nil {
+		s.DefaultSession = &oauth2.DefaultSession{}
+	}
+	if key == oauth2.AccessToken && s.AccessLifetime > 0 {
+		latest := s.AccessDeadline
+		if latest.IsZero() {
+			latest = time.Now().UTC()
+		}
+		if exp.After(latest) {
+			exp = latest
+		}
+	}
+	s.DefaultSession.SetExpiresAt(key, exp)
 }
 
 // SetSubjectToken records the subject token's verified claims.
@@ -173,201 +207,21 @@ func (s *ExchangeSession) Clone() oauth2.Session {
 		return nil
 	}
 	cloned := &ExchangeSession{
-		SubjectToken: maps.Clone(s.SubjectToken),
-		ActorToken:   maps.Clone(s.ActorToken),
-		Principal:    s.Principal,
-		Instance:     s.Instance,
-		Fleet:        s.Fleet,
+		SubjectToken:     maps.Clone(s.SubjectToken),
+		ActorToken:       maps.Clone(s.ActorToken),
+		Principal:        s.Principal,
+		Instance:         s.Instance,
+		Registrar:        s.Registrar,
+		Fleet:            s.Fleet,
+		AccessLifetime:   s.AccessLifetime,
+		AccessDeadline:   s.AccessDeadline,
+		SubjectSignature: s.SubjectSignature,
+		SubjectExpiresAt: s.SubjectExpiresAt,
 	}
 	if s.DefaultSession != nil {
 		cloned.DefaultSession, _ = s.DefaultSession.Clone().(*oauth2.DefaultSession)
 	}
 	return cloned
-}
-
-// BindSession claims the session name for principal until SessionRetention past expires, the
-// moment the token the claim is made for expires, and reports ErrSessionHeld when another
-// principal holds it and principal may not take it. fixed says the configuration of the process
-// making the claim fixes the name for principal; the claim then holds the name with no expiry and
-// takes it from whoever holds it. BindSession answers the principal it took the name from, one
-// whose claim had not run out, by a fixed claim or a pair's (below); it answers "" for a name
-// that was unheld, run out or already principal's.
-//
-// The name is the principal's from its first claim: the same principal re-claiming it extends
-// the claim and never shortens it, any other principal is refused for as long as the claim
-// stands, and an unheld name, or one whose claim has run out, is claimed outright. A name an
-// entry fixes is held by ReserveSessions before its entry's first claim, so a stranger is refused
-// it by this same rule, and never runs out. Without this, any caller that may exchange could name
-// any session string, and a token naming another principal's session would be believed by
-// everything downstream that believes the token.
-//
-// Beside a fixed claim, the one claim that takes a live name from its holder is that of an
-// account paired with the holder (SetSessionPairs, PairedWith; with none set, none is paired),
-// so a deployment whose pods move to another account keeps each role's session name, which the
-// role's new pod would otherwise be refused. A pair works both ways: pods moved back take the
-// names back the same way. It does not chain: a claim reads the claimant's own pairs, and every
-// pair works both ways, so with A paired with B and B with C, C takes a name B holds and never one
-// A holds. And it never takes a name the configuration fixes: one held with no expiry
-// (ReserveSessions, a fixed claim), nor one Reserved fixes for anyone, though another principal
-// still holds it as an ordinary claim, since such a name goes to its entry at the entry's own
-// claim and to nobody else. A take holds the name for the taker's own claim, SessionRetention past
-// expires, not for what was left of the holder's; only a principal re-claiming its own name keeps
-// the later of the two expiries.
-//
-// The configuration decides here, at the claim, rather than at ReserveSessions: two replicas
-// started with configurations that disagree, as during a rollout that re-points a fixed name,
-// each give the name to the principal their own configuration fixes it for when that principal
-// asks, so the entry the configuration fixes a name for is never refused its own name, and a
-// re-point takes effect at the new entry's first exchange.
-//
-// It runs in the transaction ctx carries (WithTx, BeginTX), so an enrollment's claim commits or
-// rolls back with the enrollment and an exchange's with the token it is made for, and in one of
-// its own when ctx carries none. It locks the name's row first (select ... for update), inserting
-// the claim when there is none, and then one update writes the claim; that update's where is the
-// only place a claim is refused. The lock is what makes two claims racing for one name end with
-// one holder: the second waits on the row the first holds, and under read committed then reads
-// and decides on the row the first committed, so a claimant not paired with the new holder is
-// refused and one paired with it takes the name in turn; under repeatable read it fails with a
-// serialization error instead and writes nothing. The holder it answers is the one the lock read,
-// which is the holder the deciding update read, so a claim that committed while this one waited
-// is the one named.
-func (s *Store) BindSession(ctx context.Context, session, principal string, fixed bool, expires time.Time) (string, error) {
-	ctx, err := s.BeginTX(ctx)
-	if err != nil {
-		return "", fmt.Errorf("bind session name: %w", err)
-	}
-	defer s.Rollback(ctx)
-	taken, err := s.bindSession(ctx, session, principal, fixed, expires)
-	if err != nil {
-		return "", err
-	}
-	if err := s.Commit(ctx); err != nil {
-		return "", fmt.Errorf("bind session name: %w", err)
-	}
-	return taken, nil
-}
-
-// bindSession is BindSession's claim, made in the transaction ctx carries.
-func (s *Store) bindSession(ctx context.Context, session, principal string, fixed bool, expires time.Time) (string, error) {
-	db, until := s.db(ctx), expires.Add(SessionRetention)
-	// holder and live are the name's row as its lock read it: the principal holding it, and
-	// whether that hold had not run out.
-	var holder string
-	var live bool
-	for {
-		err := db.QueryRow(ctx, `select principal, expires_at > now() from oauth_session_bindings where session = $1 for update`,
-			session).Scan(&holder, &live)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return "", fmt.Errorf("bind session name: %w", err)
-		}
-		// No row: this is the name's first claim, unless another claim inserted the row since
-		// the select read, in which case the insert writes nothing and the next pass locks and
-		// reads that claim's row.
-		inserted, err := db.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at)
-			values ($1, $2, case when $4 then `+heldByConfiguration+` else $3 end)
-			on conflict (session) do nothing`, session, principal, until, fixed)
-		if err != nil {
-			return "", fmt.Errorf("bind session name: %w", err)
-		}
-		if inserted.RowsAffected() == 1 {
-			return "", nil
-		}
-	}
-	_, reserved := s.Reserved[session]
-	updated, err := db.Exec(ctx, `update oauth_session_bindings set principal = $2,
-			expires_at = case when $4 then `+heldByConfiguration+` when principal = $2 then greatest(expires_at, $3) else $3 end
-		where session = $1 and ($4 or principal = $2 or expires_at <= now()
-			or (principal = any($5::text[]) and expires_at <> `+heldByConfiguration+` and not $6))`,
-		session, principal, until, fixed, s.PairedWith(principal), reserved)
-	if err != nil {
-		return "", fmt.Errorf("bind session name: %w", err)
-	}
-	if updated.RowsAffected() == 0 {
-		return "", fmt.Errorf("%w: %s", ErrSessionHeld, session)
-	}
-	if live && holder != principal {
-		return holder, nil
-	}
-	return "", nil
-}
-
-// SetSessionPairs pairs the two principals of each of pairs for session names, each principal
-// spelled as exchange.AccountPrincipal spells an account ("account:" and the ServiceAccount
-// subject), and replaces whatever pairs were set before; nil or empty pairs nothing. Either
-// principal of a pair takes a session name the other holds (BindSession), so it writes each pair
-// both ways and the set is symmetric by construction. It is what lets an operator move a
-// deployment's pods to another account without each role's new pod being refused its own session
-// name, as cmd/cipherd reads BROKER_SESSION_ACCOUNT_PAIRS. It must be called before the store
-// serves an enrollment or a token exchange, since the claims read the pairs with no lock.
-func (s *Store) SetSessionPairs(pairs [][2]string) {
-	paired := make(map[string][]string, 2*len(pairs))
-	for _, pair := range pairs {
-		paired[pair[0]] = append(paired[pair[0]], pair[1])
-		paired[pair[1]] = append(paired[pair[1]], pair[0])
-	}
-	s.sessionPairs = paired
-}
-
-// PairedWith is every principal SetSessionPairs paired principal with, the pairs a claim by
-// principal reads (BindSession): principal takes a session name any of them holds, and, since
-// every pair works both ways, each of them takes one principal holds. A claim reads the
-// claimant's own pairs alone, so a pair does not chain: with A paired with B and B with C, C takes
-// a name B holds and never one A holds. It is nil for a principal in no pair, and the slice is the
-// store's own, which the caller must not write to.
-func (s *Store) PairedWith(principal string) []string {
-	return s.sessionPairs[principal]
-}
-
-// ReserveSessions holds every session name reserved maps to a principal (the names the entries of
-// the configuration fix, exchange.Set.Reservations) for that principal, with no expiry, unless
-// another principal holds it, and answers each name it left with another principal mapped to that
-// holder. A name an earlier configuration fixed and this one does not is handed back to the
-// ordinary rule, its principal holding it for SessionRetention from now.
-//
-// It takes nothing: it is what refuses a stranger a fixed name before the entry's own caller has
-// ever exchanged, and a name another principal holds already refuses strangers. Taking is
-// BindSession's, at the fixed entry's own claim, so a replica started with an older configuration
-// that reserves after a newer one cannot take back a name the newer one has re-pointed.
-//
-// It is one statement, so the names are reserved together or not at all, and a BindSession racing
-// it waits on the row it is writing.
-func (s *Store) ReserveSessions(ctx context.Context, reserved map[string]string) (map[string]string, error) {
-	sessions, principals := make([]string, 0, len(reserved)), make([]string, 0, len(reserved))
-	for session, principal := range reserved {
-		sessions, principals = append(sessions, session), append(principals, principal)
-	}
-	rows, err := s.db(ctx).Query(ctx, `with released as (
-			update oauth_session_bindings set expires_at = $3
-			where expires_at = `+heldByConfiguration+` and session <> all($1)
-		), held as (
-			insert into oauth_session_bindings (session, principal, expires_at)
-			select session, principal, `+heldByConfiguration+` from unnest($1::text[], $2::text[]) as r (session, principal)
-			on conflict (session) do update set principal = excluded.principal, expires_at = excluded.expires_at
-			where oauth_session_bindings.principal = excluded.principal or oauth_session_bindings.expires_at <= now()
-			returning session
-		)
-		select session, principal from oauth_session_bindings
-		where session = any($1) and session not in (select session from held)`,
-		sessions, principals, time.Now().Add(SessionRetention))
-	if err != nil {
-		return nil, fmt.Errorf("reserve the session names the configuration fixes: %w", err)
-	}
-	defer rows.Close()
-	left := map[string]string{}
-	for rows.Next() {
-		var session, holder string
-		if err := rows.Scan(&session, &holder); err != nil {
-			return nil, fmt.Errorf("reserve the session names the configuration fixes: %w", err)
-		}
-		left[session] = holder
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("reserve the session names the configuration fixes: %w", err)
-	}
-	return left, nil
 }
 
 // ErrPodSessionBoundToAnotherKey is what PodSessionRegistered's refusal (*PodSessionBoundError)
@@ -680,20 +534,20 @@ func (s *Store) lockPodSession(ctx context.Context, podUID, session string) (loc
 	return locked, err == nil, err
 }
 
-// PodSessionRegistered reports whether a registration still says the pod podUID may exchange
-// under session with a DPoP proof of the key whose thumbprint is jkt. It reads the pod's live row
-// of the name beside the name's binding (pod_session_registrars, RegisterPodSession) and answers,
-// in this order: false when no live row exists; false when the live row names no registrar,
-// which a broker of the build before registrars wrote, so it is answered as no row is; false with
-// a *PodSessionReleasedError naming the registrar when that registrar released the live row;
-// false with a *PodSessionNotThisRegistrarsError when the live row's registrar is not the one the
-// name is bound to, or the name is bound to none, so only a row of the daemon the name is bound
-// to admits a trade, whichever daemon wrote the row; false with a *PodSessionBoundError naming
-// the row's key when the live row names another; and true for a row that names no key or this
-// one. It reads through s.db(ctx), so the exchange's own transaction asks it, and it asks the
-// cluster nothing: a pod that no longer runs goes on being registered until its row runs out,
-// exactly as its own token goes on verifying until its expiry.
-func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt string) (bool, error) {
+// PodSessionRegistered answers the registrar whose live registration admits the pod podUID to
+// exchange under session with a DPoP proof of the key whose thumbprint is jkt, or "" when none
+// admits it. It reads the pod's live row of the name beside the name's binding
+// (pod_session_registrars, RegisterPodSession) and answers, in this order: "" when no live row
+// exists; "" when the live row names no registrar, which a broker of the build before registrars
+// wrote, so it is answered as no row is; a *PodSessionReleasedError naming the registrar when
+// that registrar released the live row; a *PodSessionNotThisRegistrarsError when the live row's
+// registrar is not the one the name is bound to, or the name is bound to none; a
+// *PodSessionBoundError naming the row's key when it names another; and the registrar for a row
+// that names no key or this one. An error always answers "". It reads through s.db(ctx), so the
+// exchange's own transaction asks it, and it asks the cluster nothing: a pod that no longer runs
+// goes on being registered until its row runs out, exactly as its own token goes on verifying
+// until its expiry.
+func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt string) (string, error) {
 	var bound, registrar, holder string
 	var released bool
 	err := s.db(ctx).QueryRow(ctx, `select coalesce(p.jkt, ''), coalesce(p.registrar, ''), p.released_at is not null, coalesce(b.registrar, '')
@@ -701,19 +555,66 @@ func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt s
 		where p.pod_uid = $1 and p.session = $2 and p.expires_at > now()`, podUID, session).Scan(&bound, &registrar, &released, &holder)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return false, nil
+		return "", nil
 	case err != nil:
-		return false, fmt.Errorf("read the pod's session registration: %w", err)
+		return "", fmt.Errorf("read the pod's session registration: %w", err)
 	case registrar == "":
-		return false, nil
+		return "", nil
 	case released:
-		return false, &PodSessionReleasedError{Registrar: registrar}
+		return "", &PodSessionReleasedError{Registrar: registrar}
 	case registrar != holder:
-		return false, &PodSessionNotThisRegistrarsError{Session: session, Registrar: registrar, Holder: holder}
+		return "", &PodSessionNotThisRegistrarsError{Session: session, Registrar: registrar, Holder: holder}
 	case bound != "" && bound != jkt:
-		return false, &PodSessionBoundError{Bound: bound}
+		return "", &PodSessionBoundError{Bound: bound}
 	}
-	return true, nil
+	return registrar, nil
+}
+
+// CredentialAccount is what a token minted from a credential records about it: the Google account
+// it records, issuer then `sub`, empty for none, and when the credential was made, read from the
+// broker database's own clock (the row's created_at, which its insert's default wrote). The
+// exchange writes the time to oauth.ClaimCredentialCreatedAt; no resource server in this tree
+// reads it yet.
+type CredentialAccount struct {
+	Issuer, Subject string
+	CreatedAt       time.Time
+}
+
+// CredentialApprover is what a token exchanged from the machine login credentialID names records
+// about it: the Google account that approved the login (launcher_credentials' approver_issuer and
+// approver_subject, migration 0047), as the approval Dispatch relayed named it, written once when
+// the login was approved, and the login's created_at. The exchange reads it once, when it mints a
+// token from that login's own, and writes it onto the token (oauth.Provider.approverAccount). The
+// account is empty for a credential that records none, which is one made before 0047, one an older
+// Dispatch approved, and every credential no person approved (a machine's own, a pod's); all of it
+// is empty for a credential there is no row of.
+func (s *Store) CredentialApprover(ctx context.Context, credentialID string) (CredentialAccount, error) {
+	return s.credentialAccount(ctx, `select coalesce(approver_issuer, ''), coalesce(approver_subject, ''), created_at
+		from launcher_credentials where id = $1::uuid`, credentialID)
+}
+
+// SignInCreatedAt is when the live sign-in of person on the box key thumbprint was made (the
+// person_signins row's created_at), read in the trade's own transaction just after the trade wrote
+// it (oauth.Provider.personSignIn), so a token the trade mints records it. The zero time for no
+// live row.
+func (s *Store) SignInCreatedAt(ctx context.Context, person, thumbprint string) (time.Time, error) {
+	read, err := s.credentialAccount(ctx, `select '', '', created_at from person_signins
+		where person = $1 and thumbprint = $2 and revoked_at is null`, person, thumbprint)
+	return read.CreatedAt, err
+}
+
+// credentialAccount reads the one row query selects, issuer, subject and created_at, answering the
+// zero CredentialAccount for no row.
+func (s *Store) credentialAccount(ctx context.Context, query string, args ...any) (CredentialAccount, error) {
+	var read CredentialAccount
+	err := s.db(ctx).QueryRow(ctx, query, args...).Scan(&read.Issuer, &read.Subject, &read.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CredentialAccount{}, nil
+	}
+	if err != nil {
+		return CredentialAccount{}, fmt.Errorf("read what a token's credential records: %w", err)
+	}
+	return read, nil
 }
 
 // ReleasePodSessions marks released every live registration of each name in sessions that the
@@ -734,7 +635,9 @@ func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt s
 //
 // A name exchange.ValidSession refuses is one the registration route never wrote a row of, so it
 // is dropped as matching nothing rather than refused, and a name given twice matches the same
-// rows. With no name left it reads nothing and answers 0. The filter is also what keeps a NUL
+// rows. (A row a build before ValidSession refused '*' and '>' wrote under such a name is not
+// released here; its registrar's next renewal of it is refused, and it ends at its expiry.) With
+// no name left it reads nothing and answers 0. The filter is also what keeps a NUL
 // byte out of the query: JSON's \u0000 decodes to one, ValidSession refuses it as unprintable,
 // and Postgres refuses it in text (invalid byte sequence for encoding "UTF8": 0x00), so without
 // the filter a release naming it would fail, and the route would answer 500.

@@ -1,12 +1,19 @@
 package stream
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -121,9 +128,11 @@ func TestPromptHonoursItsContextAndTheRPCTimeout(t *testing.T) {
 	q.expect(shimwire.TypeHelloAck)
 	short.next()
 	quiet := short.conn()
+	// The peer answers nothing, so the negotiation ahead of the prompt is what runs out, and no
+	// prompt frame was written.
 	err := awaitResult(t, async(func() error { return quiet.Prompt(context.Background(), "delivery-1", "verify #41") }))
-	if !errors.Is(err, ErrNoAnswer) {
-		t.Fatalf("Prompt with no answer = %v, want ErrNoAnswer", err)
+	if !errors.Is(err, runtime.ErrNoAnswer) || errors.Is(err, runtime.ErrPromptUnanswered) {
+		t.Fatalf("Prompt whose negotiation got no answer = %v, want runtime.ErrNoAnswer and not runtime.ErrPromptUnanswered: no prompt was written", err)
 	}
 }
 
@@ -158,8 +167,8 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 		// another.
 		isCase func(error) bool
 		// sentinel is the one error of sentinels this failure is, nil for a failure that is none
-		// of them, and reason the words the far side refused with — read by the supervisor (Oh
-		// My Pi's busy answer) or carried into its log (the shim's).
+		// of them, and reason the words the far side refused with — carried to the supervisor's
+		// log (Oh My Pi's, the shim's), never read to decide.
 		sentinel error
 		reason   string
 	}{
@@ -175,7 +184,7 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 			drive: func(h *harness, p *peer) error {
 				conn := h.conn()
 				result := async(func() error {
-					return conn.AdoptWorkingCopy(context.Background(), identity, time.Second)
+					return conn.AdoptWorkingCopy(context.Background(), identity, "", time.Second)
 				})
 				request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 				p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: staleLock})
@@ -190,7 +199,7 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 			drive: func(h *harness, p *peer) error {
 				conn := h.conn()
 				result := async(func() error {
-					return conn.AdoptWorkingCopy(context.Background(), identity, time.Second)
+					return conn.AdoptWorkingCopy(context.Background(), identity, "", time.Second)
 				})
 				request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 				p.send(shimwire.Response{ID: request.ID, Command: shimwire.TypeAdoptWorkingCopy,
@@ -213,7 +222,7 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 			drive: func(h *harness, p *peer) error {
 				conn := h.conn()
 				result := async(func() error {
-					return conn.AdoptWorkingCopy(context.Background(), identity, time.Second)
+					return conn.AdoptWorkingCopy(context.Background(), identity, "", time.Second)
 				})
 				p.expect(shimwire.TypeAdoptWorkingCopy)
 				p.conn.Close()
@@ -226,7 +235,9 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 				_, result := h.prompt(p, "delivery-1", "verify #41")
 				return awaitResult(h.t, result)
 			},
-			isCase: func(err error) bool { return errors.Is(err, ErrNoAnswer) },
+			isCase: func(err error) bool {
+				return errors.Is(err, runtime.ErrNoAnswer) && errors.Is(err, runtime.ErrPromptUnanswered)
+			},
 		},
 		{name: "the caller's deadline",
 			drive: func(h *harness, p *peer) error {
@@ -238,7 +249,9 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 				p.expect(shimwire.TypePrompt)
 				return awaitResult(h.t, result)
 			},
-			isCase: func(err error) bool { return errors.Is(err, context.DeadlineExceeded) },
+			isCase: func(err error) bool {
+				return errors.Is(err, context.DeadlineExceeded) && errors.Is(err, runtime.ErrPromptUnanswered)
+			},
 		},
 		{name: "OMP refuses the negotiation ahead of the prompt",
 			drive: func(h *harness, p *peer) error {
@@ -276,9 +289,9 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 					t.Fatalf("errors.Is(%v, %s) = %v, want %v", err, sentinel.name, got, want)
 				}
 			}
-			// The far side's own words reach the supervisor: Oh My Pi's, to tell its busy answer
-			// — a turn of its own, charged nothing — from a refusal of the work, and the shim's,
-			// which name the stale lock the adoption failed on, to carry into the log.
+			// The far side's own words reach the supervisor for its log: Oh My Pi's, beside the
+			// outcome minted from the refusal's code, and the shim's, which name the stale lock the
+			// adoption failed on.
 			if test.reason != "" {
 				if reason := runtime.RefusalReason(err); reason != test.reason {
 					t.Fatalf("runtime.RefusalReason(%v) = %q, want the far side's words %q", err, reason, test.reason)
@@ -483,7 +496,7 @@ func TestAPromptResultNamesTheDeliveryItsRequestIDCarries(t *testing.T) {
 	want := []Event{
 		TurnEnd{Claim: testClaim},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: "no model"},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun},
 	}
 	for _, want := range want {
 		if got := h.next(); got != want {
@@ -498,7 +511,7 @@ func TestAPromptResultNamesTheDeliveryItsRequestIDCarries(t *testing.T) {
 // reads what Oh My Pi writes however this package models it. The daemon must take it: a result
 // it drops is a prompt the supervisor waits on for the life of the process, and the next task
 // for that claim is refused as pending behind it. So the result reaches the supervisor whole —
-// the message and the four members a later decision reads, never the message parsed — and the
+// the message and the members a later decision reads, never the message parsed — and the
 // connection takes the next delivery.
 func TestATurnThatEndedInAProviderErrorStillReportsItsResult(t *testing.T) {
 	h := startListener(t, harnessOptions{})
@@ -529,6 +542,32 @@ func TestATurnThatEndedInAProviderErrorStillReportsItsResult(t *testing.T) {
 	p.send(shimwire.Response{ID: second.ID, Command: shimwire.TypePrompt, Success: true})
 	if err := awaitResult(t, next); err != nil {
 		t.Fatalf("the delivery after the failed turn: %v", err)
+	}
+}
+
+// Oh My Pi's class of a failure reaches the supervisor with the rest of the error object: a
+// gateway relays OpenAI's cyber-policy refusal as a 503, which on its status alone is "not now",
+// and only the code says that sending the same content again is refused again (supervise's
+// classifyProviderError). The line is the shape Oh My Pi's promptError writes, verbatim.
+func TestAPromptResultCarriesItsCodeToTheSupervisor(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connect(testToken)
+	first, result := h.prompt(p, "delivery-1", "implement the plan")
+	p.send(shimwire.Response{ID: first.ID, Command: shimwire.TypePrompt, Success: true})
+	if err := awaitResult(t, result); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	p.send(shimwire.AgentEnd{})
+	p.writeRaw(`{"type":"prompt_result","id":"` + first.ID + `","agentInvoked":true,"status":"error","sessionSettled":true,` +
+		`"error":{"message":"503 cyber_policy: synthetic refusal text","provider":"openai","model":"gpt-5.5","retryable":false,"code":"cyber_policy","httpStatus":503}}` + "\n")
+	for _, want := range []Event{
+		TurnEnd{Claim: testClaim},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Error: "503 cyber_policy: synthetic refusal text",
+			HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy"},
+	} {
+		if got := h.next(); got != want {
+			t.Fatalf("event = %#v, want %#v", got, want)
+		}
 	}
 }
 
@@ -567,7 +606,8 @@ func TestALateRefusalIsOneEventCarryingTheDeliveryID(t *testing.T) {
 	p.conn.Close()
 	want := []Event{
 		TurnStart{Claim: testClaim},
-		LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: "Agent is busy", ConnSequence: conn.Sequence()},
+		LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: "Agent is busy", Outcome: runtime.OutcomeUnrecognised,
+			ConnSequence: conn.Sequence()},
 		Closed{Claim: testClaim},
 	}
 	var got []Event
@@ -581,11 +621,12 @@ func TestALateRefusalIsOneEventCarryingTheDeliveryID(t *testing.T) {
 		t.Fatalf("further events = %#v, want none", rest)
 	}
 	logs := h.logs.Lines()
-	if len(logs) != 2 ||
+	if len(logs) != 3 ||
 		!strings.HasPrefix(logs[0], "worker-stream: prompt refused after its acknowledgement") ||
 		!strings.Contains(logs[0], "deliveryId=delivery-1") ||
-		!strings.HasPrefix(logs[1], "worker-stream: refusal for a prompt request this connection is not waiting on") {
-		t.Fatalf("logs = %q, want the late refusal and then the unattributable repeat", logs)
+		!strings.HasPrefix(logs[1], "worker-stream: the agent refused a prompt with no machine-readable code") ||
+		!strings.HasPrefix(logs[2], "worker-stream: refusal for a prompt request this connection is not waiting on") {
+		t.Fatalf("logs = %q, want the late refusal, that it carried no code, and then the unattributable repeat", logs)
 	}
 }
 
@@ -665,7 +706,8 @@ func TestARefusalReplayedOnAReplacementConnectionNamesItsDelivery(t *testing.T) 
 	replacement.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: "Agent is busy"})
 	replacement.conn.Close()
 	want := []Event{
-		LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: "Agent is busy", Replayed: true, ConnSequence: replaced.Sequence()},
+		LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: "Agent is busy", Outcome: runtime.OutcomeUnrecognised,
+			Replayed: true, ConnSequence: replaced.Sequence()},
 		Closed{Claim: testClaim},
 	}
 	var got []Event
@@ -739,7 +781,7 @@ func TestAWholeFrameInterruptingASequenceDropsTheSequence(t *testing.T) {
 	p.send(chunks[1])
 	p.send(shimwire.AgentStart{})
 	for _, chunk := range chunks[2:] {
-		p.send(chunk) // the tail of a sequence whose head is gone: refused, not a frame
+		p.send(chunk)
 	}
 	p.send(shimwire.AgentEnd{})
 	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
@@ -871,7 +913,7 @@ func TestAdoptWorkingCopyAsksTheShimAndReadsItsResult(t *testing.T) {
 	conn := h.conn()
 	identity := runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}
 
-	result := async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, 3*time.Second) })
+	result := async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, "", 3*time.Second) })
 	request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 	if request.JJUser != "legion-bot" || request.JJEmail != "bot@legion.dev" || request.TimeoutMs != 3000 || request.ID == "" {
 		t.Fatalf("adopt-working-copy frame = %#v", request)
@@ -881,7 +923,7 @@ func TestAdoptWorkingCopyAsksTheShimAndReadsItsResult(t *testing.T) {
 		t.Fatalf("AdoptWorkingCopy: %v", err)
 	}
 
-	result = async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, 3*time.Second) })
+	result = async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, "", 3*time.Second) })
 	request = p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 	p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: "jj metaedit exited 1"})
 	err := awaitResult(t, result)
@@ -890,8 +932,104 @@ func TestAdoptWorkingCopyAsksTheShimAndReadsItsResult(t *testing.T) {
 		t.Fatalf("AdoptWorkingCopy = %v, want a RefusedError carrying the shim's error", err)
 	}
 
-	if err := conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{}, time.Second); err == nil {
+	if err := conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{}, "", time.Second); err == nil {
 		t.Fatal("AdoptWorkingCopy sent a frame with no identity")
+	}
+	if err := conn.AdoptWorkingCopy(context.Background(), identity, "main", time.Second); !errors.Is(err, shimwire.ErrMalformedFrame) {
+		t.Fatalf("AdoptWorkingCopy of the branch main = %v, want the frame refused before it is sent", err)
+	}
+}
+
+// The adoption names the branch of the task whose working copy the shim adopts, on the wire:
+// `"branch":"legion/INFRA-1.d"`. The issue's own working copy, "", is a frame with no branch key,
+// the line a shim built before the key reads as it always has.
+func TestAnAdoptionFrameCarriesItsBranch(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connect(testToken)
+	conn := h.conn()
+	identity := runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}
+	for _, branch := range []string{"legion/INFRA-1.d", ""} {
+		result := async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, branch, 3*time.Second) })
+		request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
+		p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: true})
+		if err := awaitResult(t, result); err != nil {
+			t.Fatalf("AdoptWorkingCopy(%q): %v", branch, err)
+		}
+		var line string
+		for _, written := range p.lines() {
+			if strings.Contains(written, `"id":"`+request.ID+`"`) {
+				line = written
+			}
+		}
+		switch {
+		case line == "":
+			t.Fatalf("no line of the wire carries the adoption %s", request.ID)
+		case branch != "" && !strings.Contains(line, `"branch":"`+branch+`"`):
+			t.Errorf("the adoption of %s went on the wire as %s, which names no branch %s", branch, line, branch)
+		case branch == "" && strings.Contains(line, `"branch"`):
+			t.Errorf("the adoption of the issue's own working copy went on the wire as %s, want no branch key", line)
+		}
+	}
+}
+
+// The start at the branch is a request the shim answers itself: the frame names the bookmark, the
+// base and the shim's budget, and the answer is what the shim did. A refusal is
+// runtime.ErrStartAtRefused carrying the shim's words and minted runtime.OutcomeStartAtRefused,
+// and so is an older shim's, which forwards the frame to Oh My Pi and gets its unknown-command
+// answer. An answer whose commit is no commit id is no answer to act on, and is not read as a
+// refusal either.
+func TestStartAtBranchAsksTheShimAndReadsItsAnswer(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connect(testToken)
+	conn := h.conn()
+	at := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("e", 40)}
+	from, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	var started runtime.StartedAt
+	start := func() <-chan error {
+		return async(func() error {
+			var err error
+			started, err = conn.StartAtBranch(context.Background(), at, 3*time.Second)
+			return err
+		})
+	}
+
+	result := start()
+	request := p.expect(shimwire.TypeStartAtBranch).(shimwire.StartAtBranch)
+	if request.Bookmark != at.Bookmark || request.Base != at.Base || request.MergedHead != at.MergedHead || request.TimeoutMs != 3000 || request.ID == "" {
+		t.Fatalf("start-at-branch frame = %#v", request)
+	}
+	p.send(shimwire.StartAtBranchResult{ID: request.ID, OK: true, Moved: true, From: from, At: head, BehindBase: true})
+	if err := awaitResult(t, result); err != nil {
+		t.Fatalf("StartAtBranch: %v", err)
+	}
+	if want := (runtime.StartedAt{Moved: true, From: from, At: head, BehindBase: true}); started != want {
+		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
+	}
+
+	for _, answer := range []func(id string) shimwire.Frame{
+		func(id string) shimwire.Frame {
+			return shimwire.StartAtBranchResult{ID: id, Error: "Bookmark legion/ACME-1 is conflicted."}
+		},
+		func(id string) shimwire.Frame {
+			return shimwire.Response{ID: id, Command: shimwire.TypeStartAtBranch, Success: false, Error: "Unknown command: start-at-branch"}
+		},
+	} {
+		result := start()
+		request := p.expect(shimwire.TypeStartAtBranch).(shimwire.StartAtBranch)
+		refusal := answer(request.ID)
+		p.send(refusal)
+		err := awaitResult(t, result)
+		if !errors.Is(err, runtime.ErrStartAtRefused) || runtime.RefusalReason(err) == "" || runtime.RefusalOutcome(err) != runtime.OutcomeStartAtRefused {
+			t.Fatalf("StartAtBranch answered %#v = %v (outcome %q), want runtime.ErrStartAtRefused carrying the far side's words, minted %q",
+				refusal, err, runtime.RefusalOutcome(err), runtime.OutcomeStartAtRefused)
+		}
+	}
+
+	result = start()
+	request = p.expect(shimwire.TypeStartAtBranch).(shimwire.StartAtBranch)
+	p.send(shimwire.StartAtBranchResult{ID: request.ID, OK: true, From: "main", At: head})
+	if err := awaitResult(t, result); err == nil || errors.Is(err, runtime.ErrStartAtRefused) {
+		t.Fatalf("StartAtBranch answered with no commit id = %v, want an error that is no refusal", err)
 	}
 }
 
@@ -984,31 +1122,813 @@ func TestATokenRequestTheShimCannotAnswerIsRefused(t *testing.T) {
 	}
 }
 
-// A shim built before the workspace read forwards the frame to Oh My Pi, which refuses it as an
-// unknown command. The read is then a refusal that carries Oh My Pi's words, which the caller
-// reads as a failed read: never as a workspace with no work, and never as a refused prompt, which
-// the supervisor would charge to the claim's prompt budget.
-func TestWorkspaceWorkOfAnOlderShimIsARefusal(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	p := h.connect(testToken)
+// readWorkspace runs WorkspaceWork of INFRA-945 within timeout, with no merged head, on its own
+// goroutine, since the read waits for the peer. The work it read is set once its error has arrived.
+func readWorkspace(ctx context.Context, conn *Conn, timeout time.Duration) (<-chan error, *runtime.WorkspaceWork) {
+	var got runtime.WorkspaceWork
+	return async(func() (err error) {
+		got, err = conn.WorkspaceWork(ctx, "INFRA-945", timeout, nil)
+		return err
+	}), &got
+}
+
+// olderShimRefusal is Oh My Pi's answer to the workspace read of request id that a shim built
+// before the read sent on to it: a response frame, `success: false`, with Oh My Pi's words for a
+// command it does not know.
+func olderShimRefusal(id string) shimwire.Response {
+	return shimwire.Response{ID: id, Command: shimwire.TypeWorkspaceWork, Success: false, Error: "Unknown command: workspace-work"}
+}
+
+// writesNothingMore proves that conn wrote no frame since the peer's last expect. One connection
+// writes its frames in order, so the next frame the peer reads must be the token request sent
+// now, a frame of another type.
+func writesNothingMore(t *testing.T, p *peer, conn *Conn) {
+	t.Helper()
 	result := async(func() error {
-		_, err := h.conn().WorkspaceWork(context.Background(), "INFRA-945", runtime.WorkspaceWorkTimeout)
+		_, err := conn.AgentSecretsToken(context.Background())
 		return err
 	})
-	request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
-	if request.ID == "" || request.Issue != "INFRA-945" || request.TimeoutMs != int(runtime.WorkspaceWorkTimeout.Milliseconds()) {
-		t.Fatalf("the shim received %+v, want the issue and the read's budget", request)
+	request := p.expect(shimwire.TypeAgentSecretsToken).(shimwire.AgentSecretsToken)
+	p.send(shimwire.AgentSecretsTokenResult{ID: request.ID, OK: true, PodToken: "eyJhbGciOiJSUzI1NiJ9.e30.fence"})
+	if err := awaitResult(t, result); err != nil {
+		t.Fatalf("the token request after the read: %v", err)
 	}
-	p.send(shimwire.Response{ID: request.ID, Command: shimwire.TypeWorkspaceWork, Success: false, Error: "Unknown command: workspace-work"})
+}
+
+// workspaceReads is how many workspace-work frames the peer has read so far.
+func workspaceReads(t *testing.T, p *peer) int {
+	t.Helper()
+	reads := 0
+	for _, line := range p.lines() {
+		frame, err := shimwire.Decode([]byte(line))
+		if err != nil {
+			t.Fatalf("the peer read a line that is not a frame: %v", err)
+		}
+		if frame.FrameType() == shimwire.TypeWorkspaceWork {
+			reads++
+		}
+	}
+	return reads
+}
+
+// answerRead has the peer read the next workspace read and answer it with a reading of one commit,
+// and returns that reading as the read must return it.
+func answerRead(t *testing.T, p *peer) runtime.WorkspaceWork {
+	t.Helper()
+	head, commit := strings.Repeat("c", 40), strings.Repeat("d", 40)
+	request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
+	p.send(shimwire.WorkspaceWorkResult{ID: request.ID, OK: true, Head: head, Changed: true, Commits: []string{commit}, Count: 1})
+	return runtime.WorkspaceWork{Head: head, Changed: true, Commits: []string{commit}, Count: 1}
+}
+
+// A shim built before the workspace read sends the frame on to Oh My Pi, which refuses it in a
+// `response` frame. That frame says the shim cannot read: the error is
+// runtime.ErrShimCannotReadWorkspace, and also a *RefusedError that carries Oh My Pi's words. It is
+// never a workspace with no work, and never a refused prompt, which the supervisor would charge to
+// the claim's prompt budget. The connection keeps the answer: a second read returns the same error
+// at once and writes no frame, so the shim is asked once on this connection.
+func TestAnOlderShimsRefusalOfTheReadIsKnownByItsFrameAndAskedOnce(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connect(testToken)
+	conn := h.conn()
+	const budget = 5 * time.Minute
+	result, _ := readWorkspace(context.Background(), conn, budget)
+	request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
+	if request.ID == "" || request.Issue != "INFRA-945" || request.TimeoutMs != int(budget.Milliseconds()) || request.MergedHeads != nil {
+		t.Fatalf("the shim received %+v, want the issue and the read's budget, and no merged head", request)
+	}
+	p.send(olderShimRefusal(request.ID))
 	err := awaitResult(t, result)
+	if !errors.Is(err, runtime.ErrShimCannotReadWorkspace) {
+		t.Fatalf("err = %v, want runtime.ErrShimCannotReadWorkspace", err)
+	}
 	var refused *RefusedError
-	if !errors.As(err, &refused) || refused.Command != shimwire.TypeWorkspaceWork {
-		t.Fatalf("err = %v, want a RefusedError of %s", err, shimwire.TypeWorkspaceWork)
+	if !errors.As(err, &refused) || refused.Command != shimwire.TypeWorkspaceWork || refused.Claim != testClaim {
+		t.Fatalf("err = %v, want a RefusedError of %s by %s", err, shimwire.TypeWorkspaceWork, testClaim)
 	}
 	if reason := runtime.RefusalReason(err); reason != "Unknown command: workspace-work" {
 		t.Fatalf("the refusal carries %q, want Oh My Pi's words", reason)
 	}
 	if errors.Is(err, runtime.ErrPromptRefused) {
 		t.Fatal("a refused workspace read reads as a refused prompt")
+	}
+
+	again, _ := readWorkspace(context.Background(), conn, budget)
+	err = awaitReturn(t, again, "the second read did not return at once: it waits for an answer to a frame it sent again")
+	if !errors.Is(err, runtime.ErrShimCannotReadWorkspace) || runtime.RefusalReason(err) != "Unknown command: workspace-work" {
+		t.Fatalf("the second read = %v, want runtime.ErrShimCannotReadWorkspace with Oh My Pi's words", err)
+	}
+	writesNothingMore(t, p, conn)
+	if reads := workspaceReads(t, p); reads != 1 {
+		t.Fatalf("the shim read %d workspace-work frames, want 1: the connection asks a shim that cannot read only once", reads)
+	}
+}
+
+// waitedOn is the context of a workspace read that says when the read first waits on it (await).
+// The read first calls Done once it has passed its check of the refusal its connection kept: in the
+// wait for the read in flight (takeWorkspaceRead), or as its request derives its bound from the
+// context before it writes its frame (request). So once a read waited on its context, it has
+// chosen to wait or to send, and an answer sent after that cannot change the choice.
+type waitedOn struct {
+	context.Context
+	waiting chan struct{}
+	once    sync.Once
+}
+
+func newWaitedOn(ctx context.Context) *waitedOn {
+	return &waitedOn{Context: ctx, waiting: make(chan struct{})}
+}
+
+func (c *waitedOn) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
+// await returns once the read waited on c, and fails the test when it does not within the wait.
+func (c *waitedOn) await(t *testing.T) {
+	t.Helper()
+	select {
+	case <-c.waiting:
+	case <-time.After(wait):
+		t.Fatal("the read did not wait on its context within the wait")
+	}
+}
+
+// Two reads in flight together on one connection send one workspace-work frame while no answer
+// has said which shim it is: the second read waits for the answer to the first. Where that answer
+// is an older shim's refusal in a `response` frame, the second read returns the refusal the
+// connection kept and writes nothing, so the shim is asked once. Where it is the shim's own result
+// frame, the second read then sends a frame of its own and reads its answer. The second read has
+// waited on its context before the first one is answered (waitedOn), so a second read that sends
+// its own frame at once fails here: the peer reads that frame where the next one must be the token
+// request (writesNothingMore), or the frame is never answered and the read does not return.
+func TestTwoReadsInFlightTogetherSendOneFrameUntilTheShimAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer func(id string) shimwire.Frame
+		// cannotRead is whether the answer is an older shim's refusal, which the second read
+		// returns with no frame of its own.
+		cannotRead bool
+	}{
+		{"an older shim's refusal in a response frame", func(id string) shimwire.Frame { return olderShimRefusal(id) }, true},
+		{"the shim's refusal in its own result frame", func(id string) shimwire.Frame {
+			return shimwire.WorkspaceWorkResult{ID: id, OK: false, Error: "jj: the working copy is stale"}
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startListener(t, harnessOptions{})
+			p := h.connect(testToken)
+			conn := h.conn()
+			firstCtx, secondCtx := newWaitedOn(context.Background()), newWaitedOn(context.Background())
+			first, _ := readWorkspace(firstCtx, conn, time.Minute)
+			firstCtx.await(t)
+			second, got := readWorkspace(secondCtx, conn, time.Minute)
+			secondCtx.await(t)
+			request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
+			writesNothingMore(t, p, conn)
+
+			p.send(tc.answer(request.ID))
+			if err := awaitResult(t, first); err == nil || errors.Is(err, runtime.ErrShimCannotReadWorkspace) != tc.cannotRead {
+				t.Fatalf("the first read = %v, want a failed read that is runtime.ErrShimCannotReadWorkspace: %t", err, tc.cannotRead)
+			}
+			if tc.cannotRead {
+				err := awaitReturn(t, second, "the second read did not return once the first was refused: it waits for an answer to a frame of its own")
+				if !errors.Is(err, runtime.ErrShimCannotReadWorkspace) || runtime.RefusalReason(err) != "Unknown command: workspace-work" {
+					t.Fatalf("the second read = %v, want runtime.ErrShimCannotReadWorkspace with Oh My Pi's words", err)
+				}
+				writesNothingMore(t, p, conn)
+				if reads := workspaceReads(t, p); reads != 1 {
+					t.Fatalf("the shim read %d workspace-work frames, want 1: a second read in flight asks a shim that cannot read again", reads)
+				}
+				return
+			}
+			want := answerRead(t, p)
+			if err := awaitResult(t, second); err != nil || !reflect.DeepEqual(*got, want) {
+				t.Fatalf("the second read = %+v, %v; want the shim's answer %+v", *got, err, want)
+			}
+			if reads := workspaceReads(t, p); reads != 2 {
+				t.Fatalf("the shim read %d workspace-work frames, want 2", reads)
+			}
+		})
+	}
+}
+
+// A read that waits for the read in flight on its connection ends with its own context: its
+// caller's cancel is its error at once, never runtime.ErrShimCannotReadWorkspace, and it writes no
+// frame. The read in flight still gets its answer.
+func TestAReadThatWaitsForTheReadInFlightEndsWithItsContext(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connect(testToken)
+	conn := h.conn()
+	first, _ := readWorkspace(context.Background(), conn, time.Minute)
+	request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
+	cancelled, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx := newWaitedOn(cancelled)
+	second, _ := readWorkspace(ctx, conn, time.Minute)
+	ctx.await(t)
+	cancel()
+	err := awaitReturn(t, second, "the second read did not end with its caller's cancel")
+	if !errors.Is(err, context.Canceled) || errors.Is(err, runtime.ErrShimCannotReadWorkspace) {
+		t.Fatalf("the second read = %v, want context.Canceled and not runtime.ErrShimCannotReadWorkspace", err)
+	}
+	writesNothingMore(t, p, conn)
+
+	p.send(olderShimRefusal(request.ID))
+	if err := awaitResult(t, first); !errors.Is(err, runtime.ErrShimCannotReadWorkspace) {
+		t.Fatalf("the first read = %v, want runtime.ErrShimCannotReadWorkspace", err)
+	}
+	if reads := workspaceReads(t, p); reads != 1 {
+		t.Fatalf("the shim read %d workspace-work frames, want 1", reads)
+	}
+}
+
+// A shim that knows the read answers in a workspace-work-result frame. Its refusal there (its jj
+// read failed) and an answer the wire refuses are each a read that could not be made, never
+// runtime.ErrShimCannotReadWorkspace, and the next read on the same connection sends the frame
+// again. The second answer is read.
+func TestARefusalInsideAWorkspaceWorkResultIsAskedAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer shimwire.WorkspaceWorkResult
+		// failed is whether the read's error is the one this row needs.
+		failed func(err error) bool
+	}{
+		{"the shim's refusal", shimwire.WorkspaceWorkResult{OK: false, Error: "jj: the working copy is stale"}, func(err error) bool {
+			var refused *RefusedError
+			return errors.As(err, &refused) && refused.Reason == "jj: the working copy is stale"
+		}},
+		{"a malformed answer", shimwire.WorkspaceWorkResult{OK: true, Head: "not-a-commit"}, func(err error) bool {
+			return errors.Is(err, shimwire.ErrMalformedFrame)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startListener(t, harnessOptions{})
+			p := h.connect(testToken)
+			conn := h.conn()
+			result, _ := readWorkspace(context.Background(), conn, time.Minute)
+			answer := tc.answer
+			answer.ID = p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork).ID
+			p.send(answer)
+			err := awaitResult(t, result)
+			if !tc.failed(err) || errors.Is(err, runtime.ErrShimCannotReadWorkspace) {
+				t.Fatalf("err = %v, want this row's failed read and not runtime.ErrShimCannotReadWorkspace", err)
+			}
+
+			again, got := readWorkspace(context.Background(), conn, time.Minute)
+			want := answerRead(t, p)
+			if err := awaitResult(t, again); err != nil || !reflect.DeepEqual(*got, want) {
+				t.Fatalf("the second read = %+v, %v; want the shim's answer %+v", *got, err, want)
+			}
+			if reads := workspaceReads(t, p); reads != 2 {
+				t.Fatalf("the shim read %d workspace-work frames, want 2", reads)
+			}
+		})
+	}
+}
+
+// A shim built between the shim's read and the launcher's answers the read and says nothing of it
+// in its hello. The daemon still sends it the read, and returns its answer.
+func TestAShimThatStatesNoCapabilityIsStillRead(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connectWith(shimwire.Hello2{BootToken: testToken})
+	result, got := readWorkspace(context.Background(), h.conn(), time.Minute)
+	want := answerRead(t, p)
+	if err := awaitResult(t, result); err != nil || !reflect.DeepEqual(*got, want) {
+		t.Fatalf("the read = %+v, %v; want the shim's answer %+v", *got, err, want)
+	}
+}
+
+// A read whose answer does not come in time, by the read's own bound or by the caller's cancel, is
+// a read that could not be made, never runtime.ErrShimCannotReadWorkspace, and the next read on the
+// same connection sends the frame again.
+func TestATimeoutOfTheReadIsAskedAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		rpcTimeout time.Duration
+		// read starts the first read on conn and returns its result and what ends it unanswered.
+		read func(conn *Conn) (result <-chan error, end func())
+		// failed is whether the read's error is the one this row needs.
+		failed func(err error) bool
+	}{
+		{"the read's own bound", 50 * time.Millisecond, func(conn *Conn) (<-chan error, func()) {
+			result, _ := readWorkspace(context.Background(), conn, 200*time.Millisecond)
+			return result, func() {}
+		}, func(err error) bool { return errors.Is(err, runtime.ErrNoAnswer) }},
+		{"the caller's cancel", 0, func(conn *Conn) (<-chan error, func()) {
+			ctx, cancel := context.WithCancel(context.Background())
+			result, _ := readWorkspace(ctx, conn, time.Minute)
+			return result, cancel
+		}, func(err error) bool { return errors.Is(err, context.Canceled) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startListener(t, harnessOptions{rpcTimeout: tc.rpcTimeout})
+			p := h.connect(testToken)
+			conn := h.conn()
+			result, end := tc.read(conn)
+			p.expect(shimwire.TypeWorkspaceWork)
+			end()
+			err := awaitResult(t, result)
+			if !tc.failed(err) || errors.Is(err, runtime.ErrShimCannotReadWorkspace) {
+				t.Fatalf("err = %v, want this row's failed read and not runtime.ErrShimCannotReadWorkspace", err)
+			}
+
+			again, got := readWorkspace(context.Background(), conn, wait)
+			want := answerRead(t, p)
+			if err := awaitResult(t, again); err != nil || !reflect.DeepEqual(*got, want) {
+				t.Fatalf("the second read = %+v, %v; want the shim's answer %+v", *got, err, want)
+			}
+		})
+	}
+}
+
+// The connection keeps an older shim's answer, not the claim: a shim of the claim that connects
+// again is a new connection, which is asked the read once, and its answer is read.
+func TestTheCannotReadAnswerBelongsToItsConnection(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	first := h.connect(testToken)
+	old := h.conn()
+	result, _ := readWorkspace(context.Background(), old, time.Minute)
+	first.send(olderShimRefusal(first.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork).ID))
+	if err := awaitResult(t, result); !errors.Is(err, runtime.ErrShimCannotReadWorkspace) {
+		t.Fatalf("the first connection's read = %v, want runtime.ErrShimCannotReadWorkspace", err)
+	}
+	first.conn.Close()
+	if event := h.next(); event != (Closed{Claim: testClaim}) {
+		t.Fatalf("event = %#v, want Closed", event)
+	}
+
+	second := h.connect(testToken)
+	conn := h.conn()
+	if conn == old {
+		t.Fatal("the reconnect did not replace the closed connection")
+	}
+	again, got := readWorkspace(context.Background(), conn, time.Minute)
+	want := answerRead(t, second)
+	if err := awaitResult(t, again); err != nil || !reflect.DeepEqual(*got, want) {
+		t.Fatalf("the new connection's read = %+v, %v; want its shim's answer %+v", *got, err, want)
+	}
+	writesNothingMore(t, second, conn)
+	if reads := workspaceReads(t, second); reads != 1 {
+		t.Fatalf("the new connection's shim read %d workspace-work frames, want 1", reads)
+	}
+}
+
+// The frame an answer comes in decides whether the shim cannot read, never the words in it. Oh My
+// Pi's response frame is runtime.ErrShimCannotReadWorkspace whatever its words, and the connection
+// asks no more. The shim's own result frame is a read that could not be made even with Oh My Pi's
+// words in it, and the connection asks again.
+func TestTheFrameDecidesNotTheText(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		answer     func(id string) shimwire.Frame
+		cannotRead bool
+	}{
+		{"a response frame with Oh My Pi's words", func(id string) shimwire.Frame { return olderShimRefusal(id) }, true},
+		{"a result frame with Oh My Pi's words", func(id string) shimwire.Frame {
+			return shimwire.WorkspaceWorkResult{ID: id, OK: false, Error: "Unknown command: workspace-work"}
+		}, false},
+		{"a response frame with other words", func(id string) shimwire.Frame {
+			return shimwire.Response{ID: id, Command: shimwire.TypeWorkspaceWork, Success: false, Error: "Agent is busy"}
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startListener(t, harnessOptions{})
+			p := h.connect(testToken)
+			conn := h.conn()
+			result, _ := readWorkspace(context.Background(), conn, time.Minute)
+			p.send(tc.answer(p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork).ID))
+			err := awaitResult(t, result)
+			if err == nil || errors.Is(err, runtime.ErrShimCannotReadWorkspace) != tc.cannotRead {
+				t.Fatalf("err = %v, want a failed read that is runtime.ErrShimCannotReadWorkspace: %t", err, tc.cannotRead)
+			}
+
+			again, _ := readWorkspace(context.Background(), conn, time.Minute)
+			if tc.cannotRead {
+				if err := awaitReturn(t, again, "the second read did not return at once"); !errors.Is(err, runtime.ErrShimCannotReadWorkspace) {
+					t.Fatalf("the second read = %v, want runtime.ErrShimCannotReadWorkspace", err)
+				}
+				writesNothingMore(t, p, conn)
+				if reads := workspaceReads(t, p); reads != 1 {
+					t.Fatalf("the shim read %d workspace-work frames, want 1", reads)
+				}
+				return
+			}
+			answerRead(t, p)
+			if err := awaitResult(t, again); err != nil {
+				t.Fatalf("the second read: %v", err)
+			}
+			if reads := workspaceReads(t, p); reads != 2 {
+				t.Fatalf("the shim read %d workspace-work frames, want 2", reads)
+			}
+		})
+	}
+}
+
+// The workspace read carries the merged heads the daemon gives it in its frame
+// (shimwire.WorkspaceWork.MergedHeads), in their order, so the shim leaves each and its ancestors
+// out of the work it counts. More heads than the frame's bound is the read's error, the frame's
+// own refusal, and nothing reaches the shim: the next read the shim receives is the one after it.
+// Dropping the heads from the frame, or sending a frame over the bound, fails this test.
+func TestWorkspaceWorkSendsTheMergedHeads(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connect(testToken)
+	const budget = 5 * time.Minute
+	heads := []string{strings.Repeat("a", 40), strings.Repeat("b", 40)}
+
+	over := make([]string, shimwire.MaxWorkspaceWorkMergedHeads+1)
+	for i := range over {
+		over[i] = fmt.Sprintf("%040x", i+1)
+	}
+	if _, err := h.conn().WorkspaceWork(context.Background(), "INFRA-945", budget, over); !errors.Is(err, shimwire.ErrMalformedFrame) {
+		t.Fatalf("a read with %d merged heads = %v, want the frame's own refusal (bound %d)", len(over), err, shimwire.MaxWorkspaceWorkMergedHeads)
+	}
+
+	var work runtime.WorkspaceWork
+	result := async(func() (err error) {
+		work, err = h.conn().WorkspaceWork(context.Background(), "INFRA-945", budget, heads)
+		return err
+	})
+	request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
+	if !slices.Equal(request.MergedHeads, heads) {
+		t.Fatalf("the shim received merged heads %q, want %q: the frame over the bound reached it, or the heads were dropped", request.MergedHeads, heads)
+	}
+	commit := strings.Repeat("c", 40)
+	p.send(shimwire.WorkspaceWorkResult{ID: request.ID, OK: true, Head: commit, Commits: []string{commit}, Count: 1})
+	if err := awaitResult(t, result); err != nil {
+		t.Fatal(err)
+	}
+	if work.Count != 1 || work.Head != commit {
+		t.Fatalf("the read answered %+v, want the shim's one commit", work)
+	}
+}
+
+// connectCounting is a peer whose hello says that its shim counts its launch's calls by model:
+// hello sent, hello_ack read, and the Hello event consumed.
+func (h *harness) connectCounting() *peer {
+	h.t.Helper()
+	return h.connectWith(shimwire.Hello2{BootToken: testToken, ModelTotals: true})
+}
+
+// someTotals is what a shim counted by its fourth read: two models, and one call whose model name
+// is outside the form.
+func someTotals() shimwire.Totals {
+	return shimwire.Totals{
+		Read:     4,
+		SetModel: "anthropic/claude-opus-5-5",
+		Counts: []shimwire.ModelCount{
+			{Model: "anthropic/claude-opus-5", Calls: 3},
+			{Model: "anthropic/claude-opus-5-5", Calls: 41},
+		},
+		OutsideForm: 1,
+	}
+}
+
+// readModelTotals runs ModelTotals on its own goroutine, since the read waits for the peer. The
+// totals it read are set once its error has arrived.
+func readModelTotals(ctx context.Context, conn *Conn) (<-chan error, *runtime.LaunchTotals) {
+	var got runtime.LaunchTotals
+	return async(func() (err error) {
+		got, err = conn.ModelTotals(ctx)
+		return err
+	}), &got
+}
+
+// The shim counts its launch's calls by model. The daemon reads them with a round trip that the
+// shim answers itself, so no negotiation goes first. The answer names the launch by the generation
+// that its hello was registered for. An answer that is not valid is an error, never totals.
+func TestAModelTotalsReadAnswersTheShimsTotals(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connectCounting()
+	conn := h.conn()
+	result, got := readModelTotals(context.Background(), conn)
+	request := p.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
+	if request.ID == "" {
+		t.Fatalf("the shim received %#v, want a request id", request)
+	}
+	totals := someTotals()
+	p.send(shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &totals})
+	if err := awaitResult(t, result); err != nil {
+		t.Fatalf("ModelTotals: %v", err)
+	}
+	if want := (runtime.LaunchTotals{Generation: testGeneration, Totals: someTotals()}); !reflect.DeepEqual(*got, want) {
+		t.Fatalf("ModelTotals = %#v, want %#v", *got, want)
+	}
+
+	result, _ = readModelTotals(context.Background(), conn)
+	request = p.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
+	unnumbered := someTotals()
+	unnumbered.Read = 0
+	p.send(shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &unnumbered})
+	if err := awaitResult(t, result); !errors.Is(err, shimwire.ErrMalformedFrame) {
+		t.Fatalf("ModelTotals answered by totals of read 0 = %v, want ErrMalformedFrame", err)
+	}
+}
+
+// A shim whose hello did not say that it counts its calls cannot answer a read of them. An older
+// shim forwards the frame to its harness, and a stand-in shim ignores it. So the read fails at once
+// and writes nothing, and no fact waits for an answer that cannot come.
+func TestAReadOfAShimThatSaidNothingFailsAtOnce(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connect(testToken)
+	conn := h.conn()
+	result, _ := readModelTotals(context.Background(), conn)
+	err := awaitReturn(t, result, "the read waited for an answer from a shim that never offered one")
+	if !errors.Is(err, ErrNoModelTotals) {
+		t.Fatalf("ModelTotals of a shim that said nothing = %v, want ErrNoModelTotals", err)
+	}
+	// The peer reads frames in the order they were written, so the shutdown written next is the
+	// first frame it reads.
+	if err := conn.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	p.expect(shimwire.TypeShutdown)
+}
+
+// The shim sends its launch's last totals unasked once its harness exits. A valid frame is an event
+// of the launch that the hello was registered for. A frame that is not valid is dropped, with one
+// line naming the claim.
+func TestAFinalTotalsFrameIsAnEventOfItsLaunch(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connectCounting()
+	unnumbered := someTotals()
+	unnumbered.Read = 0
+	p.send(shimwire.ModelTotalsFinal{Totals: unnumbered})
+	p.send(shimwire.ModelTotalsFinal{Totals: someTotals()})
+	p.conn.Close()
+	for _, want := range []Event{
+		FinalTotals{Claim: testClaim, Generation: testGeneration, Totals: someTotals()},
+		Closed{Claim: testClaim},
+	} {
+		if got := h.next(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("event = %#v, want %#v", got, want)
+		}
+	}
+	if rest := h.stop(); len(rest) != 0 {
+		t.Fatalf("further events = %#v, want none", rest)
+	}
+	logs := h.logs.Lines()
+	if len(logs) != 1 || !strings.HasPrefix(logs[0], "worker-stream: dropped a model_totals_final frame that is not valid") ||
+		!strings.Contains(logs[0], "claim="+string(testClaim)) {
+		t.Fatalf("logs = %q, want one line naming the claim of the frame that is not valid", logs)
+	}
+}
+
+// A peer that forwards the frame to its harness gets the harness's refusal of a command that it
+// does not know. A shim that cannot give its totals answers with its reason. Each is a refusal
+// that carries its words, and never a refused prompt.
+func TestARefusalOfTheReadIsARefusedError(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		answer func(id string) shimwire.Frame
+		reason string
+	}{
+		{name: "a peer that forwards it to its harness", reason: "Unknown command: model_totals",
+			answer: func(id string) shimwire.Frame {
+				return shimwire.Response{ID: id, Command: shimwire.TypeModelTotals, Success: false, Error: "Unknown command: model_totals"}
+			}},
+		{name: "the shim refuses it", reason: "get_state: no answer from the harness",
+			answer: func(id string) shimwire.Frame {
+				return shimwire.ModelTotalsResult{ID: id, OK: false, Error: "get_state: no answer from the harness"}
+			}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := startListener(t, harnessOptions{})
+			p := h.connectCounting()
+			result, _ := readModelTotals(context.Background(), h.conn())
+			request := p.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
+			p.send(test.answer(request.ID))
+			err := awaitResult(t, result)
+			var refused *RefusedError
+			if !errors.As(err, &refused) || refused.Command != shimwire.TypeModelTotals {
+				t.Fatalf("ModelTotals = %v, want a RefusedError of %s", err, shimwire.TypeModelTotals)
+			}
+			if reason := runtime.RefusalReason(err); reason != test.reason {
+				t.Fatalf("the refusal carries %q, want %q", reason, test.reason)
+			}
+			if errors.Is(err, runtime.ErrPromptRefused) {
+				t.Fatal("a refused read of the totals reads as a refused prompt")
+			}
+		})
+	}
+}
+
+// pipeConn is a connection over one end of a net.Pipe, with the RPC timeout given, whose shim said
+// that it counts its calls. A pipe holds no byte: each write waits until the other end reads it. So
+// a test knows where a send waits, whatever the host's socket buffers.
+func pipeConn(t *testing.T, rpcTimeout time.Duration) (*Conn, net.Conn) {
+	t.Helper()
+	daemonEnd, shimEnd := net.Pipe()
+	events := newEventQueue()
+	t.Cleanup(func() {
+		daemonEnd.Close()
+		shimEnd.Close()
+		events.close()
+	})
+	conn := newConn(daemonEnd, testClaim, rpcTimeout, slog.New(&logRecorder{}), events)
+	conn.modelTotals = true
+	return conn, shimEnd
+}
+
+// doneWatch is a context that says when its Done is first asked for. A read with no bound of its
+// own first asks for it as it starts to wait for the connection's writer.
+type doneWatch struct {
+	context.Context
+	asked chan struct{}
+	once  sync.Once
+}
+
+func newDoneWatch(ctx context.Context) *doneWatch {
+	return &doneWatch{Context: ctx, asked: make(chan struct{})}
+}
+
+func (c *doneWatch) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.asked) })
+	return c.Context.Done()
+}
+
+// A read of the totals is bounded by its caller's context, and that bound covers its whole send.
+// The RPC timeout also caps its write. A read whose frame waits behind another frame, or whose own
+// write the shim does not drain, ends with its context. It does not wait for the RPC timeout of
+// the write.
+func TestAModelTotalsReadEndsWithItsContextWhileItsSendIsBlocked(t *testing.T) {
+	t.Run("another frame holds the writer", func(t *testing.T) {
+		conn, shimEnd := pipeConn(t, time.Hour)
+		prompt := shimwire.Prompt{ID: "delivery-1.a", DeliveryID: "delivery-1", Message: "verify #41"}
+		written := async(func() error { return conn.write(prompt) })
+		// One byte read: the prompt's write has begun, holds the writer and waits for the rest.
+		first := make([]byte, 1)
+		if err := awaitReturn(t, async(func() error { _, err := io.ReadFull(shimEnd, first); return err }),
+			"the prompt's write did not begin"); err != nil {
+			t.Fatalf("read the prompt's first byte: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		waiting := newDoneWatch(ctx)
+		result, _ := readModelTotals(waiting, conn)
+		// The context is ended only once the read waits on it for the writer. So no check made
+		// before the wait can end the read in its place.
+		select {
+		case <-waiting.asked:
+		case <-time.After(wait):
+			t.Fatal("the read did not wait on its context while the prompt held the writer")
+		}
+		cancel()
+		err := awaitReturn(t, result, "the read did not return after its context ended")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("ModelTotals after its context ended = %v, want context.Canceled", err)
+		}
+
+		// The rest of the prompt's line, and then nothing: the read wrote no frame.
+		shim := bufio.NewReader(shimEnd)
+		var line string
+		if err := awaitReturn(t, async(func() (err error) { line, err = shim.ReadString('\n'); return err }),
+			"the rest of the prompt's line did not arrive"); err != nil {
+			t.Fatalf("read the prompt's line: %v", err)
+		}
+		if err := awaitReturn(t, written, "the prompt's write did not return once its line was read"); err != nil {
+			t.Fatalf("write the prompt: %v", err)
+		}
+		frame, err := shimwire.Decode([]byte(string(first) + line))
+		if err != nil || !reflect.DeepEqual(frame, prompt) {
+			t.Fatalf("the shim read %#v (%v), want the prompt %#v", frame, err, prompt)
+		}
+		conn.nc.Close()
+		var tail []byte
+		if err := awaitReturn(t, async(func() (err error) { tail, err = io.ReadAll(shim); return err }),
+			"the shim's end did not reach the end of the stream"); err != nil {
+			t.Fatalf("read after the prompt: %v", err)
+		}
+		if len(tail) != 0 {
+			t.Fatalf("the shim read %q after the prompt, want no frame of the read", tail)
+		}
+	})
+	t.Run("its own write is blocked", func(t *testing.T) {
+		conn, shimEnd := pipeConn(t, time.Hour)
+		ctx, cancel := context.WithCancel(context.Background())
+		result, _ := readModelTotals(ctx, conn)
+		// One byte read: the read's own write has begun and waits for the rest.
+		first := make([]byte, 1)
+		if err := awaitReturn(t, async(func() error { _, err := io.ReadFull(shimEnd, first); return err }),
+			"the read's write did not begin"); err != nil {
+			t.Fatalf("read the frame's first byte: %v", err)
+		}
+		cancel()
+		err := awaitReturn(t, result, "the read did not return after its context ended")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("ModelTotals after its context ended = %v, want context.Canceled", err)
+		}
+		// The cut write closed the connection, since the shim holds part of a frame. So the shim's
+		// end reads to the end of the stream, and what it read is no whole line.
+		var rest []byte
+		if err := awaitReturn(t, async(func() (err error) { rest, err = io.ReadAll(shimEnd); return err }),
+			"the connection stayed open after its write was cut"); err != nil {
+			t.Fatalf("read after the cut: %v", err)
+		}
+		if read := string(first) + string(rest); strings.Contains(read, "\n") {
+			t.Fatalf("the shim read %q, a whole line, from a write that was cut", read)
+		}
+	})
+}
+
+// A frame written outside a request, such as the shutdown, has no context to end its write. A shim
+// that reads nothing still cannot hold it: the RPC timeout ends the write, and the connection
+// closes.
+func TestAFrameWrittenOutsideARequestEndsAtTheRPCTimeout(t *testing.T) {
+	conn, shimEnd := pipeConn(t, 50*time.Millisecond)
+	err := awaitReturn(t, async(func() error { return conn.Shutdown(context.Background()) }),
+		"the shutdown's write did not end at the RPC timeout")
+	if !isClosed(err) || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("Shutdown to a shim that reads nothing = %v, want ErrClosed for the write's deadline", err)
+	}
+	if err := awaitReturn(t, async(func() error { _, err := io.ReadAll(shimEnd); return err }),
+		"the connection stayed open after its write ran out"); err != nil {
+		t.Fatalf("read after the shutdown's write ran out: %v", err)
+	}
+}
+
+// A request with a long bound, such as a compaction, still writes within the RPC timeout. A shim
+// that stops reading mid-frame cannot hold the writer for the whole bound. The write ends, the
+// connection closes, and a shutdown waiting behind it returns.
+func TestALongRequestsBlockedWriteEndsAtTheRPCTimeout(t *testing.T) {
+	conn, shimEnd := pipeConn(t, 50*time.Millisecond)
+	conn.negotiated = true
+	compact := async(func() error {
+		return conn.Compact(context.Background(), "Write the summary as text.", time.Hour)
+	})
+	// One byte read: the compaction's write has begun, holds the writer and waits for the rest.
+	first := make([]byte, 1)
+	if err := awaitReturn(t, async(func() error { _, err := io.ReadFull(shimEnd, first); return err }),
+		"the compaction's write did not begin"); err != nil {
+		t.Fatalf("read the compaction's first byte: %v", err)
+	}
+	shutdown := async(func() error { return conn.Shutdown(context.Background()) })
+	err := awaitReturn(t, compact, "the compaction's write did not end at the RPC timeout")
+	if !isClosed(err) || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("Compact blocked mid-write = %v, want ErrClosed for the write's deadline", err)
+	}
+	if err := awaitReturn(t, shutdown, "the shutdown did not return once the compaction's write ended"); !isClosed(err) {
+		t.Fatalf("Shutdown behind the ended write = %v, want ErrClosed", err)
+	}
+}
+
+// A request's bound also covers its wait for the writer. A prompt whose context ends while another
+// frame holds the writer writes no frame. So it is not runtime.ErrPromptUnanswered, which says the
+// prompt went out and may still run. The shim reads nothing of it.
+func TestAPromptWhoseBoundEndsBeforeItsWriteIsNotUnanswered(t *testing.T) {
+	conn, shimEnd := pipeConn(t, 2*time.Second)
+	conn.negotiated = true
+	// The compaction's own end is not this test's: the cleanup closes the pipe under it.
+	async(func() error {
+		return conn.Compact(context.Background(), "Write the summary as text.", time.Hour)
+	})
+	// One byte read: the compaction's write has begun and holds the writer.
+	first := make([]byte, 1)
+	if err := awaitReturn(t, async(func() error { _, err := io.ReadFull(shimEnd, first); return err }),
+		"the compaction's write did not begin"); err != nil {
+		t.Fatalf("read the compaction's first byte: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err := awaitReturn(t, async(func() error { return conn.Prompt(ctx, "delivery-1", "verify #41") }),
+		"the prompt did not return once its context ended")
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, runtime.ErrPromptUnanswered) {
+		t.Fatalf("Prompt whose context ended while it waited for the writer = %v, want the deadline and not runtime.ErrPromptUnanswered: no prompt was written", err)
+	}
+	// Read what the stream holds now, the rest of the compaction's frame, until the pipe stays
+	// quiet. A prompt written after the compaction would be read here too.
+	if err := shimEnd.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
+		t.Fatalf("set the shim's read deadline: %v", err)
+	}
+	rest, err := io.ReadAll(shimEnd)
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("read the rest of the stream = %v, want the read's own deadline", err)
+	}
+	handoff, prompt := `"`+shimwire.TypeHandoff+`"`, `"`+shimwire.TypePrompt+`"`
+	if !strings.Contains(string(rest), handoff) || strings.Contains(string(rest), prompt) {
+		t.Fatalf("the shim read %q after the compaction's first byte, want the rest of the handoff frame and no prompt frame", rest)
+	}
+}
+
+// The wait for the totals' answer is bounded by its caller's context, not by the RPC timeout. A
+// request bounded by the RPC timeout, started after the read went out, runs out first. The read
+// still takes the shim's answer that comes after.
+func TestAModelTotalsReadIsNotEndedByTheRPCTimeout(t *testing.T) {
+	h := startListener(t, harnessOptions{rpcTimeout: 50 * time.Millisecond})
+	p := h.connectCounting()
+	conn := h.conn()
+	result, got := readModelTotals(context.Background(), conn)
+	request := p.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
+	state := async(func() error { _, err := conn.GetState(context.Background()); return err })
+	p.negotiate()
+	if err := awaitResult(t, state); !errors.Is(err, runtime.ErrNoAnswer) {
+		t.Fatalf("GetState with no answer = %v, want runtime.ErrNoAnswer", err)
+	}
+	totals := someTotals()
+	p.send(shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &totals})
+	if err := awaitReturn(t, result, "the read did not return once the shim answered"); err != nil {
+		t.Fatalf("ModelTotals answered after the RPC timeout ran out = %v, want the shim's totals", err)
+	}
+	if want := (runtime.LaunchTotals{Generation: testGeneration, Totals: totals}); !reflect.DeepEqual(*got, want) {
+		t.Fatalf("ModelTotals = %#v, want %#v", *got, want)
 	}
 }

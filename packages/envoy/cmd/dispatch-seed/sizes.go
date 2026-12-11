@@ -13,6 +13,13 @@ import (
 type sizes struct {
 	Scale float64
 
+	// These budgets apply only to expert-press. Events remains the filler budget once the
+	// actual delivery plan is known. DocumentBlockRefs includes repeats in different blocks.
+	expertPress       bool
+	TotalEvents       int
+	DocumentBlocks    int
+	DocumentBlockRefs int
+
 	// Projects is fixed at every scale. It is a shape, not a row count: the spec's "one project
 	// with 8,000 of the 20,000 issues" is a statement about the share of one project in ten, and
 	// a scale that rounded ten projects down to one would hold no such share and would leave the
@@ -47,6 +54,22 @@ type sizes struct {
 	Messages     int
 	Events       int
 	Sessions     int
+
+	// WindowDeliveries is the events of a person's words the seed delivers to sessions inside
+	// the agents' answers window (writeDeliveries), one item each. 2,000 is the order of the
+	// 1,817 buffer reads a call that production's answers read made over its window, so a read of
+	// every delivery in the window reads the order of what production's read reads.
+	WindowDeliveries int
+	// WindowSessions is the sessions those deliveries reach beside the old session: the order of
+	// the 383 to 406 sessions that read the answers route in three minutes of production.
+	WindowSessions int
+	// OldDeliveries is the deliveries to the old session over the 60 days that end four days
+	// before the window starts (planDeliveries), and OldSessionWindowDeliveries its deliveries
+	// inside the window. Neither is production's: they make the one session whose many
+	// deliveries before the window the answers read must not read, and give that session a read
+	// of its own in the window.
+	OldDeliveries              int
+	OldSessionWindowDeliveries int
 
 	// Mentions is the 100,000 rows of `refs`, and BlockMentions the 50,000 rows spread over
 	// `block_refs`, `comment_block_refs` and `message_block_refs`. Every mention a document, a
@@ -129,6 +152,11 @@ func newSizes(scale float64) sizes {
 		Components:           at(200),
 		Priorities:           20,
 		Advances:             at(4_000),
+
+		WindowDeliveries:           at(2_000),
+		WindowSessions:             at(400),
+		OldDeliveries:              at(10_000),
+		OldSessionWindowDeliveries: at(20),
 	}
 	// Each issue owns a primary document, so the extra documents are what is left; and a scale
 	// that leaves fewer documents than issues still gives every issue its primary one.
@@ -161,7 +189,67 @@ func newSizes(scale float64) sizes {
 	if most := s.Issues * min(s.Priorities, contracts.MaxIssueAdvances); s.Advances > most {
 		s.Advances = most
 	}
+	// The old session's first deliveries in the window take the five types in turn
+	// (planDeliveries), so its own read lists every kind of item at any scale, and the window
+	// holds them. The answers read's three subjects are three sessions: the old one and two of
+	// the others.
+	if s.OldSessionWindowDeliveries < len(deliveryTypes) {
+		s.OldSessionWindowDeliveries = len(deliveryTypes)
+	}
+	if s.WindowDeliveries < s.OldSessionWindowDeliveries {
+		s.WindowDeliveries = s.OldSessionWindowDeliveries
+	}
+	if s.WindowSessions < 2 {
+		s.WindowSessions = 2
+	}
 	return s
+}
+
+const expertPressProfile = "expert-press"
+
+const (
+	expertPressBlocksCensus   = 4_460_000
+	expertPressVersionsCensus = 602_385
+)
+
+func validProfile(profile string) bool {
+	return profile == "" || profile == expertPressProfile
+}
+
+// newExpertPressSizes uses the aggregate census, not the old search fixture's proportions.
+// Both profiles reuse the same planners for projects, links, and delivery spans.
+func newExpertPressSizes(scale float64) sizes {
+	s := newSizes(scale)
+	at := func(full int) int { return scaled(full, scale) }
+	s.expertPress = true
+	s.Issues = at(16_371)
+	s.BigProjectIssues = min(at(6_548), s.Issues)
+	s.HubLinks = min(s.HubLinks, s.BigProjectIssues-1)
+	s.Advances = min(s.Advances, s.Issues*min(s.Priorities, contracts.MaxIssueAdvances))
+	s.Documents = at(110_090)
+	s.ManyVersionDocuments = int(math.Round(4_000 * scale))
+	s.Versions = max(at(expertPressVersionsCensus), s.Documents+s.ManyVersionDocuments*(versionsPerManyVersionDocument-1))
+	s.Asks = at(11_804)
+	s.Comments = at(210_709)
+	s.Messages = at(34_551)
+	s.DocumentMentions = at(900_000)
+	s.AskMentions = at(10_000)
+	s.CommentMentions = at(65_000)
+	s.MessageMentions = at(16_423)
+	s.DocumentBlockRefs = at(1_303_188)
+	s.DocumentBlocks = max(at(expertPressBlocksCensus), s.Documents*blocksPerLatestVersion+s.DocumentBlockRefs)
+	s.TotalEvents = at(1_671_455)
+	return s
+}
+
+// A historical render reuses the latest layout (with different prose and without citations).
+// Index the penultimate version and, for about 24% of documents, the one before it. This adds
+// about 5.52M block texts at scale 1 without turning all 602,385 versions into full index writes.
+func (s sizes) firstIndexedVersion(index, versions int) int {
+	if !s.expertPress {
+		return versions
+	}
+	return max(1, versions-1-share(index, s.Documents, scaled(26_165, s.Scale)))
 }
 
 // versionsPerManyVersionDocument is the 28 versions the spec gives 4,000 of the documents. It

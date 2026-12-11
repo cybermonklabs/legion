@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // markedItem is one kind of item as the marker's behaviour is read over it: the insert that
@@ -50,13 +51,11 @@ var markedItems = []markedItem{{
 // behaviour - an item written, indexed, windowed, written again, indexed and windowed again,
 // with ItemsOwedWindows asked at each step - rather than from the text of a statement.
 //
-// What an index of the item's blocks leaves is read here too, since it is the whole of this
-// change: the index writes the blocks, clears the block arm's owed_at and leaves this marker
-// standing with no window written, so the item it indexed is the window arm's to window a
-// tick later (queueRecordIndexed, INFRA-988). Before it, the index wrote the windows in its
-// own transaction and cleared the marker in the same statement, and the two steps below that
-// read an indexed item as owed and unwindowed read it as windowed and owing nothing.
+// What an index of the item's blocks leaves is read here too: the index writes the blocks, clears
+// the block arm's owed_at and leaves this marker standing with no window written, so the item it
+// indexed is the window arm's to window a tick later (queueRecordIndexed).
 func TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -147,6 +146,7 @@ func TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt(t *testing.T) {
 // lock is the only one it takes: the test holds it and requires the arm to wait for it having
 // written nothing, and to write the windows once it is given back.
 func TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	fixture, err := database.Pool.Begin(ctx)
@@ -195,7 +195,7 @@ func TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID(t *testing.
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release the owner lock: %v", err)
 	}
-	if err := <-windowed; err != nil {
+	if err := testwait.Receive(t, "the window arm to write the comment's windows once the owner lock is released", windowed); err != nil {
 		t.Fatalf("write the comment's windows: %v", err)
 	}
 	if windows := windowIDsOf(t, database, ItemComment, id); len(windows) == 0 {
@@ -203,14 +203,14 @@ func TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID(t *testing.
 	}
 }
 
-// A comment the index holds at no block keeps no marker. A comment whose body is empty holds
-// none - api's createCommentFor takes such a comment when it carries a suggestion - and so
-// does one whose last block an edit removed, whose block rows are all `position is null`.
-// Neither holds a current block row, so the semi-join this arm's listing had before this round
-// dropped it while the index went on marking it, and WriteItemWindows, the only statement that
-// clears the marker, runs only for an item the arm listed: the row stayed marked for ever, an
-// entry in the partial index every later pass paid a probe for and no pass could ever remove.
-// It is the item side of the hole INFRA-988 measured on documents.
+// A comment the index holds at no block keeps no marker. A comment whose body is empty holds none -
+// api's createCommentFor takes such a comment when it carries a suggestion - and so does one whose
+// last block an edit removed, whose block rows are all `position is null`. Neither holds a current
+// block row, so a listing that semi-joins the kind's blocks drops it while the index goes on
+// marking it, and WriteItemWindows, the only statement that clears the marker, runs only for an
+// item the arm lists: the row would stay marked for ever, an entry in the partial index every later
+// pass pays a probe for and no pass can remove.
+// TestADocumentWhoseVersionHoldsNoBlockIsListedAndWindowed holds the document side.
 //
 // Both halves are read as behaviour: the arm lists the item once the index has reached it -
 // and not before, since an item no block-aware build has indexed is the block arm's - and the
@@ -219,6 +219,7 @@ func TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID(t *testing.
 // text: a message's body and an ask's question are required of the writer (api's messages.go,
 // validateAskQuestion).
 func TestACommentIndexedAtNoBlockIsListedAndWindowed(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -331,7 +332,7 @@ func markWindowsOwed(t *testing.T, database *store.Store, kind ItemKind, id stri
 // blocks stand in to the window arm (queueRecordIndexed).
 func indexOwedItem(t *testing.T, database *store.Store, kind ItemKind, id, what string) {
 	t.Helper()
-	indexed, err := IndexOwedItemBlocks(context.Background(), database.Pool, OwedItemBlock{Kind: kind, ID: id}, askPartServer)
+	indexed, err := IndexOwedItemBlocks(context.Background(), database.Pool, OwedItemBlock{Kind: kind, ID: id}, testOrigins)
 	if err != nil || !indexed {
 		t.Fatalf("index the %s owed a block index after %s = %v, %v; want it indexed", kind, what, indexed, err)
 	}

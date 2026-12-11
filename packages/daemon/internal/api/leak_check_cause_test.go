@@ -45,24 +45,31 @@ func TestTheStateRouteServesAPodItsPluginContractsLeakCheckCause(t *testing.T) {
 	if len(wantCauses) == 0 || wantViews == 0 {
 		t.Fatalf("the fixture's state %s carries no claim view with a leak-check cause; this test proves nothing", full)
 	}
+	// A caller below deploymentRolesContract is served no worker of a role of the deployment
+	// (servedWithoutDeploymentRoles), so fewer claim views than the fixture holds, and every pod a
+	// row places is below that contract.
+	_, olderViews := leakCheckCausesServed(t, withoutDeploymentRoleKeys(t, full))
 
 	for _, tc := range []struct {
 		name   string
 		remote string
 		claims []supervise.Claim
 		cause  bool
+		// roles is whether the caller is served this daemon's own body, the workers of the roles
+		// of the deployment among it.
+		roles bool
 	}{
 		{name: "a pod whose plugin is the contract before this one", remote: statePodAddr + ":41000", claims: podClaims(leakCheckCauseContract - 1)},
 		{name: "a pod below PodUpdateContract, below every one of them", remote: statePodAddr + ":41000", claims: podClaims(supervise.PodUpdateContract - 1)},
 		{name: "a pod at leakCheckCauseContract", remote: statePodAddr + ":41000", claims: podClaims(leakCheckCauseContract), cause: true},
-		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0), cause: true},
-		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(leakCheckCauseContract - 1), cause: true},
+		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0), cause: true, roles: true},
+		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(leakCheckCauseContract - 1), cause: true, roles: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := stateFrom(t, populatedState(t), tc.remote, tc.claims)
 			causes, views := leakCheckCausesServed(t, body)
-			if views != wantViews {
-				t.Fatalf("the state %s carries %d claim views, want the fixture's %d", body, views, wantViews)
+			if want := map[bool]int{true: wantViews, false: olderViews}[tc.roles]; views != want {
+				t.Fatalf("the state %s carries %d claim views, want %d", body, views, want)
 			}
 			if !tc.cause {
 				if len(causes) > 0 {
@@ -101,9 +108,9 @@ func TestTheLeakCheckCauseContractIsTheContractThatAddedTheKey(t *testing.T) {
 		t.Fatalf("leakCheckCauseContract = %d, want %d, the contract whose entry in version.go adds the claim views' `leakCheckCause`",
 			leakCheckCauseContract, addedLeakCheckCause)
 	}
-	if leakCheckCauseContract > DaemonAPIVersion {
+	if leakCheckCauseContract > DaemonAPIVersion() {
 		t.Fatalf("leakCheckCauseContract = %d, above DaemonAPIVersion %d: no caller could be served the key",
-			leakCheckCauseContract, DaemonAPIVersion)
+			leakCheckCauseContract, DaemonAPIVersion())
 	}
 }
 

@@ -41,18 +41,13 @@ export async function readReplayState(file: string): Promise<ReplayStateFile> {
   return await readStateFile(file, ReplayStateFileSchema, { ledger: [] }, "holds no delivery state")
 }
 
-/** Replaces the session's file by rename, mode 0600, as every other state file is written. */
 export async function writeReplayState(file: string, state: ReplayStateFile): Promise<void> {
   await writeAtomicStateFile(file, `${JSON.stringify(state)}\n`)
 }
 
-/** Writes one session's file from its two parts, each written whenever its owner changes it. */
 export interface ReplayStateWriter {
-  /** The delivery ledger's snapshot changed; resolves once a file holding it is in place. */
   ledger(snapshot: LedgerSnapshot): Promise<void>
-  /** The consumer delivery snapshot changed; resolves once a file holding it is in place. */
   consumer(snapshot: ConsumerDeliverySnapshot): Promise<void>
-  /** Resolves once every write asked for so far has finished, failed ones included. */
   idle(): Promise<void>
 }
 

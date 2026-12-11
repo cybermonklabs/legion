@@ -3,12 +3,14 @@ package pmdoc
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
 )
 
 func TestValidateRejectsUnknownNodeType(t *testing.T) {
+	t.Parallel()
 	n := &Node{Type: "doc", Children: []*Node{{Type: "callout"}}}
 	if err := n.Validate(); err == nil || !errors.Is(err, ErrSchema) {
 		t.Fatalf("Validate() = %v, want ErrSchema", err)
@@ -19,14 +21,15 @@ func TestValidateRejectsUnknownNodeType(t *testing.T) {
 // build wrote: a node, mark or typed block this build's manifest does not name, an attribute a
 // typed block does not declare, or a value its enum attribute does not list. Its refusal is
 // ErrSchema and ErrUnknownElement both, and names those elements as data (UnknownElements), which
-// a caller records in place of the refusal's own message. A known element in a broken shape is
-// ErrSchema alone, so a reader can tell the two apart.
+// a caller records in place of the refusal's own message, with enum values named by their block
+// and attribute rather than their text. A known element in a broken shape is ErrSchema alone.
 func TestValidateTellsAnUnknownElementFromABrokenShape(t *testing.T) {
+	t.Parallel()
 	paragraph := func() *Node {
 		return &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "x"}}}
 	}
-	callout := func(attrs Attrs, children ...*Node) *Node {
-		return &Node{Type: "doc", Children: []*Node{{Type: "callout", Attrs: attrs, Children: children}}}
+	callout := func(attrs BlockValues, children ...*Node) *Node {
+		return &Node{Type: "doc", Children: []*Node{{Type: "callout", Attrs: Attrs{Block: attrs}, Children: children}}}
 	}
 	for _, test := range []struct {
 		name string
@@ -39,13 +42,13 @@ func TestValidateTellsAnUnknownElementFromABrokenShape(t *testing.T) {
 		{"an unknown mark", &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
 			{Type: "text", Text: "x", Marks: []Mark{{Type: "futureMark"}}},
 		}}}}, []string{"futureMark"}},
-		{"an attribute the typed block does not declare", callout(Attrs{"kind": "note", "title": "", "icon": "star"}, paragraph()), []string{"icon"}},
-		{"a value the enum does not list", callout(Attrs{"kind": "danger", "title": ""}, paragraph()), []string{"danger"}},
+		{"an attribute the typed block does not declare", callout(BlockValues{"kind": "note", "title": "", "icon": "star"}, paragraph()), []string{"icon"}},
+		{"a value the enum does not list", callout(BlockValues{"kind": "danger", "title": ""}, paragraph()), []string{"callout kind value"}},
 		{"an unknown node inside a known block", &Node{Type: "doc", Children: []*Node{{Type: "blockquote", Children: []*Node{
 			{Type: "future_block", Children: []*Node{paragraph()}},
 		}}}}, []string{"future_block"}},
-		{"a typed block with no content", callout(Attrs{"kind": "note", "title": ""}), nil},
-		{"an enum attribute that is not a string", callout(Attrs{"kind": float64(1), "title": ""}, paragraph()), nil},
+		{"a typed block with no content", callout(BlockValues{"kind": "note", "title": ""}), nil},
+		{"an enum attribute that is not a string", callout(BlockValues{"kind": float64(1), "title": ""}, paragraph()), nil},
 		{"a paragraph holding a block", &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{paragraph()}}}}, nil},
 		{"a mark on a block", &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Marks: []Mark{{Type: "strong"}}}}}, nil},
 	} {
@@ -62,11 +65,51 @@ func TestValidateTellsAnUnknownElementFromABrokenShape(t *testing.T) {
 	}
 }
 
+// Stored trees and renderings name an unknown enum value without exposing its text to logs.
+// The refusal returned to the reader still quotes the value.
+func TestAStoredEnumValueThisBuildDoesNotListIsNamedByItsAttribute(t *testing.T) {
+	t.Parallel()
+	const address = "person-7@example.com"
+	for _, test := range []struct {
+		name string
+		read func() error
+	}{
+		{"a stored tree whose broken block comes first", func() error {
+			doc := crdt.New()
+			fragment := doc.GetXmlFragment("prosemirror")
+			doc.Transact(func(txn *crdt.Transaction) {
+				fragment.InsertElement(txn, 0, crdt.NewYXmlElement("callout"))
+				callout := crdt.NewYXmlElement("callout")
+				fragment.InsertElement(txn, 1, callout)
+				callout.SetAttributeValue(txn, "kind", address)
+				callout.InsertElement(txn, 0, crdt.NewYXmlElement("paragraph"))
+			})
+			_, err := Read(fragment)
+			return err
+		}},
+		{"a stored rendering", func() error {
+			_, err := ParseRendering(":::callout{#b1 kind=\"" + address + "\" title=\"T\"}\nBody.\n:::\n")
+			return err
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := test.read()
+			if !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), address) {
+				t.Fatalf("read = %v, want ErrUnknownElement quoting the value", err)
+			}
+			if got, want := UnknownElements(err), []string{"callout kind value"}; !slices.Equal(got, want) {
+				t.Fatalf("UnknownElements(%v) = %q, want %q", err, got, want)
+			}
+		})
+	}
+}
+
 // The reader of a stored Yjs tree classifies an element whose type name this build does not know
 // as ErrUnknownElement, as Validate does. It does so also where a known element in a broken shape
 // comes first, since the repair of that shape replaces the whole document and would delete the
 // unknown element. A broken shape alone stays ErrSchema alone.
 func TestReadClassifiesAnUnknownYjsElement(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name     string
 		elements []string
@@ -97,6 +140,7 @@ func TestReadClassifiesAnUnknownYjsElement(t *testing.T) {
 // ErrUnknownElement, as the reader of a stored tree does. A known typed block in a broken shape
 // stays ErrSchema alone.
 func TestParseRenderingClassifiesAnUnknownTypedBlockElement(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name     string
 		markdown string
@@ -117,19 +161,12 @@ func TestParseRenderingClassifiesAnUnknownTypedBlockElement(t *testing.T) {
 	}
 }
 
-func TestEqualIgnoresAttrKeyOrder(t *testing.T) {
-	a := &Node{Type: "text", Text: "x", Marks: []Mark{{Type: "link", Attrs: Attrs{"href": "h", "title": nil}}}}
-	b := &Node{Type: "text", Text: "x", Marks: []Mark{{Type: "link", Attrs: Attrs{"title": nil, "href": "h"}}}}
-	if !a.Equal(b) {
-		t.Fatal("Equal() = false for attr-order-only difference")
-	}
-}
-
 // A run carrying two comments may list them in either order (Y attribute map iteration, the
 // engine's mark set): sorting gives one order, so the two compare equal.
 func TestSortMarksOrdersTwoMarksOfOneType(t *testing.T) {
-	bob := Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:bob"}}
-	alice := Mark{Type: "proofComment", Attrs: Attrs{"id": "c2", "by": "user:alice"}}
+	t.Parallel()
+	bob := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:bob")}}}
+	alice := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c2"), By: Some("user:alice")}}}
 	strong := Mark{Type: "strong"}
 	left := []Mark{alice, strong, bob}
 	right := []Mark{bob, alice, strong}
@@ -138,19 +175,21 @@ func TestSortMarksOrdersTwoMarksOfOneType(t *testing.T) {
 	if !marksEqual(left, right) {
 		t.Fatalf("sorted %v and %v differ", left, right)
 	}
-	if left[0].Attrs["id"] != "c1" || left[1].Attrs["id"] != "c2" || left[2].Type != "strong" {
+	if left[0].Attrs.ID().Value() != "c1" || left[1].Attrs.ID().Value() != "c2" || left[2].Type != "strong" {
 		t.Fatalf("sorted = %v, want by type, then id", left)
 	}
 }
 
 func TestValidateRejectsInlineAtomAsDocumentChild(t *testing.T) {
-	n := &Node{Type: "doc", Children: []*Node{{Type: "html", Attrs: Attrs{"value": "<i>"}}}}
+	t.Parallel()
+	n := &Node{Type: "doc", Children: []*Node{{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<i>")}}}}}
 	if err := n.Validate(); err == nil || !errors.Is(err, ErrSchema) {
 		t.Fatalf("Validate() = %v, want ErrSchema", err)
 	}
 }
 
 func TestValidateRequiresParagraphInTableCell(t *testing.T) {
+	t.Parallel()
 	n := &Node{Type: "doc", Children: []*Node{{
 		Type: "table",
 		Children: []*Node{
@@ -164,7 +203,8 @@ func TestValidateRequiresParagraphInTableCell(t *testing.T) {
 }
 
 func TestJSONRoundTrip(t *testing.T) {
-	n := &Node{Type: "doc", Children: []*Node{{Type: "heading", Attrs: Attrs{"level": float64(2), "id": ""}, Children: []*Node{{Type: "text", Text: "Hi"}}}}}
+	t.Parallel()
+	n := &Node{Type: "doc", Children: []*Node{{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(2.0), ID: Some("")}}, Children: []*Node{{Type: "text", Text: "Hi"}}}}}
 	b, err := n.JSON()
 	if err != nil {
 		t.Fatal(err)

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  broker-refgen names the source file and line of an undocumented aliased response type,
+  not a position in the API package, when it refuses a route with several response types.
+time: 2026-12-02T21:51:21.967064Z
+custom:
+    Issue: INFRA-6269

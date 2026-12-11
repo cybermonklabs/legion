@@ -1,0 +1,31 @@
+{
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "event_seq": {
+      "type": "integer"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "result_id": {
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "result_id",
+    "reason",
+    "session",
+    "actor",
+    "created_at"
+  ],
+  "type": "object"
+}

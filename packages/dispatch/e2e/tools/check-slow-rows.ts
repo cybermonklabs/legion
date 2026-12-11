@@ -9,7 +9,13 @@
  *  directly above its `test(` or `test.describe(` call: the next line that is neither blank nor
  *  another comment. A marker above a `test.describe(` marks every row of that block; a marker
  *  above a `test(` inside a loop marks every row that call generates, since every one of them
- *  reports that call's line.
+ *  reports that call's line. TypeScript decides what a comment is (`stripComments`): a line of a
+ *  template literal that begins `// SLOW(>=2s):` is that template's text and marks nothing, and
+ *  a block comment between a marker and its call is another comment, as a `//` line is.
+ *
+ *  A spec may give `test` a name of its own: a `const` the same file binds to `test.extend(...)`
+ *  or to `stubbed(...)` (`e2e/stub/stub-test.ts`). A call of that name is read as the same call
+ *  of `test`, so a marker above `paneTest(` marks that row as one above `test(` does.
  *
  *  A report is a snapshot of a tree that goes on moving: a marker written above a row moves that
  *  row down by its own length, and every line added or taken above one moves it too. So a marked
@@ -35,18 +41,29 @@
  *    bun e2e/tools/check-slow-rows.ts /tmp/report.json
  *
  *  That run names no project, which is the default selection, and the three wall-clock projects
- *  carry `default: false` (`clockProjectNames`, e2e/configurations.ts), so it runs neither
- *  `heavy-bodies.e2e.ts` nor `nested-directive.e2e.ts` and every marker those two hold lands in
- *  "a file the report never ran" above. Their rows are a second report and a second reading:
+ *  carry `default: false` (`clockProjectNames`, e2e/configurations.ts), so it runs none of the
+ *  five wall-clock files: `agent-workspace-budget.e2e.ts`, `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`,
+ *  `inbox-dismissed-timing.e2e.ts` and `nested-directive.e2e.ts`. Their slow-row markers land
+ *  in "a file the report never ran" above. Read their rows from a second report:
  *
  *    PLAYWRIGHT_JSON_OUTPUT_NAME=/tmp/clock-report.json bunx playwright test \
  *      --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone \
  *      --project=webkit-alone --workers=1 --reporter=list,json
  *    bun e2e/tools/check-slow-rows.ts /tmp/clock-report.json
+ *
+ *  The bus project, `chromium-bus` (`busProjectNames`, e2e/configurations.ts), is out of the
+ *  default selection too, and a run that names it names no other project (e2e/global-setup.ts
+ *  refuses one that does), so its rows are a third report:
+ *
+ *    PLAYWRIGHT_JSON_OUTPUT_NAME=/tmp/bus-report.json bunx playwright test \
+ *      --config e2e/playwright.config.ts --project=chromium-bus --reporter=list,json
+ *    bun e2e/tools/check-slow-rows.ts /tmp/bus-report.json
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
+
+import { stripComments } from "../../web/src/__tests__/strip-comments";
 
 const usage =
   "usage: bun e2e/tools/check-slow-rows.ts <report.json> [--slow-ms <n>] [--dir <e2e>]\n" +
@@ -56,11 +73,12 @@ const usage =
 
 /** The marker's exact form. The reason is what the row's author wrote after the colon. */
 const markerPattern = /^\s*\/\/\s*SLOW\(>=2s\):\s*(?<reason>.+?)\s*$/u;
-const commentPattern = /^\s*\/\//u;
 const describePattern = /^(?<indent>\s*)test\.describe[.(]/u;
 const testPattern = /^\s*test[.(]/u;
 /** The title of a marked `test(` call, where the call gives it as one plain string literal. */
 const titlePattern = /^\s*test(?:\.[A-Za-z]+)*\(\s*(?<title>"(?:[^"\\]|\\.)*")/u;
+const aliasPattern = /^\s*const\s+(?<name>\w+)\s*=\s*(?:test\.extend|stubbed)\s*[<(]/u;
+const calleePattern = /^\s*(?<name>\w+)[.(]/u;
 
 export interface Row {
   readonly project: string;
@@ -143,31 +161,42 @@ export function reportRows(report: { readonly suites?: readonly ReportSuite[] })
   return rows;
 }
 
-/** The last line of the block a `test.describe(` opens at `lines[start]`: the next line that
+/** The last line of the block a `test.describe(` opens at `code[start]`: the next line that
  *  closes a call at that call's own indentation. The repository is formatted by Biome, so a
  *  block's closer is the only `});` back at the opener's column. */
-function blockEnd(lines: readonly string[], start: number, indent: string): number {
-  for (let index = start + 1; index < lines.length; index += 1) {
-    if (lines[index] === `${indent}});`) return index + 1;
+function blockEnd(code: readonly string[], start: number, indent: string): number {
+  for (let index = start + 1; index < code.length; index += 1) {
+    if (code[index] === `${indent}});`) return index + 1;
   }
-  return lines.length;
+  return code.length;
+}
+
+function asTestCall(line: string, aliases: ReadonlySet<string>): string {
+  const name = calleePattern.exec(line)?.groups?.name;
+  return name !== undefined && aliases.has(name) ? line.replace(name, "test") : line;
 }
 
 /** Every marker of one spec file's source, each attributed to the call it sits directly above:
  *  the next line that is neither blank nor another comment. A marker above anything else is left
- *  out - it marks no row, and the caller counts markers only where they can be used. */
+ *  out - it marks no row, and the caller counts markers only where they can be used. `file`'s
+ *  extension picks the grammar the comments are read with. */
 export function markersIn(file: string, source: string): readonly Marker[] {
   const lines = source.split("\n");
+  if (!lines.some((line) => markerPattern.test(line))) return [];
+  // The source with every comment blanked and every line where it was: a line left blank here is
+  // blank or comment alone, and a line that still holds text is code, a string's or a
+  // template's text included.
+  const code = stripComments(source, file).split("\n");
+  const aliases = new Set(code.flatMap((line) => aliasPattern.exec(line)?.groups?.name ?? []));
   const markers: Marker[] = [];
   for (let index = 0; index < lines.length; index += 1) {
     const reason = markerPattern.exec(lines[index])?.groups?.reason;
-    if (reason === undefined) continue;
+    if (reason === undefined || code[index].trim() !== "") continue;
     let next = index + 1;
-    while (next < lines.length && (lines[next].trim() === "" || commentPattern.test(lines[next]))) {
-      next += 1;
-    }
-    if (next >= lines.length) continue;
-    const describe = describePattern.exec(lines[next]);
+    while (next < code.length && code[next].trim() === "") next += 1;
+    if (next >= code.length) continue;
+    const call = asTestCall(code[next], aliases);
+    const describe = describePattern.exec(call);
     if (describe?.groups !== undefined) {
       markers.push({
         file,
@@ -175,12 +204,12 @@ export function markersIn(file: string, source: string): readonly Marker[] {
         line: index + 1,
         reason,
         target: next + 1,
-        targetEnd: blockEnd(lines, next, describe.groups.indent),
+        targetEnd: blockEnd(code, next, describe.groups.indent),
       });
       continue;
     }
-    if (testPattern.test(lines[next])) {
-      const title = titlePattern.exec(lines[next])?.groups?.title;
+    if (testPattern.test(call)) {
+      const title = titlePattern.exec(call)?.groups?.title;
       markers.push({
         file,
         kind: "test",

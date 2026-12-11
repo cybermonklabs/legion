@@ -6,11 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // floorPastEndLine is the WARN line of a resume floor past the stream's end, which the record
@@ -157,7 +155,7 @@ func createdAtTheStreamsFirstSequence(t *testing.T, again createAgain, owner *Cl
 	if err != nil {
 		t.Fatalf("Ensure after the delete, asked for the start %d: %v", asked, err)
 	}
-	if want := (SessionConsumerStart{Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1}); start != want {
+	if want := (SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1}); start != want {
 		t.Errorf("Ensure after the delete, asked for the start %d = %+v; want %+v, the consumer created at the stream's first sequence, the floor %d the delete recorded plus one", asked, start, want, recordFloor)
 	}
 	requireConsumerStart(t, consumers, session, first, "the stream's first sequence, the floor the delete recorded plus one")
@@ -189,6 +187,7 @@ func createdAtTheStreamsFirstSequence(t *testing.T, again createAgain, owner *Cl
 // delete reads the consumer itself and records the floor that read holds
 // (cmd/listener sessionDelivery.deleteConsumer).
 func TestADeregistrationsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T) {
+	t.Parallel()
 	deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t, "ses_deleted_past_end", func(t *testing.T, consumers *SessionConsumers, session string, _ []string) uint64 {
 		t.Helper()
 		floor, err := consumers.Delete(context.Background(), session, nil)
@@ -207,6 +206,7 @@ func TestADeregistrationsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheS
 // passes the listed info to sessionDelivery.deleteConsumer). The floor recorded is the listed
 // info's, and it is past the stream's end as the consumer's own read of it would be.
 func TestTheSweepsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T) {
+	t.Parallel()
 	deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t, "ses_swept_past_end", func(t *testing.T, consumers *SessionConsumers, session string, _ []string) uint64 {
 		t.Helper()
 		ctx := context.Background()
@@ -235,6 +235,7 @@ func TestTheSweepsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheStreamsF
 // before the stream's first for the sequence before it, and drops the start, which would otherwise
 // have the next create undo the delete.
 func TestADroppedPendingStartPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T) {
+	t.Parallel()
 	deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t, "ses_dropped_past_end", func(t *testing.T, consumers *SessionConsumers, session string, filters []string) uint64 {
 		t.Helper()
 		ctx := context.Background()
@@ -283,21 +284,18 @@ func TestADroppedPendingStartPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t
 // 0, and not the stream's last sequence, 2, which would start the next consumer at 3 and skip both
 // of them; the consumer created again, at a start past the end or with no start of its own, must
 // start at 1 and hand over both and then the next message stored.
+//
+// Each way runs as a subtest of its own, beside the other, on a server of its own (testnats.Start),
+// since the cut stops that server and changes its store; the subtest connects a cut's two clients
+// to it (cutClients).
 func TestADeleteOfTheConsumerAWholeLossLeftUnreconciledRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T) {
+	t.Parallel()
 	for _, again := range createdAgain {
 		t.Run(again.name, func(t *testing.T) {
+			t.Parallel()
 			srv, uri := testnats.Start(t)
-			owner, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
-			if err != nil {
-				t.Fatalf("connect the stream's owner: %v", err)
-			}
-			t.Cleanup(owner.Close)
 			logs := &capturedLogs{}
-			consumers, err := ConnectSessionConsumers([]string{uri}, 0, slog.New(slog.NewJSONHandler(logs, nil)))
-			if err != nil {
-				t.Fatalf("connect session consumers: %v", err)
-			}
-			t.Cleanup(consumers.Close)
+			owner, consumers := cutClients(t, uri, slog.New(slog.NewJSONHandler(logs, nil)))
 			ctx := context.Background()
 			// before is how many messages the stream holds when the consumer is created (N).
 			const before = 20
@@ -321,18 +319,10 @@ func TestADeleteOfTheConsumerAWholeLossLeftUnreconciledRecordsTheSequenceBeforeT
 			waitForAckFloor(t, consumers, session, before)
 			waitForAckPending(t, consumers, session, 0)
 
+			ownerBefore, consumersBefore := reconnectsBeforeCut(owner, consumers)
 			srv.CutStream(t, Stream, func(int64) int64 { return 0 })
-
-			testwait.Eventually(t, "the stream's owner and the session consumers to reconnect", func() bool {
-				return owner.Connected() && consumers.client.Connected()
-			})
-			var state sessionStreamState
-			if !testwait.Holds(testwait.Bounded(t, time.Minute, time.Second), 100*time.Millisecond, func() bool {
-				state, err = consumers.streamState(ctx)
-				return err == nil
-			}) {
-				t.Fatalf("read the stream after the restart: %v", err)
-			}
+			awaitReconnectsAfterCut(t, owner, consumers, ownerBefore, consumersBefore)
+			state := streamStateAfterCut(t, consumers)
 			if state.lastSeq != 0 {
 				t.Fatalf("the stream's last sequence after the whole block was cut is %d, want 0", state.lastSeq)
 			}

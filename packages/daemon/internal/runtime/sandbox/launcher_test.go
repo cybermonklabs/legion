@@ -31,6 +31,7 @@ import (
 // to, and only while that pod is the issue Sandbox's controller-owned pod: another role's token, a
 // token of an earlier pod, or a pod the binding does not name controls nothing.
 func TestTheLauncherResolverAcceptsOnlyTheBoundRoleOfTheCurrentPod(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	name := loc.Sandbox.Name
@@ -63,6 +64,7 @@ func TestTheLauncherResolverAcceptsOnlyTheBoundRoleOfTheCurrentPod(t *testing.T)
 // settings (Options.VolumeTrim), and a deployment that configured none hands none: the absence its
 // launcher reads as "run no trimmer" (INFRA-2009).
 func TestAnAcceptedIssueLaunchersResolverHandsItTheDeploymentsTrimmerSettings(t *testing.T) {
+	t.Parallel()
 	for label, configured := range map[string]*shimwire.LauncherVolumeTrim{
 		"a deployment that runs a trimmer": {HighPercent: 85, LowPercent: 70, MinAgeMinutes: 120, IntervalSeconds: 60},
 		"a deployment that runs none":      nil,
@@ -94,8 +96,12 @@ func TestAnAcceptedIssueLaunchersResolverHandsItTheDeploymentsTrimmerSettings(t 
 
 // One acknowledgement carries what the pod's memory guard and its cache trimmer each run by, side
 // by side (launcherHelloAck): a deployment that configures both hands an issue pod's launcher
-// both, neither in place of the other, and the controller's launcher neither.
+// both, neither in place of the other, and the controller's launcher neither, which this
+// deployment's controller block leaves unset and whose pod runs no trimmer: that launcher is told
+// KernelKills alone, as every launcher is, since its pod runs in a microVM where the project's
+// sandbox is one.
 func TestAnAcceptedLaunchersAcknowledgementCarriesTheGuardsAndTheTrimmersSettingsTogether(t *testing.T) {
+	t.Parallel()
 	guard := shimwire.LauncherMemoryGuard{ActPercent: 70, FloorPercent: 20, WaitSeconds: 9, IntervalMilliseconds: 250}
 	trim := shimwire.LauncherVolumeTrim{HighPercent: 85, LowPercent: 70, MinAgeMinutes: 120, IntervalSeconds: 60}
 	g := newRig(t, nil, withOptions(func(o *Options) { o.MemoryGuard, o.VolumeTrim = &guard, &trim }))
@@ -113,8 +119,9 @@ func TestAnAcceptedLaunchersAcknowledgementCarriesTheGuardsAndTheTrimmersSetting
 	if handler == nil {
 		t.Fatalf("the controller's launcher was refused: %s", reason)
 	}
-	if ack != (shimwire.LauncherHelloAck{}) {
-		t.Fatalf("the controller's launcher was answered memory guard %+v and trimmer %+v, want neither", ack.MemoryGuard, ack.VolumeTrim)
+	if want := (shimwire.LauncherHelloAck{KernelKills: true}); ack != want {
+		t.Fatalf("the controller's launcher was answered memory guard %+v, trimmer %+v and kernelKills %t, want neither and kernelKills",
+			ack.MemoryGuard, ack.VolumeTrim, ack.KernelKills)
 	}
 }
 
@@ -139,6 +146,7 @@ func conflictSecretUpdates(g *rig, name string, times int32, between func(*corev
 // launch passes, the Secret binds the new pod and keeps the refresher's gh files, and the pod's
 // launcher is accepted.
 func TestABindingWriteRefusedAsAConflictIsRetriedOnceOverAFreshRead(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	spec := workerSpec(t)
 	secret := roleSecretName(SandboxName(spec.Claim), claim.RoleTester)
@@ -171,6 +179,7 @@ func TestABindingWriteRefusedAsAConflictIsRetriedOnceOverAFreshRead(t *testing.T
 // the Running patch and the wait for the new pod, which a loaded machine spends more than the
 // second failedLaunch gives its own callers (relaunch_test.go).
 func TestABindingWriteConflictedTwiceFailsTheLaunch(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	spec := workerSpec(t)
 	secret := roleSecretName(SandboxName(spec.Claim), claim.RoleTester)
@@ -208,10 +217,11 @@ func TestABindingWriteConflictedTwiceFailsTheLaunch(t *testing.T) {
 // drops: ProjectToken strips everything outside [a-z0-9] (LEGION-565's claim.ProjectToken), and
 // a project naming a claim or a Sandbox must go through it first. A deployment's own project
 // name may carry such characters (claim.ProjectToken's doc: "sjawhar/legion" names the same role
-// topics under either daemon), and Stage 4a's root-ready configures Options.Project with the
-// run's own dashed label while its claim tokens use the stripped form the same way, which is
-// this test's scenario (LEGION-462 e2e: scripts/e2e/stage4a-sandbox-runtime.sh's root-ready).
+// topics under either daemon), and the live Go harness's root-ready configures Options.Project
+// with the run's own dashed label while its claim tokens use the stripped form the same way,
+// which is this test's scenario.
 func TestALauncherHelloIsAcceptedWhenTheConfiguredProjectCarriesCharactersAClaimTokenDrops(t *testing.T) {
+	t.Parallel()
 	dashed := "s4a-dashed-project"
 	normalized, err := claim.ProjectToken(dashed)
 	if err != nil {
@@ -241,6 +251,7 @@ func TestALauncherHelloIsAcceptedWhenTheConfiguredProjectCarriesCharactersAClaim
 // A start of a new generation while the role's launcher still runs an earlier one stops the
 // earlier one first: two generations of one role never run side by side in the issue pod.
 func TestANewGenerationStopsTheEarlierOneFirst(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	g.spawn(workerSpec(t))
 	spec := workerSpec(t)
@@ -270,6 +281,7 @@ func TestANewGenerationStopsTheEarlierOneFirst(t *testing.T) {
 // launching role's agent is told, in its start command, the default owner's directory as
 // GH_CONFIG_DIR, the volume as LEGION_GH_OWNERS_DIR and the image's real gh as LEGION_GH_PATH.
 func TestEveryRolesPrivateVolumesMountInItsContainerAlone(t *testing.T) {
+	t.Parallel()
 	opts := goldenOptions()
 	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
 	r, err := configure(opts)
@@ -312,8 +324,10 @@ func TestEveryRolesPrivateVolumesMountInItsContainerAlone(t *testing.T) {
 			want = append(want, corev1.KeyToPath{Key: GitHubHostsKey(owner), Path: owner + "/" + ghconfig.HostsFile},
 				corev1.KeyToPath{Key: GitHubConfigKey(owner), Path: owner + "/" + ghconfig.ConfigFile})
 		}
-		// The bundle's pairs file in the root, which every launch holding a directory projects.
-		want = append(want, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile})
+		// The bundle's pairs file and the trusted list in the root, which every launch holding a
+		// directory projects.
+		want = append(want, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile},
+			corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile})
 		if gh == nil || gh.SecretName != roleSecretName(l.name, role) || !slices.Equal(gh.Items, want) || gh.DefaultMode == nil || *gh.DefaultMode != 0o440 {
 			t.Errorf("%s's gh volume projects %+v, want %s's %+v, read-only", role, gh, roleSecretName(l.name, role), want)
 		}
@@ -336,7 +350,58 @@ func TestEveryRolesPrivateVolumesMountInItsContainerAlone(t *testing.T) {
 	}
 }
 
+// Every role's gh volume projects its role Secret's trusted list into the bundle's root as
+// prepush-repositories.txt, after renames.txt, at the volume's own mode 0440 and no mode of the
+// item's own, so no file of the volume is more than readable. The roles container mounts each
+// role's volume read-only at the role's gh directory, which role-init binds at GHConfigDir, the
+// list's fixed path being GHConfigDir's prepush-repositories.txt; the controller's pod projects
+// the list the same way and mounts its volume read-only at GHConfigDir itself.
+func TestTheGhVolumeProjectsThePrepushListReadOnly(t *testing.T) {
+	t.Parallel()
+	opts := goldenOptions()
+	opts.PrepushRepositories = []string{"https://github.com/cybermonklabs/legion.git"}
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path := GHConfigDir + "/" + ghconfig.PrepushRepositoriesFile; path != "/var/run/legion/gh/prepush-repositories.txt" {
+		t.Fatalf("the list's fixed path is %s, want /var/run/legion/gh/prepush-repositories.txt", path)
+	}
+	item := corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile}
+	projected := func(t *testing.T, pod corev1.PodSpec, role claim.Role) {
+		t.Helper()
+		var gh *corev1.SecretVolumeSource
+		for _, volume := range pod.Volumes {
+			if volume.Name == roleVolume(ghVolume, role) {
+				gh = volume.Secret
+			}
+		}
+		if gh == nil || len(gh.Items) == 0 || gh.Items[len(gh.Items)-1] != item || gh.DefaultMode == nil || *gh.DefaultMode != 0o440 {
+			t.Fatalf("%s's gh volume projects %+v, want its Secret's %s last, as %s, at the volume's mode 0440", role, gh, item.Key, item.Path)
+		}
+		if at := slices.IndexFunc(gh.Items, func(each corev1.KeyToPath) bool { return each.Key == GitHubPairsKey }); at != len(gh.Items)-2 {
+			t.Errorf("%s's gh volume projects %+v, want the trusted list right after the pairs file", role, gh.Items)
+		}
+	}
+	issue := r.podTemplate(launchOf(t, r, rootSpec(t))).Spec
+	for _, role := range podKindFor(claim.RoleArchitect).roles(r.issueRoles) {
+		projected(t, issue, role)
+		dir := roleDir(role) + "/" + launcher.RoleGHDir
+		if mount := mountHolding(containerNamed(t, issue, workerContainer), dir+"/"+ghconfig.PrepushRepositoriesFile); mount == nil ||
+			mount.Name != roleVolume(ghVolume, role) || mount.MountPath != dir || !mount.ReadOnly {
+			t.Errorf("the roles container mounts %+v over %s's list, want its gh volume read-only at %s", mount, role, dir)
+		}
+	}
+	controller := r.podTemplate(launchOf(t, r, controllerSpec(t))).Spec
+	projected(t, controller, claim.RoleController)
+	if mount := mountHolding(containerNamed(t, controller, string(claim.RoleController)), GHConfigDir+"/"+ghconfig.PrepushRepositoriesFile); mount == nil ||
+		mount.Name != roleVolume(ghVolume, claim.RoleController) || mount.MountPath != GHConfigDir || !mount.ReadOnly {
+		t.Errorf("the controller's container mounts %+v over its list, want its gh volume read-only at %s", mount, GHConfigDir)
+	}
+}
+
 func TestRejectedLauncherHellosDoNotSpendKubernetesRequests(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	accept := g.r.LauncherResolver()
@@ -363,6 +428,7 @@ func TestRejectedLauncherHellosDoNotSpendKubernetesRequests(t *testing.T) {
 // directory. It travels in Files and not in the spec's secrets, which would point a `<NAME>_FILE`
 // variable at it and be refused for its name besides. An Oh My Pi launch carries no such file.
 func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -384,10 +450,11 @@ func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 		t.Fatalf("the MCP document %q: %v", raw, err)
 	}
 	server, named := document.MCPServers[claudelaunch.MCPServer]
+	slot, _ := spec.Claim.Slot()
 	if !named || server.Command != "/usr/local/bin/bun" ||
 		!slices.Equal(server.Args, []string{"/opt/legion/claude-envoy/dist/envoy-channel.js"}) ||
-		server.Env["CLAUDE_PLUGIN_DATA"] != claudeConfigDir(spec.Role)+"/envoy-plugin-data" {
-		t.Errorf("the MCP document is %q, want the image's bun running the claude-envoy server with its data under %s", raw, claudeConfigDir(spec.Role))
+		server.Env["CLAUDE_PLUGIN_DATA"] != claudeConfigDir(slot)+"/envoy-plugin-data" {
+		t.Errorf("the MCP document is %q, want the image's bun running the claude-envoy server with its data under %s", raw, claudeConfigDir(slot))
 	}
 	if got := slices.Index(start.Argv, "--mcp-config"); got < 0 || start.Argv[got+1] != generationDir(spec.Generation)+"/"+claudeMCPFile {
 		t.Errorf("the start command's argv %q does not read the document where the launcher writes it", start.Argv)
@@ -412,6 +479,7 @@ func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 // role, the prompt's size and the frame's, before anything of the pod is touched: a prompt whose
 // frame is MaxFrameBytes to the byte launches, and one byte more is refused.
 func TestAPromptWhoseStartFrameNoLauncherReadsIsRefused(t *testing.T) {
+	t.Parallel()
 	r, err := configure(testOptions())
 	if err != nil {
 		t.Fatal(err)

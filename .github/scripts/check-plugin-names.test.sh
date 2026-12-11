@@ -29,7 +29,6 @@ command -v git > /dev/null || { echo "  FAIL: git is required" >&2; exit 1; }
 
 old_package='@sjawhar/pi-legion-envoy'
 
-# fixture <name>: a clean repository with one tracked file. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -44,7 +43,6 @@ fixture() {
   echo "$root"
 }
 
-# run_check <root>: sets `out` to the combined output and `status` to the exit code.
 run_check() {
   local root=$1
   set +e
@@ -141,7 +139,7 @@ representatives=(
   packages/envoy/CHANGELOG.md
   packages/envoy/.changes/unreleased/INFRA-1-note.yaml
   packages/contracts/src/dispatch-api-search.ts
-  packages/envoy/internal/dispatch/model/model.go
+  packages/envoy/internal/dispatch/displaymodel/search.go
   packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
   packages/daemon/internal/daemon/bootgate.go
   packages/daemon/internal/daemon/probe.mjs

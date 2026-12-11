@@ -22,8 +22,10 @@ import (
 // on the implementer's row, so the first push of every later round moved the issue to testing and
 // started the tester on the old commit. Its handoff record is cleared with its commit when the
 // round starts, so neither reads as the new round's completion; the tester's task then names the
-// round's record, and the commit the implementer reported with it.
+// round's record with the command that reads that version and the one that reads the newest, and
+// the commit the implementer reported with it, which stands whatever a later version names.
 func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
@@ -58,10 +60,9 @@ func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
 	if err := pool.QueryRow(ctx, "select payload->>'task' from outbox where kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'task', '') <> ''").Scan(&task); err != nil {
 		t.Fatalf("read the tester's start task: %v", err)
 	}
-	for _, want := range []string{"Handoff: implement version 2 (dispatch handoff-read --issue LEGION-208 --phase implement --version 2).", "Handoff commit: round-1."} {
-		if !strings.Contains(task, want) {
-			t.Fatalf("tester task %q, want it to carry %q", task, want)
-		}
+	assertNamesTheHandoff(t, task, "LEGION-208", "implement", 2)
+	if want := "Handoff commit: round-1. Where a later version names another head, the head this task names is still round-1."; !strings.Contains(task, want) {
+		t.Fatalf("tester task %q, want it to carry %q", task, want)
 	}
 }
 
@@ -69,6 +70,7 @@ func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
 // (phase.RoleFor), so the route reads a record from that role's completion alone, and the task line
 // names each role's word (handoffWord).
 func TestTheHandoffWriterOfEachPhaseIsTheRoleTheWorkflowStartsOnIt(t *testing.T) {
+	t.Parallel()
 	handoffs := 0
 	for _, p := range phase.All {
 		word, writer, ok := phase.Handoff(p)
@@ -91,6 +93,7 @@ func TestTheHandoffWriterOfEachPhaseIsTheRoleTheWorkflowStartsOnIt(t *testing.T)
 // role the issue has moved on without is the other case, and its completion is recorded instead
 // (engine's leftItsPhase).
 func TestIgnoredCompletionsAreRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		current phase.Phase
@@ -140,6 +143,7 @@ func TestIgnoredCompletionsAreRefused(t *testing.T) {
 // leftItsPhase records no completion while the issue stands there. The control is the same
 // completion with the issue in implementing, a phase the planner has left, where it is recorded.
 func TestArchitectUnchangedByAWorkersCompletionAtAdmitted(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		at       phase.Phase
@@ -154,7 +158,7 @@ func TestArchitectUnchangedByAWorkersCompletionAtAdmitted(t *testing.T) {
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.at, Generation: 1, Status: "in_progress", Rank: "U"})
 			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: 1, ApprovedVersion: new(1)})
 			token := seedPhaseWorker(t, pool, "LEGION-208", claim.RolePlanner, "")
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RolePlanner, Claim: token})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RolePlanner, Claim: token, Entry: 1, EntryTask: "plan this change"})
 
 			result, err := intake.ApplyFact(t.Context(), pool, "api", "planner-late", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
 				Role: claim.RolePlanner, Claim: token, Commit: "late", HandoffRecord: "plan", HandoffVersion: 2},
@@ -190,6 +194,7 @@ func TestArchitectUnchangedByAWorkersCompletionAtAdmitted(t *testing.T) {
 // the request for changes moved the issue to implementing - is refused HANDOFF_NOT_CURRENT_PHASE,
 // and the row keeps the completion that was taken (engine's leftItsPhase).
 func TestAFurtherCompletionOfALeftPhaseWhoseTakenCompletionNamedNoCommitIsRefused(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
 	engine := testEngine(config.DesignGateRootIssues, nil)
@@ -231,6 +236,7 @@ func assertPhase(t *testing.T, pool *pgxpool.Pool, want phase.Phase) {
 // ends the round all the same, and the settlement that follows finds the issue in accepting and
 // moves nothing (dispatch://INFRA-714/spec R1).
 func TestAnApprovalBeforeTheChecksSettleAdvancesWithoutThem(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
@@ -255,6 +261,7 @@ func TestAnApprovalBeforeTheChecksSettleAdvancesWithoutThem(t *testing.T) {
 // phase ended: the completion is refused, whatever commit it reports. A new record is a new
 // handoff even at the commit the role reported before.
 func TestAHandoffMustBeNewSinceTheRolesPreviousPhase(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
@@ -337,6 +344,7 @@ func phaseRowOf(t *testing.T, pool *pgxpool.Pool, role claim.Role) record.PhaseR
 // the approval of head-2 waits on the daemon's read of the merge state for that head and the
 // round ends there rather than at either completion.
 func TestASecondReviewRoundIsNotCompletedByTheFirstRoundsRecord(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
 	engine := testEngine(config.DesignGateRootIssues, nil)
@@ -366,6 +374,7 @@ func TestASecondReviewRoundIsNotCompletedByTheFirstRoundsRecord(t *testing.T) {
 // cleared with the run, and the record it last named is kept, so its next completion must name a
 // new one.
 func TestARerunTesterIsNotCompletedByItsLastRunsRecord(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
 		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
@@ -388,6 +397,7 @@ func TestARerunTesterIsNotCompletedByItsLastRunsRecord(t *testing.T) {
 // is no pull request a tester can test, and the completion records the handoff and leaves the
 // issue where it is, with no worker started and the status unchanged.
 func TestAnImplementerHandoffOnAPullRequestClosedWithoutMergingLeavesTheIssueInImplementing(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
@@ -416,6 +426,7 @@ func TestAnImplementerHandoffOnAPullRequestClosedWithoutMergingLeavesTheIssueInI
 // the merged record, where holding it for an open pull request would stall it on a branch whose
 // pull request can never open again.
 func TestAnImplementerHandoffAfterAMergeInImplementingMovesTheIssueToTesting(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
@@ -437,4 +448,81 @@ func TestAnImplementerHandoffAfterAMergeInImplementingMovesTheIssueToTesting(t *
 		t.Fatalf("handoff refused: %+v", *result.Refusal)
 	}
 	assertPhase(t, pool, phase.Testing)
+}
+
+// Two claims of one issue can hold the tester's role: key a's agent, `…-implementer`, which the
+// tester's row names on its step, and the tester's own claim of an earlier version of the plan. A
+// completion from the tester's own claim is no report of the step: it is refused, unspent, and
+// moves nothing; the row still names key a's agent, unreported, so later starts and messages of
+// the step still reach it. Key a's agent's own completion is not refused for it.
+func TestACompletionFromAClaimThatDoesNotWorkTheStepIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
+	const keyed, own = claim.Token("legion-legion-legion-208-implementer"), claim.Token("legion-legion-legion-208-tester")
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2, Entry: 1})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	report := func(token claim.Token) intake.HandoffComplete {
+		return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: token, Summary: "tested", Verdict: "pass",
+			HandoffRecord: "test-1", HandoffVersion: 1}
+	}
+
+	result, err := intake.ApplyFact(ctx, pool, "api", "own", report(own), engine, admissionStub{})
+	if err != nil || result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_THE_STEPS_WORKER" || !result.Unspent {
+		t.Fatalf("the tester's own completion = %+v (unspent %t), %v; want HANDOFF_NOT_THE_STEPS_WORKER, unspent", result.Refusal, result.Unspent, err)
+	}
+	assertPhase(t, pool, phase.Testing)
+	if row := phaseRowOf(t, pool, claim.RoleTester); row.Claim != keyed || row.Completed() {
+		t.Fatalf("the tester's row = %+v, want it naming %s, unreported", row, keyed)
+	}
+
+	result, err = intake.ApplyFact(ctx, pool, "api", "keyed", report(keyed), engine, admissionStub{})
+	if err != nil || result.Refusal != nil && result.Refusal.Code == "HANDOFF_NOT_THE_STEPS_WORKER" {
+		t.Fatalf("key a's agent's completion = %+v, %v; want it not refused as another claim's", result.Refusal, err)
+	}
+}
+
+// testerCompletes seeds LEGION-208 in testing with the tester's row as row, and answers the
+// completion of the tester's report by token: the shape of a case of the step-worker fence.
+func testerCompletes(t *testing.T, row record.PhaseRow, token claim.Token) intake.Result {
+	t.Helper()
+	pool := migratedPool(t)
+	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
+	seedPhase(t, pool, row)
+	result, err := intake.ApplyFact(context.Background(), pool, "api", "tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
+		Role: claim.RoleTester, Claim: token, Summary: "tested", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1},
+		testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+	if err != nil {
+		t.Fatalf("apply the tester's completion: %v", err)
+	}
+	return result
+}
+
+// A row that names no claim on a step — an issue whose rows the release before wrote, or a row
+// that runs no step of the plan — names no worker, so the completion is judged by its role, as
+// before the fence: the tester's own claim completes testing.
+func TestACompletionOnARowThatNamesNoClaimIsJudgedByItsRole(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]record.PhaseRow{
+		"a step row that names no claim": {Issue: "LEGION-208", Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Entry: 1},
+		"a row that runs no step":        {Issue: "LEGION-208", Role: claim.RoleTester, Claim: "legion-legion-legion-208-implementer"},
+	} {
+		if result := testerCompletes(t, row, "legion-legion-legion-208-tester"); result.Refusal != nil {
+			t.Fatalf("%s: the tester's completion = %+v, want it taken by its role", name, result.Refusal)
+		}
+	}
+}
+
+// The role's own claim, where the row names it on its step, works the step: its completion is
+// not refused.
+func TestTheRolesOwnClaimTheRowNamesCompletesItsStep(t *testing.T) {
+	t.Parallel()
+	const own = claim.Token("legion-legion-legion-208-tester")
+	row := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: own, StepTask: "a", StepPlace: 2, Entry: 1}
+	if result := testerCompletes(t, row, own); result.Refusal != nil {
+		t.Fatalf("the tester's own claim's completion of the step its row names it on = %+v, want it taken", result.Refusal)
+	}
 }

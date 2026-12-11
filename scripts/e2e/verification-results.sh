@@ -12,6 +12,10 @@
 # `pull_request` envelope on `notifications.github.<owner>.<repo>.pr.<number>`, which is the one
 # path Dispatch's delivery intake reads (verification-results.ts beside this script).
 #
+# Dispatch presents packages/dispatch/e2e/fake-listener-account-token as its identity at the fake
+# listener, which checks no bearer, as packages/dispatch/e2e/run-server.sh does: a Dispatch with no
+# identity refuses every send before it calls the listener.
+#
 # Its cases: the run's first result write, which reaches the record route and is refused 400
 # UNKNOWN_CHECK for a check nobody has; a result recorded and read back under its check (A2); a
 # push that moves the pull request's head, after which the earlier result stands at none of the
@@ -28,8 +32,14 @@
 # with no commit named, with a commit every check is compared with instead, and again after an
 # event moves one head; and what decides a pull request's issue, where a branch, a body and a
 # person's link each decide one row and the reconcile re-judges two stored rows of the rule before
-# this build's. Three more cases run the `dispatch` command as a process against the
-# run's server and judge each step by its exit code and what it printed: `dash-refused`, where the
+# this build's.
+#
+# `after-merge-answer` records a pass, a later fail, then a conflicting pass through the real CLI.
+# It checks that the command names the deciding results and commit.
+# `deploy-recorded` records and lists a build as the run's person, then checks its writer.
+#
+# Three more cases run the `dispatch` command as a process against the run's server.
+# They judge each step by its exit code and what it printed: `dash-refused`, where the
 # reported call `dispatch result ... --run - --observed - --negative-control -`, `--run=-`,
 # `--observed -` with `--dry-run`, `dispatch comment --body -`, `dispatch message --body -` and
 # `dispatch issue --title -` each exit 2 with the spec's line for each flag and leave no result,
@@ -94,6 +104,8 @@ evidence=''
 timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
+. "$root/scripts/e2e/lib/run-verdict.sh"
 
 # DISPATCH_BIN is this script's input, read before the sweep below drops every DISPATCH_* variable.
 # VERIFICATION_RESULTS_E2E_DISPATCH_CLI, its other input, is read beside it; the sweep leaves it.
@@ -122,8 +134,10 @@ fake_envoy_pid=''
 fake_github_pid=''
 dispatch_pid=''
 
-# cleanup stops what the run started and exits with rc: the script's own status for EXIT, 128 plus
-# the signal's number for INT and TERM, so an interrupted run never reports success.
+# cleanup stops what the run started and prints the run's last line through lib/run-verdict.sh,
+# which exits with rc: the script's own status for EXIT, 128 plus the signal's number for INT and
+# TERM. PASS needs rc 0 and run_end, the script's last statement, so a run that a HUP ended, whose
+# EXIT trap reads 0, reads FAIL as an interrupted run does. The work directory goes with a pass.
 cleanup() {
   local rc=$1
   trap - EXIT INT TERM
@@ -132,16 +146,16 @@ cleanup() {
   stop_pid "$fake_github_pid"
   stop_pid "$fake_envoy_pid"
   stop_pid "$nats_pid"
-  if [ -z "$work" ]; then
-    echo "verification results e2e: FAIL at $check after $((SECONDS - started))s" >&2
-  elif [ "$rc" -eq 0 ]; then
-    rm -rf "$work"
-    echo "verification results e2e: PASS in $((SECONDS - started))s"
-  else
-    rm -rf "${work:?}/bin" "${work:?}/nats-store"
-    echo "verification results e2e: FAIL at $check after $((SECONDS - started))s (logs: $work)" >&2
+  if [ -n "$work" ]; then
+    if run_passed "$rc"; then
+      rm -rf "$work"
+    else
+      rm -rf "${work:?}/bin" "${work:?}/nats-store"
+    fi
   fi
-  exit "$rc"
+  run_verdict "$rc" \
+    "verification results e2e: PASS in $((SECONDS - started))s" \
+    "verification results e2e: FAIL at $check after $((SECONDS - started))s${work:+ (logs: $work)}"
 }
 trap 'cleanup "$?"' EXIT
 trap 'cleanup 130' INT
@@ -242,7 +256,10 @@ begin dispatch
 agent_token=$(openssl rand -hex 24)
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
 dispatch_url=http://127.0.0.1:$dispatch_port
-start_process dispatch env -i \
+# Its settings are this shell's and reach the server through the environment
+# (start_with_settings), so the database password, the agent token and the throwaway App key are
+# in no process's arguments, which every user of the machine reads while it runs.
+start_with_settings dispatch \
   PATH="$PATH" \
   TMPDIR="$work" \
   HOME=/nonexistent \
@@ -264,9 +281,10 @@ start_process dispatch env -i \
   DISPATCH_TEST_HOOKS=1 \
   DISPATCH_TEST_RECONCILE_AT_START=1 \
   DISPATCH_WEB_DIST="$work/web-dist" \
+  ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
   ENVOY_URL="http://127.0.0.1:$envoy_port" \
   NATS_URLS="$nats_url" \
-  "$dispatch_bin"
+  -- "$dispatch_bin"
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \
   curl -fsS --max-time 2 "$dispatch_url/healthz"
 note "envoy-dispatch on $dispatch_url, NATS on, delivery intake reading $nats_url, delivery reconcile every 2s"
@@ -285,3 +303,4 @@ case "$status" in
   1) fail "a case failed (above)" ;;
   *) fail "the driver stopped before its cases (status $status)" ;;
 esac
+run_end

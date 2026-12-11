@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 const (
@@ -122,10 +123,10 @@ func helperSocket() (sock string, named bool) {
 
 // approveURL is AGENT_SECRETS_APPROVE_URL, Dispatch's origin, without the slashes it ends in (the
 // same cipherclient.WithoutTrailingSlashes every other address here is read by): the base of the
-// machine-login page (/credentials/machine) where `machine login` sends a person to type its code
-// (machine.go). That page is the only thing this setting names: a pending secret request names
-// the page on the secrets broker its own answer carries as approve_url, and reads nothing from
-// here. Empty when unset.
+// machine-login page (/credentials/machine), where `machine login` and `login --approve` send
+// the person to enter the code. A pending secret request instead names the page on the secrets
+// broker that its own answer carries as approve_url, and reads nothing from here. Empty when
+// unset.
 func approveURL() string {
 	return cipherclient.WithoutTrailingSlashes(os.Getenv("AGENT_SECRETS_APPROVE_URL"))
 }
@@ -177,19 +178,20 @@ func exists(path string) bool {
 }
 
 // freshMarker reports whether dir holds a launcher's enrollment.pending younger than
-// pendingMarkerLife.
-func freshMarker(dir string) bool {
+// pendingMarkerLife: its mtime less than that before clk's now.
+func freshMarker(clk clock.Clock, dir string) bool {
 	info, err := os.Stat(filepath.Join(dir, pendingMarker))
-	return err == nil && time.Since(info.ModTime()) < pendingMarkerLife
+	return err == nil && clk.Now().Sub(info.ModTime()) < pendingMarkerLife
 }
 
 // launcherKeyDir reports whether dir is a launcher's key dir, which puts the process that reads
 // it inside a session: dir holds a key.pem with no machine-session marker beside it, or a fresh
-// enrollment.pending while the launcher is still enrolling it. A key.pem with the marker is a
-// machine's own session that a client before #4143 left there, not a launcher's key, so it
-// puts no process inside a session. identity and grant revoke both read the key dir by this rule.
-func launcherKeyDir(dir string) bool {
-	return (exists(filepath.Join(dir, keyFile)) && !exists(filepath.Join(dir, machineSessionMarker))) || freshMarker(dir)
+// enrollment.pending (freshMarker, on clk) while the launcher is still enrolling it. A key.pem
+// with the marker is a machine's own session that an older client left there, not a
+// launcher's key, so it puts no process inside a session. identity and grant revoke both read the
+// key dir by this rule.
+func launcherKeyDir(clk clock.Clock, dir string) bool {
+	return (exists(filepath.Join(dir, keyFile)) && !exists(filepath.Join(dir, machineSessionMarker))) || freshMarker(clk, dir)
 }
 
 // enrollWait is AGENT_SECRETS_ENROLL_WAIT (a Go duration), else defaultEnrollWait. A value that is
@@ -208,17 +210,52 @@ func enrollWait() (time.Duration, error) {
 }
 
 // awaitEnrollment waits, for wait at most, while dir holds a fresh marker and not yet both
-// key.pem and enrollment. It reports whether it gave up with the marker still there.
-func awaitEnrollment(dir string, wait time.Duration) (gaveUp bool) {
-	deadline := time.Now().Add(wait)
-	for freshMarker(dir) && !(exists(filepath.Join(dir, keyFile)) && exists(filepath.Join(dir, enrollmentFile))) {
+// key.pem and enrollment. With a wait above 0 it says on stderr what it waits for before it
+// waits, and again each time that changes (the launcher wrote key.pem and not yet enrollment), so
+// a call held at a box's start says why it is held and how far the launcher got; it names the key
+// dir by its setting (keyDirName), never its path. It says so before it reads its deadline, so a
+// call that gives up has always first said what it waited for, however late a loaded machine
+// runs it; a wait of 0 says nothing. It reports whether it gave up with the marker still there,
+// and then how long it waited, from the moment it set its deadline: a loaded machine's late start
+// of the call is not in it, so a caller that prints it says how long this wait lasted.
+func awaitEnrollment(stderr io.Writer, dir string, wait time.Duration) (waited time.Duration, gaveUp bool) {
+	begin := time.Now()
+	deadline := begin.Add(wait)
+	said := ""
+	for freshMarker(clock.Real(), dir) {
+		missing := missingSessionFiles(dir)
+		if missing == "" {
+			return 0, false
+		}
+		if wait > 0 {
+			switch {
+			case said == "":
+				fmt.Fprintf(stderr, "agent-secrets: the launcher is still enrolling this process (%s holds %s); waiting up to %s for its %s\n",
+					keyDirName(), pendingMarker, wait, missing)
+			case missing != said:
+				fmt.Fprintf(stderr, "agent-secrets: still waiting for the launcher's %s\n", missing)
+			}
+			said = missing
+		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return true
+			return time.Since(begin), true
 		}
 		time.Sleep(min(enrollPollInterval, remaining))
 	}
-	return false
+	return 0, false
+}
+
+// missingSessionFiles names the files of key.pem and enrollment that dir does not hold yet, as
+// "key.pem and enrollment", "key.pem" or "enrollment", and "" when it holds both.
+func missingSessionFiles(dir string) string {
+	var missing []string
+	for _, name := range []string{keyFile, enrollmentFile} {
+		if !exists(filepath.Join(dir, name)) {
+			missing = append(missing, name)
+		}
+	}
+	return strings.Join(missing, " and ")
 }
 
 // helperInstalled reports whether this machine has the helper's user unit, the file
@@ -231,9 +268,10 @@ func helperInstalled() bool {
 
 // cmdIdentity implements "identity": exit 0 when this process has a broker identity, 1 when it
 // does not, without the network and without changing anything. It never prints to stdout, so a
-// caller can put it in front of a command whose stdout is the caller's own (dotfiles'
-// secret-run, legion's envoy scripts), and it never registers anything: `register` from an
-// unregistered process would create a session, and self or whoami would ask the broker.
+// caller can put it in front of a command whose stdout is the caller's own (a wrapper that picks
+// its secrets store by the answer, legion's envoy scripts), and it never registers anything:
+// `register` from an unregistered process would create a session, and self or whoami would ask
+// the broker.
 //
 // A process has an identity when its key dir holds a launcher's key.pem (one with no
 // machine-session marker beside it, which a client before #4143 left for a machine's own
@@ -255,7 +293,10 @@ func helperInstalled() bool {
 // metadata server, and registers nothing: it prints the source it would use on stdout as
 // "<name>: <detail>", then "helper: <socket>" whenever the helper answered and is not that source,
 // and exits 0; with no source, stdout is empty, the chain's refusal is on stderr and it exits 1.
-func cmdIdentity(args []string, stdout, stderr io.Writer) int {
+//
+// clk is the clock identityDeadline runs on and the marker's age is read on: the wall clock
+// (clock.Real, which run passes), and a fake only in its tests (runIdentityCase), which move it.
+func cmdIdentity(clk clock.Clock, args []string, stdout, stderr io.Writer) int {
 	flagArgs, positional := splitArgs(args, nil)
 	flags := newFlagSet("identity", stderr)
 	source := flags.Bool("source", false, "print the source of this process's broker identity a use command would take, asking the broker and the metadata server where it must")
@@ -266,12 +307,12 @@ func cmdIdentity(args []string, stdout, stderr io.Writer) int {
 		return refuseUnexpectedArgument(stderr, "identity")
 	}
 	if *source {
-		return identitySource(stdout, stderr)
+		return identitySource(clk, stdout, stderr)
 	}
-	if launcherKeyDir(keyDir()) {
+	if launcherKeyDir(clk, keyDir()) {
 		return 0
 	}
-	answer := probeHelper()
+	answer := probeHelper(clk)
 	if !answer.there {
 		if _, named := helperSocket(); named || helperInstalled() {
 			fmt.Fprintf(stderr, "agent-secrets: helper unreachable at %s; not an agent session (the socket is absent)\n", answer.sock)
@@ -297,26 +338,27 @@ func cmdIdentity(args []string, stdout, stderr io.Writer) int {
 }
 
 // identitySource is `identity --source`: the source the use command would take this process's
-// identity from, waiting out a launcher's enrollment as the use command does.
-func identitySource(stdout, stderr io.Writer) int {
+// identity from, waiting out a launcher's enrollment as the use command does. The helper's
+// answers it reads beyond the chain's own, the probe and the version, are bounded on clk.
+func identitySource(clk clock.Clock, stdout, stderr io.Writer) int {
 	wait, err := enrollWait()
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets identity: %v\n", err)
 		return exitUsageError
 	}
 	dir := keyDir()
-	awaitEnrollment(dir, wait)
-	name, detail, err := describeSource(dir)
+	awaitEnrollment(stderr, dir, wait)
+	name, detail, err := describeSource(dir, stderr)
 	if err != nil {
 		reportError(stderr, "agent-secrets identity", err)
 		return 1
 	}
 	if name == "helper" {
-		fmt.Fprintf(stdout, "helper: %s%s\n", detail, helperVersionSuffix(detail))
+		fmt.Fprintf(stdout, "helper: %s%s\n", detail, helperVersionSuffix(clk, detail))
 	} else {
 		fmt.Fprintf(stdout, "%s: %s\n", name, detail)
-		if answer := probeHelper(); answer.answered() {
-			fmt.Fprintf(stdout, "helper: %s%s\n", answer.sock, helperVersionSuffix(answer.sock))
+		if answer := probeHelper(clk); answer.answered() {
+			fmt.Fprintf(stdout, "helper: %s%s\n", answer.sock, helperVersionSuffix(clk, answer.sock))
 		}
 	}
 	return 0

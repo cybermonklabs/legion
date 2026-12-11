@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -35,10 +36,6 @@ const (
 	nulRepo    = drainRepo
 	nulNumber  = 12
 	nulHead    = "5d2a9c4e7b1f0a3c6e9b2d5f8a1c4e7b0d3f6a9c"
-	// nulAckBound is how long a test waits for the consumer to acknowledge its one event. A fact
-	// PostgreSQL refuses is nacked and delivered again every NakDelay for as long as the consumer
-	// runs, so the wait ends with the redeliveries counted rather than with the test hanging.
-	nulAckBound = 10 * time.Second
 )
 
 // A review's body is a person's own text, and Envoy carries it as GitHub sent it: a NUL in it
@@ -48,6 +45,7 @@ const (
 // round's decision holds the body with U+FFFD where the NUL was, and the GitHub consumer
 // delivered the event once and acknowledged it.
 func TestAReviewWhoseBodyHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := testpg.ClonePool(t, "legion_intake_nul_test")
 	seedNULIssue(t, pool, phase.Reviewing, "needs_review", claim.RoleReviewer)
@@ -59,7 +57,7 @@ func TestAReviewWhoseBodyHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testi
 	}); err != nil {
 		t.Fatalf("seed the pull request of %s: %v", nulIssue, err)
 	}
-	js, stream, logs := runNULConsumers(t, pool)
+	js, stream, logs, _ := runNULConsumers(t, pool)
 
 	n := strconv.Itoa(nulNumber)
 	// The listener's normalizer marshals the review's fields as strings, so the payload carries
@@ -70,7 +68,7 @@ func TestAReviewWhoseBodyHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testi
 		"review_id": "7012", "submitted_at": "2026-11-19T09:00:00Z", "commit_id": nulHead, "head_sha": nulHead,
 		"body": "looks good\x00 ship it",
 	})
-	sent, err := js.Publish(ctx, review.subject, review.data)
+	sent, err := js.Publish(requestContext(t), review.subject, review.data)
 	if err != nil {
 		t.Fatalf("publish %s: %v", review.subject, err)
 	}
@@ -93,10 +91,11 @@ func TestAReviewWhoseBodyHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testi
 // record's title holds U+FFFD where the NUL was, and the Dispatch consumer delivered the event
 // once and acknowledged it.
 func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := testpg.ClonePool(t, "legion_intake_nul_test")
 	seedNULIssue(t, pool, phase.Implementing, "in_progress", claim.RoleImplementer)
-	js, stream, logs := runNULConsumers(t, pool)
+	js, stream, logs, feed := runNULConsumers(t, pool)
 
 	subject := "notifications.dispatch.issue." + nulProject + "." + nulIssue + ".issue.updated"
 	// Dispatch marshals the event, so its payload carries the NUL as \u0000 and the envelope,
@@ -109,7 +108,8 @@ func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t 
 			"labels": []string{"legion"}, "resolved_repo": nulRepo, "blocked_by": []string{}, "claim": nil,
 		},
 	})
-	sent, err := js.Publish(ctx, subject, drainJSON(map[string]any{
+	feed.Store(nulIssue, 4012, event)
+	sent, err := js.Publish(requestContext(t), subject, drainJSON(map[string]any{
 		"event_id": "dispatch-4012", "source": "dispatch", "source_event_id": "4012", "topic": subject,
 		"dedupe_key": "dispatch-4012", "issued_at": int64(1_795_510_800_000), "payload_summary": nulIssue + " issue updated",
 		"payload": string(event), "trace_id": "dispatch-4012",
@@ -130,10 +130,11 @@ func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t 
 
 // runNULConsumers runs the daemon's durable consumers on a stream of their own with the handlers
 // the daemon runs, applying facts through store.NewPool(pool), the pool every fact of the daemon
-// is written through. The consumer and the handlers log at warn and above into the returned
-// buffer, which is where a refused fact's error, and its SQLSTATE, is to be read. GitHub answers
-// that every reviewer can write to the repository.
-func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jetstream.Stream, *testlog.Buffer) {
+// is written through, and reading each Dispatch fact back from the feed it answers, which a row
+// fills before it publishes its event. The consumer and the handlers log at warn and above into
+// the returned buffer, which is where a refused fact's error, and its SQLSTATE, is to be read.
+// GitHub answers that every reviewer can write to the repository.
+func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jetstream.Stream, *testlog.Buffer, *dispatchtest.Feed) {
 	t.Helper()
 	js := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
@@ -142,10 +143,16 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: nulProject, Repositories: drainRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log)
 	admission := admit.New(records, engine, 10, nulProject, log)
+	feed := &dispatchtest.Feed{}
+	// The window bounds the review's store read (whether its pull request is recorded) and is not
+	// the rows' subject: a fixed one let the machine decide whether a slow read was cut and its
+	// message delivered a second time, which these rows count. It is what is left of the test
+	// binary's deadline less 30 s (testwait.Remaining), so a read however slow is waited out.
 	consumers, err := intake.OpenConsumers(t.Context(), js, store.NewPool(pool), intake.ConsumerSpec{
 		Project: nulProject, Repositories: []ghrepo.Repository{ghrepo.MustParse(nulRepo)},
-		AckWait: 30 * time.Second, NakDelay: time.Second, Logger: log,
-		ReviewPermission: func(context.Context, intake.PullRequestReview) (bool, error) { return true, nil },
+		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log, ReadDispatchEvent: feed.Read,
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the NUL consumers"),
+		ReviewPermission:         func(context.Context, intake.PullRequestReview) (bool, error) { return true, nil },
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -159,36 +166,54 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 			t.Errorf("Run: %v", err)
 		}
 	})
-	return js, stream, logs
+	return js, stream, logs, feed
 }
 
-// acknowledgedOnce waits, at most nulAckBound, for the durable consumer named to acknowledge the
-// message at stream sequence seq, the only one its filter takes here, and fails the test unless it
-// delivered that message once and acknowledged it, with what the consumer logged.
+// acknowledgedOnce waits for the durable consumer named to acknowledge the message at stream
+// sequence seq, the only one its filter takes here, or to deliver it a second time, and fails the
+// test unless it delivered that message once and acknowledged it, with what the consumer logged.
+// A fact PostgreSQL refuses is naked and delivered again every NakDelay for as long as the
+// consumer runs, so the second delivery ends the wait with the redelivery counted, and the wait
+// has no bound of its own but what is left of the test binary's deadline less 30 s
+// (testwait.Remaining): a fixed one let a slow store read fail the row. Its reads of the consumer
+// end there too (requestContext).
 func acknowledgedOnce(t *testing.T, stream jetstream.Stream, consumer string, seq uint64, logs *testlog.Buffer) {
 	t.Helper()
-	item, err := stream.Consumer(t.Context(), consumer)
+	requests := requestContext(t)
+	item, err := stream.Consumer(requests, consumer)
 	if err != nil {
 		t.Fatalf("read the %s consumer: %v", consumer, err)
 	}
+	started := time.Now()
 	var info *jetstream.ConsumerInfo
-	acknowledged := testwait.Holds(testwait.Bounded(t, nulAckBound, time.Second), 50*time.Millisecond, func() bool {
-		info, err = item.Info(t.Context())
-		return err == nil && info.AckFloor.Stream >= seq && info.NumAckPending == 0
+	ended := testwait.Holds(testwait.Remaining(t), 50*time.Millisecond, func() bool {
+		info, err = item.Info(requests)
+		return err == nil && ((info.AckFloor.Stream >= seq && info.NumAckPending == 0) || info.Delivered.Consumer > 1)
 	})
 	if err != nil {
 		t.Fatalf("read the %s consumer's info: %v", consumer, err)
 	}
-	if !acknowledged || info.Delivered.Consumer != 1 || info.AckFloor.Stream != seq {
+	if !ended || info.Delivered.Consumer != 1 || info.AckFloor.Stream != seq {
 		t.Errorf("after %s the %s consumer delivered %d messages and acknowledged through stream sequence %d, want the event at %d delivered once and acknowledged; the consumer logged:\n%s",
-			nulAckBound, consumer, info.Delivered.Consumer, info.AckFloor.Stream, seq, logs.String())
+			time.Since(started).Round(time.Millisecond), consumer, info.Delivered.Consumer, info.AckFloor.Stream, seq, logs.String())
 	}
+}
+
+// requestContext is the context of a row's own JetStream requests: it ends where the row's hang
+// guards end, the test binary's deadline less 30 s (testwait.Remaining), in place of the five
+// seconds nats.go gives a request whose context has no deadline (its defaultAPITimeout), so a NATS
+// server the machine holds is waited out and one that never answers fails the row by name.
+func requestContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
+	t.Cleanup(cancel)
+	return ctx
 }
 
 // seedNULIssue records nulIssue as a root standing in at with the status given, slotted, with its
 // Dispatch mirror row, its tree's lifecycle open under the workflow and the claim of the role
-// working its phase, so the admission pass after each fact finds the tree as a running daemon
-// leaves it (seedRedeliveredIssue says why each row is there).
+// working its phase, so the admission pass after each fact that runs one finds the tree as a
+// running daemon leaves it (seedRedeliveredIssue says why each row is there).
 func seedNULIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status string, role claim.Role) {
 	t.Helper()
 	ctx := context.Background()

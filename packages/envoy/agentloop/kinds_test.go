@@ -7,6 +7,8 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -80,6 +82,54 @@ func TestOpenAIChatWithNoQuerySendsNoQueryString(t *testing.T) {
 	}
 }
 
+// A step carries the model id the provider's response says served it, not the id the request
+// asked for: the stand-in's chunks name gpt-standin while the fixture asks for claude-standin.
+func TestAStepCarriesTheModelTheProviderServed(t *testing.T) {
+	t.Parallel()
+	s := newStandIn(t, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, "The note says plum."))
+	f := newFixture(t, s, OpenAIChat, 1)
+	result, err := Run(context.Background(), f.req)
+	if err != nil || result.Fault != "" {
+		t.Fatalf("result %+v, %v", result, err)
+	}
+	if len(result.Steps) != 1 {
+		t.Fatalf("%d steps, want 1", len(result.Steps))
+	}
+	if got := result.Steps[0].Model; got != "gpt-standin" || got == f.req.Model.ID {
+		t.Errorf("the step's model is %q, want the served gpt-standin and not the requested %q", got, f.req.Model.ID)
+	}
+}
+
+// A step of a call through the model gateway carries the model the gateway's answer names. The
+// stand-in serves, byte for byte, the gateway's own stream for one claude-opus-5-5 call on
+// Anthropic's Messages API, captured from the gateway: the request body
+// {"model":"claude-opus-5-5","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"Reply with the single word OK."}]}
+// in $REQUEST_FILE, the gateway's address in $GATEWAY_URL, and its key in $GATEWAY_KEY, which the
+// secrets broker gave and no command line held:
+//
+//	printf "x-api-key: %s" "$GATEWAY_KEY" | curl -sS -m 120 -H @- -H "anthropic-version: 2023-06-01" \
+//	  -H "content-type: application/json" "$GATEWAY_URL/v1/messages" --data-binary @"$REQUEST_FILE" \
+//	  -o testdata/gateway-claude-opus-5-5-messages.sse
+func TestAStepCarriesTheModelTheGatewayServed(t *testing.T) {
+	t.Parallel()
+	stream, err := os.ReadFile(filepath.Join("testdata", "gateway-claude-opus-5-5-messages.sse"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newStandIn(t, reply{body: stream})
+	f := newFixture(t, s, AnthropicMessages, 1)
+	result, err := Run(context.Background(), f.req)
+	if err != nil || result.Fault != "" {
+		t.Fatalf("result %+v, %v", result, err)
+	}
+	if result.Text != "OK" || len(result.Steps) != 1 {
+		t.Fatalf("the run answered %q in %d steps, want the gateway's OK in 1", result.Text, len(result.Steps))
+	}
+	if got := result.Steps[0].Model; got != "claude-opus-5-5" {
+		t.Errorf("the step's model is %q, want claude-opus-5-5, which the gateway's answer names, and not the requested %q", got, f.req.Model.ID)
+	}
+}
+
 // A model configured for no reasoning at all reaches Chat Completions as the effort that API
 // defines for it, as it does the Responses API: the loop's own "off" is sent as "none".
 func TestOpenAIChatSendsEffortOffAsNone(t *testing.T) {
@@ -101,8 +151,9 @@ func TestOpenAIChatSendsEffortOffAsNone(t *testing.T) {
 
 // An openai-chat run asking for a Final object sends that schema as the Chat Completions API's
 // json_schema response format, rather than the bare json_object the provider falls back to, and
-// outside OpenAI's strict mode, which refuses schemas this package serves. A run that asks for no
-// object sends no response_format at all.
+// in OpenAI's strict mode, so the reply is constrained as it is generated: every Final schema is
+// held to the subset strict mode compiles before the call is made. A run that asks for no object
+// sends no response_format at all.
 func TestOpenAIChatSendsTheFinalSchemaAsAJSONSchemaResponseFormat(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, finalAnswer))
@@ -138,8 +189,8 @@ func TestOpenAIChatSendsTheFinalSchemaAsAJSONSchemaResponseFormat(t *testing.T) 
 	if !sameJSON(t, body.Format.Schema.Schema, []byte(finalSchema)) {
 		t.Errorf("the call's response_format schema is %s, want the request's %s", body.Format.Schema.Schema, finalSchema)
 	}
-	if body.Format.Schema.Strict {
-		t.Errorf("the call's response_format is %s, want strict false: the package checks the reply against the schema itself",
+	if !body.Format.Schema.Strict {
+		t.Errorf("the call's response_format is %s, want strict true: the schema binds the reply as it is generated",
 			responseFormatOf(t, got[0]))
 	}
 
@@ -419,7 +470,7 @@ func TestACallbacksErrorEndsTheRunAndIsReturnedWithTheResultSoFar(t *testing.T) 
 			}
 			var want Usage
 			for _, step := range result.Steps {
-				want = sum(want, step.Usage)
+				want = SumUsage(want, step.Usage)
 			}
 			if result.Usage != want {
 				t.Errorf("the result's usage is %+v, want the finished steps' %+v", result.Usage, want)

@@ -1,4 +1,3 @@
-import { hashKey, type MutationKey } from "@tanstack/react-query";
 import {
   type Ref,
   type RefObject,
@@ -12,44 +11,50 @@ import {
 
 import type { ArtifactOwner } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
-import { SendStoppedError } from "../writes/keyed-write";
-import { textareaValue } from "./block-spans";
 import {
   type AskOptionDraft,
   type Draft,
   replyPrefill,
+  type SeededMention,
   seededDraft,
   submittedAskOptions,
+  withoutOpeningSeeds,
 } from "./composer-draft";
 import {
-  type AcceptedMention,
   type ComposerAnchor,
-  type ComposerKind,
   type DraftIntake,
   hasUnsavedInput,
+  type ReplyListing,
   type ReplyTarget,
 } from "./composer-model";
-import type { HeldSend, HeldSends } from "./held-sends";
+import { WRITTEN_ELSEWHERE_WORDS } from "./composer-words";
+import type { HeldSend } from "./held-sends";
 import {
   type Address,
   addressWords,
+  heldSeeds,
   movedSendNote,
+  offeredBesideComment,
+  readsAs,
   type SentDraft,
   type SentRequest,
   sameAddress,
+  sameAnchor,
 } from "./send-request";
 import {
+  type AwayAddress,
   type AwayDraft,
+  awayAddressOf,
   awayDraftOf,
-  sameAnchor,
   sameReply,
+  sameTarget,
   type UnsentDrafts,
 } from "./unsent-drafts";
 import type { ComposerSend } from "./useComposerSend";
 import type { DraftHomes } from "./useDraftHomes";
 
 /** The address a composer shows, as its props name it: an edit's comment with the body the
- *  edit opened on. */
+ *  edit opened on, and the statement the issue page's box comments on (`OutlineLook.anchor`). */
 interface ShownAddress extends Address {
   readonly edit: { readonly body: string; readonly id: string } | undefined;
 }
@@ -82,72 +87,42 @@ function keptNames({ composerName, inline, standing }: KeptUnder) {
   };
 }
 
-/** The name of the composer that sends under `mutationKey` (`KeptUnder.composerName`): its send's
- *  own name, which is what it keeps the reader's drafts under (`keptNames`). The margin keeps and
- *  reads a compose's drafts under it from outside the composer (`giveWay`, `useMarginSheet`). */
-export function composerNameOf(mutationKey: MutationKey): string {
-  return hashKey(mutationKey);
-}
-
-/**
- * What a margin compose's refusal becomes once a newer compose on its document takes its place,
- * which is the host's move for it and carries nothing. A send the reader stopped may have been
- * delivered, so it is not reduced to a draft: it waits under `aside` unchanged, its mark with it
- * (`HeldSends.setAside`), for the newer compose to offer (`stoppedOfferOf`). Any other refusal
- * goes, its mark with it, and its draft is kept under the compose's name for the words it was
- * written about and in the kind it was written as (`awayDraftOf`), where the compose keeps a draft
- * by address (`keptNames`' `awayName`) and the newer compose offers it (`keptForOtherWords`).
- */
-export function giveWay(
-  refused: HeldSend & { readonly status: "refused" },
-  aside: MutationKey,
-  store: HeldSends,
-  unsent: UnsentDrafts
-): void {
-  if (refused.refusal instanceof SendStoppedError) {
-    store.setAside(refused.mutationKey, aside);
-    return;
-  }
-  unsent.keepAway(composerNameOf(refused.mutationKey), awayDraftOf(refused));
-  store.discard(refused.mutationKey);
-}
-
 /** What Send says while the refusal the composer holds lives at another address than the one it
  *  shows now, since its host moved it (`sameAddress`): where the draft was written for, and the
  *  ways out - back there, where Retry sends it, or Discard. A standing box answers what its host
  *  gives it and no Reply the reader presses (`standing`): an Inbox agent thread's box replies to
  *  the thread's newest message, so one that has come since the refusal moved the box, and no
  *  press brings it back. Nor does one where the host no longer lists the comment or message the
- *  refusal answers (`listsReply`): its Reply is gone with it, so Discard is the way out, and the
- *  draft stays in the field until the reader takes it. */
+ *  refusal answers, or lists it deleted, which takes no reply (`listingOf`): its Reply goes
+ *  nowhere, so Discard is the way out, and the draft stays in the field until the reader takes
+ *  it. */
 function writtenElsewhere(
   held: SentRequest,
   standing: boolean,
-  listsReply: (reply: ReplyTarget) => boolean
+  listingOf: (reply: ReplyTarget) => ReplyListing
 ): string {
   if (held.replyTo !== null) {
-    if (!listsReply(held.replyTo)) {
+    const listing = listingOf(held.replyTo);
+    if (listing !== "standing") {
       return (
-        `This message was written as a reply to a ${held.replyTo.parentKind} that is no longer ` +
-        "listed. Discard it to write here."
+        WRITTEN_ELSEWHERE_WORDS.gone.before[held.replyTo.parentKind] +
+        WRITTEN_ELSEWHERE_WORDS.gone.became[listing] +
+        WRITTEN_ELSEWHERE_WORDS.gone.after
       );
     }
     return standing
       ? "This message was written as a reply to an earlier message, and this box now replies " +
           "to a newer one. Discard it to write a reply here."
-      : "This message was written as a reply. " +
-          "Reply to that message again to send it, or discard it.";
+      : WRITTEN_ELSEWHERE_WORDS.reply;
   }
-  return `This message was written ${addressWords(held, "for")}. Go back to it to send it, or discard it.`;
+  return `${WRITTEN_ELSEWHERE_WORDS.address.before}${addressWords(held, "for")}${WRITTEN_ELSEWHERE_WORDS.address.after}`;
 }
 
 /** Whether an edit whose draft is `draft`, written over the comment's body `base`, waits beside
  *  the comment rather than going in the field, now that the comment reads `body` (`changed`): the
- *  comment changed since the edit was written, and not to what the edit would save. A save sends
- *  the field trimmed, and the field reads each CR LF as LF, so a comment that reads as the edit
- *  would save it leaves nothing to offer. */
+ *  comment changed since the edit was written, and not to what the edit would save (`readsAs`). */
 function changedUnder(draft: SentDraft, base: string | undefined, body: string): boolean {
-  return base !== body && textareaValue(draft.body).trim() !== textareaValue(body).trim();
+  return base !== body && !readsAs(body, draft.body);
 }
 
 /** What the composer's field opens with (`mountDraft`). */
@@ -158,7 +133,6 @@ export interface MountDraft {
   readonly body: string;
   /** An edit that waits beside the newer body the field opens on (`changedUnder`). */
   readonly changed: SentDraft | undefined;
-  readonly mentions: AcceptedMention[];
   readonly replacement: string;
   /** The field took a draft - a held send's, or one kept under the send name or for the
    *  address - which the reply prefill must not replace. */
@@ -172,16 +146,24 @@ export interface MountDraft {
  * wrote here and that was kept for it, since the refusal keeps its own draft for its own address.
  * An edit refused or kept over a body another writer has changed since - one the comment no longer
  * holds, and not into what the edit would save - is not put back in the field, which opens on the
- * newer body, and waits beside it (`changedUnder`, `changed`). A margin compose takes only a draft
+ * newer body, and waits beside it (`changedUnder`, `changed`). So does a save Dispatch refused
+ * because another save, or an index of its blocks, changed the comment after its editor read it
+ * (409 `PRECONDITION_FAILED`), and an edit an older build kept that the comment does not hold
+ * (`waitsBesideComment`), whatever body the page holds yet, unless the comment reads as the edit
+ * would save it: the composer reads the comment again (`MentionComposer`). So does an edit an
+ * older build kept whose read failed or was stopped (`offeredBesideComment`): nothing it holds may
+ * be saved until a read of the comment says whether it was. A margin compose takes only a draft
  * kept for its own words: one kept for other words of the document waits beside it (`offered`).
  */
 export function mountDraft({
   anchor,
   edit,
   held,
+  kind,
   owner,
   replyTo,
   seedMentions,
+  statement,
   unsent,
   ...names
 }: ShownAddress &
@@ -198,17 +180,16 @@ export function mountDraft({
     unsentHere === undefined
       ? awayName === undefined
         ? undefined
-        : unsent.readAway(awayName, replyTo, anchor)
+        : unsent.readAway(awayName, replyTo, anchor, statement)
       : { draft: unsentHere };
   const heldElsewhere =
-    held?.status === "refused" && !sameAddress(held.request, { anchor, edit, owner, replyTo });
-  const seeded = seededDraft(seedMentions, undefined, owner);
+    held?.status === "refused" &&
+    !sameAddress(held.request, { anchor, edit, kind, owner, replyTo, statement });
   const fresh = {
     ask: undefined,
     away: false,
-    body: edit?.body ?? seeded.body,
+    body: edit?.body ?? seededDraft(seedMentions, "", owner),
     changed: undefined,
-    mentions: seeded.mentions,
     replacement: "",
     taken: false,
   };
@@ -216,7 +197,9 @@ export function mountDraft({
     if (
       held.status === "refused" &&
       edit !== undefined &&
-      changedUnder(held.draft.draft, held.request.edit?.base, edit.body)
+      (offeredBesideComment(held.request, held.refusal)
+        ? !readsAs(edit.body, held.draft.draft.body)
+        : changedUnder(held.draft.draft, held.request.edit?.base, edit.body))
     ) {
       return { ...fresh, changed: held.draft.draft };
     }
@@ -225,7 +208,6 @@ export function mountDraft({
       away: false,
       body: held.draft.draft.body,
       changed: undefined,
-      mentions: [...held.draft.draft.mentions],
       replacement: held.draft.draft.replacement,
       taken: true,
     };
@@ -239,7 +221,6 @@ export function mountDraft({
       away: unsentHere === undefined,
       body: kept.draft.body,
       changed: undefined,
-      mentions: [...kept.draft.mentions],
       replacement: kept.draft.replacement,
       taken: true,
     };
@@ -261,13 +242,13 @@ export interface OfferedDraft extends AwayDraft {
   readonly anchor: ComposerAnchor;
   /** Discard my draft: drops it where it is kept. */
   readonly drop: () => void;
-  /** What the offer says of a send the reader stopped: it may have been delivered where it went,
-   *  and taken here it goes as a new message (`movedSendNote`). */
+  /** What the offer says of a send the reader stopped: the comment may have been posted where it
+   *  went, and taken here it goes as a new write (`movedSendNote`). */
   readonly note: string | undefined;
   /** Use my draft, once the field holds the draft: a draft kept by address is kept there no
    *  longer, and a stopped send is carried into the compose at `at`, its words and its kind, as
    *  the reader's own move carries one (`HeldSends.carryInto`), so it says it may have been
-   *  delivered until that compose sends it or the reader discards it (`SendMovedError`). */
+   *  posted until that compose sends it or the reader discards it (`SendMovedError`). */
   readonly take: (at: Pick<SentRequest, "anchor" | "kind">) => void;
 }
 
@@ -305,9 +286,12 @@ export function keptForOtherWords(
     .at(-1);
 }
 
-/** A draft the composer keeps for a reply whose comment or message its host no longer lists
- *  (`ListedReplies`). */
-export type GoneReplyDraft = AwayDraft & { readonly replyTo: ReplyTarget };
+/** A draft the composer keeps for a reply whose comment or message its host no longer lists, or
+ *  lists deleted (`ListedReplies`), with which of the two it is (`listing`). */
+export type GoneReplyDraft = AwayDraft & {
+  readonly listing: Exclude<ReplyListing, "standing">;
+  readonly replyTo: ReplyTarget;
+};
 
 /** What the composer keeps of a draft the field does not send, the edit it offers beside a newer
  *  body, the draft a margin compose offers beside a compose at other words, and the presses for a
@@ -322,8 +306,10 @@ export interface KeptDrafts {
    *  nothing (`"nowhere"`). */
   readonly awayTakes: "here" | "nowhere" | "once empty";
   /** An edit written over a body the comment no longer holds (`changedUnder`): refused or kept
-   *  for the comment while its editor was off the page, or written in the open editor when another
-   *  writer changed the comment under it. It waits beside the newer body the field shows until
+   *  for the comment while its editor was off the page, written in the open editor when another
+   *  writer changed the comment under it, saved and refused by Dispatch because another save
+   *  changed the comment after the editor read it, or kept by an older build and not in the
+   *  comment, or not yet checked (`offerRefused`). It waits beside the body the field shows until
    *  the reader takes it back into the field (`takeChanged`) or drops it (`dropChanged`).
    *  Meanwhile the field is read only and Save refuses, so nothing is saved over a body the reader
    *  has not seen, and nothing they wrote goes with no word. */
@@ -344,9 +330,10 @@ export interface KeptDrafts {
   /** Forgets the unsent copy under the send name: from Send on the held send keeps the draft. */
   readonly forgetUnsent: () => void;
   /** The drafts kept for other replies than the one the composer shows whose comment or message
-   *  its host no longer lists (`ListedReplies`): the Reply a kept line would name is gone with
-   *  it, so the composer draws each itself beside its field (`KeptDraftOffers`), with Discard my
-   *  draft (`dropAway`) and, where `awayTakes` says so, Use it here (`takeAway`). */
+   *  its host no longer lists, or lists deleted (`ListedReplies`): the Reply a kept line would
+   *  name goes nowhere, so the composer draws each itself beside its field (`KeptDraftOffers`),
+   *  with Discard my draft (`dropAway`) and, where `awayTakes` says so, Use it here
+   *  (`takeAway`). */
   readonly goneAway: readonly GoneReplyDraft[];
   /** Writes what the field holds back to the held refusal now, as the debounced write does: the
    *  margin asks for it before it sends a refused compose again itself (`ComposerBridge`). */
@@ -355,7 +342,9 @@ export interface KeptDrafts {
    *  (`keepsNothing`). */
   readonly keepNothing: () => void;
   /** The drafts kept for other addresses than the one the composer shows, each of which the
-   *  composer names with the way back to it: every one but those of `goneAway`. */
+   *  composer names with the way back to it: every one but those of `goneAway`. The issue page's
+   *  box draws a draft kept for a statement its outline no longer draws as an offer instead
+   *  (`MentionComposer`). */
   readonly keptAway: readonly AwayDraft[];
   /** A draft kept for other words of the document than the ones this compose shows: a newer
    *  compose on the document is the host's move for the one before it, which carries nothing,
@@ -370,6 +359,13 @@ export interface KeptDrafts {
    *  draft, and Discard drops it with that. A stopped send, which the composer's host hands it
    *  (`stoppedAside`), is offered first, then the newest draft (`keptForOtherWords`). */
   readonly offered: OfferedDraft | undefined;
+  /** Offers `draft` beside the comment's body, which the field takes (`changed`): an edit's save
+   *  Dispatch refused because another save, or an index of its blocks, changed the comment after
+   *  the editor read it (409 `PRECONDITION_FAILED`), or an edit an older build kept that the
+   *  comment does not hold, which the composer's read of the comment brings up to date, or whose
+   *  read failed or was stopped. An edit that would save what the comment reads offers nothing,
+   *  and goes back in the field. */
+  readonly offerRefused: (draft: SentDraft) => void;
   /** Use it here for a draft kept for another reply (`goneAway`), while `awayTakes` says
    *  `"here"`: puts it in the field, under the channel's own seed as a draft that arrives at this
    *  address takes it, and forgets it where it was kept. From here on it is the draft of the
@@ -399,18 +395,23 @@ const KEEP_DRAFT_MS = 300;
  * refusal back to the held send (`keepDraft`); takes a draft the reader carried here from another
  * composer, and drops the draft for a control its host draws out of the composer's sight
  * (`intake`); offers an edit written over a body the comment no longer holds beside the newer body
- * (`changed`); offers a margin compose's draft kept for other words of the document beside the
- * compose at these (`offered`); and splits the drafts kept for other replies into those it names
- * with the way back (`keptAway`) and those whose comment or message its host no longer lists
+ * (`changed`), as it does one whose save Dispatch refused because another save, or an index of
+ * its blocks, changed the comment after the editor read it (`offerRefused`); offers a margin
+ * compose's draft kept for other words of the document beside the compose at these (`offered`);
+ * and splits the drafts kept for other replies into those it names with the way back
+ * (`keptAway`) and those whose comment or message its host no longer lists, or lists deleted
  * (`goneAway`), which it drops, or takes into the field (`dropAway`, `takeAway`).
  *
  * The composer's own state is handed in as it stands at this render: the field (`field`), the
  * files pasted into it (`homes`), how many times the reader has moved its address with its own
  * controls (`moves`), and its send (`outgoing`). `mountedHeld` is the composer's own mark that
- * the field took a draft the reply prefill must not replace, which an arrival at an address that
+ * the field took a draft the reply prefill must not replace, which an arrival at a reply that
  * keeps one sets again. `replaceDraft` and `replaceAsk` put a draft, and an ask's options and
  * settings, in the fields that edit them, `discard` holds the composer's own Discard, and
- * `listsReply` says which replies the host lists.
+ * `listingOf` says how the host lists each reply. The issue page's box hands in `seeds`, the
+ * mentions it wrote in front of the reply's draft it shows and that have opened that draft at each
+ * of the reader's edits since (`openingSeeds`), which are kept and brought back with that draft
+ * and which the reader's own move takes out of the draft it carries.
  */
 export function useKeptDrafts({
   anchor,
@@ -423,7 +424,7 @@ export function useKeptDrafts({
   inline,
   intake,
   kind,
-  listsReply,
+  listingOf,
   mountedHeld,
   moves,
   outgoing,
@@ -432,7 +433,9 @@ export function useKeptDrafts({
   replaceDraft,
   replyTo,
   seedMentions,
+  seeds,
   standing,
+  statement,
   stoppedAside,
   unsent,
 }: ShownAddress &
@@ -440,7 +443,6 @@ export function useKeptDrafts({
     readonly field: {
       readonly askOptions: readonly AskOptionDraft[];
       readonly body: string;
-      readonly mentions: readonly AcceptedMention[];
       readonly multiple: boolean;
       readonly replacement: string;
       readonly urgency: AskUrgency;
@@ -451,32 +453,48 @@ export function useKeptDrafts({
     readonly homes: DraftHomes;
     readonly initial: MountDraft;
     readonly intake: Ref<DraftIntake> | undefined;
-    readonly kind: ComposerKind;
-    /** Whether the host lists `reply` (`ListedReplies`): a draft kept for a reply it no longer
-     *  lists is drawn itself (`goneAway`), and a refusal held for a reply the composer has left
-     *  goes back to it by its Reply only while it is listed (`writtenElsewhere`). */
-    readonly listsReply: (reply: ReplyTarget) => boolean;
+    /** How the host lists the comment or message `reply` answers (`ListedReplies`): a draft kept
+     *  for a reply it no longer lists, or lists deleted, is drawn itself (`goneAway`), and a
+     *  refusal held for a reply the composer has left goes back to it by its Reply only while it
+     *  stands (`writtenElsewhere`). */
+    readonly listingOf: (reply: ReplyTarget) => ReplyListing;
     readonly mountedHeld: RefObject<boolean>;
     readonly moves: number;
     readonly outgoing: ComposerSend;
     readonly replaceAsk: (ask: SentRequest["ask"]) => void;
     readonly replaceDraft: (draft: Draft) => void;
     readonly seedMentions: readonly { readonly target: string; readonly title: string }[];
+    /** The issue page's box's mentions written in front of the reply's draft the field shows
+     *  (`SentRequest.seeds`), as the box remembers them: those the reader's edits have not yet
+     *  left the draft no longer opening with (`openingSeeds`); undefined for every other
+     *  composer. */
+    readonly seeds?: RefObject<readonly SeededMention[]>;
     /** The send the reader stopped at this compose's document, set aside for it, as its host
      *  offers it (`stoppedOfferOf`), or none. */
     readonly stoppedAside: OfferedDraft | undefined;
     readonly unsent: UnsentDrafts;
   }): KeptDrafts {
-  const { askOptions, body, mentions, multiple, replacement, urgency } = field;
+  const { askOptions, body, multiple, replacement, urgency } = field;
   const { awayName, unsentName } = keptNames({ composerName, inline, standing });
+  // The address a draft is kept for at this render, named once, so every forget and read of a
+  // draft kept here names the same one.
+  const here: AwayAddress = { anchor, replyTo, statement };
   const keptByAddress = unsent.useAway(awayName ?? "");
-  // A draft kept for a reply the host no longer lists has lost the Reply its line names, so it
-  // is drawn itself beside the field (`KeptDraftOffers`), and every other one with its line.
-  const unlisted = (away: AwayDraft): away is GoneReplyDraft =>
-    away.replyTo !== null && !listsReply(away.replyTo);
-  const keptElsewhere = keptByAddress.filter((away) => !sameReply(away.replyTo, replyTo));
-  const goneAway = keptElsewhere.filter(unlisted);
-  const keptAway = keptElsewhere.filter((away) => !unlisted(away));
+  // A draft kept for a reply the host no longer lists, or lists deleted - which takes no reply -
+  // has lost the Reply its line names, so it is drawn itself beside the field (`KeptDraftOffers`),
+  // saying which, and every other one with its line.
+  const goneAway: GoneReplyDraft[] = [];
+  const keptAway: AwayDraft[] = [];
+  for (const away of keptByAddress) {
+    if (sameTarget(away, here)) continue;
+    if (away.replyTo === null) {
+      keptAway.push(away);
+      continue;
+    }
+    const listing = listingOf(away.replyTo);
+    if (listing === "standing") keptAway.push(away);
+    else goneAway.push({ ...away, listing, replyTo: away.replyTo });
+  }
   // Only a composer with an anchor keeps drafts by it, so only a margin compose offers one: the
   // send the reader stopped, set aside for it, first, then the newest draft kept for other words.
   // A kept draft's two presses both forget it where it is kept, since Use my draft has put it in
@@ -498,20 +516,32 @@ export function useKeptDrafts({
    *  composer in the same press draws no commit in between, and the unmount must not keep the
    *  draft the last commit showed. */
   const keepsNothing = useRef(false);
+  /** The box's mentions written in front of the reply's draft the field shows, which a draft kept
+   *  for that reply keeps (`AwayDraft.seeds`), and a keep over its refusal writes into its send
+   *  (`HeldDraft.seeds`); none for every other composer, and none where the box holds none. Read
+   *  as the draft is kept, not at the render: the reader's own move lets them go with no render
+   *  after it where it takes nothing out of the draft. */
+  const seedsField = () =>
+    seeds === undefined || seeds.current.length === 0 ? {} : { seeds: seeds.current };
   // What the reader wrote over a refusal goes back to the held send (`keep`, which a send still
   // out ignores), so the composer that mounts next shows it - and so a reload does: a refusal's
   // draft is the only copy of that message, and the entry it is kept in is what survives the
-  // page (`write-storage.ts`). It is written as this composer unmounts, a short wait after each
-  // keystroke, and as the page goes, which no unmount follows. A refusal the host has moved the
+  // page (`write-storage.ts`). It is written as this composer unmounts, a short wait after it
+  // mounts and after each keystroke, and as the page goes, which no unmount follows. A composer
+  // that mounts over a refusal so keeps the very draft the send holds, and a keep of what the
+  // send holds already writes nothing (`holdsAlready`). A refusal the host has moved the
   // composer off (`elsewhere`) keeps the draft it was written with: what is typed over it there
   // is for that other address. So does an edit's refusal while it waits beside a newer body
   // (`changed`): the field shows that body, not the reader's edit.
+  // The issue page's box keeps its mentions with the draft as it holds them then (`seedsField`),
+  // so a box that mounts again over the send takes out none the reader's edits let go of.
   const keepDraft = useRef(() => {});
   keepDraft.current = () => {
     if (elsewhere !== undefined || changed !== undefined) return;
     outgoing.keep({
       ask: { multiple, options: submittedAskOptions(askOptions), urgency },
-      draft: { body, mentions, replacement },
+      draft: { body, replacement },
+      ...seedsField(),
     });
   };
   useEffect(() => () => keepDraft.current(), []);
@@ -519,7 +549,7 @@ export function useKeptDrafts({
   useEffect(() => {
     const write = window.setTimeout(() => keepDraft.current(), KEEP_DRAFT_MS);
     return () => window.clearTimeout(write);
-  }, [askOptions, body, mentions, multiple, replacement, urgency]);
+  }, [askOptions, body, multiple, replacement, urgency]);
   useEffect(() => {
     const keepNow = () => keepDraft.current();
     window.addEventListener("pagehide", keepNow);
@@ -532,14 +562,12 @@ export function useKeptDrafts({
   const heldRefusal = outgoing.held?.status === "refused" ? outgoing.held : undefined;
   const refusedElsewhere =
     heldRefusal !== undefined &&
-    !sameAddress(heldRefusal.request, { anchor, edit, owner, replyTo });
+    !sameAddress(heldRefusal.request, { anchor, edit, kind, owner, replyTo, statement });
   /** What the field holds at this address before the reader writes anything: the comment an edit
    *  opens with, a reply's prefill, or what the channel seeds. */
   const freshBody =
     edit?.body ??
-    (replyTo === null
-      ? seededDraft(seedMentions, undefined, owner).body
-      : replyPrefill(replyTo).body);
+    (replyTo === null ? seededDraft(seedMentions, "", owner) : replyPrefill(replyTo).body);
   /** Whether the field holds words the reader wrote for the address whose untouched field reads
    *  `fresh`: more than that, and other than a held refusal's own draft, which its held send
    *  keeps. Only such a draft is kept for an address the composer leaves. */
@@ -553,7 +581,7 @@ export function useKeptDrafts({
   // on as a message that answers none. It never writes over a draft or a send of the field's own,
   // and waits until the field holds neither.
   const awayTakes =
-    replyTo !== null || edit !== undefined
+    replyTo !== null || statement !== undefined || edit !== undefined
       ? "nowhere"
       : holdsSend || wroteOver(freshBody)
         ? "once empty"
@@ -567,7 +595,10 @@ export function useKeptDrafts({
     if (
       holdsSend ||
       hasUnsavedInput(body, replacement, askOptions) ||
-      !sameAddress({ anchor, edit, owner, replyTo }, { ...to, anchor: undefined, edit: undefined })
+      !sameAddress(
+        { anchor, edit, kind, owner, replyTo, statement },
+        { ...to, anchor: undefined, edit: undefined, kind }
+      )
     ) {
       return false;
     }
@@ -586,41 +617,46 @@ export function useKeptDrafts({
   // the page (`awayName`): its host took the composer away - the issue the reader left, the Agents
   // page, the margin's document, a newer compose on that document, a comment's card - and the
   // composer drawn at this address next shows it. A margin compose's draft is kept for the words
-  // it was written about (`AwayDraft.anchor`), with the kind it was written as. An edit is kept
-  // with the comment's body the field started from, so it comes back only over that body. A draft
-  // a held send keeps at its own address is that send's, one the reader's Cancel reply handed to
-  // the host is wherever the host put it, and an edit waiting beside a newer body stays kept as it
-  // was until the reader takes it back or drops it. It answers whether it kept a draft.
+  // it was written about (`AwayDraft.anchor`), with the kind it was written as, and the issue
+  // page's box's for the statement it is on (`AwayDraft.statement`). An edit is kept with the
+  // comment's body the field started from, so it comes back only over that body. A draft a held
+  // send keeps at its own address is that send's, one the reader's Cancel reply handed to the host
+  // is wherever the host put it, and an edit waiting beside a newer body stays kept as it was
+  // until the reader takes it back or drops it. It answers whether it kept a draft.
+  //
+  // An empty field forgets nothing, here or as the host moves the composer on (below): the
+  // composer took any draft kept at an address as it arrived, and `takeBack` undoes its own keep,
+  // so a draft kept there is another composer's. A margin compose that a newer one at the same
+  // quote replaced (a closed issue's document) keeps its text here as it unmounts, after the newer
+  // one opened empty.
   const keepAway = useRef((): boolean => false);
   keepAway.current = () => {
     if (
       awayName === undefined ||
       keepsNothing.current ||
       changed !== undefined ||
-      (holdsSend && !refusedElsewhere)
+      (holdsSend && !refusedElsewhere) ||
+      !wroteOver(freshBody)
     ) {
       return false;
     }
-    const kept = wroteOver(freshBody);
-    if (kept) {
-      unsent.keepAway(awayName, {
-        anchor,
-        ask: { multiple, options: submittedAskOptions(askOptions), urgency },
-        base: edit?.body,
-        draft: { body, mentions, replacement },
-        kind,
-        owner,
-        replyTo,
-      });
-    } else {
-      unsent.forgetAway(awayName, { anchor, replyTo });
-    }
-    return kept;
+    unsent.keepAway(awayName, {
+      anchor,
+      ask: { multiple, options: submittedAskOptions(askOptions), urgency },
+      base: edit?.body,
+      draft: { body, replacement },
+      kind,
+      owner,
+      replyTo,
+      ...seedsField(),
+      statement,
+    });
+    return true;
   };
   useEffect(() => () => void keepAway.current(), []);
   const takeBack = useRef(() => {});
   takeBack.current = () => {
-    if (awayName !== undefined) unsent.forgetAway(awayName, { anchor, replyTo });
+    if (awayName !== undefined) unsent.forgetAway(awayName, here);
   };
   // A reload, and the tab's closing, end the page with no unmount, so the draft is kept for its
   // address as the page goes too (`pagehide`), which the tab's storage holds over a reload
@@ -660,7 +696,7 @@ export function useKeptDrafts({
     if (editBody === undefined || editedFrom.current === editBody) return;
     const writtenOver = editedFrom.current;
     editedFrom.current = editBody;
-    const written = { body, mentions, replacement };
+    const written = { body, replacement };
     if (
       changed === undefined &&
       !(holdsSend && heldRefusal === undefined) &&
@@ -675,11 +711,12 @@ export function useKeptDrafts({
           draft: written,
           owner,
           replyTo,
+          statement,
         });
       }
       setChanged(written);
     }
-    replaceDraft({ body: editBody, mentions: [] });
+    replaceDraft({ body: editBody });
   }, [editBody]);
   // The unsent draft is written under its send name while no send of its own holds the draft, and
   // while the host has the composer away from a refusal's address (`refusedElsewhere`): what the
@@ -690,8 +727,8 @@ export function useKeptDrafts({
   const keepsUnsent = wroteOver("");
   useEffect(() => {
     if (unsentName === undefined || (holdsSend && !refusedElsewhere)) return;
-    unsent.write(unsentName, keepsUnsent ? { body, mentions, replacement } : undefined);
-  }, [body, holdsSend, keepsUnsent, mentions, refusedElsewhere, replacement, unsent, unsentName]);
+    unsent.write(unsentName, keepsUnsent ? { body, replacement } : undefined);
+  }, [body, holdsSend, keepsUnsent, refusedElsewhere, replacement, unsent, unsentName]);
   // A refusal lives at the address its send went to, or the one the reader has carried it to
   // since (`sameAddress`; the own moves below). A host can move the composer to another while it
   // holds one - another row or thread, a Reply on a message - and from there neither Send nor
@@ -699,7 +736,7 @@ export function useKeptDrafts({
   // it. The store refuses such a press too (`HeldSends.send`), whichever render made it.
   const elsewhere =
     heldRefusal !== undefined && refusedElsewhere
-      ? writtenElsewhere(heldRefusal.request, standing, listsReply)
+      ? writtenElsewhere(heldRefusal.request, standing, listingOf)
       : undefined;
   // The reader's own moves of the composer's address - Cancel reply, and a control its host
   // draws for it (`ownMoves`) - take the draft with them, and what it holds: its refusal
@@ -711,15 +748,27 @@ export function useKeptDrafts({
   // `pastedElsewhere`). Only what lives where the composer was goes along, so a move away from an
   // address the host took the composer to leaves the draft where it was written.
   //
-  // Each reply is an address of its own for what the field holds. A host's move to another reply
-  // keeps the field's draft for the one it leaves - in its refusal, where it lives there, else
-  // under the send name for that reply (`awayName`), which the composer says (`keptAwayLine`) -
-  // and puts in the field what the reply it arrives at keeps: its refusal's draft, a draft kept
-  // for it, the refusal the host moved it off, or else what a new reply starts with. The
-  // reader's own move onto a reply that keeps a draft of its own - Cancel reply back to a
-  // message kept for the issue, or to a refusal's own address - carries nothing either, as the
-  // phone thread composer's Cancel reply carries nothing over the docked composer's own draft:
-  // nothing is written over, and each draft stays where it was written.
+  // Each reply is an address of its own for what the field holds, and so is each statement the
+  // issue page's box comments on (`statement`). A host's move to another reply keeps the field's
+  // draft for the one it leaves - in its refusal, where it lives there, else under the send name
+  // for that reply (`awayName`), which the composer says (`keptAwayLine`) - and puts in the field
+  // what the reply it arrives at keeps: its refusal's draft, a draft kept for it, the refusal the
+  // host moved it off, or else what a new reply starts with. The reader's own move onto a reply
+  // that keeps a draft of its own - Cancel reply back to a message kept for the issue, or to a
+  // refusal's own address - carries nothing either, as the phone thread composer's Cancel reply
+  // carries nothing over the docked composer's own draft: nothing is written over, and each draft
+  // stays where it was written. The issue page's box's own end of a reply or a statement is such a
+  // move (`OutlineLook.end`): it carries the refusal to the issue, off the target, unless the issue
+  // keeps a draft of the reader's own, where the refusal stays with its target.
+  //
+  // The box's mentions written in front of a reply's draft (`seeds`) go and come with that draft:
+  // kept with it for the reply, back with it when the box is back there, and taken out of the
+  // draft the reader's own move carries, where they still open it as written
+  // (`withoutOpeningSeeds`), so a comment on the issue reaches no party only that reply named. A
+  // mention the reader's own edit left the draft no longer opening with is the box's no more
+  // (`openingSeeds`): neither the draft kept for the reply nor its send - made after that edit,
+  // or refused and written over (`keepDraft`) - keeps it, so a link the reader wrote stays, even
+  // one written at the front exactly as it was.
   const shown = useRef<
     | {
         readonly address: Address;
@@ -731,7 +780,7 @@ export function useKeptDrafts({
     | undefined
   >(undefined);
   useLayoutEffect(() => {
-    const address: Address = { anchor, edit, owner, replyTo };
+    const address: Address = { anchor, edit, kind, owner, replyTo, statement };
     const before = shown.current;
     shown.current = { address, fresh: freshBody, moves, uploadOwner: homes.uploadOwner };
     // A commit that still draws this composer after the reader's Cancel reply or Discard: the
@@ -740,7 +789,7 @@ export function useKeptDrafts({
     if (before === undefined) {
       // The field took the draft kept for this address, which is kept there no longer.
       if (initial.away && awayName !== undefined) {
-        unsent.forgetAway(awayName, { anchor, replyTo });
+        unsent.forgetAway(awayName, here);
       }
       return;
     }
@@ -752,62 +801,75 @@ export function useKeptDrafts({
     // re-address the same compose. A newer compose on the document is a composer of its own
     // (`MarginSheet` keys the margin's composer by its compose), whose draft stays kept for its
     // own words.
-    const replyMoved = !sameReply(before.address.replyTo, replyTo);
+    const targetMoved = !sameTarget(before.address, here);
     const sendOut = holdsSend && heldRefusal === undefined;
     const kept =
-      replyMoved && awayName !== undefined && !sendOut
-        ? unsent.readAway(awayName, replyTo, anchor)
+      targetMoved && awayName !== undefined && !sendOut
+        ? unsent.readAway(awayName, replyTo, anchor, statement)
         : undefined;
-    const arrivesAtOwn = replyMoved && !sendOut && (refusalAt(address) || kept !== undefined);
+    const arrivesAtOwn = targetMoved && !sendOut && (refusalAt(address) || kept !== undefined);
     if (before.moves !== moves && !arrivesAtOwn) {
-      outgoing.carry(before.address, { owner, replyTo });
+      outgoing.carry(before.address, { owner, replyTo, statement });
       homes.carry(before.uploadOwner);
+      if (seeds !== undefined) {
+        const carried = withoutOpeningSeeds(body, seeds.current);
+        seeds.current = [];
+        if (carried !== body) replaceDraft({ body: carried, replacement });
+      }
       return;
     }
-    if (!replyMoved || sendOut) return;
-    const leaving = { body, mentions, replacement };
+    if (!targetMoved || sendOut) return;
+    const leaving = { body, replacement };
     const ask = { multiple, options: submittedAskOptions(askOptions), urgency };
-    if (refusalAt(before.address)) {
-      // Written now, since the debounced write reads the address the composer shows by then.
-      outgoing.keep({ ask, draft: leaving });
-    } else if (awayName !== undefined) {
-      if (wroteOver(before.fresh)) {
-        unsent.keepAway(awayName, {
-          anchor: before.address.anchor,
-          ask,
-          draft: leaving,
-          kind,
-          owner: before.address.owner,
-          replyTo: before.address.replyTo,
-        });
-      } else {
-        unsent.forgetAway(awayName, before.address);
-      }
+    const offRefusal = refusalAt(before.address);
+    if (offRefusal) {
+      // Written now, since the debounced write reads the address the composer shows by then, and
+      // with the mentions of the address it leaves, which the box holds until it arrives.
+      outgoing.keep({ ask, draft: leaving, ...seedsField() });
+    } else if (awayName !== undefined && wroteOver(before.fresh)) {
+      unsent.keepAway(awayName, {
+        anchor: before.address.anchor,
+        ask,
+        draft: leaving,
+        kind,
+        owner: before.address.owner,
+        replyTo: before.address.replyTo,
+        ...seedsField(),
+        statement: before.address.statement,
+      });
     }
     if (awayName === undefined) return;
-    if (kept !== undefined) unsent.forgetAway(awayName, { anchor, replyTo });
-    const next = refusalAt(address)
+    if (kept !== undefined) unsent.forgetAway(awayName, here);
+    // Leaving the refusal's address, the field holds its draft as the reader left it, which the
+    // held send has only from the write above on.
+    const refusalHere = refusalAt(address);
+    const next = refusalHere
       ? heldRefusal?.draft.draft
       : (kept?.draft ??
-        heldRefusal?.draft.draft ??
-        (replyTo === null ? seededDraft(seedMentions, undefined, owner) : undefined));
+        (offRefusal ? leaving : heldRefusal?.draft.draft) ??
+        (replyTo === null ? { body: seededDraft(seedMentions, "", owner) } : undefined));
+    if (seeds !== undefined) {
+      seeds.current = refusalHere ? heldSeeds(heldRefusal?.request) : (kept?.seeds ?? []);
+    }
     // Arriving at a reply that keeps nothing, with no refusal held, is a new reply: the prefill
     // fills the field.
     if (next === undefined) return;
     replaceDraft(next);
-    mountedHeld.current = true;
+    // Only a reply's prefill reads the mark, as the reply changes, so an arrival at no reply -
+    // the issue, or a statement of the box's - leaves it unset.
+    if (replyTo !== null) mountedHeld.current = true;
   });
   return {
     awayTakes,
     changed,
     dropAway: (away) => {
       if (awayName !== undefined) {
-        unsent.forgetAway(awayName, { anchor: away.anchor, replyTo: away.replyTo });
+        unsent.forgetAway(awayName, awayAddressOf(away));
       }
     },
     dropChanged: () => {
       if (changed !== undefined && awayName !== undefined) {
-        unsent.forgetAway(awayName, { anchor, replyTo });
+        unsent.forgetAway(awayName, here);
       }
       setChanged(undefined);
     },
@@ -823,19 +885,29 @@ export function useKeptDrafts({
     },
     keptAway,
     offered,
+    offerRefused: (draft) => {
+      if (edit === undefined || readsAs(edit.body, draft.body)) {
+        replaceDraft(draft);
+        return;
+      }
+      // The refused send keeps the edit, as it keeps any refusal's draft, and the field shows the
+      // comment as the page has it until its read of the comment brings the newer body.
+      setChanged(draft);
+      replaceDraft({ body: edit.body });
+    },
     takeAway: (away) => {
       if (awayTakes !== "here" || awayName === undefined) return;
       replaceDraft({
-        ...seededDraft(seedMentions, away.draft, owner),
+        body: seededDraft(seedMentions, away.draft.body, owner),
         replacement: away.draft.replacement,
       });
-      unsent.forgetAway(awayName, { anchor: away.anchor, replyTo: away.replyTo });
+      unsent.forgetAway(awayName, awayAddressOf(away));
     },
     takeChanged: () => {
       if (changed === undefined) return;
       replaceDraft(changed);
       setChanged(undefined);
-      if (awayName !== undefined) unsent.forgetAway(awayName, { anchor, replyTo });
+      if (awayName !== undefined) unsent.forgetAway(awayName, here);
     },
     takeOffered: () => {
       if (offered === undefined || anchor === undefined) return;

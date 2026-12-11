@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -73,6 +72,7 @@ const (
 //     MEMBER_KIND_UNCHECKABLE with nothing written and nothing released; once Dispatch answers,
 //     the same release and the same enrollment go through (the control).
 func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.DatabaseURL(t)
 	cluster := oidctest.New(t)
 	uiToken := accountToken(t, cluster, cluster.PublishKey(t, "cluster-key"), apiAccount)
@@ -82,10 +82,11 @@ func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 		unaskedMember: projectaccess.MemberFull,
 	})
 	env := restrictedMemberEnv(t, databaseURL, cluster)
-	binary := buildBroker(t)
-	unchecked := startBroker(t, brokerOptions{Binary: binary, Env: env})
+	unchecked := startBroker(t, brokerOptions{Binary: buildBroker(t), Env: env})
 	unchecked.AwaitRecord(t, "project access check", map[string]any{"state": "off"})
-	checked := startBroker(t, brokerOptions{Binary: binary, Env: append(slices.Clone(env), projectAccessSettings(t, dispatch)...)})
+	checkedEnv := append(slices.Clone(env), projectAccessSettings(t, dispatch)...)
+	checkedEnv = append(checkedEnv, "BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms")
+	checked := startBroker(t, brokerOptions{Binary: buildBrokerWithTestTimeUnit(t), Env: checkedEnv})
 	checked.AwaitRecord(t, "project access check", map[string]any{"state": "on"})
 	before := restrictedMemberClient(t, unchecked.Addr, uiToken)
 	after := restrictedMemberClient(t, checked.Addr, uiToken)
@@ -176,13 +177,13 @@ func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 
 		// The control: once Dispatch answers, the same release and the same enrollment go
 		// through, so each refusal above was the outage's and nothing else's. The broker keeps a
-		// person's failed read 2 s before it asks Dispatch again, so the release is asked until
-		// it is no longer refused 503; the minute bounds a broker that never asks again, and can
-		// only fail the test.
+		// person's failed read for its failure window (50 ms here via
+		// BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL; 2 s in production) before it asks Dispatch
+		// again, so the release is asked until it is no longer refused 503.
 		dispatch.SetDown(false)
-		testwait.WithinPolling(t, time.Minute, 250*time.Millisecond, "the release of "+unaskedMember+"'s grant to stop being refused 503 once Dispatch answers", func() bool {
+		testwait.Until(t, "the release of "+unaskedMember+"'s grant to stop being refused 503 once Dispatch answers", func() (int, bool) {
 			status, _ := after.Session(t, sessionKey, enrollment, http.MethodPost, "/v1/grants/"+grant+"/values", nil)
-			return status != http.StatusServiceUnavailable
+			return status, status != http.StatusServiceUnavailable
 		})
 		if got := after.GrantValues(t, sessionKey, enrollment, grant)[sharedSecret]; got != sharedSecretValue {
 			t.Fatalf("%s's session was released %s = %q once Dispatch answered, want %q", unaskedMember, sharedSecret, got, sharedSecretValue)
@@ -198,7 +199,7 @@ func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 // issuer of the account the routes Dispatch's server calls take (BROKER_API_ACCOUNTS).
 func restrictedMemberEnv(t *testing.T, databaseURL string, cluster *oidctest.Issuer) []string {
 	t.Helper()
-	secretsFile := filepath.Join(t.TempDir(), "fake-secrets.json")
+	secretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
 	content := `{"secrets": [` + fakeSecret(testSecretsPrefix+"shared-secret", policy.OwnerShared, sharedSecretValue) + `]}`
 	if err := os.WriteFile(secretsFile, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
@@ -208,11 +209,11 @@ func restrictedMemberEnv(t *testing.T, databaseURL string, cluster *oidctest.Iss
 		"BROKER_DATABASE_URL=" + databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=" + restrictedPublicURL,
-		"BROKER_FAKE_SECRETS_FILE=" + secretsFile,
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + secretsFile,
 		"BROKER_K8S_OIDC_ISSUER=" + cluster.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + enrolmentAudience,
 		"BROKER_API_ACCOUNTS=dispatch=" + apiAccount,
-		"BROKER_DRAIN_SECONDS=0",
 	}
 }
 

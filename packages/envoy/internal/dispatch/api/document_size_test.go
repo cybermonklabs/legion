@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // renderWatch is a document service that records, while watching, every read that renders a
@@ -81,12 +83,13 @@ func requireSize(t *testing.T, read string, version model.Version, want int) {
 // history: the document service saw no render, and a load failure armed before the reads is still
 // waiting for the first read that loads the document.
 func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testing.T) {
+	t.Parallel()
 	var broken *invalidLoadOnceStore
 	watch := &renderWatch{}
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
 		service := docs.New(docs.Deps{Store: database, Persistence: broken, Settle: time.Hour})
-		t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 		watch.API = service
 		return watch
 	})
@@ -188,6 +191,7 @@ func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testi
 // version and its artifact.version event, and the cited document's versions on an issue's
 // reference closure and on a document's outgoing references.
 func TestEveryVersionAWriteOrAReferenceReadAnswersCarriesItsStoredSize(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	const cited = "Spec.\n"
 	target := createInteractionIssue(t, handler, "TEST", "Transport decision", cited)

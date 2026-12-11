@@ -30,6 +30,8 @@ import (
 //
 // The other two freeze a keyed client for 15 s, as a client whose event loop blocks, and then let
 // it go on.
+//
+// Each of the four builds a rig of its own (newCalloutRig), so the four run beside each other.
 
 const (
 	// calloutQueue is the queue group both replicas answer authorization requests in.
@@ -59,13 +61,12 @@ const (
 // where http.Get would block the row until the package's -timeout.
 var monitorHTTP = &http.Client{Timeout: 2 * time.Second}
 
-// startHubOn runs the hub's image with rig's authorization rendered without its callout, with its
-// monitoring port open, then reconfigures it on config (calloutRig.reconfigure). It returns the
-// client URL and the monitoring endpoint.
-func startHubOn(t *testing.T, rig *calloutRig, config string) (uri, monitor string) {
+// startHubOn runs the hub's image on config with its monitoring port open, on config itself
+// rather than on a configuration a probe could read and then again on config (calloutRig.startOn
+// says why). It returns the client URL and the monitoring endpoint.
+func startHubOn(t *testing.T, config string) (uri, monitor string) {
 	t.Helper()
-	ctr, _ := testnats.StartImageConfig(t, testnats.HubImage, rig.render(t, false), []string{"-js", "-m", "8222"}, false)
-	uri = rig.reconfigure(t, ctr, config)
+	ctr, uri := testnats.StartImageReady(t, testnats.HubImage, config, []string{"-js", "-m", "8222"})
 	monitor, err := ctr.PortEndpoint(context.Background(), "8222/tcp", "http")
 	require.NoError(t, err)
 	return uri, monitor
@@ -81,19 +82,15 @@ type hangOutcome struct {
 // hangAReplica runs the hub's image on config, rig's authorization rendered, starts replicas A
 // (through a testnats.Proxy) and B in the callout's queue group as rig's service user, freezes A
 // for good, waits up to hungReplicaDeadline for the server to close A, and then connects
-// clientsAfterTheHang clients presenting the admitted token, one at a time.
+// clientsAfterTheHang clients presenting the admitted token, one at a time. Before it returns it
+// waits for an answer counted for each client the server admitted (calloutRig.answer). The
+// answering cleanup keeps the service connection open until each held callback has returned.
 func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 	t.Helper()
-	uri, monitor := startHubOn(t, rig, config)
-	replica := func(server, name string) {
-		conn := connectWhenUp(t, server, rig.serviceSeed, natsgo.Name(name))
-		_, err := conn.QueueSubscribe("$SYS.REQ.USER.AUTH", calloutQueue, func(m *natsgo.Msg) { rig.answer(t, m) })
-		require.NoError(t, err)
-		require.NoError(t, conn.Flush())
-	}
-	replica(uri, "example-replica-b")
+	uri, monitor := startHubOn(t, config)
+	rig.connectService(t, uri, calloutQueue, 0, natsgo.Name("example-replica-b"))
 	proxy := testnats.StartProxy(t, uri)
-	replica(proxy.URL(), replicaA)
+	rig.connectService(t, proxy.URL(), calloutQueue, 0, natsgo.Name(replicaA))
 	_, listed := connection(t, monitor, "open", replicaA)
 	require.True(t, listed, "the server does not list replica A before the hang")
 
@@ -101,6 +98,7 @@ func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 	hung := time.Now()
 	outcome := hangOutcome{stillConnected: true}
 	for outcome.stillConnected && time.Since(hung) < hungReplicaDeadline {
+		// A wait for an outside server: nats-server's own ping timer in its container, whose 81 s bound is the test's subject.
 		time.Sleep(250 * time.Millisecond)
 		_, outcome.stillConnected = connection(t, monitor, "open", replicaA)
 	}
@@ -110,6 +108,8 @@ func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 		reason, _ := connection(t, monitor, "closed", replicaA)
 		t.Logf("the server had closed %s %s after the hang, as %q", replicaA, time.Since(hung).Round(100*time.Millisecond), reason)
 	}
+	before := rig.requests.Load()
+	admitted := int64(0)
 	for i := range clientsAfterTheHang {
 		start := time.Now()
 		conn, err := testnats.ConnectSeed(t, uri, "", natsgo.Token(sessionToken), natsgo.Timeout(5*time.Second))
@@ -118,8 +118,10 @@ func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 			outcome.refused = append(outcome.refused, err)
 			continue
 		}
+		admitted++
 		conn.Close()
 	}
+	rig.awaitAnswers(t, before+admitted, "replica B answered each client the server admitted")
 	return outcome
 }
 
@@ -135,7 +137,7 @@ type stallOutcome struct {
 // testnats.Proxy, which it freezes for clientStall and then restores.
 func stallAClient(t *testing.T, rig *calloutRig, config string) stallOutcome {
 	t.Helper()
-	uri, monitor := startHubOn(t, rig, config)
+	uri, monitor := startHubOn(t, config)
 	connectWhenUp(t, uri, rig.staticSeed).Close()
 	proxy := testnats.StartProxy(t, uri)
 	conn, err := testnats.ConnectSeed(t, proxy.URL(), rig.staticSeed, natsgo.Name(stalledClient))
@@ -145,6 +147,7 @@ func stallAClient(t *testing.T, rig *calloutRig, config string) stallOutcome {
 	require.True(t, listed, "the server does not list the client before the stall")
 
 	proxy.Freeze()
+	// A span of time that is the test's subject: the 15 s stall against the rendered ping tolerance.
 	time.Sleep(clientStall)
 	proxy.Restore()
 	err = conn.FlushTimeout(5 * time.Second)

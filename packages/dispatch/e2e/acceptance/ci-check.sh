@@ -8,9 +8,10 @@
 #   refuses each of the four writes that break a rule, 400 INVALID_CI_CHECK naming the block and
 #   the rule, and stores nothing of them; a `ci_check` on a fresh block id is stored, and the old
 #   id used again by a new block is refused again; a check carrying neither `ci_check` nor `run`
-#   is stored as it is today; a document socket that declares the old schema version (3) is
-#   admitted read-only, and one that declares the new one (4) read-write. The live editor's half
-#   of k1, a person pasting the four blocks, is the browser row of e2e/verification.e2e.ts.
+#   is stored as it is today; a document socket that declares schema version 3, the last before
+#   `ci_check`, is admitted read-only, and one that declares the version the server's manifest
+#   declares read-write. The live editor's half of k1, a person pasting the four blocks, is the
+#   browser row of e2e/verification.e2e.ts.
 # - k2: `dispatch results` derives the result of the check from the named run at the issue's open
 #   pull request head: the run's name, conclusion, output and URL, and the pull-request body line,
 #   which names the run and no recorder; a failed run prints fail; check_results holds no row for
@@ -37,8 +38,13 @@
 # attributed to the issue, read just now, so the delivery reconcile has no reason to read it
 # again. The fake GitHub is given one repository holding the same pull requests and each head's
 # check runs, replacing every repository it served. That repository is PROJECT's default where
-# PROJECT maps one, since every issue then resolves to it and a recorded result's commit must be
-# one it holds, and otherwise one of this run's own, which nothing maps.
+# PROJECT has one, since every issue then resolves to it and a recorded result's commit must be
+# one it holds, and otherwise one of this run's own, which is no project's default.
+#
+# Dispatch stores, as a result's role, the role its recording session holds on the issue, so
+# before its first result the run gives its own session the tester role of k1's issue, as the
+# Legion daemon of PROJECT publishes it (`hold_roles`, lib.sh), which the shared bearer may write
+# only on a server with DISPATCH_LEGION_STATUS_SCOPE off and a PROJECT with proven sessions off.
 #
 # It writes nine issues in PROJECT and closes every one of them, also when a check fails; on exit
 # it deletes the pull_request_heads rows it staged and empties the fake GitHub. Nothing it writes
@@ -63,6 +69,10 @@ USAGE
 
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# psql is given DATABASE_URL without its password, and the password in PGPASSWORD (pg_url_run),
+# as e2e/psql.ts gives it.
+# shellcheck source-path=SCRIPTDIR source=../../../envoy/scripts/lib/pg-url.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../../../envoy/scripts/lib/pg-url.sh"
 require_env DISPATCH_URL PROJECT FAKE_GITHUB_PORT DATABASE_URL DEV_SIGNIN_LOGIN
 [[ "$FAKE_GITHUB_PORT" =~ ^[0-9]+$ ]] || {
   printf 'FAKE_GITHUB_PORT is %s, not a port number\n' "$FAKE_GITHUB_PORT" >&2
@@ -82,6 +92,16 @@ script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 readonly script_dir
 readonly cli_entry="$script_dir/../../../envoy-client/bin/dispatch.ts"
 readonly socket_entry="$script_dir/socket-scope.ts"
+readonly block_manifest="$script_dir/../../../envoy/internal/dispatch/pmdoc/schema/blocks.json"
+# The block schema version the server's manifest declares, read from this checkout's manifest,
+# which the server this run drives is built from: the version the schema read answers and a
+# document socket must declare to be admitted read-write.
+manifest_version="$(jq -er '.version | numbers' "$block_manifest" 2>&1)" || {
+  printf 'the block schema manifest %s declares no version: %s\n' "$block_manifest" \
+    "$manifest_version" >&2
+  exit 2
+}
+readonly manifest_version
 bun_bin="$(command -v bun)"
 readonly bun_bin
 readonly saved_path="$PATH"
@@ -202,10 +222,12 @@ expect() {
 }
 
 # psql_quiet ARGS...: runs the SQL on stdin against DATABASE_URL with the psql variables ARGS
-# names (-v name=value), printing its rows unaligned. libpq would connect to PGHOSTADDR in place
-# of the URL's host, so it is left out, as e2e/psql.ts leaves it.
+# names (-v name=value), printing its rows unaligned. The URL reaches psql without its password,
+# which goes in PGPASSWORD (pg_url_run), and libpq would connect to PGHOSTADDR in place of the
+# URL's host, so it is left out, as e2e/psql.ts leaves it.
+psql_without_hostaddr() { env -u PGHOSTADDR psql "$@"; }
 psql_quiet() {
-  env -u PGHOSTADDR psql "$database_url" -X -q -A -t -v ON_ERROR_STOP=1 "$@"
+  pg_url_run "$database_url" psql_without_hostaddr -X -q -A -t -v ON_ERROR_STOP=1 "$@"
 }
 
 # sql SECTION WHAT ARGS...: psql_quiet, its rows in $work/sql; a failure fails.
@@ -275,15 +297,16 @@ fake_pull() {
 
 # stage_head SECTION ISSUE NUMBER SHA STATE: pull request NUMBER of ISSUE is STATE (open or
 # merged) at SHA, in the fake and in Dispatch's own head record, as a `pull_request` event would
-# have stored it. attribution_rule is delivery.AttributionRuleVersion, so the reconcile has no
-# merged row to judge again either; were it to, it reads the same pull request from the fake.
+# have stored it. attribution_rule mirrors delivery.AttributionRuleVersion (raise it when that
+# constant increases), so the reconcile has no merged row to judge again either; were it to, it
+# reads the same pull request from the fake.
 stage_head() {
   fake_pull "$@"
   sql "$1" "stage pull request $3 of $2" -v repo="$driven_repo" -v number="$3" -v sha="$4" \
     -v state="$5" -v issue="$2" -v title="$2 the ci-check acceptance run" <<'SQL'
 insert into pull_request_heads
   (repo, number, head_sha, state, issue_key, attribution_source, title, attribution_rule, checked_at)
-values (:'repo', :'number', :'sha', :'state', :'issue', 'title_body', :'title', 2, now())
+values (:'repo', :'number', :'sha', :'state', :'issue', 'title_body', :'title', 12, now())
 on conflict (repo, number) do update set
   head_sha = excluded.head_sha, state = excluded.state, issue_key = excluded.issue_key,
   title = excluded.title, attribution_rule = excluded.attribution_rule, checked_at = excluded.checked_at;
@@ -405,16 +428,16 @@ derived() {
   local run_name="${9:-contracts}"
   line "$1" "$2" \
     "- $3 (before_merge): $4 at $5 by ci (CI run $run_name, $6), that commit is the head of pull request #$7. $8"
-  line "$1" "$3's pull-request body line names CI run $run_name" \
-    "  Pull request line: - Check $3 (before_merge): $4 at $5, from CI run $run_name. $8"
+  line "$1" "$3's pull-request body line, under the head's line, names CI run $run_name" \
+    "    Pull request line: - Check $3 (before_merge): $4 at $5, from CI run $run_name. $8"
 }
 
 # unconcluded SECTION WHAT ID CASE DETAIL WORDS: the last output says check ID, proved by the run
 # contracts, has no result for CASE, in DETAIL, and prints neither a pass nor a fail for it.
 unconcluded() {
   line "$1" "$2" "- $3 (before_merge): no result: $5 $6"
-  line "$1" "$3's pull-request body line says its run has no result ($4)" \
-    "  Pull request line: - Check $3 (before_merge): CI run contracts has no result ($4)"
+  line "$1" "$3's pull-request body line, under the head's line, says its run has no result ($4)" \
+    "    Pull request line: - Check $3 (before_merge): CI run contracts has no result ($4)"
   no_line "$1" "$3 prints neither a pass nor a fail" "- $3 (before_merge): pass at"
   no_line "$1" "$3 prints no fail either" "- $3 (before_merge): fail at"
 }
@@ -430,14 +453,15 @@ SQL
 
 # --- setup ---------------------------------------------------------------------------------------
 
-# PROJECT's default repository, under the name it is called today, where it maps one: every issue
-# of the project resolves to it, so a recorded result's commit must be one it holds, and the fake
-# serves it. Where PROJECT maps none, the run drives a repository of its own, which nothing maps.
-get "/api/v1/settings/repo-projects"
-want_status 200 setup "the repository mappings answer"
+# PROJECT's default repository, where it has one (`default_repo` on GET /api/v1/projects, stored
+# under the name the repository is called today): every issue of the project resolves to it, so a
+# recorded result's commit must be one it holds, and the fake serves it. Where PROJECT has none,
+# the run drives a repository of its own, which no project has as its default.
+get "/api/v1/projects"
+want_status 200 setup "the projects answer"
 default_repo="$(jq -r --arg p "$project" \
-  'first(.[] | select(.project == $p and .default) | (.renamed_to // .repo)) // ""' "$work/body")" ||
-  fail setup "read the repository mappings" "$(body)"
+  'first(.[] | select(.key == $p) | .default_repo // empty) // ""' "$work/body")" ||
+  fail setup "read $project's default repository" "$(body)"
 driven_repo="${default_repo:-acme/ci-check-$run_tag}"
 readonly driven_repo
 fake setup "seed the fake GitHub with $driven_repo" '.'
@@ -454,6 +478,8 @@ fake k1 "the commits the recorded results name" '.commits += [$held, $plain]' \
   --arg held "$held_commit" --arg plain "$plain_commit"
 
 readonly k1_control="Delete the check and the requirement reads uncovered."
+# The negative control every result this run records names.
+readonly result_control="Deleted the check and the requirement read uncovered."
 readonly k1_contracts=":::check{#c-contracts surface=\"cli\" ci_check=\"contracts\" negative_control=\"Break a contract and the contracts job fails.\"}
 $ci_words
 :::"
@@ -483,9 +509,13 @@ line k1 "dispatch doc-read reads c-contracts back with its ci_check" \
 line k1 "a check carrying neither ci_check nor run is stored as it is today" \
   ":::check{#c-plain surface=\"cli\" when=\"before_merge\" negative_control=\"$k1_control\"}"
 
-run k1 "record a tester's pass for c-held" result --issue "$k1" --check c-held --role tester \
+# Dispatch stores the role the recording session holds on the issue, and k4 reads the tester's
+# pass back by that role, so this run's session holds k1's tester role before its first result.
+hold_roles k1 "$k1" "tester=$session"
+run k1 "record a tester's pass for c-held" result --issue "$k1" --check c-held \
   --verdict pass --commit "$held_commit" --surface cli --run "bash e2e/acceptance/ci-check.sh" \
-  --observed "the ci-check acceptance run recorded it"
+  --observed "the ci-check acceptance run recorded it" \
+  --negative-control "$result_control"
 pass k1 "recorded a tester's pass for c-held at $held_commit"
 text_of k1 "$k1"
 readonly k1_version="$version"
@@ -545,9 +575,11 @@ refused_write "a new block under the old id c-held, carrying ci_check" "$work/k1
   "this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one"
 
 # The sockets: the scope Hocuspocus's authentication answers, as the browser's provider reads it.
+# `ci_check` is new in schema version 4, so a page of version 3 cannot represent k1's blocks.
 get "/api/v1/schema/blocks"
 want_status 200 k1 "the block schema answers"
-expect k1 "the block schema is version 4" 4 '.version'
+expect k1 "the block schema is version $manifest_version, the one its manifest declares" \
+  "$manifest_version" '.version'
 curl -sS -o /dev/null -D "$work/signin" "$base/auth/_dev/signin?login=$(q "$dev_login")" \
   2>"$work/curl" || fail k1 "sign $dev_login in" "$(<"$work/curl")"
 sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' "$work/signin" | paste -sd ';' >"$work/cookie"
@@ -566,9 +598,10 @@ socket_scope() {
 socket_scope 3
 [[ "$scope" == readonly ]] || fail k1 "the socket on schema version 3 is read-only" "its scope is $scope"
 pass k1 "the socket on schema version 3 is admitted with scope readonly"
-socket_scope 4
-[[ "$scope" == read-write ]] || fail k1 "the socket on schema version 4 writes" "its scope is $scope"
-pass k1 "the socket on schema version 4 is admitted with scope read-write"
+socket_scope "$manifest_version"
+[[ "$scope" == read-write ]] ||
+  fail k1 "the socket on schema version $manifest_version writes" "its scope is $scope"
+pass k1 "the socket on schema version $manifest_version is admitted with scope read-write"
 
 # --- k2: the derived result, the merge, one read for three checks, the newest head --------------
 
@@ -581,10 +614,9 @@ stage_head k2 "$k2_open" 101 "$open_sha" open
 results k2 "$k2_open"
 derived k2 "c-ci prints the pass of CI run contracts at the open head" c-ci pass "$open_sha" \
   success 101 "$ci_words"
-line k2 "the result's reading opens with the run's conclusion" "  Reading: conclusion: success"
-line k2 "the reading carries the run's output title" "contracts success"
-line k2 "the reading carries the run's output summary" "The contracts job concluded success."
-line k2 "the reading carries the run's URL" "https://github.com/$driven_repo/actions/runs/40/job/9001"
+# The reading prints on one line, each of its line breaks as the two characters \n.
+line k2 "the result's reading is one line: the run's conclusion, its output title and summary, and its URL" \
+  "  Reading: conclusion: success\ncontracts success\nThe contracts job concluded success.\nhttps://github.com/$driven_repo/actions/runs/40/job/9001"
 get "/api/v1/issues/$k2_open/results"
 want_status 200 k2 "GET /results answers"
 expect k2 "the one result is the derived one: its id, role, producer, run and commit" \
@@ -733,8 +765,8 @@ unread() {
   pass "$1" "$2: $said"
   line "$1" "c-ci says it is not known whether a pass stands, since the read failed" \
     "  A pass stands: not known."
-  line "$1" "c-ci's pull-request body line says its run has no result (github_unreadable)" \
-    "  Pull request line: - Check c-ci (before_merge): CI run contracts has no result (github_unreadable)"
+  line "$1" "c-ci's pull-request body line, under the head's line, says its run has no result (github_unreadable)" \
+    "    Pull request line: - Check c-ci (before_merge): CI run contracts has no result (github_unreadable)"
   no_line "$1" "c-ci prints neither a pass nor a fail" " by ci (CI run "
 }
 
@@ -765,16 +797,16 @@ derived k3 "the run of the higher id decides: a fail, where the first listed pas
 # --- k4: no role records a result for a check CI proves ------------------------------------------
 
 readonly proved_refusal='check c-fresh is proved by CI run "contracts": dispatch results reads its result from that run, and no role records one'
-for role in tester implementer; do
-  cli result --issue "$k1" --check c-fresh --role "$role" --verdict pass --commit "$plain_commit" \
-    >"$work/out" 2>&1 && fail k4 "the $role's result for c-fresh is refused" "it was recorded: $(<"$work/out")"
-  line k4 "the $role's result for c-fresh is refused CHECK_PROVED_BY_CI, naming the block and the run" \
-    "CHECK_PROVED_BY_CI: $proved_refusal"
-done
+cli result --issue "$k1" --check c-fresh --verdict pass --commit "$plain_commit" \
+  --negative-control "$result_control" \
+  >"$work/out" 2>&1 && fail k4 "the tester's result for c-fresh is refused" "it was recorded: $(<"$work/out")"
+line k4 "the tester's result for c-fresh is refused CHECK_PROVED_BY_CI, naming the block and the run" \
+  "CHECK_PROVED_BY_CI: $proved_refusal"
 no_rows k4 "nothing is stored for c-fresh" "$k1_artifact" c-fresh
-run k4 "record a tester's pass for c-plain" result --issue "$k1" --check c-plain --role tester \
+run k4 "record a tester's pass for c-plain" result --issue "$k1" --check c-plain \
   --verdict pass --commit "$plain_commit" --surface cli --run "bash e2e/acceptance/ci-check.sh" \
-  --observed "the ci-check acceptance run recorded it"
+  --observed "the ci-check acceptance run recorded it" \
+  --negative-control "$result_control"
 pass k4 "the same call against c-plain, which carries no ci_check, is recorded"
 results k4 "$k1"
 grep -A3 -F -- "- c-plain (before_merge). " "$work/out" |

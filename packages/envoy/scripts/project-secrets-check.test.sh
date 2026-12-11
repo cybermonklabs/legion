@@ -7,22 +7,26 @@
 # refuses half its options. It does not prove the broker's rule; the driver does that on a real
 # stack.
 #
-# It copies the real driver into a directory of its own beside a fake dev-stack.sh, which prints
-# the banner the real one prints (one export per line, "dev-stack: ready.", the databases line)
-# and puts a fake agent-secrets and agent-secrets-helper in the stack's bin directory, as the real
-# one puts the built binaries there. Fakes of bun (print-trade.ts), psql, curl, python3 (the
-# metadata stand-in) and sleep go first on PATH. The driver starts every caller with env -i, so
-# the fakes find this run's state through a path written into each of them, never through the
-# environment. Each fake answers as the real program answers on the right stack, and one word in
-# the state directory (the scenario) turns one answer wrong, as a broker or Dispatch with a bug
-# would.
+# It copies the real driver, and lib/rig-banner.sh and lib/pg-url.sh it sources, into a directory
+# of its own beside a fake dev-stack.sh, which prints the banner the real one prints (one export
+# per line, from "dev-stack: ready." to its last line, the databases line among them), with a
+# line that looks like an export and runs a command ahead of it and after it, as a process of the
+# stack's could print, and puts a fake agent-secrets and agent-secrets-helper in the stack's bin
+# directory, as the real one puts the built binaries there. Fakes of bun (print-trade.ts), psql,
+# curl, python3 (the metadata stand-in) and sleep go first on PATH, with a wrapper of the real jq
+# (below). The driver starts every caller with env -i, so the fakes find this run's state through
+# a path written into each of them, never through the environment. Each fake answers as the real
+# program answers on the right stack, and one word in the state directory (the scenario) turns one
+# answer wrong, as a broker or Dispatch with a bug would.
 #
 # The fakes hold what the real programs hold to the driver: the trade's answer depends on the
 # sign-in the driver's login wrote and on AGENT_SECRETS_PROJECTS; a session's projects come from
-# register --projects or AGENT_SECRETS_PROJECTS; a request's answer reads the fake secrets file the
+# register --projects or AGENT_SECRETS_PROJECTS; a request's answer reads the memory secrets file the
 # driver rewrote, so an untagged PRIV_KEY goes to every caller as it would; the issuer approves a
 # device code only after the person was queued; psql answers only for the Dispatch database; the
-# proxy refuses only once the driver's own write took carol off PRIV.
+# proxy serves PRIV_KEY only when its proxy tag names the kind the banner exports, as the real
+# proxy serves only a secret behind a kind, and refuses only once the driver's own write took
+# carol off PRIV.
 #
 #   bash scripts/project-secrets-check.test.sh
 #
@@ -44,8 +48,10 @@ readonly driver="$repo/packages/envoy/scripts/project-secrets-check.sh"
 real_sleep="$(command -v sleep)"
 readonly real_sleep
 readonly admin_url='postgres://tester:not-a-secret@127.0.0.1:5999/postgres?sslmode=disable'
-mkdir -p "$state" "$fakes" "$stackbin" "$repo/packages/envoy/scripts" "$repo/packages/cipher-client/scripts"
+mkdir -p "$state" "$fakes" "$stackbin" "$repo/packages/envoy/scripts/lib" "$repo/packages/cipher-client/scripts"
 cp "$real_driver" "$driver"
+cp "$script_dir/lib/rig-banner.sh" "$repo/packages/envoy/scripts/lib/rig-banner.sh"
+cp "$script_dir/lib/pg-url.sh" "$repo/packages/envoy/scripts/lib/pg-url.sh"
 : >"$repo/packages/cipher-client/scripts/print-trade.ts"
 
 # fake writes an executable whose first lines name this run's state, the real sleep and the
@@ -59,13 +65,13 @@ fake() { # <path>
 }
 
 # --- dev-stack.sh: refuses a start without --project-access, makes a work directory of its own
-# holding what the real one's holds (the bin directory, the token files, the fake secrets file),
+# holding what the real one's holds (the bin directory, the token files, the memory secrets file),
 # prints the banner, and stays up until it is signalled. In the scenario empty-banner it prints a
 # banner from before --project-access, with none of PRIV's exports. ---
 fake "$repo/packages/envoy/scripts/dev-stack.sh" <<'EOF'
 set -euo pipefail
 scenario="$(cat "$state/scenario")"
-access=false database=""
+access=false database="" all_args="$*"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --project-access) access=true; shift ;;
@@ -74,6 +80,10 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 printf 'dev-stack access=%s database=%s\n' "$access" "$database" >>"$state/dev-stack.log"
+# Its arguments and the LEGION_TEST_PG_DSN it was given, for the check that the Postgres URL
+# reaches it in its environment and in none of its arguments.
+printf '%s\n' "$all_args" >"$state/dev-stack.args"
+printf '%s\n' "${LEGION_TEST_PG_DSN-unset}" >"$state/dev-stack.dsn"
 [ "$access" = true ] || { echo "fake dev-stack: started without --project-access" >&2; exit 2; }
 work="$(mktemp -d "$state/dev-stack.XXXXXX")"
 printf '%s\n' "$work" >"$state/current-stack"
@@ -85,24 +95,33 @@ for file in account-token priv-exchange-token priv-pod-token device-client-secre
 done
 printf 'fake-ca\n' >"$work/ca.crt"
 : >"$work/dev-metadata.py"
-cat >"$work/fake-secrets.json" <<JSON
+cat >"$work/memory-secrets.json" <<JSON
 {"secrets": [
-  {"name": "example/agent-secrets/demo-read-token", "kms_key_id": "k", "tags": {"owner": "ada@example.com", "tier": "agent"}, "value": "v"}
+  {"name": "example/agent-secrets/demo-read-token", "tags": {"owner": "ada@example.com", "tier": "agent"}, "value": "v"}
 ]}
 JSON
 trap 'exit 0' TERM INT
 echo "dev-stack: broker http://127.0.0.1:5101" >&2
+# A line of a process's output, ahead of the banner and after it, that looks like an export of a
+# name the driver reads and runs a command when evaluated: a reader that took the first such line of
+# the whole log would evaluate the one ahead. The driver reads the banner's own block alone, so
+# neither runs.
+printf '  export DEV_STACK_DIR=$(: >%s)\n' "$(printf %q "$state/an export ahead of the banner ran")"
+# Each path goes out with printf %q, as the real banner prints it, so a run under a TMPDIR whose
+# name holds a space or a quote holds the driver to decoding printf %q values without eval. The
+# banner goes out in sequential pieces, from "dev-stack: ready." to its last line, and the driver
+# reads it only once its last line is written (lib/rig-banner.sh).
 cat <<BANNER
 
 dev-stack: ready.
 
-  export PATH=$work/bin:\$PATH
+  export PATH=$(printf %q "$work/bin"):\$PATH
   export AGENT_SECRETS_URL=http://127.0.0.1:5101
-  export AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$work/account-token
+  export AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$(printf %q "$work/account-token")
   export DISPATCH_URL=http://127.0.0.1:5102
-  export DEV_STACK_DIR=$work
+  export DEV_STACK_DIR=$(printf %q "$work")
   export DEV_STACK_ISSUER_URL=http://127.0.0.1:5103
-  export DEV_STACK_METADATA_SCRIPT=$work/dev-metadata.py
+  export DEV_STACK_METADATA_SCRIPT=$(printf %q "$work/dev-metadata.py")
 BANNER
 if [ "$scenario" != empty-banner ]; then
   cat <<BANNER
@@ -111,13 +130,14 @@ if [ "$scenario" != empty-banner ]; then
   export DEV_STACK_PRIV_SERVICE=legion-priv
   export DEV_STACK_PRIV_ACCOUNT=system:serviceaccount:legion-priv:legion-priv-worker
   export DEV_STACK_PRIV_SESSION=legion-priv-worker-session
-  export DEV_STACK_PRIV_EXCHANGE_TOKEN_FILE=$work/priv-exchange-token
-  export DEV_STACK_PRIV_POD_TOKEN_FILE=$work/priv-pod-token
+  export DEV_STACK_PRIV_EXCHANGE_TOKEN_FILE=$(printf %q "$work/priv-exchange-token")
+  export DEV_STACK_PRIV_POD_TOKEN_FILE=$(printf %q "$work/priv-pod-token")
   export DEV_STACK_PROJECT_ACCESS=true
   export DEV_STACK_PRIV_SECRET=PRIV_KEY
+  export DEV_STACK_AIRLOCK_KIND=priv
   export DEV_STACK_AIRLOCK_PROXY_URL=http://127.0.0.1:5104
   export DEV_STACK_AIRLOCK_BOUND_URL=https://priv.airlock.test
-  export DEV_STACK_AIRLOCK_CA_CERT_FILE=$work/ca.crt
+  export DEV_STACK_AIRLOCK_CA_CERT_FILE=$(printf %q "$work/ca.crt")
 BANNER
 fi
 cat <<BANNER
@@ -127,10 +147,13 @@ cat <<BANNER
   export AGENT_SECRETS_SESSION=<this process's own session name>
   export AGENT_SECRETS_SIGNIN_ISSUER=http://127.0.0.1:5103
   export AGENT_SECRETS_SIGNIN_CLIENT_ID=dev-stack-device
-  export AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE=$work/device-client-secret
+  export AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE=$(printf %q "$work/device-client-secret")
 
   databases:  dev_stack_broker_$suffix and dev_stack_dispatch_$suffix on postgres://tester@127.0.0.1:5999
+
+  Press Ctrl-C to stop every process and drop both databases.
 BANNER
+printf '  export AGENT_SECRETS_URL=$(: >%s)\n' "$(printf %q "$state/an export after the banner ran")"
 while :; do
   "$real_sleep" 1 &
   wait "$!" || true
@@ -144,7 +167,7 @@ fake "$stackbin/agent-secrets" <<'EOF'
 set -euo pipefail
 scenario="$(cat "$state/scenario")"
 printf 'agent-secrets %s | home=%s projects=%s session=%s\n' "$*" "${HOME:-}" "${AGENT_SECRETS_PROJECTS:-}" "${FAKE_SESSION:-}" >>"$state/agent-secrets.log"
-secrets="$(dirname "$0")/../fake-secrets.json"
+secrets="$(dirname "$0")/../memory-secrets.json"
 tagged="$(jq -r '[.secrets[] | select(.name | endswith("/priv-key")) | .tags["dispatch-project"] // ""][0] // ""' "$secrets")"
 sees_priv() { # <person>
   case "$1" in
@@ -439,13 +462,15 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 if [ -n "$proxy" ]; then
-  secrets="$(cat "$state/current-stack")/fake-secrets.json"
+  secrets="$(cat "$state/current-stack")/memory-secrets.json"
   tagged="$(jq -r '[.secrets[] | select(.name | endswith("/priv-key")) | .tags["dispatch-project"] // ""][0] // ""' "$secrets")"
+  behind="$(jq -r '[.secrets[] | select(.name | endswith("/priv-key")) | .tags.proxy // ""][0] // ""' "$secrets")"
   refused=false
   [ "$proxy" = "http://127.0.0.1:5104" ] || refused=true
   [ "$proxyuser" = "agent-secrets:pw-not-a-secret" ] || refused=true
   [ "$authorization" = "Bearer agent-secrets-placeholder-not-a-secret" ] || refused=true
   [ "$url" = "https://priv.airlock.test/ok" ] || refused=true
+  [ "$behind" = priv ] || refused=true
   [ "$scenario" = airlock-first-refused ] && refused=true
   if [ -e "$state/carol-off" ] && [ -n "$tagged" ] && [ "$scenario" != airlock-still-served ]; then
     refused=true
@@ -474,7 +499,7 @@ case "$url" in
   */v1/secrets/*/reread) ;;
   */v1/grants/*/values)
     [ "$proof" = "proof-for-$url" ] || { echo '{"error":"no proof"}'; exit 0; }
-    echo '{"airlock":{"names":{"PRIV_KEY":{"value":"agent-secrets-placeholder-not-a-secret"}},"proxy_password":"pw-not-a-secret"}}'
+    echo '{"airlock":{"names":{"PRIV_KEY":{"value":"agent-secrets-placeholder-not-a-secret","variables":[]}},"proxy_password":"pw-not-a-secret"}}'
     ;;
   *) echo "fake curl: unexpected $url" >&2; exit 2 ;;
 esac
@@ -499,6 +524,15 @@ fake "$fakes/sleep" <<'EOF'
 printf '%s\n' "$*" >>"$state/sleeps"
 "$real_sleep" 0.01
 EOF
+
+# --- jq, the real one, which the driver and the fakes above read JSON with. Each of them runs
+# under env -i with HOME set to this test's directory, and a version manager's jq shim (mise's)
+# reads whether the user trusts their configuration under HOME, so under this HOME it refuses to
+# run at all and every row fails. The wrapper runs the jq this test found on its own PATH with the
+# HOME this test was started with; a jq that is no shim ignores HOME. ---
+real_jq="$(command -v jq)"
+printf '#!/usr/bin/env bash\nHOME=%q exec %q "$@"\n' "$HOME" "$real_jq" >"$fakes/jq"
+chmod +x "$fakes/jq"
 
 # --- Running the driver, and the assertions. ---
 passed=0
@@ -564,6 +598,11 @@ says_not() { ! grep -qF -- "$1" "$RUN_OUT"; }
 fails() { [ "$(grep -c '^FAIL: ' "$RUN_OUT")" = "$1" ]; }
 # not_in_curl_args: no curl command line of the run (the fake's log of its arguments) holds text.
 not_in_curl_args() { ! grep -qF -- "$1" "$state/curl.log"; }
+# stack_url_in_env: the run's dev-stack.sh got the --database-url as LEGION_TEST_PG_DSN, and no
+# argument of it holds the URL's password.
+stack_url_in_env() {
+  [ "$(cat "$state/dev-stack.dsn")" = "$admin_url" ] && ! grep -qF -- not-a-secret "$state/dev-stack.args"
+}
 # no_process_left: every process the run started was gone once the driver returned, its own
 # cleanup's doing; what outlived it the test has already reaped (outlived).
 no_process_left() { [ "$RUN_LEFT" = 0 ]; }
@@ -574,7 +613,7 @@ run_driver() { # <name> <scenario> [driver arguments...]
   shift 2
   rm -f "$state"/approved-* "$state/queued" "$state/carol-off" "$state/priv-private" \
     "$state/sleeps" "$state/register.log" "$state/bun.log" "$state/psql.log" "$state/curl.log" \
-    "$state/agent-secrets.log"
+    "$state/agent-secrets.log" "$state/an export ahead of the banner ran" "$state/an export after the banner ran"
   RUN_OUT="$temporary_dir/$name.out"
   RUN_RC=0
   # env -i: the variables of whoever runs this test (a real AGENT_SECRETS_HELPER_SOCK, a real
@@ -582,6 +621,8 @@ run_driver() { # <name> <scenario> [driver arguments...]
   env -i PATH="$fakes:$PATH" HOME="$temporary_dir" TMPDIR="$temporary_dir" bash "$driver" "$@" >"$RUN_OUT" 2>&1 || RUN_RC=$?
   RUN_LEFT="$(outlived)"
   check "$name: no process of the run outlived the driver ($RUN_LEFT reaped)" no_process_left
+  check "$name: no export line of the stack's output ahead of its banner was evaluated" test ! -e "$state/an export ahead of the banner ran"
+  check "$name: no export line of the stack's output after its banner was evaluated" test ! -e "$state/an export after the banner ran"
 }
 
 readonly all_rows="project-secrets-check: 16 rows ran, 16 passed"
@@ -607,15 +648,20 @@ check "before F: the airlock refuses the next proxied request once carol is off 
 check "before F: the write making PRIV private is marked as the stand-in for avenue A's route" says "the stand-in for PATCH /api/v1/projects/PRIV/access {\"visibility\":\"private\"}"
 check "before F: the write taking carol off PRIV is marked as the stand-in for avenue A's route" says "the stand-in for PATCH /api/v1/projects/PRIV/access {\"owner\":\"bob@example.com\"}"
 check "before F: PRIV_KEY was written tagged dispatch-project=PRIV" \
-  test "$(jq -r '.secrets[] | select(.name | endswith("/priv-key")) | .tags["dispatch-project"]' "$(cat "$state/current-stack")/fake-secrets.json")" = PRIV
+  test "$(jq -r '.secrets[] | select(.name | endswith("/priv-key")) | .tags["dispatch-project"]' "$(cat "$state/current-stack")/memory-secrets.json")" = PRIV
 check "before F: PUB_KEY was written with no project" \
-  test "$(jq -r '.secrets[] | select(.name | endswith("/pub-key")) | .tags["dispatch-project"] // "none"' "$(cat "$state/current-stack")/fake-secrets.json")" = none
+  test "$(jq -r '.secrets[] | select(.name | endswith("/pub-key")) | .tags["dispatch-project"] // "none"' "$(cat "$state/current-stack")/memory-secrets.json")" = none
+check "before F: PRIV_KEY was written tagged proxy=priv, the kind the banner exports" \
+  test "$(jq -r '.secrets[] | select(.name | endswith("/priv-key")) | .tags.proxy // "none"' "$(cat "$state/current-stack")/memory-secrets.json")" = priv
+check "before F: PUB_KEY was written with no proxy tag, so it is released as its value" \
+  test "$(jq -r '.secrets[] | select(.name | endswith("/pub-key")) | .tags.proxy // "none"' "$(cat "$state/current-stack")/memory-secrets.json")" = none
 check "before F: the driver waited out the broker's 30 s K3 cache before the refused request" grep -qx '35' "$state/sleeps"
 check "before F: alice's session named PRIV at enrollment" grep -qF 'register person=alice@example.com projects=PRIV' "$state/register.log"
 check "before F: carol's session naming nothing named no project" grep -qx 'register person=carol@example.com projects=' "$state/register.log"
 check "before F: the airlock calls reached curl (its log names the bound host)" grep -qF 'https://priv.airlock.test/ok' "$state/curl.log"
 check "before F: no curl command line carried the grant's proxy password" not_in_curl_args pw-not-a-secret
 check "before F: no curl command line carried the grant's placeholder" not_in_curl_args agent-secrets-placeholder-not-a-secret
+check "before F: dev-stack.sh is given the --database-url in LEGION_TEST_PG_DSN and in none of its arguments" stack_url_in_env
 
 # F's machine check present: the dev-box row passes on F's refusal alone, and says so.
 run_driver f f --database-url "$admin_url"
@@ -654,7 +700,9 @@ ROWS
 run_driver control before-f --database-url "$admin_url" --control untagged
 check "control: the run exits 1" exits 1
 check "control: PRIV_KEY was written with no project" \
-  test "$(jq -r '.secrets[] | select(.name | endswith("/priv-key")) | .tags["dispatch-project"] // "none"' "$(cat "$state/current-stack")/fake-secrets.json")" = none
+  test "$(jq -r '.secrets[] | select(.name | endswith("/priv-key")) | .tags["dispatch-project"] // "none"' "$(cat "$state/current-stack")/memory-secrets.json")" = none
+check "control: PRIV_KEY was still written behind the kind, proxy=priv" \
+  test "$(jq -r '.secrets[] | select(.name | endswith("/priv-key")) | .tags.proxy // "none"' "$(cat "$state/current-stack")/memory-secrets.json")" = priv
 check "control: the first caller that got PRIV_KEY is named" says "control: the first caller that got PRIV_KEY although it should have been refused: carol's session naming nothing"
 check "control: that caller's row fails on PRIV_KEY" says "FAIL: carol's session naming nothing: PRIV_KEY:"
 
@@ -705,7 +753,7 @@ printf 'key\n' >"$live/pod-keys/key.pem"
 printf 'enr-pod\n' >"$live/pod-keys/enrollment"
 printf '{"person": "carol@example.com"}\n' >"$live/signins/carol@example.com.json"
 printf '%s\n' "$live/signins" >"$live/helper.sock"
-cat >"$temporary_dir/fake-secrets.json" <<'JSON'
+cat >"$temporary_dir/memory-secrets.json" <<'JSON'
 {"secrets": [{"name": "example/agent-secrets/priv-key", "tags": {"dispatch-project": "PRIV", "owner": "shared", "tier": "agent"}}]}
 JSON
 printf '%s\n' "$temporary_dir" >"$state/current-stack"

@@ -37,7 +37,7 @@ func blockIDsIn(tree *Node) []string {
 	var ids []string
 	Walk(tree, func(node *Node) bool {
 		if node.Type != "doc" && !isInlineNodeType(node.Type) {
-			if id, _ := node.Attrs[BlockIDAttr].(string); id != "" {
+			if id := node.ID(); id != "" {
 				ids = append(ids, id)
 			}
 		}
@@ -51,7 +51,7 @@ func tableIDsIn(tree *Node) []string {
 	var ids []string
 	Walk(tree, func(node *Node) bool {
 		if node.Type == "table" {
-			if id, _ := node.Attrs[BlockIDAttr].(string); id != "" {
+			if id := node.ID(); id != "" {
 				ids = append(ids, id)
 			}
 		}
@@ -127,24 +127,35 @@ func renderedOrNil(tree *Node) string {
 // A move over a validated tree answers what MoveBlock answers for the same tree: every block of
 // every corpus document, moved to the boundary before and after the document's first block.
 func TestValidDocumentMoveBlockAnswersMoveBlock(t *testing.T) {
-	documents, compared := corpusTrees(t), 0
-	for _, document := range documents {
-		tree := document.tree
-		if len(tree.Children) == 0 {
-			continue
-		}
-		valid := validOf(t, tree)
-		target := Range{From: 0, To: nodeSize(tree.Children[0])}
-		for _, blockID := range append(blockIDsIn(tree), "no-such-block") {
-			for _, after := range []bool{false, true} {
-				wantTree, wantErr := MoveBlock(tree, blockID, target, after)
-				gotTree, gotErr := valid.MoveBlock(blockID, target, after)
-				if diff := sameTreeAnswer(wantTree, gotTree, wantErr, gotErr); diff != "" {
-					t.Fatalf("%s: MoveBlock(%q, after=%v) %s", document.name, blockID, after, diff)
+	t.Parallel()
+	documents := corpusTrees(t)
+	moves := make([]int, len(documents))
+	t.Run("documents", func(t *testing.T) {
+		for index, document := range documents {
+			t.Run(document.name, func(t *testing.T) {
+				t.Parallel()
+				tree := document.tree
+				if len(tree.Children) == 0 {
+					return
 				}
-				compared++
-			}
+				valid := validOf(t, tree)
+				target := Range{From: 0, To: nodeSize(tree.Children[0])}
+				for _, blockID := range append(blockIDsIn(tree), "no-such-block") {
+					for _, after := range []bool{false, true} {
+						wantTree, wantErr := MoveBlock(tree, blockID, target, after)
+						gotTree, gotErr := valid.MoveBlock(blockID, target, after)
+						if diff := sameTreeAnswer(wantTree, gotTree, wantErr, gotErr); diff != "" {
+							t.Fatalf("MoveBlock(%q, after=%v) %s", blockID, after, diff)
+						}
+						moves[index]++
+					}
+				}
+			})
 		}
+	})
+	compared := 0
+	for _, count := range moves {
+		compared += count
 	}
 	t.Logf("%d documents, %d moves compared", len(documents), compared)
 }
@@ -153,6 +164,7 @@ func TestValidDocumentMoveBlockAnswersMoveBlock(t *testing.T) {
 // every heading of every corpus document, without an occurrence and at the first two, and a title
 // no document holds.
 func TestValidDocumentFindHeadingAnswersFindHeading(t *testing.T) {
+	t.Parallel()
 	documents, compared := corpusTrees(t), 0
 	zero, one := 0, 1
 	for _, document := range documents {
@@ -180,6 +192,7 @@ func TestValidDocumentFindHeadingAnswersFindHeading(t *testing.T) {
 // A row delete over a validated tree answers what DeleteTableRow answers for the same tree: every
 // table of every corpus document, at the index the edit path takes and at the edges of the range.
 func TestValidDocumentDeleteTableRowAnswersDeleteTableRow(t *testing.T) {
+	t.Parallel()
 	documents, compared, tables := corpusTrees(t), 0, 0
 	for _, document := range documents {
 		tree := document.tree
@@ -201,6 +214,7 @@ func TestValidDocumentDeleteTableRowAnswersDeleteTableRow(t *testing.T) {
 
 // A column delete over a validated tree answers what DeleteTableColumn answers for the same tree.
 func TestValidDocumentDeleteTableColumnAnswersDeleteTableColumn(t *testing.T) {
+	t.Parallel()
 	documents, compared, tables := corpusTrees(t), 0, 0
 	for _, document := range documents {
 		tree := document.tree
@@ -223,6 +237,7 @@ func TestValidDocumentDeleteTableColumnAnswersDeleteTableColumn(t *testing.T) {
 // The marks a row delete would remove, read over a validated tree, are the marks TableRowMarks
 // reads for the same tree, and a refused index is refused with the same words.
 func TestValidDocumentTableRowMarksAnswersTableRowMarks(t *testing.T) {
+	t.Parallel()
 	documents, compared, tables := corpusTrees(t), 0, 0
 	for _, document := range documents {
 		tree := document.tree
@@ -249,6 +264,7 @@ func TestValidDocumentTableRowMarksAnswersTableRowMarks(t *testing.T) {
 // The marks a column delete would remove, read over a validated tree, are the marks
 // TableColumnMarks reads for the same tree.
 func TestValidDocumentTableColumnMarksAnswersTableColumnMarks(t *testing.T) {
+	t.Parallel()
 	documents, compared, tables := corpusTrees(t), 0, 0
 	for _, document := range documents {
 		tree := document.tree
@@ -275,6 +291,7 @@ func TestValidDocumentTableColumnMarksAnswersTableColumnMarks(t *testing.T) {
 // The zero ValidDocument refuses each of the six with the words its plain-tree function gives a
 // nil tree, and reaches no nil dereference.
 func TestTheZeroValidDocumentRefusesTheBlockAndTableOperations(t *testing.T) {
+	t.Parallel()
 	zero := ValidDocument{}
 	for _, test := range []struct {
 		name string

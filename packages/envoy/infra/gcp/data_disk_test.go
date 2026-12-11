@@ -12,7 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // These tests run the bootcmd entry that formats and mounts the data disk as the golden holds it,
@@ -49,19 +51,19 @@ func bootcmdEntry(t *testing.T, text string) string {
 	return found[0]
 }
 
-// runEntry runs entry with device in place of the data disk's path. Each name in stubs is a script
-// first on PATH that records its arguments and then runs the shell text given (exits, prints or
-// runs).
+// runEntry runs entry with device, as a shell word, in place of the data disk's path. Each name in
+// stubs is a script first on PATH that records its arguments and then runs the shell text given
+// (exits, prints or runs).
 func runEntry(t *testing.T, entry, device string, stubs map[string]string) diskRun {
 	t.Helper()
 	bin := t.TempDir()
 	record := filepath.Join(t.TempDir(), "calls")
 	for name, body := range stubs {
 		stub := "#!/bin/sh\nprintf '%s\\n' \"" + name + " $*\" >>\"$RECORD\"\n" + body + "\n"
-		require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte(stub), 0o700))
+		require.NoError(t, testexec.WriteFile(filepath.Join(bin, name), []byte(stub), 0o700))
 	}
 	require.Equal(t, 1, strings.Count(entry, dataDevice), "the entry names the device once")
-	cmd := shellCommand(t, "-c", strings.ReplaceAll(entry, dataDevice, device))
+	cmd := gcp.ShellCommand(t, "-c", strings.ReplaceAll(entry, dataDevice, core.ShellQuote(device)))
 	cmd.Env = []string{"PATH=" + bin + string(os.PathListSeparator) + systemPath(), "RECORD=" + record}
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -79,7 +81,7 @@ func runEntry(t *testing.T, entry, device string, stubs map[string]string) diskR
 // with the stub's arguments.
 func exits(code int) string    { return "exit " + strconv.Itoa(code) }
 func prints(out string) string { return "printf '%s\\n' '" + out + "'" }
-func runs(path string) string  { return "exec " + path + " \"$@\"" }
+func runs(path string) string  { return "exec " + core.ShellQuote(path) + " \"$@\"" }
 
 // systemPath is this machine's PATH with the directories util-linux and e2fsprogs install into
 // added, which an unprivileged user's PATH can leave out.
@@ -115,7 +117,7 @@ func image(t *testing.T, size int64) string {
 func ext4(t *testing.T) string {
 	t.Helper()
 	path := image(t, 16<<20)
-	out, err := exec.Command(tool(t, "mkfs.ext4"), "-q", "-F", "-b", "4096", path).CombinedOutput()
+	out, err := exec.CommandContext(gcp.ScriptContext(t), tool(t, "mkfs.ext4"), "-q", "-F", "-b", "4096", path).CombinedOutput()
 	require.NoError(t, err, string(out))
 	return path
 }
@@ -144,7 +146,7 @@ func zeroedFirstMiB(t *testing.T) string {
 // none.
 func blkidExit(t *testing.T, disk string) int {
 	t.Helper()
-	err := exec.Command(tool(t, "blkid"), "-p", disk).Run()
+	err := exec.CommandContext(gcp.ScriptContext(t), tool(t, "blkid"), "-p", disk).Run()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		return exit.ExitCode()
@@ -185,6 +187,7 @@ func diskStubs(t *testing.T, path string, edits map[string]string) map[string]st
 // still holds its files' blocks, which mkfs.ext4's discard would destroy, and a damaged superblock
 // alone e2fsck repairs from a backup.
 func TestTheDataDiskIsFormattedOnlyWhenItReadsAsZerosToItsEnd(t *testing.T) {
+	t.Parallel()
 	entry := bootcmdEntry(t, "blkid -p ")
 	calls := func(disk string, steps ...string) []string {
 		size := "8388608"
@@ -275,6 +278,7 @@ func TestTheDataDiskIsFormattedOnlyWhenItReadsAsZerosToItsEnd(t *testing.T) {
 // A disk the entry refuses is not written, so every later boot, as the group recreates the VM on
 // the same disk, finds it as the first did and refuses it again: no boot formats it.
 func TestARefusedDataDiskIsNeverFormattedOnALaterBoot(t *testing.T) {
+	t.Parallel()
 	entry := bootcmdEntry(t, "blkid -p ")
 	disk := zeroedFirstMiB(t)
 	before, err := os.ReadFile(disk)

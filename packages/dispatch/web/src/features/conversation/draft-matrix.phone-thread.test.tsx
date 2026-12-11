@@ -1,14 +1,12 @@
 /**
- * The draft matrix, phone thread row (INFRA-1503).
+ * The draft matrix, phone thread row.
  *
- * Every composer host is held to one rule (`.dispatch/architecture/dispatch-web.md`, "A composer's
- * draft - typed, refused or stopped - goes where the person takes it, and stays where the host
- * moved away from"): the reader's own move with the composer's own control takes the draft with
- * it, and a move of the host's carries nothing: the text stays with the address it was written
- * for, and is there when the reader comes back to it. A refused or stopped send's note
- * stays at its own address. Each cell writes a draft in one state - typed and never sent,
- * refused by Dispatch, or stopped by the reader - makes one move, and asserts where the text
- * ends.
+ * Every composer host is held to one rule (`useKeptDrafts`): the reader's own move with the
+ * composer's own control takes the draft with it, and a move of the host's carries nothing: the
+ * text stays with the address it was written for, and is there when the reader comes back to it. A
+ * refused or stopped send's note stays at its own address. Each cell writes a draft in one state -
+ * typed and never sent, refused by Dispatch, or stopped by the reader - makes one move, and asserts
+ * where the text ends.
  *
  * Host: on a phone, a comment's Reply answers in the comment's full-screen thread, by the thread
  * view's own composer (`usePhoneThread`, `ConversationTab`'s thread dialog).
@@ -34,8 +32,8 @@
  * | Another comment's thread opened (hidden) | no (6) | no (6)  | no (6)  |
  * | The Conversation's reads fail or wait    | no (7) | no (7)  | no (7)  |
  * | The page reloaded, then back (off)       | cell   | cell    | cell    |
- * | The comment replied to leaves the list   | cell   | no (1)  | no (1)  |
- * | Put away, then its comment leaves        | cell   | cell    | cell    |
+ * | The comment replied to is omitted       | cell   | no (1)  | no (1)  |
+ * | Put away, then its comment is omitted   | cell   | cell    | cell    |
  *
  * (off) marks a host move that takes the composer off the screen: Back hides the thread view,
  * and the docked composer it uncovers answers the issue, not the comment. (on) marks one that
@@ -46,20 +44,19 @@
  * write store over the tab's `sessionStorage`, with the reader signed in as before. It is the
  * composer's lifetime the census finds (`lifetime.ts`).
  *
- * The two rows about the comment replied to are a host move of another kind: a refetch answers
- * the comments without the one a kept reply answers, so the Reply its line names is gone. A reply
- * the thread composer keeps for that comment, as it answers another, is drawn there with its text,
- * a line saying the comment is no longer listed, and Discard my draft. A reply put away by Cancel
- * reply over the docked composer's own draft (`usePhoneThread`'s `parked`) is drawn so in the
- * docked composer, in place of the line that names that comment's Reply; it offers no Use it
- * here, since the docked composer's field holds a draft of its own.
+ * A refetch can omit a previously read comment when activity moves it above a cursor already
+ * read. Its card and Reply remain available: omission is not deletion evidence. A typed reply
+ * kept for that comment while the composer answers another stays reachable through its Reply.
+ * Cancel reply over the docked composer's own draft parks the thread reply (`usePhoneThread`'s
+ * `parked`); an omission keeps that same return path, its words and any refused or stopped state,
+ * without overwriting the docked draft.
  *
  * The numbered reasons - the moves this host cannot make, and the moves and forms the composer
  * census found above `ConversationTab` and in it that the rows do not make - are `REASONS` in
  * `draft-matrix.phone-thread.coverage.ts`, which holds each census item this file answers for to
  * a test above or to one of them.
  */
-import { expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -71,7 +68,6 @@ import {
   commentB,
   endAsAReload,
   goneIn,
-  goneLead,
   HELD,
   type Held,
   inTheTab,
@@ -90,7 +86,14 @@ import {
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
 import { PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { ReplyTarget } from "./composer-model";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 const HOST = "phone thread";
 
@@ -98,8 +101,8 @@ const HOST = "phone thread";
 const THREAD_KEY: MutationKey = ["conversation-composer", "CORE-1", "phone-thread"];
 
 /** What a composer says of a stopped reply the reader took off its comment with the composer's
- *  own control. */
-const MOVED_NOTE = movedNote("as a reply");
+ *  own control: a reply to a comment is a comment. */
+const MOVED_NOTE = movedNote("comment", "as a reply");
 
 /** Comment A as the thread composer answers it, the reply a stopped send below was sent as. */
 const replyToA: ReplyTarget = {
@@ -111,9 +114,11 @@ const replyToA: ReplyTarget = {
 
 interface Page {
   readonly createComment: Mock<typeof api.createComment>;
-  /** Reads the issue's comments again, as a refetch does, and answers them without Comment A:
-   *  its card, and its Reply with it, leave the list. */
-  readonly dropCommentA: () => Promise<void>;
+  /** Refetches without Comment A; its previously read card and Reply remain available. */
+  readonly omitCommentA: () => Promise<void>;
+  /** Reads the issue's comments again, as a refetch does, and answers Comment A deleted by its
+   *  author: its card keeps its place, and Dispatch takes no reply to it. */
+  readonly deleteCommentA: () => Promise<void>;
   /** Ends the page as a reload does and loads it again over the same tab, signed in as the same
    *  reader, with a new query client (`endAsAReload`, `signedInAsReader`). */
   readonly reload: () => Promise<void>;
@@ -149,12 +154,25 @@ async function openPhone(stopped: boolean, signedIn = false): Promise<Page> {
   await listed();
   return {
     createComment,
-    dropCommentA: async () => {
+    omitCommentA: async () => {
       reads.lists.comments = [commentB];
       await act(() => queryClient.invalidateQueries({ queryKey: ["comments", "CORE-1"] }));
       await waitFor(() =>
-        expect(document.querySelector('[data-turn="comment:comment-a"]')).toBe(null)
+        expect(document.querySelector('[data-turn="comment:comment-a"]')).not.toBe(null)
       );
+    },
+    deleteCommentA: async () => {
+      reads.lists.comments = [
+        {
+          ...commentA,
+          body: "",
+          deleted_at: "2026-09-20T00:05:00Z",
+          deleted_by: alice,
+        },
+        commentB,
+      ];
+      await act(() => queryClient.invalidateQueries({ queryKey: ["comments", "CORE-1"] }));
+      await waitFor(() => expect(listTurn(commentA.id).textContent).toContain("Deleted by alice"));
     },
     reload: async () => {
       endAsAReload(() => view.unmount());
@@ -365,34 +383,36 @@ for (const held of HELD) {
   });
 }
 
-// A reply typed in Comment A's thread, then Back and Comment B's Reply, the host's move, which
-// keeps the reply for A (`awayName` in `useKeptDrafts`). A refetch then answers the comments
-// without A, and A's Reply, the kept line's way back, goes with it. The thread composer, on B,
-// draws the reply kept for A itself then, saying A is no longer listed, with Discard my draft,
-// which forgets it in the page and in the tab. On a reply it offers no Use it here.
-test(`${HOST} · the comment replied to leaves the list · typed`, async () => {
+// A typed reply kept for A while the thread composer answers B stays reachable through A's Reply
+// when a refetch omits A. Returning to A restores the draft rather than offering it as gone.
+test(`${HOST} · the comment replied to is omitted by a refetch · typed`, async () => {
   const page = await openPhone(false, true);
   try {
     await back(page.user, await holdInThreadA(page, "typed"));
     const dialog = await reply(page.user, commentB.id);
-    await page.dropCommentA();
-    expect({ ...goneIn(dialog), kept: inTheTab(BODY), thread: threadOf(dialog) }).toEqual({
-      discard: true,
+    await page.omitCommentA();
+    expect({
+      ...goneIn(dialog),
+      kept: inTheTab(BODY),
+      keptLine: keptLineNaming("alice", commentA.body),
+      thread: threadOf(dialog),
+    }).toEqual({
+      discard: false,
       kept: true,
-      line: `${goneLead("comment")}${BODY}`,
-      pressReply: false,
+      keptLine: true,
+      line: undefined,
+      pressReply: true,
       thread: "comment:comment-b",
       use: false,
     });
-    await page.user.click(within(dialog).getByRole("button", { name: "Discard my draft" }));
-    expect({ ...goneIn(dialog), kept: inTheTab(BODY), typed: inAField(BODY) }).toEqual({
-      discard: false,
-      kept: false,
-      line: undefined,
-      pressReply: false,
-      typed: false,
-      use: false,
-    });
+    await back(page.user, dialog);
+    const returned = await reply(page.user, commentA.id);
+    expect({
+      note: note(returned),
+      text: threadField(returned).value,
+      thread: threadOf(returned),
+    }).toEqual({ note: "none", text: BODY, thread: "comment:comment-a" });
+    expect(page.createComment).not.toHaveBeenCalled();
   } finally {
     page.restore();
   }
@@ -401,15 +421,69 @@ test(`${HOST} · the comment replied to leaves the list · typed`, async () => {
 /** What the reader types in the docked composer before a row puts a thread reply away over it. */
 const DOCKED_DRAFT = "Docked draft of the reader's own";
 
-// Cancel reply in the thread over a docked composer that holds a draft of its own puts the reply
-// away as it stands (`usePhoneThread`'s `parked`), and the docked composer says so and names the
-// comment's Reply as the way back. A refetch then answers the comments without Comment A, and
-// that Reply goes. The docked composer draws the reply put away itself then, saying A is no
-// longer listed, with Discard my draft, which drops it, a refused or stopped send with it, in the
-// page and in the tab, and leaves the docked draft as it was. It offers no Use it here: the docked
-// field holds a draft of its own.
+// Cancel reply over the docked composer's own draft parks the thread reply. A refetch omitting A
+// keeps its Reply available, and reopening it restores the parked words and send state.
 for (const held of HELD) {
-  test(`${HOST} · put away, then its comment leaves the list · ${held}`, async () => {
+  test(`${HOST} · put away, then its comment is omitted by a refetch · ${held}`, async () => {
+    const page = await openPhone(held === "stopped", true);
+    try {
+      const form = screen.getByRole("form", { name: "Comment composer" });
+      const dockedField = within(form).getByRole<HTMLTextAreaElement>("textbox", {
+        name: "Comment",
+      });
+      await page.user.click(dockedField);
+      await page.user.paste(DOCKED_DRAFT);
+      const dialog = await holdInThreadA(page, held);
+      const sent = page.createComment.mock.calls.length;
+      await page.user.click(within(dialog).getByRole("button", { name: "Cancel reply" }));
+      await back(page.user, dialog);
+      // A typed reply put away lives in the page alone, a refused or stopped one in the tab too:
+      // the omission must leave whichever it is where it was.
+      const keptBefore = inTheTab(BODY);
+      await page.omitCommentA();
+      expect({
+        ...goneIn(form),
+        docked: dockedField.value,
+        kept: inTheTab(BODY),
+        keptLine: keptLineNaming("alice", commentA.body),
+      }).toEqual({
+        discard: false,
+        docked: DOCKED_DRAFT,
+        kept: keptBefore,
+        keptLine: true,
+        line: undefined,
+        pressReply: true,
+        use: false,
+      });
+      const returned = await reply(page.user, commentA.id);
+      expect({
+        note: note(returned),
+        sent: page.createComment.mock.calls.length,
+        text: threadField(returned).value,
+        thread: threadOf(returned),
+      }).toEqual({
+        note: held === "typed" ? "none" : held,
+        sent,
+        text: BODY,
+        thread: "comment:comment-a",
+      });
+      await back(page.user, returned);
+      expect(dockedField.value).toBe(DOCKED_DRAFT);
+    } finally {
+      page.restore();
+    }
+  });
+}
+
+// Cancel reply in the thread over a docked composer that holds a draft of its own puts the reply
+// away (`usePhoneThread`'s `parked`), and the docked composer names Comment A's Reply as the way
+// back. A refetch then answers A deleted by its author: A keeps its place, but Dispatch takes no
+// reply to it, so no Reply goes on with the reply put away. The docked composer draws it itself
+// then, saying A was deleted and giving no word of A, with Discard my draft, which drops it, a
+// refused or stopped send with it, in the page and in the tab, and leaves the docked draft as it
+// was.
+for (const held of HELD) {
+  test(`${HOST} · put away, then its comment is deleted · ${held}`, async () => {
     const page = await openPhone(held === "stopped", true);
     try {
       const form = screen.getByRole("form", { name: "Comment composer" });
@@ -421,32 +495,35 @@ for (const held of HELD) {
       const dialog = await holdInThreadA(page, held);
       await page.user.click(within(dialog).getByRole("button", { name: "Cancel reply" }));
       await back(page.user, dialog);
-      await page.dropCommentA();
-      expect({ ...goneIn(form), docked: dockedField.value }).toEqual({
-        discard: true,
-        docked: DOCKED_DRAFT,
-        line: `${goneLead("comment")}${BODY}`,
-        pressReply: false,
-        use: false,
-      });
-      await page.user.click(within(form).getByRole("button", { name: "Discard my draft" }));
+      await page.deleteCommentA();
+      const deleted = { ...goneIn(form), docked: dockedField.value };
+      const discard = within(form).queryByRole("button", { name: "Discard my draft" });
+      if (discard !== null) await page.user.click(discard);
       expect({
-        ...goneIn(form),
-        docked: dockedField.value,
-        kept: inTheTab(BODY),
-        keptLine: within(form)
-          .queryAllByRole("status")
-          .some((status) => /\bkept\b/.test(status.textContent ?? "")),
-        typed: inAField(BODY),
+        deleted,
+        discarded: {
+          ...goneIn(form),
+          docked: dockedField.value,
+          kept: inTheTab(BODY),
+          typed: inAField(BODY),
+        },
       }).toEqual({
-        discard: false,
-        docked: DOCKED_DRAFT,
-        kept: false,
-        keptLine: false,
-        line: undefined,
-        pressReply: false,
-        typed: false,
-        use: false,
+        deleted: {
+          discard: true,
+          docked: DOCKED_DRAFT,
+          line: `The comment by alice that your reply answered was deleted, so it takes no reply. Your reply is kept here:${BODY}`,
+          pressReply: false,
+          use: false,
+        },
+        discarded: {
+          discard: false,
+          docked: DOCKED_DRAFT,
+          kept: false,
+          line: undefined,
+          pressReply: false,
+          typed: false,
+          use: false,
+        },
       });
     } finally {
       page.restore();

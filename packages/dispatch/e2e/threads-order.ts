@@ -20,9 +20,11 @@ import {
   listComments,
   markThreadRead,
 } from "./api";
+import { hidePhoneOptions } from "./inbox-filter";
 import { inboxPane } from "./inbox-pane";
 import { asSession, THREAD_SESSION } from "./inbox-threads";
-import { settledState } from "./settled";
+import { chooseView } from "./inbox-view";
+import { clickWithRendererDiagnosis, settledState } from "./settled";
 export const ROOT = "How far back does a replay go?";
 /** The six replies, oldest first; the newest two are the ones a collapsing surface keeps. */
 export const REPLIES = [1, 2, 3, 4, 5, 6].map((place) => `Reply ${place} about the replay budget.`);
@@ -205,22 +207,20 @@ export async function expand(card: Locator): Promise<void> {
     ["collapsed", collapsed],
     ["open", replies],
   ]);
-  if (shown === "collapsed") await collapsed.click();
+  if (shown === "collapsed") await clickWithRendererDiagnosis("the thread card", collapsed);
   await expect(replies).toHaveCount(1);
 }
 
-/** Picks one of the two thread orders in the Inbox's **View** menu, which keeps it for this
- *  browser; every other surface reads the same choice. */
+/** Picks one of the two thread orders in the Inbox's **View** menu (`chooseView`), which keeps it
+ *  for this browser; every other surface reads the same choice. */
 export async function setThreadOrder(page: Page, value: "newest" | "oldest"): Promise<void> {
   if (!page.url().endsWith("/")) await page.goto("/");
-  await page.locator("[data-inbox-view]").click();
-  const menu = page.getByRole("menu", { name: "View" });
-  await menu
-    .getByRole("group", { name: "Thread order" })
-    .locator(`[data-inbox-view-choice="${value}"]`)
-    .click();
-  await page.locator("[data-inbox-view]").click();
-  await expect(menu).toHaveCount(0);
+  await chooseView(page, "Thread order", value);
+  // Shut again by its own trigger, so the portalled panel covers nothing the row drives next, and
+  // on a phone the panel of Inbox options it stands in as well (`hidePhoneOptions`).
+  await page.getByRole("button", { exact: true, name: "View" }).click();
+  await expect(page.getByRole("dialog", { name: "View" })).toHaveCount(0);
+  await hidePhoneOptions(page);
 }
 
 /** Selects a thread row and hands back the pane's thread body. */

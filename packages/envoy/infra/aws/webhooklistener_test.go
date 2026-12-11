@@ -66,12 +66,12 @@ func exampleListenerArgs() *envoyaws.WebhookListenerArgs {
 
 		Family:           "example-listener-family",
 		LogGroupName:     "/ecs/envoy-listener",
-		LogRetentionDays: 7,
+		LogRetentionDays: pulumi.IntRef(7),
 		Cpu:              "256",
 		Memory:           "512",
 
 		ListenHost:     "0.0.0.0",
-		NatsReplicas:   1,
+		NatsReplicas:   pulumi.IntRef(1),
 		MentionTrigger: pulumi.StringRef("@legion"),
 
 		AlarmTopicArn:   pulumi.String(alarmTopicArn),
@@ -139,14 +139,14 @@ var listenerSignals = []struct {
 		alarm: "publish-failure", metric: "PublishFailures",
 		filters: [][2]string{
 			{"publish-failure-filter", `{ $.level = "ERROR" && $.msg = "listener exception publish failed" }`},
-			{"webhook-publish-failure-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github||source=slack||source=ghostwispr, verb=publish, result=failed*, ...]`},
+			{"webhook-publish-failure-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github||source=slack, verb=publish, result=failed*, ...]`},
 		},
 		description: "Envoy listener could not publish to JetStream (`listener exception publish failed` or `<webhook> publish failed`, e.g. `nats: no response from stream`) — a delivery from the Dispatch GitHub App (legion-envoy) waits for Dispatch's redelivery sweep, a Slack event is retried by Slack three times with backoff and lost only if every attempt fails, any other GitHub sender's delivery answered 503 is lost, and delivery-exception notices are lost. A GitHub delivery is counted at its first failure in each listener task; a later failure of it is logged `redelivery <delivery>: github publish failed` and not counted. Read /ecs/envoy-listener for the nats error.",
 	},
 	{
 		alarm: "webhook-refused", metric: "WebhookRefusals",
 		filters: [][2]string{
-			{"webhook-publish-refused-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github||source=slack||source=ghostwispr, verb=publish, result=refused*, ...]`},
+			{"webhook-publish-refused-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github||source=slack, verb=publish, result=refused*, ...]`},
 			{"ci-record-refused-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github, w1=ci, w2=record, result=refused*, ...]`},
 			{"ci-head-suite-record-refused-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github, w1=ci, w2=head||w2=suite, w3=record, result=refused*, ...]`},
 		},
@@ -157,7 +157,7 @@ var listenerSignals = []struct {
 		filters: [][2]string{
 			{"reconnect-hooks-stalled-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, level=ERROR, w1=envoy, w2=nats, w3=reconnect, w4=hooks, w5=have, w6=not, w7=succeeded, ...]`},
 		},
-		description: "An Envoy listener's KV watch rebuild has not succeeded for a minute after a NATS reconnect (`envoy nats reconnect hooks have not succeeded`): its interest, role-claim, session and CI caches no longer follow their buckets and serve what they last held, and `/healthz` reports this as 200 `degraded` naming `KV watch rebuild` — deliberately not a 503, which would replace the only task into the same failing rebuild with empty caches. The bus keeps retrying the rebuild with backoff. Read the line's `error` in /ecs/envoy-listener for the failing bucket read: typically a JetStream that refuses or does not answer consumer creation for the KV streams.",
+		description: "An Envoy listener's KV watch rebuild has not succeeded for a minute after a NATS reconnect (`envoy nats reconnect hooks have not succeeded`): its interest, role-claim, session and CI caches no longer follow their buckets and serve what they last held, and `/healthz` reports this as 200 `degraded` naming `KV watch rebuild` — deliberately not a 503, which would replace the only task into the same failing rebuild with empty caches. The bus keeps retrying the rebuild with backoff. Read the line's `error` in /ecs/envoy-listener for the failing bucket read: typically a JetStream that refuses or does not answer consumer creation for the KV streams. The stall may instead be the fixed naming mode's read of the cutover marker (`envoy.bucket` in `envoy_session_consumers`), which runs after the rebuild, so the caches are then current: `/healthz` names which, `KV watch rebuild` or `cutover marker read` with that bucket and key.",
 	},
 	{
 		alarm: "stream-subject-dropped", metric: "StreamSubjectsDropped",
@@ -832,12 +832,22 @@ func TestWebhookListenerConstructOutputsAreKnownInAPreviewWithKnownInputs(t *tes
 	_, resp, err := construct(t, webhookListenerType, "example-listener", listenerInputs(t, fromUpstream), true)
 	require.NoError(t, err)
 
-	got := map[string]string{}
+	got := map[string]any{}
 	for k, v := range resp.State.All {
 		require.False(t, v.HasComputed(), "output %s is unknown in a preview with known inputs", k)
-		got[k] = v.AsString()
+		got[k] = outputValue(v)
 	}
-	require.Equal(t, exampleListenerOutputs, got)
+	want := map[string]any{
+		"vpcId": subnetsVpc, "subnetIds": []string{"example-subnet-a", "example-subnet-b"},
+		"securityGroupId": "example-listener-sg", "clusterArn": "example-cluster-arn",
+		"cloudMapNamespaceId": "example-namespace-id", "cloudMapNamespaceName": "example-namespace.internal.example",
+		"executionRoleArn": "example-execution-role-arn", "taskRoleArn": "example-task-role-arn",
+		"apiTokenSecretArn": listenerSecretArn + "api-token", "alarmTopicArn": alarmTopicArn,
+	}
+	for k, v := range exampleListenerOutputs {
+		want[k] = v
+	}
+	require.Equal(t, want, got)
 }
 
 // An optional field a consumer leaves out is nil at construct, so a listed webhook's missing

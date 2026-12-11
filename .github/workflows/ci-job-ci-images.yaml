@@ -1,21 +1,25 @@
 name: CI job ci-images
 
-# The steps of ci.yaml's `ci-images` job, in a file of its own.
+# The steps of `.github/workflows/ci.yaml#ci-images` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
-# ci.yaml ends. `ci-ok-changes` carries ci.yaml's `toJSON(needs.changes)` for it.
+# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
     inputs:
       ci-ok-changes:
         description: >-
-          ci.yaml's `toJSON(needs.changes)`: end the job with ci-ok's report
+          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
@@ -26,6 +30,12 @@ jobs:
     # Raised from 15 to 25 when the tool copy joined the image copy: this job now fetches and
     # pushes up to four release archives of its own beside the images.
     timeout-minutes: 25
+    env:
+      JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: ci-images/ci-images
+      BAZEL_TARGETS: >-
+        //.github/scripts:check_ci_images_package
+        //.github/ci/jobs:ci-images_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,10 +52,24 @@ jobs:
       - name: Copy every image the package does not hold
         run: .github/scripts/mirror-ci-images.sh
 
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: ci-images
+      # check-ci-images.sh package, after the copy above: its reads of the package are anonymous
+      # (its header, "CHECKS 9 AND 10 AND THE NETWORK"), with the crane install-crane put on PATH.
       - name: Check the package holds every row of .github/ci-images.yaml
-        run: .github/scripts/check-ci-images.sh package
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: ci-images
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: ci-images
 
+      # After a failed check too: a stale row of the images above says nothing about the tool
+      # copies, which the tool-fallback jobs after this one read, so it must not leave them unfilled.
       - name: Fill the copy of every tool asset the package does not hold
+        if: ${{ !cancelled() }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/mirror-ci-tools.sh

@@ -133,6 +133,7 @@ type letGoKind struct {
 	name  string
 	drive func(c *letGoCell)
 	next  func(h *harness)
+	died  bool
 }
 
 // retiresAfterPromptFailures is the prompt-failure retirement as
@@ -178,10 +179,10 @@ func relaunchesOntoTheCurrentPlugin(c *letGoCell) {
 
 // stopsForTheOperator is the operator's stop (stop, end, retire), which records what it ended
 // under its own cause (endStopped) and puts the claim where the operator's retry reaches it:
-// retired (RequestOperatorRetry's row, operatorRetry).
+// retired (RequestAskedRetry's row, askedRetry).
 func stopsForTheOperator(c *letGoCell) {
 	c.h.t.Helper()
-	c.h.must(RequestStop{Claim: c.h.token})
+	c.h.must(RequestStop{Claim: c.h.token, By: SuspendedByOperator})
 }
 
 // backstopsTheStall is the daemon's stall backstop once the claim's last step is past its role's
@@ -272,15 +273,15 @@ func relaunchedToReady(h *harness) {
 // (resume, revive).
 func resumedByTheOperator(h *harness) {
 	h.t.Helper()
-	h.must(RequestResume{Claim: h.token})
+	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
 	h.relaunched()
 }
 
 // retriedByTheOperator is the operator's retry of the stopped claim, brought up to ready
-// (operatorRetry, retry, revive).
+// (askedRetry, retry, revive).
 func retriedByTheOperator(h *harness) {
 	h.t.Helper()
-	h.must(RequestOperatorRetry{Claim: h.token})
+	h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
 	h.relaunched()
 }
 
@@ -350,8 +351,20 @@ func (row relaunchRecordRow) run(t *testing.T) {
 	if row.record.cause == "" {
 		h.wantOnlyTheOlderRecord()
 	} else {
-		h.wantEnded(EndedWork{At: at, Cause: row.record.cause, Generation: letGo, Turn: row.record.turn,
-			TaskTurn: row.record.taskTurn, Background: len(row.state.kinds) > 0, Kinds: row.state.kinds, Reported: true})
+		want := EndedWork{At: at, Cause: row.record.cause, Died: row.kind.died, Generation: letGo, Turn: row.record.turn,
+			TaskTurn: row.record.taskTurn, Background: len(row.state.kinds) > 0, Kinds: row.state.kinds, Reported: true}
+		if row.kind.died {
+			// A death keeps the told record it replaces whole (EndedWork.Earlier), for a read that
+			// finds the process running to put back, and names the id its take-back gave the task
+			// (EndedWork.TookBack); no prompt tells that record (wantFirstPrompt and
+			// wantNoTaskSentInterruptedWithoutItsRecord below).
+			older := olderToldClaim().EndedWork
+			want.Earlier = &older
+			if row.sent == sentTaskTakenBack {
+				want.TookBack = h.pending().ID
+			}
+		}
+		h.wantEnded(want)
 	}
 	c.endCompaction(ErrCompactProcessGone)
 	next := len(h.prompts())
@@ -463,8 +476,8 @@ func (h *harness) wantNoTaskSentInterruptedWithoutItsRecord(cause string, letGo 
 //   - A retirement after prompt failures, in a turn, idle with its task's result to come, and in
 //     a compaction with or without a turn: no prompt goes out to fail. sendPending hands a prompt
 //     only to a ready or idle claim holding an unconfirmed task, a turn's confirmation disarms the
-//     bound on a prompt's turn (confirm, TimerTurn), and a task handed to a working claim waits
-//     for it (deliverLater), so promptFailed and chargePrompt are never reached.
+//     bound on a prompt's turn (confirmCarrying, TimerTurn), and a task handed to a working claim
+//     waits for it (deliverLater), so promptFailed and chargePrompt are never reached.
 //   - A stale-plugin relaunch in a turn, and in a compaction with or without a turn: the claim is
 //     working, so the relaunch waits for that end (refreshPlugin's holdStaleRelaunch, run by
 //     afterTurn).
@@ -491,11 +504,11 @@ func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 	)
 	var (
 		retirement        = letGoKind{name: "a retirement after prompt failures", drive: retiresAfterPromptFailures, next: relaunchedToReady}
-		deathBetweenTurns = letGoKind{name: "a death between turns", drive: dies, next: relaunchedToReady}
-		deathInATurn      = letGoKind{name: "a death in a turn", drive: dies, next: relaunchedToReady}
+		deathBetweenTurns = letGoKind{name: "a death between turns", drive: dies, next: relaunchedToReady, died: true}
+		deathInATurn      = letGoKind{name: "a death in a turn", drive: dies, next: relaunchedToReady, died: true}
 		repoint           = letGoKind{name: "a repoint", drive: repoints, next: relaunchedToReady}
 		stalePlugin       = letGoKind{name: "a stale-plugin relaunch", drive: relaunchesOntoTheCurrentPlugin, next: relaunchedToReady}
-		operatorRetry     = letGoKind{name: "an operator's retry", drive: stopsForTheOperator, next: retriedByTheOperator}
+		operatorsRetry    = letGoKind{name: "an operator's retry", drive: stopsForTheOperator, next: retriedByTheOperator}
 		stallBackstop     = letGoKind{name: "a stall backstop", drive: backstopsTheStall, next: relaunchedToReady}
 		suspensionAtOnce  = letGoKind{name: "a suspension landing at once", drive: suspendsAtOnce, next: resumedByTheOperator}
 	)
@@ -520,7 +533,7 @@ func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 		}
 	)
 	var (
-		died         = endDied(deathCause(runtime.Observation{Kind: runtime.Gone}))
+		died         = endDied(runtime.Observation{Kind: runtime.Gone})
 		stalledTurn  = endStalled(backstopBound, true)
 		stalledClaim = endStalled(backstopBound, false)
 		suspended    = endSuspended(SuspendedByOperator)
@@ -554,12 +567,12 @@ func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 		{kind: stalePlugin, state: compaction, keeps: StateWorking},
 		{kind: stalePlugin, state: turnUnderCompaction, keeps: StateWorking},
 
-		{kind: operatorRetry, state: noTurn, record: recorded{cause: endStopped}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: operatorRetry, state: inATurn, record: recorded{cause: endStopped, turn: true, taskTurn: true}, sent: sentRecordAlone, says: saysTurnCut},
-		{kind: operatorRetry, state: resultToCome, record: recorded{cause: endStopped}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: operatorRetry, state: resultToComeQuiet, sent: sentNothing},
-		{kind: operatorRetry, state: compaction, record: recorded{cause: endStopped}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: operatorRetry, state: turnUnderCompaction, record: recorded{cause: endStopped, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
+		{kind: operatorsRetry, state: noTurn, record: recorded{cause: endStopped}, sent: sentRecordAlone, says: saysNoTurn},
+		{kind: operatorsRetry, state: inATurn, record: recorded{cause: endStopped, turn: true, taskTurn: true}, sent: sentRecordAlone, says: saysTurnCut},
+		{kind: operatorsRetry, state: resultToCome, record: recorded{cause: endStopped}, sent: sentRecordAlone, says: saysNoTurn},
+		{kind: operatorsRetry, state: resultToComeQuiet, sent: sentNothing},
+		{kind: operatorsRetry, state: compaction, record: recorded{cause: endStopped}, sent: sentRecordAlone, says: saysNoTurn},
+		{kind: operatorsRetry, state: turnUnderCompaction, record: recorded{cause: endStopped, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
 
 		{kind: stallBackstop, state: noTurn, keeps: StateIdle},
 		{kind: stallBackstop, state: inATurn, record: recorded{cause: stalledTurn, turn: true, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},

@@ -26,6 +26,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // awaitDeletes stops starting consumer deletes off a handler's goroutine and waits, within ctx,
@@ -41,14 +43,7 @@ func (m *sessionDelivery) awaitDeletes(ctx context.Context) {
 	m.deleteMu.Lock()
 	m.deletesOff = true
 	m.deleteMu.Unlock()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		m.deletes.Wait()
-	}()
-	select {
-	case <-done:
-	case <-ctx.Done():
+	if !m.deletes.wait(ctx) {
 		m.logger.Warn("a session consumer delete was still running at shutdown; the sweep deletes that consumer")
 	}
 }
@@ -77,7 +72,7 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 			slog.String("session_id", sessionID))
 		return
 	}
-	m.deletes.Add(1)
+	m.deletes.Add()
 	m.deleteMu.Unlock()
 	go func() {
 		defer m.deletes.Done()
@@ -153,8 +148,8 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // nothing, and the registration's own read, which is after that entry write and so after this
 // delete took the consumer, finds the consumer gone and creates it again itself.
 //
-// One budget covers the record read, the delete and the resume record it writes first, and the
-// record read and create that may follow them, as one budget covers a registration's whole pass.
+// One budget on the delivery's clock covers the record read, the delete and the resume record it
+// writes first, and the record read and create that may follow them.
 //
 // A listener whose NATS user may not manage session consumers deletes nothing while its refusal
 // episode stands (grantRefused): the delete would be refused, and the episode's one warning has
@@ -168,10 +163,11 @@ func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, s
 	// the lock is held, as a relay restart times its calls from its turn and its lock
 	// (sessionRelays.restart). A budget taken before the wait could be spent in it, and the
 	// read below would then fail for a delay that cost the server nothing, leaving the consumer
-	// to the sweep.
+	// to the sweep. The budget runs on the session delivery's clock (sessionDelivery.clk), the
+	// real clock in production.
 	unlock := m.locks.lock(sessionID)
 	defer unlock()
-	ctx, cancel := context.WithTimeout(ctx, sessionConsumerCallTimeout)
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sessionConsumerCallTimeout)
 	defer cancel()
 	switch _, err := d.sessions.RefreshFromLeader(ctx, sessionID); {
 	case errors.Is(err, nats.ErrKeyNotFound):

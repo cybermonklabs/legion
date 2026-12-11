@@ -6,13 +6,16 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 )
@@ -28,22 +31,23 @@ const sandboxNamespace = "legion"
 // packages/daemon/internal/runtime/sandbox/rig_test.go (its `rig` type, its `control` loop and
 // its `createPod`) rebuilt over HTTP rather than over client-go's object trackers.
 //
-// The controller stand-in is opt-in: a test that calls run gets pods, and one that does not —
-// every close test — sees a Sandbox's operatingMode as the daemon's request to the real
-// controller and no pod at all. Each Sandbox stands for the disk of the pod it would have, since
-// an issue pod's disk is its own generic ephemeral volume whose claim the pod owns: only a
-// foreground delete, which garbage collection carries through the pod to the claim, takes it.
+// The controller stand-in is opt-in. run reconciles pods and Services. runSuspensionOnly
+// acknowledges Suspended Sandboxes with no pod, but changes no pods or Services. With neither,
+// the API serves the daemon's requests without reconciling. Each Sandbox stands for the disk
+// of the pod it would have, since an issue pod's disk is its own generic ephemeral volume
+// whose claim the pod owns: only a foreground delete, which garbage collection carries
+// through the pod to the claim, takes it.
 //
 // What it serves is the subset the runtime uses: the Sandboxes, pods, Services and Secrets of one
 // namespace, each resource listable, watchable (with client-go's watch-list semantics: the initial
 // ADDED events and the `k8s.io/initial-events-end` bookmark), readable, writable and deletable.
 // Every PersistentVolumeClaim request is refused, as the restricted daemon identity's is.
 //
-// The controller stand-in reconciles every Sandbox a few times a second, as the real one does: a
-// Running Sandbox with no pod gets the pod its podTemplate describes, Ready, with the owner
-// reference and labels the controller gives it; a Suspended Sandbox's pod is deleted; a Sandbox's
-// Service is made when it asks for one and removed with it. Each pod it reports Ready starts the
-// pod's processes through onPodReady — in this rig, a real `legion launcher` per role.
+// In full mode a Running Sandbox with no pod gets a Ready pod from its podTemplate, with the
+// controller's owner reference and labels. A Suspended Sandbox's pod is deleted, and a pass
+// that finds no pod reports it Suspended. A Sandbox's Service is made when it asks for one and
+// removed with it. Each pod it reports Ready starts the pod's processes through onPodReady —
+// in this rig, a real `legion launcher` per role.
 type issueSandboxAPI struct {
 	// url is the server a test served the API on (serve), empty until one did.
 	url     string
@@ -69,6 +73,30 @@ type issueSandboxAPI struct {
 	// pod it deleted. Both are the rig's.
 	onPodReady func(pod, uid string, roles map[string]string)
 	onPodGone  func(pod string)
+	// Project a slot's Secret before starting launchers and whenever its version changes.
+	onSecret  func(pod, slot string, data map[string][]byte)
+	projected map[string]string // pod UID and Secret name to the last projected version
+	// hold, when set, holds each watch at the first event it picks until release is closed, and
+	// every event behind it with it (holdWatches): a watch the API server is slow to deliver, while
+	// the API already answers the write that event carries.
+	hold    func(resource string, event kubeEvent) bool
+	release <-chan struct{}
+}
+
+// holdWatches has every watch hold at the first event hold picks until release is closed, and
+// every event behind it with it, as withHeldSandboxEvents does for internal/runtime/sandbox's rig.
+func (a *issueSandboxAPI) holdWatches(release <-chan struct{}, hold func(resource string, event kubeEvent) bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.hold, a.release = hold, release
+}
+
+// heldReleaseRecord picks the write of a release's record on a kept Sandbox that its Secrets are
+// deleted (sandbox's secretsReleasedAnnotation), which a Sandbox's MODIFIED event carries.
+func heldReleaseRecord(resource string, event kubeEvent) bool {
+	meta, _ := event.Object["metadata"].(map[string]any)
+	annotations, _ := meta["annotations"].(map[string]any)
+	return resource == "sandboxes" && event.Type == "MODIFIED" && annotations[secretsReleased] != nil
 }
 
 // kubeEvent is one watch event: its type and the object it carries.
@@ -166,8 +194,18 @@ func keptIssueSandbox(name, uid, tree, issue, mode string) map[string]any {
 	return object
 }
 
-// run reconciles every Sandbox until t ends: the controller stand-in.
+// run starts the full controller stand-in until t ends.
 func (a *issueSandboxAPI) run(t *testing.T) {
+	a.loop(t, a.reconcile)
+}
+
+// runSuspensionOnly acknowledges suspension without creating pods. Its stop function also
+// waits for the last pass, so a test can stop the controller before editing the template.
+func (a *issueSandboxAPI) runSuspensionOnly(t *testing.T) func() {
+	return a.loop(t, a.reportSuspensions)
+}
+
+func (a *issueSandboxAPI) loop(t *testing.T, pass func()) func() {
 	t.Helper()
 	stop := make(chan struct{})
 	done := make(chan struct{})
@@ -180,17 +218,31 @@ func (a *issueSandboxAPI) run(t *testing.T) {
 			case <-stop:
 				return
 			case <-tick.C:
-				a.reconcile()
+				pass()
 			}
 		}
 	}()
-	t.Cleanup(func() {
+	stopController := sync.OnceFunc(func() {
 		close(stop)
 		<-done
 	})
+	t.Cleanup(stopController)
+	return stopController
 }
 
-// reconcile is one pass of the controller stand-in.
+// reportSuspensions acknowledges Suspended Sandboxes with no pod without reconciling pods or Services.
+func (a *issueSandboxAPI) reportSuspensions() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for name, object := range a.objects["sandboxes"] {
+		spec, _ := object["spec"].(map[string]any)
+		if _, hasPod := a.objects["pods"][name]; !hasPod && spec["operatingMode"] == "Suspended" {
+			a.reportSuspendedLocked(name, object)
+		}
+	}
+}
+
+// reconcile is one full pass of the controller stand-in.
 func (a *issueSandboxAPI) reconcile() {
 	type work struct {
 		pod   string
@@ -198,6 +250,11 @@ func (a *issueSandboxAPI) reconcile() {
 		roles map[string]string
 		gone  bool
 	}
+	type projection struct {
+		pod, slot string
+		data      map[string][]byte
+	}
+	var projections []projection
 	var todo []work
 	a.mu.Lock()
 	for name, object := range a.objects["sandboxes"] {
@@ -207,6 +264,9 @@ func (a *issueSandboxAPI) reconcile() {
 			mode = "Running"
 		}
 		_, hasPod := a.objects["pods"][name]
+		if mode == "Suspended" && !hasPod {
+			a.reportSuspendedLocked(name, object)
+		}
 		switch {
 		case mode == "Running" && !hasPod:
 			uid := a.createPodLocked(name, object)
@@ -233,17 +293,87 @@ func (a *issueSandboxAPI) reconcile() {
 			todo = append(todo, work{pod: name, gone: true})
 		}
 	}
+	project := a.onSecret
+	if project != nil {
+		projected := map[string]string{}
+		for pod, object := range a.objects["pods"] {
+			meta, _ := object["metadata"].(map[string]any)
+			uid, _ := meta["uid"].(string)
+			for name, secret := range a.objects["secrets"] {
+				slot, ok := slotOfSecret(pod, name)
+				if !ok || !ownedBySandboxNamed(secret, pod) {
+					continue
+				}
+				secretMeta, _ := secret["metadata"].(map[string]any)
+				version, _ := secretMeta["resourceVersion"].(string)
+				key := uid + "/" + name
+				projected[key] = version
+				if a.projected[key] != version {
+					projections = append(projections, projection{pod: pod, slot: slot, data: secretData(secret)})
+				}
+			}
+		}
+		a.projected = projected
+	}
 	ready := a.onPodReady
 	gone := a.onPodGone
 	a.mu.Unlock()
 	for _, w := range todo {
-		switch {
-		case w.gone && gone != nil:
+		if w.gone && gone != nil {
 			gone(w.pod)
-		case !w.gone && ready != nil:
+		}
+	}
+	for _, p := range projections {
+		project(p.pod, p.slot, p.data)
+	}
+	for _, w := range todo {
+		if !w.gone && ready != nil {
 			ready(w.pod, w.uid, w.roles)
 		}
 	}
+}
+
+// reportSuspendedLocked acknowledges the Sandbox's current generation after a pass found no pod.
+func (a *issueSandboxAPI) reportSuspendedLocked(name string, object map[string]any) {
+	const suspended = "Suspended"
+	metadata, _ := object["metadata"].(map[string]any)
+	generation := kubeGeneration(metadata)
+	status, _ := object["status"].(map[string]any)
+	conditions, _ := status["conditions"].([]any)
+	index := len(conditions)
+	var transitionTime string
+	for i, entry := range conditions {
+		c, _ := entry.(map[string]any)
+		if c["type"] != suspended {
+			continue
+		}
+		if c["status"] == string(metav1.ConditionTrue) {
+			if c["observedGeneration"] == generation {
+				return
+			}
+			transitionTime, _ = c["lastTransitionTime"].(string)
+		}
+		index = i
+		break
+	}
+	if transitionTime == "" {
+		transitionTime = time.Now().UTC().Format(time.RFC3339)
+	}
+
+	// Copy only the containers being changed. putLocked snapshots the whole object for watchers.
+	updated := make([]any, max(len(conditions), index+1))
+	copy(updated, conditions)
+	updated[index] = map[string]any{
+		"type": suspended, "status": string(metav1.ConditionTrue), "observedGeneration": generation,
+		"lastTransitionTime": transitionTime, "reason": "PodTerminated",
+		"message": "Pod has been terminated. Sandbox is suspended",
+	}
+	nextStatus := make(map[string]any, len(status)+1)
+	maps.Copy(nextStatus, status)
+	nextStatus["conditions"] = updated
+	next := maps.Clone(object)
+	next["status"] = nextStatus
+	a.putLocked("sandboxes", name, next)
 }
 
 // launcherTokensLocked is every role of the pod with the launcher token the daemon wrote into its
@@ -251,22 +381,12 @@ func (a *issueSandboxAPI) reconcile() {
 func (a *issueSandboxAPI) launcherTokensLocked(pod string) map[string]string {
 	roles := map[string]string{}
 	for name, object := range a.objects["secrets"] {
-		role, ok := strings.CutPrefix(name, pod+"-")
-		if !ok {
+		role, ok := slotOfSecret(pod, name)
+		if !ok || !ownedBySandboxNamed(object, pod) {
 			continue
 		}
-		// A role's Secret is named <sandbox>-<role>-boot (runtime/sandbox's roleSecretName).
-		role, ok = strings.CutSuffix(role, "-boot")
-		if !ok {
-			continue
-		}
-		data, _ := object["data"].(map[string]any)
-		encoded, _ := data["LAUNCHER_TOKEN"].(string)
-		if encoded == "" {
-			continue
-		}
-		token, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil {
+		token := secretData(object)["LAUNCHER_TOKEN"]
+		if len(token) == 0 {
 			continue
 		}
 		roles[role] = string(token)
@@ -274,12 +394,45 @@ func (a *issueSandboxAPI) launcherTokensLocked(pod string) map[string]string {
 	return roles
 }
 
+func slotOfSecret(pod, name string) (string, bool) {
+	slot, ok := strings.CutPrefix(name, pod+"-")
+	if !ok {
+		return "", false
+	}
+	return strings.CutSuffix(slot, "-boot")
+}
+
+// A name alone can match the prefix of another Sandbox's name, such as "issue-1" and "issue-1-8".
+func ownedBySandboxNamed(object map[string]any, sandbox string) bool {
+	meta, _ := object["metadata"].(map[string]any)
+	refs, _ := meta["ownerReferences"].([]any)
+	for _, ref := range refs {
+		owner, _ := ref.(map[string]any)
+		if owner["kind"] == "Sandbox" && owner["name"] == sandbox {
+			return true
+		}
+	}
+	return false
+}
+
+func secretData(secret map[string]any) map[string][]byte {
+	encoded, _ := secret["data"].(map[string]any)
+	data := make(map[string][]byte, len(encoded))
+	for key, value := range encoded {
+		text, _ := value.(string)
+		if decoded, err := base64.StdEncoding.DecodeString(text); err == nil {
+			data[key] = decoded
+		}
+	}
+	return data
+}
+
 // createPodLocked makes the pod the Sandbox's podTemplate describes, Ready: the controller's own
 // pod, owned by the Sandbox, carrying its labels, with every init container completed and every
 // container running, as sandbox/rig_test.go's createPod and runningStatusOf build it. Its
-// creationTimestamp is the one an API server stamps and serves, to the second: the daemon reads
-// it to decide whether a release's saved work is this pod's to restore, and the pod a wake makes
-// after the save is the one that may take it (store.TakeWorkspaceBundleForRestore).
+// creationTimestamp is the one an API server stamps and serves, to the second: the runtime reads
+// it as the moment an unscheduled pod began to wait when its PodScheduled condition carries no
+// transition time (sandbox's observe).
 func (a *issueSandboxAPI) createPodLocked(name string, sandbox map[string]any) string {
 	spec, _ := sandbox["spec"].(map[string]any)
 	template, _ := kubeClone(spec)["podTemplate"].(map[string]any)
@@ -431,6 +584,32 @@ func (a *issueSandboxAPI) sandbox(name string) map[string]any {
 	return a.objects["sandboxes"][name]
 }
 
+// editTemplateMetadata applies edit to the metadata of the pod template the Sandbox name stores and
+// stores the Sandbox again, as a daemon of another release wrote that template; the Sandbox keeps
+// its operatingMode. runSandboxAgain edits the template's spec.
+func (a *issueSandboxAPI) editTemplateMetadata(t *testing.T, name string, edit func(metadata map[string]any)) {
+	t.Helper()
+	held := a.sandbox(name)
+	if held == nil {
+		t.Fatalf("the API holds no Sandbox %s whose template to edit", name)
+	}
+	object := kubeClone(held)
+	spec, _ := object["spec"].(map[string]any)
+	template, _ := spec["podTemplate"].(map[string]any)
+	if template == nil {
+		t.Fatalf("the Sandbox %s holds no pod template, so no launch wrote one", name)
+	}
+	metadata, _ := template["metadata"].(map[string]any)
+	if metadata == nil {
+		metadata = map[string]any{}
+		template["metadata"] = metadata
+	}
+	edit(metadata)
+	a.mu.Lock()
+	a.putLocked("sandboxes", name, object)
+	a.mu.Unlock()
+}
+
 // pod is whether a pod of name exists.
 func (a *issueSandboxAPI) pod(name string) bool {
 	a.mu.Lock()
@@ -439,18 +618,34 @@ func (a *issueSandboxAPI) pod(name string) bool {
 	return ok
 }
 
-// podUID is the uid the API stamped on the pod of name, "" while it holds no such pod. It is
-// what a saved workspace bundle's one restore attempt is recorded against, so a test can read
-// which pod the daemon offered the bundle to (store.TakeWorkspaceBundleForRestore).
-func (a *issueSandboxAPI) podUID(name string) string {
+// controllerSandboxPodOf is the pod of name as the API holds it, decoded, with the shape its
+// Sandbox's template records; false while the API holds no such pod. A stored object is never
+// written again (putLocked), so it is encoded under the lock and decoded outside it.
+func (a *issueSandboxAPI) controllerSandboxPodOf(name string) (controllerSandboxPodSeen, bool) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	object, ok := a.objects["pods"][name]
-	if !ok {
-		return ""
+	var shape string
+	if s := a.objects["sandboxes"][name]; s != nil {
+		spec, _ := s["spec"].(map[string]any)
+		template, _ := spec["podTemplate"].(map[string]any)
+		meta, _ := template["metadata"].(map[string]any)
+		annotations, _ := meta["annotations"].(map[string]any)
+		shape, _ = annotations[controllerSandboxShapeKey].(string)
 	}
-	uid, _ := object["metadata"].(map[string]any)["uid"].(string)
-	return uid
+	var encoded []byte
+	var err error
+	if ok {
+		encoded, err = json.Marshal(object)
+	}
+	a.mu.Unlock()
+	if !ok || err != nil {
+		return controllerSandboxPodSeen{}, false
+	}
+	var pod corev1.Pod
+	if err := json.Unmarshal(encoded, &pod); err != nil {
+		return controllerSandboxPodSeen{}, false
+	}
+	return controllerSandboxPodSeen{uid: string(pod.UID), pod: pod, shape: shape}, true
 }
 
 // mode is the Sandbox's operatingMode, "deleted" once the API no longer holds it.
@@ -719,6 +914,7 @@ func (a *issueSandboxAPI) replace(w http.ResponseWriter, r *http.Request, kind k
 // patch applies the runtime's JSON patch (a Sandbox's operatingMode and labels, each with its
 // `test` preconditions) or a JSON merge patch (a role's address record, a suspension naming a
 // displaced pod), as outbox_issue_suspend_test.go's stand-in does.
+// Only a changed Sandbox spec bumps its generation, once per patch.
 func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kubeResource, name string) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -734,12 +930,14 @@ func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kub
 	}
 	object := kubeClone(held)
 	meta, _ := object["metadata"].(map[string]any)
+	var specPatched bool
 	if strings.HasPrefix(strings.TrimSpace(string(body)), "{") {
 		var merge map[string]any
 		if err := json.Unmarshal(body, &merge); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		_, specPatched = merge["spec"]
 		kubeMerge(object, merge)
 	} else {
 		var ops []struct {
@@ -761,7 +959,7 @@ func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kub
 				return
 			case op.Op == "add" && strings.HasPrefix(op.Path, "/spec/"):
 				spec[kubePointer(strings.TrimPrefix(op.Path, "/spec/"))] = op.Value
-				meta["generation"] = kubeGeneration(meta) + 1
+				specPatched = true
 			case op.Op == "add" && strings.HasPrefix(op.Path, "/metadata/labels/"):
 				labels, _ := meta["labels"].(map[string]any)
 				if labels == nil {
@@ -780,6 +978,16 @@ func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kub
 				http.Error(w, "unexpected patch "+op.Op+" "+op.Path, http.StatusConflict)
 				return
 			}
+		}
+	}
+	if kind.resource == "sandboxes" {
+		heldMeta, _ := held["metadata"].(map[string]any)
+		if specPatched && !reflect.DeepEqual(held["spec"], object["spec"]) {
+			meta["generation"] = kubeGeneration(heldMeta) + 1
+		} else if generation, ok := heldMeta["generation"]; ok {
+			meta["generation"] = generation
+		} else {
+			delete(meta, "generation")
 		}
 	}
 	stored := a.putLocked(kind.resource, name, object)
@@ -916,6 +1124,16 @@ func (a *issueSandboxAPI) watch(w http.ResponseWriter, r *http.Request, kind kub
 		case event := <-events:
 			if !kubeSelected(event.Object, selector) {
 				continue
+			}
+			a.mu.Lock()
+			hold, release := a.hold, a.release
+			a.mu.Unlock()
+			if hold != nil && hold(kind.resource, event) {
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
 			}
 			if !write(event) {
 				return

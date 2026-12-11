@@ -1,11 +1,18 @@
 import type { BlockMark } from "@legion/proof-editor";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
 import { api, documentReadRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
-import type { Artifact, ArtifactBlock, GraphReferences, IssueDecisions } from "../../api/types";
+import type {
+  Artifact,
+  ArtifactBlock,
+  DecisionEntry,
+  GraphReferences,
+  IssueDecisions,
+} from "../../api/types";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
+import { isDecisionEntry, withEntries } from "../issue/decision-entries";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 
 /** What a stale block says when the reader rests on it. */
@@ -27,21 +34,66 @@ export interface ChangedSinceRead {
   readonly version: number;
 }
 
-/** The decisions view, which the margin's decision cards read under the same key. */
+/**
+ * The structural sharing of the decisions read, by each entry's address (`ref`) rather than by
+ * its place. An answer can hold an entry at another place than the answer before it did, as when
+ * an edit of one decision moves that decision after the others, and TanStack's own sharing, which
+ * matches the old answer to the new one place by place, would then hand each entry that moved a
+ * new object: a card drawn from it makes the readings of its heading and its text again and
+ * paints them again, which replaces the nodes a reader has scrolled, selected or focused in.
+ * Here each entry whose new value is deep-equal to the one the read held under its address keeps
+ * that object, and one that changed keeps the parts the two hold alike (`replaceEqualDeep`). The
+ * new answer alone says which entries there are and in what order, so an entry it no longer holds
+ * is gone. Every other member of the read is shared as TanStack shares it, and so is an answer
+ * where either side holds no list of entries.
+ */
+function shareEntriesByRef(previous: unknown, next: unknown): unknown {
+  const before = previous as IssueDecisions | undefined;
+  const after = next as IssueDecisions | undefined;
+  const held = before?.entries;
+  const fresh = after?.entries;
+  if (after === undefined || !Array.isArray(held) || !Array.isArray(fresh)) {
+    return replaceEqualDeep(previous, next);
+  }
+  const byRef = new Map<string, DecisionEntry>();
+  for (const entry of held) byRef.set(entry.ref, entry);
+  const entries = fresh.map((entry) => {
+    const old = byRef.get(entry.ref);
+    return old === undefined ? entry : replaceEqualDeep(old, entry);
+  });
+  // The held entries stand in for the new ones, so the rest of the read is shared without
+  // matching the entries place by place.
+  const rest = replaceEqualDeep(previous, { ...after, entries: held });
+  return entries.length === held.length && entries.every((entry, index) => entry === held[index])
+    ? rest
+    : { ...rest, entries };
+}
+
+/** The decisions view, which the margin's decision cards, the issue page and the Decisions tab read
+ *  under the same key: the read with its `entries`, whichever release's server answered it
+ *  (`withEntries`), each entry shared with the answer before by its address
+ *  (`shareEntriesByRef`). */
 export const issueDecisionsQuery = (issueKey: string, enabled: boolean) => ({
   enabled,
-  queryFn: () => api.getIssueDecisions(issueKey),
+  queryFn: async (): Promise<IssueDecisions> =>
+    // kept for one release: compat-objects
+    withEntries(await api.getIssueDecisions(issueKey), issueKey),
   queryKey: ["decisions", issueKey] as const,
+  structuralSharing: shareEntriesByRef,
 });
 
-/** Every spec block a stale link of any decision names, each once, in the order the view names
- *  them. A link is stale when its decision changed after it first linked the block and the block
- *  has not changed since. */
-export function staleSpecBlocks(decisions: IssueDecisions | undefined): string[] {
+/** Every spec block a stale link of any decision names, each once, in the order the read names
+ *  them: the `shaped` links of the Decisions read's decisions (isDecisionEntry). A link is stale
+ *  when its decision changed after it first linked the block and the block has not changed since
+ *  (`DecisionLink.stale`). With `refKey`, only the blocks of that document, whose node ids open
+ *  `<refKey>#`. */
+export function staleSpecBlocks(decisions: IssueDecisions | undefined, refKey?: string): string[] {
   const stale: string[] = [];
-  for (const decision of decisions?.decisions ?? []) {
-    for (const link of decision.links ?? []) {
+  for (const entry of decisions?.entries ?? []) {
+    if (!isDecisionEntry(entry)) continue;
+    for (const link of entry.shaped ?? []) {
       const blockId = link.to.block_id;
+      if (refKey !== undefined && !link.to.id.startsWith(`${refKey}#`)) continue;
       if (link.stale && blockId !== undefined && !stale.includes(blockId)) stale.push(blockId);
     }
   }
@@ -164,12 +216,12 @@ export function useSpecMarks({
   );
   const marks = useMemo(() => {
     if (!enabled) return NO_MARKS;
-    const stale = staleSpecBlocks(decisions.data);
+    const stale = staleSpecBlocks(decisions.data, artifact.ref_key);
     const changedIds = changed?.blockIds ?? [];
     return stale.length === 0 && changedIds.length === 0
       ? NO_MARKS
       : specBlockMarks(stale, changedIds);
-  }, [changed, decisions.data, enabled]);
+  }, [artifact.ref_key, changed, decisions.data, enabled]);
   useSendMarkOnce({
     mark:
       enabled && readAtOpen !== undefined && shownVersion !== undefined

@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "ask_id": {
+      "type": "string"
+    },
+    "rewrite": {
+      "$ref": "#/components/schemas/TextRewrite"
+    },
+    "started": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "ask_id",
+    "started",
+    "rewrite"
+  ],
+  "type": "object"
+}

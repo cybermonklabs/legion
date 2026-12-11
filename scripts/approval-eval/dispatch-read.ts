@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isAttachment } from "../../packages/contracts/src/http-status";
 import { CannotRunError, pool } from "./corpus-io";
 
 /**
@@ -13,11 +14,32 @@ import { CannotRunError, pool } from "./corpus-io";
  *
  * One retry policy covers every read: a transport error or a 5xx is tried again, four times, with
  * a growing wait, and a 4xx is thrown at once, since the route or the item is not there and
- * another try would not help.
+ * another try would not help. So is a 2xx attachment where `readJson` reads JSON
+ * (`DispatchStoredFileError`).
  */
 
-/** The growing waits between the tries of one read: four retries after the first try. */
-const RETRY_WAITS_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000];
+/** The growing waits between the tries of one read, in units of `retryWaitUnitMs`: four retries
+ * after the first try. */
+const RETRY_WAITS: readonly number[] = [1, 2, 4, 8];
+/** The production length of one unit of those waits: a second. */
+const RETRY_WAIT_UNIT_MS = 1_000;
+/** The length of one unit now: a second, unless a test has shortened it. */
+let retryWaitUnitMs = RETRY_WAIT_UNIT_MS;
+
+/**
+ * Runs the retry ladder with `unitMs` milliseconds in place of each second of its waits, so a test
+ * reads the same tries, the same growth and the same refusal without waiting 15 seconds for them.
+ * `resetRetryWaitUnitForTests` puts the second back.
+ */
+export function setRetryWaitUnitForTests(unitMs: number): void {
+  retryWaitUnitMs = unitMs;
+}
+
+/** Puts back the second `setRetryWaitUnitForTests` replaced. */
+export function resetRetryWaitUnitForTests(): void {
+  retryWaitUnitMs = RETRY_WAIT_UNIT_MS;
+}
+
 /** How many reads `readMany` runs at once when its caller names no other bound. */
 const DEFAULT_CONCURRENCY = 8;
 /** The page the event log is asked for, which is that route's own maximum. */
@@ -49,6 +71,18 @@ export class DispatchRefusedError extends CannotRunError {
   }
 }
 
+/** A 2xx `readJson` was handed that is an attachment (`isAttachment`): a stored file's bytes, which
+ *  it never decodes, whatever they spell. Another try would get the same answer. */
+export class DispatchStoredFileError extends CannotRunError {
+  override readonly name = "DispatchStoredFileError";
+
+  constructor(path: string, status: number) {
+    super(
+      `GET ${path}: ${status} a stored file's bytes (Content-Disposition: attachment), not JSON`
+    );
+  }
+}
+
 /** Every try of one read failed on the transport or on a 5xx. */
 export class DispatchUnreachableError extends CannotRunError {
   override readonly name = "DispatchUnreachableError";
@@ -77,12 +111,15 @@ export interface DispatchEvent {
   payload: Record<string, unknown>;
 }
 
-/** One reply to a Dispatch comment, with the fields `claimRunOf` (`reserve.ts`) reads. */
+/** One reply to a Dispatch comment, with the fields `claimRunOf` (`reserve.ts`) reads. A reply its
+ *  author deleted keeps its place and its `created_at`, carries `deleted_at`, and has an empty
+ *  body; a Dispatch older than the delete serves no `deleted_at` at all. */
 export interface CommentReply {
   id: string;
   body: string;
   created_at: string;
   edited_at: string | null;
+  deleted_at?: string | null;
 }
 
 /** The replies to one comment, as `GET /api/v1/comments/<id>` serves its thread. */
@@ -148,10 +185,17 @@ export async function dispatchConfig(): Promise<DispatchConfig> {
 
 /**
  * GET one path of the Dispatch API and decode its JSON. `config` is read from the environment
- * when the caller hands none, which is what a single read does.
+ * when the caller hands none, which is what a single read does. An attachment is thrown as
+ * `DispatchStoredFileError` before its body is read.
  */
 export async function readJson<T>(path: string, config?: DispatchConfig): Promise<T> {
-  return (await read(path, config, (answer) => answer.json())) as T;
+  return (await read(path, config, async (answer) => {
+    if (isAttachment(answer.headers)) {
+      await answer.body?.cancel();
+      throw new DispatchStoredFileError(path, answer.status);
+    }
+    return answer.json();
+  })) as T;
 }
 
 /** GET one path of the Dispatch API and take its body as text, as a project file serves it. */
@@ -189,14 +233,16 @@ async function read<T>(
       if (answer.ok) return await body(answer);
       lastFailure = `${answer.status} ${(await answer.text()).slice(0, REFUSAL_BODY_CHARS)}`;
     } catch (error) {
-      if (error instanceof DispatchRefusedError) throw error;
+      if (error instanceof DispatchRefusedError || error instanceof DispatchStoredFileError) {
+        throw error;
+      }
       lastFailure = error instanceof Error ? error.message : String(error);
     }
-    const wait = RETRY_WAITS_MS[attempt];
+    const wait = RETRY_WAITS[attempt];
     if (wait === undefined) {
-      throw new DispatchUnreachableError(path, RETRY_WAITS_MS.length + 1, lastFailure);
+      throw new DispatchUnreachableError(path, RETRY_WAITS.length + 1, lastFailure);
     }
-    await sleep(wait);
+    await sleep(wait * retryWaitUnitMs);
   }
 }
 

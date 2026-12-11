@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -83,6 +84,7 @@ func renameEvents(t *testing.T, handler http.Handler, issueKey string) []renamed
 // makes itself, the issue's spec, an artifact that is no document, and a name that is empty or
 // too long - each leave the document as it was.
 func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	spec := createInteractionIssue(t, handler, "TEST", "A spec of its own", "# Spec\n\nA passage.\n")
 
@@ -281,8 +283,8 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		document := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "Launch notes", "# Notes\n").Artifact
 
 		shared := sessionRequest(t, handler, http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": "An agent's title"})
-		if shared.Code != http.StatusForbidden || !strings.Contains(shared.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-			t.Fatalf("the shared token's correction: status=%d body=%s, want 403 %s", shared.Code, shared.Body.String(), codeScopeRequired)
+		if shared.Code != http.StatusForbidden || !strings.Contains(shared.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+			t.Fatalf("the shared token's correction: status=%d body=%s, want 403 %s", shared.Code, shared.Body.String(), apicode.OAuthScopeRequired.V1Name())
 		}
 		if stored := readDocument(t, handler, document.ID); stored.Name != "Launch notes" {
 			t.Fatalf("the document after the refused correction = %#v, want %q", stored, "Launch notes")

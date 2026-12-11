@@ -32,7 +32,7 @@ func heldRuntimeTick(t *testing.T, w *workflowRuntime, eventID string) {
 func waitingLine(t *testing.T, pool *store.Pool) []string {
 	t.Helper()
 	var line []string
-	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		state, err := projection.Project(context.Background(), projection.Inputs{
 			Tx: tx, Store: record.NewStore(), Project: "CAPTURE", Now: catchUpClock(),
 		})
@@ -65,6 +65,7 @@ func waitingLine(t *testing.T, pool *store.Pool) []string {
 // between them, a pass that passed the held root over would hand the root behind it a slot that
 // no pass takes back to restore the order.
 func TestTheBootCatchUpHoldKeepsItsRootsPlaceOnTheRuntime(t *testing.T) {
+	t.Parallel()
 	answered := catchUpClock().Add(-time.Hour)
 	client := &awaitingDispatch{}
 	var logs syncBuffer
@@ -81,6 +82,7 @@ func TestTheBootCatchUpHoldKeepsItsRootsPlaceOnTheRuntime(t *testing.T) {
 			Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B", HandedOver: true,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 	})
+	seedFixtureRank(t, pool, "CAPTURE", []string{"CAPTURE-1"}, []string{"CAPTURE-2"}, []string{"CAPTURE-1", "CAPTURE-2"})
 	if want := []string{"CAPTURE-1", "CAPTURE-2"}; !reflect.DeepEqual(waitingLine(t, pool), want) {
 		t.Fatalf("the line before the boot = %v, want %v: the answered root first, the root that never ran behind it",
 			waitingLine(t, pool), want)
@@ -89,7 +91,7 @@ func TestTheBootCatchUpHoldKeepsItsRootsPlaceOnTheRuntime(t *testing.T) {
 	// The boot holds the roots its catch-up will read, in the reconcile's own transaction, and
 	// then makes its admission pass: the pass breaks at the held root, so the one behind it takes
 	// nothing and both keep their places.
-	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return w.holdForCatchUp(context.Background(), tx)
 	}); err != nil {
 		t.Fatalf("hold the roots to catch up: %v", err)

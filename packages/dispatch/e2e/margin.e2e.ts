@@ -1,3 +1,4 @@
+/** @stack real two contexts, live document marks, suggestion accepts */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import {
   acceptSuggestion,
@@ -53,7 +54,6 @@ test("the selection bar comments, suggests, and asks on marks that both users se
     spec: initialMarkdown,
     title: "Review the spec",
   });
-  const relatedIssue = await createIssue({ project: "CORE", title: "Related work" });
   const artifactId = issue.primary_artifact_id;
   const alice = await asUser(browser, "alice");
   const bob = await asUser(browser, "bob");
@@ -76,6 +76,7 @@ test("the selection bar comments, suggests, and asks on marks that both users se
       "Comment",
       "Suggest",
       "Ask",
+      "Define",
     ]);
     await barAction(alicePage, "Comment");
     const cancelledComposer = alicePage.getByRole("form", { name: "Comment composer" });
@@ -87,12 +88,6 @@ test("the selection bar comments, suggests, and asks on marks that both users se
     await selectEditorText(alicePage, "brown");
     await barAction(alicePage, "Comment");
     const commentComposer = alicePage.getByRole("form", { name: "Comment composer" });
-    await commentComposer.getByLabel("Comment").press("Control+k");
-    await expect(
-      commentComposer.getByRole("button", { name: `${relatedIssue.key}: Related work` })
-    ).toBeVisible();
-    await alicePage.keyboard.press("Escape");
-    await expect(alicePage.getByRole("dialog", { name: "Reference picker" })).toHaveCount(0);
     await commentComposer.getByLabel("Comment").fill("why?");
     await commentComposer.getByRole("button", { exact: true, name: "Send" }).click();
     const comment = await commentWithBody(issue.key, artifactId, "why?");
@@ -717,7 +712,6 @@ test("a viewer who opens the issue after an anchored ask is answered sees it in 
     await alicePage.getByRole("tab", { name: "Spec" }).click();
     const aliceCard = marginCard(alicePage, ask.id);
     await expect(aliceCard).toContainText("brown");
-    await aliceCard.getByRole("button", { name: "Add a note or answer in your own words" }).click();
     await aliceCard.getByLabel("Your answer").fill("Because it is precise.");
     await aliceCard.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect.poll(() => getAsk(ask.id)).toMatchObject({ ask: { state: "answered" } });
@@ -795,9 +789,7 @@ test("long option labels and descriptions wrap inside the margin ask card @phone
     await setSheet(page, testInfo.project.name, true);
     const card = needsYouCards(page).getByTestId(`ask-${ask.id}`);
     await expect(card).toContainText("severity table shape");
-    await expect(
-      card.getByRole("button", { name: "Add a note or answer in your own words" })
-    ).toBeVisible();
+    await expect(card.getByLabel("Your answer")).toBeVisible();
     await page.screenshot({
       path: testInfo.outputPath(`margin-long-options-${testInfo.project.name}.png`),
     });
@@ -822,8 +814,9 @@ test("long option labels and descriptions wrap inside the margin ask card @phone
       if (box === null || textBox === null) throw new Error("an option row has no layout box");
       expect(box.x + box.width).toBeLessThanOrEqual(cardBox.x + cardBox.width);
       expect(textBox.x + textBox.width).toBeLessThanOrEqual(box.x + box.width);
-      // A row is its text plus 24 px of padding, never shorter than the 44 px touch minimum.
-      expect(box.height).toBeLessThanOrEqual(Math.max(44, textBox.height + 24));
+      // A row is its text plus 12 px of padding above and below it and its 1 px border, never
+      // shorter than the 44 px touch minimum.
+      expect(box.height).toBeLessThanOrEqual(Math.max(44, textBox.height + 26));
     }
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
@@ -914,8 +907,8 @@ test("a browser reconnecting after an accept keeps the accepted text", async ({ 
 
     await transport.release();
     // The provider waits a draw from [0, RECONNECT_SPREAD_MS) set at the previous open
-    // (`web/src/features/doc/connection.ts`) before it dials again; the close that armed it is
-    // already observed above, so one jump spends it.
+    // (`packages/proof-editor/src/transport.ts`, `createDocumentConnection`) before it dials
+    // again; the close that armed it is already observed above, so one jump spends it.
     await page.clock.fastForward(RECONNECT_SPREAD_MS);
     await expect(connected).toHaveText("connected");
     await expect(documentEditor(page)).toHaveText("The quick red fox");

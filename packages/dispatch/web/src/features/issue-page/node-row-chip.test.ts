@@ -37,3 +37,9 @@ test("a target with no words of its own is named by nothing", () => {
   expect(chipWords("")).toBe("");
   expect(chipWords(" \n ")).toBe("");
 });
+
+test("an unbroken run cut at the limit never keeps half a character", () => {
+  // The last unit the room keeps is the first half of an emoji: the chip drops it whole.
+  const cut = chipWords(`${"x".repeat(CHIP_LIMIT - 2)}😀${"y".repeat(10)}`);
+  expect(cut).toBe(`${"x".repeat(CHIP_LIMIT - 2)}…`);
+});

@@ -1,13 +1,21 @@
-import { expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: the two compare selects below are set to the version each already holds, which user-event's selectOptions cannot deliver
-import { fireEvent, render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { listOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
 import { api } from "../../api/client";
-import type { Artifact } from "../../api/types";
+import type { Artifact, ArtifactVersionContent } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ArtifactDetails } from "./ArtifactDetails";
+
+// A Referenced-by excerpt is drawn by the shared renderer (`ReferencedBy`), which draws nothing
+// until the lazy Markdown engine has loaded, and the rows read the excerpt as soon as its region
+// shows. So the file loads the engine before its first row, in whatever order the rows run.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 const artifact = {
   created_at: "2026-09-09T00:00:00Z",
@@ -77,6 +85,18 @@ function noReferences(target: Artifact) {
   });
 }
 
+/** Picks the version named `version` on one side of the compare, the list labelled `side`
+ *  (`Compare <name> from`, `Compare <name> to`): opens that side's list and presses its option.
+ *  The list is portalled onto the body, so it is reached from the screen. */
+async function pickCompared(user: UserEvent, side: string, version: string): Promise<void> {
+  await user.click(screen.getByRole("button", { name: pickNamed(side) }));
+  await user.click(
+    within(screen.getByRole("listbox", { name: `${side} options` })).getByRole("option", {
+      name: version,
+    })
+  );
+}
+
 test("ArtifactDetails compares selected blob versions side by side", async () => {
   const user = userEvent.setup();
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
@@ -90,15 +110,10 @@ test("ArtifactDetails compares selected blob versions side by side", async () =>
     // The comparison is a deliberate action: nothing to pick from until it is opened.
     expect(screen.queryByLabelText("Compare diagram.png from")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Show comparison" }));
-    // Version 1 is the From select's own default: a selection a control already holds is one
-    // user-event's selectOptions cannot deliver.
-    fireEvent.change(screen.getByLabelText("Compare diagram.png from"), {
-      target: { value: "1" },
-    });
-    // Version 2 is likewise the To select's default.
-    fireEvent.change(screen.getByLabelText("Compare diagram.png to"), {
-      target: { value: "2" },
-    });
+    // Version 1 and Version 2 are each side's own default, which a list picks as it picks any
+    // other version.
+    await pickCompared(user, "Compare diagram.png from", "Version 1");
+    await pickCompared(user, "Compare diagram.png to", "Version 2");
 
     const comparison = await screen.findByLabelText("Blob version comparison");
     expect(comparison.textContent).toContain("Version 1");
@@ -107,11 +122,57 @@ test("ArtifactDetails compares selected blob versions side by side", async () =>
     expect(comparison.textContent).toContain("Version 2");
     expect(comparison.textContent).toContain("20 B");
     expect(comparison.textContent).toContain("second-sha");
-    await user.selectOptions(screen.getByLabelText("Compare diagram.png to"), "1");
+    await pickCompared(user, "Compare diagram.png to", "Version 1");
     expect(await screen.findByText("Identical blobs.")).not.toBeNull();
     view.unmount();
   } finally {
     getArtifact.mockRestore();
+    getReferences.mockRestore();
+  }
+});
+
+// INFRA-3135, R3: "Every list of options a reader picks from holds a text box that narrows the
+// options." The compare's From and To are such lists: their options are every version of the
+// document, which grow as it is written. Each one, opened, holds a text box of its own, a word
+// typed into it leaves only the versions that match, and a pick sets that side of the compare
+// with the focus back on its control.
+test("the compare's From and To lists each hold a text box that narrows their versions", async () => {
+  const user = userEvent.setup();
+  const getReferences = noReferences(artifact);
+  const view = renderDetails(artifact);
+
+  try {
+    await user.click(screen.getByRole("button", { name: "Show comparison" }));
+    const sides = [
+      { side: "Compare diagram.png from", word: "2", kept: "Version 2", gone: "Version 1" },
+      { side: "Compare diagram.png to", word: "1", kept: "Version 1", gone: "Version 2" },
+    ];
+    for (const { side, word, kept, gone } of sides) {
+      const before = new Set(textBoxes());
+      await user.click(screen.getByLabelText(side));
+      await waitFor(() =>
+        expect(screen.queryAllByRole("option", { name: gone }).length).toBeGreaterThan(0)
+      );
+      const own = textBoxes().filter((box) => !before.has(box));
+      expect(own, `the ${side} list holds no text box of its own`).toHaveLength(1);
+      const list = listOf(own[0] as HTMLElement);
+      await user.type(own[0] as HTMLElement, word);
+      await waitFor(() =>
+        expect(
+          within(list).queryAllByRole("option", { name: gone }),
+          `"${word}" leaves ${gone} in the ${side} list`
+        ).toHaveLength(0)
+      );
+      await user.click(within(list).getByRole("option", { name: kept }));
+      expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+      expect(screen.getByLabelText(side)).toHaveFocus();
+    }
+    // From is now Version 2 and To Version 1, the other way round from where they started.
+    const comparison = await screen.findByLabelText("Blob version comparison");
+    expect(comparison.textContent).toContain("From · Version 2");
+    expect(comparison.textContent).toContain("To · Version 1");
+    view.unmount();
+  } finally {
     getReferences.mockRestore();
   }
 });
@@ -186,6 +247,15 @@ test("ArtifactDetails links each inbound source to the record that cites it", as
       ref: "dispatch://CORE-1/artifact/diagram-png",
     }),
   });
+  // The citing comment's excerpt is the head of its body, which the renderer draws, so the
+  // reference in it reads its issue's summary for the document's name.
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Fix the thing",
+  });
 
   try {
     const view = renderDetails(artifact);
@@ -199,6 +269,7 @@ test("ArtifactDetails links each inbound source to the record that cites it", as
     );
     view.unmount();
   } finally {
+    getIssueSummary.mockRestore();
     getReferences.mockRestore();
   }
 });
@@ -309,6 +380,70 @@ test("ArtifactDetails fetches and renders a document diff only after the reader 
     view.unmount();
   } finally {
     getArtifact.mockRestore();
+    getReferences.mockRestore();
+    getArtifactVersion.mockRestore();
+  }
+});
+
+// A document keeps the versions of the file it was before a Markdown upload made it one, and the
+// read of such a version answers the file's bytes, no text (`getArtifactVersion`). The compare
+// says it is loading only while a read is out: once a side has answered bytes there is nothing to
+// diff, and it says it could not load them. A version whose text is "" is text, and its compare
+// is the change view.
+test("ArtifactDetails's document compare stops loading at a version kept from a file, and diffs an empty version", async () => {
+  const user = userEvent.setup();
+  const doc: Artifact = {
+    ...artifact,
+    id: "artifact-doc",
+    kind: "doc",
+    name: "plan.md",
+    slug: "plan-md",
+    versions: [1, 2, 3].map((number) => ({
+      authors: [{ id: "alice", kind: "user" as const }],
+      created_at: `2026-09-09T0${number}:00:00Z`,
+      named: false,
+      number,
+      summary: null,
+    })),
+  };
+  const fileRead = Promise.withResolvers<ArtifactVersionContent>();
+  const getReferences = noReferences(doc);
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_id, version) =>
+      version === 1
+        ? fileRead.promise
+        : {
+            authors: [],
+            created_at: "2026-09-14T00:00:00Z",
+            markdown: version === 2 ? "" : "After\n",
+            named: false,
+            number: version,
+            summary: null,
+          }
+  );
+
+  try {
+    const view = renderDetails(doc);
+    await user.click(screen.getByRole("button", { name: "Show comparison" }));
+    // Each side's own default: From version 2, whose text is "", To version 3.
+    expect(await screen.findByTestId("change-view")).toHaveTextContent("After");
+
+    await pickCompared(user, "Compare plan.md from", "Version 1");
+    expect(screen.getByText("Loading versions to compare…")).toBeInTheDocument();
+    expect(screen.queryByTestId("change-view")).not.toBeInTheDocument();
+
+    await act(async () => {
+      fileRead.resolve({
+        blob: new Blob(['{"markdown":""}'], { type: "application/json" }),
+        mime: "application/json",
+        version: 1,
+      });
+    });
+    expect(await screen.findByText("Could not load versions to compare.")).toBeInTheDocument();
+    expect(screen.queryByText("Loading versions to compare…")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("change-view")).not.toBeInTheDocument();
+    view.unmount();
+  } finally {
     getReferences.mockRestore();
     getArtifactVersion.mockRestore();
   }

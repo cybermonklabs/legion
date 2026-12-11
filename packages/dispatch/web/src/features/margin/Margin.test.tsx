@@ -1,4 +1,4 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -6,18 +6,21 @@ import { type ReactNode, useEffect, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { RegisterRouteDocument } from "../../__tests__/draft-matrix-fixture";
+import { RegisterRouteDocument, STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
 import { realClock } from "../../__tests__/fake-clock";
-import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerAskAnswers } from "../../__tests__/send-answers";
+import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, commentBodyRequest } from "../../api/client";
 import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
 import type { RetypeOutcome } from "../doc/editor";
-import { buildIssuePath, buildProjectPath } from "../refs/routes";
-import { SendStoppedError } from "../writes/keyed-write";
+import { issueAsk } from "../inbox/inbox-fixture";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { Margin } from "./Margin";
 import {
   type DocumentBridge,
@@ -36,6 +39,12 @@ import {
   stubDocumentBridge,
   stubViewport,
 } from "./margin-fixture";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 const secondIssue: IssueDetails = {
   ...issue,
@@ -232,6 +241,60 @@ test("clicking a document mark opens its thread in the margin and stays on the d
     });
     expect(screen.getByLabelText("Selected margin item").textContent).toBe(comment.id);
     expect(screen.getByLabelText("Current path").textContent).toBe(specPath);
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
+
+// A document renamed to a slug-shaped name keeps its first slug, and its page opens at its current
+// name too (`artifactAtAddress`): the margin there shows that document's comments, as the page
+// shows the document, and none of another document's.
+test("the margin of a document opened at its current name, not its slug, lists that document's comments", async () => {
+  const notes = {
+    ...specArtifact,
+    id: "artifact-notes",
+    name: "launch-notes",
+    primary: false,
+    ref_key: "CORE-1/notes-md",
+    slug: "notes-md",
+  };
+  const notesComment: Comment = {
+    ...comment,
+    anchor: comment.anchor === null ? null : { ...comment.anchor, artifact_id: notes.id },
+    body: "A note on the notes.",
+    id: "comment-notes",
+  };
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  queryClient.setQueryData(["issue", issue.key], {
+    ...issue,
+    artifacts: [...(issue.artifacts ?? []), notes],
+  });
+  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(["asks", issue.key], []);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(["comments", issue.key], [comment, notesComment]);
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const view = render(
+    <MemoryRouter
+      initialEntries={[buildIssuePath({ key: issue.key, kind: "artifact", slug: "launch-notes" })]}
+    >
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    await screen.findByTestId(`margin-comment-${notesComment.id}`);
+    expect(screen.queryByTestId(`margin-comment-${comment.id}`)).toBeNull();
   } finally {
     view.unmount();
     restoreMatchMedia();
@@ -506,7 +569,7 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue(answeredAsk);
+  const answerAsk = answerAskAnswers().mockResolvedValue(answeredAsk);
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>
@@ -522,10 +585,11 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
     const needsYou = await marginAskCard(unanchoredAsk.id, "needs-you");
     expect(await within(needsYou).findByText(unanchoredAsk.question)).toBeTruthy();
     expect(within(needsYou).getAllByRole("time")).toHaveLength(1);
-    expect(within(needsYou).queryByLabelText("Your answer")).not.toBeInTheDocument();
+    // The answer box stands in place: no disclosure folds it.
+    expect(within(needsYou).getByLabelText("Your answer")).toBeInTheDocument();
     expect(
-      within(needsYou).getByText("Add a note or answer in your own words", { exact: true })
-    ).toBeTruthy();
+      within(needsYou).queryByText("Add a note or answer in your own words", { exact: true })
+    ).not.toBeInTheDocument();
     const shipOption = await within(needsYou).findByRole("radio", { name: "Ship" });
     await user.click(shipOption);
     expect((shipOption as HTMLInputElement).checked).toBe(true);
@@ -540,6 +604,78 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
         keyedAttempt
       )
     );
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getIssue.mockRestore();
+    getInbox.mockRestore();
+    listIssueAsks.mockRestore();
+  }
+});
+
+// Dispatch refuses a person's Approve when the document breaks the form of The Spec. The card in
+// the issue page's Needs you shows that refusal, picks Request changes with the reason Dispatch
+// wrote for the author, and gives the focus back to Answer, so one more press sends the findings.
+// The answer takes the ask's row out of the Inbox read while it is out, and the refusal puts the
+// row back, which draws the card again: the refusal, the pick and the focus survive that redraw.
+test("Margin's Needs you card keeps Dispatch's form refusal of Approve through its redraw, with Request changes picked and the reason filled", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  const approval = issueAsk({
+    ...unanchoredAsk,
+    id: "ask-approval",
+    kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+    question: "Approve spec.md (version 12)?",
+  });
+  queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(["inbox"], [approval]);
+  queryClient.setQueryData(["asks", issue.key], []);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(["comments", issue.key], []);
+  const getAsk = answerAskThreads(approval);
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  // The refusal reads the Inbox again, and the request is still open in it.
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([approval]);
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
+  const answerAsk = answerAskAnswers().mockRejectedValue(specFormRefusal());
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    const before = await marginAskCard(approval.id, "needs-you");
+    await user.click(await within(before).findByRole("radio", { name: "Approve" }));
+    await user.click(within(before).getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+
+    const card = await marginAskCard(approval.id, "needs-you");
+    const alert = await within(card).findByRole("alert");
+    expect(alert.textContent).toBe(
+      specFormRefusalBody.error.replace(
+        "To send these findings to the author, choose Request changes.",
+        "To send these findings to the author, choose Answer."
+      )
+    );
+    expect(
+      (within(card).getByRole("radio", { name: "Request changes" }) as HTMLInputElement).checked
+    ).toBe(true);
+    expect((within(card).getByLabelText("Reason (required)") as HTMLTextAreaElement).value).toBe(
+      specFormRefusalBody.changes_reason
+    );
+    await waitFor(() => expect(within(card).getByRole("button", { name: "Answer" })).toHaveFocus());
   } finally {
     view.unmount();
     answerAsk.mockRestore();
@@ -576,7 +712,7 @@ test("Margin moves an answered anchored ask out of Needs you in place, without t
   queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue(answeredAsk);
+  const answerAsk = answerAskAnswers().mockResolvedValue(answeredAsk);
   const refetched = Promise.withResolvers<IssueAskRow[]>();
   const getAsk = answerAskThreads(anchoredAsk);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
@@ -646,7 +782,7 @@ test("a reply typed into an answered ask's thread survives leaving the Comments 
   queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue(answeredAsk);
+  const answerAsk = answerAskAnswers().mockResolvedValue(answeredAsk);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({
     ask: anchoredAsk,
     answers: [],
@@ -1810,7 +1946,7 @@ test("a newer compose on the document offers the open compose's draft beside it,
 // reader can press Use my draft. Taken, the draft is carried here as the reader's own move carries
 // a stopped send (`HeldSends.carryInto`), so the same words stay with Discard draft until this
 // compose sends it or the reader discards it.
-test("a stopped compose that gives way to a newer one is offered saying it may have been delivered, and says so until discarded", async () => {
+test("a stopped compose that gives way to a newer one is offered saying it may have been posted, and says so until discarded", async () => {
   const user = userEvent.setup();
   const fake = fakeBridge((markId, kind) => ({
     markId: `${markId}-${kind}`,
@@ -1828,7 +1964,7 @@ test("a stopped compose that gives way to a newer one is offered saying it may h
       heldSends(queryClient).send(marginComposeSendKey(specArtifact.id), {
         anchor: markComposerAnchor,
         ask: { multiple: false, options: [], urgency: "med" },
-        draft: { body: "Stopped words", mentions: [], replacement: "" },
+        draft: { body: "Stopped words", replacement: "" },
         edit: undefined,
         kind: "comment",
         owner,
@@ -1842,7 +1978,7 @@ test("a stopped compose that gives way to a newer one is offered saying it may h
     realClock();
   }
   const view = renderMarginWithBridge(fake.bridge, undefined, queryClient);
-  const stoppedNote = new SendStoppedError().message;
+  const stoppedNote = STOPPED_NOTES.comment;
   const movedWords = new SendMovedError({ owner, replyTo: null }).message;
 
   try {
@@ -2012,7 +2148,7 @@ test("a suggestion compose that offers a draft when its issue closes stays with 
   }
 });
 
-test("Margin links an orphaned ask to its original document version", async () => {
+async function orphanedAskHref(id: string): Promise<string> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -2026,6 +2162,7 @@ test("Margin links an orphaned ask to its original document version", async () =
       quote: "Review",
       version: 1,
     },
+    id,
   };
   queryClient.setQueryData(["issue", issue.key], issue);
   queryClient.setQueryData(["inbox"], [orphanedAsk]);
@@ -2044,12 +2181,26 @@ test("Margin links an orphaned ask to its original document version", async () =
   );
 
   try {
-    const link = await screen.findByRole("link", { name: "View original text" });
-    expect(link).toHaveAttribute("href", "/issues/CORE-1/artifacts/spec?v=1&ask=ask-1");
+    const link = await screen.findByRole<HTMLAnchorElement>("link", { name: "View original text" });
+    return link.href;
   } finally {
     view.unmount();
     getAsk.mockRestore();
   }
+}
+
+test("Margin links an orphaned ask to its original document version", async () => {
+  const url = new URL(await orphanedAskHref("ask-1"));
+  expect(`${url.pathname}${url.search}${url.hash}`).toBe(
+    "/issues/CORE-1/artifacts/spec?v=1&ask=ask-1"
+  );
+});
+
+test("View original keeps an ask id that holds an ampersand or a number sign whole", async () => {
+  const id = "a&b#c?d e";
+  const { searchParams } = new URL(await orphanedAskHref(id));
+  expect(searchParams.get("v")).toBe("1");
+  expect(searchParams.get("ask")).toBe(id);
 });
 
 test("the desktop margin takes no width on a route that has no margin", async () => {
@@ -2228,7 +2379,7 @@ test("margin keeps an ask draft through parent, width, and viewport layout updat
       addListener: () => {},
       dispatchEvent: () => true,
       get matches() {
-        return query === "(max-width: 1279px)" && compact;
+        return query === COMPACT_VIEWPORT_QUERY && compact;
       },
       media: query,
       onchange: null,
@@ -2358,12 +2509,16 @@ function renderDocumentMargin(comments: Comment[]) {
   queryClient.setQueryData(["artifact", documentArtifact.id, "asks"], []);
   queryClient.setQueryData(["artifact", documentArtifact.id, "comments"], comments);
   const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue(comments);
-  // Each card's edit reads that comment's blocks; none of these comments is indexed, so a save
-  // carries no block ids.
-  const commentBlocks = spyOn(api, "commentBlocks").mockImplementation(async (id) => ({
-    blocks: [],
-    indexed: false,
-    item: graphNode({ id, kind: "comment" }),
+  // Each card's edit reads that comment's body with its ETag as it opens: as listed, under ETag
+  // "0"; none of these comments is indexed, so a save carries no block ids.
+  const getCommentBody = spyOn(api, "getCommentBody").mockImplementation(async (id) => ({
+    answer: {
+      blocks: [],
+      body: comments.find((comment) => comment.id === id)?.body ?? "",
+      id,
+      indexed: false,
+    },
+    etag: '"0"',
   }));
   // A save refetches the margin's own reads: the document's asks and the viewer's inbox, both
   // empty here as the cache was seeded.
@@ -2386,7 +2541,7 @@ function renderDocumentMargin(comments: Comment[]) {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { commentBlocks, getInbox, listArtifactAsks, listArtifactComments, view };
+  return { getCommentBody, getInbox, listArtifactAsks, listArtifactComments, view };
 }
 
 async function expandThreadCard(user: UserEvent, card: HTMLElement): Promise<void> {
@@ -2415,8 +2570,8 @@ test("Margin keeps sibling edit controls hidden while an owner save is pending",
   const saving = documentComment("saving-comment", "Saving comment");
   const sibling = documentComment("sibling-comment", "Sibling comment");
   const save = Promise.withResolvers<Comment>();
-  const editComment = spyOn(api, "editComment").mockImplementation(() => save.promise);
-  const { commentBlocks, getInbox, listArtifactAsks, listArtifactComments, view } =
+  const editComment = spyOn(api, "saveCommentBody").mockImplementation(() => save.promise);
+  const { getCommentBody, getInbox, listArtifactAsks, listArtifactComments, view } =
     renderDocumentMargin([saving, sibling]);
 
   try {
@@ -2424,8 +2579,7 @@ test("Margin keeps sibling edit controls hidden while an owner save is pending",
     await saveMarginEdit(user, savingCard, "Updated saving comment");
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
-        saving.id,
-        { body: "Updated saving comment" },
+        commentBodyRequest(saving.id, { body: "Updated saving comment" }, '"0"'),
         keyedAttempt
       )
     );
@@ -2451,7 +2605,7 @@ test("Margin keeps sibling edit controls hidden while an owner save is pending",
     view.unmount();
     editComment.mockRestore();
     listArtifactComments.mockRestore();
-    commentBlocks.mockRestore();
+    getCommentBody.mockRestore();
     getInbox.mockRestore();
     listArtifactAsks.mockRestore();
   }
@@ -2462,8 +2616,8 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
   const root = documentComment("root-comment", "Root comment");
   const reply = documentComment("reply-comment", "Reply comment", root.id);
   const save = Promise.withResolvers<Comment>();
-  const editComment = spyOn(api, "editComment").mockImplementation(() => save.promise);
-  const { commentBlocks, getInbox, listArtifactAsks, listArtifactComments, view } =
+  const editComment = spyOn(api, "saveCommentBody").mockImplementation(() => save.promise);
+  const { getCommentBody, getInbox, listArtifactAsks, listArtifactComments, view } =
     renderDocumentMargin([root, reply]);
 
   try {
@@ -2479,7 +2633,10 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
     await user.paste("Draft survives");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
-      expect(editComment).toHaveBeenCalledWith(root.id, { body: "Draft survives" }, keyedAttempt)
+      expect(editComment).toHaveBeenCalledWith(
+        commentBodyRequest(root.id, { body: "Draft survives" }, '"0"'),
+        keyedAttempt
+      )
     );
     expect(within(card).queryAllByRole("button", { name: "Edit" })).toHaveLength(0);
     expect((screen.getByLabelText("Reply") as HTMLTextAreaElement).disabled).toBe(false);
@@ -2500,7 +2657,7 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
     view.unmount();
     editComment.mockRestore();
     listArtifactComments.mockRestore();
-    commentBlocks.mockRestore();
+    getCommentBody.mockRestore();
     getInbox.mockRestore();
     listArtifactAsks.mockRestore();
   }

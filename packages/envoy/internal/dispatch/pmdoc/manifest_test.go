@@ -15,6 +15,7 @@ import (
 // that attribute. It reads with the attribute's default, as the browser editor reads it, and the
 // rendering writes that default. A tree built without the attribute validates and renders the same.
 func TestATypedBlockMissingADefaultedAttributeReadsAsItsDefault(t *testing.T) {
+	t.Parallel()
 	const want = ":::callout{#callout-1 kind=\"note\" title=\"\"}\nBody.\n:::\n"
 	tree, err := Parse(":::callout{#callout-1 kind=\"warning\" title=\"Read this\"}\nBody.\n:::\n")
 	if err != nil {
@@ -40,7 +41,7 @@ func TestATypedBlockMissingADefaultedAttributeReadsAsItsDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read a callout without kind and title: %v", err)
 	}
-	if got := read.Children[0].Attrs; got["kind"] != "note" || got["title"] != "" {
+	if got := read.Children[0].Attrs.Block; got["kind"] != "note" || got["title"] != "" {
 		t.Fatalf("callout attributes = %#v, want kind note and an empty title", got)
 	}
 	if rendered, err := Render(read); err != nil || rendered != want {
@@ -49,7 +50,7 @@ func TestATypedBlockMissingADefaultedAttributeReadsAsItsDefault(t *testing.T) {
 
 	built := &Node{Type: "doc", Children: []*Node{{
 		Type:     "callout",
-		Attrs:    Attrs{BlockIDAttr: "callout-1"},
+		Attrs:    Attrs{BlockID: Some("callout-1")},
 		Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Body."}}}},
 	}}}
 	if err := built.Validate(); err != nil {
@@ -63,6 +64,7 @@ func TestATypedBlockMissingADefaultedAttributeReadsAsItsDefault(t *testing.T) {
 // The manifest names every node and mark of the Proof schema, and this package's node and mark
 // sets are the manifest's.
 func TestTheManifestNamesEveryNodeAndMarkThisPackageKnows(t *testing.T) {
+	t.Parallel()
 	wantNodes := []string{
 		"blockquote", "bullet_list", "code_block", "doc", "footnote_definition", "footnote_reference",
 		"frontmatter", "hardbreak", "heading", "hr", "html", "image", "list_item", "ordered_list",
@@ -98,10 +100,10 @@ func TestTheManifestNamesEveryNodeAndMarkThisPackageKnows(t *testing.T) {
 	if !slices.Equal(marks, wantMarks) {
 		t.Errorf("manifest marks = %v, want %v", marks, wantMarks)
 	}
-	if got := slices.Sorted(maps.Keys(active.nodes)); !slices.Equal(got, wantNodes) {
+	if got := slices.Sorted(maps.Keys(active.Load().nodes)); !slices.Equal(got, wantNodes) {
 		t.Errorf("node types = %v, want %v", got, wantNodes)
 	}
-	if got := slices.Sorted(maps.Keys(active.marks)); !slices.Equal(got, wantMarks) {
+	if got := slices.Sorted(maps.Keys(active.Load().marks)); !slices.Equal(got, wantMarks) {
 		t.Errorf("mark types = %v, want %v", got, wantMarks)
 	}
 }
@@ -122,7 +124,17 @@ func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.
 		}
 	}
 
-	shipped, shippedCreatable := SchemaVersion(), SchemaCreatable()
+	shipped := SchemaVersion()
+	// The build that stages future reads one version above the shipped manifest, so it also creates
+	// each element the shipped manifest reads and creates only from that version. Its R where future
+	// is not creatable is so the R of the shipped manifest with its version raised by one, which
+	// future, read only, leaves as it is.
+	restoreRaised, err := UseManifestForTest(manifestAheadForTest(t, func(*BlockSchema, int) {}))
+	if err != nil {
+		t.Fatalf("install the shipped manifest raised to version %d: %v", shipped+1, err)
+	}
+	raisedCreatable := SchemaCreatable()
+	restoreRaised()
 	restoreCreatable, err := UseStagedBlockForTest("future", true)
 	if err != nil {
 		t.Fatalf("stage the future block as creatable: %v", err)
@@ -151,8 +163,8 @@ func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.
 	if got, want := SchemaVersion(), shipped+1; got != want {
 		t.Fatalf("SchemaVersion() = %d, want %d", got, want)
 	}
-	if got := SchemaCreatable(); got != shippedCreatable {
-		t.Fatalf("SchemaCreatable() where future is not creatable = %d, want the shipped manifest's %d", got, shippedCreatable)
+	if got := SchemaCreatable(); got != raisedCreatable {
+		t.Fatalf("SchemaCreatable() where future is not creatable = %d, want the shipped manifest's raised to version %d, %d", got, shipped+1, raisedCreatable)
 	}
 	versions, declared := Element{Kind: TypedBlockElement, Name: "future"}.Versions()
 	if !declared || versions != (BlockElementVersions{Since: shipped + 1, CreatableSince: shipped + 2}) {
@@ -180,7 +192,7 @@ func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.
 	if err != nil {
 		t.Fatalf("parse a paragraph: %v", err)
 	}
-	_, err = RetypeBlock(plain, plain.Children[0].Attrs[BlockIDAttr].(string), "future", nil)
+	_, err = RetypeBlock(plain, plain.Children[0].ID(), "future", nil)
 	refusesFuture(t, "retype a paragraph as future", err)
 	empty := crdt.New()
 	emptyFragment := empty.GetXmlFragment("prosemirror")
@@ -237,34 +249,13 @@ func TestDocumentSinceIsTheHighestSinceTheDocumentHolds(t *testing.T) {
 	}
 }
 
-// manifestAsOf is the embedded manifest as the build of an earlier release read it: its version
-// lowered to version, and every element it reads only from a later one dropped. An element whose
-// since is at most version stays as it is, creatable_since above version included: that is an
-// element the earlier build already read and did not create.
+// manifestAsOf is the embedded manifest as the build of an earlier release read it
+// (ManifestAsOfForTest), failing t where it cannot be built.
 func manifestAsOf(t *testing.T, version int) []byte {
 	t.Helper()
-	var value BlockSchema
-	if err := json.Unmarshal(SchemaJSON(), &value); err != nil {
-		t.Fatalf("decode the embedded manifest: %v", err)
-	}
-	later := func(since int) bool { return since > version }
-	value.Version = version
-	value.Nodes = slices.DeleteFunc(value.Nodes, func(node BlockSchemaElement) bool { return later(node.Since) })
-	value.Marks = slices.DeleteFunc(value.Marks, func(mark BlockSchemaElement) bool { return later(mark.Since) })
-	value.Types = slices.DeleteFunc(value.Types, func(typ BlockTypeSchema) bool { return later(typ.Since) })
-	for index := range value.Types {
-		typ := &value.Types[index]
-		typ.Attributes = slices.DeleteFunc(typ.Attributes, func(attr BlockAttribute) bool { return later(attr.Since) })
-		for attrIndex := range typ.Attributes {
-			attr := &typ.Attributes[attrIndex]
-			attr.Choices = slices.DeleteFunc(slices.Clone(attr.Choices), func(choice string) bool {
-				return later(attr.ChoiceVersions[choice].Since)
-			})
-		}
-	}
-	encoded, err := json.Marshal(value)
+	encoded, err := ManifestAsOfForTest(version)
 	if err != nil {
-		t.Fatalf("encode the manifest as of version %d: %v", version, err)
+		t.Fatal(err)
 	}
 	return encoded
 }
@@ -278,7 +269,15 @@ func manifestAsOf(t *testing.T, version int) []byte {
 // (ErrUnknownElement), which the document service answers 409 DOC_NEWER_CONTENT for rather than
 // repairing or rebuilding the document. The name says "this version" from when version 3 was the
 // manifest's; the Verification document's check names the row, so it keeps its name, and the
-// element version 4 adds has a row of its own (TestTheAttributeVersionFourAddsIsUnknownToABuildAtVersionThree).
+// elements versions 4, 5, 6, 7, 8, 11, 13 and 14 add each have a row of their own
+// (TestTheAttributeVersionFourAddsIsUnknownToABuildAtVersionThree,
+// TestTheAttributeVersionFiveAddsIsUnknownToABuildAtVersionFour,
+// TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne,
+// TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne,
+// TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne,
+// TestTheAttributeMergesIsUnknownToABuildOneVersionBack,
+// TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion,
+// TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack).
 func TestTheTypedBlocksThisVersionAddsAreUnknownToABuildAtTheVersionBefore(t *testing.T) {
 	const adds = 3
 	added := []string{"requirement", "plan_task", "check"}
@@ -362,5 +361,735 @@ func TestTheAttributeVersionFourAddsIsUnknownToABuildAtVersionThree(t *testing.T
 	}
 	if err := stored.Validate(); !errors.Is(err, ErrUnknownElement) {
 		t.Errorf("a build at version %d reading a stored check carrying ci_check = %v, want ErrUnknownElement", before, err)
+	}
+}
+
+// The plan_task block's steps attribute, which manifest version 5 adds (the steps an owner's plan
+// task runs, in order), is staged by its own numbers in the same way: this build reads and writes
+// it, and a build at version 4 - the release before it - declares the plan_task block but not the
+// attribute, so it reads and writes a plan task without one, creates none carrying it and reads a
+// stored plan task carrying one as an element it does not know (ErrUnknownElement, answered 409
+// DOC_NEWER_CONTENT).
+func TestTheAttributeVersionFiveAddsIsUnknownToABuildAtVersionFour(t *testing.T) {
+	const adds = 5
+	attribute := Element{Kind: AttributeElement, Block: "plan_task", Name: "steps"}
+	versions, declared := attribute.Versions()
+	if !declared || versions.Since != adds || versions.CreatableSince != adds {
+		t.Fatalf("attribute steps of plan_task = %+v, %t; want since and creatable_since %d", versions, declared, adds)
+	}
+	if SchemaVersion() < adds {
+		t.Fatalf("SchemaVersion() = %d, below the version %d that adds steps", SchemaVersion(), adds)
+	}
+	const markdown = ":::plan_task{#b-t1 steps=\"implementer reviewer\"}\nBody.\n:::\n"
+	const withoutSteps = ":::plan_task{#b-t1}\nBody.\n:::\n"
+	stored, err := Parse(markdown)
+	if err != nil {
+		t.Fatalf("this build reads a plan task carrying steps: %v", err)
+	}
+	if _, err := ParseForWrite(markdown, nil); err != nil {
+		t.Fatalf("this build writes a plan task carrying steps: %v", err)
+	}
+
+	before := adds - 1
+	restore, err := UseManifestForTest(manifestAsOf(t, before))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", before, err)
+	}
+	t.Cleanup(restore)
+	if !IsTypedBlock("plan_task") {
+		t.Fatalf("a build at version %d does not declare the plan_task block, which version 3 adds", before)
+	}
+	if _, err := Parse(withoutSteps); err != nil {
+		t.Errorf("a build at version %d reading a plan task without steps = %v, want no error", before, err)
+	}
+	if _, err := ParseForWrite(withoutSteps, nil); err != nil {
+		t.Errorf("a build at version %d writing a plan task without steps = %v, want no error", before, err)
+	}
+	if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), "steps") {
+		t.Errorf("a build at version %d writing a plan task carrying steps = %v, want ErrUnknownElement naming it", before, err)
+	}
+	if err := stored.Validate(); !errors.Is(err, ErrUnknownElement) {
+		t.Errorf("a build at version %d reading a stored plan task carrying steps = %v, want ErrUnknownElement", before, err)
+	}
+}
+
+// The check block's marks, subject and program (what a check reads - code, production or the
+// graph - and which deployed program it reads), are read from manifest version 6, N, and created
+// from version 7, N+1, so a build at N reads a check carrying either, and writes one only into a
+// document that already holds that mark, so no write of it puts one into a document that holds
+// none; a build at N-1, the release before, declares the check block but neither mark, so it
+// creates none and reads a stored check carrying one as an element it does not know
+// (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT; requireReadFromAndWrittenFrom). Each
+// build is the embedded manifest as of its version (manifestAsOf), so each assertion holds whether
+// this build is N or N+1.
+func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
+	const n = 6
+	const withoutIt = ":::check{#b-c1}\nBody.\n:::\n"
+	for _, mark := range []struct{ name, markdown string }{
+		{name: "subject", markdown: ":::check{#b-c1 subject=\"production\"}\nBody.\n:::\n"},
+		{name: "program", markdown: ":::check{#b-c1 program=\"dispatch\"}\nBody.\n:::\n"},
+	} {
+		t.Run(mark.name, func(t *testing.T) {
+			requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "check", Name: mark.name}, n, n+1, mark.markdown, "More.\n")
+
+			before := n - 1
+			restore, err := UseManifestForTest(manifestAsOf(t, before))
+			if err != nil {
+				t.Fatalf("install the manifest as of version %d: %v", before, err)
+			}
+			t.Cleanup(restore)
+			if !IsTypedBlock("check") {
+				t.Fatalf("a build at version %d does not declare the check block, which version 3 adds", before)
+			}
+			if _, err := Parse(withoutIt); err != nil {
+				t.Errorf("a build at version %d reading a check without %s = %v, want no error", before, mark.name, err)
+			}
+			if _, err := ParseForWrite(withoutIt, nil); err != nil {
+				t.Errorf("a build at version %d writing a check without %s = %v, want no error", before, mark.name, err)
+			}
+		})
+	}
+}
+
+// The plan_role block, which manifest version 13 adds (a role a plan defines: the block's id is the
+// role's name, its type and model attributes are the role's type and model, and its body, in
+// Markdown, is the role's prompt), is read from version 13, N, and created from version 16, a later
+// one: neither the raise to 14 nor the raise to 15 came from a change that writes plan_role, and a
+// raise of the version to V by a change that is not an element's writer sets that element's
+// creatable_since to V+1 where it stands at V or below
+// (TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo). A build at each version from N
+// to 15 reads a stored plan_role, with the headings, lists and code a prompt holds, and writes one
+// only into a document that already holds it, so no write of one of them puts one into a document
+// that holds none; a build at 16 writes one into a document that holds none; and a build at N-1,
+// the release before, declares no plan_role, so it creates none and reads a stored document holding
+// one as an element it does not know (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT;
+// requireReadFromAndWrittenFrom), while it still reads a plan task carrying parent. Each build is
+// the embedded manifest as of its version (manifestAsOf), so each assertion holds whether this
+// build is 15 or later.
+func TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
+	// Not parallel: it installs the process-wide manifest at five versions.
+	const n, creates = 13, 16
+	const markdown = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
+	element := Element{Kind: TypedBlockElement, Name: "plan_role"}
+	stored := requireReadFromAndWrittenFrom(t, element, n, creates, markdown, "More.\n")
+	if len(stored.Children) != 1 || stored.Children[0].Type != "plan_role" {
+		t.Fatalf("Parse(%q) = %+v, want one plan_role block", markdown, stored.Children)
+	}
+	role := stored.Children[0]
+	if role.ID() != "prober" || role.Attrs.Block["type"] != "testing" || role.Attrs.Block["model"] != "listed-model" {
+		t.Fatalf("the plan_role block reads attributes %+v, want id prober, type testing and model listed-model", role.Attrs)
+	}
+	body := make([]string, len(role.Children))
+	for index, child := range role.Children {
+		body[index] = child.Type
+	}
+	if !slices.Equal(body, []string{"heading", "paragraph", "bullet_list"}) {
+		t.Fatalf("the plan_role block's body = %v, want a heading, a paragraph and a list", body)
+	}
+
+	restoreNext, err := UseManifestForTest(manifestAsOf(t, creates))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", creates, err)
+	}
+	t.Cleanup(restoreNext)
+	if _, err := ParseForWrite(markdown, nil); err != nil {
+		t.Errorf("a build at version %d writing %s into a document that holds none = %v, want it taken", creates, element, err)
+	}
+	restoreNext()
+
+	before := n - 1
+	restore, err := UseManifestForTest(manifestAsOf(t, before))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", before, err)
+	}
+	t.Cleanup(restore)
+	if _, err := Parse(":::plan_task{#t2 parent=\"dispatch://ACME-1/artifact/plan-md#b-t1\"}\nBody.\n:::\n"); err != nil {
+		t.Errorf("a build at version %d reading a plan task carrying parent = %v, want no error", before, err)
+	}
+}
+
+// The plan_task block's parent attribute (the block a task block stands under) is read from
+// manifest version 7, N, and created from version 8, N+1, as the check marks are one version
+// earlier. A build at N reads a stored plan task carrying one and edits a document that already
+// holds one, and it refuses a write that puts one into a document that holds none, saying it
+// cannot write it yet. A build at N-1, the release before, does not declare the attribute, and
+// reads a stored plan task carrying one as an element it does not know (ErrUnknownElement,
+// answered 409 DOC_NEWER_CONTENT). Each build is the embedded manifest as of its version
+// (manifestAsOf), so each assertion holds whether this build is N or N+1.
+func TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
+	requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "parent"}, 7, 8,
+		":::plan_task{#t2 parent=\"dispatch://ACME-1/artifact/plan-md#b-t1\"}\nBody.\n:::\n",
+		":::plan_task{#t3 parent=\"dispatch://ACME-1/artifact/plan-md#b-t1\"}\nMore.\n:::\n")
+}
+
+// The plan_task block's owner attribute (the role of the task's sub-owner, a string) is read from
+// manifest version 8, N, and created from version 9, N+1, as parent is one version earlier. A
+// build at N reads a stored plan task carrying one and edits a document that already holds one,
+// and it refuses a write that puts one into a document that holds none, saying it cannot write it
+// yet. A build at N+1 writes one into a document that holds none. A build at N-1, the release
+// before, does not declare the attribute, and reads a stored plan task carrying one as an element
+// it does not know (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT). Each build is the embedded
+// manifest as of its version (manifestAsOf), so each assertion holds whether this build is N or
+// N+1.
+func TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
+	const n = 8
+	const markdown = ":::plan_task{#f owner=\"architect\"}\nBody.\n:::\n"
+	requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "owner"}, n, n+1, markdown, ":::plan_task{#g owner=\"implementer\"}\nMore.\n:::\n")
+	if owner, _ := embedded.types["plan_task"].Attributes.Lookup("owner"); owner.Kind != BlockAttributeString {
+		t.Fatalf("attribute owner of plan_task is of kind %q, want %q: it names a role", owner.Kind, BlockAttributeString)
+	}
+
+	restoreNext, err := UseManifestForTest(manifestAsOf(t, n+1))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", n+1, err)
+	}
+	t.Cleanup(restoreNext)
+	if _, err := ParseForWrite(markdown, nil); err != nil {
+		t.Errorf("a build at version %d writing a plan task carrying owner into no document = %v, want it taken", n+1, err)
+	}
+	restoreNext()
+}
+
+// requireReadFromAndWrittenFrom holds element to being read from manifest version since and
+// created from creatable, and answers the document a build at creatable-1 reads markdown as.
+// markdown is a document that holds element, and more is what a write adds beside it. A build at
+// each version from since to creatable-1 reads markdown, refuses to write it into no document,
+// saying it reads element but cannot write it yet, and writes more beside it into the document
+// markdown is. A build at since-1 does not declare element, refuses markdown as an element it
+// does not know, naming it, and reads the stored document markdown is as one (ErrUnknownElement,
+// answered 409 DOC_NEWER_CONTENT). Each build is the embedded manifest as of its version
+// (manifestAsOf). It puts back the manifest it found.
+func requireReadFromAndWrittenFrom(t *testing.T, element Element, since, creatable int, markdown, more string) *Node {
+	t.Helper()
+	if versions, declared := element.Versions(); !declared || versions.Since != since || versions.CreatableSince != creatable {
+		t.Fatalf("%s = %+v, %t; want since %d and creatable_since %d", element, versions, declared, since, creatable)
+	}
+
+	refusal := "this Dispatch build reads " + element.String() + " but cannot write it yet"
+	var stored *Node
+	for version := since; version < creatable; version++ {
+		restoreVersion, err := UseManifestForTest(manifestAsOf(t, version))
+		if err != nil {
+			t.Fatalf("install the manifest as of version %d: %v", version, err)
+		}
+		t.Cleanup(restoreVersion)
+		read, err := Parse(markdown)
+		if err != nil {
+			t.Fatalf("a build at version %d reading a stored document that holds %s: %v", version, element, err)
+		}
+		if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+			t.Errorf("a build at version %d writing %s into a document that holds none = %v, want ErrSchema saying %q", version, element, err, refusal)
+		}
+		if _, err := ParseForWrite(markdown+"\n"+more, read); err != nil {
+			t.Errorf("a build at version %d writing more into a document that already holds %s = %v, want it taken", version, element, err)
+		}
+		restoreVersion()
+		stored = read
+	}
+
+	before := since - 1
+	restore, err := UseManifestForTest(manifestAsOf(t, before))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", before, err)
+	}
+	t.Cleanup(restore)
+	if _, declared := element.Versions(); declared {
+		t.Fatalf("a build at version %d declares %s, which version %d adds", before, element, since)
+	}
+	if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), element.Name) {
+		t.Errorf("a build at version %d writing %s = %v, want ErrUnknownElement naming it", before, element, err)
+	}
+	if err := stored.Validate(); !errors.Is(err, ErrUnknownElement) {
+		t.Errorf("a build at version %d reading a stored document that holds %s = %v, want ErrUnknownElement", before, element, err)
+	}
+	restore()
+	return stored
+}
+
+// planTaskWithoutMerges is a plan task that holds no merges, and planTaskWithMerges is the same
+// plan task carrying merges=value.
+const planTaskWithoutMerges = ":::plan_task{#a steps=\"implementer\"}\nDo it.\n:::\n"
+
+func planTaskWithMerges(value string) string {
+	return ":::plan_task{#a merges=\"" + value + "\" steps=\"implementer\"}\nDo it.\n:::\n"
+}
+
+// Version 11 reads plan_task.merges without creating it. Version 10 can read and write plan
+// tasks, but it cannot read or write one that holds merges.
+func TestTheAttributeMergesIsUnknownToABuildOneVersionBack(t *testing.T) {
+	// Not parallel: it installs the process-wide manifest at two versions.
+	const reads, creates = 11, 12
+	attribute := Element{Kind: AttributeElement, Block: "plan_task", Name: "merges"}
+	if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: reads, CreatableSince: creates}) {
+		t.Fatalf("attribute merges of plan_task = %+v, %t; want since %d and creatable_since %d", versions, declared, reads, creates)
+	}
+	restore, err := UseManifestForTest(manifestAsOf(t, reads))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", reads, err)
+	}
+	t.Cleanup(restore)
+
+	plain, err := Parse(planTaskWithoutMerges)
+	if err != nil {
+		t.Fatalf("read a plan task without merges: %v", err)
+	}
+	for _, value := range []string{"true", "false"} {
+		written := planTaskWithMerges(value)
+		stored, err := Parse(written)
+		if err != nil {
+			t.Fatalf("version %d reading a stored plan task carrying merges=%q: %v", reads, value, err)
+		}
+		refusal := `this Dispatch build reads attribute "merges" of typed block "plan_task" but cannot write it yet`
+		if _, err := ParseForWrite(written, plain); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+			t.Errorf("adding merges=%q to a document without it = %v, want ErrSchema saying %q", value, err, refusal)
+		}
+		if _, err := ParseForWrite(strings.Replace(written, "Do it.", "Do it again.", 1), stored); err != nil {
+			t.Errorf("editing a document that already holds merges=%q: %v", value, err)
+		}
+	}
+	if _, err := ParseForWrite(planTaskWithMerges("maybe"), nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "must be one of true, false") {
+		t.Errorf("writing merges=\"maybe\" = %v, want ErrSchema naming the choices true and false", err)
+	}
+	restore()
+
+	const before = reads - 1
+	restoreOlder, err := UseManifestForTest(manifestAsOf(t, before))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", before, err)
+	}
+	t.Cleanup(restoreOlder)
+	if _, err := Parse(planTaskWithoutMerges); err != nil {
+		t.Errorf("version %d reading a plan task without merges: %v", before, err)
+	}
+	if _, err := ParseForWrite(planTaskWithoutMerges, nil); err != nil {
+		t.Errorf("version %d writing a plan task without merges: %v", before, err)
+	}
+	if _, err := Parse(planTaskWithMerges("true")); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), "merges") {
+		t.Errorf("version %d reading a stored plan task carrying merges = %v, want ErrUnknownElement naming merges", before, err)
+	}
+	if _, err := ParseForWrite(planTaskWithMerges("true"), nil); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), "merges") {
+		t.Errorf("version %d writing a plan task carrying merges = %v, want ErrUnknownElement naming merges", before, err)
+	}
+}
+
+// This build creates plan_task.merges, read from version 11 and created from version 12: a write
+// that puts merges into a document that holds none is taken, and so is one that writes a plan task
+// carrying it into no document. The build at 11 refuses the first, as
+// TestTheAttributeMergesIsUnknownToABuildOneVersionBack shows. This case reads the shipped manifest
+// as it is, so it fails when blocks.json creates merges only from a version above its own.
+func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
+	t.Parallel()
+	version := SchemaVersion()
+	versions, declared := Element{Kind: AttributeElement, Block: "plan_task", Name: "merges"}.Versions()
+	if !declared || versions.CreatableSince > version {
+		t.Errorf("attribute merges of plan_task = %+v, %t; want it declared and created from version %d or earlier, this build's", versions, declared, version)
+	}
+	plain, err := Parse(planTaskWithoutMerges)
+	if err != nil {
+		t.Fatalf("read a plan task without merges: %v", err)
+	}
+	for _, value := range []string{"true", "false"} {
+		written := planTaskWithMerges(value)
+		if _, err := ParseForWrite(written, plain); err != nil {
+			t.Errorf("this build, at version %d, adding merges=%q to a document that holds none = %v, want it taken", version, value, err)
+		}
+		if _, err := ParseForWrite(written, nil); err != nil {
+			t.Errorf("this build, at version %d, writing a plan task carrying merges=%q into no document = %v, want it taken", version, value, err)
+		}
+	}
+}
+
+// This build, at version 15, creates the decision and reading blocks, every attribute of decision
+// and an ask's shaped, each read from version 12 and created from version 15, the release of the
+// typed-node pass that writes their nodes. It reads the plan_role block, read from version 13, and
+// check's ci_repo, read from version 14, and creates neither: each is created only from version 16.
+// A raise of the version by a change that is not an element's writer sets that element's
+// creatable_since to the new version plus one, so the raise to 15, which writes neither, moved both
+// from 15 to 16. This build reads a document that holds one of them and edits beside it; it writes
+// an element of the decision group into a document that holds none, and refuses a write that puts
+// plan_role or ci_repo into one, saying it cannot write it yet (api's
+// TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs the write routes under the manifest
+// of the build at 12, which reads the decision group and creates none of it). This case reads the
+// shipped manifest as it is, so it fails when blocks.json moves one of their numbers.
+func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T) {
+	t.Parallel()
+	version := SchemaVersion()
+	decisionGroup := BlockElementVersions{Since: 12, CreatableSince: 15}
+	// want is the version from which this build reads each element and the one from which it
+	// creates it.
+	want := map[Element]BlockElementVersions{
+		{Kind: TypedBlockElement, Name: "decision"}:               decisionGroup,
+		{Kind: TypedBlockElement, Name: "reading"}:                decisionGroup,
+		{Kind: AttributeElement, Block: "ask", Name: "shaped"}:    decisionGroup,
+		{Kind: TypedBlockElement, Name: "plan_role"}:              {Since: 13, CreatableSince: 16},
+		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}: {Since: 14, CreatableSince: 16},
+	}
+	for _, name := range []string{"uncertainty", "uncertainty_reason", "shaped", "from_ask", "replaced", "decided_by", "kept_by", "kept_text_sum"} {
+		want[Element{Kind: AttributeElement, Block: "decision", Name: name}] = decisionGroup
+	}
+	for element, wanted := range want {
+		if versions, declared := element.Versions(); !declared || versions != wanted {
+			t.Errorf("%s = %+v, %t; want it read from version %d and created from %d", element, versions, declared, wanted.Since, wanted.CreatableSince)
+		}
+	}
+	const ask = "dispatch://CORE-1/ask/0b6f4c0e-3d1a-4f5e-9a7b-2c8d1e0f3a4b"
+	const question = ":::ask{#a1}\nWhich day?\n\n- Friday\n- Monday\n:::\n"
+	plain, err := Parse(question)
+	if err != nil {
+		t.Fatalf("read an ask: %v", err)
+	}
+	for _, write := range []struct {
+		what     string
+		element  Element
+		markdown string
+	}{
+		{"a decision carrying its attributes", Element{Kind: TypedBlockElement, Name: "decision"}, question + "\n:::decision{#d1 uncertainty=\"low\" uncertainty_reason=\"Friday is the only free day.\" shaped=\"dispatch://CORE-1/spec#b-r1\" from_ask=\"" + ask + "\" replaced=\"false\"}\nWe chose Friday.\n:::\n"},
+		{"a reading at the end of an ask", Element{Kind: TypedBlockElement, Name: "reading"}, "::::ask{#a1}\nWhich day?\n\n- Friday\n- Monday\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n"},
+		{"an ask's shaped", Element{Kind: AttributeElement, Block: "ask", Name: "shaped"}, ":::ask{#a1 shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWhich day?\n\n- Friday\n- Monday\n:::\n"},
+		{"a plan_role", Element{Kind: TypedBlockElement, Name: "plan_role"}, question + "\n:::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n:::\n"},
+		{"a check's ci_repo", Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}, question + "\n" + checkWithCIRepo},
+	} {
+		stored, err := Parse(write.markdown)
+		if err != nil {
+			t.Errorf("this build, at version %d, reading a stored document that holds %s: %v", version, write.what, err)
+			continue
+		}
+		_, err = ParseForWrite(write.markdown, plain)
+		if want[write.element].CreatableSince <= version {
+			if err != nil {
+				t.Errorf("this build, at version %d, adding %s to a document that holds none = %v, want it taken", version, write.what, err)
+			}
+		} else if refusal := "this Dispatch build reads " + write.element.String() + " but cannot write it yet"; !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+			t.Errorf("this build, at version %d, adding %s to a document that holds none = %v, want ErrSchema saying %q", version, write.what, err, refusal)
+		}
+		if _, err := ParseForWrite(write.markdown+"\nMore.\n", stored); err != nil {
+			t.Errorf("this build, at version %d, writing beside %s in a document that holds it = %v, want it taken", version, write.what, err)
+		}
+	}
+}
+
+// checkWithoutCIRepo is a check CI proves that names no repository, and checkWithCIRepo is the same
+// check naming the repository acme/widgets in ci_repo.
+const (
+	checkWithoutCIRepo = ":::check{#k ci_check=\"go-checks\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"
+	checkWithCIRepo    = ":::check{#k ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"
+)
+
+// Version 14 reads check.ci_repo without creating it, and only version 16 creates it (this build,
+// at 15, does not: TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo): it reads a
+// stored check that names a repository and edits a document that holds one, and refuses a write
+// that puts ci_repo into a document that holds none, saying it cannot write it yet. Version 13
+// reads and writes a check, but it cannot read or write one that holds ci_repo.
+func TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack(t *testing.T) {
+	// Not parallel: it installs the process-wide manifest at two versions.
+	const reads, creates = 14, 16
+	attribute := Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}
+	if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: reads, CreatableSince: creates}) {
+		t.Fatalf("attribute ci_repo of check = %+v, %t; want since %d and creatable_since %d", versions, declared, reads, creates)
+	}
+	restore, err := UseManifestForTest(manifestAsOf(t, reads))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", reads, err)
+	}
+	t.Cleanup(restore)
+
+	plain, err := Parse(checkWithoutCIRepo)
+	if err != nil {
+		t.Fatalf("read a check without ci_repo: %v", err)
+	}
+	stored, err := Parse(checkWithCIRepo)
+	if err != nil {
+		t.Fatalf("version %d reading a stored check carrying ci_repo: %v", reads, err)
+	}
+	if got := stored.Children[0].Attrs.Block["ci_repo"]; got != "acme/widgets" {
+		t.Fatalf("version %d reads the stored check's ci_repo as %#v, want \"acme/widgets\"", reads, got)
+	}
+	refusal := `this Dispatch build reads attribute "ci_repo" of typed block "check" but cannot write it yet`
+	if _, err := ParseForWrite(checkWithCIRepo, plain); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+		t.Errorf("adding ci_repo to a document without it = %v, want ErrSchema saying %q", err, refusal)
+	}
+	if _, err := ParseForWrite(checkWithCIRepo, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+		t.Errorf("writing a check carrying ci_repo into no document = %v, want ErrSchema saying %q", err, refusal)
+	}
+	if _, err := ParseForWrite(strings.Replace(checkWithCIRepo, "The build passes.", "The build and its tests pass.", 1), stored); err != nil {
+		t.Errorf("editing a document that already holds ci_repo: %v", err)
+	}
+	restore()
+
+	const before = reads - 1
+	restoreOlder, err := UseManifestForTest(manifestAsOf(t, before))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", before, err)
+	}
+	t.Cleanup(restoreOlder)
+	if _, declared := attribute.Versions(); declared {
+		t.Fatalf("a build at version %d declares ci_repo, which version %d adds", before, reads)
+	}
+	if _, err := Parse(checkWithoutCIRepo); err != nil {
+		t.Errorf("version %d reading a check without ci_repo: %v", before, err)
+	}
+	if _, err := ParseForWrite(checkWithoutCIRepo, nil); err != nil {
+		t.Errorf("version %d writing a check without ci_repo: %v", before, err)
+	}
+	if _, err := Parse(checkWithCIRepo); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), "ci_repo") {
+		t.Errorf("version %d reading a stored check carrying ci_repo = %v, want ErrUnknownElement naming ci_repo", before, err)
+	}
+	if _, err := ParseForWrite(checkWithCIRepo, nil); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), "ci_repo") {
+		t.Errorf("version %d writing a check carrying ci_repo = %v, want ErrUnknownElement naming ci_repo", before, err)
+	}
+	if err := stored.Validate(); !errors.Is(err, ErrUnknownElement) {
+		t.Errorf("version %d validating the stored check carrying ci_repo = %v, want ErrUnknownElement", before, err)
+	}
+}
+
+// A test process creates each element its manifest stages for the next version once it is told
+// to (CreateStagedForTest), as Dispatch's test setting DISPATCH_TEST_CREATE_STAGED tells it. The
+// store here holds a made-up typed block, staged, read from this build's version and created
+// from the next, so the test holds whatever the shipped manifest stages. Until the process is
+// told, a write that puts the block into a document that holds none is refused, and once told the
+// same write is taken. The setting changes what a write may create and nothing a reader is told:
+// SchemaCreatable stays as it was. The store's installer installs the manifest again at each
+// wake, and the setting outlives that reinstall. Its restore makes the process refuse the write
+// again.
+func TestATestProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
+	const markdown = ":::staged{#s1}\nBody.\n:::\n"
+	built := BuiltSchemaVersion()
+	var staged BlockSchema
+	if err := json.Unmarshal(SchemaJSON(), &staged); err != nil {
+		t.Fatalf("decode the embedded manifest: %v", err)
+	}
+	staged.Types = append(slices.Clone(staged.Types), BlockTypeSchema{
+		Name: "staged", Content: BlockContentParagraphs, Render: "host", Since: built, CreatableSince: built + 1,
+	})
+	if err := installStoreManifest(t, staged); err != nil {
+		t.Fatalf("install a store manifest that stages the typed block staged: %v", err)
+	}
+	refusal := "this Dispatch build reads " + (Element{Kind: TypedBlockElement, Name: "staged"}).String() + " but cannot write it yet"
+	if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+		t.Fatalf("a write of the staged block before the process is told = %v, want ErrSchema saying %q", err, refusal)
+	}
+	creatable := SchemaCreatable()
+
+	restore := CreateStagedForTest()
+	t.Cleanup(restore)
+	if _, err := ParseForWrite(markdown, nil); err != nil {
+		t.Fatalf("a write of the staged block once the process is told = %v, want it taken", err)
+	}
+	if got := SchemaCreatable(); got != creatable {
+		t.Errorf("SchemaCreatable() once the process is told = %d, want the %d it was", got, creatable)
+	}
+	if err := installStoreManifest(t, staged); err != nil {
+		t.Fatalf("install the store manifest again, as the store's installer does at a wake: %v", err)
+	}
+	if _, err := ParseForWrite(markdown, nil); err != nil {
+		t.Fatalf("a write of the staged block after the manifest's reinstall = %v, want it taken", err)
+	}
+
+	restore()
+	if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+		t.Errorf("a write of the staged block after the restore = %v, want it refused again", err)
+	}
+}
+
+// storeManifestAhead is the manifest a store one version ahead of this build holds: the
+// embedded one with its version raised by one and change applied to it. The build installs it
+// through Install, which reads it as asOfVersion leaves it, so each case here is a rollback -
+// the store migrated by a newer release, the pod carrying the one before it.
+func storeManifestAhead(t *testing.T, change func(value *BlockSchema, ahead int)) BlockSchema {
+	t.Helper()
+	var value BlockSchema
+	if err := json.Unmarshal(SchemaJSON(), &value); err != nil {
+		t.Fatalf("decode the embedded manifest: %v", err)
+	}
+	ahead := BuiltSchemaVersion() + 1
+	value.Version = ahead
+	change(&value, ahead)
+	return value
+}
+
+// changeManifestAttribute applies change to the schema of the attribute named attribute of
+// typed block block, and fails the test where value declares no such attribute.
+func changeManifestAttribute(t *testing.T, value *BlockSchema, block, attribute string, change func(*BlockAttributeSchema)) {
+	t.Helper()
+	for typeIndex := range value.Types {
+		if value.Types[typeIndex].Name != block {
+			continue
+		}
+		for attrIndex := range value.Types[typeIndex].Attributes {
+			if value.Types[typeIndex].Attributes[attrIndex].Name == attribute {
+				change(&value.Types[typeIndex].Attributes[attrIndex].BlockAttributeSchema)
+				return
+			}
+		}
+	}
+	t.Fatalf("the manifest declares no attribute %q of typed block %q", attribute, block)
+}
+
+// installStoreManifest installs value as the server installs what it read from the store, and
+// puts this build's own manifest back when the test ends. The manifest is the whole process's
+// (active), so a test that calls this runs alone (runsAlone).
+func installStoreManifest(t *testing.T, value BlockSchema) error {
+	t.Helper()
+	runsAlone(t)
+	previous := active.Load()
+	t.Cleanup(previous.install)
+	return Install(value)
+}
+
+// runsAlone makes the testing package refuse t as a parallel test, now and later: t.Setenv fails
+// a test that has called t.Parallel, or whose parent has, and t.Parallel fails a test that has
+// called t.Setenv. Every helper that swaps the process-wide manifest or block schema calls it, so
+// a test that swaps either cannot run beside the tests that read it, and cannot restore it out of
+// order with another swapper (pmdoctest.UseBlockSchema keeps the same rule). Nothing reads the
+// variable.
+func runsAlone(t testing.TB) {
+	t.Helper()
+	t.Setenv("PMDOC_TEST_SWAPS_THE_BLOCK_SCHEMA", "1")
+}
+
+// A store whose enum default a newer release moved to a choice it added installs on the build
+// before it, at that build's own default for the attribute. The default is a value of the
+// attribute like any other, so a default naming a choice this build does not read is one
+// validateBlockSchema refuses; refusing it would fail Install, and a failed install at boot
+// exits the process (cmd/dispatch's main), which is a crash loop on rollback.
+func TestAnEnumDefaultANewerStoreMovedInstallsAsThisBuildsOwn(t *testing.T) {
+	const block, attribute, added = "callout", "kind", "banner"
+	own := embedded.types[block].Attributes.Get(attribute).Default
+	if own == nil {
+		t.Fatalf("this build declares no default for attribute %q of typed block %q, so this proves nothing", attribute, block)
+	}
+	value := storeManifestAhead(t, func(value *BlockSchema, ahead int) {
+		changeManifestAttribute(t, value, block, attribute, func(attr *BlockAttributeSchema) {
+			attr.Choices = append(slices.Clone(attr.Choices), added)
+			attr.ChoiceVersions = maps.Clone(attr.ChoiceVersions)
+			if attr.ChoiceVersions == nil {
+				attr.ChoiceVersions = map[string]BlockElementVersions{}
+			}
+			attr.ChoiceVersions[added] = BlockElementVersions{Since: ahead, CreatableSince: ahead}
+			attr.Default = added
+		})
+	})
+
+	if err := installStoreManifest(t, value); err != nil {
+		t.Fatalf("install a store that moved the %s default of %s to the choice %q it adds: %v", attribute, block, added, err)
+	}
+	if got := SchemaVersion(); got != BuiltSchemaVersion() {
+		t.Fatalf("SchemaVersion() = %d, want this build's own %d", got, BuiltSchemaVersion())
+	}
+	installed := active.Load().types[block].Attributes.Get(attribute)
+	if slices.Contains(installed.Choices, added) {
+		t.Errorf("the installed choices of %s are %v, want the choice %q the newer release adds left out", attribute, installed.Choices, added)
+	}
+	if installed.Default != own {
+		t.Errorf("the installed default of %s is %v, want this build's own %v", attribute, installed.Default, own)
+	}
+	// What the default decides: a block whose markdown writes no value reads it, so a build
+	// that installed a default it cannot name would answer one its own readers refuse.
+	read, err := Parse(":::" + block + "{#b-c1}\nBody.\n:::\n")
+	if err != nil {
+		t.Fatalf("parse a %s that writes no %s: %v", block, attribute, err)
+	}
+	if got := read.Children[0].Attrs.Block[attribute]; got != own {
+		t.Errorf("a %s that writes no %s reads %v, want this build's own default %v", block, attribute, got, own)
+	}
+}
+
+// A `block[]` attribute this build reads, every target of which names a typed block only a
+// newer release declares, is left out of the installed manifest altogether. An empty target set
+// means "any block" to CheckBlockPointers, which skips every pointer of such an attribute, so
+// keeping it would let this build accept at any block the pointers the newer release holds to a
+// type this one cannot even name.
+func TestABlockAttributeWhoseTargetsANewerStoreAllAddsIsNotInstalled(t *testing.T) {
+	const block, attribute, target = "check", "cites", "fact"
+	built := BuiltSchemaVersion()
+	value := storeManifestAhead(t, func(value *BlockSchema, ahead int) {
+		value.Types = append(slices.Clone(value.Types), BlockTypeSchema{
+			Name: target, Content: BlockContentParagraphs, Render: "host",
+			Since: ahead, CreatableSince: ahead,
+		})
+		for index := range value.Types {
+			if value.Types[index].Name != block {
+				continue
+			}
+			value.Types[index].Attributes = append(slices.Clone(value.Types[index].Attributes), BlockAttribute{
+				Name: attribute,
+				BlockAttributeSchema: BlockAttributeSchema{
+					Kind: BlockAttributeBlockList, Targets: []string{target},
+					Since: built, CreatableSince: built,
+				},
+			})
+		}
+	})
+
+	if err := installStoreManifest(t, value); err != nil {
+		t.Fatalf("install a store whose %s attribute of %s points only at the %s block it adds: %v", attribute, block, target, err)
+	}
+	if IsTypedBlock(target) {
+		t.Fatalf("this build declares typed block %q, which only the newer release does, so this proves nothing", target)
+	}
+	if installed, declared := active.Load().types[block].Attributes.Lookup(attribute); declared {
+		t.Errorf("the installed %s block declares %s with targets %v: an attribute whose every target is gone points at any block, and must be dropped instead",
+			block, attribute, installed.Targets)
+	}
+	if kinds := LinkKinds(); slices.Contains(kinds, attribute) {
+		t.Errorf("the installed link kinds are %v, want %q left out with the attribute that makes it", kinds, attribute)
+	}
+	// The tree a newer release stored, built here rather than parsed: markdown holding an
+	// attribute no installed manifest declares is refused before a tree exists.
+	stored := &Node{Type: "doc", Children: []*Node{{
+		Type:     block,
+		Attrs:    Attrs{BlockID: Some("b-c1"), Block: BlockValues{attribute: "dispatch://CORE-1/spec#b-x"}},
+		Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Body."}}}},
+	}}}
+	if pointers := BlockPointers(stored); len(pointers) != 0 {
+		t.Errorf("a %s carrying %s holds the pointers %+v, want none: a pointer with no target is one CheckBlockPointers never checks",
+			block, attribute, pointers)
+	}
+	if err := stored.Validate(); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), attribute) {
+		t.Errorf("reading a stored %s carrying %s = %v, want ErrUnknownElement naming it", block, attribute, err)
+	}
+}
+
+// An enum attribute this build reads, every choice of which only a newer release declares, is
+// left out of the installed manifest altogether, as the block[] attribute above is. Its choices
+// filtered to the ones this build reads are none, and an enum with no choice is one
+// validateAttributeSchema refuses: Install would fail, and a failed install at boot exits the
+// process (cmd/dispatch's main), which is a crash loop on rollback.
+func TestAnEnumAttributeWhoseChoicesANewerStoreAllAddsIsNotInstalled(t *testing.T) {
+	const block, attribute, choice = "check", "tone", "urgent"
+	if _, declared := embedded.types[block].Attributes.Lookup(attribute); declared {
+		t.Fatalf("this build declares attribute %q of typed block %q, which only the newer release does, so this proves nothing", attribute, block)
+	}
+	built := BuiltSchemaVersion()
+	value := storeManifestAhead(t, func(value *BlockSchema, ahead int) {
+		for index := range value.Types {
+			if value.Types[index].Name != block {
+				continue
+			}
+			value.Types[index].Attributes = append(slices.Clone(value.Types[index].Attributes), BlockAttribute{
+				Name: attribute,
+				BlockAttributeSchema: BlockAttributeSchema{
+					Kind: BlockAttributeEnum, Choices: []string{choice},
+					ChoiceVersions: map[string]BlockElementVersions{choice: {Since: ahead, CreatableSince: ahead}},
+					Since:          built, CreatableSince: built,
+				},
+			})
+		}
+	})
+
+	if err := installStoreManifest(t, value); err != nil {
+		t.Fatalf("install a store whose %s attribute of %s holds only the choice %q it adds: %v", attribute, block, choice, err)
+	}
+	if installed, declared := active.Load().types[block].Attributes.Lookup(attribute); declared {
+		t.Errorf("the installed %s block declares %s with the choices %v: an enum whose every choice is gone can hold no value this build reads, and must be dropped instead",
+			block, attribute, installed.Choices)
+	}
+	stored := &Node{Type: "doc", Children: []*Node{{
+		Type:     block,
+		Attrs:    Attrs{BlockID: Some("b-c1"), Block: BlockValues{attribute: choice}},
+		Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Body."}}}},
+	}}}
+	if err := stored.Validate(); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), attribute) {
+		t.Errorf("reading a stored %s carrying %s = %v, want ErrUnknownElement naming it", block, attribute, err)
 	}
 }

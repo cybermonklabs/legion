@@ -17,9 +17,10 @@ import (
 // under the person it reaches, and asks that read for the questions nobody waits on, which is
 // now none.
 func TestEveryQuestionReachesAPerson(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	// REACH is created by alice (createInteractionIssue), so the person it defaults to is
-	// alice: a question nobody was handed, on an issue nobody holds or on a project document,
+	// alice: a question without an explicit recipient, on an issue nobody holds or on a project document,
 	// reaches her. An issue bob holds names bob instead, one step earlier.
 	held := createInteractionIssue(t, handler, "REACH", "An issue bob holds", "Context\n")
 	if moved := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+held.Key,

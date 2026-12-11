@@ -46,6 +46,7 @@ const movedIssue = "LEGION-208"
 // and runs the change's own migration over the rows written without it, which is the same
 // before-and-after the helper builds.
 func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 
@@ -639,12 +640,13 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		applyMovement(t, pool, admission, engine, "supervise", "worker-silent-"+issueKey, intake.WorkerSilent{Issue: issueKey,
 			Role: claim.RoleImplementer, Generation: stands.Generation, LastStep: lastStep, Bound: silenceBound})
 
+		resume := resumeTaskOf(t, pool, engine, issueKey)
 		var resend, told bool
 		for _, row := range effects(t, pool) {
 			switch payload := row.payload.(type) {
 			case record.SuperviseRequest:
 				resend = resend || (row.issue == issueKey && payload.Op == "start" && payload.Role == claim.RoleImplementer &&
-					payload.Phase == phase.Implementing && payload.Task == workflow.ResumePhaseTask(stands))
+					payload.Phase == phase.Implementing && payload.Task == resume)
 			case record.Notice:
 				told = told || (row.issue == issueKey && payload.Kind == "worker-silent")
 			}
@@ -663,7 +665,11 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		now = started
 		inTx(t, pool, func(tx pgx.Tx) {
 			fact := engine.OpenFact(ctx)
-			if err := engine.StartPromotedWorker(fact, tx, issue(t, pool, issueKey), claim.RoleImplementer); err != nil {
+			s, err := engine.PromotedScope(fact, tx, issue(t, pool, issueKey), claim.RoleImplementer)
+			if err != nil {
+				t.Fatalf("read the scope of %s's implementer: %v", issueKey, err)
+			}
+			if _, err := engine.StartPromotedWorker(fact, tx, s, claim.RoleImplementer, false, nil); err != nil {
 				t.Fatalf("start the implementer of %s again: %v", issueKey, err)
 			}
 			if err := engine.SettleFact(fact, tx); err != nil {
@@ -868,7 +874,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// boot the daemon starts again every claim of its project that owns its issue's current phase
 	// and that the daemon or its own exit suspended (workflow's booted, the resume by rule); a
 	// claim level with its entry is sent the task that takes its phase on at no entry of its own
-	// (workflow.ResumePhaseTask), built where every start of a phase worker is built (workflow's
+	// (workflow's Engine.ResumeTask), built where every start of a phase worker is built (workflow's
 	// Engine.started, through workflow.StartOrOwe's own body). A claim behind that entry is sent
 	// the entry's work through the one function every send of an owed entry is written by
 	// (workflow's sendOwedEntry), which the eighth kind above locks. Either start is the daemon
@@ -922,12 +928,13 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		now = before.Add(time.Minute)
 		applyMovement(t, pool, admission, engine, "daemon", "boot:"+testProject+":1", intake.DaemonBooted{Boot: 1})
 
+		resume := resumeTaskOf(t, pool, engine, issueKey)
 		var resumed bool
 		for _, row := range effects(t, pool) {
 			if payload, ok := row.payload.(record.SuperviseRequest); ok {
 				resumed = resumed || (row.issue == issueKey && payload.Op == "start" && payload.RuleResume &&
 					payload.ResumeTask && payload.Entry == 0 && payload.Role == claim.RoleImplementer &&
-					payload.Phase == phase.Implementing && payload.Task == workflow.ResumePhaseTask(stands))
+					payload.Phase == phase.Implementing && payload.Task == resume)
 			}
 		}
 		if !resumed {
@@ -1003,7 +1010,7 @@ func movedAtMigration(t *testing.T) string {
 // sources alone.
 func applyMovement(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, source, eventID string, fact intake.Fact) {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), pool, source, eventID, fact, engine, admission)
+	result, err := applyRankedFact(t, context.Background(), pool, source, eventID, fact, engine, admission)
 	if err != nil {
 		t.Fatalf("ApplyFact %s: %v", eventID, err)
 	}

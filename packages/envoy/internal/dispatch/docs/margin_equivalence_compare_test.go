@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,16 +56,20 @@ func compareFlow(t *testing.T, sides [2]*equivalenceSide, document *equivalenceD
 }
 
 // inParallel runs run on both sides at once, in subtests named for them, and reports whether both
-// passed.
+// passed. The two sides share their parent's test slot: t.Parallel would queue each side, and then
+// their parent again, behind the package's other tests at every setup and run boundary.
 func inParallel(t *testing.T, name string, sides [2]*equivalenceSide, run func(*testing.T, int, *equivalenceSide)) bool {
 	t.Helper()
 	return t.Run(name, func(t *testing.T) {
+		var running sync.WaitGroup
 		for index, side := range sides {
-			t.Run(side.name, func(t *testing.T) {
-				t.Parallel()
-				run(t, index, side)
+			running.Go(func() {
+				t.Run(side.name, func(t *testing.T) {
+					run(t, index, side)
+				})
 			})
 		}
+		running.Wait()
 	})
 }
 
@@ -81,7 +86,7 @@ type flowObservation struct {
 	Text       string
 	Blocks     string
 	Classes    []string
-	Replica    string
+	Rendering  string
 }
 
 // observedError is a flow's error as the two sides compare it: its message, and each sentinel it
@@ -284,27 +289,17 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 	side.classes.mu.Lock()
 	recorded := slices.Clone(side.classes.classes[classesFrom:])
 	side.classes.mu.Unlock()
-	tagged := 0
 	for _, class := range recorded {
-		if class.marginOnly {
-			tagged++
-		}
 		observed.Classes = append(observed.Classes, fmt.Sprintf("%s: recorded=%t contentChanged=%t durable=%t credited=%t",
 			class.origin, class.found, class.contentChanged, class.durable, class.credited))
-	}
-	switch {
-	case side.margin && flowErr == nil && tagged != r.marginWrites:
-		t.Errorf("the room was published %d margin writes tagged margin-only, want the %d this transaction made on a fork warm-built from it", tagged, r.marginWrites)
-	case !side.margin && tagged != 0:
-		t.Errorf("the room was published %d updates tagged margin-only by the whole-document write, which tags none", tagged)
 	}
 
 	if resident {
 		kept, fresh := keptAndFreshRendering(t, side.service, ids.artifact)
 		if kept != fresh {
-			t.Errorf("the room's replica keeps a rendering of %s, not the room's own %s", document.shown(kept), document.shown(fresh))
+			t.Errorf("the room keeps a rendering of %s, not the room's own %s", document.shown(kept), document.shown(fresh))
 		}
-		observed.Replica = kept
+		observed.Rendering = kept
 	}
 	return observed
 }
@@ -504,7 +499,7 @@ func compareObservations(t *testing.T, document *equivalenceDocument, margin, wh
 	differ("the text and document token after the flow", margin.Text, whole.Text)
 	differ("the blocks after the flow", margin.Blocks, whole.Blocks)
 	differ("the classes the room recorded", margin.Classes, whole.Classes)
-	differ("the rendering the room's replica keeps", margin.Replica, whole.Replica)
+	differ("the rendering the room keeps", margin.Rendering, whole.Rendering)
 }
 
 // checkFlow fails a flow that did not test what it is for: a refusal that did not refuse, a write

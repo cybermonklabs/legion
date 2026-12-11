@@ -1,3 +1,4 @@
+/** @stack real the backlink index the server rebuilds after each write */
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 
 import {
@@ -14,8 +15,9 @@ import {
 } from "./api";
 import { documentEditor } from "./editor";
 import { askCard, inboxList } from "./inbox-pane";
+import { openIssueDetails } from "./issue-details";
 import { sql } from "./psql";
-import { settledState } from "./settled";
+import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
 
 // @pr: The backlink surface's own row: a cross-project message and the structural backlinks an issue and its ask carry.
@@ -34,6 +36,8 @@ test("an issue and its ask show a cross-project message and structural backlinks
 
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(`/issues/${target.key}`);
+  // What references the issue is a row of Details; its control draws the count.
+  await openIssueDetails(page);
   await page
     .getByTestId("issue-header")
     .getByRole("button", { name: /^Referenced by/ })
@@ -43,7 +47,15 @@ test("an issue and its ask show a cross-project message and structural backlinks
     name: "Referenced by",
   });
   await expect(issueReferences).toContainText(`Message · ${source.key}`);
-  await expect(issueReferences).toContainText(`Depends on dispatch://${target.key}`);
+  // The excerpt is the head of the message's own body, drawn by the renderer: each address in
+  // it reads as its target, an issue as its status mark and its key with its title in its
+  // accessible name, and none is left as text.
+  await expect(issueReferences).toContainText(`Depends on ${target.key} and`);
+  await expectIssueReference(
+    issueReferences.locator(`a[data-dispatch-ref="dispatch://${target.key}"]`),
+    target
+  );
+  await expect(issueReferences).not.toContainText("dispatch://");
   await expect(issueReferences).toContainText(`Child issue · ${child.key}`);
   await expect(issueReferences).toContainText("Child issue");
   await expect(issueReferences).toContainText(`Attached document · ${target.key}`);
@@ -70,7 +82,8 @@ test("an issue and its ask show a cross-project message and structural backlinks
   ).resolves.toBe(true);
 
   await page.goto("/");
-  const phoneCard = page.getByTestId(`ask-${decision.id}`);
+  // At 390 px the Inbox lists short rows; the question's card is read in the view its row opens.
+  const phoneCard = await askCard(page, decision.id);
   await phoneCard.getByRole("button", { name: /^Referenced by \(1\)$/ }).click();
   await expect(phoneCard.getByRole("region", { name: "Referenced by" })).toContainText(
     `Message · ${source.key}`
@@ -115,6 +128,7 @@ test("an open backlink panel follows a mention added, replied to, and removed", 
   // one per second (`MIN_REFETCH_INTERVAL_MS`): a page timer the page's own clock fires.
   await page.clock.install();
   await page.goto(`/issues/${target.key}`);
+  await openIssueDetails(page);
   await page.getByRole("button", { name: /^Referenced by/ }).click();
   const references = page.getByTestId("issue-header").getByRole("region", {
     name: "Referenced by",
@@ -126,7 +140,15 @@ test("an open backlink panel follows a mention added, replied to, and removed", 
 
   await createMessage(source.key, { body: `Blocked on dispatch://${target.key} today.` });
   await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
-  await expect(references).toContainText("Blocked on dispatch://", live);
+  // The excerpt is the message's stored text, drawn by the renderer, so the bare address reads as
+  // the target's status mark and its key, its title in its accessible name, once the target's
+  // read lands. Before that it shows the address as written, for a moment (76 ms measured in the
+  // pod), which is no claim to read.
+  await expect(references).toContainText(`Blocked on ${target.key} today.`, live);
+  await expectIssueReference(
+    references.locator(`a[data-dispatch-ref="dispatch://${target.key}"]`),
+    target
+  );
 
   const reply = await createComment(source.key, {
     body: `Still blocked on dispatch://${target.key} after the rollback.`,
@@ -255,17 +277,9 @@ test("an answered decision keeps its backlink control and still moves with a lat
   const card = documentEditor(page).locator('[data-dispatch-ask-block="ship-decision"]');
   await expect(card.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible(live);
 
-  const note = card.getByRole("button", { name: "Add a note or answer in your own words" });
+  // The compact card's answer box stands in place.
   const answer = card.getByLabel("Your answer");
-  // A compact card folds its answer box behind that disclosure, so the row opens it only where
-  // the card drew it folded. The box is read first, since the disclosure stays once it is open.
-  const answerBox = await settledState("the decision's answer box", [
-    ["shown", answer],
-    ["folded", note],
-  ]);
-  if (answerBox === "folded") {
-    await note.click();
-  }
+  await expect(answer).toBeVisible(live);
   await answer.fill("Ship it.");
   await card.getByRole("button", { exact: true, name: "Answer" }).click();
   await expect(card).toContainText("Ship it.", live);
@@ -347,8 +361,11 @@ test("an Inbox card gains its count when a document edit cites the ask", async (
 });
 
 // An ask's question is indexed like any other body, so opening one that cites an issue moves
-// that issue's own header count on the page already showing it.
-test("an issue header's count follows an ask whose question cites it", async ({ page }) => {
+// that issue's own header count on the page already showing it. The count is the issue read's
+// `referenced_by_count`, whose statement the server counts the issue's backlinks with. It carries
+// `@phone`: under 768 px today's page draws its header's controls in another layout, and the
+// count is read there from the same answer.
+test("an issue header's count follows an ask whose question cites it @phone", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OPS", name: "Operations" });
   const target = await createIssue({ project: "CORE", title: "Cited by a question" });
@@ -359,6 +376,7 @@ test("an issue header's count follows an ask whose question cites it", async ({ 
   await page.clock.install();
   await page.goto(`/issues/${target.key}`);
   const header = page.getByTestId("issue-header");
+  await openIssueDetails(page);
   // The issue's own spec document is attached to it, so it starts at one.
   await expect(header.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible();
 
@@ -393,12 +411,18 @@ test("an issue's backlinks skip an edge of a node kind this build does not know"
   );
 
   await page.goto(`/issues/${target.key}`);
+  // What references the issue is a row of the header's Details (dispatch://INFRA-5200).
+  await openIssueDetails(page);
   const header = page.getByTestId("issue-header");
   // The issue's own spec document and the message: the unknown edge would make it three.
   await header.getByRole("button", { name: /^Referenced by \(2\)$/ }).click();
   const references = header.getByRole("region", { name: "Referenced by" });
   await expect(references).toContainText(`Message · ${source.key}`);
-  await expect(references).toContainText(`Waiting on dispatch://${target.key}`);
+  await expect(references).toContainText(`Waiting on ${target.key} to land.`);
+  await expectIssueReference(
+    references.locator(`a[data-dispatch-ref="dispatch://${target.key}"]`),
+    target
+  );
   await expect(references).not.toContainText("Referenced by unavailable.");
 });
 

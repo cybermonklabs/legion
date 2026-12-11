@@ -8,7 +8,7 @@ import (
 )
 
 // A write that carries a question answers with the person that question reached, resolved as
-// every read of it resolves (askedOfPersonExpression): the person it was handed to, then the
+// every read of it resolves (askedOfPersonExpression): the explicit recipient, then the
 // assignee of its issue, then the default assignee of its project. The caller then knows whose
 // Inbox its question landed in without reading the ask again, and an issue nobody holds no
 // longer answers nobody. This file is the write half of dispatch://INFRA-3090's chain;
@@ -45,6 +45,7 @@ func approvalRequestAnswer(t *testing.T, handler http.Handler, artifactID string
 }
 
 func TestTheWriteNamesThePerson(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	// NAMES is created by alice, so she is the person it defaults to and holds the issue she
 	// filed; the write below moves the default to bob, so the chain's last step and the step
@@ -131,10 +132,11 @@ func TestTheWriteNamesThePerson(t *testing.T) {
 
 // GET /api/v1/asks/open answers two people per row, and they are not the same one: the issue's
 // own assignee, under the owner the row names, and the person the question reaches. For a
-// question on an issue nobody holds the first is null and the second is the project's default,
+// question without an explicit recipient on an unassigned issue the first is null and the second is the project's default,
 // so an author reading the row can tell "nobody holds this issue" from "nobody is waiting on
 // this question", which is now never true.
 func TestOpenQuestionsAnswerTheAssignee(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	// Every question below is opened by this one session, the author the read answers for.
 	const author = "session-0123456789abcdef"

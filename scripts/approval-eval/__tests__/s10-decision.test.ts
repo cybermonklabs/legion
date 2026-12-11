@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { cp, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { CLAIM_RUN_VARIABLE, RESERVE_VARIABLE } from "../reserve";
 import {
   closureDigestOf,
@@ -33,8 +33,8 @@ const ENDED = "dispatch://ACME-1/comment/claim-result";
 /** This directory, which holds `reserve-ask.ts`, the rest of its closure and its preload. */
 const HERE = join(import.meta.dir, "..");
 
-/** The digest of the pinned closure at this head, as `sha256sum` over its six files prints it. */
-const PINNED_DIGEST = "69054a419016dde5f1be9a73c910320202eafbabb0e593f962e029b3f8c00fad";
+/** The digest of the pinned closure at this head, as `sha256sum` over its seven files prints it. */
+const PINNED_DIGEST = "2e5a4ae5518cbf49b9037a2e043804d7b461e6cac6d17c196fa3793a99da8e1e";
 
 let scratch: string | undefined;
 
@@ -51,11 +51,21 @@ async function directory(name: string): Promise<string> {
   return mkdtemp(join(scratch as string, `${name}-`));
 }
 
-/** A directory holding a copy of each file of the closure, `claim.ts` with them, and no other. */
+/**
+ * A directory holding a copy of each file of the closure, `claim.ts` with them, and no other, laid
+ * out as this checkout lays them out: the copy is `scripts/approval-eval` under a directory of its
+ * own, so that the closure's one file outside this directory,
+ * `../../packages/contracts/src/http-status.ts`, lands inside that directory too, where the
+ * copy's imports reach it.
+ */
 async function closureCopy(): Promise<string> {
-  const copy = await directory("closure");
+  const root = await directory("closure");
+  const copy = join(root, "scripts", "approval-eval");
   for (const name of [...Object.keys(RESERVE_ASK_CLOSURE), RESERVE_ASK_REGISTRATION]) {
-    await cp(join(HERE, name), join(copy, name));
+    const target = join(copy, name);
+    expect(relative(root, target).startsWith("..")).toBe(false);
+    await mkdir(dirname(target), { recursive: true });
+    await cp(join(HERE, name), target);
   }
   return copy;
 }
@@ -83,6 +93,24 @@ async function claimChanged(directory: string, from: string, to: string): Promis
   return after;
 }
 
+/**
+ * A directory holding this checkout's preload and its `claim.ts` with no record that ended the
+ * reserve, as `claim.ts` was while the reserve held: the checkout's own records the owner's
+ * release, under which every child exits before it decides.
+ */
+async function heldBeside(name: string): Promise<string> {
+  const beside = await directory(name);
+  await cp(join(HERE, DECISION_PRELOAD_FILE), join(beside, DECISION_PRELOAD_FILE));
+  const claim = await readFile(join(HERE, RESERVE_ASK_REGISTRATION), "utf8");
+  const held = claim.replace(
+    /export const RESERVE_ENDED: string \| null =[^;]*;/,
+    "export const RESERVE_ENDED: string | null = null;"
+  );
+  expect(held).not.toBe(claim);
+  await writeFile(join(beside, RESERVE_ASK_REGISTRATION), held, "utf8");
+  return beside;
+}
+
 /** What a refusal of the decision at `entry` says before its reason. */
 function refusalOf(entry: string): string {
   return `${entry} is not the decision the claim names, reserve-ask.ts at 651db8d5: `;
@@ -103,6 +131,7 @@ describe("the decision's pin", () => {
       [RESERVE_ASK_REGISTRATION]: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
     expect(Object.keys(RESERVE_ASK_CLOSURE)).toEqual([
+      "../../packages/contracts/src/http-status.ts",
       "corpus-io.ts",
       DECISION_PRELOAD_FILE,
       "dispatch-read.ts",
@@ -165,7 +194,8 @@ describe("the decision's pin", () => {
 
   test("refuses a closure that loads a file the pin does not name, naming that file", async () => {
     const copy = await closureCopy();
-    // A name before every pinned one, so the refusal names it ahead of the stats.ts that loads it.
+    // A name before every pinned one but the contracts file's, which the copy holds unchanged, so
+    // the refusal names it ahead of the stats.ts that loads it.
     await writeFile(join(copy, "a-new.ts"), "export {};\n", "utf8");
     const stats = join(copy, "stats.ts");
     await writeFile(stats, `import "./a-new";\n${await readFile(stats, "utf8")}`, "utf8");
@@ -190,9 +220,10 @@ describe("the decision's pin", () => {
     await expect(reserveAskDecision(entry, null)).rejects.toThrow(
       `${preload} imports ./claim, which does not resolve`
     );
-    // With both beside it, the pinned files are compared, and the first the closure lacks named.
+    // With both beside it, the pinned files are compared, and the first the closure lacks named:
+    // the contracts file, whose path from this directory sorts before every other.
     await cp(join(HERE, RESERVE_ASK_REGISTRATION), join(lone, RESERVE_ASK_REGISTRATION));
-    const why = "it loads no corpus-io.ts, which the pin names";
+    const why = "it loads no ../../packages/contracts/src/http-status.ts, which the pin names";
     await expect(reserveAskDecision(entry, null)).rejects.toThrow(DecisionError);
     await expect(reserveAskDecision(entry, null)).rejects.toThrow(
       `${refusalOf(entry)}${why}. ${PIN_MOVES}`
@@ -240,9 +271,10 @@ const ENV = {
 
 describe("the decision's children", () => {
   test("each runs outside the read, and an error the child does not catch is no hold", async () => {
-    const stub = join(await directory("stub"), "decide.ts");
+    const beside = await heldBeside("stub");
+    const stub = join(beside, "decide.ts");
     await writeFile(stub, STUB, "utf8");
-    const decide = spawnDecision(stub, join(HERE, DECISION_PRELOAD_FILE), ENV);
+    const decide = spawnDecision(stub, join(beside, DECISION_PRELOAD_FILE), ENV);
     const verdicts: ReserveVerdict[] = [];
     for (const askId of ["kept", "held", "error", "uncaught"]) verdicts.push(await decide(askId));
     // Bun alone exits 1 on an uncaught error, which would read as held; the preload makes it 70.
@@ -250,14 +282,11 @@ describe("the decision's children", () => {
   });
 
   test("a child whose own claim.ts records that the reserve ended decides nothing, whenever it runs", async () => {
-    const beside = await directory("preload");
-    for (const name of [DECISION_PRELOAD_FILE, RESERVE_ASK_REGISTRATION]) {
-      await cp(join(HERE, name), join(beside, name));
-    }
+    const beside = await heldBeside("preload");
     const stub = join(beside, "decide.ts");
     await writeFile(stub, STUB, "utf8");
     const decide = spawnDecision(stub, join(beside, DECISION_PRELOAD_FILE), ENV);
-    // The copy of this checkout's claim.ts holds, so the stub's exit 0 is the verdict.
+    // The claim.ts beside it holds, so the stub's exit 0 is the verdict.
     expect(await decide("kept")).toBe("kept");
     // The same decision, after its claim.ts records an end: the preload exits 71 before the stub.
     await claimChanged(
@@ -265,6 +294,13 @@ describe("the decision's children", () => {
       "RESERVE_ENDED: string | null = null;",
       `RESERVE_ENDED: string | null = "${ENDED}";`
     );
+    expect(await decide("kept")).toBe("error");
+  });
+
+  test("a child of this checkout's preload decides nothing, since its claim.ts records the release", async () => {
+    const stub = join(await directory("released"), "decide.ts");
+    await writeFile(stub, STUB, "utf8");
+    const decide = spawnDecision(stub, join(HERE, DECISION_PRELOAD_FILE), ENV);
     expect(await decide("kept")).toBe("error");
   });
 

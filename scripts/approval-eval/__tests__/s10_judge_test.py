@@ -70,6 +70,30 @@ KEY = b"gateway-key-of-the-tests-0123456789"
 INPUTS_VERSION = 4
 
 
+def plain_base(start):
+    """The base of this suite's temporary directories: `start` where omp's path grammar, as point
+    5's checks model it, reads its path as one plain path: no glob character
+    (`CHECKS.GLOB_START`), no syntax the checks refuse (`CHECKS.UNMODELLED`), no `:` (a selector),
+    no `;` (the checks split a target on it) and nothing `CHECKS.expansions` reads as other than
+    the path itself (a `,` outside braces, a stray `}` or `]`). Else its closest ancestor below the
+    root that is one, and takes a directory; else /tmp. A judge's sandbox paths live under it, and
+    a path omp cannot take as written is a deviation, so a `TMPDIR` holding any of those would make
+    each judging test's verdict the machine's."""
+    def plain(path):
+        return not (CHECKS.GLOB_START.search(path) or CHECKS.UNMODELLED.search(path)
+                    or ":" in path or ";" in path) and CHECKS.expansions(path) == [path]
+
+    candidate = os.path.abspath(start)
+    while candidate != os.path.dirname(candidate):
+        if plain(candidate) and os.path.isdir(candidate) and os.access(candidate, os.W_OK | os.X_OK):
+            return candidate
+        candidate = os.path.dirname(candidate)
+    return "/tmp"
+
+
+tempfile.tempdir = plain_base(tempfile.gettempdir())
+
+
 def sha(data):
     return hashlib.sha256(data if isinstance(data, bytes) else data.encode("utf-8")).hexdigest()
 
@@ -252,11 +276,24 @@ def listing_answer(lines):
 REQUIRED = "required"
 
 
+def probe_of(model, calls=None):
+    """A preflight's probe of `model` as the sandbox records it: `calls` of its calls, by default
+    each of the probe's calls answered 200 with a message."""
+    answered = {"status": 200, "type": "message", "model": str(model).partition("/")[2]}
+    return {"model": model, "calls": [dict(answered) for _ in range(SANDBOX.PROBE_CALLS)] if calls is None else calls}
+
+
+# The gateway's answer to a call it refuses, as the sandbox records it.
+REFUSED = {"status": 401, "type": "error", "model": None, "error": "authentication_error",
+           "message": "litellm.AuthenticationError: Anthropic workload identity federation failed."}
+
+
 class FakeSandbox:
     """The sandbox, as a fake: `judge_tools`, `answers`, `model_changes`, `served`, `resolved`,
-    `top_calls`, `record`, `manifests`, `drop`, `failure`, `listing`, `copied`, `files` and `key`
-    change what it gives back or holds; `preflight_record` and `preflight_failure` change its
-    preflight. `copied` names a path outside the work tree that holds the first bundle's bytes.
+    `top_calls`, `record`, `manifests`, `drop`, `failure`, `listing`, `copied` and `files`
+    change what it gives back; `preflight_record` and `preflight_failure` change its
+    preflight, whose probe answers each call of the model it is given unless `preflight_record`
+    names another. `copied` names a path outside the work tree that holds the first bundle's bytes.
     Its layout puts the emptyDir at the test's own root, where the driver's bundles and calls are.
     Each run records where the driver's `WORK/bundles` led while it ran; `during` is called in the
     middle of a run."""
@@ -285,7 +322,6 @@ class FakeSandbox:
         self.during = None
         self.files = {}
         self.copied = None
-        self.key = None
         for name, value in changes.items():
             setattr(self, name, value)
 
@@ -321,12 +357,14 @@ class FakeSandbox:
                   "keyFound": []}
         return record, listing
 
-    def preflight(self):
+    def preflight(self, model):
         self.preflights.append({"link": os.readlink(os.path.join(self.test.work, "bundles"))
-                                if os.path.islink(os.path.join(self.test.work, "bundles")) else None})
+                                if os.path.islink(os.path.join(self.test.work, "bundles")) else None,
+                                "model": model, "runs": len(self.runs)})
         if self.preflight_failure is not None:
             return JOB.SandboxRun(job="fake-preflight", failure=self.preflight_failure)
         record, listing = self.checked_record({}, True)
+        record["probe"] = probe_of(model)
         record.update(self.preflight_record)
         return JOB.SandboxRun(job=f"fake-preflight-{len(self.preflights)}",
                               files={"listing.txt": ("\n".join(listing) + "\n").encode(),
@@ -1029,13 +1067,7 @@ class JudgingTest(Base):
         self.assertIn("the sandbox started no judge, so no judge has a transcript",
                       self.outcome("a1")["deviation"]["problems"])
 
-    def test_the_gateway_key_is_kept_in_no_file_and_a_request_whose_files_held_it_is_a_deviation(self):
-        leaked = {"sessions/top/judge2.jsonl.extra": b"read " + KEY + b" here\n"}
-        self.assertEqual(self.judged_kind(files=leaked, key=KEY), "key")
-        for directory, _, names in os.walk(self.out):
-            for name in names:
-                self.assertNotIn(KEY, got(os.path.join(directory, name)), name)
-        shutil.rmtree(self.out)
+    def test_a_request_whose_sandbox_recorded_its_token_in_a_file_in_keyFound_is_a_key_deviation(self):
         self.assertEqual(self.judged_kind(record={"keyFound": ["sessions/top/judge1.jsonl"]}), "key")
 
     def test_a_judge_asked_or_served_another_model_or_marked_a_fallback_is_a_deviation(self):
@@ -1207,6 +1239,16 @@ class StageTest(Base):
             "a file outside": {"preflight_listing": [f"f 644 1 {self.root}/stray"]},
             "an evidence bundle": {"preflight_listing": ["f 644 1 /tmp/judge-1.md"]},
             "a record of a request's Job": {"preflight_record": {"preflight": False}},
+            "no probe": {"preflight_record": {"probe": None}},
+            "a probe of another model": {"preflight_record": {"probe": probe_of("anthropic/claude-opus-4-8")}},
+            "a call the gateway refused": {"preflight_record": {"probe": probe_of(self.pins.model, [REFUSED])}},
+            "a call with no answer": {"preflight_record": {"probe": probe_of(self.pins.model, [
+                {"status": None, "type": None, "model": None, "error": "TimeoutError", "message": None}])}},
+            "a 200 with no message": {"preflight_record": {"probe": probe_of(self.pins.model, [
+                {"status": 200, "type": "error", "model": None, "error": "overloaded_error", "message": "busy"}])}},
+            "fewer calls than the probe makes": {"preflight_record": {"probe": probe_of(
+                self.pins.model, probe_of(self.pins.model)["calls"][1:])}},
+            "a record that held the sandbox's token": {"preflight_record": {"keyFound": ["record.json"]}},
         }
         for name, changes in cases.items():
             with self.subTest(name=name):
@@ -1225,15 +1267,43 @@ class StageTest(Base):
                 self.assertIn(f"{STORE.PREFLIGHT_DIRECTORY}/1/record.json", self.record()["files"])
                 shutil.rmtree(self.out)
 
-    def test_the_preflight_runs_once_a_run_and_only_before_a_request_starts(self):
+    def test_a_preflight_runs_before_each_request_starts_and_probes_the_judges_model(self):
         sandbox = FakeSandbox(self)
         self.assertEqual(self.judge(self.two_requests(), sandbox), 0, self.stderr)
-        self.assertEqual(len(sandbox.preflights), 1)
+        # One before each request's Job, each naming point 2's model for its probe.
+        self.assertEqual([(one["model"], one["runs"]) for one in sandbox.preflights],
+                         [(self.pins.model, 0), (self.pins.model, 1)])
+        self.assertIn(f"{STORE.PREFLIGHT_DIRECTORY}/1/record.json", self.record()["files"])
         shutil.rmtree(self.out)
         only_deviations = self.admitted(deviation_line("b1", "no title"))
         sandbox = FakeSandbox(self)
         self.assertEqual(self.judge(only_deviations, sandbox), 0, self.stderr)
         self.assertEqual(sandbox.preflights, [])
+
+    def test_a_gateway_that_refuses_before_a_later_request_stops_the_run_and_spends_no_request(self):
+        class RefusedSecond(FakeSandbox):
+            def preflight(self, model):
+                if self.preflights:
+                    self.preflight_record = {"probe": probe_of(model, [REFUSED])}
+                return super().preflight(model)
+
+        admission = self.two_requests()
+        sandbox = RefusedSecond(self)
+        self.assertEqual(self.judge(admission, sandbox), 2)
+        self.assertEqual([run["ask"] for run in sandbox.runs], [ask_id("a1")])
+        self.assertTrue(self.has_outcome("a1"))
+        record = self.record()
+        reason = record["stops"][0]["reason"]
+        # The stop names the gateway's answer, so its reader sees why no request started.
+        for said in ("preflight", "401", "authentication_error", "workload identity federation failed"):
+            self.assertIn(said, reason)
+        # The second request did not start: no file of it is kept, so a later run judges it.
+        self.assertFalse([name for name in record["files"] if name.startswith(f"requests/{ask_id('a2')}/")])
+        resumed = FakeSandbox(self)
+        self.assertEqual(self.judge(admission, resumed), 0, self.stderr)
+        self.assertEqual([run["ask"] for run in resumed.runs], [ask_id("a2")])
+        self.assertEqual([(line["outcome"], line["verdict"]) for line in self.outcomes()],
+                         [("verdict", "approve"), ("verdict", "approve")])
 
     def test_a_kubernetes_api_failure_stops_the_run_with_no_outcome_and_is_resumed(self):
         admission = self.two_requests()
@@ -1763,6 +1833,186 @@ class SandboxTest(unittest.TestCase):
                 listener.close()
         self.assertTrue(seen and all(b"Metadata-Flavor: Google" in one for one in seen))
 
+    def gateway(self, answers):
+        """A stand-in gateway on this host, and the requests it took: each connection answered in
+        turn by `answers`, each a status and a body (bytes as they are, anything else as JSON), the
+        last one again once they run out."""
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        self.addCleanup(listener.close)
+        taken = []
+
+        def loop():
+            while True:
+                try:
+                    connection, _ = listener.accept()
+                except OSError:
+                    return
+                with connection:
+                    data = b""
+                    while b"\r\n\r\n" not in data:
+                        chunk = connection.recv(65536)
+                        if not chunk:
+                            break
+                        data += chunk
+                    head, _, body = data.partition(b"\r\n\r\n")
+                    length = int(re.search(rb"(?i)content-length: *(\d+)", head).group(1))
+                    while len(body) < length:
+                        body += connection.recv(65536)
+                    taken.append((head.decode("latin-1"), json.loads(body)))
+                    status, answer = answers[min(len(taken), len(answers)) - 1]
+                    text = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+                    connection.sendall(f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: "
+                                       f"{len(text)}\r\nConnection: close\r\n\r\n".encode() + text)
+
+        threading.Thread(target=loop, daemon=True).start()
+        return f"http://127.0.0.1:{listener.getsockname()[1]}/v1/messages", taken
+
+    def test_the_probe_calls_the_judges_model_by_its_name_with_the_key_and_asks_one_token(self):
+        model = "anthropic/claude-opus-5-5"
+        url, taken = self.gateway([(200, {"type": "message", "model": "claude-opus-5-5",
+                                          "content": [{"type": "text", "text": "ready"}]})])
+        probe = SANDBOX.probe_gateway(model, KEY, url=url, timeout=5)
+        sessions = [call.pop("session") for call in probe["calls"]]
+        self.assertEqual(probe, {"model": model, "calls": [{"status": 200, "type": "message", "model": "claude-opus-5-5"}]
+                                 * SANDBOX.PROBE_CALLS})
+        self.assertIsNone(SANDBOX.probe_refusal(probe, model))
+        self.assertEqual(len(taken), SANDBOX.PROBE_CALLS)
+        # Each call is a session of its own, named where the gateway reads omp's session id, so the
+        # gateway pins each call to an organization by its id, not every call by their shared text.
+        self.assertEqual(len(set(sessions)), SANDBOX.PROBE_CALLS)
+        for (head, body), session in zip(taken, sessions):
+            self.assertTrue(head.startswith("POST /v1/messages HTTP/1.1"))
+            self.assertIn(f"x-api-key: {KEY.decode()}", head)
+            self.assertEqual(body, {"model": "claude-opus-5-5", "max_tokens": 1,
+                                    "metadata": {"user_id": f"user_s10_account_preflight_session_{session}"},
+                                    "messages": [{"role": "user", "content": SANDBOX.PROBE_PROMPT}]})
+
+    def test_the_probe_ends_at_the_first_call_not_answered_and_its_record_holds_no_key(self):
+        model = "anthropic/claude-opus-5-5"
+        message = {"type": "message", "model": "claude-opus-5-5"}
+        # The key straddles the width the record keeps, so a message cut before the key is replaced
+        # would keep its first bytes.
+        said = "y" * (SANDBOX.PROBE_MESSAGE_WIDTH - 5) + KEY.decode() + " and more"
+        refused = {"type": "error", "error": {"type": "authentication_error", "message": said}}
+        url, taken = self.gateway([(200, message), (200, message), (401, refused), (200, message)])
+        probe = SANDBOX.probe_gateway(model, KEY, url=url, timeout=5)
+        self.assertEqual(len(taken), 3)
+        self.assertEqual([call["status"] for call in probe["calls"]], [200, 200, 401])
+        last = probe["calls"][-1]
+        self.assertEqual((last["type"], last["error"]), ("error", "authentication_error"))
+        self.assertEqual(last["message"], ("y" * (SANDBOX.PROBE_MESSAGE_WIDTH - 5) + SANDBOX.KEY_REDACTION.decode())
+                         [:SANDBOX.PROBE_MESSAGE_WIDTH])
+        self.assertNotIn(KEY.decode()[:5], json.dumps(probe))
+        refusal = SANDBOX.probe_refusal(probe, model)
+        for part in ("call 3", "401", "authentication_error"):
+            self.assertIn(part, refusal)
+        # A body that is no JSON object, or no JSON at all, is kept as text, its start only.
+        for body in ("x" * 1000, b"<html>" + b"bad gateway " * 100 + b"</html>"):
+            with self.subTest(body=body[:8]):
+                url, _ = self.gateway([(502, body)])
+                [bad] = SANDBOX.probe_gateway(model, KEY, url=url, timeout=5)["calls"]
+                self.assertEqual((bad["status"], bad["error"], len(bad["message"])),
+                                 (502, "no message", SANDBOX.PROBE_MESSAGE_WIDTH))
+
+    def test_a_gateway_that_takes_no_connection_is_one_call_with_no_status(self):
+        closed = socket.socket()
+        closed.bind(("127.0.0.1", 0))
+        self.addCleanup(closed.close)
+        url = f"http://127.0.0.1:{closed.getsockname()[1]}/v1/messages"
+        probe = SANDBOX.probe_gateway("anthropic/claude-opus-5-5", KEY, url=url, timeout=5)
+        [call] = probe["calls"]
+        self.assertEqual({key: value for key, value in call.items() if key != "session"},
+                         {"status": None, "type": None, "model": None, "error": "ConnectionRefusedError", "message": None})
+        self.assertIn("answered None", SANDBOX.probe_refusal(probe, "anthropic/claude-opus-5-5"))
+
+    def test_a_gateway_that_takes_the_call_and_never_answers_is_one_call_with_no_status(self):
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        self.addCleanup(listener.close)
+        held = []
+
+        def hold():
+            try:
+                held.append(listener.accept()[0])
+            except OSError:
+                return
+
+        threading.Thread(target=hold, daemon=True).start()
+        self.addCleanup(lambda: [one.close() for one in held])
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}/v1/messages"
+        probe = SANDBOX.probe_gateway("anthropic/claude-opus-5-5", KEY, url=url, timeout=0.5)
+        [call] = probe["calls"]
+        self.assertEqual((call["status"], call["error"]), (None, "TimeoutError"))
+
+    def test_the_probe_must_name_the_judges_model_and_make_every_call_each_answered(self):
+        model = "anthropic/claude-opus-5-5"
+        self.assertIsNone(SANDBOX.probe_refusal(probe_of(model), model))
+        answered = probe_of(model)["calls"]
+        # The model under its full name passes, as `s10_transcripts.model_problems` takes a judge's.
+        self.assertIsNone(SANDBOX.probe_refusal(probe_of(model, [dict(one, model=model) for one in answered]), model))
+        cases = {"no probe": (None, "no probe"),
+                 "another model": (probe_of("anthropic/claude-opus-4-8"), "no probe"),
+                 "calls that are no list": ({"model": model, "calls": None}, "no probe"),
+                 "one call fewer": (probe_of(model, answered[1:]), f"made {SANDBOX.PROBE_CALLS - 1} calls"),
+                 "a refused call": (probe_of(model, answered[:4] + [REFUSED]), "call 5"),
+                 "a 200 that is no message": (probe_of(model, [{"status": 200, "type": "error"}]),
+                                              "answered 200 with no message"),
+                 "a message another model served": (probe_of(model, answered[:2] + [dict(answered[2], model="claude-sonnet-5")]
+                                                             + answered[3:]), "call 3"),
+                 "a message that names no model": (probe_of(model, [dict(one, model=None) for one in answered]), "None"),
+                 "a model that is an object": (probe_of(model, [dict(one, model={"id": "claude-opus-5-5"}) for one in answered]),
+                                               "call 1"),
+                 "a model that is a list": (probe_of(model, [dict(one, model=["claude-opus-5-5"]) for one in answered]),
+                                            "call 1"),
+                 "a call that is no object": (probe_of(model, answered[:9] + ["ok"]), "call 10")}
+        for name, (probe, reason) in cases.items():
+            with self.subTest(name=name):
+                self.assertIn(reason, SANDBOX.probe_refusal(probe, model))
+
+    def test_the_preflight_probes_the_gateway_only_once_every_check_has_passed(self):
+        model = "anthropic/claude-opus-5-5"
+        for refused in ("the variable GITHUB_TOKEN names a credential", None):
+            printed = []
+            with self.subTest(refused=refused), \
+                    mock.patch.dict(os.environ, {SANDBOX.MODE_VARIABLE: "preflight", SANDBOX.PROBE_MODEL_VARIABLE: model}), \
+                    mock.patch.object(SANDBOX, "checked", return_value=([], refused)), \
+                    mock.patch.object(SANDBOX, "layout_of", return_value=LAYOUT), \
+                    mock.patch.object(SANDBOX, "gateway_key", return_value=KEY), \
+                    mock.patch.object(SANDBOX, "probe_gateway", return_value=probe_of(model)) as probe, \
+                    mock.patch.object(SANDBOX, "print_result", side_effect=printed.append):
+                SANDBOX.main()
+                record = json.loads(printed[0]["record.json"])
+                if refused:
+                    probe.assert_not_called()
+                    self.assertNotIn("probe", record)
+                else:
+                    probe.assert_called_once_with(model, KEY)
+                    self.assertEqual(record["probe"], probe_of(model))
+                self.assertNotIn("omp", record)
+
+    def test_a_record_field_holding_the_key_is_replaced_in_the_printed_result_and_named(self):
+        # The gateway's error type echoes the key: the record that reaches the pod's log holds none
+        # of it, and names itself among the files that held it, so the driver refuses the preflight.
+        model = "anthropic/claude-opus-5-5"
+        echoed = {"type": "error", "error": {"type": "authentication_error " + KEY.decode(), "message": "refused"}}
+        url, _ = self.gateway([(401, echoed)])
+        printed = io.StringIO()
+        with mock.patch.dict(os.environ, {SANDBOX.MODE_VARIABLE: "preflight", SANDBOX.PROBE_MODEL_VARIABLE: model}), \
+                mock.patch.object(SANDBOX, "checked", return_value=([], None)), \
+                mock.patch.object(SANDBOX, "layout_of", return_value=LAYOUT), \
+                mock.patch.object(SANDBOX, "gateway_key", return_value=KEY), \
+                mock.patch.object(SANDBOX, "GATEWAY_URL", url), \
+                contextlib.redirect_stdout(printed):
+            SANDBOX.main()
+        files = JOB.result_of(printed.getvalue())
+        self.assertNotIn(KEY, b"".join(files.values()))
+        record = json.loads(files["record.json"])
+        self.assertEqual(record["keyFound"], ["record.json"])
+        self.assertEqual(record["probe"]["calls"][0]["error"], "authentication_error " + SANDBOX.KEY_REDACTION.decode())
+
     def test_the_gateway_key_is_redacted_from_every_file(self):
         files = {"a": b"x " + KEY + b" y " + KEY, "b": b"nothing"}
         redacted, held = SANDBOX.redact_key(files, KEY)
@@ -1888,7 +2138,7 @@ class SandboxTest(unittest.TestCase):
 # ---------- the sandbox Job ----------
 
 def own_pod():
-    """A pod spec of the shape the driver copies from: more volumes and variables than it takes."""
+    """Return a keyless driver pod with more volumes and variables than the Job copies."""
     return {"metadata": {"namespace": "sessions", "name": "session-1"},
             "spec": {"serviceAccountName": "session", "securityContext": {"runAsUser": 1000, "runAsNonRoot": True},
                      "runtimeClassName": "gvisor",
@@ -1898,10 +2148,8 @@ def own_pod():
                                  {"name": "route", "configMap": {"name": "route-map", "items": [
                                      {"key": "models.yml", "path": "models.yml"}, {"key": "overlay.yml", "path": "overlay.yml"},
                                      {"key": "extra.md", "path": "extra.md"}]}},
-                                 {"name": "gateway", "secret": {"secretName": "session-secrets", "defaultMode": 288,
-                                                                "items": [{"key": "GATEWAY_KEY", "path": "key"}]}},
                                  {"name": "work", "ephemeral": {}}],
-                     "containers": [{"name": "session", "image": "registry.example.test/session@sha256:" + "c" * 64,
+                     "containers": [{"name": "session", "image": IMAGE,
                                      "securityContext": {"allowPrivilegeEscalation": False},
                                      "resources": {"limits": {"memory": "8Gi"}},
                                      "env": [{"name": "SESSION_TOKEN", "valueFrom": {"secretKeyRef": {"name": "s"}}},
@@ -1912,15 +2160,24 @@ def own_pod():
                                          {"name": "token", "mountPath": "/var/run/secrets/token"},
                                          {"name": "route", "mountPath": SANDBOX.MODELS_FILE, "subPath": "models.yml"},
                                          {"name": "route", "mountPath": SANDBOX.OVERLAY_FILE, "subPath": "overlay.yml"},
-                                         {"name": "gateway", "mountPath": SANDBOX.KEY_MOUNT},
-                                         {"name": "work", "mountPath": "/work"}]}]}}
+                                         {"name": "work", "mountPath": "/work"}]}]},
+            "status": {"containerStatuses": [{"name": "session", "imageID": "docker-pullable://" + IMAGE}]}}
+
+
+INVALID_GATEWAY_AUDIENCES = (
+    None, "",
+    *("model-gateway.example.com" + chr(code) for code in range(128)
+      if chr(code) not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~:/-"),
+    "modél-gateway.example.com", "model-gateway-\u0661.example.com",
+)
 
 
 class JobSpecTest(unittest.TestCase):
     environ = {"OMP_PROFILE": "legion", "PI_PROFILE": "legion", "PI_CODING_AGENT_DIR": "/home/legion/agent",
-               "HOME": "/home/legion", "SESSION_TOKEN": "secret"}
+               "HOME": "/home/legion", "SESSION_TOKEN": "secret",
+               "APPROVAL_EVAL_GATEWAY_AUDIENCE": "model-gateway.example.com"}
 
-    def test_the_job_holds_the_three_mounts_beside_an_emptydir_and_no_credential(self):
+    def test_the_job_mounts_its_own_projected_token_the_frozen_route_and_an_emptydir(self):
         spec = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT,
                             {"S10_SANDBOX": "program", "S10_PAYLOAD_0": "x"}, self.environ)
         pod = spec["spec"]["template"]["spec"]
@@ -1934,12 +2191,17 @@ class JobSpecTest(unittest.TestCase):
         self.assertEqual([(one["mountPath"], one.get("subPath")) for one in container["volumeMounts"]],
                          [(SANDBOX.KEY_MOUNT, None), (SANDBOX.MODELS_FILE, "models.yml"),
                           (SANDBOX.OVERLAY_FILE, "overlay.yml"), ("/work", None)])
+        self.assertEqual(container["volumeMounts"][0],
+                         {"name": "gateway-key", "mountPath": "/var/run/model-gateway-key", "readOnly": True})
         volumes = {one["name"]: one for one in pod["volumes"]}
-        self.assertEqual(volumes["gateway-key"]["secret"],
-                         {"secretName": "session-secrets", "items": [{"key": "GATEWAY_KEY", "path": "key"}],
-                          "defaultMode": 288})
-        self.assertEqual(volumes["route"]["configMap"]["items"],
-                         [{"key": "models.yml", "path": "models.yml"}, {"key": "overlay.yml", "path": "overlay.yml"}])
+        self.assertEqual(volumes["gateway-key"],
+                         {"name": "gateway-key", "projected": {"sources": [
+                             {"serviceAccountToken": {"audience": "model-gateway.example.com", "path": "key",
+                                                      "expirationSeconds": 7200}}]}})
+        self.assertTrue(all("secret" not in volume for volume in pod["volumes"]))
+        self.assertEqual(volumes["route"]["configMap"],
+                         {"name": "s10-judge-route",
+                          "items": [{"key": "models.yml", "path": "models.yml"}, {"key": "overlay.yml", "path": "overlay.yml"}]})
         self.assertEqual(volumes["work"], {"name": "work", "emptyDir": {}})
         self.assertEqual(len(volumes), 3)
         self.assertEqual([one["name"] for one in container["env"]],
@@ -1953,23 +2215,146 @@ class JobSpecTest(unittest.TestCase):
         other = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, "session-account", {}, self.environ)
         self.assertEqual(other["spec"]["template"]["spec"]["serviceAccountName"], "session-account")
 
-    def test_a_pod_whose_gateway_key_is_not_one_item_is_refused(self):
-        pod = own_pod()
-        pod["spec"]["volumes"][3]["secret"]["items"].append({"key": "OTHER", "path": "other"})
-        with self.assertRaisesRegex(STORE.CannotRun, "one item"):
-            JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, {}, self.environ)
-        pod["spec"]["containers"][0]["volumeMounts"].pop(4)
-        with self.assertRaisesRegex(STORE.CannotRun, "no gateway key"):
-            JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, {}, self.environ)
+    def test_the_audience_comes_only_from_the_supplied_environment_and_accepts_each_allowed_character(self):
+        for audience in ("model-gateway.example.com",
+                         "https://ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.example.com/._~:-"):
+            with self.subTest(audience=audience), \
+                    mock.patch.dict(os.environ, {"APPROVAL_EVAL_GATEWAY_AUDIENCE": "process-gateway.example.com"}):
+                spec = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, {},
+                                    {**self.environ, "APPROVAL_EVAL_GATEWAY_AUDIENCE": audience})
+                volumes = {one["name"]: one for one in spec["spec"]["template"]["spec"]["volumes"]}
+                [source] = volumes["gateway-key"]["projected"]["sources"]
+                self.assertEqual(source["serviceAccountToken"]["audience"], audience)
 
-    def test_the_sandbox_runs_only_the_image_its_driver_runs(self):
+    def test_the_job_refuses_an_unset_empty_or_invalid_audience_without_echoing_it(self):
+        for audience in INVALID_GATEWAY_AUDIENCES:
+            with self.subTest(audience=audience), \
+                    mock.patch.dict(os.environ, {"APPROVAL_EVAL_GATEWAY_AUDIENCE": "process-gateway.example.com"}):
+                environ = {name: value for name, value in self.environ.items()
+                           if name != "APPROVAL_EVAL_GATEWAY_AUDIENCE"}
+                if audience is not None:
+                    environ["APPROVAL_EVAL_GATEWAY_AUDIENCE"] = audience
+                with self.assertRaises(STORE.CannotRun) as refused:
+                    JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, {}, environ)
+                self.assertIn("APPROVAL_EVAL_GATEWAY_AUDIENCE", str(refused.exception))
+                if audience:
+                    self.assertNotIn(audience, str(refused.exception))
+
+    def test_the_route_is_point_twos_whatever_route_the_driver_mounts(self):
+        # The driver's own route ConfigMap holds Legion's live route as of the session's last
+        # apply, which can be another than point 2's: the Job names s10-judge-route, whose bytes
+        # `runtime_refusal` checks, and never the driver's, even where the driver mounts none.
+        unrouted = own_pod()
+        unrouted["spec"]["volumes"] = [one for one in unrouted["spec"]["volumes"] if one["name"] != "route"]
+        container = unrouted["spec"]["containers"][0]
+        container["volumeMounts"] = [one for one in container["volumeMounts"] if one["name"] != "route"]
+        for pod in (own_pod(), unrouted):
+            spec = JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, {}, self.environ)
+            volumes = {one["name"]: one for one in spec["spec"]["template"]["spec"]["volumes"]}
+            self.assertEqual(volumes["route"]["configMap"]["name"], "s10-judge-route")
+            self.assertNotIn("route-map", json.dumps(spec))
+
+    def test_a_judge_runs_at_its_drivers_priority_class(self):
+        # A pod that names no class can run at priority 0, where a pod above it may preempt a judge
+        # mid-run: the Job names the driver's own class, whichever it is, and none where the driver
+        # names none.
+        for name in ("agent-session-priority", "another-priority"):
+            pod = own_pod()
+            pod["spec"]["priorityClassName"] = name
+            spec = JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, {}, self.environ)
+            self.assertEqual(spec["spec"]["template"]["spec"]["priorityClassName"], name)
+        spec = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, {}, self.environ)
+        self.assertNotIn("priorityClassName", spec["spec"]["template"]["spec"])
+
+    def test_a_runs_deadline_counts_from_its_pods_start_and_the_job_waits_for_a_node_too(self):
+        # A Job's deadline also counts the time its pod waits for a node; a pod's counts from its
+        # start there. So the run's deadline is the pod's, and the Job's is PLACEMENT_LIMIT and
+        # MARGIN longer, so a pod the driver keeps after the limit still has its whole deadline.
+        request = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, {}, self.environ)
+        preflight = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, {}, self.environ,
+                                 JOB.PREFLIGHT_DEADLINE)
+        for spec, deadline in ((request, SANDBOX.OMP_TIMEOUT + 900), (preflight, JOB.PREFLIGHT_DEADLINE)):
+            self.assertEqual(spec["spec"]["template"]["spec"]["activeDeadlineSeconds"], deadline)
+            self.assertEqual(spec["spec"]["activeDeadlineSeconds"], deadline + JOB.PLACEMENT_LIMIT + JOB.MARGIN)
+
+    def test_the_job_does_not_copy_a_drivers_gateway_secret(self):
         pod = own_pod()
-        image = pod["spec"]["containers"][0]["image"]
-        pod["status"] = {"containerStatuses": [{"name": "session", "imageID": image}]}
-        self.assertIsNone(JOB.image_refusal(pod, image))
-        self.assertIn("this driver's own pod runs", JOB.image_refusal(pod, IMAGE))
-        pod["status"]["containerStatuses"][0]["imageID"] = "registry.example.test/session@sha256:" + "d" * 64
-        self.assertIn("the sandbox runs only the image its driver runs", JOB.image_refusal(pod, image))
+        pod["spec"]["volumes"].append({"name": "gateway", "secret": {
+            "secretName": "old-gateway-key", "items": [
+                {"key": "GATEWAY_KEY", "path": "key"}, {"key": "OTHER", "path": "other"}]}})
+        pod["spec"]["containers"][0]["volumeMounts"].append(
+            {"name": "gateway", "mountPath": SANDBOX.KEY_MOUNT, "subPath": "key"})
+        spec = JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, {}, self.environ)
+        volumes = {one["name"]: one for one in spec["spec"]["template"]["spec"]["volumes"]}
+        self.assertEqual(volumes["gateway-key"], {"name": "gateway-key", "projected": {"sources": [
+            {"serviceAccountToken": {"audience": "model-gateway.example.com", "path": "key",
+                                     "expirationSeconds": 7200}}]}})
+        self.assertTrue(all("secret" not in volume for volume in volumes.values()))
+        self.assertNotIn("old-gateway-key", json.dumps(spec))
+
+    def test_the_sandbox_runs_only_the_image_and_digest_its_driver_runs(self):
+        cases = {
+            "another image": (IMAGE.replace("/sandbox@", "/other@"), own_pod()["status"], "docker-pullable://" + IMAGE),
+            "another digest": (IMAGE, {"containerStatuses": [{"name": "session", "imageID": IMAGE[:-1] + "b"}]},
+                               IMAGE[:-1] + "b"),
+            "no imageID": (IMAGE, {"containerStatuses": [{"name": "session"}]}, None),
+            "an empty imageID": (IMAGE, {"containerStatuses": [{"name": "session", "imageID": ""}]}, ""),
+            "another container's status": (IMAGE, {"containerStatuses": [{"name": "sidecar", "imageID": IMAGE}]}, None),
+            "no container statuses": (IMAGE, {}, None),
+            "no pod status": (IMAGE, None, None),
+        }
+        self.assertIsNone(JOB.image_refusal(own_pod(), IMAGE))
+        for name, (image, status, image_id) in cases.items():
+            with self.subTest(name=name):
+                pod = own_pod()
+                pod["status"] = status
+                refusal = JOB.image_refusal(pod, image)
+                self.assertIn(f"{IMAGE} ({image_id})", refusal)
+                with self.assertRaisesRegex(STORE.CannotRun, "the sandbox runs only the image its driver runs"):
+                    JOB.job_spec("s10-judge-1", pod, image, JOB.SERVICE_ACCOUNT, {}, self.environ)
+
+    def test_an_image_refusal_names_every_container_with_its_own_running_imageID(self):
+        pod = own_pod()
+        sidecar = IMAGE.replace("/sandbox@", "/sidecar@")
+        pending = IMAGE.replace("/sandbox@", "/pending@")
+        pod["spec"]["containers"].extend([
+            {"name": "sidecar", "image": sidecar}, {"name": "pending", "image": pending}])
+        pod["status"]["containerStatuses"].insert(0, {"name": "sidecar", "imageID": "docker-pullable://" + sidecar})
+        image = IMAGE.replace("/sandbox@", "/other@")
+        refusal = JOB.image_refusal(pod, image)
+        self.assertIn(f"{IMAGE} (docker-pullable://{IMAGE})", refusal)
+        self.assertIn(f"{sidecar} (docker-pullable://{sidecar})", refusal)
+        self.assertIn(f"{pending} (None)", refusal)
+
+    def test_the_check_and_its_refusal_read_a_containers_first_status(self):
+        pod = own_pod()
+        pod["status"]["containerStatuses"].insert(0, {"name": "session", "imageID": IMAGE[:-1] + "b"})
+        self.assertIn(f"{IMAGE} ({IMAGE[:-1]}b)", JOB.image_refusal(pod, IMAGE))
+
+    def test_a_nonmatching_sidecar_does_not_select_the_driver_container(self):
+        cases = {
+            "another image": (IMAGE.replace("/sandbox@", "/sidecar@"), IMAGE),
+            "another digest": (IMAGE, IMAGE[:-1] + "b"),
+            "no running digest": (IMAGE, None),
+        }
+        for name, (image, image_id) in cases.items():
+            with self.subTest(name=name):
+                pod = own_pod()
+                driver = pod["spec"]["containers"][0]
+                driver["env"].append({"name": "OMP_PROFILE", "value": "driver-profile"})
+                pod["spec"]["containers"].insert(0, {
+                    "name": "sidecar", "image": image, "resources": {"limits": {"memory": "1Gi"}},
+                    "securityContext": {"allowPrivilegeEscalation": True},
+                    "env": [{"name": "OMP_PROFILE", "value": "sidecar-profile"}],
+                    "volumeMounts": [{"name": "secrets", "mountPath": SANDBOX.KEY_MOUNT}]})
+                pod["status"]["containerStatuses"].insert(0, {"name": "sidecar", "imageID": image_id})
+                self.assertIsNone(JOB.image_refusal(pod, IMAGE))
+                spec = JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, {}, self.environ)
+                [container] = spec["spec"]["template"]["spec"]["containers"]
+                self.assertEqual(container["resources"], driver["resources"])
+                self.assertEqual(container["securityContext"], driver["securityContext"])
+                env = {one["name"]: one["value"] for one in container["env"]}
+                self.assertEqual(env["OMP_PROFILE"], "driver-profile")
 
     def test_the_sandbox_never_runs_as_the_drivers_own_account(self):
         self.assertIn("this driver's own pod runs as", JOB.account_refusal(own_pod(), "session"))
@@ -1986,15 +2371,17 @@ class ScriptedRunner(JOB.KubeRunner):
     `calls` holds the verbs called after the constructor's; a list handed in as `calls` holds every
     verb, the constructor's too, which a constructor that refuses leaves for the caller to read."""
 
-    def __init__(self, script, namespace_file, image=None, account=JOB.SERVICE_ACCOUNT, calls=None):
+    def __init__(self, script, namespace_file, image=None, account=JOB.SERVICE_ACCOUNT, calls=None, environ=None):
         pod = own_pod()
         container = pod["spec"]["containers"][0]
         pod["status"] = {"containerStatuses": [{"name": container["name"], "imageID": container["image"]}]}
         self.script = {"get pod": [(0, json.dumps(pod))], **script}
         self.calls = [] if calls is None else calls
         with mock.patch.object(JOB, "NAMESPACE_FILE", namespace_file), \
-                mock.patch.object(SANDBOX, "gateway_key", return_value=None):
-            super().__init__(image or container["image"], account, {}, poll=0, pauses=(0, 0))
+                mock.patch.object(SANDBOX, "gateway_key", side_effect=AssertionError("the driver must not read a key")):
+            super().__init__(image or container["image"], account,
+                             {"APPROVAL_EVAL_GATEWAY_AUDIENCE": "model-gateway.example.com"}
+                             if environ is None else environ, poll=0, pauses=(0, 0))
         self.constructed = list(self.calls)
         self.calls.clear()
 
@@ -2015,8 +2402,8 @@ class KubeRunnerTest(unittest.TestCase):
         self.namespace_file = os.path.join(root, "namespace")
         put(self.namespace_file, "sessions\n")
 
-    def runner(self, script):
-        return ScriptedRunner(script, self.namespace_file)
+    def runner(self, script, environ=None):
+        return ScriptedRunner(script, self.namespace_file, environ=environ)
 
     def test_the_constructor_reads_the_drivers_own_pod_and_namespace(self):
         runner = self.runner({})
@@ -2024,9 +2411,23 @@ class KubeRunnerTest(unittest.TestCase):
         self.assertEqual((runner.namespace, runner.own_pod()["metadata"]["name"]), ("sessions", "session-1"))
         self.assertEqual(runner.calls, [])
 
+    def test_the_constructor_refuses_an_unset_empty_or_invalid_audience_before_any_api_call(self):
+        for audience in INVALID_GATEWAY_AUDIENCES:
+            with self.subTest(audience=audience), \
+                    mock.patch.dict(os.environ, {"APPROVAL_EVAL_GATEWAY_AUDIENCE": "process-gateway.example.com"}):
+                calls = []
+                environ = {} if audience is None else {"APPROVAL_EVAL_GATEWAY_AUDIENCE": audience}
+                with self.assertRaises(STORE.CannotRun) as refused:
+                    ScriptedRunner({}, self.namespace_file, calls=calls, environ=environ)
+                self.assertIn("APPROVAL_EVAL_GATEWAY_AUDIENCE", str(refused.exception))
+                if audience:
+                    self.assertNotIn(audience, str(refused.exception))
+                self.assertEqual(calls, [])
+
     def test_the_constructor_refuses_another_image_and_the_drivers_own_account_before_any_call(self):
         cases = {
-            "another image": ({"image": IMAGE}, "the sandbox runs only the image its driver runs"),
+            "another image": ({"image": IMAGE.replace("/sandbox@", "/other@")},
+                              "the sandbox runs only the image its driver runs"),
             "the driver's own account": ({"account": "session"}, "the account this driver's own pod runs as"),
         }
         for name, (given, refusal) in cases.items():
@@ -2035,6 +2436,16 @@ class KubeRunnerTest(unittest.TestCase):
                 with self.assertRaisesRegex(STORE.CannotRun, refusal):
                     ScriptedRunner({}, self.namespace_file, calls=calls, **given)
                 # The constructor read its own pod and called nothing past it.
+                self.assertEqual(calls, ["get pod"])
+
+    def test_the_constructor_refuses_a_different_or_missing_running_digest(self):
+        for image_id in (IMAGE[:-1] + "b", "", None):
+            with self.subTest(image_id=image_id):
+                pod = own_pod()
+                pod["status"]["containerStatuses"][0]["imageID"] = image_id
+                calls = []
+                with self.assertRaisesRegex(STORE.CannotRun, "the sandbox runs only the image its driver runs"):
+                    ScriptedRunner({"get pod": [(0, json.dumps(pod))]}, self.namespace_file, calls=calls)
                 self.assertEqual(calls, ["get pod"])
 
     def pods(self):
@@ -2078,7 +2489,52 @@ class KubeRunnerTest(unittest.TestCase):
                               "get pods": [(0, json.dumps({"items": []}))]})
         self.assertEqual(runner.run("a1", {}).failure, "the Job ran 0 pods")
 
-    def test_the_preflight_sends_no_file_and_has_a_short_deadline(self):
+    def waiting_pod(self, started):
+        status = {"phase": "Pending"} if not started else {"phase": "Running", "startTime": "2026-11-23T17:00:00Z"}
+        return json.dumps({"items": [{"metadata": {"name": "pod-1"}, "status": status}]})
+
+    def clocked(self, runner, *times):
+        # The driver reads its clock once at the create and once at each poll the Job is not done;
+        # a read past `times` fails the test rather than letting the loop run on.
+        readings = iter(times)
+        runner.clock = lambda: next(readings)
+        return runner
+
+    def test_a_job_whose_pod_has_not_started_once_the_limit_passed_stops_the_run_and_is_deleted(self):
+        # A pod the cluster cannot place, or one a quota refused, waits as long as the cluster
+        # lacks room: at the first poll at or past PLACEMENT_LIMIT the run stops, as on an API
+        # failure, so no later request meets the same cluster with a Job of its own.
+        limit = JOB.PLACEMENT_LIMIT
+        for name, pods in {"a pod not placed": self.waiting_pod(False), "no pod": json.dumps({"items": []})}.items():
+            with self.subTest(name=name):
+                runner = self.clocked(self.runner({"get job": [(0, json.dumps({"status": {"active": 1}}))],
+                                                   "get pods": [(0, pods)]}), 100, 100 + limit - 1, 100 + limit)
+                with self.assertRaisesRegex(JOB.KubeUnavailable, f"no pod of Job s10-judge-\\S+ had started at a poll {limit} s"):
+                    runner.run("a1", {})
+                self.assertEqual(runner.calls, ["create", "get job", "get pods", "get job", "get pods", "delete"])
+        runner = self.clocked(self.runner({"get job": [(0, json.dumps({"status": {"active": 1}}))],
+                                           "get pods": [(1, "connection refused")]}), 100, 100)
+        with self.assertRaisesRegex(JOB.KubeUnavailable, "kubectl get failed 3 times"):
+            runner.run("a1", {})
+        self.assertEqual(runner.calls[-1], "delete")
+
+    def test_a_pod_seen_started_runs_to_its_end_even_past_the_limit_and_is_not_read_again(self):
+        # The pod starts between the last poll before the limit and the first after it: the
+        # driver keeps it, since the Job's MARGIN leaves it its whole deadline.
+        limit = JOB.PLACEMENT_LIMIT
+        runner = self.clocked(self.runner({"get job": [(0, json.dumps({"status": {"active": 1}}))] * 3
+                                           + [(0, json.dumps({"status": {"succeeded": 1}}))],
+                                           "get pods": [(0, self.waiting_pod(False)), (0, self.waiting_pod(True)),
+                                                        (0, self.pods())],
+                                           "logs": [(0, self.log({"record.json": b"{}"}))]}),
+                              100, 100 + limit - 1, 100 + limit + 60, 100 + limit + 120)
+        run = runner.run("a1", {})
+        self.assertIsNone(run.failure)
+        self.assertEqual(run.files, {"record.json": b"{}"})
+        self.assertEqual(runner.calls, ["create", "get job", "get pods", "get job", "get pods", "get job", "get job",
+                                        "get pods", "logs", "delete"])
+
+    def test_the_preflight_sends_no_file_names_the_model_it_probes_and_has_a_short_deadline(self):
         created = []
         runner = self.runner({"get job": [(0, json.dumps({"status": {"succeeded": 1}}))],
                               "get pods": [(0, self.pods())], "logs": [(0, self.log({}))]})
@@ -2090,17 +2546,27 @@ class KubeRunnerTest(unittest.TestCase):
             return original(arguments, stdin)
 
         runner.invoke = invoke
-        self.assertIsNone(runner.preflight().failure)
+        self.assertIsNone(runner.preflight("anthropic/claude-opus-5-5").failure)
         [spec] = created
-        self.assertEqual(spec["spec"]["activeDeadlineSeconds"], JOB.PREFLIGHT_DEADLINE)
+        pod = spec["spec"]["template"]["spec"]
+        volumes = {one["name"]: one for one in pod["volumes"]}
+        [source] = volumes["gateway-key"]["projected"]["sources"]
+        self.assertEqual(source["serviceAccountToken"]["audience"], "model-gateway.example.com")
+        self.assertGreater(4 * source["serviceAccountToken"]["expirationSeconds"] - 50,
+                           5 * pod["activeDeadlineSeconds"])
+        self.assertEqual(spec["spec"]["template"]["spec"]["activeDeadlineSeconds"], JOB.PREFLIGHT_DEADLINE)
+        self.assertEqual(spec["spec"]["activeDeadlineSeconds"],
+                         JOB.PREFLIGHT_DEADLINE + JOB.PLACEMENT_LIMIT + JOB.MARGIN)
         env = {one["name"]: one["value"] for one in spec["spec"]["template"]["spec"]["containers"][0]["env"]}
         self.assertEqual(SANDBOX.payload_of(env), {})
         self.assertEqual(env[SANDBOX.MODE_VARIABLE], "preflight")
+        self.assertEqual(env[SANDBOX.PROBE_MODEL_VARIABLE], "anthropic/claude-opus-5-5")
 
     def test_a_requests_job_names_its_mode(self):
         created = []
         runner = self.runner({"get job": [(0, json.dumps({"status": {"succeeded": 1}}))],
-                              "get pods": [(0, self.pods())], "logs": [(0, self.log({}))]})
+                              "get pods": [(0, self.pods())], "logs": [(0, self.log({}))]},
+                             environ={"APPROVAL_EVAL_GATEWAY_AUDIENCE": "https://model-gateway.example.com/judge_v2~:123"})
         original = runner.invoke
 
         def invoke(arguments, stdin):
@@ -2110,6 +2576,13 @@ class KubeRunnerTest(unittest.TestCase):
 
         runner.invoke = invoke
         runner.run("a1", {"/work/s10/calls.json": b"[]"})
+        [spec] = created
+        pod = spec["spec"]["template"]["spec"]
+        volumes = {one["name"]: one for one in pod["volumes"]}
+        [source] = volumes["gateway-key"]["projected"]["sources"]
+        self.assertEqual(source["serviceAccountToken"]["audience"], "https://model-gateway.example.com/judge_v2~:123")
+        self.assertGreater(4 * source["serviceAccountToken"]["expirationSeconds"] - 50,
+                           5 * pod["activeDeadlineSeconds"])
         env = {one["name"]: one["value"] for one in created[0]["spec"]["template"]["spec"]["containers"][0]["env"]}
         self.assertEqual(env[SANDBOX.MODE_VARIABLE], "request")
 

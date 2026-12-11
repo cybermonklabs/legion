@@ -37,6 +37,23 @@ func writeIssuesForTheIndex(t *testing.T, ctx context.Context, store *Store, fro
 	}
 }
 
+// holdAutovacuumOffIssues turns autovacuum off on issues in the test's own database, so the
+// test's own gin_clean_pending_list is the one thing that empties issues_search's pending list.
+// An autovacuum worker's ANALYZE of a table empties every GIN index's pending list on it
+// (PostgreSQL's ginvacuumcleanup, analyze_only in an autovacuum worker; an ANALYZE a client runs
+// does not), and 200 new issues are past autovacuum's analyze threshold, 50 rows plus a tenth of
+// the table. A worker that reached the test's database between its writes and its reading
+// emptied the list first, and the reading answered 0 for a list the writes had filled: both
+// tests below failed so on envoy-go-race (jobs 138920817554 and 139054538161).
+// autovacuum_enabled = false stops autovacuum's VACUUM and its ANALYZE of the table, all but an
+// anti-wraparound vacuum, which a clone seconds old never needs.
+func holdAutovacuumOffIssues(t *testing.T, ctx context.Context, store *Store) {
+	t.Helper()
+	if _, err := store.Pool.Exec(ctx, `alter table issues set (autovacuum_enabled = false)`); err != nil {
+		t.Fatalf("turn autovacuum off on issues: %v", err)
+	}
+}
+
 // What the migration is for: with fastupdate on, which is what a GIN index is created with, a
 // write of issues leaves entries in a pending list that every scan of issues_search then has to
 // read before it reads anything else, and the planner prices that list above a sequential scan
@@ -47,9 +64,10 @@ func writeIssuesForTheIndex(t *testing.T, ctx context.Context, store *Store, fro
 // index with fastupdate turned back on, so a test that answered 0 because the writes were too
 // small to fill a page would fail there too.
 func TestIssuesSearchFastupdateMigrationStopsTheIndexBatchingItsWrites(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, issuesSearchFastupdate)
+	store := openMigratedTestStore(t, issuesSearchFastupdate)
+	holdAutovacuumOffIssues(t, ctx, store)
 
 	var options []string
 	if err := store.Pool.QueryRow(ctx,
@@ -80,9 +98,10 @@ func TestIssuesSearchFastupdateMigrationStopsTheIndexBatchingItsWrites(t *testin
 // the option stops new ones without moving those. This migrates a database that already batched
 // a list and reads the index clean afterwards.
 func TestIssuesSearchFastupdateMigrationEmptiesTheListItInherits(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, issuesSearchFastupdate-1)
+	store := openMigratedTestStore(t, issuesSearchFastupdate-1)
+	holdAutovacuumOffIssues(t, ctx, store)
 
 	writeIssuesForTheIndex(t, ctx, store, 1, 200)
 	var pending bool
@@ -97,22 +116,17 @@ func TestIssuesSearchFastupdateMigrationEmptiesTheListItInherits(t *testing.T) {
 		t.Fatalf("the schema before the migration batched nothing, so this test decides nothing")
 	}
 
-	migrateThrough(t, store, issuesSearchFastupdate)
+	migrateAbove(t, store, issuesSearchFastupdate-1, issuesSearchFastupdate)
 	if pages := issuesSearchPending(t, ctx, store); pages != 0 {
 		t.Errorf("issues_search still held %d pages of pending entries after the migration, want none", pages)
 	}
 }
 
-// What the migration locks above ACCESS SHARE, read as the census reads it: issues, and nothing
-// else. It names no table of its own - both its statements name the index - so the reading is
-// CensusTables', which resolves an index to the table it belongs to, where TouchedTables reads
-// the text alone and answers no table at all. Both statements work on the index: the alter
-// writes one catalog row and the flush moves the pending entries into the index, so neither
-// reads or rewrites a row of issues.
-func TestTheIssuesSearchFastupdateMigrationTouchesOnlyIssues(t *testing.T) {
-	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, issuesSearchFastupdate)
+// What the migration names in its own text: no table, since both its statements name the index.
+// The alter writes one catalog row and the flush moves the pending entries into the index, so
+// neither reads or rewrites a row of issues.
+func TestTheIssuesSearchFastupdateMigrationNamesNoTable(t *testing.T) {
+	t.Parallel()
 	const file = "20261108015800_issues_search_fastupdate.up.sql"
 	sql, err := migrationFiles.ReadFile("migrations/" + file)
 	if err != nil {
@@ -120,16 +134,5 @@ func TestTheIssuesSearchFastupdateMigrationTouchesOnlyIssues(t *testing.T) {
 	}
 	if touched := pgmigrate.TouchedTables(string(sql)); len(touched) != 0 {
 		t.Fatalf("%s names the tables %v in its own text, want none: it names the index", file, touched)
-	}
-	reading, err := pgmigrate.CensusTables(ctx, store.Pool, string(sql))
-	if err != nil {
-		t.Fatalf("read %s's census tables: %v", file, err)
-	}
-	var names []string
-	for _, table := range reading {
-		names = append(names, table.Name)
-	}
-	if !slices.Equal(names, []string{"issues"}) {
-		t.Fatalf("%s touches %v, want issues alone", file, names)
 	}
 }

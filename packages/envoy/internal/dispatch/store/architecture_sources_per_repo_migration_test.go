@@ -61,11 +61,9 @@ func architectureState(t *testing.T, store *Store) string {
 // 0. A repository is a source of a project once, every component names a source of its project, and
 // deleting a source deletes its components and their edges.
 func TestMigrationKeepsAProjectsOneSourceAndItsComponents(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsThrough(t, architectureSourcesPerRepoVersion-1)); err != nil {
-		t.Fatalf("migrate through %d: %v", architectureSourcesPerRepoVersion-1, err)
-	}
+	store := openMigratedTestStore(t, architectureSourcesPerRepoVersion-1)
 	seedSingleSourceProject(t, store)
 	before := architectureState(t, store)
 	if err := store.migrate(ctx, migrationsThrough(t, architectureSourcesPerRepoVersion)); err != nil {
@@ -135,28 +133,19 @@ func TestMigrationKeepsAProjectsOneSourceAndItsComponents(t *testing.T) {
 	}
 }
 
-// The census counts the components the new foreign key refuses, those of a project with no source,
-// at the schema before the migration: such a component counts 1 while a project's own source's
-// components count nothing, and the migration then refuses to apply over it.
-func TestCensusCountsAComponentWhoseProjectHasNoSource(t *testing.T) {
+// A component of a project with no source is refused by the new foreign key, so the migration
+// refuses to apply over it.
+func TestMigrationRefusesAComponentWhoseProjectHasNoSource(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsThrough(t, architectureSourcesPerRepoVersion-1)); err != nil {
-		t.Fatalf("migrate through %d: %v", architectureSourcesPerRepoVersion-1, err)
-	}
+	store := openMigratedTestStore(t, architectureSourcesPerRepoVersion-1)
 	seedSingleSourceProject(t, store)
-	if got := censusCount(t, store, architectureSourcesPerRepoVersion); got != 0 {
-		t.Fatalf("census over a project whose components have their source = %d, want 0", got)
-	}
 	if _, err := store.Pool.Exec(ctx, `
 		insert into projects (key, name) values ('LONE', 'Lone');
 		insert into architecture_snapshots (id, project_key, commit, files) values (600, 'LONE', 'c1', '{}');
 		insert into components (project_key, id, title, prose, snapshot_id) values ('LONE', 'orphan', 'Orphan', '', 600);
 	`); err != nil {
 		t.Fatalf("seed a component with no source: %v", err)
-	}
-	if got := censusCount(t, store, architectureSourcesPerRepoVersion); got != 1 {
-		t.Fatalf("census = %d, want 1: LONE/orphan alone has no source", got)
 	}
 	if err := store.migrate(ctx, migrationsThrough(t, architectureSourcesPerRepoVersion)); err == nil {
 		t.Fatal("the migration applied over a component whose project has no source")

@@ -35,14 +35,15 @@ func (c *countingRecords) TreeIssues(ctx context.Context, tx pgx.Tx, tree string
 	return c.Store.TreeIssues(ctx, tx, tree)
 }
 
-// rerun_child judges the tree from one read of it (treeMembers), as release_children judges a
-// whole wave: those records carry the architect's ownership of the child (record.OwnsUnder), the
-// root whose linger stops a rerun and the chain the accepted ancestor is found on
-// (record.AcceptedAncestorIn). It read the root by itself and then the tree again through a helper
-// of its own, so one request's two judgements stood on two snapshots of the tree and a helper no
-// other route had a use for. A sub-architect's request read the tree to judge its ownership and
-// again for the two judgements. Now childOfTree reads the tree once for every judgement, so each
-// architect's request is held to one read.
+// rerun_child judges the tree from one read of the child and its tree (ownedIssueInTree), as
+// release_children judges a whole wave from one read of its tree: those records carry the
+// architect's place in the tree (record.ArchitectOfTreeIn), its ownership of the child
+// (record.OwnsUnder), the root whose linger stops a rerun and the chain the accepted ancestor is
+// found on (record.AcceptedAncestorIn). It read the root by itself and then the tree again through
+// a helper of its own, so one request's two judgements stood on two snapshots of the tree and a
+// helper no other route had a use for. A sub-architect's request read the tree to judge its
+// ownership and again for the two judgements. Now childOfTree reads the tree once for every
+// judgement, so each architect's request is held to one read.
 func TestRerunChildJudgesTheTreeFromOneRead(t *testing.T) {
 	// underChild is an issue under statusChild that is out of the workflow: the architect of
 	// statusChild may run it again.
@@ -97,8 +98,8 @@ func TestRerunChildJudgesTheTreeFromOneRead(t *testing.T) {
 // the daemon sets back, and that the architect writes backlog first when dispatch read no longer
 // shows its move. Where Dispatch shows the child running, the architect writes backlog first. A
 // failed read gives that second reason, and the refusal stands rather than failing 502. A rerun
-// the record takes reads nothing from Dispatch. No reason names an operation the daemon no longer
-// serves.
+// the record takes writes todo at the sequence of its own reading of the child. No reason names an
+// operation the daemon no longer serves.
 func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
 	wait := func(status string) string {
 		return "Dispatch shows " + status + " for LEGION-209, but the daemon has not taken that move yet. The record still shows LEGION-209 in phase planning. " +
@@ -164,15 +165,11 @@ func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
 		if child := recordedChild(t, h, statusChild); child == nil || child.Phase != phase.Done {
 			t.Fatalf("the child after a person's backlog = %#v, want it at phase done: this case proves nothing", child)
 		}
-		statuses.reads = nil
 		recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("rerun = %d %s, want 200", recorder.Code, recorder.Body)
 		}
-		if len(statuses.reads) != 0 {
-			t.Fatalf("the rerun the record took read %v from Dispatch, want nothing", statuses.reads)
-		}
-		if want := []statusWrite{{issue: statusChild, status: "todo"}}; !slices.Equal(statuses.writes, want) {
+		if want := []statusWrite{{issue: statusChild, status: "todo", seq: 5}}; !slices.Equal(statuses.writes, want) {
 			t.Fatalf("Dispatch writes = %v, want %v", statuses.writes, want)
 		}
 	})

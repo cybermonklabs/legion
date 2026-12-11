@@ -28,6 +28,12 @@ mkdir "$work/bin"
 cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
 set -euo pipefail
+# Route-pairing variant: replay unchanged captured SDK bytes for the counted PATCH id.
+refusal() {
+  if [ "\${GH_DEBUG:-}" = api ]; then cat "\$1" >&2
+  else tail -n 1 "\$1" >&2; fi
+  exit 1
+}
 case "\$*" in
   *"/commits/abc123/check-runs?check_name=ci-ok&filter=all&per_page=100"*)
     if [ -e "$work/list-fails" ]; then echo "HTTP 502" >&2; exit 1; fi
@@ -46,7 +52,13 @@ case "\$*" in
     n=\$(find "$work" -maxdepth 1 -name 'patched.*.json' | wc -l)
     cp "\$body" "$work/patched.\$n.json"
     printf '%s\n' "\$id" >> "$work/patched-ids"
-    if [ -e "$work/patch-fails" ]; then echo "HTTP 403" >&2; exit 1; fi ;;
+    if [ -e "$work/patch-fails" ]; then refusal "$script_dir/testdata/gh-read/check-run-patch.stderr"; fi
+    if [ "\$id" = 100 ]; then
+      mine=\$(grep -cx 100 "$work/patched-ids")
+      if [ -e "$work/patch-permanent100" ] && [ "\$mine" -eq 1 ]; then refusal "$script_dir/testdata/gh-read/check-run-patch.stderr"; fi
+      if [ -e "$work/patch-transient100" ] && [ "\$mine" -le 3 ]; then echo "HTTP 502" >&2; exit 1; fi
+    fi
+    if [ -e "$work/patch-transient" ]; then echo "HTTP 502" >&2; exit 1; fi ;;
   *) echo "unexpected gh \$*" >&2; exit 2 ;;
 esac
 GH
@@ -67,7 +79,8 @@ check_runs() {
     rest=${spec#*=}
     printf '%s %s %s %s\n' "${spec%%=*}" "${rest%%/*}" "${rest#*/}" "$marker" >> "$work/check-runs"
   done
-  rm -f "$work"/patched.*.json "$work/patched-ids" "$work/list-fails" "$work/patch-fails"
+  rm -f "$work"/patched.*.json "$work/patched-ids" "$work/list-fails" "$work/patch-fails" \
+    "$work/patch-permanent100" "$work/patch-transient100" "$work/patch-transient"
 }
 
 # run_reconcile <conclusion> [<own check run id>]: sets out and status.
@@ -196,16 +209,48 @@ run_reconcile success
 check "exits 0 rather than failing the job" "$(is "$status" 0)"
 check "writes nothing" "$(is "$(calls)" 0)"
 check "warns, naming this job's verdict" \
-  "$(contains "$out" "::warning::GitHub refused this head's ci-ok check runs three times")"
+  "$(contains "$out" "::warning::GitHub refused this head's ci-ok check runs at every attempt gh-read.sh made")"
 
 echo "case: GitHub refuses a PATCH"
 check_runs "900=in_progress/null" "100=completed/failure"
 touch "$work/patch-fails"
 run_reconcile success
 check "exits 0 rather than failing the job" "$(is "$status" 0)"
-check "tried three times" "$(is "$(calls)" 3)"
+check "tries the permanent PATCH once" "$(is "$(calls)" 1)"
 check "warns, naming the check run and both verdicts" \
-  "$(contains "$out" '::warning::GitHub refused the PATCH of ci-ok check run 100 three times, so it stands at failure while this attempt.s verdict is success')"
+  "$(contains "$out" '::warning::GitHub refused the PATCH of ci-ok check run 100 at every attempt gh-read.sh made, so it stands at failure while this attempt.s verdict is success')"
+
+echo "case: a transient PATCH exhausts three attempts and preserves the warning"
+check_runs "900=in_progress/null" "100=completed/failure"
+touch "$work/patch-transient"
+run_reconcile success
+check "still exits 0" "$(is "$status" 0)"
+check "all three PATCH attempts" "$(is "$(calls)" 3)"
+check "warning names the refused id" "$(contains "$out" '::warning::GitHub refused the PATCH of ci-ok check run 100')"
+
+for initial in in_progress/null completed/success; do
+  echo "case: a permanently refused reconciliation id is not patched again ($initial first)"
+  check_runs "100=$initial" "100=completed/failure" "100=completed/failure" "101=completed/failure"
+  touch "$work/patch-permanent100"
+  run_reconcile success
+  check "unchanged final status 0" "$(is "$status" 0)"
+  check "later eligibility is honored, refused id 100 is skipped, distinct id 101 is patched" "$(is "$(patched)" '100 101 ')"
+  check "only the successful distinct PATCH is reconciled" \
+    "$(contains "$out" '^ci-ok on abc123 is success; 1 other check run(s) of that name were set to it$')"
+done
+
+echo "case: an ordinary reconciliation failure does not blacklist the id"
+check_runs "100=completed/failure" "100=completed/failure"
+touch "$work/patch-transient100"
+run_reconcile success
+check "three transient attempts plus a later eligible observation" "$(is "$status|$(patched)" '0|100 100 100 100 ')"
+check "the later successful observation is reconciled" \
+  "$(contains "$out" '^ci-ok on abc123 is success; 1 other check run(s) of that name were set to it$')"
+
+echo "case: successful reconciliation rows do not blacklist the id"
+check_runs "100=completed/failure" "100=completed/failure"
+run_reconcile success
+check "both eligible observations are patched" "$(is "$status|$(patched)" '0|100 100 ')"
 
 echo "case: a conclusion that is no job.status"
 check_runs "900=in_progress/null" "100=completed/failure"
