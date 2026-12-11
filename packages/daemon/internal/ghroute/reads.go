@@ -238,10 +238,10 @@ func writesNothing(argv, path []string) bool {
 var graphQLReadOptions = readOptions("-f --raw-field -F --field -H --header -q --jq -t --template", "--paginate --slurp")
 
 // graphQLQueryRead says whether argv, a call as typed, is a query of GitHub's GraphQL API that
-// writes nothing, which R4 of dispatch://INFRA-3399 lets run with GH_CONFIG_DIR's directory where
-// it names only owners the bundle holds no directory for, as it lets a call writesNothing admits
-// (selectors.dir). It is no rule of the guard's: writesNothing admits no `gh api graphql`, so a
-// caller's guard reads such a call whole (Target.WritesNothing).
+// writes nothing. Such a query runs with GH_CONFIG_DIR's directory where it names only owners the
+// bundle holds no directory for, as a call writesNothing admits does (selectors.dir). It is no
+// rule of the guard's: writesNothing admits no `gh api graphql`, so a caller's guard reads such a
+// call whole (Target.WritesNothing).
 //
 // gh sends a call to its GraphQL API where the endpoint is exactly the word `graphql` (cli/cli
 // v2.98.0 pkg/cmd/api/api.go, `isGraphQL := opts.RequestPath == "graphql"`), as a POST of its
