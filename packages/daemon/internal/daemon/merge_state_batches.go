@@ -320,7 +320,7 @@ func (w *workflowRuntime) readBaseMergeStates(ctx context.Context) {
 			return
 		}
 		for _, key := range keys {
-			go w.baseLadder(pg.ForConcurrentWorker(ctx), key)
+			go w.baseLadder(pg.Worker(ctx, pg.ClassOutbox), key)
 		}
 	}
 }

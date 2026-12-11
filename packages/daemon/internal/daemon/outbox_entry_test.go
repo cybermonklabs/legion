@@ -713,11 +713,11 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	sweeper := &workflowRuntime{pool: rig.pool, records: records, admission: admission,
 		handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", bootID: "test-boot", log: quietLogger()}
 	// Production runs every sweep on the one hold mark workflowRuntime.run gives the sweep loop
-	// (pg.ForConcurrentWorker(running)), reused from one sweep to the next. Each sweep here takes
+	// (pg.Worker(running, pg.ClassSupervise)), reused from one sweep to the next. Each sweep here takes
 	// a fresh mark of its own, which the pool's guard reads the same way, since a sweep gives back
 	// every connection it took before it returns: either way the guard sees the sweep as in
 	// production, rather than refusing nothing on an unmarked context (INFRA-3169).
-	sweeper.applyEntrySweep(pg.ForConcurrentWorker(ctx), time.Now())
+	sweeper.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now())
 	if starts := testerStarts(); len(starts) != 0 {
 		t.Fatalf("the sweep wrote the tester %+v while its worker works entry 1's task, want nothing: the pass passes over a claim whose pending delivery is still worked", starts)
 	}
@@ -727,7 +727,7 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	if got := machine.Claim(); got.Pending != nil || got.GivenEntry != 1 || got.ServedEntry != 1 {
 		t.Fatalf("the claim after the turn = %+v, want its delivery retired, entry 1 given and entry 1 served", got)
 	}
-	sweeper.applyEntrySweep(pg.ForConcurrentWorker(ctx), time.Now().Add(time.Second))
+	sweeper.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Second))
 	owed := testerStart(2)
 	if owed.row.ID == second.row.ID || owed.request.Task != row.EntryTask {
 		t.Fatalf("the start the sweep wrote = row %d carrying %q, want a row of its own carrying the task the tester's phases row names (%q)",

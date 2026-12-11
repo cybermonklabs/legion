@@ -190,11 +190,11 @@ func (r *outbox) wakeLane(key record.LaneKey) {
 func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 	defer r.wg.Done()
 	// Lanes run beside each other and beside the sweep, each opening transactions of its own, so
-	// every lane takes a hold mark of its own for the pool (pg.ForConcurrentWorker): on the
+	// every lane takes a hold mark of its own for the pool (pg.Worker): on the
 	// registry's one context the first lane to open a transaction would have the pool refuse
 	// every other lane its first connection, while on a mark apiece a lane is refused only the
 	// second connection it asks for while holding one (poolguard.ErrNestedAcquire).
-	ctx = pg.ForConcurrentWorker(ctx)
+	ctx = pg.Worker(ctx, pg.ClassOutbox)
 	kinds := record.LaneKinds(lane.key.Lane)
 	if lane.key.Lane == record.LaneBoard && r.putProjectController == nil {
 		// A pending publication may survive a return to dispatch_token_file. Keep it queued
@@ -360,7 +360,7 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	}
 	// The renewal's ticks run on timer goroutines of their own (renewLease), beside the row's
 	// effect, so they are a second caller of the pool and take a hold mark of their own
-	// (pg.ForConcurrentWorker). On the lane's mark a tick that came while the effect was inside
+	// (pg.Worker). On the lane's mark a tick that came while the effect was inside
 	// a transaction would be refused its connection (poolguard.ErrNestedAcquire), and three refusals in
 	// a row would lapse the lease while the database answers: the row would then read as free to a
 	// claim and as not running to its issue's lifecycle lane while it still runs here, and only a
@@ -372,7 +372,7 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	// shares none with the next row's ticks, and it is taken here, where the lane holds no
 	// connection: the claim's transaction has committed. A run that ends after the last lease its
 	// renewal committed is logged once at Warn before its settle.
-	renewal := r.renewLease(pg.ForConcurrentWorker(ctx), row, now)
+	renewal := r.renewLease(pg.Worker(ctx, pg.ClassOutbox), row, now)
 	err := r.execute(ctx, row)
 	ended := r.now().UTC()
 	if leaseUntil := renewal.stop(); ended.After(leaseUntil) {

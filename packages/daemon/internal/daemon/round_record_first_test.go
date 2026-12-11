@@ -80,7 +80,7 @@ func TestATurnThatStartsWhileTheRecordIsWrittenRefusesTheReplacement(t *testing.
 			letGo := rig.holdRecordWrites()
 			// The sweep runs on a hold mark of its own, as the orphan sweep's goroutine does, so the
 			// connection its held write keeps is no connection of the test's own calls below.
-			sweepCtx := pg.ForConcurrentWorker(context.Background())
+			sweepCtx := pg.Worker(context.Background(), pg.ClassSupervise)
 			swept := make(chan struct{})
 			go func() {
 				defer close(swept)

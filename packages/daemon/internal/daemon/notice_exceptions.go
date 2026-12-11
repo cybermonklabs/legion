@@ -314,7 +314,7 @@ func (r *outbox) noReaderNoticeDelivered(ctx context.Context, row record.OutboxR
 	}
 	observed := cmp.Or(notice.ResendOf, row.ID)
 	recorded, reported := false, false
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
 		if err = treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}
@@ -499,7 +499,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	// The re-hold is its own transaction, so it owns the commit hook the row's write registers
 	// (projectRecords, pg.OnCommit), as ApplyFact does for a fact's rows, and the hook that
 	// logs the copy it queued.
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if notice.CatchUp != nil {
 			recorded, err := r.records.Issue(ctx, tx, issue)
 			if err != nil {

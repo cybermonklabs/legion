@@ -96,16 +96,16 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 	}
 
 	// Each sweep runs on a hold mark of its own, as workflowRuntime.run starts the sweep
-	// (pg.ForConcurrentWorker(running)), so the pool's guard sees it as it does in production
+	// (pg.Worker(running, pg.ClassSupervise)), so the pool's guard sees it as it does in production
 	// rather than refusing nothing on an unmarked context (INFRA-3169).
 	sweeping, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
-	go func() { w.tickEntrySweep(pg.ForConcurrentWorker(sweeping)); close(done) }()
+	go func() { w.tickEntrySweep(pg.Worker(sweeping, pg.ClassSupervise)); close(done) }()
 	testwait.Eventually(t, "the sweep to send the architect its entry's work", func() bool { return len(sweptStarts(t, pool, root.Key)) == 1 })
 	first := sweptStarts(t, pool, root.Key)[0]
 	// With the start queued the gate answers that nothing is owed, which is what holds every
 	// later tick back.
-	if owed, err := w.owesEntryWork(pg.ForConcurrentWorker(ctx)); err != nil || owed {
+	if owed, err := w.owesEntryWork(pg.Worker(ctx, pg.ClassSupervise)); err != nil || owed {
 		t.Fatalf("the sweep's gate over %s with its start queued answers owed = %t, %v; want nothing owed: a start already on its way is not owed twice",
 			root.Key, owed, err)
 	}
@@ -172,7 +172,7 @@ func TestTheArchitectSweepWakesTheControllerForAStallInAQuietProject(t *testing.
 	}
 
 	// On a hold mark of its own, as the sweep runs in production (tickEntrySweep's caller).
-	w.applyEntrySweep(pg.ForConcurrentWorker(ctx), time.Now())
+	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now())
 	if n := swept(); n != 1 {
 		t.Fatalf("the sweep over a quiet project whose one root's architect took nothing applied %d facts, want the one that wakes the controller", n)
 	}
@@ -184,7 +184,7 @@ func TestTheArchitectSweepWakesTheControllerForAStallInAQuietProject(t *testing.
 		t.Fatalf("the sweep wrote %s %+v, want no start: its architect holds the task of its entry, and the wake is what is left", root.Key, starts)
 	}
 
-	w.applyEntrySweep(pg.ForConcurrentWorker(ctx), time.Now().Add(time.Second))
+	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Second))
 	if n := swept(); n != 1 {
 		t.Fatalf("a second sweep after the wake applied %d facts in all, want still the one: the mark shuts the gate once the stall is told", n)
 	}
@@ -317,7 +317,7 @@ func TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheController
 		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},
 		dispatchProject: quietStallProject, bootID: "test-boot", log: log,
 	}
-	w.applyEntrySweep(pg.ForConcurrentWorker(ctx), time.Now())
+	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now())
 	if wakes := architectStalledWakes(t, pool, root.Key); len(wakes) != 1 {
 		t.Fatalf("the architect-stalled wakes of %s after the sweep = %q, want the one that tells the registered controller", root.Key, wakes)
 	}
@@ -328,7 +328,7 @@ func TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheController
 
 func TestEntrySweepExpiresTechnicalReviewWithoutOtherWork(t *testing.T) {
 	t.Parallel()
-	ctx := pg.ForConcurrentWorker(t.Context())
+	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	log := quietLogger()

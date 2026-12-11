@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -86,6 +87,8 @@ type Pool struct {
 	log *slog.Logger
 	// refused records stacks that logged a nested-acquire refusal on this pool.
 	refused refusalSites
+	// counts holds each class's connections in use and its waits for a hand-out (Acquire).
+	counts classCounters
 }
 
 // Wrap applies the daemon's connection guard and argument rule to an open pgx pool.
@@ -234,18 +237,41 @@ func (p *Pool) ExecText(ctx context.Context, sql string, args ...any) (pgconn.Co
 	return conn.Exec(ctx, sql, storableArgs(args)...)
 }
 
-// Acquire hands out a connection and a release for its guard mark.
-// The caller returns or closes the connection before invoking release.
-// On success release is never nil.
+// Acquire hands out a connection and a release for its guard mark and its class's count. It is
+// the pool's one hand-out: it counts the connection in use in the class ctx names (ClassOf) from
+// the hand-out until the release, and records the wait from the request to the hand-out in that
+// class's histogram. A request the pool refuses or that ends before a hand-out records nothing.
+// The caller returns or closes the connection before invoking release, which is never nil on
+// success and safe to call more than once.
 func (p *Pool) Acquire(ctx context.Context) (conn *pgxpool.Conn, release func(), err error) {
 	if err = p.guard(ctx); err != nil {
 		return nil, nil, err
 	}
+	counter := p.counts.of(ClassOf(ctx))
+	asked := time.Now()
 	conn, err = p.pool.Acquire(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	return conn, poolguard.Hold(ctx), nil
+	counter.observe(time.Since(asked))
+	counter.inUse.Add(1)
+	h := &handout{counter: counter, unmark: poolguard.Hold(ctx)}
+	return conn, h.release, nil
+}
+
+// handout is one connection Acquire handed out, until its release.
+type handout struct {
+	counter  *classCounter
+	unmark   func()
+	released atomic.Bool
+}
+
+// release counts the connection out of its class and clears the caller's guard mark, once.
+func (h *handout) release() {
+	if h.released.CompareAndSwap(false, true) {
+		h.counter.inUse.Add(-1)
+		h.unmark()
+	}
 }
 
 // BeginRaw opens a transaction with options and marks the caller as holding a connection. The

@@ -548,19 +548,19 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	// every role that pass sent work now carries that entry and the gate applies no further fact
 	// on its own period: they are what reads a later sweep as adding nothing.
 	// The sweep loop runs on one hold mark, as workflowRuntime.run starts it
-	// (pg.ForConcurrentWorker(running)), and every sweep the loop applies reuses that mark, so the
+	// (pg.Worker(running, pg.ClassSupervise)), and every sweep the loop applies reuses that mark, so the
 	// pool's guard sees each sweep as it does in production rather than refusing nothing on an
 	// unmarked context (INFRA-3169). The three driven by hand take a fresh mark each, which the guard
 	// reads the same way, since a sweep gives back every connection it took before it returns.
 	sweeping, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
-	go func() { w.tickEntrySweep(pg.ForConcurrentWorker(sweeping)); close(done) }()
+	go func() { w.tickEntrySweep(pg.Worker(sweeping, pg.ClassSupervise)); close(done) }()
 	testwait.Eventually(t, "the entry sweep's fact applied", func() bool { return swept() >= 1 })
 	stop()
 	<-done
 	sweeps := swept()
 	for i := range 3 {
-		w.applyEntrySweep(pg.ForConcurrentWorker(ctx), time.Now().Add(time.Duration(i+1)*time.Second))
+		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i+1)*time.Second))
 	}
 
 	for i, shape := range shapes {
@@ -628,7 +628,7 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	// still behind is the block above's to say; what is read here is the one role whose start ran.
 	upgradeOwedStartGivesItsEntry(t, st, issues["UPGRADE-807"], held[tokens["UPGRADE-807"]], owedRows["UPGRADE-807"], false)
 	for i := range 2 {
-		w.applyEntrySweep(pg.ForConcurrentWorker(ctx), time.Now().Add(time.Duration(i+5)*time.Second))
+		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i+5)*time.Second))
 	}
 	if starts := sweptStarts(t, pool, "UPGRADE-807"); len(starts) != 1 || starts[0].id != owedRows["UPGRADE-807"] {
 		t.Fatalf("the start rows of UPGRADE-807 once the row it owed had run = %+v, want that one row %d: its claim was given that entry, so the sweep sends no second task",

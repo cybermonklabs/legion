@@ -99,7 +99,7 @@ type fleetRig struct {
 	t *testing.T
 	// ctx is the rig's own calls' context — its sweeps, ticks and reads — with a
 	// hold mark of its own, as the orphan sweep's goroutine has in production
-	// (pg.ForConcurrentWorker(s.supervisor.ctx)), so the pool refuses one of those calls a
+	// (pg.Worker(s.supervisor.ctx, pg.ClassSupervise)), so the pool refuses one of those calls a
 	// second connection while another holds one (poolguard.ErrNestedAcquire). It is the mark of one
 	// sequential flow: a goroutine a test starts beside it takes worker() instead. On an unmarked
 	// context the pool refuses nothing, and a rig built on one passes whatever its calls do
@@ -224,7 +224,7 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		// own, as the daemon gives it (daemon.go's supervise.Deps). A restart copies these Deps
 		// onto a supervisor built on the rig's own mark (restart), where a machine without it would
 		// share that mark (Machine.worker) and collide with the rig's own reads.
-		Worker: pg.ForConcurrentWorker,
+		Worker: func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
 	if wire != nil {
 		wire(sup)
@@ -243,7 +243,7 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		conns.Register(token, workers[token])
 	}
 	records := record.NewStore()
-	rig := &fleetRig{t: t, ctx: pg.ForConcurrentWorker(ctx), sup: sup, rt: rt, pool: pool, records: records, clock: clock,
+	rig := &fleetRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), sup: sup, rt: rt, pool: pool, records: records, clock: clock,
 		grants: credential.New(nil), handoffs: &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}},
 		tokens: tokens, workers: workers, pods: pods, noPod: map[string]bool{}, wire: wire}
 	rig.s = &supervision{
@@ -301,11 +301,11 @@ func (r *fleetRig) tick() {
 
 // worker is the context of a goroutine a test starts beside the rig's own calls — a machine's
 // Handle while the runtime holds its Resume — with a hold mark of its own
-// (pg.ForConcurrentWorker), as each of production's goroutines takes. On r.ctx the two would
+// (pg.Worker), as each of production's goroutines takes. On r.ctx the two would
 // share one mark: the goroutine's transaction would set it, and the pool would refuse the rig's
 // next read a connection the read does not hold (poolguard.ErrNestedAcquire).
 func (r *fleetRig) worker() context.Context {
-	return pg.ForConcurrentWorker(r.ctx)
+	return pg.Worker(r.ctx, pg.ClassSupervise)
 }
 
 // The fleet rig's own context carries a hold mark, so the pool refuses a second connection to a

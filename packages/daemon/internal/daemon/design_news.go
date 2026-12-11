@@ -815,7 +815,7 @@ func (w *workflowRuntime) queueOwedDesignNews(ctx context.Context) error {
 // takes so that none queues a second beside one still to run. The lanes are woken as it commits.
 func (w *workflowRuntime) queueDesignNews(ctx context.Context, trees []string) error {
 	now := time.Now().UTC()
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize the queue with every fact: %w", err)
 		}

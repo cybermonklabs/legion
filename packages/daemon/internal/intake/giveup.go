@@ -196,6 +196,9 @@ type consumerRun struct {
 	names        *issueNames
 	remade       *remadeFailures
 	dropped      *droppedSettlements
+	// timing is the bounded sample of live consumer handlings. Replays and direct test deliveries
+	// have none, and do not enter that sample.
+	timing *consumerSample
 }
 
 // intakeMessage is the message of a delivery whose metadata parsed as the record keeps it, with
@@ -226,7 +229,7 @@ func (r consumerRun) position(metadata *jetstream.MsgMetadata, mayHaveFailed boo
 // deleted in a statement of its own. A delete that fails leaves the row to the sweep, which may
 // give it up later, and a replay of it answers no fact, which closes it.
 func (r consumerRun) cleared(ctx context.Context, metadata *jetstream.MsgMetadata) {
-	ctx = pg.ForConcurrentWorker(ctx)
+	ctx = pg.Worker(ctx, pg.ClassFacts)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := record.NewStore().ClearIntakeFailure(ctx, tx, r.spec.Project, metadata.Consumer, metadata.Sequence.Stream, metadata.Timestamp)
 		return err
@@ -255,7 +258,7 @@ func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, met
 			"nak the message that does not decode", decodeErr))
 		return false
 	}
-	terminate, err := r.recordUndecodable(pg.ForConcurrentWorker(ctx), message, metadata, decodeErr, attributes)
+	terminate, err := r.recordUndecodable(pg.Worker(ctx, pg.ClassFacts), message, metadata, decodeErr, attributes)
 	if terminate {
 		return termMessage(spec.Logger, message)
 	}
@@ -299,7 +302,7 @@ func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Ms
 func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage) (decided, handled bool) {
 	spec := r.spec
 	delivered := metadata.NumDelivered
-	ctx = pg.ForConcurrentWorker(ctx)
+	ctx = pg.Worker(ctx, pg.ClassFacts)
 	now := spec.Now()
 	var givenUp, givingUp bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -361,7 +364,7 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 		defer cancel()
 		ctx = detached
 	}
-	ctx = pg.ForConcurrentWorker(ctx)
+	ctx = pg.Worker(ctx, pg.ClassFacts)
 	terminate, err := r.recordFailure(ctx, message, metadata, decoded, outcome, now, retention, stopping)
 	if err != nil {
 		r.noteFailed(message, decoded, "record a failed delivery", err)
@@ -529,7 +532,7 @@ type sweptPass struct {
 
 // sweepFailures runs a failureSweep every sweepEvery until ctx ends.
 func (c *Consumers) sweepFailures(ctx context.Context) error {
-	ctx = pg.ForConcurrentWorker(ctx)
+	ctx = pg.Worker(ctx, pg.ClassFacts)
 	sweep := &failureSweep{consumers: c}
 	ticker := time.NewTicker(c.sweepEvery)
 	defer ticker.Stop()

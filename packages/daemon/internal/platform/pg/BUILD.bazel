@@ -8,8 +8,10 @@ _SOURCE_WALK = [
 go_library(
     name = "pg",
     srcs = [
+        "class.go",
         "codecs.go",
         "commit.go",
+        "counts.go",
         "doc.go",
         "keys.go",
         "locks.go",
@@ -33,6 +35,7 @@ go_library(
 go_test(
     name = "pg_test",
     srcs = [
+        "class_test.go",
         "codecs_test.go",
         "commit_guard_test.go",
         "commit_test.go",

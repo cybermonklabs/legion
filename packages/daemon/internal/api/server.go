@@ -16,7 +16,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -28,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -759,10 +759,10 @@ func (s *server) noRoute(w http.ResponseWriter, r *http.Request) {
 // while it holds one — the state route's projection reading past its own transaction, say — is
 // refused at that call (poolguard.ErrNestedAcquire) instead of waiting for a connection only its own
 // transaction can give back. A request handled on a goroutine of its own, outliving the request
-// or running beside it, takes a mark of its own (pg.ForConcurrentWorker) rather than this one.
+// or running beside it, takes a mark of its own (pg.Worker) rather than this one.
 func trackTransactions(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r.WithContext(poolguard.WithTransactionTracking(r.Context())))
+		handler.ServeHTTP(w, r.WithContext(pg.Track(r.Context(), pg.ClassAPI)))
 	})
 }
 

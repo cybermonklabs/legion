@@ -173,7 +173,7 @@ func TestABoundedTransactionOnADatabaseThatStopsAnsweringEndsAtItsWriteBound(t *
 // bounded runs one transaction on pool under BoundAfterAcquire(acquire, write), and answers the
 // backend it ran on and how long it took.
 func bounded(ctx context.Context, pool *Pool, acquire, write time.Duration) (backend int, took time.Duration, err error) {
-	boundedCtx, cancel := pg.BoundAfterAcquire(ForConcurrentWorker(ctx), acquire, write)
+	boundedCtx, cancel := pg.BoundAfterAcquire(pg.ForConcurrentWorker(ctx), acquire, write)
 	defer cancel()
 	started := time.Now()
 	err = Transact(boundedCtx, pool, func(ctx context.Context, tx pgx.Tx) error {

@@ -89,8 +89,8 @@ const stallNoticeBudget = 30 * time.Second
 func (s *supervision) stallBackstopped(c supervise.Claim, stop supervise.StallBackstopStop) {
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
-		// hold mark of its own (pg.ForConcurrentWorker).
-		ctx, cancel := context.WithTimeout(pg.ForConcurrentWorker(context.Background()), stallNoticeBudget)
+		// hold mark of its own (pg.Worker).
+		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), stallNoticeBudget)
 		defer cancel()
 		if !s.tellStallBackstopped(ctx, c, stop) {
 			s.oweStallNotice(c, stop)

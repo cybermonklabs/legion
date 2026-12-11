@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,12 +83,11 @@ func seedFixtureRank(t *testing.T, pool *store.Pool, project string, returned, s
 	}
 }
 
-// startFixtureRankReader runs the rank reader and owed-pass timer in selected-loop fixtures.
+// startFixtureRankReader runs the daemon's reader in rigs that start only selected loops.
 func startFixtureRankReader(t *testing.T, w *workflowRuntime) {
 	t.Helper()
-	startFixtureOwedPasses(t, w)
 	w.useRankWake()
-	ctx, cancel := context.WithCancel(pg.ForConcurrentWorker(t.Context()))
+	ctx, cancel := context.WithCancel(pg.Worker(t.Context(), pg.ClassSupervise))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -125,8 +123,7 @@ func (b *liveDispatch) rankIssue(key string) dispatch.IssueSummary {
 	if !found {
 		return dispatch.IssueSummary{}
 	}
-	rank, seq := issue.boardRank()
-	out := dispatch.IssueSummary{Rank: rank, LastSeq: seq}
+	out := dispatch.IssueSummary{Rank: "U", LastSeq: 1}
 	if issue.priority != nil {
 		out.Priority = issue.priority.own
 		out.Resolved = &dispatch.ResolvedPriority{Priority: issue.priority.resolved, From: issue.priority.from}
@@ -178,11 +175,10 @@ func (d *repositoryDispatch) DeliveryRank(_ context.Context, project string, ret
 	return rankFromListing(project, returned, starting, holding, waiting, d.listed), nil
 }
 
-// drainFixtureRank settles the owed pass and runs the rank reader's fact path without daemon loops.
+// drainFixtureRank runs the reader's fact path for tests that do not run the daemon loop.
 func drainFixtureRank(t *testing.T, pool *store.Pool, a *admit.Admission, client dispatch.Client, handlers ...intake.Handler) {
 	t.Helper()
-	ctx := pg.ForConcurrentWorker(t.Context())
-	settleOwedPasses(t, pool, handlers...)
+	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
 	if err := testrank.Answer(ctx, pool, a, func(ctx context.Context, ask intake.RankAsk) (*record.RankDecision, error) {
 		requestedAt := time.Now()
 		answer, err := client.DeliveryRank(ctx, ask.Project, ask.Returned, ask.Starting, ask.Holding, ask.Waiting)
@@ -196,66 +192,4 @@ func drainFixtureRank(t *testing.T, pool *store.Pool, a *admit.Admission, client
 	}, handlers...); err != nil {
 		t.Fatal(err)
 	}
-}
-
-var owedPassDelivery atomic.Uint64
-
-// settleOwedPasses runs the admission passes a synchronous fixture owes after its facts commit,
-// applying the timer's fact through the same handlers. It may run beside the daemon's timer, which
-// a fixture can start too (startFixtureOwedPasses): whichever owed pass takes the fact lock first
-// pays the count, and the other runs no pass (admit's applyOwedPass).
-func settleOwedPasses(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
-	t.Helper()
-	if err := payOwedPasses(pg.ForConcurrentWorker(t.Context()), pool, handlers...); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func payOwedPasses(ctx context.Context, pool store.TxPool, handlers ...intake.Handler) error {
-	for _, handler := range handlers {
-		a, ok := handler.(*admit.Admission)
-		if !ok {
-			continue
-		}
-		for applied := 0; ; applied++ {
-			owed, paid, last := a.OwedPasses()
-			if owed <= paid {
-				break
-			}
-			if applied == 3 {
-				return fmt.Errorf("owed passes did not settle: owed %d, paid %d", owed, paid)
-			}
-			id := fmt.Sprintf("owed-pass:test:%d", owedPassDelivery.Add(1))
-			if _, err := intake.ApplyFact(ctx, pool, owedPassSource, id, intake.OwedPass{Since: last.Began}, handlers...); err != nil {
-				return fmt.Errorf("apply %s: %w", id, err)
-			}
-		}
-	}
-	return nil
-}
-
-// startFixtureOwedPasses supplies the timer to a fixture that starts selected runtime loops.
-func startFixtureOwedPasses(t *testing.T, w *workflowRuntime) {
-	t.Helper()
-	if w.owedPasses != nil {
-		return
-	}
-	w.owedPasses = newOwedPassTimer()
-	w.owedRest = testOwedPassRest
-	w.admission.UseOwedPassTimer(w.owedPasses)
-	owed, _, last := w.admission.OwedPasses()
-	w.owedPasses.Owe(owed)
-	if !last.Began.IsZero() {
-		w.owedPasses.Passed(last)
-	}
-	ctx, cancel := context.WithCancel(pg.ForConcurrentWorker(t.Context()))
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		w.wakeForOwedPasses(ctx)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
 }

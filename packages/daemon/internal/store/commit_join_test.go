@@ -477,7 +477,7 @@ func TestAWorkerStartedInsideABodyJoinsNothing(t *testing.T) {
 	var scoped bool
 	var worker context.Context
 	if err := Transact(poolguard.WithTransactionTracking(context.Background()), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		worker = ForConcurrentWorker(ctx)
+		worker = pg.ForConcurrentWorker(ctx)
 		scoped = pg.CommitScoped(worker)
 		return nil
 	}); err != nil {

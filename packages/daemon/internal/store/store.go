@@ -392,7 +392,8 @@ func boots(ctx context.Context, tx pgx.Tx, project string) (int, time.Time, erro
 // because apply resets the connection's session before the connection returns to the pool.
 // releaseMigrationConn says why, and what a failed reset changes.
 func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool, error) {
-	conn, unmark, err := s.pool.acquire(ctx)
+	// The migrator's connection counts in the boot class, whatever class its caller names.
+	conn, unmark, err := s.pool.acquire(pg.InClass(ctx, pg.ClassBoot))
 	if err != nil {
 		return false, err
 	}

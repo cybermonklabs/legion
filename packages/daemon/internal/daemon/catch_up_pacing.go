@@ -134,7 +134,7 @@ func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) error 
 	p.places[id] = nil
 	p.mu.Unlock()
 
-	read, cancel := context.WithTimeout(pg.ForConcurrentWorker(ctx), readyReleaseTimeout)
+	read, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), readyReleaseTimeout)
 	held, err := store.ReadOnly(read, p.pool, "read whether a catch-up is still held", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return record.CatchUpHeld(ctx, tx, id)
 	})
@@ -184,7 +184,7 @@ func (p *catchUpPacing) letOut(id int64, issue string, out record.CatchUpLetOut)
 // the line its wake writes (record.ReleaseHeldCatchUp), and wakes the row's lane once that
 // commits. A row that was dropped or released already is left as it is, and wakes nothing.
 func (p *catchUpPacing) release(ctx context.Context, id int64, issue string, out record.CatchUpLetOut) error {
-	ctx, cancel := context.WithTimeout(pg.ForConcurrentWorker(ctx), readyReleaseTimeout)
+	ctx, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), readyReleaseTimeout)
 	defer cancel()
 	return store.Transact(ctx, p.pool, func(ctx context.Context, tx pgx.Tx) error {
 		moved, err := record.ReleaseHeldCatchUp(ctx, tx, id, out)

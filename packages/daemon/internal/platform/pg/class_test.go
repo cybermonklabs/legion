@@ -1,0 +1,309 @@
+package pg
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/legion/daemon/internal/testpg/commitfixture"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+)
+
+func classPool(t *testing.T, max int32) *Pool {
+	t.Helper()
+	config, err := pgxpool.ParseConfig(testdb.Database(t, "legion_pg_classes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.MaxConns = max
+	raw, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := Wrap(raw)
+	commitfixture.CloseAtEnd(t, pool.Close)
+	return pool
+}
+
+func wantOnlyClass(t *testing.T, pool *Pool, class Class, want int64) {
+	t.Helper()
+	counts := pool.ClassCounts()
+	if len(counts) != len(ClassTable) {
+		t.Fatalf("class count snapshot has %d entries, want %d", len(counts), len(ClassTable))
+	}
+	for _, spec := range ClassTable {
+		expected := int64(0)
+		if spec.Name == class {
+			expected = want
+		}
+		count, ok := counts[spec.Name]
+		if !ok {
+			t.Fatalf("class count snapshot is missing %s", spec.Name)
+		}
+		if got := count.InUse; got != expected {
+			t.Errorf("class %s in use = %d, want %d (selected %s)", spec.Name, got, expected, class)
+		}
+	}
+}
+
+func TestEachTransactionOpensInTheConnectionClassItDeclares(t *testing.T) {
+	t.Parallel()
+	for _, class := range []Class{ClassFacts, ClassOutbox, ClassAPI, ClassSupervise, ClassBoot, ClassUnmarked} {
+		t.Run(string(class), func(t *testing.T) {
+			t.Parallel()
+			pool := classPool(t, 2)
+			ctx := context.Background()
+			if class != ClassUnmarked {
+				ctx = Track(ctx, class)
+			}
+			tx, err := pool.BeginRaw(ctx, pgx.TxOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			wantOnlyClass(t, pool, class, 1)
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			wantOnlyClass(t, pool, class, 0)
+		})
+	}
+	t.Run("explicit override", func(t *testing.T) {
+		t.Parallel()
+		pool := classPool(t, 2)
+		ctx := InClass(Track(context.Background(), ClassAPI), ClassFacts)
+		tx, err := pool.BeginRaw(ctx, pgx.TxOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		wantOnlyClass(t, pool, ClassFacts, 1)
+	})
+	t.Run("override keeps the guard and worker gets a fresh one", func(t *testing.T) {
+		t.Parallel()
+		pool := classPool(t, 2)
+		ctx := Track(context.Background(), ClassAPI)
+		first, err := pool.BeginRaw(ctx, pgx.TxOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = first.Rollback(context.Background()) }()
+		second, err := pool.BeginRaw(InClass(ctx, ClassFacts), pgx.TxOptions{})
+		if !errors.Is(err, poolguard.ErrNestedAcquire) {
+			if second != nil {
+				_ = second.Rollback(context.Background())
+			}
+			t.Fatalf("override while holding a connection = %v, want nested-acquire refusal", err)
+		}
+		worker := Worker(ctx, ClassFacts)
+		second, err = pool.BeginRaw(worker, pgx.TxOptions{})
+		if err != nil {
+			t.Fatalf("independent worker acquire: %v", err)
+		}
+		defer func() { _ = second.Rollback(context.Background()) }()
+		counts := pool.ClassCounts()
+		for _, spec := range ClassTable {
+			want := int64(0)
+			if spec.Name == ClassAPI || spec.Name == ClassFacts {
+				want = 1
+			}
+			if counts[spec.Name].InUse != want {
+				t.Errorf("class %s in use = %d, want %d", spec.Name, counts[spec.Name].InUse, want)
+			}
+		}
+	})
+	t.Run("worker does not join its parent's transaction", func(t *testing.T) {
+		t.Parallel()
+		pool := classPool(t, 2)
+		beginner := &testPool{Pool: pool}
+		ctx := Track(context.Background(), ClassAPI)
+		err := TransactRaw(ctx, beginner, pgx.TxOptions{}, func(scoped context.Context, _ pgx.Tx) error {
+			worker := Worker(scoped, ClassFacts)
+			return TransactRaw(worker, beginner, pgx.TxOptions{}, func(context.Context, pgx.Tx) error {
+				counts := pool.ClassCounts()
+				if counts[ClassAPI].InUse != 1 || counts[ClassFacts].InUse != 1 {
+					t.Errorf("worker and parent in-use counts = %#v, want one in each class", counts)
+				}
+				return nil
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestEachClassExportsItsConnectionsInUseAndItsWait(t *testing.T) {
+	t.Parallel()
+	wantTable := [...]ClassSpec{
+		{Name: ClassFacts, Pooled: true}, {Name: ClassOutbox, Pooled: true},
+		{Name: ClassAPI, Pooled: true}, {Name: ClassSupervise, Pooled: true},
+		{Name: ClassBoot, Pooled: true}, {Name: ClassHold}, {Name: ClassSessions},
+		{Name: ClassUnmarked, Pooled: true},
+	}
+	if !reflect.DeepEqual(ClassTable, wantTable) {
+		t.Fatalf("class table = %#v, want %#v", ClassTable, wantTable)
+	}
+	wantBounds := []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 30}
+	if !slices.Equal(WaitBuckets, wantBounds) {
+		t.Fatalf("wait bounds = %v, want %v", WaitBuckets, wantBounds)
+	}
+	for _, class := range []Class{ClassFacts, ClassOutbox, ClassAPI, ClassSupervise, ClassBoot, ClassUnmarked} {
+		t.Run(string(class), func(t *testing.T) {
+			t.Parallel()
+			pool := classPool(t, 2)
+			ctx := context.Background()
+			if class != ClassUnmarked {
+				ctx = Track(ctx, class)
+			}
+			before := pool.ClassCounts()[class].Wait.Count
+			tx, err := pool.BeginRaw(ctx, pgx.TxOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			wantOnlyClass(t, pool, class, 1)
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			wantOnlyClass(t, pool, class, 0)
+			rows, err := pool.QueryText(ctx, "select 1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantOnlyClass(t, pool, class, 1)
+			rows.Close()
+			wantOnlyClass(t, pool, class, 0)
+			got := pool.ClassCounts()[class].Wait
+			if got.Count != before+2 || !slices.Equal(got.Bounds, wantBounds) || len(got.Counts) != len(got.Bounds)+1 {
+				t.Fatalf("wait histogram = %#v, want two acquisitions and one overflow bucket", got)
+			}
+			got.Bounds[0] = -1
+			got.Counts[0] = ^uint64(0)
+			again := pool.ClassCounts()[class].Wait
+			if again.Bounds[0] == -1 || again.Counts[0] == ^uint64(0) {
+				t.Fatal("changing a histogram snapshot changed the pool's counts")
+			}
+			snapshot := pool.ClassCounts()
+			delete(snapshot, class)
+			if _, ok := pool.ClassCounts()[class]; !ok {
+				t.Fatal("deleting a class from a snapshot changed the pool's counts")
+			}
+		})
+	}
+	t.Run("classes do not limit each other", func(t *testing.T) {
+		t.Parallel()
+		pool := classPool(t, 3)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var held []pgx.Tx
+		defer func() {
+			for _, tx := range held {
+				_ = tx.Rollback(context.Background())
+			}
+		}()
+		for range 2 {
+			tx, err := pool.BeginRaw(Worker(ctx, ClassFacts), pgx.TxOptions{})
+			if err != nil {
+				t.Fatalf("hold facts connections: %v", err)
+			}
+			held = append(held, tx)
+		}
+		tx, err := pool.BeginRaw(Worker(ctx, ClassAPI), pgx.TxOptions{})
+		if err != nil {
+			t.Fatalf("API acquire while facts holds two connections: %v", err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		counts := pool.ClassCounts()
+		if counts[ClassFacts].InUse != 2 || counts[ClassAPI].InUse != 1 {
+			t.Fatalf("in-use counts while held: %#v", counts)
+		}
+	})
+	t.Run("a waited acquisition enters its bucket", testClassWait)
+}
+
+type acquireNotice struct {
+	context.Context
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (c *acquireNotice) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.entered) })
+	return c.Context.Done()
+}
+
+func testClassWait(t *testing.T) {
+	t.Parallel()
+	pool := classPool(t, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	held, err := pool.BeginRaw(Track(ctx, ClassFacts), pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Rollback(context.Background()) }()
+	notice := &acquireNotice{Context: ctx, entered: make(chan struct{})}
+	result := make(chan error, 1)
+	go func() {
+		worker := Worker(notice, ClassAPI)
+		tx, err := pool.BeginRaw(worker, pgx.TxOptions{})
+		if err == nil {
+			err = tx.Rollback(worker)
+		}
+		result <- err
+	}()
+	select {
+	case <-notice.entered:
+	case <-ctx.Done():
+		t.Fatalf("the second acquire did not start: %v", ctx.Err())
+	}
+	timer := time.NewTimer(75 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	wait := pool.ClassCounts()[ClassAPI].Wait
+	if wait.Count != 1 || wait.Sum <= 0 || len(wait.Counts) != len(wait.Bounds)+1 {
+		t.Fatalf("wait histogram = %#v", wait)
+	}
+	bucket := len(wait.Bounds)
+	for i, bound := range wait.Bounds {
+		if wait.Sum <= bound {
+			bucket = i
+			break
+		}
+	}
+	if bucket != slices.Index(wait.Bounds, 0.1) {
+		t.Fatalf("a roughly 75 ms wait of %f seconds landed in bucket %d, want the 0.1 second bucket", wait.Sum, bucket)
+	}
+	for i, count := range wait.Counts {
+		want := uint64(0)
+		if i == bucket {
+			want = 1
+		}
+		if count != want {
+			t.Fatalf("wait %f seconds: bucket %d has %d, want %d", wait.Sum, i, count, want)
+		}
+	}
+}
