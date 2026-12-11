@@ -25,6 +25,8 @@ type StageRequest struct {
 	ExpectSHA string        `json:"expect_sha"`
 }
 
+func (r StageRequest) fetchToken() string { return r.Token }
+
 type StageConflict struct {
 	Number    int      `json:"number"`
 	Files     []string `json:"files"`
@@ -46,6 +48,8 @@ type DeleteRefsRequest struct {
 	Token string   `json:"token"`
 	Refs  []string `json:"refs"`
 }
+
+func (r DeleteRefsRequest) fetchToken() string { return r.Token }
 
 // StaleStackError refuses an upper member whose head does not contain its lower layer's head.
 // Repeating a build of the same heads cannot resolve this refusal.

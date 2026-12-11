@@ -68,7 +68,7 @@ type tourStep struct {
 	// Missing are the path values that name an object Dispatch stores (decision 11), each with a
 	// value no stored object has and the 404 code the route answers it with; empty for a route
 	// whose path names none. Never a {session_id}, the {id} of an agent mark or the
-	// app-installation read's {owner}/{repo}, which keep today's answer (ruling A).
+	// app-installation and forward-merge reads' {owner}/{repo}, which keep today's answer (ruling A).
 	Missing []tourMissing
 	// NoCredential is the 401 code the route answers a request with no credential, where it is
 	// not the identity layer's NO_IDENTITY; empty where it is.
@@ -425,8 +425,8 @@ func (tour *routeTour) stepRoute(t *testing.T, step tourStep) apiRoute {
 
 // keepsItsAnswer reports whether param, a wildcard of route that request fills, names no object
 // Dispatch stores, so a value no object has keeps today's answer rather than a 404 (ruling A,
-// tourStep.Missing): a {session_id}, the {id} of an agent mark, and the app-installation read's
-// {owner} and {repo}.
+// tourStep.Missing): a {session_id}, the {id} of an agent mark, and the app-installation and
+// forward-merge reads' {owner} and {repo}.
 func keepsItsAnswer(route apiRoute, request tourRequest, param string) bool {
 	switch {
 	case param == "session_id":
@@ -434,7 +434,7 @@ func keepsItsAnswer(route apiRoute, request tourRequest, param string) bool {
 	case param == "id" && route.Pattern == "/api/v2/me/marks/{kind}/{id}":
 		return request.Path["kind"] == "agent"
 	case param == "owner" || param == "repo":
-		return strings.HasSuffix(route.Pattern, "/app-installation")
+		return strings.HasSuffix(route.Pattern, "/app-installation") || strings.HasSuffix(route.Pattern, "/forward-merge")
 	}
 	return false
 }

@@ -44,6 +44,7 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		{"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", &boot.SearchFillReleaseTimeout},
 		{"DISPATCH_TEST_RATE_READING_BEFORE_RESET", &boot.RateReadingBeforeReset},
 		{"DISPATCH_TEST_OIDC_DISCOVERY_RETRY", &boot.OIDCDiscoveryRetry},
+		{"DISPATCH_TEST_POOL_IDLE", &boot.PoolIdle},
 	} {
 		if err := testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err
@@ -199,8 +200,8 @@ func testHookCount(env settingValues, name string, testHooksEnabled bool, target
 }
 
 // testHookPoolBudget reads DISPATCH_TEST_POOL_BUDGET, how many connections a test process may open
-// to Postgres in all, which its pools scale to (store.OpenWithin); zero when it is unset, which
-// keeps production's sizes. Like every test-only setting it is refused without
+// to Postgres in all, which its pools scale to (store.WithPoolBudget); zero when it is unset,
+// which keeps production's sizes. Like every test-only setting it is refused without
 // DISPATCH_TEST_HOOKS=1, and so is a value that is not a whole number of at least
 // store.MinBudget.
 func testHookPoolBudget(env settingValues, testHooksEnabled bool) (int, error) {

@@ -45,7 +45,8 @@ inputs:
     default: ""
   public-only:
     description: >-
-      yes for a job that runs a pull request's own workflow files, which holds no secret: the
+      yes for a job that runs a pull request's own workflow files, which holds no private-name
+      terms and no release credential, and at most the three cache secrets ci.yaml passes: the
       check runs the rules it spells on any event and fails if it is handed a term list
       (PRIVATE_NAME_PUBLIC_ONLY, .github/scripts/check-private-names.sh's header).
     required: false

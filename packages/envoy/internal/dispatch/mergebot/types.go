@@ -109,7 +109,7 @@ const (
 	// results have not passed at its head.
 	LeftOutIssueResultsNotPassed LeftOutReason = "issue_results_not_passed"
 	// LeftOutIssueAcceptanceNotPassed is a head without a passing acceptance:owner step
-	// at that head or one whose acceptance the window's approval carry admits there.
+	// at that head or an earlier head with a proved clean-base-merge-only suffix.
 	LeftOutIssueAcceptanceNotPassed LeftOutReason = "issue_acceptance_not_passed"
 	// LeftOutBeyondSize is a ready pull request after the first Size ready ones: the group is full.
 	LeftOutBeyondSize LeftOutReason = "beyond_size"

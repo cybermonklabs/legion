@@ -49,9 +49,6 @@ func (r gateRig) pass(t *testing.T, check, commit string) string {
 	return decodeBody[recordedResult](t, response).Result.ID
 }
 
-// readinessAt is the merge bot's readiness (mergebot.Ready) of #70 at head, every other fact of R1
-// holding there (approved at head, ci-ok passed, MERGEABLE, the window freeing it), with the gate's
-// answer of its issue at head.
 func (r gateRig) readinessAt(t *testing.T, head string) (mergebot.IssueResults, mergebot.Readiness) {
 	t.Helper()
 	results, err := r.gate.ResultsAt(t.Context(), r.issue, head, r.repo, r.base)
@@ -66,16 +63,6 @@ func (r gateRig) readinessAt(t *testing.T, head string) (mergebot.IssueResults, 
 	return results, mergebot.Ready(pr, mergewindow.Admission{Number: 70, Head: head, Kind: mergewindow.Free}, results, nil, mergewindow.ApprovalCheck{})
 }
 
-// Check c-ready-results: the issue results the
-// merge bot's readiness reads are the gate's own answer at the pull request's current head, the
-// read the results route makes (GateReader.ResultsAt). A before_merge pass at the head leaves the
-// pull request ready. A pass recorded at an older head, a retracted pass and a pass recorded before
-// the check's words moved each leave it out for its issue's results, naming the check. A check CI
-// proves reads the result derived from its check run at the head, so its passed run leaves the pull
-// request ready. A missing issue is an error. A gate that counts a pass at an older head fails the
-// older head's case; one that counts a retracted pass, the retracted case; one that counts a pass
-// whose words moved, the words' case; one that reads a check CI proves as having no result, the CI
-// case.
 func TestTheGateAnswerAtAHead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

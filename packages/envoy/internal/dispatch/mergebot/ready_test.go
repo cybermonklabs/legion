@@ -27,7 +27,7 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 		// taken into the group.
 		want mergebot.LeftOut
 	}{
-		{"every fact of R1 holds at its head", func(*mergewindow.PullRequest, *mergebot.Input) {}, mergebot.LeftOut{}},
+		{"every fact holds at its head", func(*mergewindow.PullRequest, *mergebot.Input) {}, mergebot.LeftOut{}},
 		{"a READY comment and no approval at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.Approvals = nil
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
