@@ -1,0 +1,2 @@
+# command: 'dpkg-query' '-W' '-f' '${db:Status-Status} ${Version} ${Architecture}\n' 'libbrotli1:arm64'
+installed 1.0.9-2+deb12u1 arm64

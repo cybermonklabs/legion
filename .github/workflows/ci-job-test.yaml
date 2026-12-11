@@ -274,6 +274,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start scripts/go-third-party-notices.test.sh scripts/go-third-party-notices.test.sh
       - name: Test real native APT URI captures
         run: .github/scripts/harness-pool.sh start scripts/apt-lock.test.sh bash scripts/apt-lock.test.sh
+      - name: Test captured locked APT installs and source restoration
+        run: .github/scripts/harness-pool.sh start scripts/apt-install-locked.test.sh bash scripts/apt-install-locked.test.sh
       - name: Test the Go CPU record's wrapper and runner
         run: .github/scripts/harness-pool.sh start .github/scripts/go-cpu.test.sh .github/scripts/go-cpu.test.sh
       - name: Test setup-bazel's remote cache with owned stand-in processes

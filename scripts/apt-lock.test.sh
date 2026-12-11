@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Parses real native APT captures, including optional checksums and escaped epochs.
-# Each checked-in capture retains its original command on the first line. This
-# harness tests parsing, not signed-index resolution or installation.
+# Parses real native APT captures, including optional checksums and escaped epochs,
+# then exercises the real generator and installer over captured command boundaries.
+# Each raw fixture retains its original command; replay is not signed-index proof.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -10,6 +10,8 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/../.github/scripts/test-lib.sh"
 # shellcheck source=scripts/apt-lock-lib.sh
 source "$script_dir/apt-lock-lib.sh"
+# shellcheck source=scripts/testdata/apt-lock/replay-lib.sh
+source "$script_dir/testdata/apt-lock/replay-lib.sh"
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -129,4 +131,11 @@ reject_uri_rows 'a cache filename without three identity components is refused' 
 printf '%s\n%s\n' "$row" "$row" > "$work/invalid.txt"
 reject_uri_rows 'duplicate download filenames are refused' 'duplicate download filename'
 
-summary 'apt-lock native URI capture parsing and malformed-row refusals'
+for architecture in amd64 arm64; do
+  echo "case: real generator replays captured $architecture package records in isolation"
+  status=0
+  apt_replay_run "$script_dir" "$work" generator "$architecture" || status=$?
+  check 'generator baseline and all refusal controls pass' "$(is "$status" 0)"
+done
+
+summary 'apt-lock native URI parsing, captured generation and failure publication controls'

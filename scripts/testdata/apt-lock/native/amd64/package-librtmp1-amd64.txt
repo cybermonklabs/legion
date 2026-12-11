@@ -1,0 +1,20 @@
+# command: 'apt-cache' '-o' 'Dir::State::lists=/out/listener-runtime.amd64.capture/work.Aobz2iZ3/lists' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'show' 'librtmp1=2.4+20151223.gitfa8646d.1-2+b2'
+Package: librtmp1
+Source: rtmpdump (2.4+20151223.gitfa8646d.1-2)
+Version: 2.4+20151223.gitfa8646d.1-2+b2
+Installed-Size: 146
+Maintainer: Debian Multimedia Maintainers <debian-multimedia@lists.debian.org>
+Architecture: amd64
+Depends: libc6 (>= 2.14), libgmp10, libgnutls30 (>= 3.6.14), libhogweed6, libnettle8, zlib1g (>= 1:1.1.4)
+Description: toolkit for RTMP streams (shared library)
+Description-md5: 2b2db094819fcb2c640b40d2367fbd10
+Multi-Arch: same
+Homepage: http://rtmpdump.mplayerhq.hu/
+Tag: role::shared-lib
+Section: libs
+Priority: optional
+Filename: pool/main/r/rtmpdump/librtmp1_2.4+20151223.gitfa8646d.1-2+b2_amd64.deb
+Size: 60824
+MD5sum: d757abb668fc1ee0d9488805bfb4371e
+SHA256: e1f69020dc2c466e421ec6a58406b643be8b5c382abf0f8989011c1d3df91c87
+

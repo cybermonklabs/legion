@@ -2390,10 +2390,17 @@ Shared workflow, input-coverage, label and verdict behavior remains proved by th
 The plugin build, changelog check, guides' layout, lints and typechecks remain in the modelled
 `tooling-checks` job in the same file.
 
-`bash scripts/apt-lock.test.sh` checks parsed package identities from native amd64 and arm64 APT captures, including escaped epochs and malformed-row refusals.
+`bash scripts/apt-lock.test.sh` preserves the native amd64 and arm64 URI parser cases, including escaped epochs and malformed-row refusals, and replays the real generator over captured package records.
 A `--print-uris` package row has a quoted URL, cache filename and byte count, with an optional checksum field.
 The resolver takes the required SHA256 from the authenticated index record for the exact package, version and architecture, never from that optional field.
-These parser fixtures do not prove signed-index resolution or installation.
+The generator replay compares its complete output with the production native locks, refuses a captured package record after its SHA256 field is removed, and checks that parser or installer failures publish no final lock.
+`bash scripts/apt-install-locked.test.sh` replays the actual installer: a baseline succeeds; changed SHA256, extra or missing package, missing lock and wrong-architecture lock controls fail before the install transaction.
+The installed-version mismatch is a post-install check: it must stop the helper after the transaction, before later package checks, and restore sources.
+Both harnesses use closed command stand-ins inside disposable, CPU- and memory-limited instances of the existing pinned Debian CI image, with read-only source mounts, bounded tmpfs, no network and container/anonymous-volume cleanup.
+The checksum boundary maps captured package hashes to hashes of small captured-text archive surrogates, then runs the real strict coreutils checker; a changed lock hash is not mapped and must fail that checker.
+Source restoration controls compare bytes, absent entries, regular files/directories, symlink targets (including dangling links), modes, ownership and timestamps on both exits; installer controls also check pre-existing or absent logs and auxiliary cache.
+Every stand-in refuses unrecorded arguments.
+These fixture replays do not prove signed-index resolution, native cross-execution or a built image; the native capture and later image proofs supply those observations.
 
 ## Shared source packages
 

@@ -1,0 +1,2 @@
+# command: 'dpkg-query' '-W' '-f' '${db:Status-Status} ${Version} ${Architecture}\n' 'libsasl2-modules-db:amd64'
+installed 2.1.28+dfsg-10+deb12u1 amd64

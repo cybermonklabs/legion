@@ -94,21 +94,61 @@ harness_test(
     tags = ["requires-network"],
 )
 
-# Job test (unit test/test): the APT URI parser reads real native captures from both
-# architectures, including rows without an incidental checksum and escaped epochs.
+# Job test (unit test/test): preserve the native URI parser cases, then replay the
+# real generator and installer in a bounded container over both native captures.
 harness_test(
     name = "apt_lock_test",
     src = "apt-lock.test.sh",
     data = [
         "apt-lock-lib.sh",
         ":apt_lock_fixtures",
+        ":apt_lock_replay_inputs",
         "//.github/scripts:test-lib.sh",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The actual installer and its source restoration run only inside disposable
+# pinned containers; Docker's image acquisition is the only network input.
+harness_test(
+    name = "apt_install_locked_test",
+    src = "apt-install-locked.test.sh",
+    data = [
+        ":apt_lock_fixtures",
+        ":apt_lock_replay_inputs",
+        "//.github/scripts:test-lib.sh",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
 filegroup(
     name = "apt_lock_fixtures",
-    srcs = glob(["testdata/apt-lock/*.txt"]),
+    srcs = glob([
+        "testdata/apt-lock/*.txt",
+        "testdata/apt-lock/native/**/*.txt",
+    ]),
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
+filegroup(
+    name = "apt_lock_replay_inputs",
+    srcs = [
+        "apt-install-locked.sh",
+        "apt-lock-lib.sh",
+        "apt-lock.sh",
+        "testdata/apt-lock/replay-command.sh",
+        "testdata/apt-lock/replay-lib.sh",
+        "testdata/apt-lock/replay-test.sh",
+        "//packages/envoy:docker/apt/listener-runtime.amd64.lock",
+        "//packages/envoy:docker/apt/listener-runtime.arm64.lock",
+        "//packages/envoy:docker/apt/listener-runtime.request",
+    ],
     visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
