@@ -16,6 +16,7 @@ type Recovery struct {
 
 func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	restart, setup, test := false, false, false
+	var setupWorks []string
 	for _, job := range jobs {
 		if job.Conclusion == "failure" && job.FailedInGroupsStep {
 			return Recovery{}
@@ -23,7 +24,16 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 		if job.Conclusion == "cancelled" || lostStagingRunner(job) {
 			restart = true
 		}
-		if job.Name == CIOKCheck || lostStagingRunner(job) {
+		if job.Name == CIOKCheck {
+			if job.Conclusion == "failure" && slices.ContainsFunc(failures, func(failure FailedJob) bool {
+				return failure.Name == job.Name && failure.SetupOnly
+			}) {
+				setup = true
+				setupWorks = append(setupWorks, job.Name)
+			}
+			continue
+		}
+		if lostStagingRunner(job) {
 			continue
 		}
 		switch job.Conclusion {
@@ -43,7 +53,7 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	if !restart && !setup {
 		return Recovery{}
 	}
-	var works []string
+	works := setupWorks
 	for _, job := range jobs {
 		if job.Conclusion == "cancelled" || lostStagingRunner(job) ||
 			(job.Conclusion == "failure" && job.Name != CIOKCheck) {

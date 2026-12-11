@@ -27,6 +27,7 @@ type Reads struct {
 	client   *githubapp.Client
 	clock    clock.Clock
 	attempts *completedAttempts
+	staging  bool
 }
 
 var _ mergebot.GitHubReads = Reads{}
@@ -36,6 +37,13 @@ var _ mergebot.TreeCheckReads = Reads{}
 // New is the reads on client, waiting between a page's tries on the real clock.
 func New(client *githubapp.Client) Reads {
 	return Reads{client: client, clock: clock.Real(), attempts: &completedAttempts{runs: map[attemptKey]completedAttempt{}}}
+}
+
+// ForStaging adds staging-only failure classification while preserving the
+// ordinary queue reader's interpretation. Fetching and parsing stay shared.
+func (r Reads) ForStaging() Reads {
+	r.staging = true
+	return r
 }
 
 // PullRequest reads pull request number of repo (delivery.FetchPullRequestEnd): its head now, and
@@ -99,7 +107,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 				cancelled++
 				continue
 			case "failure":
-				if job.Name == mergebot.CIOKCheck {
+				if job.Name == mergebot.CIOKCheck && (!r.staging || !failedInSetup(job)) {
 					continue
 				}
 			}
