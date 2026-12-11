@@ -165,12 +165,22 @@ async function startSharedAppServer(
       return Response.json({ error: "not found" }, { status: 404 })
     },
   })
-  // The stand-in `codex`: each call's arguments, NUL-separated, then an end line.
-  const queuedLog = join(root, "queued.log")
+  // The stand-in `codex`. Each call reserves a directory of its own under `queuedDirectory`,
+  // writes its arguments there, each followed by a NUL, under a temporary name, and then renames
+  // that file to `args`. So two calls at once never write into one file, and since a rename is
+  // atomic, the reader sees a call's whole record or nothing of it.
+  const queuedDirectory = join(root, "queued")
+  mkdirSync(queuedDirectory)
   const codex = join(root, "codex")
   writeFileSync(
     codex,
-    `#!/bin/sh\n{ for arg in "$@"; do printf '%s\\0' "$arg"; done; printf '\\n--end--\\n'; } >> '${queuedLog}'\n`,
+    [
+      "#!/bin/sh",
+      `call=$(mktemp -d '${queuedDirectory}/XXXXXX') || exit 1`,
+      `for arg in "$@"; do printf '%s\\0' "$arg"; done > "$call/args.part" || exit 1`,
+      `mv "$call/args.part" "$call/args"`,
+      "",
+    ].join("\n"),
   )
   chmodSync(codex, 0o755)
   const env = {
@@ -267,19 +277,24 @@ async function startSharedAppServer(
       generations.get(thread) ?? "",
       instance,
     )
-  /** Each `codex queue` call's arguments. */
-  const queued = (): string[][] => {
-    let text = ""
-    try {
-      text = readFileSync(queuedLog, "utf8")
-    } catch {
-      return []
-    }
-    return text
-      .split("\n--end--\n")
-      .filter((call) => call !== "")
-      .map((call) => call.split("\0").slice(0, -1))
-  }
+  /**
+   * Each `codex queue` call's arguments, one entry per call, in the order of the call directories'
+   * random names. A call whose record is not yet renamed to `args` is left out, so no entry is
+   * ever part of a record.
+   */
+  const queued = (): string[][] =>
+    readdirSync(queuedDirectory)
+      .sort()
+      .flatMap((call) => {
+        let record: string
+        try {
+          record = readFileSync(join(queuedDirectory, call, "args"), "utf8")
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return []
+          throw error
+        }
+        return [record.split("\0").slice(0, -1)]
+      })
   /** The pids of the plugin servers in their order of publication: the first is the owner. */
   const serversInOrder = (): number[] => {
     let names: string[] = []
