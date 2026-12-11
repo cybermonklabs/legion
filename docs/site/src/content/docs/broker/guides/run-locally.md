@@ -174,8 +174,12 @@ knows, so a typo never becomes a caller that reaches nothing.
 
 The authorized `dispatch` caller can read all pending and expired requests in explicit pages.
 Each page has at most 100 rows; keep the approver and states unchanged while sending a nonempty `next_after` back as `after`.
+A page can hold fewer rows, or none, and still carry a nonempty `next_after`, since the broker leaves out the records the list would not show that approver; keep reading until `next_after` is empty.
 An empty string ends traversal, including a full final page.
-An older broker sends no `next_after` and answers the complete list, replacing any accumulated prefix.
+A response without `next_after` is the complete list and replaces any accumulated prefix.
+An older broker answers that way, and so does a broker whose pending-membership generation is not ready.
+The broker serves explicit pages only once an `envoy-broker migrate` run has made that generation ready ([Running a subcommand](/legion/broker/operate/#running-a-subcommand)).
+Until then each explicit request gets the complete list and logs `broker: pending membership generation is not ready; returning the legacy complete list` at WARN.
 Unmarked requests still return the complete list during this expansion.
 The approval page independently reads the complete list and prints at most 100 decisions with an exact count of the requests left unshown.
 Run this procedure in Bash with the stack's exports:

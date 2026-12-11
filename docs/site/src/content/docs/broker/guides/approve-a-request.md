@@ -193,7 +193,10 @@ Dispatch and its clients keep a complete-list interface.
 An authorized service reads the broker explicitly in pages of at most 100, keeping the same approver and states on every call.
 Zero means 100, and larger positive limits clamp to 100; a negative or nonnumeric limit is `400 PAGE_INVALID`.
 Send each nonempty `next_after` as `after`; an empty string ends the list, even after 100 rows.
-A response without `next_after` is an older broker's complete answer, replacing any prefix already read.
+Each page reads at most `limit` + 1 records and leaves out those the list would not show that approver, so a page can hold fewer than `limit` rows, or none, and still carry a nonempty `next_after`.
+Keep reading until `next_after` is empty, not until a page comes back short.
+A response without `next_after` is the complete list, which replaces any rows already read.
+An older broker answers that way, and so does a broker whose pending-membership generation is not ready yet, before an `envoy-broker migrate` run has made it ready ([Running a subcommand](/legion/broker/operate/#running-a-subcommand)).
 Without `limit` the broker still returns the complete legacy answer; `after` without `limit`, or a malformed or differently scoped cursor, is `400 PAGE_INVALID`.
 A visibility-read failure fails an explicit page, rather than claiming that unseen records end the list.
 The following example uses only the local stack's authorized caller.
