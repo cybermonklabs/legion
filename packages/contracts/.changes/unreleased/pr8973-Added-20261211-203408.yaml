@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The published `POST /api/v1/issues` and `POST /api/v2/issues` contracts state that, with
+  `DISPATCH_ISSUE_CREATE_SCOPE` on, a credential that holds `issue-create` without `person` and
+  names one project creates issues only in that project, and is refused 403
+  ISSUE_CREATE_SCOPE_REQUIRED in any other. `GET /api/v1/whoami` and `GET /api/v2/me` describe the
+  `["issue-create"]` scopes of a project controller's own broker token. The sign-in and
+  personal-token input scope lists remain unchanged and do not offer or grant `issue-create`.
+time: 2026-12-11T20:34:08Z
+custom:
+  Issue: pr8973

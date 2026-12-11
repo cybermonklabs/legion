@@ -2465,11 +2465,6 @@ func TestASignInSessionNamingNoListOfScopesIsTheBrokersOwnError(t *testing.T) {
 	f.exchanged(t, exchangeForm(f.signInToken(t, listKey, person, []string{oauthwire.ScopePerson}), oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), listKey)
 }
 
-// TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRead verifies that an
-// AccountEntry marked IssueCreate mints ProjectScopeNamed + [project] + ScopeIssueCreate across
-// dynamic sessions (initial, resumed on a second pod, and fresh-session replacement), drops
-// ScopeIssueCreate on read narrowing, refuses explicit scope=issue-create requests, and leaves an
-// unmarked issue-pod account for the same project without ScopeIssueCreate.
 func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRead(t *testing.T) {
 	t.Parallel()
 	const controllerAccount = "system:serviceaccount:example-ns:example-controller"
@@ -2481,7 +2476,6 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 	key := newKey(t)
 	jkt := thumbprint(t, key)
 
-	// Dynamic controller sessions: initial pod, resumed on a second pod, and fresh-session replacement.
 	for _, step := range []struct {
 		name, uid, session, askScope string
 	}{
@@ -2514,8 +2508,8 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 		})
 	}
 
-	// Read narrowing drops issue-create and yields read-named + read alone.
 	t.Run("read narrowing drops issue-create", func(t *testing.T) {
+		f.registers(t, controllerAccount, "pod-uid-ctrl-3", "ses_ctrl_2")
 		readForm := exchangeForm(f.podTokenOf(t, controllerAccount, "pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2")
 		readForm.Set("scope", oauthwire.ScopeRead)
 		answer := f.introspected(t, f.exchanged(t, readForm, key))
@@ -2535,12 +2529,11 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 		}
 	})
 
-	// One unmarked worker pod of the same project, registered once for the two subtests below.
 	const workerUID, workerSession = "pod-uid-worker-1", "ses_worker_1"
 	f.registers(t, account, workerUID, workerSession)
 
-	// Requesting scope=issue-create explicitly is refused invalid_scope even for an unmarked or marked account.
 	t.Run("requesting scope=issue-create is refused invalid_scope", func(t *testing.T) {
+		f.registers(t, controllerAccount, "pod-uid-ctrl-3", "ses_ctrl_2")
 		before := f.count(t, "oauth_access_tokens")
 		for _, form := range []url.Values{
 			exchangeForm(f.podTokenOf(t, controllerAccount, "pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2"),
@@ -2559,7 +2552,6 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 		}
 	})
 
-	// Unmarked account for the same project gets no issue-create scope.
 	t.Run("unmarked account for same project gets no issue-create", func(t *testing.T) {
 		answer := f.introspected(t, f.exchanged(t, exchangeForm(f.podTokenOf(t, account, workerUID), oauthwire.SubjectTokenTypeKubernetes, workerSession), key))
 		if answer.Scope != "" || answer.ProjectScope != oauthwire.ProjectScopeNamed || !slices.Equal(answer.Projects, []string{project}) {

@@ -69,6 +69,7 @@ A broker-issued token acting for its person holds `person`, plus `approve` for a
 A Dispatch sign-in holds the scopes its person approved: `person` and `p0`, each where its person ticked it, possibly neither.
 Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0`.
 A Legion daemon's own token holds `legion-status` alone (below).
+A project controller's own token, whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks, holds `issue-create` alone; with `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates issues only in the one project it names.
 Every other broker token holds no OAuth scope except the limited tokens described below.
 
 On a broker that serves no approve capability, a box sign-in approves only after its person confirms it as Dispatch's human caller.

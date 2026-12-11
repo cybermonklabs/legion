@@ -151,12 +151,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// The one write whose project its address does not name, so withinProjectScope leaves it
 	// here by its class (scopeProjectInBody). It runs once the body's project is read, and so
 	// before the external ref is resolved to an issue already imported. Nothing is written before
-	// this point. A credential that names one project creates an issue in every project that
-	// access.CredentialCovers covers. The one exception is a private project it does not name,
-	// whose visibility one statement reads here (projectVisibility). Such a caller gets here the
-	// 404 NOT_FOUND of a project that does not exist (pgx.ErrNoRows) for that project and for a
-	// project that no row holds. The checks before this one read no project, so the two get one
-	// answer whatever else the body holds, and the caller cannot tell them apart. It is refused
+	// this point. A credential that names one project cannot create in a private project it does
+	// not name, whose visibility one statement reads here (projectVisibility). Such a caller gets
+	// here the 404 NOT_FOUND of a project that does not exist (pgx.ErrNoRows) for that project and
+	// for a project that no row holds. The checks before this one read no project, so the two get
+	// one answer whatever else the body holds, and the caller cannot tell them apart. It is refused
 	// here, so it is never answered with that project's issue, which
 	// respondWithExistingExternalIssue would also record a related-check outcome on. A key that is
 	// empty or not a project key is left to its 400 below. callerProject is empty for a credential

@@ -42,7 +42,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"DISPATCH_LEGION_STATUS_SCOPE on, legion-status or person lets a credential make the writes of a " +
 			"Legion issue that PATCH /api/v2/issues/{key} refuses to every other credential, but " +
 			"for the owning architect's status write: a broker-issued token whose session the daemon's own token " +
-			"published as the architect of an issue above writes done, backlog, icebox or triage. sign_in_required " +
+			"published as the architect of an issue above writes done, backlog, icebox or triage. A project " +
+			"controller's own broker token, whose account entry the broker's BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS " +
+			"marks, answers [\"issue-create\"]: with DISPATCH_ISSUE_CREATE_SCOPE on, it creates issues only in the " +
+			"one project it names. sign_in_required " +
 			"is true where Dispatch refuses " +
 			"every write of the credential with a 403 until a person signs in on its machine, which " +
 			"is a broker-issued token of a machine nobody has signed in on, and false for every other credential, " +

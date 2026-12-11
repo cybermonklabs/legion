@@ -16,11 +16,14 @@ var _ = declareRoute(routeDecl{
 		"<repository>/<workflow path>@<ref> for a workflow, or the Google account's address. Other " +
 		"credentials get null. Builds before sign_in_required omit that field. If the CLI " +
 		"cannot read origins or the response omits it, the CLI recognizes links only at its configured " +
-		"address. A browser session returns [\"person\", \"approve\", \"p0\"]. A personal token returns its stored " +
-		"scopes. A confirmed box sign-in returns [\"person\", \"approve\"], in that order. An ordinary broker " +
-		"token acting for a person without approve returns [\"person\"]. A Dispatch sign-in token returns the " +
-		"scopes its person approved, in sorted order. The possible arrays are [\"p0\", \"person\"], [\"person\"], " +
-		"[\"p0\"], and []. The shared token and a service-account token return []. Every other broker-issued " +
+		"address. A browser session returns [\"person\", \"approve\", \"p0\", \"issue-create\"]. A personal token " +
+		"returns its stored scopes. A confirmed box sign-in returns [\"person\", \"approve\"], in that order. An " +
+		"ordinary broker token acting for a person without approve returns [\"person\"]. A Dispatch sign-in token " +
+		"returns the scopes its person approved, in sorted order. The possible arrays are [\"p0\", \"person\"], " +
+		"[\"person\"], [\"p0\"], and []. A Legion daemon's own broker token returns [\"legion-status\"]. A project " +
+		"controller's own broker token, whose account entry the broker's BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS " +
+		"marks, returns [\"issue-create\"]: with DISPATCH_ISSUE_CREATE_SCOPE on, it creates issues only in the one " +
+		"project it names. The shared token and a service-account token return []. Every other broker-issued " +
 		"token that this route accepts returns [], except that a read-only token adds read. " +
 		"The route refuses an approve-only token with 403 APPROVE_ONLY_TOKEN. The `dispatch` client reads " +
 		"the list of server origins from this route. Of a read-only token that carries a cut, a route that " +

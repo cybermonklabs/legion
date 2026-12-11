@@ -160,11 +160,8 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 	}
 }
 
-// TestNewRefusesInvalidIssueCreateEntries verifies that kubernetes.New directly refuses any
-// AccountEntry marked IssueCreate that lacks a project, carries a job list, fixes a session
-// (including a daemon's fixed session), or names a namespace's default account. An entry that
-// names a project and no person is refused whether or not it is marked
-// (TestNewSetRefusesAnEntryItCannotServe).
+// TestNewRefusesInvalidIssueCreateEntries holds no row for an entry that names a project and no
+// person: TestNewSetRefusesAnEntryItCannotServe refuses that entry whether or not it is marked.
 func TestNewRefusesInvalidIssueCreateEntries(t *testing.T) {
 	controller := kubernetes.AccountEntry{Account: controllerAccount, Project: project, Person: person, IssueCreate: true}
 	for _, tc := range []struct {
@@ -282,10 +279,6 @@ func TestPodAnswersTheListedAccount(t *testing.T) {
 	}
 }
 
-// TestPodPropagatesIssueCreateWithDynamicSessions verifies that a marked controller account entry
-// sets exchange.Claims.IssueCreate while preserving dynamic session resolution and pod Instance
-// binding across resume and fresh-session replacement, and never grants LegionStatus or lets a
-// caller claim a daemon session.
 func TestPodPropagatesIssueCreateWithDynamicSessions(t *testing.T) {
 	controllerPrincipal := kubernetes.Principal(controllerAccount)
 	p, err := kubernetes.New(kubernetes.Config{
@@ -298,7 +291,6 @@ func TestPodPropagatesIssueCreateWithDynamicSessions(t *testing.T) {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
 
-	// Resume across two pods under one session, then fresh-session replacement on a third pod.
 	for _, step := range []struct {
 		name, uid, session string
 	}{
@@ -326,7 +318,6 @@ func TestPodPropagatesIssueCreateWithDynamicSessions(t *testing.T) {
 		})
 	}
 
-	// Dynamic session rules remain enforced: empty session and daemon sessions are refused.
 	if _, err := decide(p, podToken(controllerAccount, podUID), "", nil); !errors.Is(err, exchange.ErrSessionRequired) {
 		t.Errorf("decide with empty session = %v, want ErrSessionRequired", err)
 	}
@@ -337,7 +328,6 @@ func TestPodPropagatesIssueCreateWithDynamicSessions(t *testing.T) {
 		t.Errorf("Registration with daemon session = %v, want ErrSessionInvalid", err)
 	}
 
-	// Unmarked account for the same project gets IssueCreate == false.
 	got, err := decide(p, podToken(workerAccount, podUID), "ses_worker_1", nil)
 	if err != nil {
 		t.Fatalf("decide(unmarked worker): %v", err)

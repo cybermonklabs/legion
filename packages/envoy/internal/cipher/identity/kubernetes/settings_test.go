@@ -326,12 +326,6 @@ func TestMentionsSaysWhatEachEntryGivesTheAccount(t *testing.T) {
 	}
 }
 
-// TestLoadMarksIssueCreateAccounts pins BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS: whitespace-separated
-// Kubernetes service account subjects mark matching BROKER_EXCHANGE_ACCOUNTS entries with
-// IssueCreate = true without changing BROKER_EXCHANGE_ACCOUNTS entry syntax, leaving unmarked
-// entries untouched. It refuses missing exchange audience, malformed or default service accounts,
-// duplicates, accounts not in BROKER_EXCHANGE_ACCOUNTS (unlisted, read-only, or job accounts), and
-// matching BROKER_EXCHANGE_ACCOUNTS entries that lack a project, lack a person, or fix a session.
 func TestLoadMarksIssueCreateAccounts(t *testing.T) {
 	const (
 		controllerA = "system:serviceaccount:example-ns:example-controller-a"
@@ -360,7 +354,6 @@ func TestLoadMarksIssueCreateAccounts(t *testing.T) {
 		return e
 	}
 
-	// Unset and whitespace-only leave every account unmarked.
 	for _, raw := range []string{"", " \n\t "} {
 		e := base()
 		e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = raw
@@ -375,7 +368,6 @@ func TestLoadMarksIssueCreateAccounts(t *testing.T) {
 		}
 	}
 
-	// Valid marking: marks only the listed controller accounts, leaving workers and other entries unmarked.
 	e := base()
 	e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = " " + controllerA + "\n\t" + controllerB + " "
 	c, err := kubernetes.LoadConfig(getenv(e))

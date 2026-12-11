@@ -23,19 +23,18 @@ func refuseIssueCreateWithoutScope(on bool, writer issueWriter, project string) 
 	if !on || writer.credential.Holds(model.ScopePerson) {
 		return nil
 	}
-	if writer.credential.Holds(model.ScopeIssueCreate) {
-		if writer.callerProject == "" || writer.callerProject == project {
-			return nil
-		}
-		refusal := missingScopeError(model.ScopeIssueCreate,
-			"this credential's "+model.ScopeIssueCreate+" scope is bound to project "+writer.callerProject+
-				" and cannot create issues in another project")
-		refusal.code = apicode.IssueCreateScopeRequired
-		return refusal
+	var message string
+	switch {
+	case !writer.credential.Holds(model.ScopeIssueCreate):
+		message = "issue creation needs a credential that holds the " + model.ScopePerson +
+			" scope or the " + model.ScopeIssueCreate + " scope, and this request's holds neither"
+	case writer.callerProject != "" && writer.callerProject != project:
+		message = "this credential's " + model.ScopeIssueCreate + " scope is bound to project " +
+			writer.callerProject + " and cannot create issues in another project"
+	default:
+		return nil
 	}
-	refusal := missingScopeError(model.ScopeIssueCreate,
-		"issue creation needs a credential that holds the "+model.ScopePerson+
-			" scope or the "+model.ScopeIssueCreate+" scope, and this request's holds neither")
+	refusal := missingScopeError(model.ScopeIssueCreate, message)
 	refusal.code = apicode.IssueCreateScopeRequired
 	return refusal
 }

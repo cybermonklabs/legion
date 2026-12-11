@@ -217,13 +217,6 @@ func TestIssueCreateReaderDoesNotEnableTokenMintOrEdit(t *testing.T) {
 	}
 }
 
-// TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject verifies that under
-// DISPATCH_ISSUE_CREATE_SCOPE=on, a project-scoped broker token holding issue-create creates issues
-// only in its exact named project (never in another public project, even though CredentialCovers
-// covers public projects), preserves its actual dynamic session and act.scopes=["issue-create"],
-// cannot mint personal tokens or set P0 without P0 authority, and that unmarked issue-pod tokens,
-// shared public-session named tokens (even if spoofed), and combined legion-status+issue-create
-// tokens cannot create issues, while personal issue-create-only tokens still create in any project.
 func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.T) {
 	t.Parallel()
 	const (
@@ -263,7 +256,6 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 	spoofedBothAnswer.Scope = ciphertoken.ScopeLegionStatus + " " + ciphertoken.ScopeIssueCreate
 	rig.broker.Says(spoofedBothToken, spoofedBothAnswer)
 
-	// whoami reports project A and ["issue-create"] alone for Controller A.
 	t.Run("controller A whoami reports project and issue-create scope alone", func(t *testing.T) {
 		response := rig.serve(ctrlA.presenting(t, http.MethodGet, "/api/v1/whoami", ctrlAToken1, nil))
 		if response.Code != http.StatusOK {
@@ -281,8 +273,6 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		}
 	})
 
-	// Controller A creates in A (v1 & v2) across initial and replacement dynamic sessions, with
-	// actor proven as that actual session and act.scopes == ["issue-create"].
 	serial := 0
 	for _, sess := range []struct{ name, token, id string }{
 		{"initial session", ctrlAToken1, "ses_ctrl_a_1"},
@@ -312,7 +302,8 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		}
 	}
 
-	// Controller A is refused in public project B (v1 & v2, native & external import), zero writes.
+	// access.CredentialCovers lets a token that names one project write in every public project,
+	// so these refusals come from the issue-create check's exact project comparison alone.
 	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
 		for _, external := range []bool{false, true} {
 			t.Run(fmt.Sprintf("controller A refused in public project B %s external=%t", path, external), func(t *testing.T) {
@@ -330,7 +321,6 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		}
 	}
 
-	// Controller B creates in B (v1 & v2) and is refused in A (v1 & v2, zero writes).
 	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
 		t.Run("controller B creates in B "+path, func(t *testing.T) {
 			serial++
@@ -351,7 +341,6 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		})
 	}
 
-	// Unmarked issue-pod account for A is refused in both A and B (v1 & v2, zero writes).
 	for _, target := range []string{projectA, projectB} {
 		for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
 			t.Run("unmarked issue pod refused in "+target+" "+path, func(t *testing.T) {
@@ -365,8 +354,6 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		}
 	}
 
-	// Controller A cannot mint personal tokens (403 OAUTH_SCOPE_REQUIRED) and cannot set P0 without
-	// P0 scope or controller binding.
 	t.Run("controller A cannot mint personal tokens", func(t *testing.T) {
 		before := listedTokenScopes(t, rig.handler)
 		for _, path := range []string{"/api/v1/me/agent-tokens", "/api/v2/me/agent-tokens"} {
@@ -388,7 +375,7 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		}
 	})
 
-	// Personal issue-create-only token (callerProject == "") still creates in both A and B.
+	// A personal token names no project, so no project binds its issue-create.
 	personalCreator := personalTokenHolding(t, rig.database, model.ScopeIssueCreate)
 	for _, target := range []string{projectA, projectB} {
 		for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
@@ -405,7 +392,6 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		}
 	}
 
-	// Shared public-session named token (Projects: nil) gets no issue-create scope even if spoofed.
 	t.Run("shared public-session named token gets no issue-create even if spoofed", func(t *testing.T) {
 		whoamiResp := rig.serve(sharedPublic.presenting(t, http.MethodGet, "/api/v1/whoami", sharedPublicToken, nil))
 		if whoamiResp.Code != http.StatusOK {
@@ -424,7 +410,6 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		}
 	})
 
-	// LegionStatus and IssueCreate are never combined on a broker token.
 	t.Run("legion-status and issue-create are never combined", func(t *testing.T) {
 		whoamiResp := rig.serve(spoofedBoth.presenting(t, http.MethodGet, "/api/v1/whoami", spoofedBothToken, nil))
 		if whoamiResp.Code != http.StatusOK {

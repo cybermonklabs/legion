@@ -1434,10 +1434,6 @@ func TestLiveUntilSpendsNoAddressBucket(t *testing.T) {
 	}
 }
 
-// TestNamedTokenIssueCreateScope verifies that a named token carrying ScopeIssueCreate sets
-// Caller.IssueCreate (and without it leaves IssueCreate false), that callerOf scans every scope
-// word without early returns, and that read-narrowed, personless, public-job, results and approve
-// tokens carrying ScopeIssueCreate are refused with ErrNotASession.
 func TestNamedTokenIssueCreateScope(t *testing.T) {
 	rig := newRig(t, func(o *ciphertoken.Options) {
 		o.ServesReadOnly = true

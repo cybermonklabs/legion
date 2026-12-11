@@ -164,7 +164,7 @@ func TestTheBinaryRevokesAMachineLoginsAccessTokenAndLeavesItsLogin(t *testing.T
 	}, "")
 	renewed, _ := body["access_token"].(string)
 	if status != http.StatusOK || renewed == "" {
-		t.Fatalf("the machine login refreshes after one of its access tokens was ended = %d %v, want 200 with an access token: ending an access token ends that token, not the login behind it", status, body)
+		t.Fatalf("the machine login refreshes after one of its access tokens was ended = %d with an access token %t, want 200 with an access token: ending an access token ends that token, not the login behind it", status, renewed != "")
 	}
 	live.requireActive(t, renewed, dispatchToken, true, "the login is still live, so its refresh mints a token that is")
 	live.requireActive(t, access, dispatchToken, false, "the refresh does not bring an ended token back")
@@ -199,17 +199,17 @@ func (l *liveBroker) machineLoginAs(t *testing.T, key *ecdsa.PrivateKey, bearer,
 	deviceCode, _ := body["device_code"].(string)
 	userCode, _ := body["user_code"].(string)
 	if status != http.StatusOK || deviceCode == "" || userCode == "" {
-		t.Fatalf("the machine login's device authorization = %d %v, want 200 with a device code and a user code", status, body)
+		t.Fatalf("the machine login's device authorization = %d with a device code %t and a user code %t, want 200 with both", status, deviceCode != "", userCode != "")
 	}
 	status, body = l.postJSON(t, "/v1/machine-logins/lookup", map[string]any{"code": userCode}, bearer)
 	recordID, _ := body["record_id"].(string)
 	if status != http.StatusOK || recordID == "" {
-		t.Fatalf("looking the machine login up by its code = %d %v, want 200 with a record id", status, body)
+		t.Fatalf("looking the machine login up by its code = %d with a record id %t, want 200 with a record id", status, recordID != "")
 	}
-	status, body = l.postJSON(t, "/v1/credential-requests/"+recordID+"/approve",
+	status, _ = l.postJSON(t, "/v1/credential-requests/"+recordID+"/approve",
 		map[string]any{"approver": who, "code": userCode}, bearer)
 	if status != http.StatusOK {
-		t.Fatalf("%s approves their own machine login = %d %v, want 200", who, status, body)
+		t.Fatalf("%s approves their own machine login = %d, want 200", who, status)
 	}
 	status, body = l.post(t, l.dpop, "/v1/oauth/token", url.Values{
 		"grant_type": {deviceCodeGrantType}, "device_code": {deviceCode}, "client_id": {oauthwire.ClientID},
@@ -217,7 +217,7 @@ func (l *liveBroker) machineLoginAs(t *testing.T, key *ecdsa.PrivateKey, bearer,
 	access, _ = body["access_token"].(string)
 	refresh, _ = body["refresh_token"].(string)
 	if status != http.StatusOK || access == "" || refresh == "" {
-		t.Fatalf("the approved machine polls its device code = %d %v, want 200 with an access token and a refresh token", status, body)
+		t.Fatalf("the approved machine polls its device code = %d with an access token %t and a refresh token %t, want 200 with both", status, access != "", refresh != "")
 	}
 	return access, refresh
 }
@@ -229,7 +229,7 @@ func (l *liveBroker) exchanged(t *testing.T, form url.Values) string {
 	status, body := l.exchange(t, form)
 	token, _ := body["access_token"].(string)
 	if status != http.StatusOK || token == "" {
-		t.Fatalf("the exchange = %d %v, want 200 with an access token", status, body)
+		t.Fatalf("the exchange = %d with an access token %t, want 200 with an access token", status, token != "")
 	}
 	return token
 }
@@ -253,7 +253,7 @@ func (l *liveBroker) revoke(t *testing.T, token, clientID, hint, bearer string) 
 	var body map[string]any
 	if len(bytes.TrimSpace(answer)) > 0 {
 		if err := json.Unmarshal(answer, &body); err != nil {
-			t.Fatalf("POST %s answered %d %s, which is neither empty nor JSON: %v", revokePath, status, answer, err)
+			t.Fatalf("POST %s answered %d %s, which is neither empty nor JSON: %v", revokePath, status, shownBody(answer), err)
 		}
 	}
 	return status, body, answer

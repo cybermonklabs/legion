@@ -826,7 +826,9 @@ type Introspection struct {
 	// exchanged token holds ScopeRead when a read entry minted it or its trade asked for it, and
 	// then ScopePerson beside it ("read person") for a ProjectScopeReadPerson token that names
 	// its person; ScopeResults when a result entry minted it; ScopeLegionStatus when a Legion
-	// daemon's own entry minted it and its trade did not ask for ScopeRead. A
+	// daemon's own entry minted it and its trade did not ask for ScopeRead; ScopeIssueCreate when
+	// an account entry BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks minted it, a project
+	// controller's own, and its trade did not ask for ScopeRead. A
 	// ProjectScopeConsented token holds the ConsentableScopes its person approved, sorted, none or
 	// more. The token the broker mints for a person's approve grant holds ScopeApprove alone.
 	// A confirmed box sign-in's ordinary exchange holds "person approve".

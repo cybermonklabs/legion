@@ -1,11 +1,9 @@
 --- a/packages/envoy/internal/dispatch/api/issue_create_scope.go
 +++ b/packages/envoy/internal/dispatch/api/issue_create_scope.go
-@@ -11,7 +11,7 @@
- )
+@@ -21,5 +21,5 @@
  
  func refuseIssueCreateWithoutScope(on bool, writer issueWriter, project string) error {
 -	if !on || writer.credential.Holds(model.ScopePerson) {
 +	if !on || writer.actor.Kind == "user" || (writer.actor.Owner != nil && *writer.actor.Owner != "") {
  		return nil
  	}
- 	if writer.credential.Holds(model.ScopeIssueCreate) {

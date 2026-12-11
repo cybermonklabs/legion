@@ -1850,12 +1850,6 @@ func TestAPodsEntryNamingAPrivateProjectIsHeldToItsPerson(t *testing.T) {
 	}
 }
 
-// TestTheBinaryGrantsIssueCreateToMarkedControllerAcrossDynamicSessions is the live end-to-end
-// proof of BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS on the compiled cipherd binary: a marked project
-// controller service account keeps dynamic session names across initial launch, resume on a second
-// pod, and fresh-session replacement on a third pod, introspecting with scope issue-create and its
-// single named project; read narrowing drops issue-create; and an unmarked issue-pod account for
-// the same project receives no issue-create scope.
 func TestTheBinaryGrantsIssueCreateToMarkedControllerAcrossDynamicSessions(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1899,7 +1893,6 @@ func TestTheBinaryGrantsIssueCreateToMarkedControllerAcrossDynamicSessions(t *te
 		return exchangeForm(mintPodToken(t, cluster, clusterKey, account, exchangeAudience, uid), session)
 	}
 
-	// Dynamic controller sessions: initial launch, resume on a second pod, and fresh-session replacement.
 	for _, step := range []struct {
 		name, uid, session string
 	}{
@@ -1918,7 +1911,6 @@ func TestTheBinaryGrantsIssueCreateToMarkedControllerAcrossDynamicSessions(t *te
 		})
 	}
 
-	// Read narrowing drops issue-create.
 	t.Run("read narrowing drops issue-create", func(t *testing.T) {
 		register(t, controllerAccount, "pod-uid-ctrl-3", replacementSess)
 		answer := live.introspected(t, live.exchanged(t, with(trade(t, controllerAccount, "pod-uid-ctrl-3", replacementSess), "scope", oauthwire.ScopeRead)), apiToken)
@@ -1929,7 +1921,6 @@ func TestTheBinaryGrantsIssueCreateToMarkedControllerAcrossDynamicSessions(t *te
 		}
 	})
 
-	// Unmarked issue-pod account for the same project gets no issue-create scope.
 	t.Run("unmarked issue-pod account receives no issue-create scope", func(t *testing.T) {
 		register(t, podAccount, "pod-uid-worker-1", workerSession)
 		answer := live.introspected(t, live.exchanged(t, trade(t, podAccount, "pod-uid-worker-1", workerSession)), apiToken)
@@ -2171,7 +2162,7 @@ func (l *liveBroker) sendWithHeader(t *testing.T, client *http.Client, call brok
 	if after := response.Header.Get("Retry-After"); after != "" {
 		status += " (Retry-After: " + after + ")"
 	}
-	t.Logf("> %s %s %s\n< %s %s", call.method, call.path, call.shown, status, shownAnswer(answer))
+	t.Logf("> %s %s %s\n< %s %s", call.method, call.path, call.shown, status, shownBody(answer))
 	return response.StatusCode, response.Header, answer
 }
 
@@ -2186,7 +2177,7 @@ func (l *liveBroker) post(t *testing.T, client *http.Client, path string, form u
 	status, answer := l.send(t, client, call)
 	var body map[string]any
 	if err := json.Unmarshal(answer, &body); err != nil {
-		t.Fatalf("POST %s answered %d %s, which is not JSON: %v", path, status, answer, err)
+		t.Fatalf("POST %s answered %d %s, which is not JSON: %v", path, status, shownBody(answer), err)
 	}
 	return status, body
 }
@@ -2212,7 +2203,7 @@ func (l *liveBroker) postJSON(t *testing.T, path string, fields map[string]any, 
 	status, answer := l.send(t, l.plain, call)
 	var body map[string]any
 	if err := json.Unmarshal(answer, &body); err != nil {
-		t.Fatalf("POST %s answered %d %s, which is not JSON: %v", path, status, answer, err)
+		t.Fatalf("POST %s answered %d %s, which is not JSON: %v", path, status, shownBody(answer), err)
 	}
 	return status, body
 }
@@ -2225,26 +2216,25 @@ func jsonCall(t *testing.T, path string, fields map[string]any, bearer string) b
 	if err != nil {
 		t.Fatal(err)
 	}
-	shown := map[string]any{}
-	for name, value := range fields {
-		if credentialFields[name] || name == "pod_token" {
-			shown[name] = "<" + name + ">"
-			continue
-		}
-		shown[name] = value
-	}
 	return brokerCall{
 		method: http.MethodPost, path: path, contentType: "application/json",
-		body: string(encoded), bearer: bearer, shown: fmt.Sprint(shown),
+		body: string(encoded), bearer: bearer, shown: shownBody(encoded),
 	}
 }
 
 // formContentType is what an OAuth request's form body is sent as (RFC 6749 Section 3.2).
 const formContentType = "application/x-www-form-urlencoded"
 
-// credentialFields are the request fields whose value is a credential; the transcript names those
-// and shows every other field in full, since a refusal's own sentence is the evidence.
-var credentialFields = map[string]bool{"subject_token": true, "actor_token": true, "token": true, "client_secret": true}
+// credentialFields are the fields whose value is a credential, in a request or an answer and at
+// any depth: the transcript names each of those and shows every other field in full, since a
+// refusal's own sentence is the evidence. code is a machine login's user code in a request and an
+// approve request's code in a token answer; the one code shownValue shows is a refusal's.
+var credentialFields = map[string]bool{
+	"subject_token": true, "actor_token": true, "token": true, "pod_token": true,
+	"access_token": true, "refresh_token": true, "id_token": true,
+	"device_code": true, "user_code": true, "code": true, "code_verifier": true,
+	"client_secret": true, "client_assertion": true, "assertion": true, "proxy_password": true,
+}
 
 // shownForm is a request's form as the transcript shows it.
 func shownForm(form url.Values) string {
@@ -2259,18 +2249,104 @@ func shownForm(form url.Values) string {
 	return shown.Encode()
 }
 
-// shownAnswer is the broker's answer as the transcript shows it: what it sent, with the access
-// token a token answer carries named rather than repeated. An answer that is not a JSON object —
-// a revocation's empty body, or a refusal in some other form — is shown as it came, since it
-// carries no token to name.
-func shownAnswer(answer []byte) string {
-	shown := strings.TrimSpace(string(answer))
-	var body map[string]any
-	if err := json.Unmarshal(answer, &body); err != nil {
+// shownBody is a JSON request body or a broker answer as the transcript shows it: the one JSON
+// object or array it holds, with every credential in it named rather than repeated (shownValue).
+// Any other body is shown as its length alone, saying whether it was empty: a body the transcript
+// cannot read field by field, one that is not JSON, holds a bare JSON value or more than one, or
+// was cut short at the read's limit, may carry a credential anywhere in it.
+func shownBody(body []byte) string {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	var value any
+	if decoder.Decode(&value) == nil && decoder.Decode(new(any)) == io.EOF {
+		switch value.(type) {
+		case map[string]any, []any:
+			var shown strings.Builder
+			encoder := json.NewEncoder(&shown)
+			encoder.SetEscapeHTML(false)
+			if encoder.Encode(shownValue(value, true)) == nil {
+				return strings.TrimSuffix(shown.String(), "\n")
+			}
+		}
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return fmt.Sprintf("(an empty body of %d bytes)", len(body))
+	}
+	return fmt.Sprintf("(a body of %d bytes that is not one JSON object or array)", len(body))
+}
+
+// shownValue is value, decoded from JSON, with the value of each field credentialFields names
+// replaced by that field's name in angle brackets, at every depth. It shows one code: a top-level
+// code beside a top-level error (top), the refusal code of both of the broker's refusal shapes,
+// {"code", "error"} and the OAuth {"error", "error_description", "code"}.
+func shownValue(value any, top bool) any {
+	switch value := value.(type) {
+	case map[string]any:
+		_, refusal := value["error"]
+		shown := make(map[string]any, len(value))
+		for name, field := range value {
+			if credentialFields[name] && !(top && refusal && name == "code") {
+				shown[name] = "<" + name + ">"
+				continue
+			}
+			shown[name] = shownValue(field, false)
+		}
+		return shown
+	case []any:
+		shown := make([]any, len(value))
+		for i, item := range value {
+			shown[i] = shownValue(item, false)
+		}
 		return shown
 	}
-	if token, _ := body["access_token"].(string); token != "" {
-		shown = strings.ReplaceAll(shown, token, "<access_token>")
+	return value
+}
+
+// TestTheTranscriptShowsNoCredential plants a value in every credential field of a form, a JSON
+// body and an answer that nests them, and in bodies the transcript cannot read field by field, and
+// requires the transcript to show none of them. Control: a refusal's code is no credential, and
+// the transcript keeps it.
+func TestTheTranscriptShowsNoCredential(t *testing.T) {
+	t.Parallel()
+	planted := func(name string) string { return "planted-" + name + "-value" }
+	form, fields := url.Values{}, map[string]any{}
+	for name := range credentialFields {
+		form.Set(name, planted(name))
+		fields[name] = planted(name)
 	}
-	return shown
+	flat, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nested, err := json.Marshal(map[string]any{
+		"token_type":      "DPoP",
+		"approve_request": map[string]any{"state": oauthwire.ApproveRequestPending, "code": planted("code")},
+		"grants":          []any{map[string]any{"refresh_token": planted("refresh_token")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, shown string }{
+		{"a form holding every credential field", shownForm(form)},
+		{"a JSON body holding every credential field", shownBody(flat)},
+		{"an answer holding credentials below its top level", shownBody(nested)},
+		{"a body that is not JSON", shownBody([]byte("device_code=" + planted("device_code")))},
+		{"a body cut short", shownBody(flat[:len(flat)-1])},
+		{"a body holding two JSON objects", shownBody(append(slices.Clip(flat), flat...))},
+		{"a body holding a bare JSON string", shownBody([]byte(strconv.Quote(planted("token"))))},
+	} {
+		var shown []string
+		for name := range credentialFields {
+			if strings.Contains(c.shown, planted(name)) {
+				shown = append(shown, name)
+			}
+		}
+		slices.Sort(shown)
+		if len(shown) != 0 {
+			t.Errorf("the transcript of %s shows the planted value of %v", c.name, shown)
+		}
+	}
+	if shown := shownBody([]byte(`{"error":"invalid_grant","code":"EXAMPLE_REFUSAL"}`)); !strings.Contains(shown, "EXAMPLE_REFUSAL") {
+		t.Errorf("the transcript of a refusal = %s, want its code shown", shown)
+	}
 }
