@@ -3,7 +3,9 @@ package advisorystore
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -357,5 +359,76 @@ func TestATrackedScalarTryRecordsItsGrantedHold(t *testing.T) {
 				t.Errorf("the recorder took %v, want the granted take of %s", takes, BuildAnnounce.Name)
 			}
 		})
+	}
+}
+
+// delayOneBatchRead delays one response on a real Postgres connection. Armed after Connect, its
+// next response is the descriptions of a cold batch's statements, before those statements run.
+type delayOneBatchRead struct {
+	net.Conn
+	armed   atomic.Bool
+	delayed atomic.Bool
+	delay   time.Duration
+}
+
+func (c *delayOneBatchRead) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 && c.armed.CompareAndSwap(true, false) {
+		time.Sleep(c.delay)
+		c.delayed.Store(true)
+	}
+	return n, err
+}
+
+// Preparing a cold batch happens before the server takes its locks. That round trip must not
+// enter a take's hold timer, even though pgx calls TraceBatchStart before it prepares statements.
+func TestABatchedHoldExcludesItsPreparationRoundTrip(t *testing.T) {
+	// Not parallel: it installs the process's lock timers and measures an injected network delay.
+	pool := testPool(t, false)
+	r := instrumented(t, pool)
+	config := pool.Config().ConnConfig.Copy()
+	config.DefaultQueryExecMode = pgx.QueryExecModeCacheStatement
+	config.StatementCacheCapacity = 64
+	dial := config.DialFunc
+	var wire *delayOneBatchRead
+	const delay = 400 * time.Millisecond
+	config.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		wire = &delayOneBatchRead{Conn: conn, delay: delay}
+		return wire, nil
+	}
+	conn, err := pgx.ConnectConfig(r.ctx, config)
+	must(t, err)
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	send := func() (held, serverSpan time.Duration) {
+		t.Helper()
+		_, before := r.samples(&IssueRank, holdMetric)
+		var from, to time.Time
+		batch := &pgx.Batch{}
+		batch.Queue(`begin`)
+		var locks Batch
+		locks.Queue(batch, LockIssueRank("PREPARATION"))
+		batch.Queue(`select clock_timestamp()`).QueryRow(func(row pgx.Row) error { return row.Scan(&from) })
+		batch.Queue(`select pg_sleep(0.02)`)
+		batch.Queue(`select clock_timestamp()`).QueryRow(func(row pgx.Row) error { return row.Scan(&to) })
+		batch.Queue(`commit`)
+		must(t, locks.Send(r.ctx, conn, batch).Close())
+		_, after := r.samples(&IssueRank, holdMetric)
+		return time.Duration((after - before) * float64(time.Second)), to.Sub(from)
+	}
+	wire.armed.Store(true)
+	cold, coldServer := send()
+	if !wire.delayed.Load() {
+		t.Fatal("the cold batch read no response through the delayed connection")
+	}
+	warm, warmServer := send()
+	t.Logf("description-response delay %v; cold hold %v, server span %v; warm hold %v, server span %v",
+		delay, cold, coldServer, warm, warmServer)
+	if cold-warm >= delay/2 {
+		t.Errorf("the cold batch's hold includes its preparation round trip: cold %v, warm %v, injected delay %v",
+			cold, warm, delay)
 	}
 }
