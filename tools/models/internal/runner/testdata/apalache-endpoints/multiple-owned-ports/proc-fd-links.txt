@@ -1,0 +1,5 @@
+0 -> pipe:[2892366]
+1 -> pipe:[2892367]
+2 -> /work/r/cases/multiple-owned-ports/owned-stderr.log
+3 -> socket:[2895351]
+4 -> socket:[2895352]

@@ -332,7 +332,7 @@ resources:
     type: aws:iam:Role
     properties:
       name: ${unpublished.readerRole}
-      maxSessionDuration: 3600
+      maxSessionDuration: 4560
       assumeRolePolicy:
         fn::toJSON:
           Version: "2012-10-17"

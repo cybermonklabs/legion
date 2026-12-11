@@ -842,18 +842,21 @@ func TestAParentWhosePullRequestMergedIntoAnotherIssuesBranchWaitsInAwaitingChil
 // (mergedChildren). A child whose pull request merged into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase) has no merge of its own, so the held implementing of a
 // parent whose two children merged, one into main and one into another issue's branch, comes back
-// on a task that names the first alone. The control is the same two children both merged into
-// main, whose return names both, in the order the wait recorded them.
+// on a task that names the first and its pull request alone. The control is the same two children
+// both merged into main, whose return names both, each with its pull request, in the order the
+// wait recorded them.
 func TestAReturnFromChildrenNamesNoChildWhosePullRequestMergedIntoAnotherIssuesBranch(t *testing.T) {
 	t.Parallel()
 	const sibling = "LEGION-210"
 	for _, tc := range []struct {
 		name    string
 		stacked bool
-		named   string
+		// named is each name the task holds, in that order, and unnamed each name it holds none of.
+		named, unnamed []string
 	}{
-		{name: "one merged into main and one into another issue's branch", stacked: true, named: cwChild + " (pull request #43)"},
-		{name: "both merged into main", named: cwChild + " (pull request #43), " + sibling + " (pull request #44)"},
+		{name: "one merged into main and one into another issue's branch", stacked: true,
+			named: []string{cwChild, "sjawhar/legion#43"}, unnamed: []string{sibling, "sjawhar/legion#44"}},
+		{name: "both merged into main", named: []string{cwChild, "sjawhar/legion#43", sibling, "sjawhar/legion#44"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -878,9 +881,9 @@ func TestAReturnFromChildrenNamesNoChildWhosePullRequestMergedIntoAnotherIssuesB
 			returnsFromChildren(t, pool, engine, cwParent)
 
 			starts := roleStartsOf(t, pool, cwParent, claim.RoleImplementer)
-			want := "These Dispatch children of " + cwParent + " merged during the wait: " + tc.named + "."
-			if len(starts) != 1 || !strings.Contains(starts[0].Task, want) {
-				t.Fatalf("the implementer's starts after the return = %+v, want one whose task says %q", starts, want)
+			if len(starts) != 1 || !namesInOrder(starts[0].Task, tc.named...) ||
+				slices.ContainsFunc(tc.unnamed, func(name string) bool { return strings.Contains(starts[0].Task, name) }) {
+				t.Fatalf("the implementer's starts after the return = %+v, want one whose task names %q in that order and none of %q", starts, tc.named, tc.unnamed)
 			}
 		})
 	}

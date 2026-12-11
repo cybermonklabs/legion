@@ -20,6 +20,13 @@
         }
       ]
     },
+    "asked_of": {
+      "description": "A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "kind": {
       "type": "string"
     },

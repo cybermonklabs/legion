@@ -759,6 +759,11 @@ func readInline(markdown string, inline parser.Parser, context parser.Context, b
 type BlockReadBack struct {
 	Read  error
 	Shape error
+	// Block is what a block holding a list or a table (holdsDerived) reads back as on its own,
+	// which SettleDerived reads, nil where Read is not nil, where the markdown reads back as other
+	// blocks than the one block, and for every other block, so a cache of read-backs keeps no tree
+	// nothing reads.
+	Block *Node
 }
 
 // ReadBackBlock reads a document-level block's markdown back once and answers both verdicts
@@ -769,20 +774,47 @@ type BlockReadBack struct {
 // back wider wherever a span covers a cell. A block the renderer or the parser refuses has that
 // refusal as both verdicts: its markdown reads back as nothing to compare.
 func ReadBackBlock(block *Node) BlockReadBack {
-	doc := readAlone(block)
-	markdown, err := renderSpanless(doc)
+	doc, back, err := readBlockAlone(block)
 	if err != nil {
 		return BlockReadBack{Read: err, Shape: err}
 	}
-	back, err := ParseRendering(markdown)
-	if err != nil {
-		refusal := renderedNesting(block, err)
-		return BlockReadBack{Read: refusal, Shape: refusal}
+	var read BlockReadBack
+	if holdsDerived(block) {
+		read.Block = blockReadAlone(block, doc, back)
 	}
 	if reason := readDifference(doc, back, shapeOnly); reason != "" {
-		return BlockReadBack{Shape: readsBackAs(reason)}
+		read.Shape = readsBackAs(reason)
 	}
-	return BlockReadBack{}
+	return read
+}
+
+// readBlockAlone is block's markdown read back on its own: the document it is read in (readAlone),
+// written spanless, and what that markdown reads back as (ParseRendering). err is the renderer's
+// refusal, or the parser's, a refusal of blocks nested past the bound told by how many blocks
+// block nests (renderedNesting).
+func readBlockAlone(block *Node) (alone, back *Node, err error) {
+	alone = readAlone(block)
+	markdown, err := renderSpanless(alone)
+	if err != nil {
+		return alone, nil, err
+	}
+	if back, err = ParseRendering(markdown); err != nil {
+		return alone, nil, renderedNesting(block, err)
+	}
+	return alone, back, nil
+}
+
+// blockReadAlone is block as back, what alone (readAlone of block) reads back as, holds it: the
+// block read back in block's place, nil where back holds another number of blocks than alone or
+// another kind of block there.
+func blockReadAlone(block, alone, back *Node) *Node {
+	if len(back.Children) != len(alone.Children) {
+		return nil
+	}
+	if read := back.Children[len(back.Children)-1]; read.Type == block.Type {
+		return read
+	}
+	return nil
 }
 
 type readsBackAs string
@@ -1561,13 +1593,16 @@ func joinTexts(nodes []*Node) []*Node {
 	out := nodes[:0]
 	for index := 0; index < len(nodes); {
 		node, end := nodes[index], index+1
+		size := len(node.Text)
 		if node.Type == "text" {
 			for end < len(nodes) && nodes[end].Type == "text" && marksEqual(nodes[end].Marks, node.Marks) {
+				size += len(nodes[end].Text)
 				end++
 			}
 		}
 		if end > index+1 {
 			var text strings.Builder
+			text.Grow(size)
 			for _, piece := range nodes[index:end] {
 				text.WriteString(piece.Text)
 			}
