@@ -72,29 +72,6 @@ export type EditorOptions = CreateProofEditorOptions & {
 };
 export type CreateEditor = (root: HTMLElement, options: EditorOptions) => Promise<EditorHandle>;
 
-/** The whole model a browser check reads on demand: serialized document text, with the model's
- *  selection beside it so a missing link can be distinguished from a held or empty selection. */
-export interface EditorModel {
-  readonly markdown: string;
-  readonly selection: { readonly from: number; readonly to: number; readonly empty: boolean };
-}
-
-declare global {
-  interface Window {
-    /** Reads a bound editor's model without changing its document or selection. */
-    __dispatchEditorModel?: (root: HTMLElement) => EditorModel | undefined;
-  }
-}
-
-const editorHandles = new WeakMap<HTMLElement, EditorHandle>();
-
-function readEditorModel(root: HTMLElement): EditorModel | undefined {
-  const handle = editorHandles.get(root);
-  if (handle === undefined || handle.view.isDestroyed) return undefined;
-  const { from, to, empty } = handle.view.state.selection;
-  return { markdown: handle.getMarkdown(), selection: { from, to, empty } };
-}
-
 // The editor library sits behind `import()` so the issue route ships none of it until a
 // document mounts; `importWhenOnline` holds the retry policy for a chunk that fails offline.
 // Every editor's mermaid blocks (the live document, a read-only one, a past version) draw through
@@ -140,8 +117,6 @@ export const createEditor: CreateEditor = async (root, options) => {
   }
   options.onConstructed?.(construction);
   const handle = await construction.bind();
-  editorHandles.set(handle.view.dom, handle);
-  window.__dispatchEditorModel = readEditorModel;
   window.__dispatchEditorHandles?.set(construction.view.dom, handle);
   return handle;
 };

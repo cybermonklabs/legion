@@ -7,6 +7,7 @@
 import { randomBytes } from "node:crypto";
 import type { Locator, Page, Route } from "@playwright/test";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import type {} from "../web/src/features/doc/editor";
 
 import { createProject, putProjectDefaultRepository } from "./api";
 import { editorDocument } from "./editor";
@@ -187,11 +188,21 @@ function snippetGate() {
   };
 }
 
+/** Installs on `page` the map each editor enters its handle in once bound, which `editorDocument`
+ *  reads: an init script, so the map stands before the page's own scripts on every document the
+ *  page loads. Call it before the page's first navigation. */
+async function installEditorHandles(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    window.__dispatchEditorHandles = new WeakMap();
+  });
+}
+
 // SLOW(>=2s): opens the live spec, an older version, the Inbox pane, a priority and the editor box.
 test("the five Proof editor mounts draw pinned snippets", async ({ browser, page }, testInfo) => {
   const pinned = await seedPlaces();
   const links = linksAt(pinned);
   const gate = snippetGate();
+  await installEditorHandles(page);
   await gate.attach(page);
   const visited: string[] = [];
   await visitBlockPlaces(
@@ -237,7 +248,13 @@ test("the five Proof editor mounts draw pinned snippets", async ({ browser, page
       );
       gate.shut();
     },
-    { preparePage: (outline) => gate.attach(outline) }
+    {
+      // The outline's page, which holds the new issue page's editor box.
+      preparePage: async (outline) => {
+        await installEditorHandles(outline);
+        await gate.attach(outline);
+      },
+    }
   );
   expect(visited).toEqual([
     SPEC_PLACE,

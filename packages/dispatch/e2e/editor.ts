@@ -11,7 +11,7 @@ import {
 import { createDecoder, readVarUint } from "lib0/decoding";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { Ask } from "../web/src/api/types";
-import type { EditorModel } from "../web/src/features/doc/editor";
+import type {} from "../web/src/features/doc/editor";
 
 import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";
 import { clickWithRendererDiagnosis, settledState } from "./settled";
@@ -21,24 +21,44 @@ export function documentEditor(page: Page): Locator {
   return page.getByRole("textbox", { name: "Document editor" });
 }
 
-/** Reads the whole editor model through its own Markdown serializer, without moving the caret or
- *  copying a selection, which the outline's editor can hold to one block. The adapter reports a
- *  model only once its handle has finished binding, so wait for that handle before sampling. */
+/** The whole model a browser check reads on demand: serialized document text, with the model's
+ *  selection beside it so a missing link can be told from a held or empty selection. */
+export interface EditorModel {
+  readonly markdown: string;
+  readonly selection: { readonly from: number; readonly to: number; readonly empty: boolean };
+}
+
+/** Reads the whole editor model through its own Markdown serializer, and its selection from the
+ *  editor's state, without moving the caret or copying a selection, which the outline's editor
+ *  can hold to one block. It reads the handle the editor enters in `__dispatchEditorHandles` once
+ *  it has finished binding, so it waits for that handle before sampling. The map is opt-in: the
+ *  spec installs it with `page.addInitScript` before the page navigates, and a page without it
+ *  fails here at once, since no handle can arrive there. */
 export async function editorDocument(scope: Locator): Promise<EditorModel> {
-  let model: EditorModel | undefined;
+  let read: EditorModel | "no map" | undefined;
   await expect
     .poll(async () => {
-      model = await scope.evaluate((element) => {
+      read = await scope.evaluate((element): EditorModel | "no map" | undefined => {
+        const handles = window.__dispatchEditorHandles;
+        if (handles === undefined) return "no map";
         const root = element.matches(".ProseMirror")
           ? element
-          : element.querySelector<HTMLElement>(".ProseMirror");
-        return root instanceof HTMLElement ? window.__dispatchEditorModel?.(root) : undefined;
+          : element.querySelector(".ProseMirror");
+        const handle = root === null ? undefined : handles.get(root);
+        if (handle === undefined || handle.view.isDestroyed) return undefined;
+        const { from, to, empty } = handle.view.state.selection;
+        return { markdown: handle.getMarkdown(), selection: { from, to, empty } };
       });
-      return model !== undefined;
+      return read !== undefined;
     }, "the editor's whole model is available")
     .toBe(true);
-  if (model === undefined) throw new Error("the editor's whole model is unavailable");
-  return model;
+  if (read === "no map") {
+    throw new Error(
+      "the page has no window.__dispatchEditorHandles: the spec must install it with page.addInitScript before the page loads"
+    );
+  }
+  if (read === undefined) throw new Error("the editor's whole model is unavailable");
+  return read;
 }
 
 /** Reads document text without non-editable chrome, such as a collaborator's cursor label. */
