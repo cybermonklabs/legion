@@ -31,7 +31,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -50,12 +52,13 @@ import (
 type stepRecordsRig struct {
 	liveProof
 	walkIssue
-	rt       *fake.Runtime
-	built    *built
-	dispatch *scratchDispatch
-	github   *stepRecordsGitHub
-	issues   []walkIssue
-	claims   map[claim.Token]*stepClaimant
+	githubRepository string
+	rt               *fake.Runtime
+	built            *built
+	dispatch         *scratchDispatch
+	github           *stepRecordsGitHub
+	issues           []walkIssue
+	claims           map[claim.Token]*stepClaimant
 	// reviews counts the reviews published, which numbers each.
 	reviews int
 	// waits names the claim of each agent's request that began its wait for the claim's machine
@@ -77,7 +80,8 @@ type stepRecordsRig struct {
 	readClock *switchClock
 	// readHook is the hook onRead set, which each boot's overrides.totalsRead calls. It is nil
 	// while none is set.
-	readHook atomic.Pointer[func(agents []claim.Token, reads workflow.FactReads)]
+	readHook    atomic.Pointer[func(agents []claim.Token, reads workflow.FactReads)]
+	signOffHook atomic.Pointer[func(ctx context.Context, issue string)]
 	// spawnHold is the hold holdSpawns arms, which each boot's fake runtime runs at the start of
 	// every Spawn (fake.Runtime.OnSpawn). It is nil while none is armed.
 	spawnHold atomic.Pointer[func(ctx context.Context) error]
@@ -165,6 +169,19 @@ func newStepRecordsRig(t *testing.T, issues int) *stepRecordsRig {
 // the first step of each walk. The walk's steps act on the first issue until on moves them.
 func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int) *stepRecordsRig {
 	t.Helper()
+	return newStepRecordsRigSeeded(t, proof, dispatch, issues, func(r *stepRecordsRig, created createdIssue, spec string) bool {
+		r.seed(created.Rank, created.LastSeq, spec)
+		return true
+	})
+}
+
+// newStepRecordsRigSeeded is newStepRecordsRigWith whose seed of each issue is seed, called with
+// the walk on that issue, the issue as Dispatch answered its last write and its approved spec id:
+// it records the issue in the store as the test needs it, and answers whether it recorded its
+// architect's claim a launch the boot relaunches (seedArchitect), whose architect the rig then
+// registers.
+func newStepRecordsRigSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, seed func(*stepRecordsRig, createdIssue, string) bool) *stepRecordsRig {
+	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
 	// project, so the run's project is a short one of its own.
 	proof.cfg.Project = "SR" + randomSuffix(t)[:6]
@@ -186,18 +203,22 @@ func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispa
 	r.cfg.DispatchURL = r.dispatch.base
 	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Step records"}, http.StatusCreated, nil)
 	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
+	launched := map[string]bool{}
 	for place := range issues {
 		created, spec := r.approvedIssue(walkTitles[place])
 		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &created)
 		r.issues = append(r.issues, walkIssue{key: created.Key, title: walkTitles[place], number: int(number) + 1 + place})
 		r.on(created.Key)
 		r.github.open("legion/"+r.key, r.number)
-		r.seed(created.Rank, created.LastSeq, spec)
+		launched[created.Key] = seed(r, created, spec)
 	}
 	r.boot()
 	// The architect's pane is met at the boot's relaunch, so it is a live session before any
 	// restart: a restarted daemon re-observes a claim it finds live and does not launch it again.
 	for _, issue := range r.issues {
+		if !launched[issue.key] {
+			continue
+		}
 		r.on(issue.key)
 		r.worker(claim.RoleArchitect)
 	}
@@ -287,6 +308,15 @@ func (r *stepRecordsRig) seed(rank string, seq int64, spec string) {
 	}); err != nil {
 		t.Fatalf("seed %s: %v", r.key, err)
 	}
+	r.seedArchitect()
+}
+
+// seedArchitect records the issue's lifecycle under the workflow and its architect's claim a
+// launch a previous daemon began and never recorded, which the boot relaunches.
+func (r *stepRecordsRig) seedArchitect() {
+	t := r.t
+	t.Helper()
+	ctx := context.Background()
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, r.key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", r.key, err)
 	}
@@ -340,6 +370,11 @@ func (r *stepRecordsRig) boot() {
 			(*hook)(agents, reads)
 		}
 	}
+	o.afterSignOffStatusWrite = func(ctx context.Context, issue string) {
+		if hook := r.signOffHook.Load(); hook != nil {
+			(*hook)(ctx, issue)
+		}
+	}
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
 	if r.clock != nil {
@@ -361,6 +396,18 @@ func (r *stepRecordsRig) onRead(f func(agents []claim.Token, reads workflow.Fact
 		return
 	}
 	r.readHook.Store(&f)
+}
+
+// onSignOffStatusWrite sets f as the hook after a sign-off's Dispatch status write lands and before
+// its fact applies (overrides.afterSignOffStatusWrite). Each boot installs the delegate before the
+// daemon starts. A nil f clears it. The route's goroutine waits for f to return before applying
+// the fact, so f must report failures without Fatal or Goexit.
+func (r *stepRecordsRig) onSignOffStatusWrite(f func(ctx context.Context, issue string)) {
+	if f == nil {
+		r.signOffHook.Store(nil)
+		return
+	}
+	r.signOffHook.Store(&f)
 }
 
 // holdSpawns holds each Spawn of the fake runtime from now on, once the runtime has recorded the
@@ -636,20 +683,24 @@ func (r *stepRecordsRig) publishReview(number int, state string) {
 
 // publishReviewBy is author submitting state on pull request number at head, the body naming the
 // review's number and ending with footer, as Envoy relays GitHub's review.
-func (r *stepRecordsRig) publishReviewBy(number int, head, state, author, footer string) {
+func (r *stepRecordsRig) publishReviewBy(number int, head, state, author, footer string) string {
 	t := r.t
 	t.Helper()
 	r.reviews++
+	repository := r.githubRepository
+	if repository == "" {
+		repository = liveRepo
+	}
 	payload, err := json.Marshal(map[string]string{
-		"action": "submitted", "kind": "review", "repo": liveRepo, "number": strconv.Itoa(number), "state": state,
+		"action": "submitted", "kind": "review", "repo": repository, "number": strconv.Itoa(number), "state": state,
 		"commit_id": head, "head_sha": head, "author": author, "body": "round " + strconv.Itoa(r.reviews) + footer,
 		"review_id": strconv.Itoa(number*10 + r.reviews), "submitted_at": time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d.review", r.subjectRepo(), number)
-	r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
+	subject := fmt.Sprintf("%s.pr.%d.review", intake.GitHubRepositoryPrefix(ghrepo.MustParse(repository)), number)
+	return r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
 }
 
 // accept is the tree architect answering and signing off the walk's issue (signOff), which moves it
@@ -784,34 +835,46 @@ func (r *stepRecordsRig) dispatchRequest(method, path string, body any, header, 
 	return r.send(request)
 }
 
-// personMoves is a person setting the walk's issue to status in Dispatch. Dispatch then relays the
-// event of that write, of type kind, which carries the issue's title. The daemon's consumer reads
-// it as it reads any issue event.
+// personMoves is a person setting the walk's issue to status in Dispatch, and the relay of the
+// event that write stores, of type kind, which carries the issue's title (relayIssueEvent).
 func (r *stepRecordsRig) personMoves(status, kind string) {
 	r.t.Helper()
 	var moved createdIssue
 	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{"status": status}, http.StatusOK, &moved)
-	r.relayIssueEvent(r.key, status, kind, r.title, nil, liveDispatchLabels(true), moved)
+	r.relayIssueEvent(r.key, status, kind, moved)
 }
 
-// relayIssueEvent is the event of type kind Dispatch relays for a person's write of status on key,
-// as Dispatch answered that write (moved), carrying the issue's title, parent and labels. The
-// daemon's consumer reads it as it reads any issue event.
-func (r *stepRecordsRig) relayIssueEvent(key, status, kind, title string, parent *string, labels []string, moved createdIssue) {
+// relayIssueEvent publishes the event of type kind that a person's write of status on key stored,
+// as Dispatch answered that write (moved). The scratch Dispatch runs with NATS off, so the rig
+// reads that event from the issue's feed and publishes it as Dispatch's publisher does, under its
+// own id (dispatch-<id>), by which the daemon's consumer reads it back.
+func (r *stepRecordsRig) relayIssueEvent(key, status, kind string, moved createdIssue) {
 	t := r.t
 	t.Helper()
-	payload, err := json.Marshal(map[string]any{
-		"id": moved.LastSeq, "issue_key": key, "project": r.cfg.Project, "seq": moved.LastSeq, "type": kind,
-		"actor": map[string]string{"kind": "user", "id": "a-person"}, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{
-			"key": key, "status": status, "title": title, "parent": parent, "rank": moved.Rank,
-			"labels": labels, "last_seq": moved.LastSeq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-		},
-	})
-	if err != nil {
-		t.Fatalf("encode the Dispatch event of %s: %v", key, err)
+	var feed []json.RawMessage
+	if err := r.personRead(fmt.Sprintf("/api/v1/issues/%s/events?after=%d", key, moved.LastSeq-1), &feed); err != nil {
+		t.Fatalf("read the event of %s's move to %s: %v", key, status, err)
 	}
-	r.publish("notifications.dispatch.issue."+key+"."+kind, "dispatch", fmt.Sprintf("%s-%s-%d", key, status, moved.LastSeq), string(payload))
+	var event json.RawMessage
+	var id int64
+	for _, stored := range feed {
+		var head struct {
+			ID   int64  `json:"id"`
+			Seq  int64  `json:"seq"`
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(stored, &head); err != nil {
+			t.Fatalf("decode an event of %s's feed: %v", key, err)
+		}
+		if head.Seq == moved.LastSeq && head.Type == kind {
+			event, id = stored, head.ID
+		}
+	}
+	if event == nil {
+		t.Fatalf("the feed of %s after sequence %d holds %s, want the %s event of the move to %s at sequence %d",
+			key, moved.LastSeq-1, feed, kind, status, moved.LastSeq)
+	}
+	r.publishEnvelope("notifications.dispatch.issue."+key+"."+kind, "dispatch", fmt.Sprintf("dispatch-%d", id), string(event))
 }
 
 // writeHandoff is writeHandoffOf the walk's issue.
@@ -1229,7 +1292,7 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	r.built.mu.Lock()
 	address := r.built.address
 	r.built.mu.Unlock()
-	c := &stepClaimant{r: r, token: token, issue: issue, tree: r.key, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: stepRecordsModel,
+	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: stepRecordsModel,
 		setModel: stepRecordsModel, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.secret = c.register(launch.BootToken)
 	sh, d := c.sh, r.d
@@ -1886,12 +1949,16 @@ type stepRecordsGitHub struct {
 }
 
 // stepRecordsPull is one pull request of the walk: its number, the branch it is open on, whether
-// GitHub has merged it, and when GitHub last updated it, stepRecordsPullUpdated where the walk
-// names no time.
+// GitHub has merged it, whether GitHub closed it without a merge, its repository, liveRepo where
+// empty, the base it merges into, main where empty, and when GitHub last updated it,
+// stepRecordsPullUpdated where the walk names no time.
 type stepRecordsPull struct {
 	number  int
 	branch  string
 	merged  bool
+	closed  bool
+	repo    string
+	base    string
 	updated time.Time
 }
 
@@ -1910,6 +1977,20 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 			answer, known = g.pullRequest(number)
 		}
 		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/"+linkedDeploy+"/pulls/"):
+			// A pull request of the second repository, which only a link of the walk's issue names.
+			number, linkedReviews := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/repos/"+linkedDeploy+"/pulls/"), "/reviews")
+			n, err := strconv.Atoi(number)
+			linked, known := g.pullRequest(n)
+			switch {
+			case err != nil || !known || !g.inRepository(n, linkedDeploy):
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+			case linkedReviews:
+				_, _ = io.WriteString(w, `[]`)
+			default:
+				_, _ = io.WriteString(w, linked)
+			}
 		case r.Method == http.MethodPost && r.URL.Path == "/graphql":
 			_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/") && strings.Count(r.URL.Path, "/") == 3:
@@ -1948,6 +2029,42 @@ func (g *stepRecordsGitHub) openAt(branch string, number int, updated time.Time)
 	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, updated: updated})
 }
 
+// openIn is open of a pull request of repo, a repository other than liveRepo.
+func (g *stepRecordsGitHub) openIn(repo, branch string, number int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, repo: repo, updated: stepRecordsPullUpdated})
+}
+
+// openOnto is open of a pull request of liveRepo onto base, a branch other than main.
+func (g *stepRecordsGitHub) openOnto(branch string, number int, base string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, base: base, updated: stepRecordsPullUpdated})
+}
+
+// closedUnmerged is GitHub's close of pull request number with no merge: every read from now on
+// answers it closed, and the list of open pull requests leaves it out (pullRequests). A number the
+// walk never opened fails the walk's test, as merged does.
+func (g *stepRecordsGitHub) closedUnmerged(number int) {
+	g.t.Helper()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pull := g.find(number)
+	if pull == nil {
+		g.t.Fatalf("GitHub closed pull request #%d, which the walk never opened", number)
+	}
+	pull.closed = true
+}
+
+// inRepository says whether pull request number is of repo.
+func (g *stepRecordsGitHub) inRepository(number int, repo string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pull := g.find(number)
+	return pull != nil && (pull.repo == repo || pull.repo == "" && repo == liveRepo)
+}
+
 // opened says whether the walk opened pull request number (find).
 func (g *stepRecordsGitHub) opened(number int) bool {
 	g.mu.Lock()
@@ -1983,14 +2100,15 @@ func (g *stepRecordsGitHub) find(number int) *stepRecordsPull {
 	return nil
 }
 
-// pullRequests is each pull request as GitHub answers it now, in the order they were opened: where
-// openOnly, only the ones not merged, as GitHub's list of state open answers.
+// pullRequests is each pull request of liveRepo as GitHub answers it now, in the order they were
+// opened: where openOnly, only the ones not merged, as GitHub's list of state open answers. One
+// GitHub closed without a merge (closedUnmerged) is left out of either.
 func (g *stepRecordsGitHub) pullRequests(openOnly bool) []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	var answers []string
+	answers := []string{}
 	for _, pull := range g.pulls {
-		if !openOnly || !pull.merged {
+		if pull.repo == "" && !pull.closed && (!openOnly || !pull.merged) {
 			answers = append(answers, pull.answer())
 		}
 	}
@@ -2009,12 +2127,23 @@ func (g *stepRecordsGitHub) pullRequest(number int) (string, bool) {
 }
 
 // answer is the pull request as GitHub's REST API answers it: open at stepRecordsHead and clean
-// until it merges, closed and merged from then on.
+// until it merges, closed and merged from then on, and closed and not merged once GitHub closed it
+// without a merge.
 func (p stepRecordsPull) answer() string {
 	state, merged, mergeable := "open", false, "clean"
-	if p.merged {
+	switch {
+	case p.merged:
 		state, merged, mergeable = "closed", true, "unknown"
+	case p.closed:
+		state, mergeable = "closed", "unknown"
 	}
-	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":%q}`,
-		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead, liveRepo, liveRepo, p.updated.UTC().Format(time.RFC3339))
+	repo, base := liveRepo, "main"
+	if p.repo != "" {
+		repo = p.repo
+	}
+	if p.base != "" {
+		base = p.base
+	}
+	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"repo":{"full_name":%q}},"updated_at":%q}`,
+		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead, repo, base, repo, p.updated.UTC().Format(time.RFC3339))
 }

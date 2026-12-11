@@ -6,14 +6,18 @@ go_library(
         "causes.go",
         "check_rows.go",
         "clones.go",
+        "document_storage.go",
         "holds.go",
         "large_arguments.go",
         "leases.go",
+        "linked.go",
         "locks.go",
         "log.go",
         "machine_login_revocations.go",
+        "migration_deadline.go",
         "plans.go",
         "question_map_revisions.go",
+        "rollback.go",
         "second.go",
         "send_request_key_column.go",
         "sent.go",
@@ -38,6 +42,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testcleanup",
@@ -94,6 +99,9 @@ go_test(
     # server_template_test.go digests every file under ../migrations, the store's.
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
     embed = [":storetest"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/testcleanup",
@@ -125,7 +133,13 @@ go_test_part(
     of = "storetest_test",
     args = [],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    tags = ["exclusive"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused. These
+    # tags replace the ones it would take from storetest_test, so they name external again.
+    tags = [
+        "exclusive",
+        "external",
+    ],
 )
 
 # A file the tests of another package read, named in the data of that test:
