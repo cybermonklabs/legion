@@ -66,6 +66,8 @@ type hub struct {
 	// admin is the test's own JetStream context, through which it makes the state it starts from
 	// and reads what the topology made.
 	admin nats.JetStreamContext
+	// adminConn is admin's connection, whose asynchronous permission errors SendCreate reads.
+	adminConn *nats.Conn
 }
 
 // startHub starts a test's hub.
@@ -78,11 +80,12 @@ func startHub(t *testing.T) *hub {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	return &hub{cluster: cluster, js: js, api: conn, admin: jetStreamOn(t, cluster.URL())}
+	admin, adminConn := jetStreamOn(t, cluster.URL())
+	return &hub{cluster: cluster, js: js, api: conn, admin: admin, adminConn: adminConn}
 }
 
-// jetStreamOn is a JetStream context of a connection of its own to url, closed when t ends.
-func jetStreamOn(t *testing.T, url string) nats.JetStreamContext {
+// jetStreamOn is a JetStream context and its connection to url, closed when t ends.
+func jetStreamOn(t *testing.T, url string) (nats.JetStreamContext, *nats.Conn) {
 	t.Helper()
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
@@ -90,7 +93,7 @@ func jetStreamOn(t *testing.T, url string) nats.JetStreamContext {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	return js
+	return js, conn
 }
 
 // apply applies stores to the hub in the fixed consumer-name mode.
@@ -198,6 +201,28 @@ func (h *hub) consumer(t *testing.T, stream, consumer string) nats.ConsumerConfi
 	return info.Config
 }
 
+// addConsumer has the admin make config, sending the create until the cluster answers it
+// (testnats.SendCreate).
+func (h *hub) addConsumer(t *testing.T, stream string, config nats.ConsumerConfig) {
+	t.Helper()
+	name := config.Durable
+	if name == "" {
+		name = config.Name
+	}
+	create := "$JS.API.CONSUMER.CREATE." + stream + "." + name
+	if config.FilterSubject != "" && config.FilterSubject != ">" {
+		create += "." + config.FilterSubject
+	}
+	subjects := []string{"$JS.API.CONSUMER.INFO." + stream + "." + name, create}
+	err := testnats.SendCreate(t, h.adminConn, "create consumer "+name+" on "+stream, modernStreamSendWait, subjects, func() error {
+		_, err := h.admin.AddConsumer(stream, &config, nats.MaxWait(modernStreamSendWait))
+		return err
+	})
+	if err != nil {
+		t.Fatalf("make consumer %s on %s: %v", name, stream, err)
+	}
+}
+
 // updateConsumer has the admin update consumer on stream in place with change.
 func (h *hub) updateConsumer(t *testing.T, stream, consumer string, change func(*nats.ConsumerConfig)) {
 	t.Helper()
@@ -209,7 +234,7 @@ func (h *hub) updateConsumer(t *testing.T, stream, consumer string, change func(
 }
 
 // remakeConsumer has the admin delete consumer on stream and make it again with change, for a
-// change the server makes on no update.
+// change the server makes on no update, and waits for the remade consumer's settled copies.
 func (h *hub) remakeConsumer(t *testing.T, stream, consumer string, change func(*nats.ConsumerConfig)) {
 	t.Helper()
 	config := h.consumer(t, stream, consumer)
@@ -217,8 +242,17 @@ func (h *hub) remakeConsumer(t *testing.T, stream, consumer string, change func(
 		t.Fatalf("delete consumer %s on %s: %v", consumer, stream, err)
 	}
 	change(&config)
-	if _, err := h.admin.AddConsumer(stream, &config); err != nil {
-		t.Fatalf("make consumer %s on %s again: %v", consumer, stream, err)
+	h.addConsumer(t, stream, config)
+	copies := config.Replicas
+	if copies == 0 {
+		copies = h.stream(t, stream).Replicas
+	}
+	if copies > 0 {
+		name := config.Durable
+		if name == "" {
+			name = config.Name
+		}
+		testnats.AwaitConsumerCopies(t, h.admin, stream, name, copies)
 	}
 }
 
@@ -1248,8 +1282,8 @@ func (h *hub) modernAdmin(t *testing.T) jetstream.JetStream {
 	return js
 }
 
-// modernStreamSendWait bounds one send of modernStreamMade's create, as testnats bounds one send
-// of a stream's create through a legacy JetStream context.
+// modernStreamSendWait bounds one send of a fixture's stream or consumer create, as testnats bounds
+// one send of a stream's create through a legacy JetStream context.
 const modernStreamSendWait = 10 * time.Second
 
 // modernStreamMade has admin make config, sending the create until the cluster answers it
@@ -1332,7 +1366,16 @@ func TestApplyMovesAnUndeclaredKeyBackToItsDefault(t *testing.T) {
 			h.cluster.CreateStream(t, stores[0].Config())
 			made := modernConfig[jetstream.ConsumerConfig](t, durable, stores[0].Consumers[0].Config)
 			made.PriorityPolicy, made.PriorityGroups, made.PinnedTTL = jetstream.PriorityPolicyPinned, []string{"dispatch"}, 3*time.Minute
-			if _, err := h.modernAdmin(t).CreateConsumer(testwait.Context(t), revisions, made); err != nil {
+			admin := h.modernAdmin(t)
+			parent := testwait.Context(t)
+			create := "$JS.API.CONSUMER.CREATE." + revisions + "." + durable + "." + made.FilterSubject
+			err := testnats.SendCreate(t, admin.Conn(), "create consumer "+durable+" on "+revisions, modernStreamSendWait, []string{create}, func() error {
+				ctx, cancel := context.WithTimeout(parent, modernStreamSendWait)
+				defer cancel()
+				_, err := admin.CreateConsumer(ctx, revisions, made)
+				return err
+			})
+			if err != nil {
 				t.Fatalf("make consumer %s on %s: %v", durable, revisions, err)
 			}
 			h.settle(t, stores)
@@ -1506,9 +1549,7 @@ func (h *hub) durableMade(t *testing.T, change func(*nats.ConsumerConfig)) {
 	h.cluster.CreateStream(t, row.Config())
 	config := row.Consumers[0].Config
 	change(&config)
-	if _, err := h.admin.AddConsumer(topology.CIRevisionsStream, &config); err != nil {
-		t.Fatalf("make consumer %s on %s: %v", config.Durable, topology.CIRevisionsStream, err)
-	}
+	h.addConsumer(t, topology.CIRevisionsStream, config)
 	h.settle(t, []topology.Store{row})
 }
 
