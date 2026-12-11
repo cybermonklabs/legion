@@ -2407,6 +2407,17 @@ It retains canonical metadata, actual commands, raw stdout/stderr, command-prefi
 `host/statuses` records capability observations, including absent optional tools; `capture.status` is nonzero when a request or evidence write fails, not merely when a host observation fails.
 This command is for native CI runners, not issue pods, and adds no permanent workflow.
 
+The worker image's notices stage reads 29 files from GitHub by release tag: the nineteen license and notice files it fetches and the ten lockfiles and module files it checks with HEAD.
+`packages/daemon/docker/notices.lock` binds each of those reads to a commit and to the SHA-256 of the file at that commit.
+It is a TSV file: a header line that names the columns `repo`, `tag`, `commit`, `path` and `sha256`, then one row for each read, sorted by repo, tag and path, with a newline after every line.
+`go run ./tools/notices-lock "$GITHUB_WORKSPACE" <codegraph node version file> <lock path>`, run from the checkout root, writes it.
+It reads the pins as the stage reads them, from `.omp-pin`, the `@colbymchenry/codegraph` dependency of `packages/daemon/docker/codegraph/package.json`, and the `ARG <name>=<value>` lines of worker.Dockerfile, and it spells each tag as the stage spells it.
+No pin file holds the version of the Node.js inside the CodeGraph bundle, whose LICENSE the stage reads: the second argument is a copy of the `/out/codegraph-node-version` that a build of worker.Dockerfile's plugin-deps stage writes, and the writer refuses to run without it rather than read the `node` on `PATH` or `ARG NODE_VERSION`, which is the image's other Node.js.
+It resolves each tag with `git ls-remote https://github.com/<repo>.git refs/tags/<tag> 'refs/tags/<tag>^{}'`, which reads no git configuration of the machine or the user, and takes the commit an annotated tag peels to; a ref listed with two objects, or a tag not listed, fails the run.
+It reads each file from `https://raw.githubusercontent.com/<repo>/<commit>/<path>` and hashes its bytes as they arrive, one read at a time and with no retry.
+It replaces the lock whole, and only after every pin, tag and read succeeded: a failure names its source and leaves the earlier lock as it was.
+Its Go tests resolve the captured `git ls-remote` answers in `tools/notices-lock/testdata/ls-remote`, each file headed by the command that printed it, and run the writer against local git repositories and a local HTTP server, with no network.
+
 ## Shared source packages
 
 The shared test-fixtures package has no build: nothing imports it at run time, and its consumers read its sources through the workspace.

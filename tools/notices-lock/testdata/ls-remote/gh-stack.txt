@@ -1,0 +1,2 @@
+# command: git ls-remote https://github.com/github/gh-stack.git refs/tags/v0.3.0 'refs/tags/v0.3.0^{}'
+2a49e6751238633db504655d8a8eba3e433e827d	refs/tags/v0.3.0

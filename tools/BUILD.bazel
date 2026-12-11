@@ -101,6 +101,7 @@ filegroup(
         "//tools/moves/internal/tsbridge:all_files",
         "//tools/moves/internal/vcs:all_files",
         "//tools/moves/registry:all_files",
+        "//tools/notices-lock:all_files",
         "//tools/oci/cmd/build-oci-archive:all_files",
         "//tools/oci/cmd/load-oci-archive:all_files",
         "//tools/oci/internal/ocilayout:all_files",
