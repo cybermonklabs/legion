@@ -205,8 +205,7 @@ func (f *reasonFixture) requireCheck(got dispatch.IssueResults, id, answer, reas
 	}
 }
 
-// projectToken is the project as the claims store holds it: claim.ProjectToken of f.project,
-// which lowercases it, so a claim read by project must name this and not f.project.
+// A claim read by project must use the claims store's spelling, not the Dispatch project key.
 func (f *reasonFixture) projectToken() string {
 	f.t.Helper()
 	project, err := claim.ProjectToken(f.project)
