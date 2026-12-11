@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -403,6 +404,282 @@ func TestEachFactsReadReadsItsTablesThroughAnIndex(t *testing.T) {
 				},
 			)
 		}
+	}
+}
+
+// The statements of the two reads of issue_sessions before they gave the planner a lower bound of
+// their keys and before their batch queued the custom-plan setting: generation 1's, the control of
+// the widest scope.
+const (
+	generationOneReadSessionIssuesSQL = `select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`
+	generationOneReadRoleEventsSQL    = `select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`
+)
+
+// headCustomPlanSetting is the setting the batch of each of the two reads of issue_sessions queues
+// before its statement, as legion/phase_work.go queues it.
+const headCustomPlanSetting = `set local plan_cache_mode = force_custom_plan`
+
+// The widest scope's fixture (widestScopeTemplate): project widestProject holds widestKeys issues
+// and 41% of issue_sessions' rows, as INFRA holds about 41% of production's, and each of
+// widestOtherProjects holds widestOtherKeys issues' pairs. Issue g of a project has 1 + (7g mod 15)
+// pairs, eight a key on average. widestProject's issues 1 to widestTreeSize are its largest tree,
+// a binary tree under issue 1 (the parent of g is g/2); the issues after it are trees of five under
+// the first of each five; and its last issue stands alone in its tree (widestAlone).
+//
+// The size is the one the plans need with a margin. At every key of widestProject, under the
+// planner's default settings after ANALYZE on PostgreSQL 18.7, generation 1's statements plan a
+// Seq Scan of issue_sessions at every size, and the head's a Bitmap Heap Scan from 1,512 pairs on;
+// below that its plan is a Seq Scan at most sizes (1,010, 1,330 and 1,435 pairs; 1,232 not). The
+// planner's estimate of the head's best plan without an index is over its bitmap scan's by 2.6% at
+// 1,512 pairs, 7.5% at 2,027, 12.1% at 2,976, 14.5% at 5,880, 16.0% at 11,772, 17.1% at 22,511
+// and 16.9% at 182,032. The fixture's 11,772 pairs take that full margin and stay under the 30,000
+// rows ANALYZE samples, so it reads every row and its statistics are the same on every run.
+const (
+	widestProject   = "LARGE"
+	widestKeys      = 600
+	widestOtherKeys = 216
+	widestTreeSize  = 40
+)
+
+var (
+	widestOtherProjects = []string{"ALPHA", "BRAVO", "ROMEO", "ZULU"}
+	// widestAlone is the issue of widestProject that stands alone in its tree.
+	widestAlone = fmt.Sprintf("%s-%d", widestProject, widestKeys)
+	// widestAt is the fixture's first moment; the callers read it a day later.
+	widestAt = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+)
+
+// widestScopeTemplate writes the widest scope's fixture once, before the tests that clone it
+// (TestMain), and analyzes issue_sessions there, so each clone plans with the same statistics.
+var widestScopeTemplate = storetest.Filled{
+	Key:  "the widest scope of the issue_sessions reads",
+	Fill: writeWidestScope,
+}
+
+// writeWidestScope writes the projects, widestProject's issues with their trees, and every
+// project's pairs straight into issue_sessions, which no foreign key ties to issues, since the
+// reads under test read the pairs of widestProject's issues alone. The pairs go in in key order,
+// as the boot fill writes them, but for a twentieth of them that go in after the rest in no order,
+// as the trigger writes the pairs of later events.
+func writeWidestScope(ctx context.Context, database *store.Store) error {
+	statements := []struct {
+		what, sql string
+		args      []any
+	}{
+		{"write the projects", `insert into projects (key, name, default_assignee) select p, p, 'alice' from unnest($1::text[]) as p`,
+			[]any{append([]string{widestProject}, widestOtherProjects...)}},
+		{"write the issues of " + widestProject, `
+			insert into issues (key, project_key, number, title, status, rank, parent_key, last_seq, created_by, created_at)
+			select $1 || '-' || g, $1, g, 'Issue ' || g, 'in_progress', lpad(g::text, 5, '0'),
+				case
+					when g between 2 and $3 then $1 || '-' || (g / 2)
+					when g > $3 and g < $2 and (g - $3 - 1) % 5 <> 0 then $1 || '-' || (g - (g - $3 - 1) % 5)
+				end,
+				0, '{"kind":"user","id":"alice"}'::jsonb, $4::timestamptz + g * interval '1 minute'
+			from generate_series(1, $2::int) as g`,
+			[]any{widestProject, widestKeys, widestTreeSize, widestAt}},
+		{"write every project's pairs", `
+			insert into issue_sessions (issue_key, session_id, first_at)
+			select key, session, first_at from (
+				select p.project || '-' || g as key, md5(p.project || '-' || g || '/' || s)::uuid::text as session,
+					$3::timestamptz + (g * 16 + s) * interval '1 second' as first_at,
+					abs(hashtext(p.project || '-' || g || '/' || s)) as h
+				from (select $1::text as project, $2::int as issues
+					union all select other, $4::int from unnest($5::text[]) as other) as p,
+					generate_series(1, p.issues) as g, generate_series(1, 1 + (g * 7) % 15) as s
+			) as pairs
+			order by case when h % 20 = 0 then h else 0 end, key`,
+			[]any{widestProject, widestKeys, widestAt, widestOtherKeys, widestOtherProjects}},
+		{"analyze issue_sessions", `analyze issue_sessions`, nil},
+	}
+	for _, statement := range statements {
+		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
+			return fmt.Errorf("%s: %w", statement.what, err)
+		}
+	}
+	return nil
+}
+
+// widestScope is the widest scope's fixture as a test reads it: every key of widestProject, the
+// keys of its largest tree and the issue alone in its tree.
+type widestScope struct {
+	keys, tree []string
+}
+
+// openWidestScope clones widestScopeTemplate and fails t unless the clone holds what its doc says:
+// several projects, widestProject's 40% or more of issue_sessions' rows, the table analyzed, and
+// the issues of the largest tree.
+func openWidestScope(t *testing.T) (*store.Store, widestScope) {
+	t.Helper()
+	ctx := t.Context()
+	database := storetest.OpenFilled(t, widestScopeTemplate)
+	var pairs, largePairs, projects int64
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*), count(*) filter (where issue_key like $1 || '-%'), count(distinct split_part(issue_key, '-', 1))
+		from issue_sessions`, widestProject).Scan(&pairs, &largePairs, &projects); err != nil {
+		t.Fatalf("count the fixture's pairs: %v", err)
+	}
+	if projects < 3 || largePairs*100 < pairs*40 {
+		t.Fatalf("the fixture holds %d projects and %s holds %d of %d pairs, want several projects and at least 40%%",
+			projects, widestProject, largePairs, pairs)
+	}
+	var analyzed bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_stats where tablename = 'issue_sessions' and attname = 'issue_key')`).Scan(&analyzed); err != nil || !analyzed {
+		t.Fatalf("issue_sessions holds no statistics of issue_key (%v): the fixture is not analyzed", err)
+	}
+	var scope widestScope
+	rows, err := database.Pool.Query(ctx, `select key, number <= $2 from issues where project_key = $1 order by key`, widestProject, widestTreeSize)
+	if err != nil {
+		t.Fatalf("read the issues of %s: %v", widestProject, err)
+	}
+	for rows.Next() {
+		var key string
+		var inTree bool
+		if err := rows.Scan(&key, &inTree); err != nil {
+			t.Fatalf("read an issue of %s: %v", widestProject, err)
+		}
+		scope.keys = append(scope.keys, key)
+		if inTree {
+			scope.tree = append(scope.tree, key)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the issues of %s: %v", widestProject, err)
+	}
+	if len(scope.keys) != widestKeys || len(scope.tree) != widestTreeSize {
+		t.Fatalf("%s holds %d issues and %d in its largest tree, want %d and %d", widestProject, len(scope.keys), len(scope.tree), widestKeys, widestTreeSize)
+	}
+	t.Logf("the widest scope's fixture: %d pairs of %d projects, %d of them (%.1f%%) of %s's %d issues",
+		pairs, projects, largePairs, 100*float64(largePairs)/float64(pairs), widestProject, len(scope.keys))
+	return database, scope
+}
+
+// boardKeys is the issues of keys the daemon reports nothing of, which the Legion board's walk
+// asks legion.PhaseWorkOf about (api/legion_board.go): the fixture's daemon reports no issue, so
+// every one of keys.
+func boardKeys(t *testing.T, ctx context.Context, pool *store.Pool, keys []string) []string {
+	t.Helper()
+	current, err := legion.ReadCurrent(ctx, pool, widestProject)
+	if err != nil {
+		t.Fatalf("read what the daemon reports of %s: %v", widestProject, err)
+	}
+	var unreported []string
+	for _, key := range keys {
+		if _, reported := current.Reported[key]; !reported {
+			unreported = append(unreported, key)
+		}
+	}
+	if len(unreported) == 0 {
+		t.Fatalf("the daemon reports every issue of %v, so the board asks PhaseWorkOf about none", keys)
+	}
+	return unreported
+}
+
+// TestTheTwoIssueSessionsReadsReadThroughTheIndexAtTheWidestScope (R1, ca-plan): over a fixture of
+// several projects, one of which holds 41% of issue_sessions' rows, as INFRA does on production
+// (widestScopeTemplate), analyzed and under the planner's default settings, each of the two reads
+// of issue_sessions, traced from the real path of each caller that sends it - metrics.ReadIssues,
+// metrics.ReadProject, and legion.PhaseWorkOf as the Legion board calls it - at every key of that
+// project, at its largest tree and at one issue alone in its tree:
+//
+//   - is the head's statement, sent after the custom-plan setting in its batch;
+//   - runs under the plan for its values (AnalyzedPlanUnder, no settings) and under its generic plan
+//     (AnalyzedGenericPlan) with no scan that no index condition keys, reading of issue_sessions the
+//     answer's rows alone and no row of events (checkBoundedRead).
+//
+// ReadProject reads every key of the project, and only FirstSessionEvents' statement; it reads
+// phase work over the whole log (legion.PhaseWorkKeys). Each caller and scope is a subtest of its
+// own, and all of them read one clone of the template, which TestMain made.
+//
+// Control: generation 1's two statements at every key of the project, under the plan for their
+// values, plan a Seq Scan of issue_sessions and fail the same check.
+func TestTheTwoIssueSessionsReadsReadThroughTheIndexAtTheWidestScope(t *testing.T) {
+	ctx := t.Context()
+	database, scope := openWidestScope(t)
+	now := widestAt.Add(24 * time.Hour)
+	scopes := []struct {
+		name        string
+		seeds, keys []string
+	}{
+		{"every key of " + widestProject, scope.keys, scope.keys},
+		{"its largest tree", scope.tree[:1], scope.tree},
+		{"one issue alone in its tree", []string{widestAlone}, []string{widestAlone}},
+	}
+
+	t.Run("generation 1 at every key of "+widestProject, func(t *testing.T) {
+		for _, read := range []struct{ name, sql string }{
+			{"readSessionIssues", generationOneReadSessionIssuesSQL},
+			{"readRoleEvents", generationOneReadRoleEventsSQL},
+		} {
+			plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, read.sql, nil, scope.keys)
+			explaintest.LogPlan(t, "generation 1's "+read.name+" at every key of "+widestProject, plan)
+			if !explaintest.SeqScansRelation(t, plan, "issue_sessions") {
+				t.Errorf("generation 1's %s plans no Seq Scan of issue_sessions at every key of %s, so the fixture does not hold the widest scope's fault:\n%s",
+					read.name, widestProject, explaintest.Outline(t, plan))
+			}
+			explaintest.RequireControlFails(t, "generation 1's "+read.name+" at every key of "+widestProject, "the control",
+				"a read through the index from generation 1's sequential scan of the whole table", plan,
+				func(tb testing.TB) { checkBoundedRead(tb, "generation 1's "+read.name, "custom", plan, true) })
+		}
+	})
+
+	// requireBounded holds the statement read sent, as tracer recorded it, to the head's text, to
+	// the keys of want and to the custom-plan setting, and both of its plans to checkBoundedRead.
+	requireBounded := func(t *testing.T, caller string, tracer *metricsStatementTracer, read, headSQL string, want []string) {
+		t.Helper()
+		traced := tracer.find(t, caller, headSQL)
+		if !slices.Equal(traced.settings, []string{headCustomPlanSetting}) {
+			t.Errorf("%s sent %s after the settings %q, want %q alone", caller, read, traced.settings, headCustomPlanSetting)
+		}
+		if len(traced.args) != 1 {
+			t.Fatalf("%s sent %s with %d arguments, want 1", caller, read, len(traced.args))
+		}
+		keys, ok := traced.args[0].([]string)
+		if !ok {
+			t.Fatalf("%s sent %s with $1 of type %T, want []string", caller, read, traced.args[0])
+		}
+		if !slices.Equal(slices.Sorted(slices.Values(keys)), slices.Sorted(slices.Values(want))) {
+			t.Fatalf("%s sent %s with %d keys, want the scope's %d", caller, read, len(keys), len(want))
+		}
+		conn, err := database.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("acquire a connection for the generic plan: %v", err)
+		}
+		defer conn.Release()
+		custom := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, traced.sql, nil, traced.args...)
+		generic := explaintest.AnalyzedGenericPlan(t, ctx, conn, "widest_"+read, traced.sql, []string{"text[]"}, []string{pgTextArrayLiteral(keys)})
+		explaintest.LogPlan(t, read+" under the plan for its values", custom)
+		explaintest.LogPlan(t, read+" under its generic plan", generic)
+		checkBoundedRead(t, caller+" "+read, "custom", custom, true)
+		checkBoundedRead(t, caller+" "+read, "generic", generic, true)
+	}
+
+	for _, at := range scopes {
+		t.Run("ReadIssues at "+at.name, func(t *testing.T) {
+			tracer := &metricsStatementTracer{}
+			if _, err := ReadIssues(ctx, storetest.Traced(t, database.Pool, tracer, nil), widestProject, at.seeds, nil, now); err != nil {
+				t.Fatalf("ReadIssues: %v", err)
+			}
+			requireBounded(t, "ReadIssues", tracer, "readSessionIssues", headReadSessionIssuesSQL, at.keys)
+			requireBounded(t, "ReadIssues", tracer, "readRoleEvents", headReadRoleEventsSQL, at.keys)
+		})
+	}
+	t.Run("ReadProject at every key of "+widestProject, func(t *testing.T) {
+		tracer := &metricsStatementTracer{}
+		if _, err := ReadProject(ctx, storetest.Traced(t, database.Pool, tracer, nil), widestProject, now); err != nil {
+			t.Fatalf("ReadProject: %v", err)
+		}
+		requireBounded(t, "ReadProject", tracer, "readRoleEvents", headReadRoleEventsSQL, scope.keys)
+	})
+	for _, at := range scopes {
+		t.Run("PhaseWorkOf as the board calls it at "+at.name, func(t *testing.T) {
+			keys := boardKeys(t, ctx, database.Pool, at.keys)
+			tracer := &metricsStatementTracer{}
+			if _, err := legion.PhaseWorkOf(ctx, storetest.Traced(t, database.Pool, tracer, nil), keys); err != nil {
+				t.Fatalf("PhaseWorkOf: %v", err)
+			}
+			requireBounded(t, "PhaseWorkOf", tracer, "readSessionIssues", headReadSessionIssuesSQL, keys)
+		})
 	}
 }
 

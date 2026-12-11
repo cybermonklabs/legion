@@ -13,7 +13,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	os.Exit(storetest.MainEagerFrom(m, []storetest.From{beforeIssueSessionsFrom()}, readBoundsBaselineTemplate))
+	os.Exit(storetest.MainEagerFrom(m, []storetest.From{beforeIssueSessionsFrom()}, readBoundsBaselineTemplate, widestScopeTemplate))
 }
 
 // day is the fixture corpus's first moment, and `after` a whole number of hours past it.

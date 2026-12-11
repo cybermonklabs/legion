@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 go_library(
     name = "storetest",
     srcs = [
+        "batch_statements.go",
         "causes.go",
         "check_rows.go",
         "clones.go",

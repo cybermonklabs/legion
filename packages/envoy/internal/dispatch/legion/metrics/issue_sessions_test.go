@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,7 +16,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -31,7 +34,8 @@ import (
 // transaction of its own, and the test requires the checks to fail it. Production code carries no
 // seam for a control, so each control replaces a function or a trigger in SQL, rewrites one clause
 // of a migration's text (store.MigrationText) or of the fill's statements as the fill sent them,
-// or runs those statements itself (controlFill).
+// or runs those statements itself (controlFill). The last test of the file checks the plan mode of
+// the table's two reads (ca-custom-only).
 
 // issueSessionsTriggersMigration is the version of 20261204124951_events_issue_sessions.up.sql,
 // the migration that creates the triggers: a database migrated through it has the table and its
@@ -1876,5 +1880,192 @@ func TestAnEmptyLogOwesNoFill(t *testing.T) {
 			}
 			requireControlFails(t, control.name, all, control.fails...)
 		})
+	}
+}
+
+// readsIssueSessionsTable matches a statement that names issue_sessions: of the statements
+// metrics.ReadIssues, metrics.ReadProject and legion.PhaseWorkOf send, the two reads of it alone.
+var readsIssueSessionsTable = regexp.MustCompile(`\bissue_sessions\b`)
+
+// planCounts is how often one connection planned one prepared statement with each plan, as
+// pg_prepared_statements counts it: the generic plan, and a plan made for one execution's values.
+type planCounts struct{ generic, custom int64 }
+
+// preparedPlans is the plans of every statement pool's one connection holds prepared, by its text.
+func preparedPlans(t *testing.T, ctx context.Context, pool *store.Pool) map[string]planCounts {
+	t.Helper()
+	rows, err := pool.Query(ctx, `select statement, generic_plans, custom_plans from pg_prepared_statements`)
+	if err != nil {
+		t.Fatalf("read the connection's prepared statements: %v", err)
+	}
+	defer rows.Close()
+	plans := map[string]planCounts{}
+	for rows.Next() {
+		var statement string
+		var counts planCounts
+		if err := rows.Scan(&statement, &counts.generic, &counts.custom); err != nil {
+			t.Fatalf("read a prepared statement: %v", err)
+		}
+		plans[statement] = counts
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the connection's prepared statements: %v", err)
+	}
+	return plans
+}
+
+// requireCustomPlans fails tb unless each statement of sent, by its text, with the times it ran,
+// moved its connection's counts from before to after by no generic plan and by one custom plan
+// for each time it ran: a caller that made no custom plan fails it as well as one that ran a
+// generic plan.
+func requireCustomPlans(tb testing.TB, caller string, sent map[string]int, before, after map[string]planCounts) {
+	tb.Helper()
+	for _, statement := range slices.Sorted(maps.Keys(sent)) {
+		generic := after[statement].generic - before[statement].generic
+		custom := after[statement].custom - before[statement].custom
+		if generic != 0 {
+			tb.Errorf("%s ran %q %d times, %d of them under the generic plan, want none", caller, normalizedSQL(statement), sent[statement], generic)
+		}
+		if custom != int64(sent[statement]) {
+			tb.Errorf("%s ran %q %d times and made %d custom plans of it, want one each time", caller, normalizedSQL(statement), sent[statement], custom)
+		}
+	}
+}
+
+// TestTheTwoIssueSessionsReadsRunOnlyCustomPlans (ca-custom-only): legion.FirstSessionEvents and
+// the narrow shape of readSessionIssues run a plan made for their values on every call, whatever
+// the session's plan cache mode. On one connection whose session runs plan_cache_mode =
+// force_generic_plan, the test runs the real path of each caller that sends either read seven
+// times - metrics.ReadIssues for a narrow pass, metrics.ReadProject, and legion.PhaseWorkOf with
+// the keys the Legion board passes - over the widest scope's fixture (widestScopeTemplate). It
+// reads the connection's plan counts of each prepared statement (pg_prepared_statements, keyed by
+// text) at each caller's start and end, since ReadIssues and ReadProject share FirstSessionEvents'
+// statement, and each statement of issue_sessions the caller sent must have made one custom plan
+// for each time it ran and no generic plan.
+//
+// Control: each of the two statements, as ReadIssues sent it, sent on the same connection with no
+// setting seven times, runs the session's generic plan and fails the same check.
+func TestTheTwoIssueSessionsReadsRunOnlyCustomPlans(t *testing.T) {
+	ctx := t.Context()
+	database, scope := openWidestScope(t)
+	tracer := &metricsStatementTracer{}
+	single := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		// One connection for the whole test: a connection the pool closed for its age or its
+		// idling would take its prepared statements and their counts with it.
+		config.MaxConnLifetime, config.MaxConnIdleTime = 24*time.Hour, 24*time.Hour
+		config.ConnConfig.Tracer = tracer
+		config.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_generic_plan"
+	}).Pool
+	var backend int32
+	var mode string
+	if err := single.QueryRow(ctx, `select pg_backend_pid(), current_setting('plan_cache_mode')`).Scan(&backend, &mode); err != nil {
+		t.Fatalf("read the connection's plan cache mode: %v", err)
+	}
+	if mode != "force_generic_plan" {
+		t.Fatalf("the connection runs plan_cache_mode = %s, want force_generic_plan", mode)
+	}
+	now := widestAt.Add(24 * time.Hour)
+	board := boardKeys(t, ctx, database.Pool, scope.tree)
+
+	// sentSince is each statement naming issue_sessions that tracer recorded from its statement
+	// from on, by its text, with the times it was sent, and the statements themselves.
+	sentSince := func(from int) (map[string]int, []tracedStatement) {
+		tracer.mu.Lock()
+		defer tracer.mu.Unlock()
+		sent := map[string]int{}
+		var statements []tracedStatement
+		for _, statement := range tracer.statements[from:] {
+			if !readsIssueSessionsTable.MatchString(statement.sql) {
+				continue
+			}
+			if sent[statement.sql] == 0 {
+				statements = append(statements, statement)
+			}
+			sent[statement.sql]++
+		}
+		return sent, statements
+	}
+	recorded := func() int {
+		tracer.mu.Lock()
+		defer tracer.mu.Unlock()
+		return len(tracer.statements)
+	}
+
+	const runs = 7
+	var narrow []tracedStatement
+	for _, caller := range []struct {
+		name  string
+		reads int
+		run   func() error
+	}{
+		{"metrics.ReadIssues for a narrow pass", 2, func() error {
+			_, err := ReadIssues(ctx, single, widestProject, scope.tree[2:3], nil, now)
+			return err
+		}},
+		{"metrics.ReadProject", 1, func() error {
+			_, err := ReadProject(ctx, single, widestProject, now)
+			return err
+		}},
+		{"legion.PhaseWorkOf with the keys the Legion board passes", 1, func() error {
+			_, err := legion.PhaseWorkOf(ctx, single, board)
+			return err
+		}},
+	} {
+		before, from := preparedPlans(t, ctx, single), recorded()
+		for run := range runs {
+			if err := caller.run(); err != nil {
+				t.Fatalf("%s, run %d: %v", caller.name, run+1, err)
+			}
+		}
+		sent, statements := sentSince(from)
+		after := preparedPlans(t, ctx, single)
+		if len(sent) != caller.reads {
+			t.Fatalf("%s sent %d statements of issue_sessions, want %d: %v", caller.name, len(sent), caller.reads, slices.Sorted(maps.Keys(sent)))
+		}
+		for statement, times := range sent {
+			if times != runs {
+				t.Errorf("%s sent %q %d times in %d runs, want once a run", caller.name, normalizedSQL(statement), times, runs)
+			}
+			t.Logf("%s: %q, %d generic and %d custom plans before its runs, %d and %d after", caller.name, normalizedSQL(statement),
+				before[statement].generic, before[statement].custom, after[statement].generic, after[statement].custom)
+		}
+		requireCustomPlans(t, caller.name, sent, before, after)
+		if narrow == nil {
+			narrow = statements
+		}
+	}
+
+	for _, statement := range narrow {
+		before := preparedPlans(t, ctx, single)
+		for range runs {
+			rows, err := single.Query(ctx, statement.sql, statement.args...)
+			if err != nil {
+				t.Fatalf("send %q with no setting: %v", normalizedSQL(statement.sql), err)
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				t.Fatalf("send %q with no setting: %v", normalizedSQL(statement.sql), err)
+			}
+		}
+		after := preparedPlans(t, ctx, single)
+		reading, err := json.Marshal(map[string]any{
+			"statement": normalizedSQL(statement.sql), "runs": runs,
+			"generic_plans": after[statement.sql].generic - before[statement.sql].generic,
+			"custom_plans":  after[statement.sql].custom - before[statement.sql].custom,
+		})
+		if err != nil {
+			t.Fatalf("encode the control's reading: %v", err)
+		}
+		explaintest.RequireControlFails(t, "the read sent with no setting", "the control",
+			"a read that plans for its values from one that runs the session's generic plan", reading,
+			func(tb testing.TB) {
+				requireCustomPlans(tb, "the read sent with no setting", map[string]int{statement.sql: runs}, before, after)
+			})
+	}
+
+	var after int32
+	if err := single.QueryRow(ctx, `select pg_backend_pid()`).Scan(&after); err != nil || after != backend {
+		t.Errorf("the test read on backend %d and ends on %d (%v), so the counts are of two connections", backend, after, err)
 	}
 }

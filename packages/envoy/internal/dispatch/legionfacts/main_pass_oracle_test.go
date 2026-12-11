@@ -8,10 +8,12 @@ package legionfacts
 // recorded in a copy of that commit, not in a workspace, into which only this file,
 // legion/legiontest/legiontest.go and the four statements of
 // ../legion/metrics/testdata/main-6fe28d84/ (main's own text) were copied, so no production file of
-// 6fe28d84 changed:
+// 6fe28d84 changed. A recording now also copies store/storetest/batch_statements.go, the recorder
+// of the statements a batch sends (BatchStatementRecorder), which 6fe28d84 does not hold:
 //
 //	d=$(mktemp -d "$TMPDIR/main-6fe28d84.XXXXXX") && git archive 6fe28d84 | tar -x -C "$d"
 //	cp packages/envoy/internal/dispatch/legion/legiontest/legiontest.go "$d/packages/envoy/internal/dispatch/legion/legiontest/"
+//	cp packages/envoy/internal/dispatch/store/storetest/batch_statements.go "$d/packages/envoy/internal/dispatch/store/storetest/"
 //	cp packages/envoy/internal/dispatch/legionfacts/main_pass_oracle_test.go "$d/packages/envoy/internal/dispatch/legionfacts/"
 //	mkdir -p "$d/packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84"
 //	cp packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/*.sql "$d/packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/"
@@ -74,11 +76,13 @@ var mainStatementFiles = []string{"read_session_issues.sql", "read_role_events.s
 
 // headStatements is this change's four statements in the place of main's four, normalized
 // (normalizedSQL): the narrow read of the sessions that wrote on the issues and the read of each
-// session's first event on them, both of issue_sessions, and the reads of the ask turns and of the
-// status marks, each of events through its partial index.
+// session's first event on them, both of issue_sessions, each given a lower bound of its keys and
+// sent in a batch after the custom-plan setting, which the recorder counts as part of the
+// statement (storetest.BatchStatementRecorder), and the reads of the ask turns and of the status
+// marks, each of events through its partial index.
 var headStatements = []string{
-	`select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`,
-	`select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`,
+	`with bounds as (select min(k) as lo from unnest($1::text[]) as t(k)) select issue_key, session_id from issue_sessions, bounds where issue_key >= bounds.lo and issue_key = any($1::text[])`,
+	`with bounds as (select min(k) as lo from unnest($1::text[]) as t(k)) select issue_key, session_id, first_at from issue_sessions, bounds where issue_key >= bounds.lo and issue_key = any($1::text[])`,
 	`select issue_key, created_at, type, coalesce(payload->>'id', ''), coalesce(actor->>'id', ''), coalesce(actor->>'kind', '') from events where issue_key = any($1::text[]) and type in ('ask.opened', 'ask.handed_back', 'ask.answered', 'ask.resolved') order by created_at, id`,
 	`select issue_key, created_at, payload->>'status' from events where issue_key = any($1::text[]) and type like 'issue.%' and payload->>'status' is not null order by created_at, id`,
 }
@@ -347,11 +351,15 @@ func requireOneRow(t *testing.T, run *consumer, what, statement string, args ...
 // TestAPassKeepsMainsOtherStatements (R1, the other reads of a pass keep main's statements): the
 // narrow pass on SeedOneTree's history with WriteOneTreeCases' cases, on a traced pool
 // (storetest.Traced), sends every statement main's narrow pass sent at 6fe28d84 but the four this
-// change rewrites, and no other. Each statement is normalized (normalizedSQL), this head's four
-// (headStatements) are taken out of what the pass sent, and the sorted rest must equal the
-// statements of mainPassFile as a multiset. It fails where one of this head's four is not sent, or
-// where one of main's four (mainStatementsDir) still is. A recording takes main's four out instead,
-// and fails unless main's pass sent each exactly as its file holds it.
+// change rewrites, and no other. The pool's recorder (storetest.BatchStatementRecorder) records
+// each statement sent on its own and each one a batch sends, and it records a `set local` that a
+// batch queues as part of the statement after it, so the comparison counts the custom-plan setting
+// before each read of issue_sessions as no statement of its own. Each statement is normalized
+// (normalizedSQL), this head's four (headStatements) are taken out of what the pass sent, and the
+// sorted rest must equal the statements of mainPassFile as a multiset. It fails where one of this
+// head's four is not sent, or where one of main's four (mainStatementsDir) still is. A recording
+// takes main's four out instead, and fails unless main's pass sent each exactly as its file holds
+// it.
 //
 // Its control: the recorded statements with one token of one of them changed must make the
 // comparison fail.
@@ -366,7 +374,7 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 	}
 	run, cases := newOneTree(t)
 	run.pass(t)
-	recorder := &storetest.StatementRecorder{}
+	recorder := &storetest.BatchStatementRecorder{}
 	run.deps.Pool = storetest.Traced(t, run.database.Pool, recorder, nil)
 	narrowPass(t, run, cases)
 	sent := recorder.Statements()

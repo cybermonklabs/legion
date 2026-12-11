@@ -23,10 +23,12 @@ import (
 )
 
 // The normalized SQL texts of this change's four rewritten statements. Both oracle and plan tests
-// match traced statements against these exact texts.
+// match traced statements against these exact texts. The two reads of issue_sessions each give
+// the planner a lower bound of their keys, computed from the keys themselves, and their batch
+// queues the custom-plan setting before each (tracedStatement.settings).
 const (
-	headReadSessionIssuesSQL = `select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`
-	headReadRoleEventsSQL    = `select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`
+	headReadSessionIssuesSQL = `with bounds as (select min(k) as lo from unnest($1::text[]) as t(k)) select issue_key, session_id from issue_sessions, bounds where issue_key >= bounds.lo and issue_key = any($1::text[])`
+	headReadRoleEventsSQL    = `with bounds as (select min(k) as lo from unnest($1::text[]) as t(k)) select issue_key, session_id, first_at from issue_sessions, bounds where issue_key >= bounds.lo and issue_key = any($1::text[])`
 	headReadAskTurnsSQL      = `select issue_key, created_at, type, coalesce(payload->>'id', ''), coalesce(actor->>'id', ''), coalesce(actor->>'kind', '') from events where issue_key = any($1::text[]) and type in ('ask.opened', 'ask.handed_back', 'ask.answered', 'ask.resolved') order by created_at, id`
 	headReadStatusMarksSQL   = `select issue_key, created_at, payload->>'status' from events where issue_key = any($1::text[]) and type like 'issue.%' and payload->>'status' is not null order by created_at, id`
 )
@@ -64,13 +66,18 @@ func readMainStatement(t *testing.T, name string) string {
 	return string(text)
 }
 
-// tracedStatement is one SQL statement executed on a traced pool, with a clone of its arguments.
+// tracedStatement is one SQL statement executed on a traced pool, with a clone of its arguments
+// and, for a statement a batch sent, the `set local` statements the batch queued right before it
+// (storetest.BatchStatements).
 type tracedStatement struct {
-	sql  string
-	args []any
+	sql      string
+	args     []any
+	settings []string
 }
 
-// metricsStatementTracer records every SQL statement and its arguments on a storetest.Traced pool.
+// metricsStatementTracer records every SQL statement and its arguments on a storetest.Traced pool:
+// each one sent on its own, and each one a batch sends, once, with the setting the batch queued
+// before it as part of it rather than as a statement of its own.
 type metricsStatementTracer struct {
 	mu         sync.Mutex
 	statements []tracedStatement
@@ -84,6 +91,20 @@ func (r *metricsStatementTracer) TraceQueryStart(ctx context.Context, _ *pgx.Con
 }
 
 func (r *metricsStatementTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *metricsStatementTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	r.mu.Lock()
+	for _, statement := range storetest.BatchStatements(data.Batch) {
+		r.statements = append(r.statements, tracedStatement{sql: statement.SQL, args: statement.Arguments, settings: statement.Settings})
+	}
+	r.mu.Unlock()
+	return ctx
+}
+
+func (r *metricsStatementTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {
+}
+
+func (r *metricsStatementTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func (r *metricsStatementTracer) find(t *testing.T, caller, wantNormalized string) tracedStatement {
 	t.Helper()
