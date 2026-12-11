@@ -292,6 +292,7 @@ func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord,
 		record.refuseBusUnavailable(w, fmt.Errorf("the kept lane of role %s did not store the message: %w", item.Role, err))
 		return
 	}
+	reportKeptRoleWake(d, d.delivery.logger, item.Role)
 	if kept.repeat {
 		charge.forgive()
 	} else {

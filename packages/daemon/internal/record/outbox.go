@@ -1832,6 +1832,12 @@ type SuperviseRequest struct {
 	AfterSignOff bool `json:"afterSignOff,omitempty"`
 }
 
+// FirstMessageStart is a taskless start for a retained role message.
+func (r SuperviseRequest) FirstMessageStart() bool {
+	return r.Op == "start" && r.WakeKind == pods.WakeRoleMessage && r.WakeDetail != "" &&
+		r.Phase == "" && r.Task == "" && r.Entry == 0 && !r.News && !r.NeedsSlot
+}
+
 // signOffStart is whether value has a shape that may carry AfterSignOff: the merger's start in
 // merging with its task and its entry, or the pause's start of the merger (pods.WakePause) with no
 // phase, no entry and no task, which carries on the launch of that start the pause stopped.

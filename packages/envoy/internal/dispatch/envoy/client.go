@@ -1169,6 +1169,69 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 	}, nil
 }
 
+// PublishRole delivers a Dispatch post to a role whose holder was absent at resolution.
+func (c *Client) PublishRole(ctx context.Context, input SendInput, post listenerwire.DispatchPost) (SendResult, error) {
+	if !c.presentsIdentity() {
+		return SendResult{}, fmt.Errorf("%w (publish to role %s)", ErrNoListenerIdentity, input.Role)
+	}
+	message := input.EnvelopeMessage()
+	request := listenerwire.PublishRequest{
+		Topic: contracts.RoleTopicPrefix + input.Role,
+		MessageBody: listenerwire.MessageBody{
+			Source: message.Source, Message: message.Text, Payload: message.Payload,
+			IdempotencyKey: input.IdempotencyKey,
+		},
+		DispatchPost: &post,
+	}
+	if message.Urgency != "" {
+		request.Urgency = &message.Urgency
+	}
+	if message.ExpectsReply != contracts.ExpectsReplyUnset {
+		value, err := json.Marshal(message.ExpectsReply)
+		if err != nil {
+			return SendResult{}, fmt.Errorf("encode POST /v1/messages/publish body: %w", err)
+		}
+		request.ExpectsReply = value
+	}
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		return SendResult{}, fmt.Errorf("%w: encode POST /v1/messages/publish body: %v", ErrUnavailable, err)
+	}
+	var written atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) { written.Store(info.Err == nil) },
+	})
+	response, err := c.do(ctx, "POST /v1/messages/publish", true, func() (*http.Request, error) {
+		written.Store(false)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/messages/publish", bytes.NewReader(encoded))
+		if err != nil {
+			return nil, fmt.Errorf("%w: build POST /v1/messages/publish request: %v", ErrUnavailable, err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(listenerwire.ReadsHeader, listenerwire.ReadsKeyTaken)
+		return req, nil
+	}, func(err error) error { return sendTransportError(err, written.Load()) })
+	if err != nil {
+		return SendResult{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusAccepted {
+		return SendResult{}, listenerResponseError(response)
+	}
+	var answer listenerwire.PublishResponse
+	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
+		return SendResult{}, fmt.Errorf("%w: decode POST /v1/messages/publish response: %v", ErrUnavailable, err)
+	}
+	if response.StatusCode == http.StatusAccepted && !answer.Kept {
+		return SendResult{}, fmt.Errorf("%w: POST /v1/messages/publish answered 202 naming no kept copy", ErrUnavailable)
+	}
+	result := SendResult{EnvelopeID: answer.EventID, Recipient: answer.Holder, Duplicate: answer.Duplicate}
+	if answer.Recipient != "" {
+		result.Recipient, result.State = answer.Recipient, SendStateStopped
+	}
+	return result, nil
+}
+
 // described names a send in the errors Send reports: its target, and its role where it has one.
 func (input SendInput) described() string {
 	if input.Role == "" {

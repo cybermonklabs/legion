@@ -2822,6 +2822,8 @@ type ListenerWake struct {
 	Session string
 	Topic   string
 	At      time.Time
+	// Kept says the listener stored the role message before it reported this wake.
+	Kept bool
 	// Report is the listener's own id for this report, which makes a redelivered report the same
 	// wake rather than a second one.
 	Report string

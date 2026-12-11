@@ -28,6 +28,7 @@ go_library(
         "design_news.go",
         "effects.go",
         "engine.go",
+        "first_message.go",
         "gate.go",
         "gate_basis.go",
         "hold_began.go",

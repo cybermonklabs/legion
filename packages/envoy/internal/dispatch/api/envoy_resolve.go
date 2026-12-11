@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 // Dispatch's Envoy listener client is a cross-service HTTP call bounded only by its five
@@ -150,6 +151,11 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, d
 			return route.ID, "", noLiveSessionPrefix + " " + route.ID
 		}
 	}
+	if route.Kind == "role" && errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
+		if _, _, _, ok := legionclaim.CutClaimToken(route.ID); ok {
+			return "", "", noLiveLegionRolePrefix + " " + route.ID
+		}
+	}
 	if err != nil {
 		return "", "", deliveryErrorText(err)
 	}
@@ -162,6 +168,8 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, d
 	}
 	return target.SessionID, target.Title, ""
 }
+
+const noLiveLegionRolePrefix = "no live holder for Legion role"
 
 // advertisesDelivery reports whether target takes this delivery mode, by the rule the listener
 // applies to the same send (cmd/listener/api.go, stoppedDeliveryModeVerdict): its advertised

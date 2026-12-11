@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // ResolvedMention binds a canonical mention to the session that owned it when the comment was
@@ -155,19 +157,28 @@ type sendOutcome struct {
 // (lookUpRoleHolderReply).
 func (s *server) sendResolvedDelivery(
 	ctx context.Context, target ResolvedMention, route, body, idempotencyKey string, urgency *string,
-	wanted contracts.ExpectsReply, frame []byte, connectedOnly bool,
+	wanted contracts.ExpectsReply, frame []byte, connectedOnly bool, comment *model.Comment,
 ) sendOutcome {
-	if target.ResolveError != "" {
+	role := unheldCommentRole(target, route, comment)
+	if target.ResolveError != "" && role == "" {
 		return sendOutcome{failure: target.ResolveError}
 	}
-	if target.SessionID == nil {
+	if target.SessionID == nil && role == "" {
 		return sendOutcome{failure: noLiveSessionPrefix}
 	}
-	input := listenerSendInput(
-		*target.SessionID, target.Delivery, body, idempotencyKey, urgency, wanted, frame, connectedOnly,
-	)
+	var session string
+	if target.SessionID != nil {
+		session = *target.SessionID
+	}
+	input := listenerSendInput(session, target.Delivery, body, idempotencyKey, urgency, wanted, frame, connectedOnly)
 	input.Role = routeRole(route)
-	send, err := s.deps.Envoy.Send(ctx, input)
+	var send dispatchenvoy.SendResult
+	var err error
+	if role != "" {
+		send, err = s.deps.Envoy.PublishRole(ctx, input, listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID})
+	} else {
+		send, err = s.deps.Envoy.Send(ctx, input)
+	}
 	if errors.Is(err, dispatchenvoy.ErrReceiptTimeout) {
 		return sendOutcome{failure: receiptTimeoutText}
 	}
@@ -189,6 +200,23 @@ func (s *server) sendResolvedDelivery(
 		return sendOutcome{duplicate: true, queued: queued}
 	}
 	return sendOutcome{envelopeID: &send.EnvelopeID, queued: queued}
+}
+
+// unheldCommentRole permits the retained route only for a comment's own issue and project.
+func unheldCommentRole(target ResolvedMention, route string, comment *model.Comment) string {
+	if comment == nil || comment.IssueKey == nil || target.SessionID != nil {
+		return ""
+	}
+	role := routeRole(route)
+	if role == "" || target.ResolveError != noLiveLegionRolePrefix+" "+role {
+		return ""
+	}
+	project, issue, _, ok := legionclaim.CutClaimToken(role)
+	issueProject, _, hasNumber := strings.Cut(*comment.IssueKey, "-")
+	if !ok || !hasNumber || issue != *comment.IssueKey || !strings.EqualFold(project, issueProject) {
+		return ""
+	}
+	return role
 }
 
 // routeRole is the role route names, for a route to a role ("role:<role>"), and "" for every
@@ -908,7 +936,7 @@ func (s *server) deliverResolvedCommentMention(
 		}
 		// A comment mention is never the live view's model and thinking switch, so it asks for no
 		// connected session: a stopped session the listener knows takes it when it runs again.
-		outcome = s.sendResolvedDelivery(ctx, target, target.Target, stored.Body, key, nil, wanted, frame, false)
+		outcome = s.sendResolvedDelivery(ctx, target, target.Target, stored.Body, key, nil, wanted, frame, false, &stored)
 		return outcome.failure
 	}
 	if decided && claimed.pending.SessionID == nil {

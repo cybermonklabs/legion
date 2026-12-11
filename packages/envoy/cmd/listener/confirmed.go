@@ -554,6 +554,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		if refuseNoSourceSession {
 			refuse = s.record.refuseRoleNoSourceSession
 		} else if kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item, s.retention); err == nil {
+			reportKeptRoleWake(s.d, s.d.delivery.logger, s.role)
 			s.kept(result, kept)
 			return
 		} else if notSent(err) || keepUnanswered(err) {
