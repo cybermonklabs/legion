@@ -167,6 +167,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "GitHub snippet authority invalidated";
     case "priority.updated":
       return `Priority ${event.payload.change}: ${event.payload.id}`;
+    case "references.published":
+      return `References published from version ${event.payload.version}`;
     case "project.access_changed":
       return `Access changed: ${event.payload.change.replace("_", " ")}`;
     case "project.controller_changed":

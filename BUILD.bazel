@@ -1,4 +1,5 @@
 load("@gazelle//:def.bzl", "gazelle")
+load("//bazel/sh:defs.bzl", "step_test")
 
 # Gazelle writes the BUILD.bazel file of every Go package, and CI's lint job runs
 # `bazel run //:gazelle -- -mode=diff`: a Go change whose BUILD.bazel change is missing fails the
@@ -141,16 +142,6 @@ filegroup(
         ".github/workflows/release.yaml",
     ],
     visibility = ["//packages/claude-envoy:__pkg__"],
-)
-
-filegroup(
-    name = "reads_daemon_textcheck",
-    srcs = [
-        # guide_and_skill_texts_test.go reads the example; operator_guides_code_test.go reads the README.
-        "deploy/kubernetes/daemon/legion.yaml.example",
-        "deploy/kubernetes/operator-route/README.md",
-    ],
-    visibility = ["//packages/daemon/internal/textcheck:__pkg__"],
 )
 
 filegroup(
@@ -338,8 +329,7 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the step
-# targets of //.github/ci/jobs (.github/scripts/check-ci-images.sh reads its image references).
+# The step targets of //.github/ci/jobs: .github/scripts/check-ci-images.sh reads its image references.
 # keep
 exports_files(
     [
@@ -347,19 +337,6 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//packages/daemon/internal/textcheck:__pkg__",
-        "//packages/envoy/internal/textcheck:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        ".dispatch/architecture/dispatch-store.md",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/store:__pkg__",
     ],
 )
 
@@ -455,6 +432,7 @@ exports_files(
 exports_files(
     [
         ".claude-code-pin",
+        ".codex-pin",
         ".dockerignore",
         ".github/actionlint.yaml",
         ".github/agent-secrets-client-targets.json",
@@ -527,6 +505,47 @@ filegroup(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+    ],
+)
+
+# Native CI image builds; each caller's _steps target holds its complete recipe context.
+# keep
+step_test(
+    name = "browser_image",
+    timeout = "long",
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        "--file",
+        ".github/docker/browser.Dockerfile",
+        "--provenance=false",
+        ".github/docker",
+    ],
+    data = [".github/docker/browser.Dockerfile"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# keep
+step_test(
+    name = "pgvector_textsearch_image",
+    timeout = "long",
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        "--file",
+        ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile",
+        "--provenance=false",
+        ".github/pgvector-textsearch",
+    ],
+    data = [".github/pgvector-textsearch/pgvector-textsearch.Dockerfile"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
@@ -634,6 +653,7 @@ filegroup(
         "//.github/actions/harness-times-upload:all_files",
         "//.github/actions/install-changie:all_files",
         "//.github/actions/install-claude-code:all_files",
+        "//.github/actions/install-codex:all_files",
         "//.github/actions/install-crane:all_files",
         "//.github/actions/install-docker-plugin:all_files",
         "//.github/actions/install-elan:all_files",
@@ -649,6 +669,7 @@ filegroup(
         "//.github/actions/private-names-packed-plugin:all_files",
         "//.github/actions/private-names-release-notes:all_files",
         "//.github/actions/pull-test-images:all_files",
+        "//.github/actions/remote-cache-drain:all_files",
         "//.github/actions/setup-bazel:all_files",
         "//.github/actions/setup-bun:all_files",
         "//.github/actions/spec-check:all_files",
@@ -702,6 +723,7 @@ filegroup(
         "//packages/daemon/internal/intake:all_files",
         "//packages/daemon/internal/issuelock:all_files",
         "//packages/daemon/internal/launcher:all_files",
+        "//packages/daemon/internal/launcher/reviewclonereplay:all_files",
         "//packages/daemon/internal/leakguard:all_files",
         "//packages/daemon/internal/leakguard/leakguardtest:all_files",
         "//packages/daemon/internal/lookpath:all_files",
@@ -848,6 +870,7 @@ filegroup(
         "//packages/envoy/infra/routes:all_files",
         "//packages/envoy/infra/scripts:all_files",
         "//packages/envoy/infra/seed:all_files",
+        "//packages/envoy/infra/topology:all_files",
         "//packages/envoy/internal/alonetest:all_files",
         "//packages/envoy/internal/buildversion:all_files",
         "//packages/envoy/internal/bus:all_files",
@@ -1049,13 +1072,14 @@ filegroup(
         "//packages/envoy/internal/dispatch/tables:all_files",
         "//packages/envoy/internal/dispatch/testlimits:all_files",
         "//packages/envoy/internal/dispatch/text:all_files",
+        "//packages/envoy/internal/dispatch/text/mentions:all_files",
+        "//packages/envoy/internal/dispatch/text/nuljson:all_files",
         "//packages/envoy/internal/dispatch/texttreefill:all_files",
         "//packages/envoy/internal/dispatch/texttrees:all_files",
         "//packages/envoy/internal/dispatch/textversions:all_files",
         "//packages/envoy/internal/dispatch/textversions/textversionstest:all_files",
         "//packages/envoy/internal/dispatch/workflowstore:all_files",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords:all_files",
-        "//packages/envoy/internal/docnumbers:all_files",
         "//packages/envoy/internal/dpopproof:all_files",
         "//packages/envoy/internal/dpopproof/dpopprooftest:all_files",
         "//packages/envoy/internal/envconf:all_files",
@@ -1106,12 +1130,14 @@ filegroup(
         "//packages/envoy/internal/shellword:all_files",
         "//packages/envoy/internal/smoke:all_files",
         "//packages/envoy/internal/smoke/systemroots:all_files",
+        "//packages/envoy/internal/sockettest:all_files",
         "//packages/envoy/internal/stacktest:all_files",
         "//packages/envoy/internal/store:all_files",
         "//packages/envoy/internal/testbaseline:all_files",
         "//packages/envoy/internal/testcleanup:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:all_files",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost:all_files",
         "//packages/envoy/internal/testnats/cmd/natsd:all_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
@@ -1127,6 +1153,8 @@ filegroup(
         "//packages/envoy/internal/textcheck:all_files",
         "//packages/envoy/internal/tlsalert:all_files",
         "//packages/envoy/internal/tlsalert/tlsalerttest:all_files",
+        "//packages/envoy/internal/topology:all_files",
+        "//packages/envoy/internal/topology/realhub:all_files",
         "//packages/envoy/internal/verify:all_files",
         "//packages/envoy/internal/webhook:all_files",
         "//packages/envoy/internal/weborigin:all_files",
@@ -1167,6 +1195,7 @@ filegroup(
         "//packages/envoy/testpool:all_files",
         "//packages/envoy/tlstimeout:all_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:all_files",
+        "//packages/envoy/topology:all_files",
         "//packages/pi-envoy:all_files",
         "//packages/pi-legion:all_files",
         "//packages/pi-shared:all_files",
@@ -1194,6 +1223,7 @@ filegroup(
         "//tools/bazelci/cmd/bazel-replay:all_files",
         "//tools/bazelci/cmd/bazel-s3proxy:all_files",
         "//tools/bazelci/cmd/bazel-sweep:all_files",
+        "//tools/bazelci/cmd/ci-test-results:all_files",
         "//tools/bazelci/execlog:all_files",
         "//tools/bazelci/github:all_files",
         "//tools/bazelci/internal/shell:all_files",
@@ -1269,4 +1299,11 @@ exports_files(
         "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
+)
+
+# The tool-fallback step target holds it: tool-fallback-row-call-sites.sh reads its `row =` lines.
+# keep
+exports_files(
+    ["MODULE.bazel"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
 )

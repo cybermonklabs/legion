@@ -101,6 +101,9 @@
 # LEGION_OMP_PATH set, as a pod sets it to its own Oh My Pi, every Oh My Pi pane and both plugin
 # installs (lib/install-plugin-profile.sh --omp-path) run that binary, and the run installs no build
 # of .omp-pin (resolve_omp).
+# The NATS container publishes its port, and the `go run` of nats-server binds, on a loopback
+# address of this run's own, which packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off
+# Linux).
 # Run inside a Legion role's process, as in an issue pod (LEGION_ROLE is set), the script first drops
 # that role's own environment, which every process the run starts would inherit: its Oh My Pi
 # session and profile, among them the deployment's live session store and the role's own agent
@@ -112,6 +115,10 @@
 # smoke repository; the daemon, its panes, the listener and Dispatch run on the PATH from before
 # (route_proof_human_gh).
 set -Eeuo pipefail
+# The run's shell is a child subreaper, so every process the run starts stays below it
+# (lib/subreaper.sh).
+# shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
+. "$(dirname "$0")/lib/subreaper.sh"
 
 # drop_role_environment takes a Legion role's own environment out of this shell before anything else
 # runs, when LEGION_ROLE says the script runs inside a role's process, as in an issue pod: every
@@ -235,6 +242,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/claude-transcript.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
 . "$root/scripts/e2e/lib/model-endpoint.sh"
+# shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/nats-host.sh
+. "$root/packages/envoy/scripts/lib/nats-host.sh"
 # Nothing the run starts inherits the operator's production Dispatch bearer.
 unset DISPATCH_TOKEN
 
@@ -262,10 +271,10 @@ remove_run_branch() {
 }
 
 cleanup() {
-  local status=$? p
+  local status=$? p swept=0
   set +e
-  # Teardown is best effort: a failing command here is a warning about the teardown, never a check's
-  # FAIL line, and the run's exit status stays the one the checks set.
+  # Teardown is best effort except for the process sweep: other failing commands warn without
+  # changing the checks' status, while an unread sweep makes a passed run fail.
   trap 'printf "cleanup warning: line %s exited %s\n" "$LINENO" "$?" >&2' ERR
   # First, before anything slower (stopping panes, docker, the gh calls in remove_run_branch) can
   # hang or be ended by a second signal: the key copies and their header files, and the key-file
@@ -288,7 +297,13 @@ cleanup() {
   # Before the sweep: legion-testpg's server carries the run's mark, and the sweep's SIGKILL would
   # end it with no shutdown of its cluster.
   stop_rig_services
-  stop_marked_processes "$work" || true
+  # The sweep's 2 (a walk that could not read the machine, or a process of the run it could not
+  # check, left running) is no clean teardown: the run exits non-zero at the end of this trap.
+  stop_marked_processes "$work" || {
+    swept=$?
+    echo "the run's sweep of its own processes failed (stop_marked_processes exited $swept), so a process of the run may still be running" >&2
+  }
+  release_nats_host
   collect_transcripts
   remove_run_branch
   rm -rf "$work/model-gateway-cache" || true
@@ -303,6 +318,11 @@ cleanup() {
   # The review App's private key must be gone, whatever else the teardown did: the lib's own check
   # of the directory the removals above were to take (lib/github-apps.sh, app_key_left).
   app_key_left "$work/app-key" || exit 1
+  # A run that passed and whose sweep failed ends on a FAIL line naming the sweep, not on its PASS.
+  if [ "$swept" != 0 ]; then
+    [ -z "${ok:-}" ] || echo "claude backend e2e: FAIL (check process-sweep)" >&2
+    exit "$((status == 0 ? 1 : status))"
+  fi
   return 0
 }
 trap cleanup EXIT
@@ -355,10 +375,11 @@ start_postgres() {
 
 start_nats() {
   local nats_version
+  claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
   if command -v docker >/dev/null; then
     # shellcheck source-path=SCRIPTDIR source=lib/nats-image.sh
     . "$root/scripts/e2e/lib/nats-image.sh"
-    docker run -d --name "$nats_container" --cpus 1 --memory 512m -p "127.0.0.1::4222" "$nats_image" -js >/dev/null
+    docker run -d --name "$nats_container" --cpus 1 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null
     port_nats=$(docker port "$nats_container" 4222/tcp | sed -n '1s/.*://p')
     [ -n "$port_nats" ] || fail "docker assigned NATS no host port"
     until_true 60 "NATS to be ready" sh -c "docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
@@ -375,7 +396,7 @@ start_nats() {
     fail "go list could not read the nats-server version packages/envoy/go.mod pins"
   [ -n "$nats_version" ] || fail "go list read no nats-server version from packages/envoy/go.mod"
   mkdir -p "$work/nats-store" "$work/go-tmp"
-  GOTMPDIR="$work/go-tmp" start_process nats go run "github.com/nats-io/nats-server/v2@$nats_version" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store"
+  GOTMPDIR="$work/go-tmp" start_process nats go run "github.com/nats-io/nats-server/v2@$nats_version" -js -a "$nats_host" -p -1 -sd "$work/nats-store"
   await_start nats "$nats_pid" 300 "NATS (go run of nats-server $nats_version) to be ready" grep -q 'Server is ready' "$evidence/logs/nats.log"
   port_nats=$(report_port "$evidence/logs/nats.log" 'Listening for client connections on [^ ]*:') ||
     fail "the nats-server logged no client port; see $evidence/logs/nats.log"
@@ -569,7 +590,7 @@ start_listener() {
   local token
   token=$(cat "$work/envoy-token")
   ENVOY_API_TOKEN="$token" ENVOY_LISTEN_HOST=127.0.0.1 \
-    ENVOY_MACHINE_ID="legion-e2ecc-$$" NATS_URLS="nats://127.0.0.1:$port_nats" \
+    ENVOY_MACHINE_ID="legion-e2ecc-$$" NATS_URLS="nats://$nats_host:$port_nats" \
     start_held listener port_listener ENVOY_LISTEN_FD --env 'PORT={port}' -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
     PATH="$rig_path" "${dispatch_identity_listener_env[@]}" "$work/envoy-listener"
@@ -588,7 +609,7 @@ start_dispatch() {
   DATABASE_URL="$pg_url/dispatch?sslmode=disable" \
     DISPATCH_AGENT_TOKEN="$dispatch_token" ENVOY_TOKEN="$envoy_token" \
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
-    DISPATCH_LISTEN_HOST=127.0.0.1 NATS_URLS="nats://127.0.0.1:$port_nats" \
+    DISPATCH_LISTEN_HOST=127.0.0.1 NATS_URLS="nats://$nats_host:$port_nats" \
     ENVOY_URL="http://127.0.0.1:$port_listener" \
     start_held dispatch port_dispatch DISPATCH_LISTEN_FD \
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
@@ -620,7 +641,7 @@ omp_invocation: mise x $pin -- omp
 envoy_url: http://127.0.0.1:$port_listener
 envoy_token_file: $work/envoy-token
 nats_urls:
-  - nats://127.0.0.1:$port_nats
+  - nats://$nats_host:$port_nats
 dispatch_url: http://127.0.0.1:$port_dispatch
 dispatch_token_file: $work/dispatch-token
 # The project's repository is no key of legion.yaml: the PUT below sets $repo as the project's
@@ -789,7 +810,7 @@ endpoint_mismatch() {
       DISPATCH_URL) want="http://127.0.0.1:$port_dispatch" ;;
       DISPATCH_TOKEN_FILE) want="$state/secrets/dispatch-token" ;;
       ENVOY_URL) want="http://127.0.0.1:$port_listener" ;;
-      ENVOY_NATS_URL) want="nats://127.0.0.1:$port_nats" ;;
+      ENVOY_NATS_URL) want="nats://$nats_host:$port_nats" ;;
     esac
     if [ -z "${env[$name]+set}" ] || [ "${env[$name]}" != "$want" ]; then
       printf '%s=%s, want %s\n' "$name" "${env[$name]-<unset>}" "$want"
@@ -1249,7 +1270,7 @@ built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work
 while IFS= read -r line; do note "$line"; done <<<"$built"
 start_postgres
 start_nats
-note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on 127.0.0.1:$port_nats"
+note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on $nats_host:$port_nats"
 dispatch_identity_start
 start_listener
 start_dispatch

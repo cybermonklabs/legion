@@ -1719,6 +1719,14 @@ type ArtifactApproval struct {
 	DocumentsUnknown bool `json:"-"`
 }
 
+// ReferencesPublishedEventPayload records a late index's publication position separately from
+// the event that recorded its document version. It has no event owner and never notifies.
+type ReferencesPublishedEventPayload struct {
+	ArtifactID     string `json:"artifact_id"`
+	Version        int    `json:"version"`
+	VersionEventID *int64 `json:"version_event_id"`
+}
+
 // ArtifactReviewEventPayload is the payload of artifact.approved and
 // artifact.changes_requested: the review pinned to its version, and the approval
 // ask it answered (nil when given from the document header with no request open at
@@ -3118,6 +3126,17 @@ type SessionAnswer struct {
 	Href          string            `json:"href"`
 	// CommandOutcome marks a person's direct / or ! Send or Aside as command history.
 	CommandOutcome SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
+	// Targeted marks a message the session's own delivery reached: a message that has a target
+	// (its row's target is set), whatever that target names. The outbox gives such a message no
+	// route, claim or author copy (outbox.eventDestinations), so it reaches a session only through
+	// a delivery attempt to it: a person's direct message, a message on an issue sent to the
+	// session or to a role the session holds (role:<name>), a person's reply that continues such a
+	// thread, which takes its root's target, and a broadcast copy, whose target is its recipient.
+	// A host can so keep it out of what it shows the model until it has taken that delivery. It is
+	// omitted on every other item: a message with no target, which reached the session only
+	// through its issue's route, its claim or its author route, and every answer, comment and
+	// decline.
+	Targeted bool `json:"targeted,omitempty" description:"True on a message the session's own delivery reached, whatever its target names: a direct message, a message on an issue sent to the session or to a role it holds, a reply continuing such a thread, or a broadcast copy, each delivered to the session by an attempt of its own. Omitted on every other item, a message that reached the session only through its issue's route, its claim or its author route among them."`
 }
 
 // SessionAnswersResponse is what people wrote to one session since Since, newest first by At,
@@ -4540,7 +4559,7 @@ type ArtifactReferences struct {
 // every node of another kind. A block of a comment or a message carries its post's EditedAt and
 // mark too, so a block quoted from a corrected post says so.
 type GraphNode struct {
-	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,risk,role,session"`
+	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session"`
 	ID             string      `json:"id"`
 	BlockID        string      `json:"block_id,omitempty"`
 	IssueKey       *string     `json:"issue_key,omitempty"`
@@ -4620,7 +4639,8 @@ var GraphEdgeKinds = []string{"mentions", "child_of", "blocked_by", "attached_to
 
 // GraphEdge is one typed, timestamped edge of graph_edges seen from the queried node: Node is
 // the other end, Direction is "in" for edges pointing at the queried node and "out" for edges
-// it writes. SourceSeq is the events.id that introduced a mention; nil for structural edges.
+// it writes. SourceSeq is a mention's publication position in events.id; nil for structural
+// edges. A late index publishes an unlisted mention at the event its own transaction appends.
 // Block, on a document's read, names the document's block at the queried end: the block an
 // inbound edge points at, or the block that holds an outbound link.
 type GraphEdge struct {

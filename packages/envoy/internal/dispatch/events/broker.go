@@ -324,19 +324,16 @@ const SessionAccessChannel = "dispatch_session_access_changed"
 // commit.
 const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 
-// eventOwnerKey requires at most one of IssueKey/ArtifactID/ProjectKey, and an event naming none
-// of them is one of exactly four kinds, each told by its payload: a session-addressed message or
-// viewer state (agentEventSessionID), keyed "agent:<session>"; a priority's write
-// (model.PriorityEventPayload, `priority.updated`), keyed "priority:<id>"; a group's write
-// (model.AccessGroupEventPayload, `access_group.changed`), keyed "access_group:<name>", since a
-// group belongs to no project; and a GitHub event's end of repositories' authority
-// (model.GitHubRepositoryInvalidatedEventPayload, `github_repository.invalidated`), keyed
-// "github_repository:<ids>", since a repository belongs to no project. Any other ownerless event
-// is refused, so there is still no ownerless event for a plain configuration change: a
-// cross-project singleton settings table (no project, issue, or artifact of its own) has nothing
-// valid to pass here. See api/settings_delivery.go's putDeliverySettings doc comment for a worked
-// example of a route that checked this directly and deliberately skips appending an event rather
-// than inventing an owner.
+// eventOwnerKey requires at most one of IssueKey/ArtifactID/ProjectKey. An event naming none
+// is a session-addressed message or viewer state (agentEventSessionID), keyed "agent:<session>";
+// a priority's write, keyed "priority:<id>"; a group's write, keyed "access_group:<name>"; a
+// late document index's publication, keyed "references:<artifact>"; or a GitHub event's end of
+// repositories' authority, keyed "github_repository:<ids>", since a repository belongs to no
+// project. Their typed payloads supply their keys. Any other ownerless event is refused, so there
+// is still no ownerless event for a plain configuration change: a cross-project singleton settings
+// table (no project, issue, or artifact of its own) has nothing valid to pass here. See
+// api/settings_delivery.go's putDeliverySettings doc comment for a worked example of a route that
+// checked this directly and deliberately skips appending an event rather than inventing an owner.
 //
 // The key of an ownerless event locks nothing: eventOwnerLock names no owner lock for it, so
 // LockOwners takes none and lockEventOwner takes only the transaction id, and QueueAppend's
@@ -369,6 +366,11 @@ func eventOwnerKey(e model.Event) (string, error) {
 				return "", fmt.Errorf("ownerless group event requires type access_group.changed and a group name")
 			}
 			return "access_group:" + payload.Name, nil
+		case model.ReferencesPublishedEventPayload:
+			if e.Type != "references.published" || payload.ArtifactID == "" {
+				return "", fmt.Errorf("ownerless references event requires type references.published and an artifact id")
+			}
+			return "references:" + payload.ArtifactID, nil
 		case model.GitHubRepositoryInvalidatedEventPayload:
 			if e.Type != model.GitHubRepositoryInvalidatedEvent || (len(payload.RepositoryIDs) == 0 && !payload.EveryRepository) {
 				return "", fmt.Errorf("ownerless repository event requires type %s and a repository", model.GitHubRepositoryInvalidatedEvent)
@@ -505,6 +507,9 @@ func Quiet(e model.Event) bool {
 		}
 	}
 	switch e.Type {
+	case "references.published":
+		// A late index publishes positions for cursor readers, not an owner's activity.
+		return true
 	case "issue.updated":
 		// A write to one issue that moves what it passes down to the issues under it that take
 		// their priority from it - a change or a clear of its own priority, a move, a detach -
