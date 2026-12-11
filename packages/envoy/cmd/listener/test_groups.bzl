@@ -551,6 +551,7 @@ GROUPS = [
         "TestTheListenerStartWaitsOutACredentialRefusal",
         "TestTheListenerStartsOverKeysAnEarlierListenerStored",
         "TestTheListenerStatesItsWebhookBodyBudgetAtItsStart",
+        "TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem",
         "TestTheNakDelayClimbsWithTheMessagesDeliveryCount",
         "TestTheNoticeOfAFrameTooLargeToPublishFitsWhateverTheMessageHolds",
         "TestThePublishRouteRefusesDispatchAndGitHubLanes",
