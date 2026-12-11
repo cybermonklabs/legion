@@ -23,6 +23,7 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -812,9 +813,10 @@ func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 		}, want: profile("example", "credential_source"), clean: "Environment", reach: true},
 		{name: "credential_process", setup: func(c configCase, v string) {
 			c.noEnvCredentials()
-			process := c.file("process", "#!/bin/sh\nprintf '%s' \"$*\" > '"+filepath.Join(c.dir, "process-ran")+"'\nexit 1\n")
+			process := c.file("process", "#!/bin/sh\nprintf '%s' \"$*\" > "+core.ShellQuote(filepath.Join(c.dir, "process-ran"))+"\nexit 1\n")
 			require.NoError(c.t, os.Chmod(process, 0o700))
-			c.config("[default]\ncredential_process = " + process + " " + v + "\n")
+			// The SDK runs credential_process with sh -c.
+			c.config("[default]\ncredential_process = " + core.ShellQuote(process) + " " + v + "\n")
 		}, want: profile("default", "credential_process"), clean: "clean", reach: true},
 		{name: "web_identity_token_file", setup: func(c configCase, v string) {
 			c.noEnvCredentials()

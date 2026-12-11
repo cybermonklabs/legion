@@ -19,6 +19,9 @@ import (
 
 const agentTokenPrefixLength = 8
 
+// PersonalAgentTokenPrefix identifies a personal agent token in its plaintext form.
+const PersonalAgentTokenPrefix = "dsp_"
+
 // A person's personal tokens are kept in two tables. agent_tokens holds every token that may
 // write. agent_read_tokens holds every read-only token: one that holds read (model.ScopeRead),
 // alone or beside person. Dispatch admits it on the read class and on caller-introspection
@@ -147,7 +150,7 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 	}
 
 	plaintext, hash := newAgentToken()
-	prefix := plaintext[len("dsp_") : len("dsp_")+agentTokenPrefixLength]
+	prefix := plaintext[len(PersonalAgentTokenPrefix) : len(PersonalAgentTokenPrefix)+agentTokenPrefixLength]
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -456,7 +459,7 @@ func newAgentToken() (string, [sha256.Size]byte) {
 	// 32 bytes are 256 bits, and dsp_ with the 43 characters they encode to is the form every
 	// reader holds: the prefix slice of createAgentTokenFrom, the redaction patterns and the
 	// agent_read_tokens migration.
-	plaintext := auth.RandomToken("dsp_", 32)
+	plaintext := auth.RandomToken(PersonalAgentTokenPrefix, 32)
 	return plaintext, sha256.Sum256([]byte(plaintext))
 }
 

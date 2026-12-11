@@ -23,10 +23,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"400 STATUS_WRITE_INPUT and writes nothing. The write is fenced: 409 ISSUE_CHANGED when the issue's " +
 			"last event is no longer expected_sequence. The issue.updated (issue.closed for a close) that the write " +
 			"appends carries write_id as it was sent; no other event carries it, not the asks' events of a close or " +
-			"a reopen, which come before the status event, nor the parent's. Dispatch stores a given write_id on at " +
+			"a reopen, which come before the status event, nor the parent's, so the marked event is not always the one " +
+			"right after expected_sequence. Dispatch stores a given write_id on at " +
 			"most one event: a write whose write_id an event already carries, on this issue or another, is " +
 			"409 WRITE_ID_TAKEN and writes no event, and a repeat under the first request's Idempotency-Key is " +
-			"answered that request's stored answer. Answers 200 the issue with advice, as the PATCH does. Every " +
+			"answered that request's stored answer. Dispatch judges the fence first, so a write that " +
+			"event_write_ids' primary key refuses stood at its issue's last event, and the event that carries its " +
+			"write_id stands at or below expected_sequence, or on another issue. Answers 200 the issue with advice, " +
+			"as the PATCH does. The project check of a credential that names one project is the PATCH's too. Every " +
 			"other answer is the PATCH's own for a status write: a status that is none of the " +
 			"statuses is 400 INVALID_STATUS and a blank one 400 INVALID_ISSUE; done on a closed issue is " +
 			"409 ISSUE_CLOSED; with the parent-status rule on, a status out of line with the parent or the children " +
@@ -36,7 +40,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"issue Legion runs, a close or a reopen from a session that is no person, no architect of the issue or " +
 			"of an issue above it, and not the session of the project's Legion daemon is " +
 			"403 DOCUMENT_WRITER_NOT_ARCHITECT. Closing the issue (status done) withdraws its open asks and " +
-			"releases its claim; reopening it opens those asks again. 404 ISSUE_NOT_FOUND.",
+			"releases its claim; reopening it opens those asks again. 404 ISSUE_NOT_FOUND. One row serves the " +
+			"route at /api/v1 and /api/v2. The Legion daemon calls the /api/v2 path, where a build without the " +
+			"route answers its router's 404 NO_ROUTE.",
 		Handler:  s.createIssueStatusWrite,
 		Resource: "status-writes", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: issueStatusWriteInput{}},

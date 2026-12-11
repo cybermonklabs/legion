@@ -171,7 +171,7 @@ func TestStaticHandlerRetainedAssets(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logs bytes.Buffer
+			var logs logtest.Buffer
 			logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 
 			webDist := t.TempDir()
@@ -346,7 +346,7 @@ func TestStaticHandlerAnswers503ForARetainedAssetThatStallsPastTheFetchBound(t *
 // would a 404. Each failure leaves one ERROR record naming the key and the store's error.
 func TestStaticHandlerLogsARetainedAssetStoreFailure(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 
 	handler, context := newTestRouter(t)
@@ -445,7 +445,7 @@ func stallRetainedReaders(t testing.TB, handler http.Handler, n int) []*stalledC
 func TestStaticHandlerCapsRetainedBytesHeldAtOnce(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	testwait.Bubble(t, func(t testing.TB) {
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 
 		handler, context := bubbleTestRouter(t)
@@ -634,7 +634,7 @@ func TestStaticHandlerHoldsOnlyEachRetainedObjectsSize(t *testing.T) {
 func TestStaticHandlerAnswers503WhenTheFetchRunsOutOfTheSharedBound(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	testwait.Bubble(t, func(t testing.TB) {
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 
 		handler, appContext := bubbleTestRouter(t)
@@ -713,7 +713,7 @@ func TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileQueuedForTheMemor
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	handler, appContext := newTestRouter(t)
@@ -743,7 +743,7 @@ func TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileQueuedForTheMemor
 func TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileTheStoreReads(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	testwait.Bubble(t, func(t testing.TB) {
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 
 		handler, appContext := bubbleTestRouter(t)

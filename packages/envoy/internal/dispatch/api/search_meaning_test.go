@@ -1589,7 +1589,7 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 		searchParameters{text: "wibbleflorp", project: project, limit: searchDefaultLimit})
 	// The search's record is stored on the direct server's own background work, which no cleanup
 	// waits for.
-	served.detached.wait()
+	served.detached.Wait()
 	if err != nil {
 		t.Fatalf("the first scoped search on the connection holding that plan: %v, want the joined statement's page", err)
 	}
