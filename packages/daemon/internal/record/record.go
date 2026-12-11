@@ -781,7 +781,5 @@ var TodaysSteps = func() []PlanStep {
 // reads the pull request each selected run names, so no query keeps a state list of its own.
 var implementationMoveStates = []PullRequestState{PullRequestOpen, PullRequestMerged}
 
-// DesignSteps is every step, in the order a deployment that gates both takes them: the criteria
-// first, then the spec they judge. The `decisions` step is gone, since a person's decisions are
-// nodes of the spec (`gates.design` refuses it by name, config's readDesignSteps).
-var DesignSteps = []DesignStep{DesignStepCriteria, DesignStepSpec}
+// DesignSteps returns each step in the order a deployment gates them.
+func DesignSteps() []DesignStep { return []DesignStep{DesignStepCriteria, DesignStepSpec} }
