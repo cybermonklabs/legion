@@ -25,6 +25,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
   The invocation must name a remote cache and enable `--remote_upload_local_results`.
   Disabled cache reads or test-result reuse fail the check. Unreadable logs or
   invocation evidence give UNKNOWN. It reads no other workflow's cache evidence.
+  Recorded cache endpoints retain only scheme and host, not credentials or URL suffixes.
   Without `--sha`, it finds the staging whose push names the run.
 - `required-set` compares ruleset 12331919 with exactly `pr-title`,
   `legion-verdict` and `merge-bot`.
