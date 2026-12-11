@@ -9,6 +9,24 @@ legs.
 
 GROUPS = [
     [
+        "TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep",
+        "TestACleanLeftPodCloseCheckFinishesItsLeasedRowInItsOwnTransaction",
+        "TestALeftPodWhoseSandboxIsGoneIsPassedOverWithNoRead",
+        "TestARequestedPodUpdateCountsOpenRoundsOverLiveClaims",
+        "TestARetiredClaimIsRetriedAfterARestart",
+        "TestARetriedClaimIsNamedInTheRecoveredReplacementsReport",
+        "TestAStartOfARetiredRoleAfterARestartRetriesItsClaim",
+        "TestAnIdleTickThatWritesNoRowTakesNoFactLock",
+        "TestAnIdleTickWritesTheDecisionItReadsAfterTheLock",
+        "TestAnUnownedPodWhoseSandboxIsGoneReadsNoClaimAndTakesNoFactLock",
+        "TestEachIdleRuleReportsOnlyItsLastDecision",
+        "TestPodPathsReadOnlyTheirIssuesClaims",
+        "TestTheControllerWatchReadsItsOwnClaimAmongTenThousandRetired",
+        "TestTheIdleTickReadsOnlyItsCandidatesAndEachPodsOwnClaims",
+        "TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired",
+        "TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims",
+        "TestTheStateReadsEveryClaimOfTheProjectInOneStatement",
+        "TestTheStrandedReportReadsTheProjectsClaimsInOneStatement",
         "TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn",
         "TestABasePushReadsItsOwedPullRequestsByNumberInChunks",
         "TestABasePushRecordsTheReviewRequestsAndRollupGitHubAnswered",
@@ -30,6 +48,7 @@ GROUPS = [
         "TestABootWaitsOutARateLimitNamedOnlyByItsMessageOnTheAppKeyProof",
         "TestABootWaitsOutARateLimitOnTheAppLoginsRead",
         "TestABootWithOnlyIdleSuspendedClaimsReportsNothing",
+        "TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch",
         "TestABootedDaemonPublishesItsBootEventFirst",
         "TestABoundaryWhoseClaimRunsNothingStillAnswersADeliveryAroundTheMark",
         "TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing",
@@ -1237,7 +1256,6 @@ GROUPS = [
         "TestTheTmuxBootGateRefusesARoleOverlayOhMyPiCannotParse",
         "TestTheUnreadPodNoticeStatesTheRestatedTerms",
         "TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames",
-        "TestTheUpgradesWayBackBlockIsOneTextInTheHeaderAndTheGuide",
         "TestTheWorkflowConnectsAsTheDaemonSeedOverThePaneSeed",
         "TestTheWorkspaceTakenNoticeNamesItsRolesUnderOneSentence",
         "TestTwoBasesOfOneInstallationShareItsHold",
@@ -1842,7 +1860,6 @@ GROUPS = [
         "TestTheAddressingTellsAFreshAgentThatItsSessionWasLost",
         "TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline",
         "TestTheAnswerOfAHandoffSaysWhetherTheSessionWasShortened",
-        "TestTheArchitectEntryUpgradesWayBackBlockIsOneTextInItsHeadersAndTheGuide",
         "TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt",
         "TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry",
         "TestTheBackfillLeavesARecordWhosePullRequestIsOnAnotherRepository",
@@ -2008,8 +2025,9 @@ PLUGIN_PACK = [
     "TestTheRealPluginsOnTheRealOhMyPi",
 ]
 
-# The step-models-chain job's two e2e tests (daemon_step_models_chain_test), in //go:build e2e files.
+# The step-models-chain job's e2e tests (daemon_step_models_chain_test), in //go:build e2e files.
 STEP_MODELS_CHAIN = [
+    "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestStepModelsLive",
     "TestTheStandInGivesEachResponseItsOwnID",
 ]

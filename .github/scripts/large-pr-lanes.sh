@@ -29,11 +29,11 @@
 #          (`run=true` in GITHUB_OUTPUT) or follows the approval-time run already at this head
 #          (`run=false`, the run it follows named in its log). It follows the earliest earlier run
 #          of that workflow at HEAD_SHA whose ci-ok job is still open or passed (to_follow). So
-#          two approval-time runs never test one head at once, unless GitHub refuses this read:
-#          ci.yaml's concurrency group on this event is the merge commit. The CI image builds
-#          key on image and commit, and GitHub keeps one pending run per group, cancelling it when a
-#          third arrives, which would fail a ci-ok with nothing failed. A refused read runs the
-#          suites, with a warning that says what a second run then does (the third case below).
+#          two approval-time runs never test one head at once, unless transient reads exhaust
+#          their ladder: ci.yaml's concurrency group on this event is the merge commit.
+#          The CI image builds key on image and commit, and GitHub keeps one pending run per
+#          group, cancelling it when a third arrives. Exhausted transient reads run the suites
+#          with a warning. A known permanent refusal fails without a decision or another read.
 #          An incomplete, capped or otherwise invalid run list, or a sort failure, leaves no
 #          lead decision. A completed unsuccessful current lead makes hold fail with that
 #          job's conclusion and URL. A genuine follower after a successful lead propagates
@@ -73,8 +73,10 @@
 #            conclusion and URL, without waiting for this limit.
 #            The default limit is 300 seconds. It is not measured from an older lead's end
 #            or from the beginning of the job's checkout.
-#          To recover failed approval-time runs at this head, use remedy's oldest-first
-#          order with gh run rerun <id> --failed. Rerun each only after it ends.
+#          Failures and lead's transient-read warning print remedy's oldest-first rerun order.
+#          Ordinarily remedy reads failed approval-time runs for diagnostic rerun commands.
+#          A permanent refusal uses `remedy -`, which makes no request.
+#          Rerun each only after it ends: GitHub refuses a rerun of a run still running.
 #          A follower does not adopt its source's next verdict automatically.
 #          Missing-input and usage errors name the missing input or accepted mode.
 #
@@ -182,13 +184,14 @@ label() {
 
 # earlier_runs: one line `<run id> <status> <conclusion>` for each run of large-pr-lanes.yaml at
 # HEAD_SHA older than this one, oldest first, read off its job named ci-ok (a review that ran no
-# ci-ok, its job skipped under another name, has neither field). Returns 1 when GitHub refused a
-# read at every attempt, 2 when the run IDs could not be sorted, and 3 for an incomplete, capped
-# or otherwise invalid run list.
+# ci-ok, its job skipped under another name, has neither field). Returns 77 for a permanent
+# read refusal, 1 for other read failures, 2 when the run IDs could not be sorted, and 3 for an
+# incomplete, capped or otherwise invalid run list.
 earlier_runs() {
   local pages runs ordered id state
   pages=$(gh_read gh api --paginate \
-    "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request_review&head_sha=$HEAD_SHA&per_page=100") || return 1
+    "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request_review&head_sha=$HEAD_SHA&per_page=100") ||
+    return $(( $? == 77 ? 77 : 1 ))
   if ! runs=$(jq -sr -L "$script_dir" --arg path "$WORKFLOW_PATH" --argjson current "$GITHUB_RUN_ID" '
     include "workflow-run-pages";
     complete_workflow_runs | select(.path == $path and .id < $current) | .id' <<<"$pages"); then
@@ -202,7 +205,8 @@ earlier_runs() {
   while read -r id; do
     [ -n "$id" ] || continue
     state=$(gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=30" \
-      --jq '.jobs[] | select(.name == "ci-ok") | "\(.status) \(.conclusion // "-")"') || return 1
+      --jq '.jobs[] | select(.name == "ci-ok") | "\(.status) \(.conclusion // "-")"') ||
+      return $(( $? == 77 ? 77 : 1 ))
     echo "$id $state"
   done <<<"$ordered"
 }
@@ -242,11 +246,17 @@ remedy() {
   printf '%s' "Re-run, oldest first and each once it has ended (GitHub refuses a re-run of a run still running, HTTP 403), every approval-time run at $HEAD_SHA whose ci-ok failed: ${earlier}gh run rerun $GITHUB_RUN_ID --failed (this run), and then each later one the same way. A run that followed another does not take that run's next verdict on its own: re-run, it follows the earliest earlier run that is open or passed, so the run it followed goes first."
 }
 
+permanent_refusal() { echo "::error::GitHub permanently refused $1. $(remedy -)" >&2; }
+
 lead() {
   need GH_TOKEN GITHUB_REPOSITORY GITHUB_RUN_ID HEAD_SHA GITHUB_OUTPUT
   local rows follow status=0
   rows=$(earlier_runs) || status=$?
   if [ "$status" -ne 0 ]; then
+    if [ "$status" -eq 77 ]; then
+      permanent_refusal "the approval-time runs at $HEAD_SHA"
+      return 1
+    fi
     if [ "$status" -ne 1 ]; then
       printf '%s\n' "$(remedy -)" >&2
       return "$status"
@@ -277,14 +287,15 @@ conclude() {
 }
 
 # read_jobs <run id>: one tab-separated row per job of that run, its newest execution
-# (`filter=latest`): name, status, conclusion, attempt, URL. Fails, with a warning, when GitHub
-# refused the read at every attempt. Both reads of a run's jobs here take 30 jobs to a page and
-# follow every page: an approval-time run calls ci.yaml, which can have more than 100 jobs, and on
-# 2026-11-28 this route at 100 to a page answered HTTP 502 after 11 s on both tries for the 122
-# jobs of run 46179591750, where each of its five pages at 30 answered in 0.9 to 4.9 s.
+# (`filter=latest`): name, status, conclusion, attempt, URL. Returns 77 for a permanent refusal
+# and the old failure status 1 otherwise. Both reads of a run's jobs here take 30 jobs to a page
+# and follow every page of the approval-time run, including the jobs of its called ci.yaml.
 read_jobs() {
+  local status
   gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?filter=latest&per_page=30" \
     --jq '.jobs[] | [.name, .status, (.conclusion // "-"), (.run_attempt | tostring), .html_url] | @tsv' && return 0
+  status=$?
+  [ "$status" -ne 77 ] || return 77
   echo "::warning::GitHub refused run $1's jobs at every attempt gh-read.sh made; reading again in $HOLD_POLL s" >&2
   return 1
 }
@@ -305,7 +316,7 @@ caller_rows() {
 # The floor is the successful lead's attempt, or the current attempt when no lead is listed.
 # It applies to the initial rows and every later read.
 hold_caller() {
-  local want="$CALLER / ci-ok" ended=0 jobs=$1 floor=$2 verdict status conclusion attempt url
+  local want="$CALLER / ci-ok" ended=0 jobs=$1 floor=$2 verdict status conclusion attempt url read_status
   while true; do
     verdict=$(awk -F'\t' -v want="$want" '$1 == want' <<<"$jobs")
     attempt=''
@@ -335,7 +346,14 @@ hold_caller() {
       ended=0
     fi
     sleep "$HOLD_POLL"
-    until jobs=$(read_jobs "$GITHUB_RUN_ID"); do sleep "$HOLD_POLL"; done
+    until jobs=$(read_jobs "$GITHUB_RUN_ID"); do
+      read_status=$?
+      if [ "$read_status" -eq 77 ]; then
+        permanent_refusal "run $GITHUB_RUN_ID's jobs while waiting for $want"
+        return 1
+      fi
+      sleep "$HOLD_POLL"
+    done
     jobs=$(awk -F'\t' -v floor="$floor" '$4 >= floor' <<<"$jobs")
   done
 }
@@ -346,6 +364,10 @@ hold_follow() {
   local followed rows jobs status conclusion url read_status
   until rows=$(earlier_runs); do
     read_status=$?
+    if [ "$read_status" -eq 77 ]; then
+      permanent_refusal "the approval-time runs at $HEAD_SHA while selecting a run to follow"
+      return 1
+    fi
     if [ "$read_status" -ne 1 ]; then
       printf '%s\n' "$(remedy -)" >&2
       return "$read_status"
@@ -366,6 +388,12 @@ hold_follow() {
         conclude "the ci-ok of run $followed" "$conclusion" "$url" "the approval-time run at this head that this approval follows"
         return
       fi
+    else
+      read_status=$?
+      if [ "$read_status" -eq 77 ]; then
+        permanent_refusal "run $followed's jobs while following its ci-ok"
+        return 1
+      fi
     fi
     sleep "$HOLD_POLL"
   done
@@ -375,7 +403,7 @@ hold_follow() {
 # successful lead proves a hold-only rerun may keep its caller or follower decision.
 hold() {
   need GH_TOKEN GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_RUN_ATTEMPT CALLER HEAD_SHA
-  local started='' jobs lead status conclusion attempt url floor
+  local started='' jobs lead status conclusion attempt url floor read_status
   echo "waiting for this approval's verdict at $HEAD_SHA (attempt $GITHUB_RUN_ATTEMPT)"
   while true; do
     if jobs=$(read_jobs "$GITHUB_RUN_ID"); then
@@ -415,6 +443,12 @@ hold() {
           fi
           return 1
         fi
+      fi
+    else
+      read_status=$?
+      if [ "$read_status" -eq 77 ]; then
+        permanent_refusal "run $GITHUB_RUN_ID's jobs before its caller was selected"
+        return 1
       fi
     fi
     sleep "$HOLD_POLL"

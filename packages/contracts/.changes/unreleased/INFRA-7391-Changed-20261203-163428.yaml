@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The Dispatch OpenAPI documents' route descriptions now carry the facts the server README's
+  route list held alone, such as the fields of `GET /api/v1/limits` and the refusals of
+  `POST /api/v1/me/inbox/dismiss`. No route, request or response shape changed.
+time: 2026-12-03T16:34:28Z
+custom:
+    Issue: INFRA-7391
