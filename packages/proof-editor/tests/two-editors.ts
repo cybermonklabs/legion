@@ -12,7 +12,9 @@ import { createHeadlessProof } from "../src/lib-headless.js";
 import { applyInRoom } from "./carry-documents";
 import { withDomWindow } from "./dom-window";
 
-const RELAY = "relay";
+/** The origin the relay applies each update with, so an update a replica emits with any other
+ *  origin is a change its own editor made. */
+export const RELAY = "relay";
 
 /** One update the relay applied to a browser's document. */
 export interface Delivery {
@@ -53,6 +55,9 @@ interface RoomOptions
    * under a deleted element included, which the sender may never have seen.
    */
   relay?: "room" | "sender";
+  /** Writes to the server's document after the seed and before any editor opens it, as the
+   *  document service writes a document it stores. */
+  store?: (server: Y.Doc) => void;
 }
 
 /** The `withTwoEditors` options that open a room whose editors run shared Undo. */
@@ -67,6 +72,7 @@ export async function withTwoEditors(
   const { parseMarkdown } = await createHeadlessProof({ blockSchema: options.blockSchema });
   const server = new Y.Doc();
   prosemirrorToYXmlFragment(parseMarkdown(markdown), server.getXmlFragment("prosemirror"));
+  options.store?.(server);
   const peers = [
     { name: "alice", doc: new Y.Doc(), access: "edit" },
     { name: "bob", doc: new Y.Doc(), access: "edit" },
