@@ -156,3 +156,72 @@ func TestExecutedTargetsAdmitsNoIncompleteFile(t *testing.T) {
 		})
 	}
 }
+
+func TestExecutedTargetsPermanentRefusalsDenyEvidenceWithoutAStall(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"valid_control", "malformed_json", "expired", "oversized", "wrong_digest", "wrong_file", "github_403", "github_404", "github_410", "storage_403"} {
+		t.Run(kind, func(t *testing.T) {
+			data := []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:x_test","status":"PASSED","spawns":[{"key":"` + strings.Repeat("a", 64) + `","cache_hit":false}]}]}`)
+			if kind == "malformed_json" {
+				data = []byte("{")
+			}
+			file := "executed-targets.json"
+			if kind == "wrong_file" {
+				file = "not-executed-targets.json"
+			}
+			zipped := stagingZip(t, file, data)
+			digest := fmt.Sprintf("sha256:%x", sha256.Sum256(zipped))
+			if kind == "wrong_digest" {
+				digest = "sha256:" + strings.Repeat("0", 64)
+			}
+			size := len(zipped)
+			if kind == "oversized" {
+				size = int(mergebotgithub.FailedTargetsLimit) + 1
+			}
+			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs":
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []any{map[string]any{"name": "shard", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "success"}}})
+				case "/repos/" + repo + "/actions/runs/100/artifacts":
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 1, "name": "bazel-executed-501", "size_in_bytes": size, "digest": digest, "expired": kind == "expired"}}})
+				case "/repos/" + repo + "/actions/artifacts/1/zip":
+					switch kind {
+					case "github_403":
+						w.WriteHeader(http.StatusForbidden)
+					case "github_404":
+						w.WriteHeader(http.StatusNotFound)
+					case "github_410":
+						w.WriteHeader(http.StatusGone)
+					default:
+						w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+						w.WriteHeader(http.StatusFound)
+					}
+				case "/storage/1":
+					if kind == "storage_403" {
+						w.WriteHeader(http.StatusForbidden)
+					} else {
+						_, _ = w.Write(zipped)
+					}
+				default:
+					t.Errorf("unexpected evidence request %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			})
+			targets, err := reads.ExecutedTargets(t.Context(), repo, 100)
+			switch kind {
+			case "valid_control":
+				if err != nil || len(targets) != 1 {
+					t.Fatalf("complete execution evidence was not read: %+v %v", targets, err)
+				}
+			case "storage_403":
+				if err == nil || len(targets) != 0 {
+					t.Fatalf("refreshable storage refusal became final evidence: %+v %v", targets, err)
+				}
+			default:
+				if err != nil || len(targets) != 0 {
+					t.Fatalf("permanent %s must deny evidence, not stall: %+v %v", kind, targets, err)
+				}
+			}
+		})
+	}
+}

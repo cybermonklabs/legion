@@ -112,6 +112,13 @@ func (r Reads) ExecutedTargets(ctx context.Context, repo string, run int64) ([]m
 		}
 		data, err := delivery.ReadArtifactFile(ctx, r.clock, r.client, owner, name, a, "executed-targets.json", FailedTargetsLimit)
 		if err != nil {
+			if errors.Is(err, delivery.ErrArtifactNotFound) || errors.Is(err, delivery.ErrArtifactTooLarge) ||
+				errors.Is(err, delivery.ErrArtifactDigestMismatch) || errors.Is(err, delivery.ErrArtifactShape) ||
+				errors.Is(err, delivery.ErrRunRefused) {
+				// Permanent refusal is missing execution proof, not a reason to
+				// retain this staging forever. Transient reads still retry.
+				continue
+			}
 			return nil, err
 		}
 		var payload struct {
@@ -127,7 +134,7 @@ func (r Reads) ExecutedTargets(ctx context.Context, repo string, run int64) ([]m
 			} `json:"targets"`
 		}
 		if err := json.Unmarshal(data, &payload); err != nil {
-			return nil, err
+			continue
 		}
 		if payload.Version != 1 || !payload.Complete {
 			// Unusable execution evidence denies pairs; it cannot clear on another read.
