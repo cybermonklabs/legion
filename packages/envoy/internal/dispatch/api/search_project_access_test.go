@@ -129,13 +129,13 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 	processAllPending(t, database, embedder)
 	seedMember(t, database, deps, "bob", "full", "")
 	if vault {
-		accessWrite(t, database, "commit the access writes", func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		accessWrite(t, database, "give VAULT to alice and make it private", func(tx pgx.Tx, bucket *access.BucketWrite) error {
 			by := model.Actor{Kind: "user", ID: "alice"}
 			if _, _, err := access.SetOwner(ctx, tx, bucket, deps.Events, "VAULT", "alice", by); err != nil {
-				t.Fatalf("give VAULT to alice: %v", err)
+				return fmt.Errorf("give VAULT to alice: %w", err)
 			}
 			if _, _, err := access.SetVisibility(ctx, tx, bucket, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
-				t.Fatalf("make VAULT private: %v", err)
+				return fmt.Errorf("make VAULT private: %w", err)
 			}
 			return nil
 		})
