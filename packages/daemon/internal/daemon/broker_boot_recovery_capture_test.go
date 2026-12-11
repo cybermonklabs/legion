@@ -372,7 +372,8 @@ func TestBootDiagnosticsWaitConnectionsOwnsAnOpenConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer front.Close()
-	connection, err := d.dialSidecar(testwait.Context(t), "tcp4", front.Addr().String(), 0, 1)
+	dialer := &bootSidecarDialer{origin: front.Addr().String(), sidecars: []string{front.Addr().String()}, diagnostics: d}
+	connection, err := dialer.DialContext(testwait.Context(t), "tcp4", dialer.origin)
 	if err != nil {
 		t.Fatal(err)
 	}

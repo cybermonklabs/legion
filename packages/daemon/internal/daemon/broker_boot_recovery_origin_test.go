@@ -33,6 +33,20 @@ type bootSidecarDialer struct {
 }
 
 func (d *bootSidecarDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	diagnostics := d.diagnostics
+	diagnostics.mu.Lock()
+	if diagnostics.canceling {
+		diagnostics.mu.Unlock()
+		return nil, context.Canceled
+	}
+	diagnostics.activeDials++
+	diagnostics.mu.Unlock()
+	defer func() {
+		diagnostics.mu.Lock()
+		diagnostics.activeDials--
+		diagnostics.connectionChangedLocked()
+		diagnostics.mu.Unlock()
+	}()
 	if address != d.origin || len(d.sidecars) == 0 {
 		err := errors.New("sidecar dial does not name the configured origin or has no sidecars")
 		call, _ := ctx.Value(bootDiagnosticCallKey{}).(bootDiagnosticCall)
@@ -280,6 +294,109 @@ func TestBootSidecarDialerRejectsOtherOrigins(t *testing.T) {
 	if len(events) != 1 || events[0].Operation != "dial" || events[0].Side != "harness" || events[0].RequestID != 7 ||
 		strings.Contains(output.String(), "credential-sentinel") {
 		t.Fatalf("unexpected-origin evidence = %s", output.String())
+	}
+}
+
+func TestBootDiagnosticsClosesAdmissionBeforeDelayedTransportDial(t *testing.T) {
+	t.Parallel()
+	sink := &bootHeldDiagnosticSink{entered: make(chan struct{}), release: make(chan struct{})}
+	close(sink.release)
+	d := newBootDiagnostics(sink, "candidate", "all")
+	guard := bootTestOriginGuard(t, d)
+	origin := guard.front.Addr().String()
+	dialer := &bootSidecarDialer{origin: origin, sidecars: []string{testport.Refused(t)}, diagnostics: d}
+	var underlyingDials atomic.Int64
+	d.dialer.ControlContext = func(context.Context, string, string, syscall.RawConn) error {
+		underlyingDials.Add(1)
+		return nil
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	type dialResult struct {
+		connection net.Conn
+		err        error
+	}
+	dialed := make(chan dialResult, 1)
+	transport := &http.Transport{DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			close(entered)
+			<-release
+			connection, err := dialer.DialContext(ctx, network, address)
+			dialed <- dialResult{connection, err}
+			return connection, err
+		}}
+	d.registerTransport(transport)
+	defer d.cancelOrphanDials()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	var returned atomic.Bool
+	ctx = context.WithValue(ctx, bootDiagnosticCallKey{}, bootDiagnosticCall{
+		requestID: 7, caller: "fixture", process: "fixture-process", returned: &returned})
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+origin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		response, err := transport.RoundTrip(request)
+		returned.Store(true)
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		result <- err
+	}()
+	testwait.Receive(t, "the transport callback held before diagnostic admission", entered)
+	cancel()
+	if err := testwait.Receive(t, "the canceled request to return before dial admission", result); !errors.Is(err, context.Canceled) || !returned.Load() {
+		t.Fatalf("held callback request: error %v, returned %v", err, returned.Load())
+	}
+	d.cancelOrphanDials()
+	if !d.waitConnections(testwait.Context(t)) || !guard.closeAndWait(testwait.Context(t)) {
+		t.Fatal("the unadmitted dial or origin guard did not drain")
+	}
+	if sink.calls.Load() != 0 {
+		t.Fatal("a network callback invoked the diagnostic sink before the flush")
+	}
+	d.finish(true)
+	account := d.finalAccount(nil)
+	if !account.complete() || account.ActiveDials != 0 || account.OpenConns != 0 || account.LateDials != 0 {
+		t.Fatalf("unadmitted dial accounting = %+v", account)
+	}
+	persisted, sinkCalls := sink.output.String(), sink.calls.Load()
+	releaseOnce.Do(func() { close(release) })
+	late := testwait.Receive(t, "the delayed callback rejected after the final account", dialed)
+	if late.connection != nil {
+		_ = late.connection.Close()
+	}
+	if late.connection != nil || !errors.Is(late.err, context.Canceled) {
+		t.Fatalf("delayed callback: connection %v, error %v", late.connection, late.err)
+	}
+	for _, attempt := range []struct {
+		name    string
+		dialer  *bootSidecarDialer
+		address string
+	}{
+		{"configured origin", dialer, origin},
+		{"wrong origin", dialer, "credential-sentinel.invalid:1234"},
+		{"no sidecars", &bootSidecarDialer{origin: origin, diagnostics: d}, origin},
+	} {
+		connection, err := attempt.dialer.DialContext(testwait.Context(t), "tcp", attempt.address)
+		if connection != nil {
+			_ = connection.Close()
+		}
+		if connection != nil || !errors.Is(err, context.Canceled) || attempt.dialer.next.Load() != 0 {
+			t.Fatalf("%s after closure: connection %v, error %v, turns %d", attempt.name, connection, err, attempt.dialer.next.Load())
+		}
+	}
+	if underlyingDials.Load() != 0 || dialer.next.Load() != 0 {
+		t.Fatalf("closed admission started %d underlying dials and consumed %d turns", underlyingDials.Load(), dialer.next.Load())
+	}
+	if after := d.finalAccount(nil); after != account || !after.complete() || after.LostLines != 0 || after.LateLines != 0 {
+		t.Fatalf("callbacks changed the final account: before %+v, after %+v", account, after)
+	}
+	if sink.calls.Load() != sinkCalls || sink.output.String() != persisted {
+		t.Fatal("a callback invoked or changed the diagnostic sink after the final account")
 	}
 }
 

@@ -253,10 +253,12 @@ They never invoke the evidence sink or stderr, or wait on a lock held during per
 Storage grows lazily in fixed 1 MiB chunks to a 256 MiB retained-byte budget; a line larger than 1 MiB, a line beyond that budget and an encoding failure are counted losses, never waits for space.
 
 Final cleanup stops and joins offered load, roles and registrar work, preserves Dispatch's process wait and proxy-handler join, then stops the sidecars and closes the origin guard.
-All registered transports, readiness included, receive `CloseIdleConnections` after caller roots stop and again at final cleanup, including setup failure.
+After caller roots stop, cleanup closes diagnostic dial admission under the same mutex that admits and counts callbacks, then sends all registered transports, readiness included, `CloseIdleConnections`; final cleanup repeats this, including setup failure.
 This cancels abandoned transport work without changing any caller's timeout.
-Dial observers remain counted through their final capture, and successful TCP connections through `Close`.
-The existing 30 s cleanup drain waits for zero active dials and open connections and for the origin guard to stop; closing the guard alone cannot stop a direct sidecar dial.
+A callback not yet admitted returns `context.Canceled` before any network operation, sidecar turn, capture or accounting change, so it is not a lost diagnostic.
+Already admitted callbacks remain counted through their final capture, and successful TCP connections through `Close`.
+The existing 30 s cleanup drain waits for zero active dials and open connections and for the origin guard to stop.
+Closed admission makes those zero counts prove producer quiescence; an instant zero count does not, and closing the guard alone cannot stop a direct sidecar dial.
 A failed drain or an origin bypass fails evidence integrity.
 
 The final cleanup seals and detaches the retained chunks under the memory lock, releases that lock, persists them, closes the evidence file, and prints the integrity account.
