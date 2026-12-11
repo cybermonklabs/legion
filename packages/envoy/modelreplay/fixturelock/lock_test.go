@@ -1,7 +1,5 @@
 package fixturelock_test
 
-//ci:reads tests/models/fixture/fixture.qnt TestTheLockAgreesWithTheFixtureModel passes it to Quint to generate ITF traces
-
 import (
 	"fmt"
 	"slices"

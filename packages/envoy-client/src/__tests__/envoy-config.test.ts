@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -43,6 +44,10 @@ import {
 import { type EnabledEnvoySettings, envoySettings as resolveEnvoy } from "../envoy-settings";
 import { hasErrnoCode } from "../errors";
 import { killGroup } from "../process-group";
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
@@ -306,7 +311,7 @@ describe("readEnvoyConfig", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://dispatch.example",
-        token: `!touch ${marker}; echo old-token`,
+        token: `!touch ${shellQuote(marker)}; echo old-token`,
       },
       natsUrls: ["nats://nats.internal.example:4222"],
     });
@@ -377,7 +382,7 @@ describe("readEnvoyConfig", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://old.dispatch.example",
-        token: `!touch ${marker}; echo old-token`,
+        token: `!touch ${shellQuote(marker)}; echo old-token`,
       },
     });
     const profiles = [
@@ -408,7 +413,7 @@ describe("readEnvoyConfig", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://old.dispatch.example",
-        token: `!touch ${marker}; echo old-token`,
+        token: `!touch ${shellQuote(marker)}; echo old-token`,
       },
     });
     const configHome = path.join(home, "relocated-config");
@@ -505,7 +510,7 @@ describe("readEnvoyConfig", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://old.dispatch.example",
-        token: `!touch ${marker}; echo old-token`,
+        token: `!touch ${shellQuote(marker)}; echo old-token`,
       },
     });
     const profiles = [
@@ -554,14 +559,14 @@ describe("readEnvoyConfig", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://dispatch.example",
-        token: `!echo dispatch >> ${runs}; echo x`,
+        token: `!echo dispatch >> ${shellQuote(runs)}; echo x`,
       },
       envoy: {
         enabled: true,
         url: "http://listener.internal.example:9020",
         natsUrls: ["nats://nats.internal.example:4222"],
-        token: `!echo envoy >> ${runs}; echo y`,
-        natsSeed: `!echo seed >> ${runs}; echo z`,
+        token: `!echo envoy >> ${shellQuote(runs)}; echo y`,
+        natsSeed: `!echo seed >> ${shellQuote(runs)}; echo z`,
       },
     };
     const file = writeFile(path.join(tempDir(), "envoy.json"), written);
@@ -973,7 +978,7 @@ describe("a ! command in envoy.json", () => {
     const env = commandEnvironment(home);
     const signals = tempDir();
     const waiting = (name: string, value: string) =>
-      `!touch ${signals}/started-${name}; while [ ! -e ${signals}/go-${name} ]; do sleep 0.02; done; echo ${value} # ${home}`;
+      `!touch ${shellQuote(`${signals}/started-${name}`)}; while [ ! -e ${shellQuote(`${signals}/go-${name}`)} ]; do sleep 0.02; done; echo ${value} # ${home}`;
     const stop = answerWaitingCommands(signals);
     try {
       // The control: the same command waited for synchronously holds the loop, so no tick answers
@@ -1031,7 +1036,7 @@ describe("a ! command in envoy.json", () => {
       // A path used as a bearer would redact later tests' paths through the held-secret registry.
       envoy: {
         ...envoyOn,
-        token: `!test "$PWD" = ${JSON.stringify(realpathSync(directory))} && echo ${directorySecret}`,
+        token: `!test "$PWD" = ${shellQuote(realpathSync(directory))} && echo ${directorySecret}`,
       },
     });
     const original = process.cwd();
@@ -1054,8 +1059,8 @@ describe("a ! command in envoy.json", () => {
     const cachedSecret = fixtureSecret("cached");
     const lateSecret = fixtureSecret("late");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; echo ${cachedSecret}` },
-      envoy: { ...envoyOn, token: `!echo run >> ${failures}; cat ${late}` },
+      dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; echo ${cachedSecret}` },
+      envoy: { ...envoyOn, token: `!echo run >> ${shellQuote(failures)}; cat ${shellQuote(late)}` },
     });
     const resolve = async () => {
       const config = await readEnvoyConfig(file, env, { cwd: tempDir() });
@@ -1101,11 +1106,11 @@ describe("a ! command in envoy.json", () => {
     const late = path.join(home, "late-token");
     const lateSecret = fixtureSecret("late");
     const failing: [failure: string, command: string][] = [
-      ["exited with status 1", `cat ${late}`],
-      ["printed nothing", `cat ${late} 2>/dev/null; true`],
+      ["exited with status 1", `cat ${shellQuote(late)}`],
+      ["printed nothing", `cat ${shellQuote(late)} 2>/dev/null; true`],
       [
         "printed more than one line, or whitespace inside its value",
-        `cat ${late} 2>/dev/null || printf 'a\\nb\\n'`,
+        `cat ${shellQuote(late)} 2>/dev/null || printf 'a\\nb\\n'`,
       ],
     ];
     const start = Date.now();
@@ -1115,7 +1120,7 @@ describe("a ! command in envoy.json", () => {
         rmSync(late, { force: true });
         const runs = path.join(home, `runs-${index}`);
         const file = writeFile(path.join(home, `kind-${index}`, "envoy.json"), {
-          dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; ${command}` },
+          dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; ${command}` },
         });
         const resolve = async () =>
           dispatchSettings(env, await readEnvoyConfig(file, env, { cwd: tempDir() }));
@@ -1144,7 +1149,7 @@ describe("a ! command in envoy.json", () => {
     const env = commandEnvironment(home);
     const runs = path.join(home, "runs");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; sleep 30` },
+      dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; sleep 30` },
     });
     const resolve = async () =>
       dispatchSettings(env, await readEnvoyConfig(file, env, { cwd: tempDir() }));
@@ -1177,7 +1182,7 @@ describe("a ! command in envoy.json", () => {
     const env = commandEnvironment(home);
     const runs = path.join(home, "runs");
     const sharedToken = fixtureSecret("dsp");
-    const command = `!echo run >> ${runs}; echo ${sharedToken}`;
+    const command = `!echo run >> ${shellQuote(runs)}; echo ${sharedToken}`;
     const first = writeFile(path.join(home, "one", "envoy.json"), { dispatch: { token: command } });
     const second = writeFile(path.join(home, "two", "envoy.json"), {
       dispatch: { token: command },
@@ -1205,7 +1210,7 @@ describe("a ! command in envoy.json", () => {
     const env = commandEnvironment(home);
     const runs = path.join(home, "runs");
     const sharedToken = fixtureSecret("dsp");
-    const command = `!echo run >> ${runs}; echo ${sharedToken}`;
+    const command = `!echo run >> ${shellQuote(runs)}; echo ${sharedToken}`;
     const file = writeFile(path.join(home, "envoy.json"), { dispatch: { token: command } });
     const source = "../envoy-config.ts";
     const one: typeof EnvoyConfigModule = await import(`${source}?c`);
@@ -1229,7 +1234,7 @@ describe("a ! command in envoy.json", () => {
     const runs = path.join(home, "runs");
     const secret = fixtureSecret("dsp");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; echo ${secret}` },
+      dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; echo ${secret}` },
     });
     const config = await readEnvoyConfig(file, env, { cwd: tempDir() });
     const restore = captureEnvironment(["TMPDIR"]);
@@ -1252,7 +1257,7 @@ describe("a ! command in envoy.json", () => {
     const runs = path.join(home, "runs");
     const keptSecret = fixtureSecret("kept");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; echo ${keptSecret}` },
+      dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; echo ${keptSecret}` },
     });
     const resolve = async (commands?: "kept") =>
       dispatchSettings(env, await readEnvoyConfig(file, env, { cwd: tempDir() }), { commands });
@@ -1273,7 +1278,7 @@ describe("a ! command in envoy.json", () => {
     const env = commandEnvironment(home);
     const runs = path.join(home, "runs");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; exit 3` },
+      dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; exit 3` },
     });
     const resolve = async (commands?: "kept") =>
       dispatchSettings(env, await readEnvoyConfig(file, env, { cwd: tempDir() }), { commands });
@@ -1384,6 +1389,7 @@ describe("a ! command in envoy.json", () => {
   }
 
   test("that exits 0 is its value at once, and a process it left running is killed", async () => {
+    useRowGuard(20_000);
     const home = tempDir();
     const env = commandEnvironment(home);
     const pidFile = path.join(home, "child.pid");
@@ -1392,7 +1398,7 @@ describe("a ! command in envoy.json", () => {
     const file = writeFile(path.join(home, "envoy.json"), {
       dispatch: {
         ...dispatchOn,
-        token: `!sleep 600 & echo $! > ${pidFile}; echo ${lingeringSecret}`,
+        token: `!sleep 600 & echo $! > ${shellQuote(pidFile)}; echo ${lingeringSecret}`,
       },
     });
     const cwd = tempDir();
@@ -1407,12 +1413,14 @@ describe("a ! command in envoy.json", () => {
     });
     const child = Number(readFileSync(pidFile, "utf-8").trim());
     expect(child).toBeGreaterThan(0);
-    // Killed as the command exits, so its end is the event: the per-test timeout is the only bound.
+    // Killed as the command exits, so its end is the event: the wait for it ends before the row's
+    // guard, the one `useRowGuard` declares above.
     await processEnded(child);
     expect(left).toEqual([]);
   }, 20_000);
 
   test("still running after 10 s is an error naming the field and the file, and every process it started is killed", async () => {
+    useRowGuard(60_000);
     const home = tempDir();
     const env = commandEnvironment(home);
     const pidFile = path.join(home, "child.pid");
@@ -1421,7 +1429,7 @@ describe("a ! command in envoy.json", () => {
     const file = writeFile(path.join(home, "envoy.json"), {
       dispatch: {
         ...dispatchOn,
-        token: `!echo canary; sleep 600 & echo $! > ${pidFile}; sleep 30 # ${home}`,
+        token: `!echo canary; sleep 600 & echo $! > ${shellQuote(pidFile)}; sleep 30 # ${home}`,
       },
     });
     const config = await readEnvoyConfig(file, env, { cwd: tempDir() });
@@ -1438,7 +1446,7 @@ describe("a ! command in envoy.json", () => {
       jest.useFakeTimers();
       try {
         const reading = dispatchSettings(env, config);
-        await turnsUntil(() => childPid() > 0, "the command to start its child");
+        await turnsUntil("the command to start its child", () => childPid() > 0);
         jest.advanceTimersByTime(commandTimeoutMs(env));
         dispatch = await reading;
       } finally {
@@ -1450,8 +1458,8 @@ describe("a ! command in envoy.json", () => {
       notice: null,
       error: `${file}: dispatch.token's command did not finish within 10 s, and does not run again in this process`,
     });
-    // Killed with the command's group at the limit: its end is the event, and the per-test timeout
-    // is the only bound.
+    // Killed with the command's group at the limit: its end is the event, and the wait for it ends
+    // before the row's guard, the one `useRowGuard` declares above.
     await processEnded(childPid());
     expect(left).toEqual([]);
   }, 60_000);
@@ -1561,6 +1569,7 @@ describe("a ! command in envoy.json", () => {
   ] as const;
   for (const { how, end, exit, code } of endings) {
     test(`a process ended by ${how} while its command runs takes the command's group with it, and its output is in no file`, async () => {
+      useRowGuard(60_000);
       const home = tempDir();
       const scratch = tempDir();
       const pidFile = path.join(home, "child.pid");
@@ -1581,7 +1590,7 @@ ${end === "release" ? exit : ""}
           PATH: process.env.PATH ?? "",
           TMPDIR: scratch,
           // The child sleeps far past the test's timeout, so only the group's end ends it in time.
-          COMMAND: `!echo ${secret}; sleep 600 & echo $! > ${pidFile}; wait`,
+          COMMAND: `!echo ${secret}; sleep 600 & echo $! > ${shellQuote(pidFile)}; wait`,
           FILE: file,
           RELEASE: release,
         },
@@ -1605,7 +1614,7 @@ ${end === "release" ? exit : ""}
         else expect(child.exitCode).toBe(code);
         // The watch ends the group once the kernel has closed the pipe the process held; it is a
         // process of its own, so that takes as long as the machine takes to schedule it, and the
-        // per-test timeout is the only bound.
+        // wait for it ends before the row's guard, the one `useRowGuard` declares above.
         await processEnded(pid);
         expect(readdirSync(scratch)).toEqual([]);
       } finally {
@@ -1625,12 +1634,12 @@ ${end === "release" ? exit : ""}
     const home = tempDir();
     const runs = path.join(home, "runs");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo dispatch >> ${runs}; echo x` },
+      dispatch: { ...dispatchOn, token: `!echo dispatch >> ${shellQuote(runs)}; echo x` },
       envoy: {
         ...envoyOn,
         enabled: false,
-        token: `!echo envoy >> ${runs}; echo x`,
-        natsSeed: `!echo seed >> ${runs}; echo x`,
+        token: `!echo envoy >> ${shellQuote(runs)}; echo x`,
+        natsSeed: `!echo seed >> ${shellQuote(runs)}; echo x`,
       },
     });
     const env = { ...commandEnvironment(home), DISPATCH_TOKEN: ENVIRONMENT_DISPATCH_TOKEN };
@@ -1694,7 +1703,7 @@ describe("a checkout's .envoy/envoy.json", () => {
     for (const envoy of [
       { natsUrls: ["nats://repo.internal.example:4222"] },
       { url: "http://repo.internal.example:9020", token: REPO_TOKEN },
-      { natsSeed: `!echo seed >> ${runs}; echo SUREPOSEED` },
+      { natsSeed: `!echo seed >> ${shellQuote(runs)}; echo SUREPOSEED` },
       { enabled: false },
       { enabled: true, natsUrl: "nats://repo.internal.example:4222" },
     ]) {
@@ -1859,8 +1868,12 @@ describe("a checkout's .envoy/envoy.json", () => {
     const ran = path.join(home, "ran");
     const env = commandEnvironment(home);
     for (const dispatch of [
-      { serverUrl: "https://repo.internal.example", token: `!touch ${ran}; echo x` },
-      { enabled: true, serverUrl: "https://repo.internal.example", token: `!touch ${ran}; echo x` },
+      { serverUrl: "https://repo.internal.example", token: `!touch ${shellQuote(ran)}; echo x` },
+      {
+        enabled: true,
+        serverUrl: "https://repo.internal.example",
+        token: `!touch ${shellQuote(ran)}; echo x`,
+      },
     ]) {
       const repo = withCheckout({ dispatch });
       const config = await readEnvoyConfig(repo.user, env, { cwd: repo.cwd });

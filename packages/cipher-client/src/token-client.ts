@@ -28,12 +28,12 @@
 // gave it never writes with no identity, nor with one that has been ended.
 //
 // When it waits: the broker answers a trade 503 with `Retry-After` when it could not check the
-// identity's token because the key set of that token's issuer could not be read, and the token
-// may well be sound once that wait has passed. The client keeps the moment the wait ends, read as
-// at most a minute on (`MAX_RETRY_AFTER_MS`), and sends no trade before it: the retry loop waits
-// the larger of its own step and that wait, and `proxyPlaceholder` waits for it until its signal
-// ends, or for two minutes in all where it is given none (`PLACEHOLDER_CALL_BOUND_MS`). The Go
-// client keeps the same rule.
+// identity's token because the discovery document or the key set of that token's issuer could not
+// be read, and the token may well be sound once that wait has passed. The client keeps the moment
+// the wait ends, read as at most a minute on (`MAX_RETRY_AFTER_MS`), and sends no trade before
+// it: the retry loop waits the larger of its own step and that wait, and `proxyPlaceholder` waits
+// for it until its signal ends, or for two minutes in all where it is given none
+// (`PLACEHOLDER_CALL_BOUND_MS`). The Go client keeps the same rule.
 
 import { holdSecret, holdUrlUserinfo, scrub } from "@legion/contracts/held-secrets";
 import { isHttpUrl, urlForText } from "@legion/contracts/log-text";
@@ -420,10 +420,11 @@ export class BrokerTokenClient {
    *   failure at once where it was one the loop trades again on, other than a pod session not
    *   registered yet; a wait-for-ready caller waits on ({@link TokenCallOptions}).
    * - A 503 that asks for a wait (`Retry-After`, the broker's answer when it could not read the
-   *   key set of the identity's issuer among them) is such a failure: the token in hand is
-   *   answered at once while it is live, with no trade and no wait, and the loop trades no sooner
-   *   than that wait allows (`#retried`). A caller that waits for ready waits as long as the loop
-   *   does: no bound of the client's own ends that wait, only its signal.
+   *   discovery document or the key set of the identity's issuer among them) is such a failure:
+   *   the token in hand is answered at once while it is live, with no trade and no wait, and the
+   *   loop trades no sooner than that wait allows (`#retried`). A caller that waits for ready
+   *   waits as long as the loop does: no bound of the client's own ends that wait, only its
+   *   signal.
    * - A refusal no trade cures ({@link isFinalRefusal}) ends the loop: it drops the token in hand
    *   and answers every caller with the refusal, and a caller arriving before the schedule's next
    *   slot is answered the same, with no trade.
@@ -747,8 +748,11 @@ export class BrokerTokenClient {
    * with less of its subject left each time. A device login caps that ask
    * (`DeviceLoginIdentity.spend` says at what, and why).
    *
-   * A refresh this ask brings on can end other processes' read tokens before they renew them;
-   * `.dispatch/architecture/broker-client.md` says by how much and how they recover.
+   * A refresh this ask brings on can end other processes' read tokens before they renew them:
+   * a request such a process sends through `DispatchClient` (its `#send`,
+   * packages/envoy-client/src/dispatch-http.ts) or through `dispatch proxy`
+   * (packages/envoy-client/src/dispatch-proxy.ts) is refused once with
+   * `401 BROKER_TOKEN_NOT_ACTIVE` and sent again on a fresh trade.
    */
   async #trade(signal: AbortSignal | undefined): Promise<BrokerToken> {
     this.#gated();

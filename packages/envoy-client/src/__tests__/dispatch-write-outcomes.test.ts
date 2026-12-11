@@ -35,6 +35,7 @@ import {
   IDEMPOTENCY_KEY_REUSED,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
+import { hang } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import type { RequestCredential } from "../bearer";
 import {
@@ -174,13 +175,6 @@ function page(status: number, statusText: string): Response {
     statusText,
     headers: { "Content-Type": "text/html" },
   });
-}
-
-function hang(signal: AbortSignal | null | undefined): Promise<Response> {
-  const { promise, reject } = Promise.withResolvers<Response>();
-  if (signal?.aborted) reject(signal.reason);
-  else signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-  return promise;
 }
 
 const timedOut = () => new DOMException("The operation timed out.", "TimeoutError");
@@ -963,6 +957,8 @@ async function drive(script: readonly Kind[]): Promise<{ run: Run; error?: unkno
     silenceMs: 1,
     inFlightPauseMs: 1,
     inFlightWithinMs: 2,
+    runPauseMs: 1,
+    runWithinMs: 0,
     pause: async (ms) => {
       const waited = waitStep(run);
       if (waited !== undefined) throw waited;

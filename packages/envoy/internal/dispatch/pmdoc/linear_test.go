@@ -278,7 +278,7 @@ var runsAndLabelsReadings = map[string]linearReading{
 	"a run of ~/Parse":                                   {512, countedReading{past: 222, most: 229.216796875, scanMost: 1.999755859375, pastMost: 270.1005791015625, bytesPastMost: 8.505700000000001, targetC: 0.011598326365152995, bytesTargetC: 0.0009509819878472223}},
 	"a run of ~/Render":                                  {512, countedReading{past: 631, most: 649.517578125, scanMost: 6.001953125, pastMost: 767.677413671875, bytesPastMost: 29.586339285714285, targetC: 0.03295655229356554, bytesTargetC: 0.0020143296983506946}},
 	"a\\~~ repeated/ParseRendering":                      {128, countedReading{past: 756.015625, most: 783.3515625, scanMost: 5, pastMost: 919.2302664062499, bytesPastMost: 812.4658285714286, targetC: 0.15742152913411459, bytesTargetC: 0.15077788628472222}},
-	"line feeds/Render":                                  {256, countedReading{past: 286, most: 287.15234375, pastMost: 347.799206640625, bytesPastMost: 704.2229107142857, targetC: 0.029802858140733506, bytesTargetC: 0.060497300889756946}},
+	"line feeds/Render":                                  {256, countedReading{past: 286, most: 287.15234375, pastMost: 371.799206640625, bytesPastMost: 466.2229107142857, targetC: 0.029802858140733506, bytesTargetC: 0.060497300889756946}},
 }
 
 // TestParseIsLinearInATableOfEscapedPipes guards against comparing every code span with every
@@ -460,8 +460,8 @@ func bareURLShapes() []countedShape {
 
 // Bare URL readings (Go 1.27.3).
 var bareURLReadings = map[string]linearReading{
-	" \"'https://-a.b/ParseRendering+Render":                          {16, countedReading{past: 5194, most: 5568.375, scanMost: 30.25, pastMost: 5721.184315032959, bytesPastMost: 5523.70810546875, targetC: 4.067780208587647, bytesTargetC: 4.016563415527344}},
-	" \".www.a/ParseRendering+Render":                                 {32, countedReading{past: 3789, most: 3969.84375, scanMost: 16.125, pastMost: 4198.7124703125, bytesPastMost: 5263.463535714285, targetC: 1.5806808268229167, bytesTargetC: 1.997609592013889}},
+	" \"'https://-a.b/ParseRendering+Render":                          {16, countedReading{past: 5194, most: 5568.375, scanMost: 30.25, pastMost: 5827.18431503296, bytesPastMost: 5371.70810546875, targetC: 4.067780208587647, bytesTargetC: 4.016563415527344}},
+	" \".www.a/ParseRendering+Render":                                 {32, countedReading{past: 3789, most: 3969.84375, scanMost: 16.125, pastMost: 4328.7124703125, bytesPastMost: 5111.24925, targetC: 1.5806808268229167, bytesTargetC: 1.997609592013889}},
 	"&amp;https://-a./ParseRendering+Render":                          {16, countedReading{past: 2896, most: 3475.625, scanMost: 28.3125, pastMost: 3211.7588265625, bytesPastMost: 726.1645857142857, targetC: 2.436410698784722, bytesTargetC: 1.0151935763888889}},
 	"&lt;!-- a@b.cc …-->/ParseRendering+Render":                       {32, countedReading{past: 6353, most: 6633.5, searchedMost: 65.8125, scanMost: 45.34375, pastMost: 8297, bytesPastMost: 6089.464285714285, targetC: 7.5, bytesTargetC: 7.5}},
 	"&lt;!X a@b.cc …>/ParseRendering+Render":                          {16, countedReading{past: 5754, most: 6270.8125, searchedMost: 33.8046875, scanMost: 43.4375, pastMost: 6661.2, bytesPastMost: 5075.828571428571, targetC: 7, bytesTargetC: 7}},
@@ -480,7 +480,7 @@ var bareURLReadings = map[string]linearReading{
 	"HTTP://a /ParseRendering+Render":                                 {56, countedReading{past: 2204, most: 2332.4464285714284, scanMost: 18.089285714285715, pastMost: 2674.0919169006347, bytesPastMost: 4036.397856377551, targetC: 1.036357841491699, bytesTargetC: 1.7377558593749998}},
 	"\\*/ParseRendering+Render":                                       {128, countedReading{past: 216, most: 284.0078125, scanMost: 4.0625, pastMost: 239.67852539062503, bytesPastMost: 20.585121428571433, targetC: 0.022838083902994792, bytesTargetC: 0.005188313802083334}},
 	"\\*https://-a/ParseRendering+Render":                             {20, countedReading{past: 2706, most: 3091.8, scanMost: 24.25, pastMost: 2981.731564086914, bytesPastMost: 365.00260267857146, targetC: 1.7020466918945312, bytesTargetC: 0.341486328125}},
-	"_www.a/ParseRendering+Render":                                    {42, countedReading{past: 5082, most: 5622.238095238095, scanMost: 40.26190476190476, pastMost: 5624.981412460327, bytesPastMost: 2967.008275273703, targetC: 1.5960652923583984, bytesTargetC: 0.903929931640625}},
+	"_www.a/ParseRendering+Render":                                    {42, countedReading{past: 5082, most: 5622.238095238095, scanMost: 40.26190476190476, pastMost: 5608.981412460328, bytesPastMost: 3255.171540579826, targetC: 1.5960652923583984, bytesTargetC: 0.903929931640625}},
 	"http\\://-a./ParseRendering+Render":                              {40, countedReading{past: 2074, most: 2295.375, scanMost: 21.125, pastMost: 2462.226240112305, bytesPastMost: 508.00103250558044, targetC: 1.1982291361490889, bytesTargetC: 0.36786072794596364}},
 	"unreadableRun before repeated lorem ipsum/ParseRendering+Render": {160, countedReading{past: 165728, most: 197302.975, scanMost: 886.58125, pastMost: 184368.56322265626, bytesPastMost: 13575.803339285714, targetC: 14.383150634765625, bytesTargetC: 7.2700673828125}},
 	"www./ParseRendering+Render":                                      {64, countedReading{past: 420, most: 562.015625, scanMost: 8.078125, pastMost: 466.09274765624997, bytesPastMost: 193.59205357142858, targetC: 0.08891347927517361, bytesTargetC: 0.046702745225694446}},
@@ -711,10 +711,12 @@ func searchSnippetCostRows() []searchSnippetCostRow {
 // Inserting contiguous children one at a time is quadratic if ygo walks to each index.
 // A rebuild writes the stored rendering whole, whatever its block count.
 //
-// Replacing every other block requires a separate delete and insert at each index. Those walks
-// already grow quadratically. An extra traversal of the live fragment for each replaced block
-// adds work to that baseline. The test counts the items reached and compares Update's statement
-// count with ygo's count for the same edits.
+// Replacing every other block requires a separate delete and insert at each index. ygo finds each
+// index from the fragment's nearest search marker (crdt/yxml.go findXMLChildMarker, in the pinned
+// fork), which the run before left beside it, so those calls grow linearly, as the growth leaf
+// "replacing every other heading with a paragraph" holds. A traversal of the live fragment for
+// each replaced block makes the write quadratic. The test counts the items Update reaches and
+// compares Update's statement count with ygo's count for the same edits.
 func TestUpdateIsLinearInTheBlockCount(t *testing.T) {
 	runLinearRow(t)
 }
@@ -722,13 +724,14 @@ func TestUpdateIsLinearInTheBlockCount(t *testing.T) {
 // updateShapes builds a fresh document outside each measured Update.
 func updateShapes() []countedShape {
 	var shapes []countedShape
-	for _, test := range []struct{ name, from, to string }{
-		{"seeding paragraphs", "", "a\n\n"},
-		{"seeding a quote of rules", "", "> ***\n"},
-		{"replacing headings with paragraphs", "#\n", "a\n\n"},
-		{"replacing a quote of headings with a quote of rules", "> #\n", "> ***\n"},
+	for _, test := range []struct{ name, from, to, unit string }{
+		{"seeding paragraphs", "", "a\n\n", "block"},
+		{"seeding a quote of rules", "", "> ***\n", "block"},
+		{"replacing headings with paragraphs", "#\n", "a\n\n", "block"},
+		{"replacing every other heading with a paragraph", "#\n\na\n\n", "a\n\na\n\n", "block pair"},
+		{"replacing a quote of headings with a quote of rules", "> #\n", "> ***\n", "block"},
 	} {
-		leaf := linearShape(test.name, "Update", "block")
+		leaf := linearShape(test.name, "Update", test.unit)
 		leaf.prepare = func(t *testing.T, blocks int) (int, int, func() countedResult) {
 			doc := crdt.New(crdt.WithClientID(1))
 			fragment := doc.GetXmlFragment("prosemirror")
@@ -748,36 +751,46 @@ func updateShapes() []countedShape {
 // Update readings (Go 1.27.3).
 var updateReadings = map[string]linearReading{
 	"replacing a quote of headings with a quote of rules/Update": {128, countedReading{past: 774.875, most: 773.443359375, pastMost: 1016.4742062500001, bytesPastMost: 3441.3816089285715, targetC: 0.23302392578125, bytesTargetC: 0.7756380615234375}},
-	"replacing every other block/Update":                         {512, countedReading{past: 15522.466145833334, most: 12576.9443359375, pastMost: 16792, bytesPastMost: 6951, targetC: 0.5508, bytesTargetC: 2.0466}},
+	"replacing every other block/Update":                         {512, countedReading{past: 935.3646763392857, most: 934.33740234375, pastMost: 3219.6424363392857, bytesPastMost: 10297.287132857144, targetC: 0.5508, bytesTargetC: 2.0466}},
+	"replacing every other heading with a paragraph/Update":      {128, countedReading{past: 1865.7566964285713, most: 1863.7724609375, pastMost: 2465.0463972098214, bytesPastMost: 7071.8543, targetC: 0.5780186157226562, bytesTargetC: 1.6943134765625}},
 	"replacing headings with paragraphs/Update":                  {128, countedReading{past: 1178.205357142857, most: 1176.337890625, pastMost: 1361.8663154436383, bytesPastMost: 4652.445022767857, targetC: 0.17714212799072265, bytesTargetC: 0.6324486389160157}},
 	"seeding a quote of rules/Update":                            {128, countedReading{past: 337, most: 341.53125, pastMost: 440.5528521484375, bytesPastMost: 2235.7545124999997, targetC: 0.09987736511230469, bytesTargetC: 0.5150059814453125}},
 	"seeding paragraphs/Update":                                  {128, countedReading{past: 769, most: 770.78125, pastMost: 887.4410120605468, bytesPastMost: 3911.47883125, targetC: 0.11423708724975586, bytesTargetC: 0.49578594970703127}},
 }
 
-// alternatingBlocks uses a fourfold step for the index walks this shape cannot avoid.
-var alternatingBlocks = [2]int{512, 2048}
-
-// alternatingAllowance gives Update room to reach items outside ygo's index walks.
+// alternatingAllowance is how many items a block Update may reach replacing every other block
+// (UpdateWork). It reaches 3 a block at 512 and 4,096 blocks: it lists each child, lists the text of
+// each kept paragraph, and deletes each heading and inserts a paragraph and its text in its place
+// (work_test.go's row U6). ygo's search for each index is no item of Update's; its statements are
+// in the ratio below. A count moves with no load, so 4 leaves one item a block for a change of
+// Update's own work, while a counted listing of the live fragment for each replaced block reaches
+// half the blocks squared.
 const alternatingAllowance = 4
 
-// alternatingStatementRatio allows for building and comparing blocks, which takes
-// linear work beside ygo's quadratic index walks. At the two measured sizes, Update
-// uses 1.04 to 1.17 times ygo's statements; one more walk to each replaced index
-// raises that to 1.49 to 1.59.
-const alternatingStatementRatio = 1.25
+// alternatingStatementRatio is how many times the statements of ygo's own Delete and Insert at each
+// replaced index, each inserting the very paragraph Update writes there, Update's may be. Both grow
+// linearly, so the ratio is Update's own work for each block: comparing each kept block and aligning
+// the runs. It reads 1.412026 at 512 blocks and 1.407012 at 4,096 (474,699 and 3,827,046 statements
+// against ygo's 336,183 and 2,719,981). A count moves with no load, so 1.6 leaves room only for a
+// small change of that work, and a walk of the live fragment before each run's Delete (a Children
+// call), which grows with the blocks, is far past it: 6.0034 at 512 blocks and 37.6550 at 4,096
+// (2,018,251 and 102,420,838 statements).
+const alternatingStatementRatio = 1.6
 
 // alternatingFloor and alternatingCeiling bound statements per allowed item. The readings
-// are 14.386073 at 512 blocks and 12.234382 at 2,048 blocks.
+// are 231.786621 at 512 blocks and 233.584351 at 4,096 blocks.
 // The bounds are a quarter of the lower reading and four times the higher reading.
 const (
-	alternatingFloor   = 12.234382 / countedMargin
-	alternatingCeiling = 14.386073 * countedMargin
+	alternatingFloor   = 231.786621 / countedMargin
+	alternatingCeiling = 233.584351 * countedMargin
 )
 
-// alternatingShape replaces each heading between two kept paragraphs as a run of its own.
+// alternatingShape replaces each heading between two kept paragraphs as a run of its own. Its
+// ygo comparison deletes each heading and inserts in its place the very paragraph Update writes
+// there (createTypeFromElementNode of want's own node), so the two write the same content and
+// differ only in Update's own work.
 func alternatingShape() countedShape {
 	leaf := linearShape("replacing every other block", "Update", "block")
-	leaf.sizes = alternatingBlocks
 	seed := func(t *testing.T, blocks int) (*crdt.Doc, *crdt.YXmlFragment, *Node) {
 		doc, fragment := writeTree(t, repeatedBlocks(t, "#\n\na\n\n", blocks/2), crdt.WithClientID(1))
 		return doc, fragment, repeatedBlocks(t, "a\n\n", blocks)
@@ -789,27 +802,26 @@ func alternatingShape() countedShape {
 		}
 	}
 	leaf.prepareWalks = func(t *testing.T, blocks int) (int, int, func() countedResult) {
-		doc, fragment, _ := seed(t, blocks)
+		doc, fragment, want := seed(t, blocks)
 		return 2 * (blocks / 2), len("a\n\n") * blocks, func() countedResult {
-			doc.Transact(func(txn *crdt.Transaction) {
+			err := doc.TransactE(func(txn *crdt.Transaction) error {
 				for index := 0; index < blocks; index += 2 {
 					fragment.Delete(txn, index, 1)
-					fragment.InsertElement(txn, index, crdt.NewYXmlElement("paragraph"))
+					paragraph, err := createTypeFromElementNode(txn, want.Children[index])
+					if err != nil {
+						return err
+					}
+					fragment.Insert(txn, index, paragraph)
 				}
+				return nil
 			})
+			if err != nil {
+				t.Fatalf("ygo's Delete and Insert of %d blocks: %v", blocks, err)
+			}
 			return countedResult{blocks: blocks / 2}
 		}
 	}
 	return leaf
-}
-
-// ygoWalks counts the items ygo's Delete and Insert walk over, and the item each edits.
-func ygoWalks(blocks int) uint64 {
-	var walked uint64
-	for index := 0; index < blocks; index += 2 {
-		walked += 2 * (uint64(index) + 1)
-	}
-	return walked
 }
 
 // countedUpdate reads back only in the invoking build so the count covers the write alone.
@@ -842,7 +854,13 @@ func repeatedBlocks(t *testing.T, unit string, blocks int) *Node {
 
 func writeUpdate(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) {
 	t.Helper()
-	if err := doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, tree) }); err != nil {
+	if err := updateDocument(doc, fragment, tree); err != nil {
 		t.Fatalf("update: %v", err)
 	}
+}
+
+// updateDocument is writeUpdate for a call that answers its error rather than failing a test
+// (BenchmarkUpdateReplacingEveryOtherBlock's scatteredSeed).
+func updateDocument(doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) error {
+	return doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, tree) })
 }

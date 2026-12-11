@@ -6,6 +6,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,16 +16,21 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // settingsWake runs a pglisten.Hub on pool's listener connection until the test ends, as the
 // server does, and answers its wake on SettingsChannel once the hub has listened. The hub signals
-// that wake after its LISTEN, so the channel already holds a signal when it is returned.
+// that wake after its LISTEN, just after it runs the callback this wait ends on, so a signal is
+// on its way when the wake is returned.
 func settingsWake(t *testing.T, pool *store.Pool) <-chan struct{} {
 	t.Helper()
 	hub := &pglisten.Hub{Owner: "delivery settings test", Dial: pool.Listener}
@@ -39,13 +45,9 @@ func settingsWake(t *testing.T, pool *store.Pool) <-chan struct{} {
 	}()
 	t.Cleanup(func() {
 		stop()
-		<-done
+		testwait.Receive(t, "the settings hub's Run to return once its context ended", done)
 	})
-	select {
-	case <-connected:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the settings hub did not listen within 10s")
-	}
+	testwait.Receive(t, "the settings hub to listen", connected)
 	return wake
 }
 
@@ -61,7 +63,7 @@ func runSettingsCache(t *testing.T, cache *SettingsCache) {
 	}()
 	t.Cleanup(func() {
 		stop()
-		<-done
+		testwait.Receive(t, "the settings cache's Run to return once its context ended", done)
 	})
 }
 
@@ -85,10 +87,55 @@ func countedDeliveryPool(t *testing.T, pool *store.Pool) (*store.Pool, *settings
 	return storetest.Traced(t, pool, counter, nil), counter
 }
 
+// settingsWait is one settingsWaiting report after a settings-cache read: whether it requested a
+// retry, how many wake signals were pending, and what the row reads beside them (seen). The report
+// does not establish whether the retry timer is armed.
+type settingsWait[S any] struct {
+	retrying bool
+	pending  int
+	seen     S
+}
+
+// settingsWaits is every block in its wait of each settings cache built with t's tuning, in order,
+// as recordSettingsWaits records them.
+type settingsWaits[S any] struct {
+	mu    sync.Mutex
+	waits []settingsWait[S]
+}
+
+// recordSettingsWaits has each settings cache built with t's tuning from here on record each block
+// in its wait, with the signals pending on wake and what read answers then.
+func recordSettingsWaits[S any](t *testing.T, wake <-chan struct{}, read func() S) *settingsWaits[S] {
+	t.Helper()
+	r := &settingsWaits[S]{}
+	waiting := func(retrying bool) {
+		seen := read()
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.waits = append(r.waits, settingsWait[S]{retrying: retrying, pending: len(wake), seen: seen})
+	}
+	tuningFor(t).settingsWaiting.Store(&waiting)
+	return r
+}
+
+// all is every block recorded so far, in order.
+func (r *settingsWaits[S]) all() []settingsWait[S] {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.waits)
+}
+
 // With both intakes running and bound, and nothing written, delivery_settings is read twice in
-// all -- at the cache's start and on the hub's signal after its LISTEN -- and then not once over
-// three seconds: no timer reads it.
+// all -- at the cache's start and on the hub's signal after its LISTEN -- and then the cache waits
+// for its wake with no retry armed, no signal pending and no timer armed on the intakes' clock:
+// nothing but a write's notification, or the hub's next LISTEN, can make it read again, and no
+// timer reads it. The intakes run on a fake clock the row never moves (intakeTuning.clock), the
+// one the cache arms its retry on and both intakes their own deadlines and waits, so a timer armed
+// there by the time the cache is idle is still pending when the row reads the clock: a re-read on
+// any period armed on that clock, as an arm of the cache's own wait or anywhere else of the
+// intakes', fails the row. The row's stop returns with that clock never moved.
 func TestTheIntakesReadNoSettingsWhileNothingChanges(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	counted, counter := countedDeliveryPool(t, pool)
@@ -96,31 +143,338 @@ func TestTheIntakesReadNoSettingsWhileNothingChanges(t *testing.T) {
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 
+	// Each block of the cache in its wait, with the reads made by then.
+	waits := recordSettingsWaits(t, wake, counter.reads.Load)
+	tuning := tuningFor(t)
+	intakesClock := fakeIntakeClock()
+	tuning.clock = intakesClock
+
 	runCtx, cancel := context.WithCancel(ctx)
-	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
+	// startIntakes rather than StartIntakes, whose cache runs production's tuning, which has no
+	// hook and the real clock: this test's tuning holds production's values (tuningFor), the hook
+	// above and intakesClock, on which startIntakes has the cache arm its retry and both intakes
+	// their own deadlines and waits. The hold's clock and the calls' wait for NATS stay real
+	// (heldDurable.holdClock, intakeTuning.callClock).
+	stop, err := startIntakes(runCtx, tuning, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, counted, deliveryTestIntakeLeases(t, counted), newFakeGitHub(t).newTestClient(), events.NewBroker(), wake, nil, unrenamed(), nil)
+	}, counted, deliveryTestIntakeLeases(t, counted), newFakeGitHub(t).newTestClient(), events.NewBroker(), wake, nil, unrenamed(), nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
 	}
+	// The stop's deadline is armed on intakesClock as ctx ends and never fires, and the stop's
+	// wait for its drain ends on nats.go's end of the drain, so the stop returns unmoved.
 	t.Cleanup(func() {
 		cancel()
-		stop()
+		testwait.Returns(t, "the intakes' stop to return once ctx ended, with their clock never moved", stop)
 	})
 	awaitBoundDurable(t, publisher)
-	waitFor(t, 20*time.Second, func() bool {
+	waitFor(t, func() bool {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchJobDurable)
 		return err == nil && info.PushBound
 	}, func() string { return "the job intake never bound its durable" })
-	waitFor(t, 5*time.Second, func() bool { return counter.reads.Load() >= 2 }, func() string {
+	waitFor(t, func() bool { return counter.reads.Load() >= 2 }, func() string {
 		return fmt.Sprintf("delivery_settings was read %d times, want the start's read and the hub signal's", counter.reads.Load())
 	})
 
-	before := counter.reads.Load()
-	time.Sleep(3 * time.Second)
-	if read := counter.reads.Load() - before; read != 0 || before != 2 {
-		t.Fatalf("delivery_settings read %d times before the idle window and %d times over 3s of it; want 2 and none", before, read)
+	// The state that would make a read happen: a retry armed in the cache's wait, or a signal
+	// waiting on its wake. Once the cache blocks with neither, and has read nothing since it
+	// blocked, only a notification on SettingsChannel, which nothing here writes, or a LISTEN of
+	// the hub's on a new connection can end its wait, and the cache is the intakes' one reader of
+	// delivery_settings.
+	idle := testwait.Until(t, "the settings cache to block in its wait with no retry armed and no wake pending", func() (settingsWait[int64], bool) {
+		seen := waits.all()
+		if len(seen) == 0 {
+			return settingsWait[int64]{}, false
+		}
+		last := seen[len(seen)-1]
+		return last, !last.retrying && last.pending == 0 && last.seen == counter.reads.Load()
+	})
+	if read := counter.reads.Load(); idle.seen != 2 || read != 2 {
+		t.Fatalf("delivery_settings read %d times as the cache went idle and %d times by now; want 2 and 2", idle.seen, read)
+	}
+	// Nothing moves intakesClock, so any timer already armed there remains pending.
+	if armed := intakesClock.Armed(); len(armed) != 0 {
+		t.Fatalf("the intakes' clock holds %d armed timers while the settings cache is idle, want none: a timer of the intakes' would end and could read delivery_settings again; armed for %v, the clock at %v",
+			len(armed), armed, intakesClock.Now())
+	}
+}
+
+// settingsReadTook is how long each read of delivery_settings takes on the fake clock of a cache
+// under test (settingsReadsOnTheClock), so that a read's end stands apart from its start.
+const settingsReadTook = 4 * time.Second
+
+// settingsReadKey marks a statement's context as a read of delivery_settings, from its start to
+// its end (settingsReadsOnTheClock).
+type settingsReadKey struct{}
+
+// settingsReadsOnTheClock traces a settings cache's pool: it moves the cache's fake clock by
+// settingsReadTook as each read of delivery_settings starts, and counts the reads that ended and
+// those of them that failed.
+type settingsReadsOnTheClock struct {
+	clock         *clocktest.Fake
+	ended, failed atomic.Int64
+}
+
+func (r *settingsReadsOnTheClock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !strings.Contains(data.SQL, "from delivery_settings") {
+		return ctx
+	}
+	r.clock.Advance(settingsReadTook)
+	return context.WithValue(ctx, settingsReadKey{}, true)
+}
+
+func (r *settingsReadsOnTheClock) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(settingsReadKey{}) == nil {
+		return
+	}
+	r.ended.Add(1)
+	if data.Err != nil {
+		r.failed.Add(1)
+	}
+}
+
+// settingsLoopWait is one report of the loop's WokenLoop.Waiting: the moment its one timer is armed
+// for, with ok true, or ok false for a rest, in which it holds no timer and waits for a wake.
+type settingsLoopWait struct {
+	at time.Time
+	ok bool
+}
+
+// settingsLoop is a settings cache of a database of its own whose retry runs on a fake clock
+// standing at movedClockStart (SettingsCache.clock), whose reads of delivery_settings move that
+// clock by settingsReadTook each (settingsReadsOnTheClock), and whose wake is a channel the test
+// signals as a pglisten.Hub does.
+type settingsLoop struct {
+	pool  *store.Pool
+	ctx   context.Context
+	clock *clocktest.Fake
+	reads *settingsReadsOnTheClock
+	wake  chan struct{}
+	cache *SettingsCache
+	// waits carries each report of the loop's Waiting (run). The loop stays in Waiting until the
+	// test asks for the report after it (next), or the test ends, so a wait due at once does not
+	// start its read while the test still reads what stood before it.
+	waits chan settingsLoopWait
+	// resume lets the loop go on from the report the test took last; held is whether the test
+	// holds the loop there.
+	resume chan struct{}
+	held   bool
+}
+
+func newSettingsLoop(t *testing.T) *settingsLoop {
+	t.Helper()
+	pool, ctx := deliveryTestPool(t)
+	fake := clocktest.New(movedClockStart)
+	reads := &settingsReadsOnTheClock{clock: fake}
+	_, logger := captureTestLogs(t)
+	wake := make(chan struct{}, 1)
+	tuning := tuningFor(t)
+	tuning.log, tuning.clock = logger, fake
+	cache := newSettingsCache(storetest.Traced(t, pool, reads, nil), wake, tuning)
+	return &settingsLoop{pool: pool, ctx: ctx, clock: fake, reads: reads, wake: wake, cache: cache, waits: make(chan settingsLoopWait), resume: make(chan struct{})}
+}
+
+// run runs the loop Run runs (SettingsCache.loop), with each wait it is about to make reported on
+// l.waits and held until the test takes the next report, until the test ends, and waits for it to
+// return before the test's own cleanups go on.
+func (l *settingsLoop) run(t *testing.T) {
+	t.Helper()
+	ctx, stop := context.WithCancel(context.Background())
+	loop := l.cache.loop()
+	loop.Waiting = func(at time.Time, ok bool) {
+		select {
+		case l.waits <- settingsLoopWait{at: at, ok: ok}:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case <-l.resume:
+		case <-ctx.Done():
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		duty.RunWoken(ctx, loop)
+	}()
+	t.Cleanup(func() {
+		stop()
+		testwait.Receive(t, "the settings cache's loop to return", done)
+	})
+}
+
+// next lets the loop go on from the report the test took last, if any, and is its next report of
+// a wait; the loop stays at that report until the test's next call, or the test's end.
+func (l *settingsLoop) next(t *testing.T, what string) settingsLoopWait {
+	t.Helper()
+	if l.held {
+		testwait.Returns(t, "the settings cache's loop to go on from its last wait", func() { l.resume <- struct{}{} })
+	}
+	l.held = true
+	return testwait.Receive(t, what, l.waits)
+}
+
+// away makes every read of delivery_settings fail, by moving the table out of its way; back puts
+// it back.
+func (l *settingsLoop) away(t *testing.T) {
+	t.Helper()
+	if _, err := l.pool.Exec(l.ctx, `alter table delivery_settings rename to delivery_settings_away`); err != nil {
+		t.Fatalf("move delivery_settings away: %v", err)
+	}
+}
+
+func (l *settingsLoop) back(t *testing.T) {
+	t.Helper()
+	if _, err := l.pool.Exec(l.ctx, `alter table delivery_settings_away rename to delivery_settings`); err != nil {
+		t.Fatalf("put delivery_settings back: %v", err)
+	}
+}
+
+// signal wakes the loop as a pglisten.Hub does: a non-blocking send into the wake's one slot.
+func (l *settingsLoop) signal() {
+	select {
+	case l.wake <- struct{}{}:
+	default:
+	}
+}
+
+// wantReads fails unless ended reads of delivery_settings have ended, failed of them failing.
+func (l *settingsLoop) wantReads(t *testing.T, when string, ended, failed int64) {
+	t.Helper()
+	if gotEnded, gotFailed := l.reads.ended.Load(), l.reads.failed.Load(); gotEnded != ended || gotFailed != failed {
+		t.Fatalf("%s: %d reads of delivery_settings, %d of them failed; want %d, %d failed", when, gotEnded, gotFailed, ended, failed)
+	}
+}
+
+// wantArmed fails unless the deadlines armed on the loop's clock are want.
+func (l *settingsLoop) wantArmed(t *testing.T, when string, want ...time.Time) {
+	t.Helper()
+	if armed := l.clock.Armed(); !slices.Equal(armed, want) {
+		t.Fatalf("%s: armed on the cache's clock = %v, want %v", when, armed, want)
+	}
+}
+
+// The settings cache's loop (Run, on duty.RunWoken with no lease and no least gap) on a fake clock,
+// one row a state of it, each read of delivery_settings taking settingsReadTook on the fake. The
+// loop reports each wait it is about to make (WokenLoop.Waiting) and stays there until the row
+// takes its next report, so a row reads the reads and the armed timer as they stood before that
+// wait. Only after it has taken a wake already waiting does the loop report a rest, so the rows
+// read the rest from that report.
+func TestTheSettingsCacheRetriesAFailedReadOnItsClockUnlessWoken(t *testing.T) {
+	t.Parallel()
+	// retry is when a failed boot read is read again: the read's end plus settingsRetryInterval.
+	retry := movedClockStart.Add(settingsReadTook + settingsRetryInterval)
+	for _, row := range []struct {
+		name string
+		test func(t *testing.T)
+	}{
+		{"a: the boot reads once, at once", func(t *testing.T) {
+			l := newSettingsLoop(t)
+			l.run(t)
+			if boot := l.next(t, "the boot read's wait"); !boot.ok || boot.at.After(movedClockStart) {
+				t.Fatalf("the loop's first wait = %+v, want one due at once", boot)
+			}
+			l.wantReads(t, "before the boot read", 0, 0)
+			if rest := l.next(t, "the rest after the boot read"); rest.ok {
+				t.Fatalf("the wait after the boot read = %+v, want a rest", rest)
+			}
+			l.wantReads(t, "after the boot read", 1, 0)
+			if now := l.clock.Now(); !now.Equal(movedClockStart.Add(settingsReadTook)) {
+				t.Fatalf("the cache's clock stands at %s, want %s: only the read's own span moved it", now, movedClockStart.Add(settingsReadTook))
+			}
+		}},
+		{"b: a read that fails is read again at its end plus the retry interval, not before", func(t *testing.T) {
+			l := newSettingsLoop(t)
+			l.away(t)
+			l.run(t)
+			l.next(t, "the boot read's wait")
+			if got := l.next(t, "the retry after the failed read"); !got.ok || !got.at.Equal(retry) {
+				t.Fatalf("the wait after a failed read = %+v, want the retry at the read's end plus %s, %s", got, settingsRetryInterval, retry)
+			}
+			l.wantArmed(t, "after the failed read", retry)
+			l.wantReads(t, "after the failed read", 1, 1)
+			l.back(t)
+			l.clock.Set(retry.Add(-time.Nanosecond))
+			l.wantArmed(t, "a nanosecond before the retry", retry)
+			l.wantReads(t, "a nanosecond before the retry", 1, 1)
+			l.clock.Set(retry)
+			if rest := l.next(t, "the rest after the retry's read"); rest.ok {
+				t.Fatalf("the wait after the retry's read answered = %+v, want a rest", rest)
+			}
+			l.wantReads(t, "after the retry", 2, 1)
+			l.wantArmed(t, "after the retry's read answered")
+		}},
+		{"c: a wake during the retry's wait reads at once and the retry is gone", func(t *testing.T) {
+			l := newSettingsLoop(t)
+			l.away(t)
+			l.run(t)
+			l.next(t, "the boot read's wait")
+			if got := l.next(t, "the retry after the failed read"); !got.ok || !got.at.Equal(retry) {
+				t.Fatalf("the wait after a failed read = %+v, want the retry at %s", got, retry)
+			}
+			l.back(t)
+			l.signal()
+			if woken := l.next(t, "the wake's read's wait"); !woken.ok || woken.at.After(l.clock.Now()) {
+				t.Fatalf("the wait after a wake = %+v at %s, want one due at once", woken, l.clock.Now())
+			}
+			l.wantArmed(t, "once the wake was taken")
+			if rest := l.next(t, "the rest after the wake's read"); rest.ok {
+				t.Fatalf("the wait after the wake's read answered = %+v, want a rest", rest)
+			}
+			l.wantReads(t, "after the wake's read", 2, 1)
+			l.wantArmed(t, "after the wake's read answered")
+		}},
+		{"d: a read that answers arms nothing", func(t *testing.T) {
+			l := newSettingsLoop(t)
+			seedDeliverySettings(t, l.ctx, l.pool)
+			l.run(t)
+			l.next(t, "the boot read's wait")
+			if rest := l.next(t, "the wait after the read that answered"); rest.ok {
+				t.Fatalf("the wait after a read that answered = %+v, want a rest", rest)
+			}
+			l.wantArmed(t, "after a read that answered")
+			l.wantReads(t, "after a read that answered", 1, 0)
+			if held := l.cache.Load(); held == nil {
+				t.Fatal("the cache holds no settings after a read that found them")
+			}
+		}},
+		{"e: a cancelled context ends Run", func(t *testing.T) {
+			l := newSettingsLoop(t)
+			l.away(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				l.cache.Run(ctx)
+			}()
+			l.clock.AwaitArmedAt(t, "the retry after the failed read", retry)
+			cancel()
+			testwait.Receive(t, "Run to return once its context ended", done)
+			l.wantArmed(t, "after Run returned")
+			l.wantReads(t, "after Run returned", 1, 1)
+		}},
+		{"f: a wake waiting when the loop starts earns a read after the boot read", func(t *testing.T) {
+			l := newSettingsLoop(t)
+			l.signal()
+			l.run(t)
+			l.next(t, "the boot read's wait")
+			if woken := l.next(t, "the waiting wake's read's wait"); !woken.ok {
+				t.Fatalf("the wait after the boot read, with a wake waiting = %+v, want the wake's read due", woken)
+			}
+			l.wantReads(t, "before the waiting wake's read", 1, 0)
+			if rest := l.next(t, "the rest after the waiting wake's read"); rest.ok {
+				t.Fatalf("the wait after the waiting wake's read = %+v, want a rest", rest)
+			}
+			l.wantReads(t, "after the waiting wake's read", 2, 0)
+			l.wantArmed(t, "at the rest")
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			row.test(t)
+		})
 	}
 }
 
@@ -132,7 +486,7 @@ func TestJobEventsReadNoSettings(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	seedRunningDeployRun(t, ctx, pool)
 	counted, counter := countedDeliveryPool(t, pool)
-	clock := newFakeJobClock()
+	clock := fakeIntakeClock()
 	jobs := newJobIntake(tuningFor(t), nil, counted, nil, newJobsFake(t).newTestClient(), clock, loadedSettingsCache(t, ctx, counted))
 
 	before := counter.reads.Load()
@@ -142,7 +496,7 @@ func TestJobEventsReadNoSettings(t *testing.T) {
 	if read := counter.reads.Load() - before; read != 0 {
 		t.Fatalf("10 job events read delivery_settings %d times, want none", read)
 	}
-	if armed := clock.armed(); armed != 1 {
+	if armed := len(clock.Armed()); armed != 1 {
 		t.Fatalf("10 job events of a tracked run armed %d reads, want 1: they did not pass the settings check", armed)
 	}
 }
@@ -177,7 +531,8 @@ func TestTheSettingsCacheKeepsTheLastValidSettings(t *testing.T) {
 }
 
 // SettingsCache.Read's channel is closed by the first read that answers, whatever it found, and by
-// no read that failed: a read on a cancelled context fails and leaves it open; a read that finds a
+// no read that failed: a read on a cancelled context fails and leaves it open, for Run to make
+// again on the cache's clock, the real one for a cache built with no tuning; a read that finds a
 // deploy repository it refuses answers, holds nothing, and closes it; and a first read that finds
 // no row closes it.
 func TestTheSettingsCachesFirstReadIsTheFirstReadThatAnswers(t *testing.T) {
@@ -200,6 +555,9 @@ func TestTheSettingsCachesFirstReadIsTheFirstReadThatAnswers(t *testing.T) {
 	cancel()
 	if cache.reload(cancelled) {
 		t.Fatal("control: a read on a cancelled context answered")
+	}
+	if any(cache.clock) != any(clock.Real()) {
+		t.Fatalf("a settings cache built with no tuning retries a read that failed on %T, want the real clock", cache.clock)
 	}
 	if closed(cache) {
 		t.Fatal("a read that failed closed the settings cache's first read")

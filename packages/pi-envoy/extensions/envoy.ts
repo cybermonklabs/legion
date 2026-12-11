@@ -57,6 +57,7 @@ import {
   type DedupeIdentity,
   DedupeIdentitySchema,
   type DeliveryClaim,
+  type DeliveryReplyArgs,
   type DispatchDelivery,
   inboundTimestamp,
   postDeliveryReply,
@@ -86,7 +87,12 @@ import {
   dispatchFirstSkillFile,
   readDispatchFirstContext,
 } from "@legion/envoy-client/dispatch-first";
-import { DispatchServiceError, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
+import {
+  DispatchServiceError,
+  DispatchWriteLandedError,
+  stillRunningText,
+  writeStillRunning,
+} from "@legion/envoy-client/dispatch-http";
 import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatch-picture-tools";
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures";
 import {
@@ -154,6 +160,7 @@ import {
   sessionSettings,
 } from "@legion/envoy-client/session-settings";
 import { postSlackReply } from "@legion/envoy-client/slack-post";
+import { openAskAge, sanitizeAskQuestionHead } from "@legion/envoy-client/stale-asks";
 import {
   rememberedTopics,
   replayFollowedSubjects,
@@ -211,6 +218,7 @@ import {
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
   slashCommandFrom,
+  type TypedInputOutcome,
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn";
 import {
@@ -246,7 +254,6 @@ import {
   type SessionIdentityContext,
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
-import { publishTaskSignal } from "@legion/pi-shared/task-values";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
 import * as host from "@oh-my-pi/pi-coding-agent";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
@@ -303,6 +310,7 @@ import {
   SHUTDOWN_RELEASE_MS,
 } from "../src/session-shutdown";
 import { sideTurn } from "../src/side-turn";
+import { registerStaleAsksStop } from "../src/stale-asks-stop";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
 import { STOP_WITHDRAWN_ENTRY, type StopWithdrawn } from "../src/stop-withdrawn";
@@ -330,6 +338,7 @@ import {
   shellCommandWithheldReport,
 } from "../src/typed-shell";
 import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
+import { shouldSuppressControllerWatchedWorkflowSuccess } from "../src/watched-workflow-filter";
 import { type AskGateRegistration, registerAskGate } from "./askgate/askgate";
 import {
   ADVISOR_GATE_ENTRY_TYPE,
@@ -337,11 +346,16 @@ import {
   type GateEntry,
   type GateRecordEntry,
 } from "./askgate/askgate-core";
+import {
+  type RecordStillRunning,
+  recordErrorText,
+  unconfirmedRecordText,
+} from "./askgate/decision-record";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
 
 // The host's built-in slash commands, each marked when only its terminal runs it, which our fork
-// exports beside `sendUserInput` (can1357/oh-my-pi#14323). Loaded once and never awaited, through
+// exports beside `sendUserInput`. Loaded once and never awaited, through
 // a dynamic import because a static one would fail the whole extension's load on a host without
 // the module; such a host lists no built-ins.
 let hostBuiltinCommands: (() => readonly UserInputBuiltinCommand[]) | undefined;
@@ -512,6 +526,52 @@ const LATE_BTW_NOTE =
 // Use Dispatch's accept window, measured from confirmation on Pi's clock.
 const PENDING_SHELL_MAX_AGE_MS = 60_000;
 
+function commandReply(
+  body: string,
+  outcome: DeliveryReplyArgs["command_outcome"]
+): DeliveryReplyArgs {
+  return { body, ...(outcome === undefined ? {} : { command_outcome: outcome }) };
+}
+
+function typedInputAnswer(
+  turn: AcceptedUserTurn,
+  result: TypedInputOutcome
+): DeliveryReplyArgs | undefined {
+  const body = typedInputReply(turn.body, result);
+  if (body === undefined) return undefined;
+  const command = slashCommandFrom(turn.body);
+  if (command === undefined) return { body };
+  if (
+    "error" in result ||
+    "hostVersion" in result ||
+    result.handled === "terminal-only" ||
+    result.handled === "unavailable"
+  ) {
+    return { body, command_outcome: "refused" };
+  }
+  // Model and effort commands can be handled without changing a setting.
+  // Only their recognized output reports a terminal outcome.
+  const name = command.split(":", 1)[0];
+  if (name === "/model" || name === "/models" || name === "/effort") {
+    if (result.handled !== "command") return { body };
+    const querying = turn.body.slice(name.length).replace(/^:/, "").trim() === "";
+    if (name === "/effort") {
+      if (body.startsWith("Unknown thinking level: ")) return commandReply(body, "refused");
+      const ran =
+        /^Thinking set to .+\.$/s.test(body) ||
+        (querying && /^Thinking: [^\r\n]+\nAvailable: [^\r\n]+$/.test(body));
+      return commandReply(body, ran ? "ran" : undefined);
+    }
+    if (body.startsWith("Failed to set model: ") || body.startsWith("Unknown model: ")) {
+      return commandReply(body, "refused");
+    }
+    const ran =
+      /^Model set to .+\.$/s.test(body) || (querying && body.startsWith("Current model: "));
+    return commandReply(body, ran ? "ran" : undefined);
+  }
+  return commandReply(body, "ran");
+}
+
 /**
  * Aside and Steer go through `pi.sendMessage` on every OMP build; BTW only where the host has a
  * side turn (`sideTurn` in src/side-turn.ts), so a host without one omits that mode.
@@ -575,35 +635,14 @@ const LEGION_MANAGED_ENTRY = "legion-managed-session";
 
 /** Custom-message type of the run-end nudge itself; never displayed. */
 const ASK_REMINDER_MESSAGE = "dispatch-ask-reminder";
-/** Unicode line separators that terminate a displayed ask question. */
-const ASK_PROMPT_LINE_SEPARATOR = /\r\n|[\r\n\u0085\u2028\u2029]/;
-
-/**
- * Return the first display line while keeping all other C0/C1 controls visibly inert. The
- * separator search handles CRLF, bare CR/LF, NEL, and Unicode line separators; every other
- * control becomes one space before the bounded prompt line is formed.
- */
-function askPromptQuestionHead(question: string): string {
-  const firstLineEnd = question.search(ASK_PROMPT_LINE_SEPARATOR);
-  const firstLine = firstLineEnd === -1 ? question : question.slice(0, firstLineEnd);
-  let normalized: string[] | undefined;
-  let segmentStart = 0;
-  for (let index = 0; index < firstLine.length; index += 1) {
-    const codePoint = firstLine.charCodeAt(index);
-    if (codePoint > 0x1f && (codePoint < 0x7f || codePoint > 0x9f)) continue;
-    normalized ??= [];
-    normalized.push(firstLine.slice(segmentStart, index), " ");
-    segmentStart = index + 1;
-  }
-  return (
-    normalized === undefined ? firstLine : `${normalized.join("")}${firstLine.slice(segmentStart)}`
-  ).trim();
-}
 /**
  * What the hidden self-check asks the agent, over a snapshot of its own conversation. It names
- * the session's own open asks, then asks whether the agent is waiting on a human for something
- * those asks do not cover. With none it says the session has none, not that Dispatch has none:
- * another session's open ask can cover the wait, and a line denying that ask exists drew WAITING.
+ * the session's own open asks, each with its age, then asks whether the agent is waiting on a
+ * human for something those asks do not cover. With none it says the session has none, not that
+ * Dispatch has none: another session's open ask can cover the wait, so the prompt must not deny
+ * that such an ask exists. Each question is cut to its first line by the rule the turn-end
+ * stale-ask check prints it by (`sanitizeAskQuestionHead`), so both prompts name one ask in the
+ * same words.
  * One word comes back; only WAITING buys the visible turn.
  * A reply a human already said they will send and that is on its way, such as a go-ahead message
  * the user promised, is an event, so PROCEEDING: WAITING would buy a steer to ask for it.
@@ -612,22 +651,20 @@ function askPromptQuestionHead(question: string): string {
  * ask. WAITING excludes a wait the listed asks cover, and PROCEEDING counts a wait any open ask
  * covers, another session's included.
  */
-const ASK_SELF_CHECK_PROMPT = (asks: readonly Pick<OpenAsk, "question">[]): string => {
+const ASK_SELF_CHECK_PROMPT = (
+  asks: readonly Pick<OpenAsk, "question" | "age_seconds">[]
+): string => {
   const askLimit = 5;
-  const questionLimit = 120;
   const promptAsks =
     asks.length === 0
       ? "You have no open asks in Dispatch."
       : [
           "Your open asks in Dispatch:",
-          ...asks.slice(0, askLimit).map((ask) => {
-            const firstLine = askPromptQuestionHead(ask.question);
-            const question =
-              firstLine.length <= questionLimit
-                ? firstLine
-                : `${firstLine.slice(0, questionLimit - 1)}…`;
-            return `- ${question}`;
-          }),
+          ...asks
+            .slice(0, askLimit)
+            .map(
+              (ask) => `- ${openAskAge(ask.age_seconds)} · ${sanitizeAskQuestionHead(ask.question)}`
+            ),
           ...(asks.length > askLimit ? [`+${asks.length - askLimit} more`] : []),
         ].join("\n");
 
@@ -953,7 +990,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // Whether this session's stop has begun (`shutDownSession`), the one stop reading every gate
   // and every control-flow read below takes.
   let shuttingDown = false;
-  // The stop gates (R24 of dispatch://INFRA-3589, `../src/stop-gates`). Once the stop has begun,
+  // The stop gates (`../src/stop-gates`). Once the stop has begun,
   // the tell gate drops every pane notice (`notify`), held notice (`sendNotice`), notice to the
   // model and log line (`logger`) of this extension's own; the write gate refuses every ledger
   // entry and role record; and the client sends no call of the session's registration or role
@@ -1026,10 +1063,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // session start; a gate that did not load refuses each write it would review.
   const askgateNotices: string[] = [];
   let askgateLoad: Promise<void> = Promise.resolve();
-  // The gate's registration, while it is bound: the load, which the start notice reads, and what
-  // publishes the Dispatch record of a write that reached the CLI outside the form the gate reads
-  // (`recordUnmarked`). The records' shutdown is the recorder's own, registered where the gate
-  // binds (`askgate.ts`), so this entry holds no cut of its own.
+  // The gate's registration while it is bound holds the load, which the start notice reads.
+  // `recordUnmarked` publishes a Dispatch record for an unmarked write carrying asks for a person.
+  // This includes writes outside the literal grammar and literal writes whose marker expired or
+  // no longer matches, including changed file bytes. The caller requires positive `asksCarried`.
+  // `askgate.ts` registers the recorder's shutdown when the gate binds, so this entry holds no cut.
   let askgateRecorder: AskGateRegistration | undefined;
   // The session's envoy.json as the gate's own reads go through it, set only where the switch is
   // on: the file object the session resolved, not a path rebuilt from it.
@@ -1279,8 +1317,34 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return snapshot;
   };
 
+  // The turn-end stale-ask check (`../src/stale-asks-stop`): at each settled turn of the main
+  // agent it reads the asks the session authored, as that session and within the bound of the
+  // self-check's reads, and continues the turn once where one is old and due. It is registered
+  // ahead of this extension's own `agent_start`, `agent_end` and `session_tree` handlers, which a
+  // test host that keeps one handler per event then keeps in its place (`test/stand-in-host.ts`).
+  registerStaleAsksStop(pi, {
+    readOpenAsks: async (session, signal) => {
+      const dispatch = await sessionDispatchClient(
+        CONFIG_FILE,
+        process.cwd(),
+        { signal, deadlineMs: OPEN_ASKS_TIMEOUT_MS },
+        () => session,
+        PI_ENVOY_USER_AGENT
+      );
+      if (dispatch === undefined) return null;
+      return {
+        snapshot: await dispatch.client.openAsks(session),
+        linkBase: dispatch.linkBase,
+      };
+    },
+    shuttingDown: () => shuttingDown,
+    env: process.env,
+    now: Date.now,
+    logger,
+  });
+
   // The transcript's record that Legion drives this session, written through the write gate:
-  // a stopping session writes none (R24 of dispatch://INFRA-3589).
+  // a stopping session writes none.
   const markLegionManagedSession = (targetSessionID: string): void => {
     legionRoleClaimBridge().managedSessions.add(targetSessionID);
     if (legionManagedTranscript || shuttingDown) return;
@@ -1322,7 +1386,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // conversation this session is no longer in. Re-establishing the *same* session is not one:
     // the heartbeat's drift heal runs this for every fresh TUI once the host mints its id, and
     // the `session_start` NATS retry runs it every 15 s for the length of an Envoy outage.
-    // Clearing on those disabled the nudge for exactly the sessions it was opened up for.
+    // Clearing on those would disable the nudge for fresh TUIs and sessions retrying NATS.
     if (askAwareness.session_id !== sessionID) {
       abortSelfCheck(`session changed from ${askAwareness.session_id || "none"} to ${sessionID}`);
       askAwareness = {
@@ -1369,7 +1433,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // A `/new`, a fork or a branch mints a new id, and nothing heartbeats the one it left from
       // here on. Left in the registry that id reads as live for the live window and as
       // unresponsive for the gone horizon after it, so peers go on sending to a session that no
-      // longer exists (dispatch://INFRA-392). The DELETE goes out behind that id's own
+      // longer exists. The DELETE goes out behind that id's own
       // registration (`deregisterSession`) and off this chain: no session event waits on it.
       if (previousSessionID !== "") {
         void deregisterSession(previousSessionID).catch((error: unknown) => {
@@ -1693,7 +1757,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // none answers the same attempt again with an error, or says the delivery failed.
   const postDispatchReply = async (
     delivery: DispatchDelivery,
-    result: { readonly body?: string; readonly error?: string },
+    result: DeliveryReplyArgs,
     replySessionID: string
   ): Promise<void> => {
     if (!sessionOpen(replySessionID)) {
@@ -1735,15 +1799,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   // How a card that starts a turn goes, and the wake for one the host folds into the context with
   // no turn (`../src/card-wake`). A card the host's dispose flushes at shutdown wakes nothing. The
-  // start-turn mark the Legion entry keeps and the task-turn mark, which no plugin of this release
-  // sets, as published at this build's interface version, each hold an idle card back while it
-  // names the session open here (`sessionOpen`: this instance's own and the host's live one),
-  // never a `task` subagent's.
+  // start-turn mark the Legion entry keeps, as published at this build's interface version, holds
+  // an idle card back while it names the session open here (`sessionOpen`: this instance's own and
+  // the host's live one), never a `task` subagent's.
   const cardWake = new CardWake({
     now: () => Date.now(),
     sendMessage: (message, options) => pi.sendMessage(message, options),
     startupTurn: () => publishedInterface?.startupTurn,
-    taskTurnPending: () => publishedInterface?.taskTurnPending,
     isOwnSession: (session) => sessionOpen(session),
     // The tests' record of the startup phase, written only where ENVOY_CARD_WAKE_RECORD_FILE
     // names a file.
@@ -1958,9 +2020,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // answered naming that session's running command rather than queued behind it, while a `!`
   // sent to another session runs on its own - the host moves between conversations (`/new`,
   // `/resume`) while a command runs, and the conversation it moved to is running nothing. A
-  // single slot for the whole instance answered a `!` to the session the host moved to with
-  // the command of the session it left, which was neither that session's command nor a command
-  // that session was running. The kill is what the shutdown stops each of them with, since a
+  // single slot for the whole instance would answer a `!` to the session the host moved to with
+  // the command of the session it left, which is neither that session's command nor a command
+  // that session is running. The kill is what the shutdown stops each of them with, since a
   // command's group is its own and would otherwise outlive the session (`stop`, set as the
   // command starts).
   const runningShellCommands = new Map<
@@ -1978,10 +2040,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const postTypedInputReply = async (
     delivery: DispatchDelivery,
     replySessionID: string,
-    body: string
+    result: DeliveryReplyArgs
   ): Promise<void> => {
     try {
-      await postDispatchReply(delivery, { body }, replySessionID);
+      await postDispatchReply(delivery, result, replySessionID);
     } catch (error) {
       if (
         !(error instanceof DispatchServiceError) ||
@@ -1993,13 +2055,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
       await postDispatchReply(
         delivery,
-        { body: `Dispatch refused the command report: ${error.message}` },
+        { ...result, body: `Dispatch refused the command report: ${error.message}` },
         replySessionID
       );
     }
   };
 
   type PendingCommand = Extract<CommandReceipt, { state: "pending" }>;
+  type CommandReportAddress = CommandAddress &
+    Pick<Exclude<CommandReceipt, PendingCommand>, "command_outcome">;
   interface PendingCommandHandoff {
     readonly receipt: PendingCommand;
     readonly delivery: DispatchDelivery;
@@ -2012,7 +2076,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const commandAnswerKey = (address: CommandAddress): string =>
     `${address.session_id}\0${handledAttemptKey(address.message_id, address.attempt)}`;
   const answerCommand = (
-    address: CommandAddress,
+    address: CommandReportAddress,
     post: () => Promise<void>,
     privateReceipt = false
   ): Promise<true> => {
@@ -2050,21 +2114,31 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     delivery: DispatchDelivery,
     address: CommandAddress,
     state: "refuse" | "shell-too-late"
-  ): Promise<true> =>
-    answerCommand(
-      address,
+  ): Promise<true> => {
+    const confirmed = { ...address, command_outcome: "not_sent" } as const;
+    return answerCommand(
+      confirmed,
       async () => {
         // A failed reply can be retried; the command cannot become runnable again.
-        markCommand(address, state);
+        markCommand(confirmed, state);
         if (state === "shell-too-late") {
           typedPictures.withdraw(address.message_id);
-          await postTypedInputReply(delivery, address.session_id, SHELL_COMMAND_LATE_REPLY);
+          await postTypedInputReply(
+            delivery,
+            address.session_id,
+            commandReply(SHELL_COMMAND_LATE_REPLY, confirmed.command_outcome)
+          );
         } else {
-          await postDispatchReply(delivery, { body: MOVED_COMMAND_REFUSAL }, address.session_id);
+          await postDispatchReply(
+            delivery,
+            commandReply(MOVED_COMMAND_REFUSAL, confirmed.command_outcome),
+            address.session_id
+          );
         }
       },
       true
     );
+  };
 
   const replyToReturnedCommand = async (
     delivery: DispatchDelivery,
@@ -2189,12 +2263,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const running = runningShellCommands.get(session);
       const line = receipt.body;
       let refusal: string | undefined;
-      if (shuttingDown) refusal = shellCommandShutdownReport(line);
-      else if (!relayOpen(owner)) refusal = shellCommandMovedReport(line);
-      else if (running !== undefined) refusal = shellCommandBusyReport(line, running.command);
+      let outcome: "not_sent" | "refused" = "not_sent";
+      if (shuttingDown) {
+        refusal = shellCommandShutdownReport(line);
+      } else if (!relayOpen(owner)) {
+        refusal = shellCommandMovedReport(line);
+      } else if (running !== undefined) {
+        refusal = shellCommandBusyReport(line, running.command);
+        outcome = "refused";
+      }
       if (refusal !== undefined) {
-        markCommand(receipt, "shell-refused");
-        await postTypedInputReply(delivery, session, refusal);
+        markCommand({ ...receipt, command_outcome: outcome }, "shell-refused");
+        await postTypedInputReply(delivery, session, commandReply(refusal, outcome));
         return;
       }
       const cwd = sessionDirectory || process.cwd();
@@ -2205,11 +2285,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const claim = { command, finished: finished.promise, stop: () => {} };
       runningShellCommands.set(session, claim);
       let report: string;
+      let started = false;
       try {
         const result = await runShellCommand(command, {
           cwd,
           limitMs: SHELL_COMMAND_LIMIT_MS,
           started: (stop) => {
+            started = true;
             claim.stop = stop;
             try {
               markCommand(receipt, "shell-started");
@@ -2278,7 +2360,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         finished.resolve();
       }
       // A reply is always signed as the recipient, even if the host has since switched.
-      await postTypedInputReply(delivery, session, report);
+      await postTypedInputReply(
+        delivery,
+        session,
+        commandReply(report, started ? "ran" : "refused")
+      );
     });
   };
 
@@ -2327,8 +2413,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
         tag: turn.messageId,
         // No `origin`: the person's own turn ends no cooldown of the session's. A fallback's
-        // cooldown, the host's cyber-policy hold among them, ends by its time alone
-        // (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98).
+        // cooldown, the host's cyber-policy hold among them, ends by its time alone.
       });
     void underWay(replySessionID, () =>
       send()
@@ -2350,14 +2435,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               typedPictures.withdraw(turn.messageId);
               void unwritten.turnHandled(turn.messageId);
             }
-            return typedInputReply(turn.body, result);
+            return typedInputAnswer(turn, result);
           },
           (error: unknown) => {
             if (input?.cancellation.signal.aborted) return undefined;
             dropInjectedUserTurn(noted, turn.messageId);
             typedPictures.withdraw(turn.messageId);
             void unwritten.turnHandled(turn.messageId);
-            return typedInputReply(turn.body, { error: messageFor(error) });
+            return typedInputAnswer(turn, { error: messageFor(error) });
           }
         )
         .then(async (reply) => {
@@ -2482,9 +2567,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       mark.state === "shell-too-late" ||
       ((privateReceipt || !transcriptOpen) && (mark.state === "spent" || mark.state === "answered"))
     ) {
-      const { session_id, message_id, attempt, state } = mark;
+      const { session_id, message_id, attempt, state, command_outcome } = mark;
       if (transcriptOpen && state === "answered") dispatchCommands.set(key, mark);
-      recordLateCommandReceipt(process.env, { session_id, message_id, attempt, state });
+      recordLateCommandReceipt(process.env, {
+        session_id,
+        message_id,
+        attempt,
+        state,
+        ...(command_outcome === undefined ? {} : { command_outcome }),
+      });
       if (transcriptOpen && state !== "answered") dispatchCommands.set(key, mark);
     } else if (transcriptOpen) {
       // A failed pending write must not expose the command as a card on retry. Once Dispatch
@@ -2498,13 +2589,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const markCommand = (
-    { session_id, message_id, attempt }: CommandAddress,
+    address: CommandReportAddress,
     state: Exclude<CommandReceipt["state"], "pending">,
     privateReceipt = false
   ): void => {
+    const { session_id, message_id, attempt, command_outcome } = address;
     rememberCommand(
       handledAttemptKey(message_id, attempt),
-      { session_id, message_id, attempt, state },
+      {
+        session_id,
+        message_id,
+        attempt,
+        state,
+        ...(command_outcome === undefined ? {} : { command_outcome }),
+      },
       privateReceipt
     );
   };
@@ -2633,15 +2731,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       await replyToReturnedCommand(delivery, address, "refuse");
     } else {
       // The accept was still out when this relay closed. That command cannot run on return.
-      markCommand(address, "refuse");
+      const confirmed = { ...address, command_outcome: "not_sent" } as const;
+      markCommand(confirmed, "refuse");
       // Keep the shell's explicit refusal, even when the host has already left. If this
       // reply fails, the returned frame can retry the refusal, never the command.
       try {
         const body = shuttingDown
           ? shellCommandShutdownReport(turn.body)
           : shellCommandMovedReport(turn.body);
-        await answerCommand(address, () =>
-          postDispatchReply(delivery, { body }, address.session_id)
+        await answerCommand(confirmed, () =>
+          postDispatchReply(delivery, commandReply(body, "not_sent"), address.session_id)
         );
       } catch (error) {
         logger.warn("envoy: a person's shell command from Dispatch was not answered", {
@@ -2708,6 +2807,28 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const deliver = async (owner: Relay, relayed: ConsumerFrame): Promise<void> => {
     const session = owner.sessionID;
     const rendered = renderInbound(relayed.data, session, relayed.subject);
+    // A controller's role-owned watched workflow topics receive every completed run on the
+    // repository's default branch, and explicit green runs need no card or model turn. Settle
+    // them before claiming or carding; every other conclusion, payload, or subscription keeps
+    // ordinary delivery.
+    if (
+      shouldSuppressControllerWatchedWorkflowSuccess({
+        watchedWorkflowsRoleOwned: publishedInterface?.roleClaim.watchedWorkflowsRoleOwned === true,
+        isRoleBound: registrationState.isRoleBound(relayed.subject),
+        subject: relayed.subject,
+        envelope: rendered.envelope,
+      })
+    ) {
+      logger.debug("envoy: suppressed a successful controller watched-workflow run", {
+        subject: relayed.subject,
+        eventID: rendered.envelope?.event_id,
+      });
+      // done() releases the consumer slot; the resume point still stops at any earlier
+      // unwritten frame. There is no host work to add to owner.handoff.
+      relayed.done();
+      owner.delivery.persist();
+      return;
+    }
     const dedupeIdentity = ClaimIdentitySchema.safeParse(rendered.envelope);
     const identity = dedupeIdentity.success ? dedupeIdentity.data : undefined;
     const btw = !rendered.skip && rendered.delivery?.mode === "btw" ? rendered.delivery : undefined;
@@ -3118,12 +3239,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         } else if (command.state === "refuse") {
           reply = MOVED_COMMAND_REFUSAL;
         }
-        if (reply !== undefined) {
-          const body = reply;
+        if (command.state !== "pending" && reply !== undefined) {
+          const result = commandReply(reply, command.command_outcome);
           finishCommand(
             answerCommand(
               command,
-              () => postDispatchReply(direct, { body }, session),
+              () => postDispatchReply(direct, result, session),
               command.state === "refuse" || command.state === "shell-too-late"
             )
           );
@@ -3228,6 +3349,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               await postDispatchReply(delivery, { body: reply.replyText }, session);
               await taken();
             } catch (error) {
+              if (writeStillRunning(error)) {
+                // A reply Dispatch holds settles this attempt when it finishes. A new error
+                // reply could settle it first with a false failure, so only release the claim.
+                logger.warn(
+                  `envoy: a BTW's reply ${stillRunningText(error.running.told)} on Dispatch`,
+                  { eventID: envelope?.event_id, key: error.key }
+                );
+                held.release();
+                relayed.done();
+                return;
+              }
               await refuse(delivery, messageFor(error));
             }
           });
@@ -3331,10 +3463,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if (input !== undefined) input.state = "handed";
           if (sendUserInput === undefined) {
             // Without typed input, refuse a slash command. Other text goes to the model.
-            const refusal = typedInputReply(turn.body, { hostVersion: VERSION });
+            const refusal = typedInputAnswer(turn, { hostVersion: VERSION });
             if (refusal !== undefined) {
               offWorker(async () => {
-                await postDispatchReply(accepted.delivery, { body: refusal }, session);
+                await postDispatchReply(accepted.delivery, refusal, session);
                 await taken();
               });
               return;
@@ -3478,8 +3610,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // a publish no subscription matches yet, so without it the registration can name this session's
   // relay subject — which the listener relays the session's consumer to at once — while the
   // server still has nothing to route to. The window is the whole gap between the write and the
-  // next flush, and it is the one `notifications.legion.<project>.controller` lost a triage
-  // notice in. claude-envoy's channel flushes before every registration for the same reason.
+  // next flush, when a `notifications.legion.<project>.controller` triage notice can be lost.
+  // claude-envoy's channel flushes before every registration for the same reason.
   //
   // It is bounded, and the bound is paid once per connection, not once per open. A connection that
   // is reconnecting rejects every pending round trip (`resetOutbound`,
@@ -3490,12 +3622,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // role go over HTTP and an outage stops neither. So one bound is awaited:
   // answered, the caller registers a subject the server has, which is the ordering this file
   // exists for; unanswered, the subjects stay open — nats.js sends every live subscription again
-  // on each connect (`sendSubscriptions`, before `flushPending`) — the caller goes on exactly as
-  // it did before this file took a round trip at all, and the confirmation runs on in the
+  // on each connect (`sendSubscriptions`, before `flushPending`) — the caller goes on without
+  // waiting for confirmation, and the confirmation runs on in the
   // background so the server's answer is still asked for, with nothing waiting on it. The
   // connection is marked unanswered meanwhile (`unanswered`), so a pass that opens both its
   // subjects waits once rather than once per subject. A notice published during the outage is
-  // lost, as it is without this file's round trip at all.
+  // lost, as it is without a subscription confirmation.
   //
   // It throws only on a connection closed for good, or a session shutting down: either way this
   // connection carries nothing more, and the subjects it opened are the caller's to close.
@@ -3703,11 +3835,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
    *  pass while that session has no relay yet (the start's dial failed before one existed). */
   let passFailure: { readonly sessionID: string; readonly text: string } | undefined;
 
-  // The Legion entry's taker of the task values throwing is that entry's failure, not the
-  // relay's: it is logged, and the relay goes on.
-  const logTaker = (message: string, error: unknown): void =>
-    logger.warn(`envoy: ${message}`, { error: messageFor(error) });
-
   // A relay frame for a session the host is no longer on (a switch, before the next pass closes
   // its relay), or one that drains in while the session shuts down, is one the session cannot
   // take: `nak`, so the listener sends it again to whoever takes the session next.
@@ -3755,14 +3882,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             `envoy: ${message}`,
             error === undefined ? undefined : { error: messageFor(error) }
           ),
-        // A claim's task value, which the listener relays to the session holding the claim's
-        // role: handed through the interface to the Legion entry's taker, if one is set
-        // (`@legion/pi-shared/task-values`). A relay this instance has closed, or one that drains
-        // in while the session shuts down, hands over nothing.
-        onTaskValue: (value) => {
-          if (shuttingDown || relay?.delivery !== delivery) return;
-          publishTaskSignal(publishedInterface, { kind: "value", session: id, value }, logTaker);
-        },
       },
       publish: (reply, body) => {
         if (connection === undefined) throw new Error("no NATS connection");
@@ -3939,23 +4058,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // What a registration's answer says of consumer delivery, for the session it registered and
   // the relay it asked for. An answer for a session this instance has left, or for a relay since
   // closed, changes nothing.
-  //
-  // The first answer of each epoch of the relay (its first subscription, a resubscribe, a NATS
-  // reconnect) tells the Legion entry's taker, if one is set, that the relay began again: a task
-  // frame the listener relayed while this session was not subscribed is lost, so the taker is to
-  // read its claim's value again (`@legion/pi-shared/task-values`). It goes once the listener has
-  // answered, which is when it relays to this session's subject again.
   const takeDeliveryAnswer = (
     registeredSession: string,
     asked: Relay,
     result: SubscribeResult
   ): void => {
     if (sessionID !== registeredSession || relay !== asked) return;
-    if (!asked.delivery.answered(result.delivery)) return;
-    publishTaskSignal(publishedInterface, { kind: "epoch", session: asked.sessionID }, logTaker);
+    asked.delivery.answered(result.delivery);
   };
 
-  // The live agent conversation stream (LEGION-232). This session's own turns, tool calls and
+  // The live agent conversation stream. This session's own turns, tool calls and
   // streamed output become frames on a core-NATS subject the notification stream does not
   // capture, so nothing is retained by the bus; the Dispatch relay forwards them to a human
   // watching the session and writes none of it down. The publisher stays silent unless a viewer
@@ -3997,9 +4109,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
   // A session this process takes up with turns already in its transcript (its start on a session
   // it resumes: a pod's restart, `omp --continue`, `--resume`; a `/resume`; a fork) gets a ring
-  // that holds none of them, so a viewer who opened it was replayed none of what its terminal
-  // shows (dispatch://INFRA-5990). The ring a session is first given here is filled from its live
-  // context (`liveContext`) instead, as the process that ran those turns recorded them. A person's
+  // that initially holds none of them. Without restoration a viewer would replay none of what
+  // its terminal shows. The ring a session is first given here is filled from its live
+  // context (`liveContext`), as the process that ran those turns recorded them. A person's
   // Send the session took as its typed turn carries its Dispatch message as it did then: the
   // turn's tag, where the transcript records that the session handled that message
   // (`handledMessages`), which is the turn `matchInjectedUserTurn` finds live. A session whose
@@ -4195,7 +4307,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // nothing while a frame per message of a storm would be noise.
   const CONTEXT_FRAME_INTERVAL_MS =
     Number(process.env.ENVOY_CONTEXT_FRAME_INTERVAL_MS ?? "") || 2_000;
-  // The context window's filling, as a viewer's ring shows it (INFRA-812). The host fires no event
+  // The context window's filling, as a viewer's ring shows it. The host fires no event
   // for it either, so it is re-read after each message of a turn, at each turn's start and after a
   // compaction, and put on the wire at most once per interval. The read is an in-memory getter
   // over the session's own breakdown; a host too old to have it (`getContextUsage`, read behind
@@ -4918,8 +5030,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         : `the session moved from ${from} to ${hostSessionID()} while its claim of role ${role} ran; nothing was claimed`
     );
 
-  // A role claim the model or a plugin asks for once this session's stop has begun is refused
-  // (R24 of dispatch://INFRA-3589). The stop hands back every role this process holds and deletes
+  // A role claim the model or a plugin asks for once this session's stop has begun is refused.
+  // The stop hands back every role this process holds and deletes
   // the session's record next, and a move whose claim was in flight when the stop began keeps
   // nothing of it. The plugin bridge's claim, its role-bound notice subscription and the tool say
   // the same sentence (`RoleClaimStoppingError`), which the Legion boot and the Legion controller
@@ -5092,8 +5204,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
    * The registrations on the wire, by the session each registers. A `DELETE /v1/sessions/<id>`
    * that overtakes one is undone when it lands: the listener writes the record again, and a
    * session this process no longer heartbeats reads as live for the whole live window and as
-   * unresponsive for the gone horizon after it, so peers wait an hour on a pane that has gone
-   * (dispatch://INFRA-392). Every deregistration waits its session's registration out first.
+   * unresponsive for the gone horizon after it, so peers wait an hour on a pane that has gone.
+   * Every deregistration waits its session's registration out first.
    */
   const registrationsInFlight = new Map<string, Promise<void>>();
 
@@ -5198,7 +5310,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // The listener delivers nothing to a self-subscribed session (its own consumer's relay does),
   // so the registered topics are what that consumer is filtered on, which `registrationTopics`
   // decides for every host: every subject the session follows, a role-bound one included, since
-  // a notice lane reaches this session from its own consumer and from nowhere else (INFRA-771),
+  // a notice lane reaches this session from its own consumer and from nowhere else,
   // but one the listener would not store for it. They are read afresh at every registration.
   // `relayMissing` is why the pass could not open the relay, which the refusal of a registration
   // with none, and so the outage notice, names. A registration sent outside a pass while the
@@ -5206,7 +5318,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // given, takes every topic an edge listener refused in this registration, for a caller that names
   // them by what its own registration was answered rather than by what the session follows after.
   //
-  // A stopping session registers nothing (R24 of dispatch://INFRA-3589). Its stop closes the
+  // A stopping session registers nothing. Its stop closes the
   // relay on purpose and deletes the record next, so a registration that a queued pass or a timer
   // makes once the stop began has nothing to ask for. It is refused here, before
   // `registerWithRelay`, with the error that function throws for it (`RegistrationStoppingError`):
@@ -5224,7 +5336,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // Taken in the turn this call starts, with no await ahead of it, so the whole body is built
     // and posted without a tmux call in between: the session the deregistration at shutdown
     // waits out is the one that reaches the wire, and no registration can resume behind the
-    // DELETE (dispatch://INFRA-392). The cache answers the last reading, none while it has had
+    // DELETE. The cache answers the last reading, none while it has had
     // none, and starts the reading the registration after this one carries.
     const place = tmuxPlaces.place();
     const registeringFor = sessionID;
@@ -5400,7 +5512,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const writeHeartbeatTitle = dispatchTitleWriter();
     // The pane hears about a stall as it hears about a registry outage, and for the same reason:
     // the session is at risk of being reaped by the listener while the pane runs on. A session
-    // whose stop has begun hears of none (R24 of dispatch://INFRA-3589, the tell gate): a pass
+    // whose stop has begun hears of none (the tell gate): a pass
     // abandoned at its deadline after that point leaves nothing to recover, since the DELETE
     // follows it.
     const noteStall = (detail: string): void => {
@@ -5485,7 +5597,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         .catch((error) => {
           // A tick that fails once the stop has begun is no outage: no heartbeat follows it, and
           // the DELETE does, so the line would promise a retry that never comes. Nothing is
-          // armed, and the tell gate drops what would be said (R24 of dispatch://INFRA-3589).
+          // armed, and the tell gate drops what would be said.
           if (shuttingDown) return;
           // The extra call this failure buys, armed only from an interval tick: a retry that
           // fails is followed by the next tick, not by a second retry, so a listener that keeps
@@ -5730,8 +5842,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // What that record asks of this process: the role it claims, `null` for a release, and
   // `undefined` where this process acts on no record at all — which `mayActOnRoleRecord`, the
   // one rule both clients read, decides from the writer the record names. Two processes can
-  // read one transcript, a continuation resuming a live session's id, which is how a copy's
-  // release ended the live process's role for hours (dispatch://INFRA-783): a release another
+  // read one transcript when a continuation resumes a live session's id. A release another
   // instance wrote ends nothing here while this process holds a role, and a claim it wrote is
   // pressed only when there is no role to lose, where the listener decides the claim on the two
   // processes rather than this side guessing.
@@ -5808,9 +5919,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const lane = laneRole(rows === false ? undefined : rows);
       return lane === undefined ? undefined : want(lane);
     }
-    // A read that failed says nothing about its source: the walk goes on, as it did before this
-    // read could answer "it failed", so a source whose read fails does not hide a lane a later
-    // one names. Only where no lane was found at all does the failure decide the answer:
+    // A read that failed says nothing about its source: the walk goes on so a source whose read
+    // fails does not hide a lane a later one names. Only where no lane was found at all does
+    // the failure decide the answer:
     // answering none would settle the session as wanting no role, and a role only a row lane
     // names would lose its topics for good.
     let readFailed = false;
@@ -5863,7 +5974,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // switch's own event) names the reason: a session a fork or a branch opened continues the one
   // it left; one a `/new` or resume opened continues nothing. A move with no word to an id never
   // seen here (a fresh TUI's first id after another, a session file the host moved off) carries
-  // the session on, as the heartbeat's drift heal always has; one back to a session seen before
+  // the session on; one back to a session seen before
   // (a rollback) teaches nothing, since that session's lineage is how it was first opened. A pass
   // that finds the host still on the session it announced leaving keeps the announcement for the
   // move; a session event there ends it (a `/reload`, which lands back on its own session).
@@ -5926,7 +6037,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     cause: PassCause,
     handle: TaskHandle
   ): Promise<boolean> => {
-    // A pass that starts once the stop has begun does nothing (R24 of dispatch://INFRA-3589): its
+    // A pass that starts once the stop has begun does nothing: its
     // first steps would deregister a session the host left, tell the agent of a new id, dial the
     // inbound and read the registry, and the stop deletes the record next. A pass the stop
     // overtakes ends at the read after its registration, below.
@@ -5977,7 +6088,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     // The relay subject and the agent-stream control subject are what need NATS, and the
     // registration needs the relay: a session is delivered to through its own consumer alone, so
-    // a registration asks for one and the listener refuses one it cannot give (INFRA-771). A
+    // a registration asks for one and the listener refuses one it cannot give. A
     // NATS outage therefore stops the registration, and with it the role claim that registers
     // first (a Legion claim through the bridge included); the pass reports it, and the next pass
     // opens the relay and registers again. A steady pass touches no NATS.
@@ -6048,7 +6159,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // refused step included: this says so rather than report a registration failure.
     handle.check();
     // Once the stop has begun, the pass ends here, whether the listener accepted the
-    // registration or not (R24 of dispatch://INFRA-3589). The stop hands the role back and
+    // registration or not. The stop hands the role back and
     // deletes the record next, and nothing asks again. So the pass makes no role move, fires no
     // regain hook and says nothing, as a pass whose session moved does. A registration the stop
     // refused (`sendRegistration`) ends the pass here too.
@@ -6254,7 +6365,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       handle.markRoleSettled(host);
       return { decided: true, role: desired };
     }
-    // The launch's role is claimed outright, last-claim-wins, as the pod's own claimer did: a
+    // The launch's role is claimed outright, last-claim-wins: a
     // holder that is another session is stale (an evicted pod's session the registry still lists
     // as live for minutes) or wrong, and a soft claim would leave the role with it. Every other
     // claim is soft and may supersede this process's own hold of the role, wherever the listener
@@ -6556,7 +6667,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       await establish();
     } catch (error) {
       // A pass that fails once the stop has begun is no outage: the stop deletes the record next,
-      // so the pane is told nothing and no retry is armed (R24 of dispatch://INFRA-3589).
+      // so the pane is told nothing and no retry is armed.
       if (shuttingDown) return;
       // Whatever the pass failed at: the NATS connection it dials, the relay subject it opens
       // for the session's consumer, or the registration the listener refused or may not have
@@ -6605,7 +6716,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   ): Promise<void> => {
     // The cards a check was armed for belong to the session the host left.
     cardWake.cancel();
-    // A session event once the stop has begun moves nothing (R24 of dispatch://INFRA-3589): it
+    // A session event once the stop has begun moves nothing: it
     // would deregister the session the host left, end a role and run a pass, and the stop hands
     // the roles back and deletes the record next. The stop is read before the subagent check too,
     // which can publish the transcript and log a failed publish outside the tell gate, and again
@@ -6754,7 +6865,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     settleAgentStreamTurn();
     // A reading still away answers nobody from here on: the DELETE below is what the session
     // leaves behind, and a place written after it would be a registration the heartbeat has
-    // stopped refreshing (dispatch://INFRA-392).
+    // stopped refreshing.
     tmuxPlaces.shutDown();
     cardWake.cancel();
     // A person's `!command` runs in a process group of its own, which outlives this process
@@ -7153,10 +7264,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // nudge's own continuation never owes a check and cannot nudge itself;
   // `ASK_CHECKS_PER_PERIOD` bounds the rest.
   //
-  // A run with no UI (`omp -p`, and any other headless launch) never gets it: the host disposes
-  // the session at the end of that one run, and its output is already printed, so the steered
-  // continuation either races dispose and is recorded aborted with no provider reply, or wins
-  // and bills a whole turn whose text nobody reads. Both were measured on OMP 18.2.9. An RPC
+  // A run with no UI (`omp -p`, and any other headless launch) never gets it: on OMP 18.2.9
+  // the host disposes the session at the end of that one run, and its output is already printed,
+  // so the steered continuation either races dispose and is recorded aborted with no provider
+  // reply, or wins and bills a whole turn whose text nobody reads. An RPC
   // host — every Legion pane — carries a UI context and is nudged as a terminal is. So does an
   // ACP host, but a client that defers agent-initiated turns gets the steer queued as hidden
   // next-turn context instead of a turn of its own, consumed when the user next prompts.
@@ -7249,9 +7360,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       legionManaged(id) ||
       // The host's live id, never the module's `sessionID`: a fresh TUI mints its id after
       // `session_start`, so the two disagree until the registration heartbeat heals the drift
-      // (up to `ENVOY_HEARTBEAT_MS`, 90 s by default) and a brand-new terminal went unchecked
-      // for that whole window. The period already carries the id that armed it, and a session
-      // change resets the period to 0 and bumps the generation, so this is the discriminator —
+      // (up to `ENVOY_HEARTBEAT_MS`, 90 s by default). Comparing against the
+      // module's id would leave a brand-new terminal unchecked for that whole window. The period
+      // already carries the id that armed it, and a session change resets the period to 0 and bumps
+      // the generation, so this is the discriminator —
       // `before_agent_start` and `tool_result` read the live id for the same reason. A `task`
       // subagent arms no period at all (it returns there), so it never reaches the check either.
       askAwareness.session_id !== id ||
@@ -7454,8 +7566,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         // tool, the mode and how many asks the write carried, and no ask text. The entry is
         // appended first and the record started behind it, awaited by nothing of this call: a
         // session's records are written one at a time and each read and write has the client's
-        // own deadline, so awaiting one here held this tool result for as long as every record
-        // queued before it took, past the host's handler limit (#2161, reviewer round 17). A
+        // own deadline, so awaiting one here would hold this tool result for as long as every record
+        // queued before it took, past the host's handler limit. A
         // record that fails or that the shutdown cuts rides on an `advisor-gate-record` follow-up
         // of its own, as a gated call's does (`askgate-core.ts`), appended while the session is
         // still live; the recorder's cut at shutdown is what bounds it.
@@ -7472,27 +7584,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         } satisfies GateEntry);
         if (recorder === undefined) continue;
         void (async () => {
-          let recordError: string | undefined;
+          let answer: string | RecordStillRunning | undefined;
           try {
-            recordError = await recorder.recordUnmarked({
+            answer = await recorder.recordUnmarked({
               entry: { ...entry, asksCarried },
               sessionId: context.sessionManager.getSessionId(),
               directory: context.cwd,
               id: recordId,
             });
           } catch (error) {
-            recordError = messageFor(error);
+            answer = messageFor(error);
           }
-          if (recordError === undefined) return;
-          logger.warn(
-            `envoy: AskGate did not record the unmarked ${entry.path} on Dispatch: ${recordError}`
-          );
+          if (answer === undefined) return;
+          logger.warn(`envoy: ${unconfirmedRecordText(`the unmarked ${entry.path}`, answer)}`);
           try {
             pi.appendEntry(ADVISOR_GATE_RECORD_ENTRY_TYPE, {
               toolCallId: entry.toolCallId,
               tool: entry.tool,
               recordId,
-              recordError,
+              recordError: recordErrorText(answer),
             } satisfies GateRecordEntry);
           } catch {
             // The session is sealed or its file is gone: there is nothing left to tell, and the
@@ -7504,8 +7614,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (event.isError) return;
     // The host's live id, never the module's `sessionID`, for the reason the stop guard reads
     // it: in a fresh TUI's drift window the two disagree, and the period is armed against the
-    // live one, so a comparison against the module copy matched nothing for up to a heartbeat —
-    // the window this nudge was opened up for.
+    // live one, so a comparison against the module copy would match nothing for up to a
+    // heartbeat.
     if (
       askAwareness.session_id !== context.sessionManager.getSessionId() ||
       askAwareness.period === 0
@@ -7622,7 +7732,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           });
         }
         case EnvoyToolOperation.unsubscribe: {
-          // A stopping session drops no topic (R24 of dispatch://INFRA-3589): the stop deletes
+          // A stopping session drops no topic: the stop deletes
           // the session's record next, so the tool is refused before it changes anything, as the
           // client would refuse the removal and the ledger would take no write.
           if (shuttingDown) throw new Error(STOPPING_UNSUBSCRIBES_NOTHING);

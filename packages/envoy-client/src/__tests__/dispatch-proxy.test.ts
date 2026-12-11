@@ -1,17 +1,17 @@
 // packages/envoy-client/src/__tests__/dispatch-proxy.test.ts
 //
-// `dispatch proxy --socket <path> -- <command>` (dispatch://INFRA-4799/spec, R1-R7), run in this
-// test's own process through `runDispatchCli(["proxy", …])`, in a pod's environment under
-// `DISPATCH_TOKEN_BROKER=1`, against a stand-in secrets broker and a stand-in Dispatch. A row
-// starts the proxy with a command that waits for a file the row makes (`DONE_LOOP`), makes its
-// requests over the socket, then makes that file and reads the proxy's exit status and its
-// standard error. A request `fetch` sends as it stands goes through `fetch(url, {unix})`; one
-// `fetch` would rewrite (a target in absolute form or one that starts with `//`, a dot segment, a
-// backslash, the asterisk form, `CONNECT` and `Upgrade`) is written by hand over `node:net`. The
-// framing table's stand-in Dispatch is written by hand over `node:net` too, so it sends exact
-// bytes, a cut included, and each of its rows reads the tool's side byte for byte.
-// `dispatch-proxy-process.test.ts` runs the real entry as its own process for what a call in this
-// process cannot hold: its standard streams, a signal, and its sockets.
+// `dispatch proxy --socket <path> -- <command>`, run in this test's own process through
+// `runDispatchCli(["proxy", …])`, in a pod's environment under `DISPATCH_TOKEN_BROKER=1`, against
+// a stand-in secrets broker and a stand-in Dispatch. A row starts the proxy with a command that
+// waits for a file the row makes (`DONE_LOOP`), makes its requests over the socket, then makes
+// that file and reads the proxy's exit status and its standard error. A request `fetch` sends as
+// it stands goes through `fetch(url, {unix})`; one `fetch` would rewrite (a target in absolute
+// form or one that starts with `//`, a dot segment, a backslash, the asterisk form, `CONNECT` and
+// `Upgrade`) is written by hand over `node:net`. The framing table's stand-in Dispatch is written
+// by hand over `node:net` too, so it sends exact bytes, a cut included, and each of its rows
+// reads the tool's side byte for byte. `dispatch-proxy-process.test.ts` runs the real entry as
+// its own process for what a call in this process cannot hold: its standard streams, a signal,
+// and its sockets.
 //
 // Each wait is bounded and says what it waited for, so a proxy that never makes its socket fails
 // its row in a few seconds and leaves nothing behind.
@@ -83,7 +83,7 @@ const DEAD = {
 const BROKER_REFUSAL = "no entry lists the account this token names";
 
 /**
- * Every refusal the proxy makes of its own (R5): 405 for a method or path R2 does not send, 400
+ * Every refusal the proxy makes of its own: 405 for a method or path the proxy does not send, 400
  * for a target that names another host, and 502 for a trade the broker refused and for a
  * Dispatch that does not answer. The proxy never answers 403 or 404 itself, since a tool reads
  * those as Dispatch's, and no code Dispatch answers starts with `PROXY_`.
@@ -578,6 +578,11 @@ function jsonAnswer(value: unknown, status = 200, headers: Record<string, string
 }
 
 const ISSUES = [{ key: "DSP-1", title: "Native workspace", status: "in_progress" }];
+/** The Prometheus text the stand-in answers for `/metrics`. */
+const METRICS = `# HELP dispatch_requests_total Requests served by Dispatch.
+# TYPE dispatch_requests_total counter
+dispatch_requests_total 7
+`;
 const FORBIDDEN = {
   code: "PROJECT_SCOPE",
   error: "this request's credential may not read issue DSP-403",
@@ -602,6 +607,14 @@ function standInDispatch() {
     if (method === "POST" && path === COMMENTS) {
       return jsonAnswer({ comment: { id: "c-1", issue_key: "DSP-1" } }, 201, {
         "Idempotency-Key": headers["idempotency-key"] ?? "",
+      });
+    }
+    if (method === "GET" && path === "/metrics") {
+      return new Response(METRICS, {
+        headers: {
+          "Content-Type": "text/plain; version=0.0.4; charset=utf-8",
+          "X-Dispatch-Test": "kept",
+        },
       });
     }
     if (path === "/api/v1/issues") return jsonAnswer(ISSUES);
@@ -987,6 +1000,38 @@ test("sends a GET under /api/ with its method, path, query and end-to-end header
   expect((await finish(run)).code).toBe(0);
 }, 15_000);
 
+test("sends GET /metrics, with and without a query, with the broker token and a new proof for /metrics, and gives back Dispatch's answer unchanged", async () => {
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = standInDispatch();
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+  const query = "?name[]=dispatch_requests_total";
+
+  for (const search of ["", query]) {
+    const answer = await rawRequest(run.socket, rawGet(`/metrics${search}`));
+    expect(answer.status).toBe(200);
+    expect(answer.body).toEqual(Buffer.from(METRICS));
+    expect(answer.headers["content-type"]).toBe("text/plain; version=0.0.4; charset=utf-8");
+    expect(answer.headers["x-dispatch-test"]).toBe("kept");
+  }
+
+  expect(dispatch.received.map((asked) => [asked.method, asked.path, asked.query])).toEqual([
+    ["GET", "/metrics", ""],
+    ["GET", "/metrics", query],
+  ]);
+  const token = broker.tokens()[0] ?? "no trade";
+  const jtis = dispatch.received.map((asked) => {
+    expect(asked.headers.authorization).toBe(`DPoP ${token}`);
+    const claims = jwtPart(asked.headers.dpop ?? "", 1);
+    expect(claims.htm).toBe("GET");
+    expect(claims.htu).toBe(`${dispatch.url}/metrics`);
+    expect(claims.ath).toBe(accessTokenHash(token));
+    expect(typeof claims.jti).toBe("string");
+    return claims.jti;
+  });
+  expect(jtis[0]).not.toBe(jtis[1]);
+  expect((await finish(run)).code).toBe(0);
+});
+
 test("names the command in the User-Agent of a request whose tool names none, and sends a tool's own on", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
@@ -1215,6 +1260,7 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
   const sent = [
     rawGet("/api/v1/issues?project=DSP&q=a%2Fb"),
     rawGet("/api/@evil.example/v1?next=//evil.example/x&at=user@evil.example"),
+    rawGet("/metrics"),
     keyedComment(COMMENTS),
   ];
   for (const request of sent) {
@@ -1223,6 +1269,7 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
   expect(dispatch.received.map((asked) => [asked.method, asked.path, asked.query])).toEqual([
     ["GET", "/dispatch/api/v1/issues", "?project=DSP&q=a%2Fb"],
     ["GET", "/dispatch/api/@evil.example/v1", "?next=//evil.example/x&at=user@evil.example"],
+    ["GET", "/dispatch/metrics", ""],
     ["POST", `/dispatch${COMMENTS}`, ""],
   ]);
   for (const asked of dispatch.received) {
@@ -2094,6 +2141,10 @@ function refusedRequests(): readonly RefusedRequest[] {
     },
     // A write outside /api/v1, which dispatch api does not send either.
     { what: "POST /healthz", send: sent("POST", "/healthz", json, body) },
+    { what: "POST /metrics", send: sent("POST", "/metrics", json, body) },
+    { what: "GET /metrics/x", send: sent("GET", "/metrics/x"), names: "api" },
+    { what: "GET /metrics/", send: sent("GET", "/metrics/"), names: "api" },
+    { what: "GET /livez", send: sent("GET", "/livez"), names: "api" },
     { what: "GET /healthz", send: sent("GET", "/healthz"), names: "api" },
     { what: "GET /", send: sent("GET", "/"), names: "api" },
     { what: "GET /apix", send: sent("GET", "/apix"), names: "api" },
@@ -2175,6 +2226,21 @@ function refusedRequests(): readonly RefusedRequest[] {
       names: "api",
     },
     {
+      what: "GET /api/../metrics",
+      send: written(rawGet("/api/../metrics")),
+      names: "api",
+    },
+    {
+      what: "GET /%2e%2e/metrics",
+      send: written(rawGet("/%2e%2e/metrics")),
+      names: "api",
+    },
+    {
+      what: "GET /api/%2e%2e/metrics",
+      send: written(rawGet("/api/%2e%2e/metrics")),
+      names: "api",
+    },
+    {
       what: "GET /api/v1/./issues",
       send: written(rawGet("/api/v1/./issues")),
       names: "api",
@@ -2199,6 +2265,8 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
     expect(answer.headers["content-type"] ?? "", what).toStartWith("application/json");
     const { code, error } = refusalOf(answer);
     expect({ what, code }).toEqual({ what, code: "PROXY_METHOD_REFUSED" });
+    expect(error, what).toContain("/api/");
+    expect(error, what).toContain("/metrics");
     expect({ what, error, commands: namedCommands(error) }).toEqual({
       what,
       error,
@@ -2331,6 +2399,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   turnOnProvenSessions: "project-update",
   turnOffProvenSessions: "project-update",
   related: "related",
+  deliveryRank: "delivery-rank",
   // The route, and the older route where Dispatch has no route for the newer one.
   syncArchitectureSources: "architecture-sync",
   syncArchitectureSource: "architecture-sync",
@@ -2351,7 +2420,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   nameArtifactVersion: "api",
 };
 
-/** The methods whose request is the one write that the proxy sends with its key (R2), a comment
+/** The methods whose request is the one write that the proxy sends with its key, a comment
  *  POST on an issue: the walk sends their request with no key, which the proxy refuses. */
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
 
@@ -2405,7 +2474,7 @@ test("answers each refusal of its own with 400, 405 or 502 and a code that start
 
   record("a read Dispatch does not answer", await viaSocket(run.socket, "/api/v1/issues"));
   record(
-    "a method R2 does not send",
+    "a method the proxy does not send",
     await viaSocket(run.socket, "/api/v1/issues/DSP-1", { method: "DELETE" })
   );
   record(
@@ -2516,6 +2585,8 @@ test("dispatch proxy --help says what the proxy does and how a tool calls it", a
     "--socket",
     "--dry-run",
     "DISPATCH_PROXY_SOCKET",
+    "GET /api/...",
+    "GET /metrics",
     "Idempotency-Key",
     "AskGate",
     "--unix-socket",

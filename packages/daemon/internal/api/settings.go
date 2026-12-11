@@ -62,6 +62,8 @@ type Settings struct {
 	ProviderKeys []string `json:"provider_keys"`
 	// Instructions is the deployment instructions' path, absent while the file sets none.
 	Instructions string `json:"instructions,omitempty"`
+	// PlanGuidance is the path of the owners' plan guidance, absent while the file sets none.
+	PlanGuidance string `json:"plan_guidance,omitempty"`
 	// PrivateNameRulesFile is the deployment's private-name rule file's path, from
 	// `private_name_rules_file` or else LEGION_PRIVATE_NAME_RULES_FILE in the daemon's environment,
 	// absent while neither names one. It is the path alone, as `instructions` is, and never the
@@ -121,9 +123,9 @@ type Settings struct {
 	// three hour keys above are in hours, because the bound is tens of minutes and the file takes
 	// it that way (config's readMinutes).
 	WorkerSilenceMinutes float64 `json:"worker_silence_minutes"`
-	// WorkerBackgroundHours is `worker_background_hours`: the age of a running activity
-	// report before the daemon notifies the architect, including when it blocks working-copy
-	// adoption. The notice does not release the hold.
+	// WorkerBackgroundHours is `worker_background_hours`: the age of a running activity report or
+	// a turn/send hold on working-copy adoption before the daemon notifies the architect.
+	// The notice does not release the hold.
 	WorkerBackgroundHours float64 `json:"worker_background_hours"`
 	// PodUpdateMaxOpenRounds and PodUpdateRoundsPerMinute are `pod_update_max_open_rounds` and
 	// `pod_update_rounds_per_minute`: how many issues may hold an open update round at once, and
@@ -608,6 +610,7 @@ func SettingsOf(cfg config.Config) Settings {
 		OmpLaunchPrefix:                         stringsOf(omplaunch.PrefixShown(cfg.OmpLaunchPrefix)),
 		ProviderKeys:                            make([]string, len(cfg.ProviderKeys)),
 		Instructions:                            cfg.InstructionsPath,
+		PlanGuidance:                            cfg.PlanGuidancePath,
 		PrivateNameRulesFile:                    cfg.PrivateNameRulesFile,
 		WorkerBootTimeoutSeconds:                seconds(cfg.WorkerBootTimeout),
 		WorkerRPCTimeoutSeconds:                 seconds(cfg.WorkerRPCTimeout),

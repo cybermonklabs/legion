@@ -204,9 +204,10 @@ export class TradeUnansweredError extends Error {
  * class (`errorClass`); the field of the answer this machine will not use; or the numbers in it
  * that were checked finite, printed as digits. A 5xx whose answer names the broker's
  * `ISSUER_UNAVAILABLE` is named as that outage instead: the broker could not check the identity's
- * token, because the key set of its issuer could not be read (`brokerRefusal`). It holds nothing
- * else a peer wrote, so a caller prints it whole, and it keeps no cause, since the library's error
- * can hold the answer it read. It is never a refusal, so never final ({@link isFinalRefusal}).
+ * token, because the discovery document or the key set of its issuer could not be read
+ * (`brokerRefusal`). It holds nothing else a peer wrote, so a caller prints it whole, and it
+ * keeps no cause, since the library's error can hold the answer it read. It is never a refusal,
+ * so never final ({@link isFinalRefusal}).
  * The class says nothing of whether asking again cures it: a trade's loop tries again
  * (`BrokerTokenClient`), and {@link DEVICE_LOGIN_COMMAND} prints it and stops; a device code no
  * poll could reach says in its message that asking again meets the same answer.

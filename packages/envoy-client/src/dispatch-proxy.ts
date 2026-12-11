@@ -18,13 +18,13 @@ import { proxyExitLine } from "./dispatch-proxy-command";
 import { hasErrnoCode, messageFor } from "./errors";
 
 /**
- * `dispatch proxy --socket <path> -- <command>` (dispatch://INFRA-4799/spec, R1-R6): a local
- * proxy to Dispatch for the life of one command. It listens on a unix socket, sends a GET under
- * `/api/` and a comment POST that carries an `Idempotency-Key` to the Dispatch server this
- * session's `dispatch` command resolves, with the session's one broker credential, and gives back
- * Dispatch's answer as Dispatch sent it. `dispatch-cli.ts` resolves the server, the session and
- * the credential as every spec command does, then calls {@link runDispatchProxy}; the parse of its
- * arguments and its help are `dispatch-proxy-command.ts`'s.
+ * `dispatch proxy --socket <path> -- <command>`: a local proxy to Dispatch for the life of one
+ * command. It listens on a unix socket, sends a GET under `/api/` or of `/metrics`, and a comment
+ * POST that carries an `Idempotency-Key` to the Dispatch server this session's `dispatch` command
+ * resolves, with the session's one broker credential, and gives back Dispatch's answer as
+ * Dispatch sent it. `dispatch-cli.ts` resolves the server, the session and the credential as
+ * every spec command does, then calls {@link runDispatchProxy}; the parse of its arguments and
+ * its help are `dispatch-proxy-command.ts`'s.
  *
  * The standard practice it follows: a local authenticating proxy holds the credential and signs
  * each request, so a tool holds none and the broker sees one client for the session, which trades
@@ -56,7 +56,7 @@ export interface DispatchProxyRun {
   readonly stderr: (text: string) => void;
 }
 
-/** The status the proxy exits with when it cannot start (R6), as every usage error of the
+/** The status the proxy exits with when it cannot start, as every usage error of the
  *  `dispatch` command does. */
 const CANNOT_START = 2;
 /** A command that does not exist, and one that exists and cannot run, as a shell answers them
@@ -70,7 +70,7 @@ const COMMAND_CANNOT_RUN = 126;
 const FORWARDED = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
 type Forwarded = (typeof FORWARDED)[number];
 
-/** The proxy's own refusals (R5), each with the shape of Dispatch's own: `{code, error}`. No code
+/** The proxy's own refusals, each with the shape of Dispatch's own: `{code, error}`. No code
  *  of Dispatch's starts with `PROXY_`, so a tool tells the two apart. */
 type ProxyRefusal =
   | { readonly status: 400; readonly code: "PROXY_TARGET_REFUSED" }
@@ -83,7 +83,7 @@ const TRADE_REFUSED = { status: 502, code: "PROXY_TRADE_REFUSED" } as const;
 const DISPATCH_UNREACHABLE = { status: 502, code: "PROXY_DISPATCH_UNREACHABLE" } as const;
 
 const SENDS =
-  "The proxy sends a GET whose path starts with /api/, and a POST to /api/v1/issues/<key>/comments that carries an Idempotency-Key header, and nothing else.";
+  "The proxy sends a GET whose path starts with /api/, a GET whose path is /metrics, and a POST to /api/v1/issues/<key>/comments that carries an Idempotency-Key header, and nothing else.";
 
 /** The headers of one hop that are copied neither way (RFC 9110, section 7.6.1), beside the
  *  ones a `Connection` header names. */
@@ -131,7 +131,7 @@ class Tally {
 
 /**
  * Why the proxy cannot make its socket at `socket`, or undefined where nothing is there. A path
- * that exists is refused, a socket a killed proxy left behind included (R1): the proxy removes
+ * that exists is refused, a socket a killed proxy left behind included: the proxy removes
  * only the socket it made, so it never takes over or removes another's file.
  */
 export function socketPathTaken(socket: string): string | undefined {
@@ -234,7 +234,7 @@ export async function runDispatchProxy(run: DispatchProxyRun): Promise<number> {
 
 /**
  * Listens on `socket` with the process's umask at 0177 for the call, so the socket is made with
- * mode 0600 (R1): only this user can connect. The umask is the process's, so it is restored as
+ * mode 0600: only this user can connect. The umask is the process's, so it is restored as
  * soon as the socket is bound or the bind has failed.
  */
 async function listen(server: Server, socket: string): Promise<void> {
@@ -326,7 +326,7 @@ function answerRefusal(response: ServerResponse, refusal: ProxyRefusal, error: s
 }
 
 /** A target in absolute form (it names a scheme) or one that starts with `//`: each names a
- *  host, and the proxy sends to Dispatch's alone (R2). */
+ *  host, and the proxy sends to Dispatch's alone. */
 function namesAHost(target: string): boolean {
   return /^[A-Za-z][A-Za-z0-9+.-]*:/.test(target) || target.startsWith("//");
 }
@@ -334,8 +334,8 @@ function namesAHost(target: string): boolean {
 /**
  * Whether `path` holds a segment `new URL` would resolve away (`.` or `..`, also with a dot
  * percent-encoded as `%2e`) or a backslash, which it reads as `/`: such a path reaches another
- * route than the one it names before the send (`/api/../metrics` is `/metrics`, which Dispatch
- * serves outside `/api`), so the proxy reads it as no path it sends.
+ * route than the one it names before the send (`/api/../healthz` is `/healthz`), so the proxy
+ * reads it as no path it sends, whatever route it reaches.
  */
 function resolvesElsewhere(path: string): boolean {
   if (path.includes("\\")) return true;
@@ -363,12 +363,19 @@ function elsewhereRefusal(target: string, path: string): string | undefined {
   return `${SENDS} The target ${JSON.stringify(target)} reaches another route than the one it names (a dot segment, a backslash, a # or a control character). Name the route's own path, or read it with dispatch api.`;
 }
 
+/** Whether the proxy sends a request to `path`, the path below Dispatch's own path: one under
+ *  `/api/`, or exactly `/metrics`. {@link methodRefusal} decides which method each path takes:
+ *  a GET to either, the keyed comment POST under `/api/`. */
+function sendsTo(path: string): boolean {
+  return path.startsWith("/api/") || path === "/metrics";
+}
+
 function methodRefusal(method: string, path: string, key: string | undefined): string | undefined {
   const quoted = JSON.stringify(path);
   if (method === "GET") {
-    return path.startsWith("/api/")
+    return sendsTo(path)
       ? undefined
-      : `${SENDS} ${quoted} is outside /api/. Read a route of /api/v1 with dispatch api --path <path>.`;
+      : `${SENDS} ${quoted} is neither under /api/ nor exactly /metrics. Read a route of /api/v1 with dispatch api --path <path>.`;
   }
   if (method === "POST" && COMMENT_PATH.test(path)) {
     return (key ?? "").trim() !== ""
@@ -393,21 +400,24 @@ const ENCODED_SEPARATOR = /%(?:2f|5c)/i;
 /**
  * Why the proxy sends nothing to `url`, the URL it built for a request, checked whole as it would
  * send it: undefined only where its origin is Dispatch's, its path is under Dispatch's own path
- * `base` and `/api/`, it has no fragment, and its path holds no {@link ENCODED_SEPARATOR}. An
- * empty fragment counts too: `hash` reads it as no fragment, and `href` keeps its `#`, which a
- * URL holds nowhere else. Dispatch's server decodes a `%2F` before it routes a path that no API
- * route takes, so `/api/%2F..%2Fmetrics` is `/metrics` there.
+ * `base`, it has no fragment, and its path holds no {@link ENCODED_SEPARATOR}. An empty fragment
+ * counts too: `hash` reads it as no fragment, and `href` keeps its `#`, which a URL holds nowhere
+ * else. Dispatch's server decodes a `%2F` before it routes a path that no API route takes, so
+ * `/api/%2F..%2Fhealthz` is `/healthz` there: the proxy refuses such a path because it reaches
+ * another route than the one it names.
  */
 function outboundRefusal(url: URL, dispatch: URL, base: string): string | undefined {
+  const path = url.pathname.slice(base.length);
   if (
     url.origin === dispatch.origin &&
-    url.pathname.startsWith(`${base}/api/`) &&
+    url.pathname.startsWith(base) &&
+    sendsTo(path) &&
     !url.href.includes("#") &&
     !ENCODED_SEPARATOR.test(url.pathname)
   ) {
     return undefined;
   }
-  return `${SENDS} The URL it would send for ${JSON.stringify(url.pathname.slice(base.length))} is outside /api/ of the Dispatch server, has a fragment, or holds a percent-encoded / or \\ (%2F or %5C, in either case), which Dispatch's server can decode into another route. Name the route's own path, or read it with dispatch api.`;
+  return `${SENDS} The URL it would send for ${JSON.stringify(path)} is neither under /api/ nor exactly /metrics of the Dispatch server, has a fragment, or holds a percent-encoded / or \\ (%2F or %5C, in either case), which Dispatch's server can decode into another route. Name the route's own path, or read it with dispatch api.`;
 }
 
 function connectionNamed(value: string | null | undefined): Set<string> {
@@ -420,7 +430,7 @@ function connectionNamed(value: string | null | undefined): Set<string> {
 }
 
 /** The tool's end-to-end headers, as the proxy sends them on, with `Accept-Encoding: identity`
- *  so Dispatch answers with no content encoding (R3). */
+ *  so Dispatch answers with no content encoding. */
 function forwardedHeaders(incoming: IncomingHttpHeaders): Record<string, string> {
   const named = connectionNamed(incoming.connection);
   const headers: Record<string, string> = {};
@@ -432,7 +442,7 @@ function forwardedHeaders(incoming: IncomingHttpHeaders): Record<string, string>
   return headers;
 }
 
-/** Dispatch's end-to-end headers, as the proxy gives them back (R3). Its `Content-Length` comes
+/** Dispatch's end-to-end headers, as the proxy gives them back. Its `Content-Length` comes
  *  back as Dispatch sent it, whatever the `Content-Encoding`: the proxy fetches with
  *  `decompress: false`, so that length frames the very bytes it gives back. An answer that also
  *  carries `Transfer-Encoding` is the one exception: RFC 9112, section 6.3, has an intermediary
@@ -562,7 +572,7 @@ async function serve(
   let sent: Sent;
   try {
     sent = await send();
-    // A token the broker no longer holds live (R3): that token alone is dropped, and the request
+    // A token the broker no longer holds live: that token alone is dropped, and the request
     // is sent once more with the token the next trade gives. A JSON 401's body is read here, from
     // a clone, before `giveBack` writes the head. Where that body breaks off, this read reaches the
     // break-off first, and on Bun 1.4.4 the body `giveBack` streams then yields none of the bytes
@@ -591,7 +601,7 @@ async function serve(
 }
 
 /**
- * Dispatch's answer to the tool as Dispatch sent it (R3): its status, its end-to-end headers and
+ * Dispatch's answer to the tool as Dispatch sent it: its status, its end-to-end headers and
  * its body, streamed as it arrives with no total deadline, since some routes stream
  * (`/api/v1/going/requests/{id}/stream`). {@link answeredHeaders} gives back Dispatch's
  * `Content-Length` whatever the `Content-Encoding`, and leaves it out only where the answer also

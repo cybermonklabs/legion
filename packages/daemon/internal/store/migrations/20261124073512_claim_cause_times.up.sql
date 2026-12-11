@@ -32,6 +32,8 @@
 -- start failure it wrote after a ready. A cause it wrote with the same text, a death or a start
 -- failure with no ready between, is served with the older cause's time until this release
 -- records the next cause of that kind, and no read can tell.
+--
+-- It carries no way back: an earlier release names none of the four columns it adds.
 alter table claims add column last_death_at timestamptz;
 alter table claims add column last_start_failure_at timestamptz;
 alter table claims add column last_death_digest bytea;

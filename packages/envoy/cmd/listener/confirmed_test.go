@@ -68,7 +68,7 @@ func newConfirmedRecord(t *testing.T) *dedupe.Cache {
 //
 // The delivery configuration a route runs a kept-lane drain on: a config over d's stores with
 // the dedupe cache and the attempt cache the drain judges a forward against (beforeForward),
-// startRoleForward over d's client as the forward, a logger, a delivered counter, the drain's
+// startRoleForward over d's client on the real clock as the forward, a logger, a delivered counter, the drain's
 // kept-expired, dead-letter and undecodable counters, the dead letter's publish as main.go sets
 // it (client.PublishStoredAs), the guards two drains of one role take (roleKeepGuards) and the
 // listener's clock, time.Now as main.go sets it. POST /v1/roles/set hands this config to the
@@ -110,7 +110,7 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 		roleKeptUndecodable: metrics.New().NewCounter("test_role_kept_undecodable", "test"),
 		publishDeadLetter:   d.client.PublishStoredAs,
 		publishExpiryNotice: d.client.PublishKeptCopyExpiry,
-		keepPublish:         d.client.PublishStoredAck,
+		keepPublish:         d.client.PublishStoredAckKeptFor,
 		roleKeepDrains:      newRoleKeepGuards(),
 		followedWakes:       &followedWakeMemo{},
 		now:                 time.Now,
@@ -134,24 +134,65 @@ func withPublishRoute(t *testing.T, d *listenerDeps) *listenerDeps {
 // pi-envoy and claude-envoy hold one: it subscribes to its agent subject and hands over every frame
 // it receives. It answers nothing, as those hosts answer nothing: a role forward counts as
 // delivered once the stream acknowledged storing it (startRoleForward).
+//
+// Its NATS callback hands each frame over on the returned channel, which holds 16, in the order
+// the frames came, for as long as the test runs. A test may stop reading or never read, and the
+// callback then waits to hand a frame over, so that wait also ends at the test's cleanup: the
+// cleanup ends the subscription, closes released, which ends a hand-over that waits, and then
+// joins every callback that began before it (running), bounded by the shared wait
+// (testwait.Returns). A callback that begins after the cleanup marked the stand-in ended returns
+// at once. No callback calls t: it records a frame it cannot decode, and the cleanup reports each
+// one once the callbacks are joined, while the test still runs.
 func startStandIn(t *testing.T, uri, sessionID string) <-chan contracts.Envelope {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	frames := make(chan contracts.Envelope, 16)
+	released := make(chan struct{})
+	var (
+		mu          sync.Mutex
+		ended       bool
+		running     sync.WaitGroup
+		undecodable []error
+	)
 	subscription, err := conn.Subscribe(contracts.LegacyAgentSubject(sessionID), func(message *natsgo.Msg) {
-		var frame contracts.Envelope
-		if err := json.Unmarshal(message.Data, &frame); err != nil {
-			t.Errorf("stand-in %s decode frame: %v", sessionID, err)
+		mu.Lock()
+		if ended {
+			mu.Unlock()
 			return
 		}
-		frames <- frame
+		running.Add(1)
+		mu.Unlock()
+		defer running.Done()
+		var frame contracts.Envelope
+		if err := json.Unmarshal(message.Data, &frame); err != nil {
+			mu.Lock()
+			undecodable = append(undecodable, err)
+			mu.Unlock()
+			return
+		}
+		select {
+		case frames <- frame:
+		case <-released:
+		}
 	})
 	if err != nil {
 		t.Fatalf("stand-in %s subscribe: %v", sessionID, err)
 	}
-	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := conn.Flush(); err != nil {
+	t.Cleanup(func() {
+		_ = subscription.Unsubscribe()
+		close(released)
+		mu.Lock()
+		ended = true
+		mu.Unlock()
+		testwait.Returns(t, fmt.Sprintf("the callbacks of the stand-in %s to return once their hand-over was released", sessionID), running.Wait)
+		mu.Lock()
+		defer mu.Unlock()
+		for _, err := range undecodable {
+			t.Errorf("stand-in %s decode frame: %v", sessionID, err)
+		}
+	})
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("stand-in %s flush: %v", sessionID, err)
 	}
 	return frames
@@ -161,10 +202,10 @@ func startStandIn(t *testing.T, uri, sessionID string) <-chan contracts.Envelope
 // gives it role.
 func claimRoleFor(t *testing.T, registry *store.Registry, sessions *session.SessionRegistry, sessionID, role string, capabilities []string) {
 	t.Helper()
-	if err := sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}); err != nil {
+	if err := sessions.PutWithin(testwait.Context(t), sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
-	if _, err := registry.SetRole(sessionID, "test-machine", role, false); err != nil {
+	if _, err := registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", Role: role}); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, sessionID, err)
 	}
 }

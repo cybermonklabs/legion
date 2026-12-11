@@ -34,7 +34,7 @@ A refused release is answered as `skill://legion-architect/references/release-re
 - `--project` is the key's prefix (`ACME-3` → `ACME`).
   `--parent` is `$LEGION_ISSUE`, never a child of yours: that child's own architect files its children.
 
-- Pass no `--assignee` unless a person names one: the default keeps the tree's questions in one Inbox.
+- Pass no `--assignee` unless a person names one: the default keeps the tree's questions in one Inbox while no explicit recipient overrides it.
 
 - As a child's own architect, in the turn you file its children, send one `envoy_publish` to the agent that holds its plan: its planner where its task names one, else its implementer, at `notifications.role.<token>`.
   The message names each child you filed, with its key and repository, and says the plan now covers only this issue's own part and the join with those children's work.
@@ -43,11 +43,7 @@ A refused release is answered as `skill://legion-architect/references/release-re
 - Every child names the running system its criteria are proven on (the command, service or page its implementer proves them on and a tester step drives) and the repository skill that drives it;
   building a missing path is this tree's work.
 
-- Where the project has architecture components, give each child a `check` for the update of `.dispatch/architecture/<id>.md` of each component its pull request changes.
-
-- Your `Production check` line says whether this project checks production after a merge.
-  When it names a role, write one `after_merge` check for the production check in each child's Verification document, with its spec and while the child is open, because a closed issue refuses every new document.
-  Under `Production check: off`, write none.
+- Give each child a `check` for front-matter updates (`paths`, `parent`, `depends_on`) if its pull request changes a component's code layout or dependencies.
 
 - A role token is `legion-<project>-<key>-<role>` with the daemon's project and the key lower-cased: `legion-acme-legion-41-architect`.
 
@@ -76,7 +72,9 @@ A decision only a person can make goes to the architect above you, never into yo
 
 ## Across repositories
 
-Split a change across repositories into children of one repository each, choosing it at creation (`dispatch issue … --repo <owner/name>`).
+An issue may have as many pull requests as its work needs, and a fix in another repository can be one of them, linked on the issue (`dispatch issue-update --issue <KEY> --external-link <url>`).
+The issue's work ends when none of its pull requests is open.
+Plan the number and size of an issue's pull requests to ship as fast as the repository allows.
 Release a child that builds on another repository's change only after that pull request merges, never by `--blocked-by`, which starts it at the blocker's close, and name the merged commit in its task (`gh api repos/<owner>/<repo>/pulls/<n> --jq .merge_commit_sha`);
 for a repository that pins the other one by commit (a lock file or dependency pin), the pin is that merged commit.
 Your `gh` reads every repository your App is installed on (`-R owner/repo`).

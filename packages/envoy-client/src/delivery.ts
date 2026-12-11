@@ -28,6 +28,7 @@ import {
   MessageDeliveryEventPayloadSchema as MessageDeliveryPayloadSchema,
   MessageEventPayloadSchema as MessagePayloadSchema,
   type MessageRead,
+  type MessageReplyInput,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
   type SessionAnswerRelation,
@@ -41,13 +42,15 @@ import { deletedMark, withEditedMark } from "./actor-text";
 import { askAnswerText, dispatchWordsText, textHead } from "./ask-answer";
 import { commandLine } from "./dispatch-command";
 import type { ActiveDispatchConfig } from "./dispatch-config";
-import { type AsOfRead, DispatchClient } from "./dispatch-http";
+import { type AsOfRead, DISPATCH_IN_PROCESS_DEADLINE_MS, DispatchClient } from "./dispatch-http";
 import { dispatchChildRef, dispatchDocumentRef, dispatchIssueRef } from "./dispatch-owner";
 import { pictureAddresses } from "./dispatch-pictures";
 import { messageFor } from "./errors";
 import { parseFrameJSON } from "./frame-json";
 import { humanEditDiffBlock, humanEditHead } from "./human-edit";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
+
+export { parseFrameJSON } from "./frame-json";
 
 const KNOWN_SOURCES: Readonly<Record<string, unknown>> = EnvelopeSchema.shape.source.enum;
 const FOREIGN_SESSION_ID = /\b01a0[0-9a-f]{4}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}\b/g;
@@ -140,6 +143,12 @@ function dispatchReplyPath(resource: DispatchDelivery["resource"], id: string): 
   return `/api/v1/${collection}/${encodeURIComponent(id)}/reply`;
 }
 
+export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcome">> & {
+  readonly body?: string;
+  readonly error?: string;
+  readonly followUp?: boolean;
+};
+
 /**
  * Answers a targeted Dispatch delivery on the sender's behalf: the reply body when the
  * host delivered it, or the error when it could not (so the sender sees the attempt fail
@@ -147,24 +156,29 @@ function dispatchReplyPath(resource: DispatchDelivery["resource"], id: string): 
  * carries a key of its own, is asked again under it while Dispatch gives no definitive answer,
  * and throws Dispatch's refusal as a `DispatchServiceError`.
  *
+ * The listener's delivery path or an agent's turn waits for this call, so it names its own minute
+ * (`DISPATCH_IN_PROCESS_DEADLINE_MS`). A reply still running then throws
+ * `DispatchWriteUnsettledError` with `running` set and its key. A reply Dispatch holds finishes
+ * without this side, so callers post no other error reply over it (`writeStillRunning`).
+ *
  * `followUp` is the ask that a second answer to an attempt already settled by the first is
  * posted rather than handed back (`?follow_up=true`). It travels as the route's query parameter,
- * never in the body, which the route decodes strictly. `userAgent` names the host program that
- * answers (`DispatchClient`'s `userAgent`).
+ * never in the body. `command_outcome`, when supplied, is terminal metadata in the reply body
+ * for the original session of an accepted direct command. `userAgent` names the host
+ * program that answers (`DispatchClient`'s `userAgent`).
  */
 export async function postDeliveryReply(
   config: Pick<ActiveDispatchConfig, "url" | "credential">,
   sessionId: string,
   delivery: DispatchDelivery,
-  result: {
-    readonly body?: string;
-    readonly error?: string;
-    readonly followUp?: boolean;
-  },
+  result: DeliveryReplyArgs,
   userAgent?: string
 ): Promise<void> {
   const { followUp, ...reply } = result;
-  const client = new DispatchClient(config.url, config.credential, fetch, { userAgent });
+  const client = new DispatchClient(config.url, config.credential, fetch, {
+    deadlineMs: DISPATCH_IN_PROCESS_DEADLINE_MS,
+    userAgent,
+  });
   await client.deliveryReply(
     delivery.resource,
     delivery.id,

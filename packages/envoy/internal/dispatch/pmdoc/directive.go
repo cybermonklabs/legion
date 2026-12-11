@@ -21,7 +21,7 @@ var kindUnsupportedDirective = ast.NewNodeKind("UnsupportedDirective")
 type typedDirective struct {
 	ast.BaseBlock
 	Name   string
-	Attrs  Attrs
+	Attrs  BlockValues
 	Closed bool
 	// closer is where the line of the fence that closed the typed block starts, once Closed.
 	closer int
@@ -172,7 +172,7 @@ func closingColons(n *Node, column int) int {
 			}
 		case "blockquote", "footnote_definition":
 		case "bullet_list", "ordered_list":
-			start := int(num(node.Attrs["order"], 1))
+			start := IntOr(attrsOf[OrderedListAttrs](node.Attrs.Core).Order, 1)
 			for index, item := range node.Children {
 				marker := 2
 				if node.Type == "ordered_list" {
@@ -223,7 +223,8 @@ func colonLine(line string) int {
 	return len(line)
 }
 
-func colonRun(line []byte) int {
+// colonRun is how many colons open line.
+func colonRun[Line string | []byte](line Line) int {
 	count := 0
 	for count < len(line) && line[count] == ':' {
 		count++
@@ -289,8 +290,8 @@ func (p *unsupportedDirectiveParser) CanAcceptIndentedLine() bool {
 // the parser passes it (typedDirectiveParser.Open), and this is the one reader of the grammar:
 // a caller outside the document parser - QuestionBlocks, which scans a stored version's
 // lines for its question blocks - reads a line with it rather than with a grammar of its own.
-func ParseTypedDirectiveOpen(line string) (string, Attrs, bool) {
-	colons := colonRun([]byte(line))
+func ParseTypedDirectiveOpen(line string) (string, BlockValues, bool) {
+	colons := colonRun(line)
 	if colons < 3 {
 		return "", nil, false
 	}
@@ -321,12 +322,12 @@ var storedOpeningKey = parser.NewContextKey()
 // stored version's own bytes (storedOpeningKey) reads it. Every other line reads as
 // ParseTypedDirectiveOpen reads it, so a bare name the schema does not declare is the malformed
 // directive it is everywhere.
-func parseStoredDirectiveOpen(line string) (string, Attrs, bool) {
+func parseStoredDirectiveOpen(line string) (string, BlockValues, bool) {
 	if name, attrs, ok := ParseTypedDirectiveOpen(line); ok {
 		return name, attrs, true
 	}
 	if name, bare := storedBareOpener(line); bare {
-		return name, Attrs{}, true
+		return name, BlockValues{}, true
 	}
 	return "", nil, false
 }
@@ -336,13 +337,13 @@ func parseStoredDirectiveOpen(line string) (string, Attrs, bool) {
 // (`:::requirement`). The schema declares directive names alone (validateBlockSchema), so a name
 // it declares holds no space or other character a name cannot.
 func storedBareOpener(line string) (string, bool) {
-	colons := colonRun([]byte(line))
+	colons := colonRun(line)
 	name := strings.TrimRight(line[colons:], " \t")
 	return name, colons >= 3 && IsTypedBlock(name)
 }
 
-func parseDirectiveAttributes(value string) (Attrs, error) {
-	attrs := Attrs{}
+func parseDirectiveAttributes(value string) (BlockValues, error) {
+	attrs := BlockValues{}
 	for offset := 0; offset < len(value); {
 		for offset < len(value) && unicode.IsSpace(rune(value[offset])) {
 			offset++
@@ -552,18 +553,25 @@ func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine i
 			start = lines.At(index - 1).Stop
 		}
 		read := string(bytes.TrimLeftFunc(bytes.TrimSuffix(source[start:segment.Stop], []byte("\n")), jsWhitespace))
-		switch {
-		case read == ":::" || paragraphTypedOpening.MatchString(read):
-			// Text to that parser.
-		case strings.HasPrefix(read, ":::"):
-			return malformedDirectiveReason, true
-		default:
-			if reason, ok := unsupportedDirectiveReason(read); ok {
-				return reason, true
-			}
+		if reason, ok := browserLineReason(read); ok {
+			return reason, true
 		}
 	}
 	return "", false
+}
+
+// browserLineReason is the browser editor's parser's refusal of a paragraph line, read, as that
+// parser reads it, with the whitespace it opens with trimmed: it reads `:::` alone and a
+// three-colon typed block opening as text, and refuses any other line opening with three colons,
+// a four-colon opening a block would open with included, and a leaf or text directive.
+func browserLineReason(read string) (string, bool) {
+	switch {
+	case read == ":::" || paragraphTypedOpening.MatchString(read):
+		return "", false
+	case strings.HasPrefix(read, ":::"):
+		return malformedDirectiveReason, true
+	}
+	return unsupportedDirectiveReason(read)
 }
 
 // jsWhitespace reports whether JavaScript's String.prototype.trim / trimStart takes char off: the

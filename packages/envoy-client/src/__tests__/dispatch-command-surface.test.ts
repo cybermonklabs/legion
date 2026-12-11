@@ -303,7 +303,7 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
           ask: askBody(),
           artifact_id: ARTIFACT_ID,
           version: 1,
-          approval: { state: "awaiting", latest_version: 1, version: 1 },
+          approval: { state: "awaiting", latest_version: 1, version: 1, carries_version: null },
         },
         201
       );
@@ -339,6 +339,13 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
   if (segments[2] === "projects" && segments.length >= 4) {
     if (rest === "related") {
       return response({ outcome: "none", search: "meaning_and_keywords", related: [] });
+    }
+    if (rest === "delivery-rank") {
+      return response({
+        project: segments[3],
+        unread: { code: "RANK_INPUT_MISSING", reason: "A requested issue is missing." },
+        read_at: AT,
+      });
     }
     if (rest === "architecture-sources") return response([architectureSource()]);
     if (rest.startsWith("architecture-sources/")) return response(architectureSource());

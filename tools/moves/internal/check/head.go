@@ -2,12 +2,14 @@ package check
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
@@ -23,8 +25,15 @@ type Report struct {
 // Head holds the head of the checkout that holds dir to its moves: each registry directory the
 // head adds over its merge base with main must be its map applied to that merge base, and the
 // head may edit no map main has merged. The head is the checkout's own, as the carry reads it:
-// git's HEAD, or jj's @-. An error is something Head could not read, so it checked nothing.
-func Head(ctx context.Context, dir, main string) (Report, error) {
+// git's HEAD, or jj's @-. An error is something Head could not read, so it checked nothing. Every
+// map it applies shares one bridge to TypeScript.
+func Head(ctx context.Context, dir, main string) (_ Report, err error) {
+	ctx, stopBridge := tsbridge.With(ctx)
+	defer func() {
+		if stopErr := stopBridge(); stopErr != nil {
+			err = errors.Join(err, stopErr)
+		}
+	}()
 	co, err := vcs.Detect(ctx, dir)
 	if err != nil {
 		return Report{}, err
@@ -37,8 +46,15 @@ func Head(ctx context.Context, dir, main string) (Report, error) {
 }
 
 // MergedRange checks each registry-changing commit on head's first-parent line after base.
-// An unrelated commit after a move does not become part of that move's write set.
-func MergedRange(ctx context.Context, r *gitx.Repo, headRef, baseRef string) (Report, error) {
+// An unrelated commit after a move does not become part of that move's write set. Every map it
+// applies shares one bridge to TypeScript.
+func MergedRange(ctx context.Context, r *gitx.Repo, headRef, baseRef string) (_ Report, err error) {
+	ctx, stopBridge := tsbridge.With(ctx)
+	defer func() {
+		if stopErr := stopBridge(); stopErr != nil {
+			err = errors.Join(err, stopErr)
+		}
+	}()
 	head, err := r.Commit(ctx, headRef)
 	if err != nil {
 		return Report{}, err

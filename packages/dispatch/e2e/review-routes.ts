@@ -119,21 +119,29 @@ export function inboxApprovalDrawn(page: Page): Locator {
     .filter({ hasText: /\S/ });
 }
 
-/** A document drawn: its connection dot once its socket is up, and its editor. The dot's
- *  accessible name is its `title` (`web/src/features/doc/ConnectionDot.tsx`), which reads
- *  "connected" only in that state, so it matches nothing while the page still draws "Connecting
- *  to the document…"; it is drawn in the document's header, so it proves the header is on the
- *  screen as well as connected. The editor has its role and name from
- *  `web/src/features/doc/editor.ts` only once it is built and bound, after the dot reads
- *  "connected", so it proves the document body is drawn. Both are spelled here rather than
- *  imported from `./editor`, which locates the same two: `./editor` reaches no `./psql`, so the
- *  container rule would allow it, but it pulls `@hocuspocus/provider`, `lib0` and
- *  `web/src/api/live-socket` - and so React and @tanstack/react-query - into a module of data and
- *  locators that a bun unit test imports. */
+/** A document drawn: its connection dot once its socket is up, its editor, and the mark of its
+ *  finished build. The dot's accessible name is its `title`
+ *  (`web/src/features/doc/ConnectionDot.tsx`), which reads "connected" only in that state, so it
+ *  matches nothing while the page still draws "Connecting to the document…"; it is drawn in the
+ *  document's header, so it proves the header is on the screen as well as connected. The editor
+ *  carries its role and name from `web/src/features/doc/editor.ts` before its build, but its root
+ *  stays hidden until the build's first batch shows it, so the named textbox proves only that the
+ *  document's first blocks are on the screen: later batches may still be building. The
+ *  document's article carries `data-document-drawn="true"` (`DOCUMENT_DRAWN_ATTRIBUTE`,
+ *  `web/src/features/doc/ProofDocument.tsx`) only once `createEditor` has answered its handle,
+ *  after the build's last batch, so the article with that mark proves every block is built;
+ *  `openDocument` (`./document-pages`) waits for the same mark. The dot and the editor are
+ *  spelled here rather than imported from `./editor`, which locates the same two: `./editor`
+ *  reaches no `./psql`, so the container rule would allow it, but it pulls
+ *  `@hocuspocus/provider`, `lib0` and `web/src/api/live-socket` - and so React and
+ *  @tanstack/react-query - into a module of data and locators that a bun unit test imports. */
 function documentDrawn(page: Page): readonly Locator[] {
   return [
     page.getByRole("status", { name: "connected" }),
     page.getByRole("textbox", { name: "Document editor" }),
+    page
+      .getByRole("article", { exact: true, name: "Document" })
+      .and(page.locator('[data-document-drawn="true"]')),
   ];
 }
 
@@ -293,8 +301,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "issue-children",
     path: (seed) => `/issues/${seed.issue}/children`,
     pattern: "/issues/:key/*",
-    // The child's own row, not the panel: the panel is in the DOM while another tab is open.
-    ready: (page) => [page.locator("#issue-children-panel").getByRole("listitem").first()],
+    // Inside the tab's panel, which is in the DOM while another tab is open: the first row of the
+    // list of children, read in that list alone and never in the map above it; and the map's first
+    // card, which its own chunk draws once the map's read has answered, after the list.
+    ready: (page) => {
+      const panel = page.locator("#issue-children-panel");
+      return [
+        panel.locator(":scope > ul > li").first(),
+        panel.getByTestId("issue-map").locator("[data-map-card]").first(),
+      ];
+    },
   },
   {
     kind: "reviewed",
@@ -633,15 +649,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
  *  below holds and what the two layers' rows are built from. */
 export type ReviewedRoute = Extract<ReviewRoute, { kind: "reviewed" }>;
 
-const reviewed: readonly ReviewedRoute[] = reviewRoutes.filter(
+/** Every reviewed row, the page each review layer may open: `e2e/csp.e2e.ts` opens each one. */
+export const reviewedRoutes: readonly ReviewedRoute[] = reviewRoutes.filter(
   (route): route is ReviewedRoute => route.kind === "reviewed"
 );
 
-export const scannedRoutes: readonly ReviewedRoute[] = reviewed.filter((route) =>
+export const scannedRoutes: readonly ReviewedRoute[] = reviewedRoutes.filter((route) =>
   route.layers.includes("scan")
 );
 
-export const shotRoutes: readonly ReviewedRoute[] = reviewed.filter((route) =>
+export const shotRoutes: readonly ReviewedRoute[] = reviewedRoutes.filter((route) =>
   route.layers.includes("shoot")
 );
 
@@ -669,7 +686,7 @@ export const shotRoutes: readonly ReviewedRoute[] = reviewed.filter((route) =>
  *  which moved the card above it and differed by 15,776 pixels. Waiting for the pill would be
  *  waiting for that race to go one way. The desktop row of the same page is not shot either: a
  *  turn arriving over the live socket changes its height there (its entry above says so). */
-export const phoneShotRoutes: readonly ReviewedRoute[] = reviewed.filter((route) =>
+export const phoneShotRoutes: readonly ReviewedRoute[] = reviewedRoutes.filter((route) =>
   route.layers.includes("shoot-phone")
 );
 

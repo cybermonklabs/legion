@@ -10,10 +10,13 @@
  * anywhere in a line. The runner's own reasons for each step of the rule are in runnerlog's doc.
  *
  * Where the two differ:
- * - A string here holds UTF-16 code units, never bytes, so there is no byte that is not UTF-8 to
- *   write as `\xNN`: the command reads its files and its answers as UTF-8, which gives U+FFFD for
- *   each such byte. The nearest case, a lone surrogate, which a JSON answer can carry as `\ud800`,
- *   is written as its code unit, `\ud800`.
+ * - A string here holds UTF-16 code units, not bytes. Printable writes a byte that is not UTF-8 as
+ *   `\xNN`, but the command decodes an answer leniently, so such a byte of an answer reaches this
+ *   helper as U+FFFD, which `printable` leaves as it is. A file or stdin that is not UTF-8 never
+ *   reaches this helper: the command refuses such input before it sends any request, in its dry
+ *   run and its call alike.
+ *   A lone surrogate, which a JSON answer can carry as `\ud800`, is written as that code unit,
+ *   `\ud800`.
  * - Which characters are format characters (Cf) is the JavaScript engine's Unicode version here
  *   and Go's `unicode` package there, so a character a later version adds can differ.
  * - `printableLine` also writes a line's leading "::" as `\x3a:`, for a line whose first words are
@@ -70,6 +73,23 @@ export function printable(text: string): string {
  */
 export function printableLine(text: string): string {
   return printable(text).replace(/^(\s*):(?=:)/u, "$1\\x3a");
+}
+
+/**
+ * `value`, JSON data such as an answer of Dispatch, with each string in it, at any depth, as
+ * `printable` writes it, and every other value as it is. A command that prints the strings of an
+ * answer inside lines of its own reads them from this, so no line break of the answer starts a
+ * line and no line holds a "##[": the command's own line breaks are the only ones it prints.
+ */
+export function printableStrings<T>(value: T): T {
+  if (typeof value === "string") return printable(value) as T;
+  if (Array.isArray(value)) return value.map(printableStrings) as T;
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([name, member]) => [name, printableStrings(member)])
+    ) as T;
+  }
+  return value;
 }
 
 /**

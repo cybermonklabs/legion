@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -21,8 +22,7 @@ const stepRecordsRelease = "the roll forward of the release that records each st
 // migration's way back (migrations.WayBack) from the embedded migration, which is that file's
 // bytes as the binary ships them; what names the release a failure to read it is about. A header
 // with no way back stops the test by name: a block this cannot find is a block it would pass
-// while running nothing. Where internal/textcheck holds a block to the one docs/kubernetes.md
-// gives, the block an operator runs is the one these tests run.
+// while running nothing.
 func wayBackOf(t *testing.T, version int, what string) string {
 	t.Helper()
 	block, err := migrations.WayBack(version)
@@ -30,6 +30,68 @@ func wayBackOf(t *testing.T, version int, what string) string {
 		t.Fatalf("read the way back of %s: %v", what, err)
 	}
 	return block
+}
+
+// droppedColumn is a table column a way back removes: the table it belonged to and its name.
+type droppedColumn struct {
+	table, column string
+}
+
+// checkWayBackTakesKeyOff holds store to the way back of version, named by release: it queues a
+// supervise start (start) and a notice that both carry key, runs the way back, and checks that the
+// way back strips key from the start and keeps every other key, leaves the notice's key since its
+// update touches supervise rows alone, drops each column, and deletes the version row. The stripped
+// start still decodes under DecodeOutboxPayload; the key-set equality is what shows its keys are
+// among those the release before, which decodes strictly, knows.
+func checkWayBackTakesKeyOff(t *testing.T, store *Store, version int, release, key, start string, columns []droppedColumn) {
+	t.Helper()
+	ctx := context.Background()
+	notice := `{"kind":"task-stopped","role":"implementer","` + key + `":true}`
+	var startID, noticeID int64
+	for _, row := range []struct {
+		kind, payload string
+		id            *int64
+	}{{"supervise", start, &startID}, {"notice", notice, &noticeID}} {
+		if err := store.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+			values ($1, 'LEGION-208', $2, 0, now(), '', '') returning id`, row.kind, row.payload).Scan(row.id); err != nil {
+			t.Fatalf("queue the %s row: %v", row.kind, err)
+		}
+	}
+
+	if _, err := store.Pool().Exec(ctx, wayBackOf(t, version, release)); err != nil {
+		t.Fatalf("run the way back: %v", err)
+	}
+
+	for _, c := range columns {
+		if got := rowsAsText(t, store, `select column_name::text from information_schema.columns where table_name = $1 and column_name = $2`, c.table, c.column); len(got) != 0 {
+			t.Fatalf("the columns of %s after the way back hold %v, want no %s", c.table, got, c.column)
+		}
+	}
+
+	var payload []byte
+	if err := store.Pool().QueryRow(ctx, `select payload from outbox where id = $1`, startID).Scan(&payload); err != nil {
+		t.Fatalf("read the start after the way back: %v", err)
+	}
+	var before, after map[string]any
+	if err := json.Unmarshal([]byte(start), &before); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(payload, &after); err != nil {
+		t.Fatal(err)
+	}
+	delete(before, key)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("the start after the way back = %v, want %v: %s taken off and every other key kept", after, before, key)
+	}
+	if _, err := record.DecodeOutboxPayload(record.OutboxRow{ID: startID, Kind: record.OutboxKind("supervise"), Payload: payload}); err != nil {
+		t.Fatalf("decode the start after the way back: %v", err)
+	}
+	if got := rowsAsText(t, store, `select jsonb_exists(payload, $2)::text from outbox where id = $1`, noticeID, key); !reflect.DeepEqual(got, []string{"true"}) {
+		t.Fatalf("the notice after the way back = %v, want it as it was: the way back takes the key off supervise rows alone", got)
+	}
+	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = $1`, version); !reflect.DeepEqual(got, []string{"0"}) {
+		t.Fatalf("the version rows of the migration after the way back = %v, want none", got)
+	}
 }
 
 // rowsAsText is each row query answers on store, with args bound to its parameters, as text, in the
@@ -141,33 +203,17 @@ func (s rollBackStore) recordID(place string) string {
 
 // wayBack runs the way back an operator runs with the daemon stopped. A rollback past the release
 // that keys a phases row by its step runs that migration's way back before this one
-// (docs/rollbacks/20261203085337_phase_step_key.md), and after the way back of each migration
+// (the last paragraph of its header), and after the way back of each migration
 // above it that the store recorded, since a rollback undoes the newest migration first. It writes
 // the key (issue, role) again: the earlier release's upsert of a phases row names it, and no
-// unique index of the newer key answers it. The twelve migrations above it,
-// 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,
-// 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since,
-// 20261204085751_cap_prompt, 20261204000500_stacked_merge_snapshots, 20261204000400_tree_run,
-// 20261204000300_delivery_branch, 20261204000201_waited_starts, 20261204000200_step_wait,
-// 20261204000100_task_held and 20261203110224_claim_session_agent, are recorded here too,
-// and wayBack leaves their ways back out. The production check of each merge's touches
-// production_checks and queued check_bound rows, which the tests do not seed. The claim
-// launch failure times' takes the key readmission off the queued supervise rows and drops two
-// columns of claims, three of issues (issues.readmitted_generation, issues.readmitted_seq and
-// issues.children_wait_readmission) and two of plan_tasks, none of which a test here reads,
-// and its version row. The release holds' and the stacked merge snapshots' delete only their
-// version rows, and the cap prompt's deletes the queued cap_prompt rows and that kind's
-// row of outbox_kinds beside its version row. The tree run's writes step_run_witness back as
-// 20261117004117_step_starts wrote it, and the rest of what it writes back no test here reads;
+// unique index of the newer key answers it. Each migration above the key by step is recorded here
+// too, and wayBack leaves its way back out, since the two ways back here, the roll forward and
+// each test of rollBackStore read only issues, phases, step_starts, step_starts_rollback and the
+// outbox's step records, and the roll forward applies only the two migrations these ways back
+// re-arm (rollForward). Of the ways back left out, the tree run's (20261204000400_tree_run) writes
+// back a function the two here read, step_run_witness, as 20261117004117_step_starts wrote it:
 // left out, the witness the step records' way back keeps and the one the roll forward reads are
-// both the tree run's step_run_witness, since the roll forward applies only the two migrations
-// these ways back re-arm. The other six touch only plan_tasks, pending_task_deliveries,
-// claims, the queued supervise starts and the function claim_agent_from_steps, which
-// 20261203110224_claim_session_agent creates over step_starts and plan_steps and whose way back
-// drops it. None of rollBackStore's tests seeds a supervise row, a cap_prompt row or a pending
-// delivery, or calls the function, and the two ways back here, the roll forward and each test of
-// them read only issues, phases, step_starts, step_starts_rollback and the outbox's step records;
-// and the roll forward then applies only the two migrations these ways back re-arm (rollForward).
+// both the tree run's step_run_witness.
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
 	s.exec(wayBackOf(s.t, phaseStepKeyVersion, phaseStepKeyRelease))
@@ -580,8 +626,8 @@ func TestTheRollForwardEndsTheMergeALingersCloseRetired(t *testing.T) {
 }
 
 // A rollback to a release before 20261111225552_phase_entry drops the phase entries
-// (docs/kubernetes.md, the phase entry's block: the eleven statements of the rollback to contract
-// 87), and that migration numbers them again at the roll forward, from 1, so an entry then is no
+// (the way back in the header of 20261111225552_phase_entry.up.sql), and that migration numbers
+// them again at the roll forward, from 1, so an entry then is no
 // count of the starts the earlier release made. The roll forward reads no such entry: a running
 // step of an issue the earlier release did not move stands open, and where the issue or its root
 // moved, every place of it reads as one that release may have started again, as it reads where no

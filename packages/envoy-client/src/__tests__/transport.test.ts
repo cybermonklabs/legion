@@ -3389,7 +3389,6 @@ describe("an envelope that carries the role field", () => {
           deliver: () => undefined,
           gap: () => undefined,
           log: () => undefined,
-          onTaskValue: () => undefined,
         },
         publish: (_reply, body) => {
           replies.push(body);

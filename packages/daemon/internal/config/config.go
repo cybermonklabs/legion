@@ -12,8 +12,9 @@
 // Load resolves path keys against the file's directory and keeps them as paths. It checks that
 // the prompt files in `role_prompt_files` can be read and are not blank, but keeps no words.
 // Boot and `legion config check` (daemon.CheckStart) read the other files the configuration names
-// too, including the prompt files of hooks and of roles the deployment defines. The daemon
-// reads instructions and role prompt files again at each launch, so an edit needs no restart.
+// too, including the owners' plan guidance (`plan_guidance`, Config.ReadPlanGuidance) and the
+// prompt files of hooks and of roles the deployment defines. The daemon reads instructions, the
+// plan guidance and role prompt files again at each launch, so an edit needs no restart.
 package config
 
 import (
@@ -128,6 +129,14 @@ type Config struct {
 	// (readDeploymentInstructions). It is judged on the path as written, before it is joined to
 	// the file's directory, which is no value of the operator's.
 	instructionsUnshaped bool
+	// PlanGuidancePath is the operator's guidance for the plans of the deployment's owners, "" when
+	// none; boot copies it to `<state_dir>/plan-guidance.md` (WritePlanGuidance) and reads it with
+	// ReadPlanGuidance.
+	PlanGuidancePath string
+	// planGuidanceUnshaped is whether the file writes `plan_guidance` in no path's shape
+	// (pathShape), so a refusal of the file names the key and never the path (readPlanGuidance),
+	// judged on the path as written, as instructionsUnshaped is.
+	planGuidanceUnshaped bool
 	// PrivateNameRulesFile is the deployment's private-name rule file, a gitleaks rule file the
 	// daemon reads and compiles at boot and hands every launch as the launch secret
 	// leakguard.RulesSecret, so that every role's leak guard runs it (internal/daemon's readBoot
@@ -341,6 +350,11 @@ type Config struct {
 	// records keep the name each was written under. The zero value, which answers as
 	// strings.EqualFold does, while the file configures none.
 	RepositoryRenames ghrepo.Renames
+	// PrepushRepositories is `prepush_repositories`: the repository URLs a push from a Legion pod
+	// runs the push step for, which the Kubernetes runtime writes into every role's gh bundle
+	// (ghconfig.PrepushRepositoriesFile), in file order and as written. Empty, which trusts no
+	// repository, while the file names no key or writes `prepush_repositories: []`.
+	PrepushRepositories []string
 	// LeakCheck is `leak_check`, or leakguard.RepositoryVar and leakguard.ManifestVar in the
 	// daemon's environment, which the file's members override one by one: the repository the
 	// deployment's shared public leak check is read from and the check's manifest digest
@@ -501,6 +515,7 @@ type fileConfig struct {
 	OmpLaunchPrefix  []string
 	ProviderKeys     []ProviderKey
 	Instructions     *string
+	PlanGuidance     *string
 	WorkerStreamPort *int
 	// WorkerWakesPerMinute is `worker_wakes_per_minute`, read on its own rather than as a count
 	// key: 0 is a value an operator may set, and the count reader refuses it.
@@ -563,6 +578,8 @@ type fileConfig struct {
 	// Hooks is `hooks`, a pointer so the settle tells a file that names no key, which runs
 	// DefaultHooks(), from one that writes the empty list, which runs no hook.
 	Hooks *[]Hook
+	// PrepushRepositories is `prepush_repositories`, nil while the file names no key.
+	PrepushRepositories []string
 	// Warnings are the lines the file's keys raise, in file order (warnedKeys, readProjects).
 	Warnings []string
 }
@@ -1718,6 +1735,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := checkRepositoryRenames(file, &cfg); err != nil {
 		return Config{}, err
 	}
+	cfg.PrepushRepositories = file.PrepushRepositories
 	if err := resolveLeakCheck(file, env, &cfg); err != nil {
 		return Config{}, err
 	}
@@ -1935,6 +1953,10 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	if file.Instructions != nil {
 		cfg.InstructionsPath = underConfig(*file.Instructions, configDir)
 		cfg.instructionsUnshaped = !pathShape(*file.Instructions)
+	}
+	if file.PlanGuidance != nil {
+		cfg.PlanGuidancePath = underConfig(*file.PlanGuidance, configDir)
+		cfg.planGuidanceUnshaped = !pathShape(*file.PlanGuidance)
 	}
 
 	switch {

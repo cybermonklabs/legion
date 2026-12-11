@@ -113,6 +113,7 @@ func tsRequireCarried(t *testing.T, r *gitx.Repo, rev string, want map[string]st
 // files' specifiers at the new paths; a map whose reads is empty still rewrites the branch's new
 // file under the moved directory, which moves.
 func TestCarryTypeScript(t *testing.T) {
+	testrepo.RequireBun(t)
 	testrepo.Isolate(t)
 
 	t.Run("git", func(t *testing.T) {

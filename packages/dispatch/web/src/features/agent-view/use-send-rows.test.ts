@@ -1,17 +1,9 @@
 import { expect, test } from "bun:test";
 
+import { permutations } from "../../__tests__/permutations";
 import { sendRowId } from "../../lib/dispatch-turn-id";
 import { dispatchMetadata, type KeyedMessage, messageKey } from "./dispatch-marks";
 import { placeSendRows, type TranscriptMessage, type TranscriptSend } from "./use-send-rows";
-
-function* permutations<T>(items: readonly T[]): Generator<T[]> {
-  if (items.length === 0) yield [];
-  for (const [index, item] of items.entries()) {
-    for (const rest of permutations(items.filter((_, i) => i !== index))) {
-      yield [item, ...rest];
-    }
-  }
-}
 
 const start = Date.parse("2026-09-27T21:17:00Z");
 

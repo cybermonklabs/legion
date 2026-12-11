@@ -6,14 +6,18 @@
 // never a line of a file, which the next edit above that line makes false. A test that does
 // neither runs alone, before every parallel test, for a reason nobody wrote down, and a lane that
 // looks for the cause of a failure of its own then spends a round ruling it out. Require is the
-// rule's check, which each such package runs from a test of its own.
+// rule's check, which each such package runs from a test of its own. RequireTag is the same check
+// over the test files of one build tag alone, which a package whose files of other builds do not
+// keep the rule (cmd/dispatch) runs for the build it holds to it.
 //
 // The package is not internal, so a package of any module that requires this one (such as the
 // daemon module) calls the same check.
 package testparallel
 
 import (
+	"fmt"
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"os"
@@ -63,22 +67,66 @@ func Require(t testing.TB, dir string) {
 		dir = abs
 	}
 	read, broken, marked, err := serialTests(dir)
-	switch {
-	case err != nil:
+	report(t, dir, read, broken, marked, err)
+}
+
+// RequireTag is Require for the files of one build tag. It exists for a package whose test files
+// of other builds do not keep the rule, as cmd/dispatch's do not: such a package cannot run
+// Require, and can still hold one build's files to the rule. It selects those files as
+// .github/scripts/go-tagged-tests.sh does, so that it reads exactly the files whose tests that
+// tag's CI step runs: each _test.go file directly in dir whose `//go:build` line, in the comments
+// before the package clause, reads the tag alone, whitespace aside, whatever the file's name. It
+// fails t, naming the file, for each file whose constraint names the tag in any other shape (a
+// conjunction, a disjunction, a negation, a parenthesised form, which parses to the bare tag but
+// is not its text), since that script refuses such a file; it reads none of that file's tests. A
+// file with no constraint, or one whose constraint does not name the tag, it passes over. Over
+// the files it selects it reports as Require does, and it fails t when they hold no test.
+func RequireTag(t testing.TB, dir, tag string) {
+	t.Helper()
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	paths, err := testFiles(dir)
+	if err != nil {
 		t.Errorf("read the tests of %s: %v", dir, err)
 		return
+	}
+	selected, misshapen, err := filesOfTag(paths, tag)
+	if err != nil {
+		t.Errorf("read the tests of %s: %v", dir, err)
+		return
+	}
+	if len(misshapen) > 0 {
+		t.Errorf("each of these test files of %s names the tag %s in a constraint other than `//go:build %s` alone:\n\t%s\n"+
+			".github/scripts/go-tagged-tests.sh refuses such a file, which fails the tag's CI step before it runs a test: put the tag's tests in a file constrained by `//go:build %s` alone",
+			dir, tag, tag, strings.Join(misshapen, "\n\t"), tag)
+	}
+	read, broken, marked, err := serialTestsIn(selected)
+	report(t, "the `//go:build "+tag+"` files of "+dir, read, broken, marked, err)
+}
+
+// report is the verdict of Require and RequireTag on the tests read in where, which serialTests
+// or serialTestsIn answered: it fails t when err says the tests could not be read, and when no
+// test was read, since a check that read nothing passes nothing; it logs each test that runs
+// alone with the reason its first line gives, and fails t naming each test that breaks the rule.
+func report(t testing.TB, where string, read int, broken, marked []foundTest, err error) {
+	t.Helper()
+	switch {
+	case err != nil:
+		t.Errorf("read the tests of %s: %v", where, err)
+		return
 	case read == 0:
-		t.Errorf("read no test in %s: the reading itself is broken, and a check that read nothing passes nothing", dir)
+		t.Errorf("read no test in %s: the reading itself is broken, and a check that read nothing passes nothing", where)
 		return
 	}
 	if len(marked) > 0 {
-		t.Logf("%d of the %d tests in %s run alone, each for the reason on its first line:\n\t%s", len(marked), read, dir,
+		t.Logf("%d of the %d tests in %s run alone, each for the reason on its first line:\n\t%s", len(marked), read, where,
 			joined(marked, func(f foundTest) string { return f.at() + " (" + f.note + ")" }))
 	}
 	if len(broken) > 0 {
 		t.Errorf("%d of the %d tests in %s break the rule of a package whose tests run beside each other:\n\t%s\n"+
 			"call t.Parallel() first, or write on the test's first line `// Not parallel:` and the call or bound that keeps it from running beside the others, never a line (docs/testing.md)",
-			len(broken), read, dir, joined(broken, func(f foundTest) string { return f.at() + " " + f.note }))
+			len(broken), read, where, joined(broken, func(f foundTest) string { return f.at() + " " + f.note }))
 	}
 }
 
@@ -97,16 +145,82 @@ func joined(tests []foundTest, line func(foundTest) string) string {
 // tag such as e2e or multiprocess still runs in some lane, and its tests run beside each other
 // there.
 func serialTests(dir string) (read int, broken, marked []foundTest, err error) {
-	// A directory that is not there globs to nothing, which would read as a package with no test.
-	if _, err := os.Stat(dir); err != nil {
-		return 0, nil, nil, err
-	}
-	names, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+	paths, err := testFiles(dir)
 	if err != nil {
 		return 0, nil, nil, err
 	}
+	return serialTestsIn(paths)
+}
+
+// testFiles answers the _test.go files directly in dir, and an error when dir cannot be read.
+func testFiles(dir string) ([]string, error) {
+	// A directory that is not there globs to nothing, which would read as a package with no test.
+	if _, err := os.Stat(dir); err != nil {
+		return nil, err
+	}
+	return filepath.Glob(filepath.Join(dir, "*_test.go"))
+}
+
+// filesOfTag answers which of the test files at paths the CI step of tag runs the tests of, by
+// .github/scripts/go-tagged-tests.sh's reading. selected are those whose `//go:build` line reads
+// the tag alone, whitespace aside. misshapen are the names of those whose constraint names the tag
+// in any other shape, each with its `//go:build` line. It parses each file's package clause and
+// the comments before it alone, since a constraint binds only there.
+func filesOfTag(paths []string, tag string) (selected, misshapen []string, err error) {
 	fset := token.NewFileSet()
-	for _, path := range names {
+	for _, path := range paths {
+		file, err := parser.ParseFile(fset, path, nil, parser.PackageClauseOnly|parser.ParseComments)
+		if err != nil {
+			return nil, nil, err
+		}
+		line := goBuildLine(file)
+		if line == "" {
+			continue
+		}
+		if strings.TrimSpace(strings.TrimPrefix(line, "//go:build")) == tag {
+			selected = append(selected, path)
+			continue
+		}
+		expr, err := constraint.Parse(line)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", path, err)
+		}
+		// Eval asks ok of every tag of the expression, both sides of && and || included, so it
+		// meets the tag under any operator and inside any parentheses.
+		named := false
+		expr.Eval(func(term string) bool {
+			named = named || term == tag
+			return false
+		})
+		if named {
+			misshapen = append(misshapen, filepath.Base(path)+" ("+line+")")
+		}
+	}
+	return selected, misshapen, nil
+}
+
+// goBuildLine is file's first `//go:build` line among the comments before its package clause, the
+// only place a constraint binds, or "" where it has none.
+func goBuildLine(file *ast.File) string {
+	for _, group := range file.Comments {
+		if group.Pos() >= file.Package {
+			break
+		}
+		for _, c := range group.List {
+			if constraint.IsGoBuild(c.Text) {
+				return c.Text
+			}
+		}
+	}
+	return ""
+}
+
+// serialTestsIn is serialTests over the test files at paths: how many top-level tests they hold,
+// those that break the rule, and those that run alone for the reason their first line gives, each
+// in file order.
+func serialTestsIn(paths []string) (read int, broken, marked []foundTest, err error) {
+	fset := token.NewFileSet()
+	for _, path := range paths {
 		file, err := parser.ParseFile(fset, path, nil, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
 			return 0, nil, nil, err

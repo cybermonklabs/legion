@@ -13,7 +13,7 @@ import {
 } from "../../test/nats-server";
 import { natsSeedFromEnvironment } from "../envoy-settings";
 import { natsAuthOptions } from "../nats-auth";
-import type { BrokerNatsCredential, NatsCredential } from "../nats-credential";
+import type { NatsCredential } from "../nats-credential";
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
@@ -120,33 +120,6 @@ describe("natsAuthOptions", () => {
     expect(() => natsAuthOptions({ kind: "seed", seed: { value: "hunter2", source } })).toThrow(
       "envoy.natsSeed in /tmp/envoy.json does not hold a valid nkey seed"
     );
-  });
-
-  test("presents the broker credential's own CONNECT credential", () => {
-    const asked: (string | undefined)[] = [];
-    const presented = "example-session-credential";
-    const broker: BrokerNatsCredential = {
-      ready: async () => {},
-      renew: async () => {},
-      expiresAt: () => new Date(0),
-      needsReconnect: () => false,
-      tokenGeneration: () => 0,
-      tokenSession: () => undefined,
-      refused: () => undefined,
-      admitted: () => {},
-      admissions: () => ({ count: 0, dialedAt: undefined }),
-      authenticator: (nonce?: string) => {
-        asked.push(nonce);
-        return { auth_token: presented, sig: "the-proof" };
-      },
-    };
-    const { authenticator } = natsAuthOptions({ kind: "broker", broker });
-    if (typeof authenticator !== "function") throw new Error("no authenticator for the broker");
-    expect(authenticator("server-nonce")).toEqual({
-      auth_token: presented,
-      sig: "the-proof",
-    });
-    expect(asked).toEqual(["server-nonce"]);
   });
 
   test("refuses an unusable seed naming its variable, never its path, never falling back", async () => {

@@ -57,8 +57,8 @@ async function answered<T>(step: Promise<T>, deadline: number, what: string): Pr
   }
 }
 
-/** How long the teardown gives the row's connections to close, side by side; a close past it is
- *  left behind, and the container's removal ends the connection. */
+/** How long the teardown gives the row's connections to close, side by side. `stop` then reads
+ *  the monitor; a client still connected when that read ends fails teardown after cleanup. */
 const CLOSE_MS = 5_000;
 
 // The shared consumer delivery is the one place both plugins answer the listener's relay frames
@@ -87,6 +87,8 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a session's replies under its o
     })
   );
   const open: NatsConnection[] = [];
+  /** The teardown's bound: the connections' closes, then the stop's read of the server's clients,
+   *  its removal of the container and the hook's room. */
   const STOP_HOOK_MS = CLOSE_MS + NATS_STOP_HOOK_MS;
 
   beforeAll(() => server.start(natsHookDeadline(NATS_START_HOOK_MS)), NATS_START_HOOK_MS);
@@ -146,7 +148,6 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a session's replies under its o
           deliver: (frame) => frame.done(),
           gap: () => undefined,
           log: () => undefined,
-          onTaskValue: () => undefined,
         },
         publish: (reply, body) => session.publish(reply, new TextEncoder().encode(body)),
         persist: () => true,

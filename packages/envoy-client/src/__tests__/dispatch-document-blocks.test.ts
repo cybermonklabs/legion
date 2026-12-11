@@ -62,6 +62,9 @@ const documents: Record<string, { markdown: string; blocks: ArtifactBlock[] }> =
   "doc-plan-file": { markdown: "A file.\n", blocks: [block("file-1", "paragraph", 0, 7)] },
 };
 
+/** The client's read of DSP-1, which asks Dispatch for no backlink count. */
+const ISSUE_READ = "/api/v1/issues/DSP-1?referenced_by_count=none";
+
 /** A fake Dispatch serving DSP-1 and its documents, recording each request's path with its query.
  *  The text route carries the document's blocks when the request asks for them, as Dispatch does;
  *  the blocks route still answers the bare array. */
@@ -75,7 +78,7 @@ function dispatch(
     requests.push(path);
     const answer = await override(path);
     if (answer !== undefined) return answer;
-    if (path === "/api/v1/issues/DSP-1") return json(issue);
+    if (path === ISSUE_READ) return json(issue);
     const document = /^\/api\/v1\/artifacts\/([^/]+)\/(text|blocks)$/.exec(url.pathname);
     const served = document === null ? undefined : documents[document[1] ?? ""];
     if (served === undefined) return json({ code: "NOT_FOUND", error: "not found" }, 404);
@@ -112,10 +115,7 @@ describe("readDocumentBlocks", () => {
     );
     // One read: the markdown and the blocks it indexes come from the same answer, so no write
     // between two reads can leave the offsets slicing text they were not computed over.
-    expect(requests).toEqual([
-      "/api/v1/issues/DSP-1",
-      "/api/v1/artifacts/doc-spec/text?blocks=true",
-    ]);
+    expect(requests).toEqual([ISSUE_READ, "/api/v1/artifacts/doc-spec/text?blocks=true"]);
   });
 
   test("a block past the document's first 64 KiB holds its whole text", async () => {
@@ -155,7 +155,7 @@ describe("readDocumentBlocks", () => {
     expect(await readDocumentBlocks(client, { issue: "DSP-1", artifact: "new.md" }, context)).toBe(
       "not-found"
     );
-    expect(requests).toEqual(["/api/v1/issues/DSP-1"]);
+    expect(requests).toEqual([ISSUE_READ]);
   });
 
   test("a project with no document of that name has none: a first upload", async () => {
@@ -290,9 +290,6 @@ describe("readDocumentBlocks", () => {
     await expect(
       readDocumentBlocks(client, { issue: "DSP-1", artifact: "spec" }, context)
     ).rejects.toThrow("the gate stopped");
-    expect(requests).toEqual([
-      "/api/v1/issues/DSP-1",
-      "/api/v1/artifacts/doc-spec/text?blocks=true",
-    ]);
+    expect(requests).toEqual([ISSUE_READ, "/api/v1/artifacts/doc-spec/text?blocks=true"]);
   });
 });

@@ -7,15 +7,7 @@ import {
   renderInbound,
 } from "./delivery";
 import { type DeliveryLedger, envoyNoticeText } from "./delivery-ledger";
-import {
-  decodeRelayFrame,
-  decodeTaskFrame,
-  type RelayFrame,
-  RelayHeader,
-  type RelayMessage,
-  type RelayTaskValue,
-  TaskHeader,
-} from "./relay-frame";
+import { decodeRelayFrame, type RelayFrame, RelayHeader, type RelayMessage } from "./relay-frame";
 import { subjectsOverlap } from "./stream-topics";
 import {
   type DeliveryAnswer,
@@ -131,14 +123,6 @@ export interface ConsumerDeliveryHost {
   /** Tells the session once that messages may be missing. */
   gap(notice: ConsumerGapNotice): void;
   log(message: string, error?: unknown): void;
-  /**
-   * Takes a claim's task value a task frame relayed (`decodeTaskFrame`). A task frame is no
-   * message of the session's consumer: it is never answered, never counted in the ledger, never
-   * ordered with the frames `deliver` takes, and it moves neither the stream nor the resume point,
-   * so it comes here at once, ahead of any frame still held. A host that serves no Legion claim
-   * drops it here.
-   */
-  onTaskValue(value: RelayTaskValue): void;
 }
 
 export interface ConsumerDeliveryOptions {
@@ -180,8 +164,7 @@ export type ConsumerDeliverySnapshot = z.infer<typeof ConsumerDeliverySnapshotSc
 export interface ConsumerDelivery {
   /** The relay subject; the host subscribes to it before it registers. */
   readonly subject: string;
-  /** Takes one message from the relay subscription: a relay frame, or a task frame, which goes
-   *  to the host's `onTaskValue` and nowhere else. */
+  /** Takes one message from the relay subscription. */
   receive(message: RelayMessage): void;
   /** The current epoch; one begins when the delivery is created. */
   epoch(): ConsumerEpoch;
@@ -197,11 +180,9 @@ export interface ConsumerDelivery {
   /**
    * Takes the registration's answer. An answer that reports a gap, or names another stream than
    * the resume the registration sent, tells the session once. Persists the snapshot when it
-   * changed. Says whether this is the first answer taken in the current epoch: from then on the
-   * listener relays to this session's subject again, and a task frame it relayed while the
-   * session was not subscribed is lost, so a host reads its claim's task value again then.
+   * changed.
    */
-  answered(answer: DeliveryAnswer): boolean;
+  answered(answer: DeliveryAnswer): void;
   /**
    * Whether the session followed `topic` before a frame stored at `storedAtMs`: a frame the
    * stream kept while the session was away acts on a topic only when it predates nothing
@@ -292,8 +273,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const ownsSubject = (subject: string): boolean => topicForms(subject).includes(ownSubject);
 
   let currentEpoch: ConsumerEpoch = { id: newEpoch(), startedAt: now() };
-  // The epoch of the last registration answer taken (`answered`).
-  let answeredEpoch: string | undefined;
   // When each followed topic was first followed, on the host's clock.
   let follows = new Map<string, number>();
   // The resume point's stream, the frames of it received and not yet written, and the highest
@@ -530,25 +509,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     }
   }
 
-  // A task frame is the claim's task value and nothing of the consumer (`onTaskValue`): it is
-  // handed over and nothing else, not even answered. The listener sends it with no reply subject,
-  // since it asks nothing of the session.
-  const receiveTaskValue = (message: RelayMessage) => {
-    if (closed) return;
-    const decoded = decodeTaskFrame(message);
-    if ("error" in decoded) {
-      log(`dropping an undecodable task frame: ${decoded.error}`);
-      return;
-    }
-    safely("task value", () => host.onTaskValue(decoded.value));
-  };
-
   const receive = (message: RelayMessage) => {
-    // A frame carrying a claim header is a task frame, whatever else it carries.
-    if ((message.headers?.get(TaskHeader.claim) ?? "") !== "") {
-      receiveTaskValue(message);
-      return;
-    }
     // The listener's connection probe asks only whether this subscription is here, and the
     // answer says so. It reaches no host, ledger, dedupe cache or resume point, and is logged by
     // nobody: a session that is sent to often would otherwise log every send to it.
@@ -694,9 +655,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         gapTold = true;
       }
       persist();
-      const first = answeredEpoch !== currentEpoch.id;
-      answeredEpoch = currentEpoch.id;
-      return first;
     },
     followedBefore(topic, storedAtMs) {
       const at = follows.get(topic);
