@@ -8,7 +8,7 @@
   `--commit` names the commit the Job checks out from GitHub, which it builds as it is, with the tip of `main` merged into it in the Job's own clone (`--merge-main`), or as a negative control (`--base <commit>`), as [The tree](#the-tree) says.
   The Job downloads Go and Bun as that tree pins them ([The toolchain](#the-toolchain)), builds what the harness reads, runs the spec, and writes its report directory as one tarball, `<prefix>/<run>/report.tgz` under `--out`, with the pod's own credential ([What the Job runs](#what-the-job-runs));
   the script reads it back from there with its own credential, since the worker deletes the Job's pods seconds after the Job ends, prints each row's errors and attachments, one `PASS` or `FAIL` line for each row and `PLAYWRIGHT EXIT STATUS: <n>`, and exits with Playwright's exit status, 0 only when every row passed ([What it prints](#what-it-prints)).
-  Needs a pod whose credential may create a Job on the cluster that takes it (`kubectl -n <namespace> auth can-i create jobs` answers `yes`, with `--kubeconfig` where that cluster is not the pod's own), `kubectl`, `curl`, `jq` and `tar`, a Cloud Storage prefix both the Job's pod and this pod may write and read (`--out`), the browser CI image by digest (`--image`, the digest the `alone` job of `.github/workflows/dispatch-browser.yaml` runs), and the deployment's namespace, compute class, storage class, labels and annotations (`--namespace`, `--node-selector`, `--storage-class`, `--label`, `--annotation`), whose values are in that deployment's own declaration and in no file of this repository.
+  Needs a pod whose credential may create and delete a Job on the cluster that takes it (`kubectl -n <namespace> auth can-i create jobs` and `auth can-i delete jobs` answer `yes`, with `--kubeconfig` where that cluster is not the pod's own), `kubectl`, `curl`, `jq` and `tar`, a Cloud Storage prefix both the Job's pod and this pod may write and read (`--out`), the browser CI image by digest (`--image`, the digest the `alone` job of `.github/workflows/dispatch-browser.yaml` runs), and the deployment's namespace, compute class, storage class, labels and annotations (`--namespace`, `--node-selector`, `--storage-class`, `--label`, `--annotation`), whose values are in that deployment's own declaration and in no file of this repository.
   `--dry-run` renders the manifest, validates it with `kubectl` (a server dry run where this pod may create a Job, which prints the Job's `spec.managedBy`, `kueue.x-k8s.io/multikueue` on a MultiKueue manager; else `kubectl`'s own schema, and not at all where `kubectl` reaches no cluster), prints it, creates nothing, and exits.
   Legion pod only
 
@@ -65,7 +65,7 @@ A step that failed before Playwright ran is in `run.txt` as `stopped=<stage>`, a
 Only a failed upload exits non-zero; the Job then starts again from the beginning, as it does after a pod lost with its machine (`backoffLimit: 2`).
 
 The pod runs as uid and gid 1001, the image's `pwuser`, since `initdb` refuses root and a uid with no passwd entry, with 4 CPU requested and 12 allowed, 12Gi of memory, a 19Gi ephemeral disk of `--storage-class`, and a 1Gi `/dev/shm` in memory, since CI runs the image with `--ipc=host`.
-On 2026-12-11 a spec of ten rows ran in seven minutes from the Job's start to its end, five of them before Playwright started, and used 5.2G of the disk.
+A spec of ten rows takes about seven minutes from the Job's start to its end, five of them before Playwright starts, and uses about 5.2G of the disk.
 
 ## What it prints
 
@@ -74,8 +74,10 @@ A Job that a MultiKueue manager holds in its queue is suspended and has not fail
 once it has started, it ends within its deadline of 5400 s, which the wait gives 900 s more to be recorded.
 The script then reads the report with its own credential and prints its object with its generation, `run.txt`, `rows.txt`, one line for each row of the JSON report and Playwright's exit status.
 It takes everything but the HTML report and the test results out of the tarball, since it reads neither; both stay in the object.
+The tarball comes from a pod that runs the code of `--commit`, which may be anyone's, and the script reads `run.txt`, `job.log` and `rows.txt` through their names, so a symbolic link in the tarball could make it print a file of this pod.
+It therefore reads nothing of a tarball that holds anything but files and directories: it prints the names of those entries, and none of their contents, and exits 2.
 A row passed where Playwright's outcome for it is `expected`.
-For the report of a negative-control run of 2026-12-11 the lines read:
+For the report of a negative-control run the lines read:
 
 ```text
 FAIL [chromium] autolink-backslash.e2e.ts:212 paragraph https://x.y/a\: getMarkdown() reads back as the link and saves byte for byte (outcome unexpected, last result failed)
@@ -89,12 +91,13 @@ PLAYWRIGHT EXIT STATUS: 1
 | --- | --- |
 | 0 | Playwright exited 0 and every row of its report passed. |
 | 1 | Playwright exited 1 with a row in its report, or it exited 0 with a row that did not pass (a skipped one). |
-| 2 | The harness could not run, and nothing is proved: a usage error, a missing input, no Kubernetes credential or a namespace that refuses the Job, a report that could not be read, a Job that stopped before Playwright ran, whose last 100 lines of log it prints, or a report that holds no row, whatever Playwright exited with, such as a spec the `chromium` project ignores (a `*.stub.e2e.ts`) or one that fails to load. |
+| 2 | The harness could not run, and nothing is proved: a usage error, a missing input, no Kubernetes credential or one that may not delete the Job, a namespace that refuses the Job, a report that could not be read or that holds anything but files and directories, a Job that stopped before Playwright ran, whose last 100 lines of log it prints, or a report that holds no row, whatever Playwright exited with, such as a spec the `chromium` project ignores (a `*.stub.e2e.ts`) or one that fails to load. |
 | 3 | The Job reached no report inside its deadline, and nothing is proved. |
 | other | Playwright's own exit status, passed on. |
 
 The `PLAYWRIGHT EXIT STATUS` line tells Playwright's own status apart from the script's.
 On every exit the script deletes the Job, by its name, or by its label `dispatch-spec-run=<run>` where it never read the create's answer.
+A delete that fails turns a run that passed into exit 2, so the script creates no Job where `kubectl -n <namespace> auth can-i delete jobs` does not answer `yes`, and exits 2 at once.
 
 ## The command
 

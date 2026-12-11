@@ -79,12 +79,12 @@
 #                                   validation where kubectl reaches no cluster), print it, create
 #                                   nothing, and exit.
 #
-# Needs: a pod whose Kubernetes credential may create a Job on the cluster that takes it (`kubectl
-# -n <namespace> auth can-i create jobs` answers yes, with --kubeconfig where that cluster is not
-# the pod's own), kubectl, curl, jq and tar, and a Cloud Storage prefix that pod and the Job's pod
-# may both write and read with their own credentials. It starts one Job and nothing of its own; on
-# 2026-12-11 a spec of ten rows ran in seven minutes from the Job's start to its end, five of them
-# before Playwright started.
+# Needs: a pod whose Kubernetes credential may create and delete a Job on the cluster that takes it
+# (`kubectl -n <namespace> auth can-i create jobs` and `auth can-i delete jobs` answer yes, with
+# --kubeconfig where that cluster is not the pod's own), kubectl, curl, jq and tar, and a Cloud
+# Storage prefix that pod and the Job's pod may both write and read with their own credentials. It
+# starts one Job and nothing of its own; a spec of ten rows takes about seven minutes from the
+# Job's start to its end, five of them before Playwright starts.
 #
 # Fixed here: gVisor; uid and gid 1001, the browser image's pwuser, since initdb refuses root and a
 # uid with no passwd entry, with fsGroup 1001 so that user may write the disk, runAsNonRoot, no
@@ -100,8 +100,9 @@
 #   1      a row did not pass: Playwright exited 1 with a row in its report, or it exited 0 with a
 #          row that did not pass (a skipped one).
 #   2      the harness could not run: a usage error, a missing input, no Kubernetes credential or
-#          a namespace that refuses the Job, a report that could not be read, a Job that stopped
-#          before Playwright ran, whose report then holds its log, or a report that holds no row,
+#          one that may not delete the Job, a namespace that refuses the Job, a report that could
+#          not be read or that holds anything but files and directories, a Job that stopped before
+#          Playwright ran, whose report then holds its log, or a report that holds no row,
 #          whatever Playwright exited with. Nothing is proved.
 #   3      the Job reached no report inside its deadline. Nothing is proved.
 #   other  Playwright's own exit status, passed on.
@@ -131,7 +132,7 @@ cpu_request=4            # the least a workload's largest container may request
 cpu_limit=12             # what the cold Go, Bun and Vite builds may burst to
 memory=12Gi
 ephemeral_storage=2Gi    # the container's log and writable layer: everything else is on the disk
-disk=19Gi                # the tree, the caches and the report; a run used 5.2G of it on 2026-12-11
+disk=19Gi                # the tree, the caches and the report; a run uses about 5.2G of it
 shm=1Gi                  # Chromium's shared memory, more than the runtime's 64Mi /dev/shm
 
 image=""
@@ -273,16 +274,20 @@ case "/$out_prefix/" in
 esac
 
 # The compute class, as the YAML lines a nodeSelector takes. Each pair is checked rather than
-# pasted, so a mistyped input is a refusal here and not a Job the scheduler never places.
+# pasted, so a mistyped input is a refusal here and not a Job the scheduler never places. A key
+# given twice is refused, as a label's is: which of the two the manifest kept would be a guess.
 qualified='^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$'
 label_value='^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$'
 [ -n "$node_selector" ] || refuse "no --node-selector: the namespace's admission requires the deployment's compute class"
 selector_yaml=""
+declare -A seen=()
 IFS=, read -r -a selector_pairs <<< "$node_selector"
 for pair in "${selector_pairs[@]}"; do
   [[ $pair == *=* ]] || refuse "the node selector entry $pair is no key=value pair"
   [[ ${pair%%=*} =~ $qualified ]] || refuse "the node selector key ${pair%%=*} is no label key"
   [[ ${pair#*=} =~ $label_value ]] || refuse "the node selector value ${pair#*=} is no label value"
+  [ -z "${seen["selector:${pair%%=*}"]:-}" ] || refuse "the node selector key ${pair%%=*} is given twice"
+  seen["selector:${pair%%=*}"]=1
   selector_yaml+="        ${pair%%=*}: $(yaml_quote "${pair#*=}")"$'\n'
 done
 [ -n "$selector_yaml" ] || refuse "the node selector named no pair"
@@ -301,7 +306,6 @@ map_yaml() { # map_yaml <indent> <field> [<key=value>…]: one map field's YAML,
     printf '%s  %s: %s\n' "$indent" "${pair%%=*}" "$(yaml_quote "${pair#*=}")"
   done
 }
-declare -A seen=()
 for pair in "${labels[@]}"; do
   [[ $pair == *=* ]] || refuse "the label $pair is no key=value pair"
   key=${pair%%=*}
@@ -657,6 +661,15 @@ echo "storage class: $storage_class"
 echo "selector:"
 printf '%s' "$selector_yaml"
 
+# The tools a run that creates a Job calls, checked before the scratch directory exists, so a
+# refusal leaves no empty directory under $TMPDIR, which other processes share. A dry run calls
+# none of them but kubectl, and without kubectl it prints the manifest unvalidated.
+if [ "$dry_run" -eq 0 ]; then
+  for tool in kubectl curl jq tar; do
+    command -v "$tool" > /dev/null 2>&1 || refuse "no $tool on PATH"
+  done
+fi
+
 work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-spec-job.XXXXXX")
 # Outside the checkout on purpose: a workspace is a jj working copy of this public repository, so
 # a manifest written there would be snapshotted into the role's own commit.
@@ -707,10 +720,6 @@ if [ "$dry_run" -eq 1 ]; then
   exit 0
 fi
 
-for tool in kubectl curl jq tar; do
-  command -v "$tool" > /dev/null 2>&1 || refuse "no $tool on PATH"
-done
-
 workload=""
 run=""
 
@@ -744,14 +753,21 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-# The gate: this run creates a Job, and reads nothing else of the cluster but that Job.
+# The gate: this run creates a Job, and reads nothing else of the cluster but that Job. The
+# clean-up deletes that Job on every exit, and a delete that fails turns a run that passed into
+# exit 2, so a pod that may not delete a Job creates none.
 echo
 echo "== what this pod may do in $namespace"
 can_create=$(kubectl -n "$namespace" auth can-i create jobs 2>&1 || true)
+can_delete=$(kubectl -n "$namespace" auth can-i delete jobs 2>&1 || true)
 echo "create jobs:   $can_create"
-echo "delete jobs:   $(kubectl -n "$namespace" auth can-i delete jobs 2>&1 || true)"
+echo "delete jobs:   $can_delete"
 if [ "$can_create" != yes ]; then
   echo "dispatch-spec-job: this pod may not create a Job in $namespace, so nothing runs" >&2
+  exit 2
+fi
+if [ "$can_delete" != yes ]; then
+  echo "dispatch-spec-job: this pod may not delete a Job in $namespace, so the clean-up could not delete the Job this run would create, and nothing runs" >&2
   exit 2
 fi
 
@@ -821,9 +837,25 @@ echo "== the Job's report"
 report=$work/report
 mkdir "$report"
 # Only what this script reads: the HTML report and the test results stay in the object.
-if ! gcs_get "$report_object" "$work/report.tgz" media ||
-  ! tar --exclude=./playwright-report --exclude=./test-results -xzf "$work/report.tgz" -C "$report" ||
-  [ ! -s "$report/run.txt" ]; then
+extracted=0
+if gcs_get "$report_object" "$work/report.tgz" media &&
+  tar --exclude=./playwright-report --exclude=./test-results -xzf "$work/report.tgz" -C "$report"; then
+  extracted=1
+fi
+# The tarball comes from a pod that runs the code of --commit, which may be anyone's, and tar keeps
+# a symbolic link member as a link. Everything below reads the report through its names, so a link
+# there could make this script print a file of this pod: a report that holds anything but files and
+# directories is refused before any of it is read, and only the names of those entries are printed.
+entries=$(find "$report" -mindepth 1 ! -type f ! -type d) || {
+  echo "the report gs://$out_bucket/$report_object could not be listed, so none of it is read"
+  exit 2
+}
+if [ -n "$entries" ]; then
+  echo "the report gs://$out_bucket/$report_object holds entries that are neither a file nor a directory, so none of it is read:"
+  printf '%s\n' "$entries"
+  exit 2
+fi
+if [ "$extracted" -eq 0 ] || [ ! -s "$report/run.txt" ]; then
   echo "the report gs://$out_bucket/$report_object could not be read"
   case " $conditions " in
     *" Failed:DeadlineExceeded "*) exit 3 ;;
