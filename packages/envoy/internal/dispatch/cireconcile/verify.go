@@ -67,13 +67,13 @@ const (
 	// once the request is gone.
 	verifyForget = time.Hour
 
-	// settledSuiteQuiet is how long the verify loop still holds its answer after the newest change
+	// actionsSuiteQuiet is how long the verify loop still holds its answer after the newest change
 	// of a GitHub Actions check suite that has not completed and whose runs on the head all have
 	// (judgeSuites). It covers the moment between one job's end and GitHub's creation of the jobs
 	// that depend on it: such creations were measured at most 11 seconds after the latest earlier
 	// job's end, and 2 minutes is ten times that. GitHub can leave such a suite in_progress after
 	// its last run completed, so a suite whose runs stay quiet this long is answered past.
-	settledSuiteQuiet = 2 * time.Minute
+	actionsSuiteQuiet = 2 * time.Minute
 
 	// githubActionsSlug is the GitHub Actions App's slug, as a check suite's app names it.
 	githubActionsSlug = "github-actions"
@@ -124,9 +124,10 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // answer counts, an empty one included. A status listing GitHub refuses costs the answer the
 // head's statuses alone. A head with another App's check suite that has not completed and has
 // runs in it is written but not answered; a GitHub Actions suite that has not completed holds the
-// answer only while one of its runs on the head has not, for settledSuiteQuiet after its newest
-// change, and while a read finds a run in it that the read before did not (judgeSuites). An
-// answered request is deleted only where the key still holds it at V0
+// answer only while one of its runs on the head has not, for actionsSuiteQuiet after its newest
+// change (the latest of its updated_at and its runs' completed_at) or while one of those times
+// does not parse, and while a read finds a run in it that the read before did not
+// (judgeSuites). An answered request is deleted only where the key still holds it at V0
 // (cistore.Writer.DoneVerifying), so a newer request written meanwhile stays for the next pass.
 //
 // A read request (cistore's read requests): the listener holds the head on a run or a suite that
@@ -339,13 +340,10 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	judged := judgeSuites(answer.suites, answer.runs, failed.suiteRuns, now)
 	failed.suiteRuns = judged.runs
 	if judged.held != "" {
-		// GitHub may still be filling the head: another App's suite with runs in it has not
-		// completed, or a GitHub Actions suite has a run that has not, changed within
-		// settledSuiteQuiet -- as a workflow does between one job's end and its dependants' runs,
-		// which GitHub creates a moment later -- or gained a run since the last read. The runs
-		// read are written, and no answer is, so the head is not announced on runs GitHub is about
-		// to add to. This is no failure of the read; the head is read again at judged.readAgain,
-		// or at once when its request is written again.
+		// GitHub may still be filling the head (judgeSuites). The runs read are written, and no
+		// answer is, so the head is not announced on runs GitHub is about to add to. This is no
+		// failure of the read; the head is read again at judged.readAgain, or at once when its
+		// request is written again.
 		failed.episode, failed.revision, failed.at = request.Episode, request.Revision, now
 		failed.failures = 0
 		failed.retryAt = judged.readAgain
@@ -540,23 +538,27 @@ type passedSuite struct {
 // and has runs holds, since no read shows that such an App has finished creating its checks.
 //
 // A GitHub Actions suite (githubActionsSlug) that has not completed holds while one of its runs on
-// the head has not completed, and for settledSuiteQuiet after its newest change (suiteNewest). Past
+// the head has not completed, and for actionsSuiteQuiet after its newest change (suiteNewest). Past
 // that it holds only where seen, the run ids the head's last whole read found in the suite, lacks
 // one of this read's: GitHub added a run since. Otherwise the answer goes past it (passed). Every
-// suite is judged, so runs holds the run ids of every such suite, whichever suite holds.
+// suite is judged, so runs holds the run ids of every such suite, whichever suite holds. Two rare
+// cases hold too: a GitHub Actions suite whose updated_at, or the completed_at of one of whose
+// runs, does not parse, and a suite GitHub lists with no id, which holds as before.
 //
-// A held head is read again after verifyRetry, or where every hold is a quiet one, at the latest
-// end of them where that comes first. Suite and run ids are decimal strings
-// (contracts.GithubPRNumber); a run that names no suite belongs to none.
+// A held head is read again at the latest end of its holds, a quiet hold's end or verifyRetry
+// after now for any other, and never later than verifyRetry after now. Suite and run ids are
+// decimal strings (contracts.GithubPRNumber); a run that names no suite belongs to none.
 func judgeSuites(suites, runs []object, seen map[string][]string, now time.Time) suiteJudgement {
 	var judged suiteJudgement
-	// quietEnd is the latest end of a quiet hold, and otherHold says a hold of another kind holds.
-	var quietEnd time.Time
-	otherHold := false
-	hold := func(suite, reason string) {
-		otherHold = true
+	retry := now.Add(verifyRetry)
+	// latest is the latest end of the holds met: a quiet hold's end, and retry for any other.
+	var latest time.Time
+	hold := func(suite, reason string, until time.Time) {
 		if judged.held == "" {
 			judged.held, judged.reason = suite, reason
+		}
+		if until.After(latest) {
+			latest = until
 		}
 	}
 	var bySuite map[string][]object
@@ -573,10 +575,10 @@ func judgeSuites(suites, runs []object, seen map[string][]string, now time.Time)
 		switch {
 		case id == "":
 			// GitHub gives every suite an id: one with none is matched with no run, and holds.
-			hold("unknown", "the suite has no id")
+			hold("unknown", "the suite has no id", retry)
 			continue
 		case slug != githubActionsSlug:
-			hold(id, "another App's suite has not completed")
+			hold(id, "another App's suite has not completed", retry)
 			continue
 		}
 		if bySuite == nil {
@@ -593,34 +595,27 @@ func judgeSuites(suites, runs []object, seen map[string][]string, now time.Time)
 		}
 		remember(&judged.runs, id, ids)
 		if unfinished {
-			hold(id, "a run of the suite has not completed")
+			hold(id, "a run of the suite has not completed", retry)
 			continue
 		}
 		newest, ok := suiteNewest(raw, suiteRuns)
 		if !ok {
-			hold(id, "a time of the suite does not parse")
+			hold(id, "a time of the suite does not parse", retry)
 			continue
 		}
-		if end := newest.Add(settledSuiteQuiet); now.Before(end) {
-			if judged.held == "" {
-				judged.held, judged.reason = id, "the suite changed within the quiet time"
-			}
-			if end.After(quietEnd) {
-				quietEnd = end
-			}
+		if end := newest.Add(actionsSuiteQuiet); now.Before(end) {
+			hold(id, "the suite changed within the quiet time", end)
 			continue
 		}
 		if prior, ok := seen[id]; ok && slices.ContainsFunc(ids, func(run string) bool { return !slices.Contains(prior, run) }) {
-			hold(id, "GitHub added a run to the suite since the last read")
+			hold(id, "GitHub added a run to the suite since the last read", retry)
 			continue
 		}
 		judged.passed = append(judged.passed, passedSuite{id: id, newest: newest})
 	}
-	if judged.held != "" {
-		judged.readAgain = now.Add(verifyRetry)
-		if !otherHold && quietEnd.Before(judged.readAgain) {
-			judged.readAgain = quietEnd
-		}
+	judged.readAgain = latest
+	if retry.Before(latest) {
+		judged.readAgain = retry
 	}
 	return judged
 }

@@ -311,6 +311,9 @@ func TestAFailedWriteOfTheReadLeavesNoAnswerUntilALaterOneLands(t *testing.T) {
 // verifyGaveUp is the verify loop's ERROR line when it gives an episode up (permanentVerifyFailure).
 const verifyGaveUp = "ci verify gave up an episode: no later read of the head mends its failure"
 
+// verifyHeld is the verify loop's INFO line when it holds its answer on a check suite (judgeSuites).
+const verifyHeld = "ci verify held its answer: GitHub still runs a check suite of the head"
+
 // A GitHub that fails every read of a head for longer than ten minutes, the point at which the
 // verify loop once gave the episode up, does not end it: each failed answer is read again after a
 // wait that doubles from verifyRetry up to verifyRetryMax, so the head is read 0, 1, 3, 7, 15 and
@@ -535,7 +538,7 @@ func TestAVerifyReadHoldsItsAnswerWhileGitHubStillRunsASuiteOfTheHead(t *testing
 	if state, _, _ := h.record(); state.VerifiedRev != 0 {
 		t.Fatalf("the record's VerifiedRev is %d while GitHub runs a suite of the head, want 0", state.VerifiedRev)
 	}
-	if !h.logged("ci verify held its answer: GitHub still runs a check suite of the head") {
+	if !h.logged(verifyHeld) {
 		t.Fatal("the verify read logged no held answer")
 	}
 
@@ -554,7 +557,7 @@ func TestAVerifyReadHoldsItsAnswerWhileGitHubStillRunsASuiteOfTheHead(t *testing
 
 // A GitHub Actions check suite GitHub leaves in_progress after every run of it on the head
 // completed holds the verify answer only until those runs are quiet: once 2 minutes
-// (settledSuiteQuiet) have passed since its newest change -- the latest of its updated_at and its
+// (actionsSuiteQuiet) have passed since its newest change -- the latest of its updated_at and its
 // runs' completed_at -- a read that finds no run of it unfinished and none added since the read
 // before answers, and logs the suite and its newest change on one INFO line. A run completed, or
 // the suite updated, within the quiet time holds the answer until a read after the quiet end; so
@@ -563,7 +566,6 @@ func TestAVerifyReadHoldsItsAnswerWhileGitHubStillRunsASuiteOfTheHead(t *testing
 func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQuiet(t *testing.T) {
 	t.Parallel()
 	const (
-		heldLine     = "ci verify held its answer: GitHub still runs a check suite of the head"
 		answeredPast = "ci verify answered past an open GitHub Actions suite whose runs all completed"
 		// stuck is a GitHub Actions suite GitHub left in_progress after its one run completed, and
 		// stuckID is its id as a line names it.
@@ -617,7 +619,7 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 		if past := h.lines(answeredPast); len(past) != 0 {
 			t.Fatalf("the verify loop logged answering past a suite with no answer written: %v", past)
 		}
-		lines := h.lines(heldLine)
+		lines := h.lines(verifyHeld)
 		if len(lines) == 0 {
 			t.Fatalf("the verify read logged no held answer\n%s", h.logs.String())
 		}
@@ -659,7 +661,7 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 		h.verifyPass()
 
 		answeredPastStuck(t, h, request, completed)
-		if h.logged(heldLine) {
+		if h.logged(verifyHeld) {
 			t.Fatalf("the verify read held its answer\n%s", h.logs.String())
 		}
 	})
@@ -711,7 +713,7 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 
 		h.verifyPass()
 
-		heldBy(t, h, "129499110400", "another App's suite has not completed")
+		heldBy(t, h, fmt.Sprint(acme), "another App's suite has not completed")
 	})
 
 	t.Run("a run GitHub added to the suite since the last read holds the answer", func(t *testing.T) {
