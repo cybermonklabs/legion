@@ -20,7 +20,9 @@ body: |-
   a statement queued before it counts in no wait, and its hold starts at its grant.
   Its client-clock reference is the first write carrying the batch's opening clock statement,
   after preparation or deallocation and before later TLS records. TLS control records cannot
-  claim that reference, including with the driver's direct execution mode. Such a take
+  claim that reference, including with the driver's direct execution mode. The opening clock's
+  rewriter exposes no request context or take state to argument-inspecting tracers, whose reads
+  no longer race with server state. Such a take
   sends its statement inside a select that also answers the server's clock, which
   `pg_stat_activity` shows. A batched take whose context ends before it answers records no wait
   and no hold, and counts in `envoy_dispatch_advisory_lock_cancelled_total{lock}` instead. The

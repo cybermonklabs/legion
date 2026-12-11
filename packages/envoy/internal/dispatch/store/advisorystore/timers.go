@@ -26,7 +26,7 @@ import (
 // batch that holds a take starts with the server's clock, T0, against S, the client's clock at the
 // start of the write carrying T0's statement, and a server time T is the client time S + (T - T0).
 // The opening query's rewriter arms the connection's clock for this part, after deallocation and
-// before preparation or execution (sentPart.RewriteQuery). The frontend writer supplies S above
+// before preparation or execution (clockArm.RewriteQuery). The frontend writer supplies S above
 // TLS: the first flush after the latest frontend response read, after any preparation answers.
 // QueryExecModeExec bypasses that writer through pgconn.ExecBatch, so its first transport write
 // that can carry T0 supplies S instead: beneath Go's TLS client, the first application data record,

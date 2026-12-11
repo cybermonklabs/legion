@@ -15,7 +15,7 @@ import (
 
 // writeClock times the write that carries a batched part's opening T0. The opening query's
 // rewriter arms it for that part, after pgx has deallocated invalidated statements and before any
-// preparation round trip (sentPart.RewriteQuery). Each frontend response read arms the next
+// preparation round trip (clockArm.RewriteQuery). Each frontend response read arms the next
 // write, so preparation answers leave S at the first execution write, not the preparation write.
 //
 // The frontend writer records S above TLS. QueryExecModeExec bypasses that writer

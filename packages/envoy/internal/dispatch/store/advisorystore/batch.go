@@ -108,7 +108,7 @@ func (b *Batch) Send(ctx context.Context, sender BatchSender, batch *pgx.Batch) 
 // time T is the client time S + (T - T0) (client).
 //
 // The opening query's rewriter arms the connection's clock for this part alone, after any pgx
-// deallocation round trip (RewriteQuery). Frontend response reads separate preparation from
+// deallocation round trip (clockArm.RewriteQuery). Frontend response reads separate preparation from
 // execution. S is the first execution flush's start above TLS, or, in QueryExecModeExec, the first
 // transport write's start because pgconn.ExecBatch bypasses the frontend writer. Later writes and
 // TLS records before the part's first answer cannot move it. Neither Send nor TraceBatchStart
@@ -121,8 +121,7 @@ type sentPart struct {
 	at       time.Time
 	t0       time.Time
 	t0Read   bool
-	clock    *writeClock
-	clockID  uint64
+	arm      clockArm
 	clockArg [1]any
 }
 
@@ -137,7 +136,7 @@ func (p *sentPart) client(server time.Time) time.Time { return p.at.Add(server.S
 func (p *sentPart) queue(queued []*pgx.QueuedQuery, added int) []*pgx.QueuedQuery {
 	sent := make([]*pgx.QueuedQuery, 0, len(queued)+added)
 	extra := make([]pgx.QueuedQuery, added)
-	p.clockArg[0] = p
+	p.clockArg[0] = &p.arm
 	extra[0] = pgx.QueuedQuery{SQL: clockSQL, Arguments: p.clockArg[:], Fn: p.readT0}
 	sent = append(sent, &extra[0])
 	extra = extra[1:]
@@ -164,21 +163,28 @@ func (p *sentPart) queue(queued []*pgx.QueuedQuery, added int) []*pgx.QueuedQuer
 	return sent
 }
 
+// clockArm is the opening query's argument. Before rewriting, it reaches no part context or
+// takes, so a tracer can inspect the argument without reading their live state.
+type clockArm struct {
+	clock *writeClock
+	id    uint64
+}
+
 // RewriteQuery leaves the opening T0 statement unchanged and arms this part's write clock. pgx
 // calls a batch query's rewriter after deallocating invalidated statements, before preparation
 // and execution, even on connections without the registry's tracer.
-func (p *sentPart) RewriteQuery(_ context.Context, conn *pgx.Conn, sql string, args []any) (string, []any, error) {
-	if p.clock = writeClockOf(conn.PgConn().Conn()); p.clock != nil {
-		p.clockID = p.clock.armFor(conn)
+func (c *clockArm) RewriteQuery(_ context.Context, conn *pgx.Conn, sql string, args []any) (string, []any, error) {
+	if c.clock = writeClockOf(conn.PgConn().Conn()); c.clock != nil {
+		c.id = c.clock.armFor(conn)
 	}
 	return sql, args, nil
 }
 
 // releaseClock detaches this part's capture without retaining the part on the connection.
 func (p *sentPart) releaseClock() {
-	if p.clock != nil {
-		p.clock.owner.CompareAndSwap(p.clockID, 0)
-		p.clock = nil
+	if p.arm.clock != nil {
+		p.arm.clock.owner.CompareAndSwap(p.arm.id, 0)
+		p.arm.clock = nil
 	}
 }
 
@@ -207,8 +213,8 @@ func (p *sentPart) readT0(results pgx.BatchResults) error {
 // metrics. It supplies no fallback time.
 func (p *sentPart) readS(final net.Conn) {
 	defer p.releaseClock()
-	if p.clock != nil && writeClockOf(final) == p.clock {
-		if p.at = p.clock.firstWrite(p.clockID); !p.at.IsZero() {
+	if p.arm.clock != nil && writeClockOf(final) == p.arm.clock {
+		if p.at = p.arm.clock.firstWrite(p.arm.id); !p.at.IsZero() {
 			return
 		}
 	}
