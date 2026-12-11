@@ -1114,6 +1114,42 @@ const legionIssue = z.object({
   key: nonEmptyString.optional(),
   generation: z.number().int().nonnegative().optional(),
   phase: z.enum(LEGION_PHASES),
+  /** The phase a completion by the claim named in `GET /legion/v1/issues/{key}/record?claim=<token>`
+   * is of (entry 20261207105549 (completion-phase)): the daemon's completion rule for the role
+   * that claim is stored with, where the claim's task stands. It describes the completion and
+   * grants no right to complete it. Present only on a record whose query names a stored claim of
+   * that issue in the daemon's project; absent from every issue of the state and from a record
+   * whose query names no such claim. A caller below that entry is served the record without the
+   * key. The fourteen words are the phases the daemon stores, frozen at that entry, which is why
+   * they are listed here rather than taken from `LEGION_PHASES`. */
+  completionPhase: z
+    .enum([
+      "admitted",
+      "awaiting_person",
+      "awaiting_children",
+      "planning",
+      "implementing",
+      "testing",
+      "reviewing",
+      "step",
+      "accepting",
+      "retro",
+      "merging",
+      "verifying",
+      "done",
+      "held",
+    ])
+    .optional(),
+  /** Exactly whether servedRetroRun identifies a no-phase retro for the named stored claim
+   * (entry 20261207105549). A retained marker can remain true after a report for rated replays.
+   * Without that marker, matching the retained turn's generation/entry requires an open retro
+   * and becomes false when it closes. An unrated call after a report follows the phase/refusal
+   * route. This never overrides completionPhase or exposes the run number or report authority.
+   * It can be present without completionPhase. A POST recomputes the selection from its own
+   * snapshot, so a state change after this GET can change the outcome.
+   * False describes a valid claim serving none. Absence is not a proven false: no matching
+   * recorded issue/claim or an older reader. Global/unclaimed records omit both metadata keys. */
+  completionRetroReport: z.boolean().optional(),
   /** The role of the deployment that works the issue's running step, where the issue stands at
    * `step` or its hold took it out of `step` (the deployment roles' contract entry): no phase
    * names such a role, so the phase alone does not say who works the issue. Absent at every other
@@ -2237,11 +2273,15 @@ export const legionStateMessage = z
 
 export type LegionStateMessage = z.output<typeof legionStateMessage>;
 
-/** `api.Issue` again, as the body of `GET /legion/v1/issues/{key}/record` (contract 193): one
- * issue's record, equal field for field to the value the whole-project body holds under
- * `issues.<key>`. It is the very schema `LegionStateResponse` reads that value with, so the two
- * readers cannot drift apart. The daemon answers 404 with the code `RECORD_NOT_FOUND` for an
- * issue it records nothing of, which is the client's absent-record branch and no body at all. */
+/** `api.Issue`, the body of `GET /legion/v1/issues/{key}/record` (contract 193).
+ * An unclaimed record equals the whole-project body's `issues.<key>` value field for field.
+ * A query naming a stored claim of this issue (`?claim=<token>`) can also carry completionPhase
+ * and completionRetroReport (entry 20261207105549). The former describes the claim's phase
+ * completion. The latter is exactly servedRetroRun's descriptor: a retained marker can outlast a
+ * report, but the retained-turn fallback ends when the retro closes. Absence is not a proven
+ * false. Neither grants authority, and global issues carry neither key. Older strict callers
+ * receive neither key. Both answers use the same issue schema.
+ * An unrecorded issue returns 404 RECORD_NOT_FOUND, the client's absent-record branch. */
 export const LegionIssueRecordResponse = legionIssue;
 
 /** `api.Health`, the body of `GET /healthz` (contract 193): that the daemon is serving, and the
