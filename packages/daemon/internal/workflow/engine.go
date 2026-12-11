@@ -4191,14 +4191,8 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok && row.To != phase.Done {
 		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
 	}
-	// A step's pass is the task's implementation pass only at its last step of the type
-	// implementation (record.StepOfPlace of the retro, the step a failed attestation returns to).
-	// A step of that type before it, such as a deployment's coder before the implementer, passes
-	// with no commit and no pull request yet (api/handoff.go asks a commit of the implementer and
-	// the merger alone), so it records no head; an implementer before it, as in `implementer tester
-	// implementer`, records none here either, and the commit it reported stays on its own row, where
-	// a step between it and the last reads it (record.EarlierHead). Only a step's pass
-	// records one: a merge or a close into done, whose place is no step, rewrites neither head.
+	// Intervening attesters need each earlier implementation's reported head on its own step row,
+	// rather than the task's final implementation head.
 	if w.TaskAttestations && w.Place.Kind == record.PlaceStep && w.Wait != record.StepWaitAttestation && !returnsWork(trigger) && trigger != TriggerBackward {
 		last, implements := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
 		implemented := implements && last.Position == w.Place.Position

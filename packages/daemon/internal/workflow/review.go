@@ -2139,9 +2139,6 @@ func settlementRedecidesConflict(s TaskScope, reviewer *record.PhaseRow, pr reco
 	return classify.ConflictReadsHeadChecks(at, hold, s.walk.Line, reviewer, pr)
 }
 
-// countPass reads s's task's return counts and increments Pass for a new completion key.
-// It writes nothing: recordPass adds the backward pair where applicable before persisting once;
-// continueUnreturned persists the pass alone for a failed rerun.
 func (e *Engine) countPass(ctx context.Context, tx pgx.Tx, s TaskScope) (record.ReturnCounts, error) {
 	counts, err := e.store.ReturnCounts(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task)
 	if err != nil {

@@ -1,4 +1,4 @@
-20261209233918_plan_task_attests, of dispatch://INFRA-6539, adds `plan_tasks.attests`, the tasks that each task's block names in `attests`, empty on every task it finds, and it touches none of the six, so the block holds over it, and it writes no outbox kind check; a rollback to a release that does not hold it runs the way back in its own header after the ways back of every later release and of `20261210084029_plan_task_reruns`, and before every remaining way back, whatever its migration stamp.
+20261209233918_plan_task_attests adds `plan_tasks.attests`, the tasks that each task's block names in `attests`, empty on every task it finds, and it touches none of the six, so the block holds over it, and it writes no outbox kind check; a rollback to a release that does not hold it runs the way back in its own header after the ways back of every later release and of `20261210084029_plan_task_reruns`, and before every remaining way back, whatever its migration stamp.
 
 ## Rolling back the tasks a task attests
 
@@ -13,7 +13,7 @@ A roll forward adds the column again, empty on every task: a task whose block na
 Where such a task runs, its owner stops it with `stop_task` before that later version, because a change of `attests` is a change of more than the text of a running task.
 The block can run twice before a roll forward with no error, also after the way back of 20261117034837_issue_plans has dropped `plan_tasks`.
 
-Run the block with `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1`, using a password-free URL:
+Run the block with `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1`, using a password-free URL as [Reaching the daemon's database by hand](../kubernetes.md#reaching-the-daemons-database-by-hand) explains:
 
 ```sql
 begin;

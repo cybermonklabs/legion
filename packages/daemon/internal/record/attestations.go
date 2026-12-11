@@ -250,13 +250,6 @@ func (p *StoredPlan) BeforeImplementation(task string, position int) bool {
 	return false
 }
 
-// EarlierImplementation is the last step of the type implementation before the step at position of
-// task, and true, where the step at position stands before the task's last step of that type
-// (StepOfPlace of the retro): a step between two implementation steps, such as the tester of
-// `implementer tester implementer`. A failure of such a step of the task itself returns the task to
-// that earlier step (R24, the workflow's Walk.returnTarget), and where it runs in its place it reads
-// the head that step passed at (EarlierHead). It is false for a step after the task's last
-// implementation step, for a step with no implementation step before it, and for a task with none.
 func (p *StoredPlan) EarlierImplementation(task string, position int) (PlanStep, bool) {
 	if p == nil {
 		return PlanStep{}, false
