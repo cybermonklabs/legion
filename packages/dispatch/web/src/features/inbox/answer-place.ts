@@ -1,10 +1,11 @@
 import { moveTheBox } from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 
-/** Holds the answer form in the reading column while its thread changes above it. */
+/** Holds the answer form in the reading column while the card changes above it. */
 export function keepAnswerPlace(
   scroller: HTMLElement,
   content: HTMLElement,
+  card: HTMLElement,
   thread: HTMLElement,
   form: HTMLElement,
   spacer: HTMLElement
@@ -54,9 +55,10 @@ export function keepAnswerPlace(
   thread.addEventListener("keydown", readerAction, true);
   take();
   const changes = new MutationObserver(check);
-  changes.observe(thread, { childList: true, characterData: true, subtree: true });
+  changes.observe(card, { attributes: true, childList: true, characterData: true, subtree: true });
   const sizes = new ResizeObserver(check);
   sizes.observe(thread);
+  sizes.observe(card);
   scroller.addEventListener("scroll", take, { passive: true });
   const releaseScroll = watchTheReadersScroll((scrolled) => {
     if (scrolled) take();

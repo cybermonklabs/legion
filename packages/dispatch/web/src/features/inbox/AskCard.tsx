@@ -176,8 +176,16 @@ export function AskCard({
     const content = scroller?.firstElementChild;
     const thread = article?.querySelector<HTMLElement>("[data-ask-answer-thread]");
     const form = article?.querySelector<HTMLElement>("[data-ask-answer-form]");
-    if (!scroller || !(content instanceof HTMLElement) || !thread || !form || !answerRoom) return;
-    return keepAnswerPlace(scroller, content, thread, form, answerRoom);
+    if (
+      !article ||
+      !scroller ||
+      !(content instanceof HTMLElement) ||
+      !thread ||
+      !form ||
+      !answerRoom
+    )
+      return;
+    return keepAnswerPlace(scroller, content, article, thread, form, answerRoom);
   }, [article, answerRoom]);
   // The elements whose places say whether the card is near the screen: an open card's own, and a
   // settled card's record and thread (`settledRef` below), since a settled card draws no element of

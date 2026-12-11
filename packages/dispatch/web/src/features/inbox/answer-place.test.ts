@@ -12,20 +12,26 @@ afterEach(() => {
 
 function column(contentHeight = 1000) {
   let growth = 0;
+  let formGrowth = 0;
   let scroll = 0;
   const scroller = document.createElement("div");
   const content = document.createElement("div");
+  const card = document.createElement("article");
   const thread = document.createElement("div");
   const form = document.createElement("form");
   const spacer = document.createElement("div");
-  content.append(thread, form, spacer);
+  card.append(thread, form);
+  content.append(card, spacer);
   scroller.append(content);
   document.body.append(scroller);
   Object.defineProperty(scroller, "clientHeight", { value: 600 });
   Object.defineProperty(scroller, "clientTop", { value: 0 });
   Object.defineProperty(scroller, "scrollHeight", {
     get: () =>
-      Math.max(600, contentHeight + growth + (Number.parseFloat(spacer.style.height) || 0)),
+      Math.max(
+        600,
+        contentHeight + growth + formGrowth + (Number.parseFloat(spacer.style.height) || 0)
+      ),
   });
   Object.defineProperty(scroller, "scrollTop", {
     get: () => scroll,
@@ -36,25 +42,50 @@ function column(contentHeight = 1000) {
   scroller.getBoundingClientRect = () => ({ top: 100, bottom: 700 }) as DOMRect;
   content.getBoundingClientRect = () =>
     ({
-      bottom: 100 + contentHeight + growth + (Number.parseFloat(spacer.style.height) || 0) - scroll,
+      bottom:
+        100 +
+        contentHeight +
+        growth +
+        formGrowth +
+        (Number.parseFloat(spacer.style.height) || 0) -
+        scroll,
     }) as DOMRect;
   form.getBoundingClientRect = () =>
-    ({ top: 400 + growth - scroll, bottom: 500 + growth - scroll }) as DOMRect;
+    ({ top: 400 + growth - scroll, bottom: 500 + growth + formGrowth - scroll }) as DOMRect;
+  const observed = new Set<Element>();
   globalThis.ResizeObserver = class {
     constructor(callback: ResizeObserverCallback) {
       resized = () => callback([], this as unknown as ResizeObserver);
     }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
+    observe(element: Element) {
+      observed.add(element);
+    }
+    unobserve(element: Element) {
+      observed.delete(element);
+    }
+    disconnect() {
+      observed.clear();
+    }
   } as typeof ResizeObserver;
-  const stop = keepAnswerPlace(scroller, content, thread, form, spacer);
+  const stop = keepAnswerPlace(scroller, content, card, thread, form, spacer);
   return {
     stop,
     scroll: () => scroll,
     grow(amount: number) {
       growth += amount;
       resized?.();
+    },
+    growAboveThread(amount: number) {
+      growth += amount;
+      if (observed.has(card)) resized?.();
+    },
+    growWithAttribute(amount: number) {
+      growth += amount;
+      card.setAttribute("data-reflow", "changed");
+    },
+    growInsideForm(amount: number) {
+      formGrowth += amount;
+      if (observed.has(card)) resized?.();
     },
     nativeAnchor(amount: number, applied = amount) {
       growth += amount;
@@ -77,6 +108,39 @@ test("a reply above an answer keeps it on screen", () => {
   try {
     c.grow(80);
     expect(c.scroll()).toBe(80);
+  } finally {
+    c.stop();
+  }
+});
+
+test("a waiting line above the thread does not move the answer", () => {
+  const c = column();
+  try {
+    c.growAboveThread(22);
+    expect(c.scroll()).toBe(22);
+  } finally {
+    c.stop();
+  }
+});
+
+test("an attribute-driven change above the form keeps the answer in place", async () => {
+  const c = column();
+  try {
+    c.growWithAttribute(22);
+    const frame = Promise.withResolvers<void>();
+    requestAnimationFrame(() => frame.resolve());
+    await frame.promise;
+    expect(c.scroll()).toBe(22);
+  } finally {
+    c.stop();
+  }
+});
+
+test("the answer box growing inside its form does not move the reader", () => {
+  const c = column();
+  try {
+    c.growInsideForm(80);
+    expect(c.scroll()).toBe(0);
   } finally {
     c.stop();
   }
