@@ -1,0 +1,339 @@
+//go:build hotreadsprocess && multiprocess
+
+package main
+
+// This observer forwards authenticated PostgreSQL connections. Gates stop a Bind
+// before PostgreSQL fixes its portal snapshot, not after the command reports its
+// final result. Only statement fingerprints, classes, PIDs and SQLSTATEs survive.
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgproto3"
+)
+
+type membershipStatement struct {
+	Class     string    `json:"class"`
+	SHA256    string    `json:"sha256"`
+	PID       uint32    `json:"backend_pid"`
+	At        time.Time `json:"at"`
+	Isolation string    `json:"isolation,omitempty"`
+	ReadOnly  bool      `json:"read_only,omitempty"`
+	Cursor    string    `json:"cursor,omitempty"`
+	SQLState  string    `json:"sqlstate,omitempty"`
+}
+
+type membershipGate struct {
+	class     string
+	remaining int
+	entered   chan membershipStatement
+	release   chan struct{}
+	once      sync.Once
+}
+
+func (g *membershipGate) open() { g.once.Do(func() { close(g.release) }) }
+
+type membershipProxy struct {
+	listener   net.Listener
+	upstream   string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	mu         sync.Mutex
+	gates      []*membershipGate
+	statements []membershipStatement
+	sockets    map[net.Conn]bool
+	wg         sync.WaitGroup
+}
+
+func membershipDatabaseProxy(t *testing.T, dsn string) *membershipProxy {
+	t.Helper()
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("invalid disposable database URL")
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	p := &membershipProxy{listener: listener, upstream: parsed.Host, ctx: ctx, cancel: cancel, sockets: map[net.Conn]bool{}}
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			p.mu.Lock()
+			p.sockets[client] = true
+			p.mu.Unlock()
+			p.wg.Add(1)
+			go p.serve(client)
+		}
+	}()
+	t.Cleanup(p.close)
+	return p
+}
+func (p *membershipProxy) url(t *testing.T, dsn string) string {
+	t.Helper()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("invalid disposable URL")
+	}
+	u.Host = p.listener.Addr().String()
+	q := u.Query()
+	q.Set("sslmode", "disable")
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+func (p *membershipProxy) close() {
+	p.cancel()
+	_ = p.listener.Close()
+	p.mu.Lock()
+	for c := range p.sockets {
+		_ = c.Close()
+	}
+	p.mu.Unlock()
+	p.wg.Wait()
+}
+func (p *membershipProxy) arm(class string, n int) *membershipGate {
+	g := &membershipGate{class: class, remaining: n, entered: make(chan membershipStatement, 1), release: make(chan struct{})}
+	p.mu.Lock()
+	p.gates = append(p.gates, g)
+	p.mu.Unlock()
+	return g
+}
+func (p *membershipProxy) snapshot() []membershipStatement {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]membershipStatement(nil), p.statements...)
+}
+func (p *membershipProxy) statement(sql string, pid uint32, cursor, iso string, ro bool) bool {
+	s := membershipStatement{Class: membershipClass(sql), SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(sql))), PID: pid, At: time.Now().UTC(), Isolation: iso, ReadOnly: ro, Cursor: cursor}
+	p.mu.Lock()
+	p.statements = append(p.statements, s)
+	var gate *membershipGate
+	for _, g := range p.gates {
+		if g.class == s.Class && g.remaining > 0 {
+			g.remaining--
+			if g.remaining == 0 {
+				gate = g
+				break
+			}
+		}
+	}
+	p.mu.Unlock()
+	if gate == nil {
+		return true
+	}
+	gate.entered <- s
+	select {
+	case <-gate.release:
+		return true
+	case <-p.ctx.Done():
+		return false
+	}
+}
+func membershipClass(sql string) string {
+	q := strings.ToLower(strings.Join(strings.Fields(sql), " "))
+	switch {
+	case strings.Contains(q, "with page as materialized") && strings.Contains(q, "from pending_memberships where record_id>"):
+		return "reconcile_anchors"
+	case strings.Contains(q, "with page as materialized") && strings.Contains(q, "from credential_requests where id>"):
+		return "reconcile_sources"
+	case strings.Contains(q, "select id from credential_requests where id>"):
+		return "seed_select"
+	case strings.Contains(q, "insert into pending_memberships(record_id,approver,created_at)") && strings.Contains(q, "select id,approver,created_at"):
+		return "seed_insert"
+	case strings.Contains(q, "set seed_cursor="):
+		return "seed_checkpoint"
+	case strings.Contains(q, "select record_id from pending_memberships where not computed"):
+		return "backfill_select"
+	case strings.Contains(q, "update pending_memberships a set stored_pending=d.stored_pending"):
+		return "backfill_update"
+	case strings.Contains(q, "backfilled_rows=backfilled_rows+"):
+		return "backfill_checkpoint"
+	case strings.Contains(q, "lock table credential_requests,requests,"):
+		return "cutover_lock"
+	case strings.Contains(q, "lock table credential_requests in share row exclusive mode"):
+		return "seed_lock"
+	case strings.Contains(q, "select pending_membership_install_seed()"):
+		return "seed_install"
+	case strings.Contains(q, "select pending_membership_install_tracking()"):
+		return "tracking_install"
+	case strings.Contains(q, "ready=true,completed_at="):
+		return "ready_commit"
+	case strings.Contains(q, "with pending_generation as materialized"):
+		return "page_selection"
+	case strings.Contains(q, "from pending_memberships"):
+		return "anchor_read"
+	case strings.Contains(q, "insert into broker_schema_migrations"):
+		return "migration_record"
+	case strings.Contains(q, "create index concurrently"):
+		return "concurrent_index"
+	case strings.Contains(q, "pg_advisory_unlock"):
+		return "runner_unlock"
+	case strings.HasPrefix(q, "begin"):
+		return "begin"
+	case q == "commit":
+		return "commit"
+	case q == "rollback":
+		return "rollback"
+	default:
+		return "other"
+	}
+}
+
+// Wire frames are bounded as PostgreSQL's int32 framing is. Raw SQL and Bind
+// values stay private in memory; only an immutable-id reconciliation cursor is
+// copied into evidence. Authentication and CancelRequest packets pass unchanged.
+func membershipFrame(r io.Reader) (byte, []byte, []byte, error) {
+	var header [5]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
+		return 0, nil, nil, err
+	}
+	n := int(binary.BigEndian.Uint32(header[1:]))
+	if n < 4 || n > 64<<20 {
+		return 0, nil, nil, fmt.Errorf("invalid PostgreSQL frame length")
+	}
+	raw := make([]byte, n+1)
+	copy(raw, header[:])
+	_, err := io.ReadFull(r, raw[5:])
+	return header[0], raw[5:], raw, err
+}
+func (p *membershipProxy) serve(client net.Conn) {
+	defer p.wg.Done()
+	defer client.Close()
+	defer func() { p.mu.Lock(); delete(p.sockets, client); p.mu.Unlock() }()
+	input := bufio.NewReader(client)
+	var startup []byte
+	for {
+		var h [8]byte
+		if _, err := io.ReadFull(input, h[:]); err != nil {
+			return
+		}
+		n := int(binary.BigEndian.Uint32(h[:4]))
+		if n < 8 || n > 10000 {
+			return
+		}
+		code := binary.BigEndian.Uint32(h[4:])
+		if code == 80877103 || code == 80877104 {
+			if _, err := client.Write([]byte{'N'}); err != nil {
+				return
+			}
+			continue
+		}
+		startup = make([]byte, n)
+		copy(startup, h[:])
+		if _, err := io.ReadFull(input, startup[8:]); err != nil {
+			return
+		}
+		break
+	}
+	server, err := net.Dial("tcp", p.upstream)
+	if err != nil {
+		return
+	}
+	defer server.Close()
+	p.mu.Lock()
+	p.sockets[server] = true
+	p.mu.Unlock()
+	defer func() { p.mu.Lock(); delete(p.sockets, server); p.mu.Unlock() }()
+	if _, err := server.Write(startup); err != nil {
+		return
+	}
+	var stateMu sync.Mutex
+	var pid uint32
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer client.Close()
+		for {
+			kind, payload, raw, err := membershipFrame(server)
+			if err != nil {
+				return
+			}
+			if kind == 'K' && len(payload) == 8 {
+				stateMu.Lock()
+				pid = binary.BigEndian.Uint32(payload)
+				stateMu.Unlock()
+			}
+			if kind == 'E' {
+				var e pgproto3.ErrorResponse
+				if e.Decode(payload) == nil {
+					p.mu.Lock()
+					p.statements = append(p.statements, membershipStatement{Class: "error", PID: pid, At: time.Now().UTC(), SQLState: e.Code})
+					p.mu.Unlock()
+				}
+			}
+			if _, err = client.Write(raw); err != nil {
+				return
+			}
+		}
+	}()
+	defer func() { _ = server.Close(); _ = client.Close(); <-done }()
+	prepared := map[string]string{}
+	iso := ""
+	ro := false
+	for {
+		kind, payload, raw, err := membershipFrame(input)
+		if err != nil {
+			return
+		}
+		sql, cursor := "", ""
+		switch kind {
+		case 'P':
+			var m pgproto3.Parse
+			if m.Decode(payload) != nil {
+				return
+			}
+			prepared[m.Name] = m.Query
+		case 'B':
+			var m pgproto3.Bind
+			if m.Decode(payload) != nil {
+				return
+			}
+			sql = prepared[m.PreparedStatement]
+			class := membershipClass(sql)
+			if (class == "reconcile_anchors" || class == "reconcile_sources") && len(m.Parameters) > 0 {
+				cursor = string(m.Parameters[0])
+			}
+		case 'Q':
+			var m pgproto3.Query
+			if m.Decode(payload) != nil {
+				return
+			}
+			sql = m.String
+		}
+		if sql != "" {
+			low := strings.ToLower(sql)
+			if strings.HasPrefix(low, "begin") {
+				iso = "read committed"
+				if strings.Contains(low, "repeatable read") {
+					iso = "repeatable read"
+				}
+				ro = strings.Contains(low, "read only")
+			}
+			stateMu.Lock()
+			backend := pid
+			stateMu.Unlock()
+			if !p.statement(sql, backend, cursor, iso, ro) {
+				return
+			}
+		}
+		if _, err := server.Write(raw); err != nil {
+			return
+		}
+	}
+}
