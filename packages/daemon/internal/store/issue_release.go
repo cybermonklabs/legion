@@ -349,13 +349,20 @@ var overtakenClaimsQuery = builtSQL(`select exists (
 
 // claimWorkedSince is the one SQL condition, over a claims row, that its claim went on working
 // after the moment the SQL expression since names: it started a turn after that moment
-// (claims.last_turn_start), or it is live in a turn now, starting, or of a launch not yet known —
-// a state the idle rule releases no pod in (workflow's idleStateReleasable). A release's mark is
-// overtaken on it (releaseOvertaken), and a left pod's close records no decline from a read a claim
-// went on working beside (Store.LeftPodTurned).
+// (claims.last_turn_start), or it is in a turn now (claimInTurn). A release's mark is overtaken on
+// it (releaseOvertaken), and a left pod's close records no decline from a read a claim went on
+// working beside (Store.LeftPodTurned).
 func claimWorkedSince(since string) string {
-	return `(last_turn_start > ` + since + ` or state not in ('ready', 'idle', 'suspended', 'failed', 'retired'))`
+	return `(last_turn_start > ` + since + ` or ` + claimInTurn + `)`
 }
+
+// claimInTurn is the one SQL condition, over a claims row, that its claim is live in a turn now,
+// starting, or of a launch not yet known: a state the idle rule releases no pod in (workflow's
+// idleStateReleasable over a live claim, IdleHoldInTurn). It reads the claim's state alone, so a
+// failed, retired or suspended claim whose last turn never recorded its end is in no turn. A
+// person's confirmation of a pod's release is refused while a claim of its issue that records a
+// process is in one (Store.ConfirmPodRelease).
+const claimInTurn = `state not in ('ready', 'idle', 'suspended', 'failed', 'retired')`
 
 // IssueReleaseStop decides what one role stop of a release may do, and is the one place the
 // release's boundary is read. The boundary is the row that stops the first role process of the

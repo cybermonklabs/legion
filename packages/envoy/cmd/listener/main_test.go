@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -82,7 +82,7 @@ func TestStartingGate_Open_PassesThrough(t *testing.T) {
 // open gate serves logs nothing.
 func TestStartingGateLogsEachRefusedRequest(t *testing.T) {
 	t.Parallel()
-	var buf bytes.Buffer
+	var buf markedLog
 	gate := newStartingGate("v1", logging.NewWithWriter("test", &buf))
 
 	rr := httptest.NewRecorder()
@@ -5084,7 +5084,7 @@ func TestRunSelfHealthMonitor_ExitsAfterThreeRebuildsThatLeaveAFault(t *testing.
 			testwait.Bubble(t, func(t testing.TB) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
-				var logs bytes.Buffer
+				var logs logtest.Buffer
 				var mu sync.Mutex
 				rebuilt := false
 				probe := func() error {
@@ -5163,7 +5163,7 @@ func TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError(t *testing.T) {
 		stuck := errors.New("durable consumer not found")
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		rebuild := func() error {
 			cancel()
 			return fmt.Errorf("rebind durable consumer: %w", context.Canceled)

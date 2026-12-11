@@ -133,7 +133,7 @@ func (k *knownLeaderReads) wrap(kv natsgo.KeyValue) natsgo.KeyValue { k.KeyValue
 
 // open opens the handle each leader read is answered through, on a connection of the row's own,
 // once the store has opened the bucket.
-func (k *knownLeaderReads) open(t *testing.T, url string) {
+func (k *knownLeaderReads) open(t *testing.T, url string) *natsgo.Conn {
 	t.Helper()
 	conn := testnats.Connect(t, url)
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -147,6 +147,7 @@ func (k *knownLeaderReads) open(t *testing.T, url string) {
 	k.mu.Lock()
 	k.leader = leader
 	k.mu.Unlock()
+	return conn
 }
 
 // arm hands each leader read of key from now on to at, and tells after how each ended.
@@ -212,11 +213,15 @@ func newAdmissionCase(t *testing.T, name string) *admissionCase {
 		sessionOptions: []session.SessionRegistryOption{session.WithSessionBucketWrap(entries.wrap)},
 		knownOptions:   []session.KnownSessionsOption{session.WithKnownSessionBucketWrap(reads.wrap)},
 	}, "$JS.API.>", "$KV.>")
-	reads.open(t, url)
+	leaderConn := reads.open(t, url)
 	bounds := newRouteBounds(c.a.deps)
 	// The production budget: a registration's own budget is the route's (registrationBudgetOr).
 	c.a.deps.registrationBudget = 0
 	a := &admissionCase{causeCase: c, role: "admission-" + name, entries: entries, reads: reads, bounds: bounds, other: c.second(t, causeRigConfig{})}
+	c.wire.follows = []causeWireConn{
+		{"the test's known-session leader-read connection", leaderConn.PublishMsg},
+		{"the admitting listener's main connection", func(mark *natsgo.Msg) error { return a.other.harness.client.Connection().PublishMsg(mark) }},
+	}
 	a.s = newCauseSession(t, "admission_"+name, "notifications.team.admission")
 	c.register(t, a.s, "the first registration", wantFullPath)
 	awaitPulled(t, c.a.consumers, []string{a.s.id})
@@ -252,7 +257,7 @@ func (a *admissionCase) heartbeat(t *testing.T, what string, want causeWant, dur
 	t.Helper()
 	run := admissionRun{bounds: a.bounds.mark(), started: a.bounds.Now()}
 	fullBefore, unchangedBefore := a.a.registrations(t)
-	_, run.from = registerOnWire(t, a.wire, a.a.met, a.s, what, want, func() *httptest.ResponseRecorder {
+	_, run.from = registerOnWire(t, a.wire, a.a.sessionConsumerRig, a.a.met, a.s, what, want, func() *httptest.ResponseRecorder {
 		call := sendAsync(a.a, http.MethodPost, "/v1/interests/subscribe", a.s.encoded(t, a.s.body))
 		if during != nil {
 			during(call)
@@ -513,7 +518,7 @@ func slowRenewal(t *testing.T, wire *causeWire, rig *causeRig, bounds *routeBoun
 	stall := stallRoleRead(t, rig.harness.registry, key)
 	started := bounds.Now()
 	budgetEnds := started.Add(listenerSendRequestBudget)
-	answer, _ := registerOnWire(t, wire, rig.met, s, what, want, func() *httptest.ResponseRecorder {
+	answer, _ := registerOnWire(t, wire, rig.sessionConsumerRig, rig.met, s, what, want, func() *httptest.ResponseRecorder {
 		call := sendAsync(rig, http.MethodPost, "/v1/interests/subscribe", s.encoded(t, s.body))
 		if closedFirst(t, "the renewal's read of the claim to be held", stall.reached, call.done) {
 			ended.Store(true)

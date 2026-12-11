@@ -116,8 +116,7 @@ func WithBucketReadTimeout(d time.Duration) ConnectOption {
 // ErrPublishDenied and the subject, `bus: NATS denied the publish to
 // "$JS.API.STREAM.INFO.KV_<bucket>": ...`, where the server's silence would otherwise read as a
 // bare timeout at the end of js's MaxWait. So a caller that opens a bucket its grant may not cover
-// - the listener's task relay, which reads a bucket only some listener users may read - names the
-// subject the grant is missing.
+// names the subject the grant is missing.
 func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string) (KeyValue, error) {
 	js = readsRefusals(conn, namedJetStream(conn, js))
 	kv, _, err := Bounded(ctx, conn, func() (nats.KeyValue, error) { return js.KeyValue(bucket) })
@@ -774,6 +773,13 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 // when it comes before the watch sees the event. The context request is handed ends with ctx and
 // at that loss.
 //
+// request is made only once client's connection can take it: a request made while nats.go
+// reconnects that connection, or while the client replaces a closed one, waits for the connection
+// within ctx (Client.ensureConnWithContext) and goes out once it is back, and a ctx that ends in
+// that wait sends nothing and answers `bus: NATS is reconnecting` with ctx's error. A request
+// nats.go refuses while it reconnects the connection, which drops between that wait and the send,
+// sent nothing, and is made again the same way (sentNothingWhileDown).
+//
 // request is waited for within ctx as Bounded waits for a call on a nil conn.
 // After its context ends, a nats.go request takes the connection lock to remove its reply entry
 // (nats.go@v1.55.0 context.go:75-79). nats.go holds that lock during a reconnect's dial and
@@ -788,19 +794,48 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 // (watchConnectionWithin): a read ctx ends first sends nothing and answers as a wait for a
 // reconnecting connection that ctx ended.
 func RequestOnConnection[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
+	for {
+		if client.Connection() != nil {
+			if err := client.ensureConnWithContext(ctx); err != nil {
+				var zero T
+				return zero, err
+			}
+		}
+		value, err := RequestOnConnectionWithoutWait(ctx, client, request)
+		if !sentNothingWhileDown(ctx, err) || client.Connection() == nil {
+			return value, err
+		}
+	}
+}
+
+// RequestOnConnectionWithoutWait makes one request under the same pre-send connection watch as
+// RequestOnConnection, without its admission wait or retry of a send nats.go refused while
+// reconnecting. A caller holding a consumer lease uses it to release that lease at the refusal or
+// loss, before waiting for a reconnect outside the lease. The request's native reconnect refusal
+// is returned unchanged; a request lost in flight keeps RequestOnConnection's loss error.
+// Watch acquisition still reads nats.go's connection lock within ctx, so this is not a guarantee
+// of immediate return while a reconnect handshake holds that lock.
+func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
+	var zero T
 	watch, read := client.watchConnectionWithin(ctx)
 	if !read {
-		var zero T
 		return zero, reconnectWaitEnded(ctx)
 	}
 	if watch.conn == nil {
 		return request(ctx)
 	}
+	if client.beforeRequestSend != nil {
+		client.beforeRequestSend()
+	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	value, _, err := Bounded(ctx, nil, func() (T, error) { return request(requestCtx) })
+	// A request nats.go refused while reconnecting sent nothing, whatever the watch has seen of
+	// the drop since. Preserve that refusal: only RequestOnConnection makes it again.
+	if sentNothingWhileDown(ctx, err) {
+		return value, err
+	}
 	if err != nil && ctx.Err() == nil && lostWithConnection(requestCtx) {
-		var zero T
 		return zero, fmt.Errorf("bus: a JetStream call: %w", ErrRequestLostWithConnection)
 	}
 	return value, err

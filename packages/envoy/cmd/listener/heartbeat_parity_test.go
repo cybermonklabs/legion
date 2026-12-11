@@ -236,6 +236,7 @@ func parityRowRoll(t *testing.T) {
 	// The second listener's client reads the stream on no period of its own within the row, so
 	// the wire's reads of the stream's info in the unchanged heartbeat's window are the heartbeat's.
 	second := c.second(t, causeRigConfig{clientOptions: append(slices.Clone(quiet), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))})
+	c.wire.syncRig(t, second.sessionConsumerRig)
 	client := c.a.harness.client
 	s := newCauseSession(t, "parity_roll", rollTopic)
 	awaitDeployedCapture(t, client, rollTopic, false)

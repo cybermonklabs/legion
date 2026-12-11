@@ -32,7 +32,7 @@ func requireOneEntryWrite(t *testing.T, writes *termBucketWrites, before [3]int6
 func TestAHeartbeatWithAMovedResumePointIsUnchanged(t *testing.T) {
 	t.Parallel()
 	c := newCauseCase(t, causeRigConfig{})
-	writes := observeTermBucketWrites(t)
+	writes := observeTermBucketWrites(t, c.a.harness.client.Conn)
 	s := newCauseSession(t, "resume", "notifications.team.resume")
 	first := c.register(t, s, "the first registration", wantFullPath)
 	if first.Delivery == nil || first.Delivery.StreamID == "" {
@@ -92,7 +92,7 @@ func TestAChangeOfAFieldOnlyTheEntryHoldsMakesOneWrite(t *testing.T) {
 // delivery.consumer is true.
 func fieldsRowConsumer(t *testing.T) {
 	c := newCauseCase(t, causeRigConfig{})
-	writes := observeTermBucketWrites(t)
+	writes := observeTermBucketWrites(t, c.a.harness.client.Conn)
 	entries := openSessionStore(t, c.url)
 	place := func(pane string) map[string]any {
 		return map[string]any{"socket": "/tmp/tmux-fields/default", "server_pid": "4242", "session_name": "fields", "window_id": "@1", "window_index": 1, "window_name": "fields", "pane_id": pane, "pane_index": 0}

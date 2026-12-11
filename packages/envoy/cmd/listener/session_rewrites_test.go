@@ -530,6 +530,7 @@ func (r *filterRewriteRow) storeNewer(t *testing.T, keep ...string) {
 	t.Helper()
 	topics := append(slices.Clone(keep), rewriteAdded)
 	newer := r.s.body.with("topics", topics)
+	r.wire.syncConsumer(t, r.writer.deps.consumers.consumers)
 	r.registerBody(t, r.s, newer, "the answering listener's registration of a newer row, under the writing listener's filter write", wantFullPath)
 	r.s.body, r.newer = newer, topics
 	r.before = r.store.entry(t, r.s.id)
@@ -540,6 +541,7 @@ func (r *filterRewriteRow) storeNewer(t *testing.T, keep ...string) {
 func (r *filterRewriteRow) awaitRewrites(t *testing.T) {
 	t.Helper()
 	r.writer.rewrites.await(testwait.Context(t))
+	r.wire.syncConsumer(t, r.writer.deps.consumers.consumers)
 }
 
 // requireRestored requires what every row requires once the writing listener's write has ended and
@@ -801,6 +803,7 @@ func rewriteRowRetry(t *testing.T) {
 	if call.recorder.Code != http.StatusOK {
 		t.Errorf("the unsubscribe was answered %d %s, want 200", call.recorder.Code, call.recorder.Body.String())
 	}
+	r.wire.syncConsumer(t, r.writer.deps.consumers.consumers)
 	r.requireRestored(t, "a rewrite whose first attempt failed")
 }
 
@@ -838,6 +841,8 @@ func rewriteRowOrderedStop(t *testing.T) {
 	if call.err != nil || call.status != http.StatusOK {
 		t.Errorf("the unsubscribe was answered %d (%v), want 200", call.status, call.err)
 	}
+	// No consumer call follows the refollow; fence it before the stop drains that connection.
+	r.wire.syncConsumer(t, r.writer.deps.consumers.consumers)
 	drained := make(chan struct{})
 	r.writer.harness.client.AddDrainHook(func(context.Context) {
 		defer close(drained)
@@ -937,6 +942,8 @@ func rewriteRowLateProducer(t *testing.T) {
 	if !updated.reachedBefore(t, "the prune's refollow to stand once its update returned", passDone) {
 		t.Fatalf("the prune's refollow of %s ended without its hold", r.s.id)
 	}
+	// The update returned before this hold. Fence it while B's consumer connection is still open.
+	r.wire.syncConsumer(t, r.writer.deps.consumers.consumers)
 	waits := make(chan struct{})
 	var waiting sync.Once
 	loops := listenerLoops{

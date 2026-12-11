@@ -26,6 +26,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
@@ -1347,17 +1348,28 @@ func (p *writerProgram) constantString(expr ast.Expr) (string, bool) {
 }
 
 // termBucketWrites observes the bucket subjects themselves, not the code's counters. Each
-// subscription has its own atomic count. A flush and a callback barrier finish delivery before a
-// snapshot: the operation's publish acknowledgements precede the observer's flush, and the
+// subscription has its own atomic count. A write's publish acknowledgement does not show that the
+// observer has the write: the server can store and acknowledge a write before it hands the
+// observer the write's copy. The server hands on what one connection sends in the order that
+// connection sent it, so a snapshot first waits for a mark published on writer, the connection
+// the rig's stores write on: the observer reads it after every write writer sent before it, as
+// takeoverWire.countAfter reads its mark. A flush and a callback barrier then finish delivery: the
 // barrier waits for the callbacks of messages the observer has read.
 type termBucketWrites struct {
-	conn   *nats.Conn
-	counts [3]atomic.Int64
+	conn, writer *nats.Conn
+	mark         string
+	marks        chan *nats.Msg
+	counts       [3]atomic.Int64
 }
 
-func observeTermBucketWrites(t *testing.T) *termBucketWrites {
+// observeTermBucketWrites counts each write of writerCheckedBuckets on the test's server; writer
+// is the connection the rig's stores send those writes on.
+func observeTermBucketWrites(t *testing.T, writer *nats.Conn) *termBucketWrites {
 	t.Helper()
-	writes := &termBucketWrites{conn: testnats.Connect(t, testnats.URL(t))}
+	writes := &termBucketWrites{conn: testnats.Connect(t, testnats.URL(t)), writer: writer, mark: "termbucketwrites.mark." + id.New(), marks: make(chan *nats.Msg, 1)}
+	if _, err := writes.conn.ChanSubscribe(writes.mark, writes.marks); err != nil {
+		t.Fatal(err)
+	}
 	for index, bucket := range writerCheckedBuckets {
 		if _, err := writes.conn.Subscribe("$KV."+bucket+".>", func(*nats.Msg) {
 			writes.counts[index].Add(1)
@@ -1365,12 +1377,21 @@ func observeTermBucketWrites(t *testing.T) *termBucketWrites {
 			t.Fatal(err)
 		}
 	}
+	// The server holds every subscription before writer publishes the first mark.
+	if err := writes.conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 	writes.snapshot(t)
 	return writes
 }
 
+// snapshot is each bucket's count of writes, every write writer sent before the call among them.
 func (w *termBucketWrites) snapshot(t *testing.T) [3]int64 {
 	t.Helper()
+	if err := w.writer.Publish(w.mark, nil); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the bucket-write observation's mark, published on the writer after the writes the snapshot counts", w.marks)
 	if err := w.conn.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -1441,7 +1462,7 @@ func newTermWeightRig(t *testing.T, owns bool) *termWeightRig {
 	if owns {
 		ownTermWeightRig(t, r)
 	}
-	r.writes = observeTermBucketWrites(t)
+	r.writes = observeTermBucketWrites(t, r.client.Conn)
 	return r
 }
 

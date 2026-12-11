@@ -123,7 +123,7 @@ type pathWindow struct {
 func (c *clockedCase) pathWindow(t *testing.T) pathWindow {
 	t.Helper()
 	full, unchanged := c.a.registrations(t)
-	return pathWindow{from: c.wire.sync(t), full: full, unchanged: unchanged}
+	return pathWindow{from: c.wire.syncRig(t, c.a.sessionConsumerRig), full: full, unchanged: unchanged}
 }
 
 // requireUnchanged fails the row unless the n registrations of s sent since the window opened all
@@ -131,7 +131,7 @@ func (c *clockedCase) pathWindow(t *testing.T) pathWindow {
 func (w pathWindow) requireUnchanged(t *testing.T, c *clockedCase, s *causeSession, n int, what string) {
 	t.Helper()
 	full, unchanged := c.a.registrations(t)
-	infos := c.wire.count(causeInfoSubject(s.consumer), w.from, c.wire.sync(t))
+	infos := c.wire.count(causeInfoSubject(s.consumer), w.from, c.wire.syncRig(t, c.a.sessionConsumerRig))
 	t.Logf("%s: %d heartbeats; envoy_listener_registrations_total full +%d, unchanged +%d; %d CONSUMER.INFO of %s", what, n, full-w.full, unchanged-w.unchanged, infos, s.consumer)
 	if full != w.full || unchanged-w.unchanged != int64(n) || infos != 0 {
 		t.Errorf("%s: the %d heartbeats moved envoy_listener_registrations_total full by %d and unchanged by %d, and the wire carried %d CONSUMER.INFO of %s; want each on the unchanged path, with no consumer read",
