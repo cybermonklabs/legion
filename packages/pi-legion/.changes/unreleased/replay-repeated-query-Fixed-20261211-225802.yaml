@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Answered-write scenario replays now use the served Dispatch commit's mounted-route
+  repeated-query policy before returning memory or parser answers. Repeated scalar
+  and undeclared keys receive that commit's INVALID_QUERY refusal, declared lists
+  still repeat, and older commits retain their first-value behavior. Path and cut
+  rules keep their existing precedence.
+time: 2026-12-11T22:58:02Z
+custom:
+    Issue: pr8223

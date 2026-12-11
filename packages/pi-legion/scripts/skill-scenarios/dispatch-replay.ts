@@ -402,7 +402,7 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
     call: Call,
     body: { readonly bytes: Uint8Array; readonly text: string }
   ): Promise<Response> => {
-    const { pathname } = new URL(request.url);
+    const { pathname, searchParams } = new URL(request.url);
     const recordRead = (
       status: number,
       captured: boolean,
@@ -427,6 +427,22 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
       const asOf = withoutQueryMember(route, "as_of");
       const [named] = asOf.values;
       const atCut = asOf.values.length === 1 && named !== undefined && parseInstant(named) === cut;
+      // Keep path and cut checks first, then the served route's generic repeated-key policy,
+      // before issueReadForm or any memory/parser reader can apply a field-specific refusal.
+      const repeated =
+        replay.writes !== undefined &&
+        (atCut || asOf.values.length === 0) &&
+        searchParams.size > 1 &&
+        new Set(searchParams.keys()).size < searchParams.size
+          ? replay.writes.memory.parser().repeatedQuery(request.method, atCut ? asOf.route : route)
+          : undefined;
+      if (repeated !== undefined) {
+        await recordRead(repeated.status, true, { from: "parser" });
+        return new Response(request.method === "HEAD" ? null : JSON.stringify(repeated.body), {
+          status: repeated.status,
+          headers: { "content-type": "application/json" },
+        });
+      }
       // The CLI's issue read names `referenced_by_count=none`: the captured read is the route
       // without it, answered as the served Dispatch answers that member (issueReadForm).
       const form = issueReadForm(atCut ? asOf.route : route, replay.issueReadCounts);

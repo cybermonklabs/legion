@@ -710,6 +710,9 @@ export class DispatchParser {
   /** Each state, or refusal, `askState` answered, by its raw query: Dispatch's parseAskListState
    *  reads the raw query alone. A call that fails throws, and keeps nothing. */
   readonly #askStates = new Map<string, string | ParserRefusal>();
+  /** Each mounted route's repeated-key refusal, by method and concrete path with raw query.
+   *  Undefined means the served policy refused nothing. Failed calls are never cached. */
+  readonly #repeatedQueries = new Map<string, ParserRefusal | undefined>();
   /** What `refusesBlankUploads` answered, once asked. */
   #refusesBlankUploads: boolean | undefined;
   /** What `holdsCheckBlockRule` answered, once asked. */
@@ -954,6 +957,20 @@ export class DispatchParser {
       this.#askStates.set(query, state);
     }
     return state;
+  }
+
+  /** The served route layer's refusal of repeated scalar or undeclared query keys, with list
+   *  cardinality read by its own middleware, not by the replay. Older builds refuse nothing.
+   *  A raw query with no ampersand cannot repeat a key, as the middleware itself checks. */
+  repeatedQuery(method: string, route: string): ParserRefusal | undefined {
+    if (!route.includes("&")) return undefined;
+    const asked = `${method} ${route}`;
+    if (!this.#repeatedQueries.has(asked))
+      this.#repeatedQueries.set(
+        asked,
+        this.#refusalOrRead(this.#call("repeated-query", { method, route }))
+      );
+    return this.#repeatedQueries.get(asked);
   }
 
   /** The refusal `answer` holds, or undefined where it is the program's answer of a read that
