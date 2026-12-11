@@ -55,6 +55,7 @@ _WEB_DATA = _LANE_DATA + glob([
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
     "//packages/envoy/internal/dispatch/api:reads_dispatch",
+    "//packages/envoy/internal/dispatch/api:reads_dispatch_first_load",
     "//packages/envoy/internal/dispatch/text:reads_dispatch",
 ]
 
@@ -132,6 +133,7 @@ bun_test(
         "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:reads_dispatch_harness",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
+        "//packages/envoy/internal/dispatch/api:reads_dispatch_first_load",
         "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch",
         "//packages/envoy/internal/dispatch/specgraph:reads_dispatch",

@@ -2187,6 +2187,17 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
+# The first-load answers the Bun tests of //packages/dispatch read by relative path:
+# firstLoadRecord (web/src/__tests__/first-load-fixtures.ts) and
+# goResponseFixture (e2e/__tests__/stub-recordings.test.ts). Kept out of reads_dispatch because
+# the browser legs' :e2e_data uses that group but reads none of these fixtures.
+# keep
+filegroup(
+    name = "reads_dispatch_first_load",
+    srcs = glob(["testdata/first_load/*.json"]),
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 # The tables the Bun tests of //packages/envoy-client read by relative path (the decision-block
 # inserts askgate-new-asks.test.ts reads, and the status-change answers
 # dispatch-status-rule.test.ts reads).
