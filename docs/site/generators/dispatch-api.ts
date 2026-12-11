@@ -26,11 +26,27 @@ const CALLERS: Record<string, { label: string; meaning: string }> = {
   },
 };
 
+/** Supported scopes, including handler checks that do not guard a whole route. Not default grants. */
 const SCOPES = {
-  person:
-    "this credential acts as its person. A browser sign-in holds it, so does a personal token unless its owner took it away, and so does a token the secrets broker issued that acts for its person, a Dispatch sign-in's only where its person approved it.",
+  inbox:
+    "Read your Inbox, your answers, your replies, your reviews and the credential requests that wait on you, and keep your read marks, pins, snoozes and dismissals.",
+  asks: "Answer and decline asks as you, give an ask to another person, reword or follow another session's ask, ask what an ask's words mean, and have an ask reworded.",
+  messages:
+    "Send direct messages and broadcasts to sessions as you, read any session's direct conversations, watch a session's live view, stop a session's turn, and correct and delete your own messages.",
+  people:
+    "Read a person's page, read and set each project's default assignee, turn off a project's proven sessions, and remove a project's spec source or move it to another branch.",
+  subscribers: "Remove another session's subscription to an issue or a document.",
+  documents:
+    "Rebuild a document's history, settle or move any proposal, remove a lens, finding, risk or constraint, and remove or retype an answered ask's block.",
+  comments: "Correct and delete your own comments.",
+  credentials:
+    "List your credential grants, machine logins, sign-ins, credential capabilities and personal tokens.",
+  claims:
+    "Take an issue's claim from a live holder, and release another holder's claim. The handler checks this scope, not the whole route.",
+  results:
+    "Retract a check result that another session recorded. The handler checks this scope, not the whole route.",
   approve:
-    "beside `person`, lets the caller review documents, answer approval asks, settle decision blocks and keep blocks. It also lets the caller revoke credential grants, machine logins, sign-ins and personal tokens. Creating or changing a personal token and deciding a credential request also need `approve`. A browser sign-in holds it, as does a personal token whose owner granted it. A confirmed box sign-in's token holds it but cannot create or approve credentials. The broker keeps its approve-only token and uses it through its proxy on the approve list's routes. No Dispatch credential holds `approve` without `person`.",
+    "Approve documents and decisions, and decide credentials, sign-ins and personal tokens. This scope needs no other scope. It lets the caller review documents, answer approval asks, settle decision blocks and keep blocks. It also lets the caller revoke credential grants, machine logins, sign-ins and personal tokens. Creating or changing a personal token and deciding a credential request also need `approve`. A browser sign-in holds it, as does a personal token whose owner granted it. A confirmed box sign-in's token holds it but cannot create or approve credentials. The broker keeps its approve-only token and uses it through its proxy on the approve list's routes.",
   p0: "opens no route. It lets a write make work P0. A priority of 0 on `POST /api/v2/issues` and `PATCH /api/v2/issues/{key}`, and on the same routes under `/api/v1`, needs it when the write makes the issue's own priority 0. An issue with no priority of its own takes the priority of the nearest issue above it that has one (`resolved_priority`). So a move under another parent (`parent` on `PATCH /api/v2/issues/{key}` and on `PATCH /api/v1/issues/{key}`) and a clear of the issue's own priority (`priority: null`) need `p0` where the issue, or an issue under it that takes its priority from it, goes from P1 to P3, or none, to P0. A new issue with no priority of its own under a parent that reads P0 needs `p0` too, unless the writer's session is the architect of that parent. The project's registered Legion controller can make all four writes in its own project without `p0`. Its broker credential must prove the registered session. A move that sets no parent needs no scope, and neither does `unlink_children` on `PATCH /api/v2/issues/{key}` or on `POST /api/v1/issues/{key}/status-change`: a detach makes no issue P0. Keeping P0, lowering it, priorities 1 to 3 and a move that leaves every priority as it was need no scope. A browser sign-in holds `p0`. A personal token holds it only where its maker gave it, and may hold it alone: no mint gives it by default. Of the tokens the secrets broker issues, only a Dispatch sign-in's holds `p0`, and only where its person ticked it on the machine-login page, which starts it unticked. No shared token or service-account token holds `p0`.",
 } satisfies Record<DispatchScope, string>;
 
@@ -200,11 +216,11 @@ function callerSections(pastTime: string): string[] {
     "",
     "## The scopes a route or field value needs",
     "",
-    'A route, or one value of a field on a route, can need OAuth scopes of the credential that calls it. The credential must hold every scope the route or value needs. A credential that lacks a needed scope is refused `403 OAUTH_SCOPE_REQUIRED` naming the scope, under `WWW-Authenticate: Bearer error="insufficient_scope", scope="<scope>"` (RFC 6750 section 3.1). The shared agent token a deployment configures, a Kubernetes service-account token and a broker-issued token scoped to a project hold no OAuth scope.',
+    'A route, or one value of a field on a route, can need OAuth scopes of the credential that calls it. The credential must hold every scope the route or value needs. A credential that lacks a needed scope is refused `403 OAUTH_SCOPE_REQUIRED` naming the scope, under `WWW-Authenticate: Bearer error="insufficient_scope", scope="<scope>"` (RFC 6750 section 3.1). The credential kind decides whom it acts as. Scopes grant authority without changing that identity. The supported words below are not a default grant set. Each credential kind uses its own explicit grants. The shared agent token a deployment configures, a Kubernetes service-account token and a broker-issued token scoped to a project hold no OAuth scope.',
     "",
     ...Object.entries(SCOPES).map(([scope, meaning]) => `- \`${scope}\`: ${meaning}`),
     "",
-    "A read-only token is any token that holds `read`: one the secrets broker minted from a read entry or narrowed because its trade asked for `read`, or a personal token minted with `read`. It holds `person` at most, never `approve` or `p0`. Dispatch serves it on the GET routes it classes as reads (each route's `Read` in the source) and on caller-introspection routes (currently `GET /api/v2/openapi`). It refuses it `403 READ_ONLY_TOKEN` on every other route, with no challenge header, before it reads the route's scopes. A read-only token that carries a cut reads as of its cut on each route that answers `as_of`. `GET /api/v1/whoami` and `GET /api/v2/me` name the cut, and caller-introspection routes answer with no cut. Every other read refuses it `403 AS_OF_TOKEN_NOT_SERVED`. The route index does not carry the read class, so this page does not mark those routes.",
+    "A read-only token is any token that holds `read`: one the secrets broker minted from a read entry or narrowed because its trade asked for `read`, or a personal token minted with `read`. It may hold `read` alone or beside any subset of `inbox`, `asks`, `messages`, `people`, `subscribers`, `documents`, `comments`, `credentials`, `claims` and `results`, never `approve` or `p0`. Dispatch serves it on the GET routes it classes as reads (each route's `Read` in the source) and on caller-introspection routes (currently `GET /api/v2/openapi`). It refuses it `403 READ_ONLY_TOKEN` on every other route, with no challenge header, before it reads the route's scopes. A read-only token that carries a cut reads as of its cut on each route that answers `as_of`. `GET /api/v1/whoami` and `GET /api/v2/me` name the cut, and caller-introspection routes answer with no cut. Every other read refuses it `403 AS_OF_TOKEN_NOT_SERVED`. The route index does not carry the read class, so this page does not mark those routes.",
     "",
     "Path parameters are the `{name}` segments of a path.",
     "",

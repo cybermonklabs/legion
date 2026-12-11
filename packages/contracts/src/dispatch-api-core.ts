@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DISPATCH_SCOPES, type DISPATCH_TOKEN_SCOPES } from "./dispatch-api-constants";
+import type { DISPATCH_SCOPES, DISPATCH_TOKEN_SCOPES } from "./dispatch-api-constants";
 import type { ASK_URGENCIES } from "./dispatch-tools";
 import { GATED_STEPS } from "./legion-roles";
 
@@ -39,6 +39,7 @@ export const ActorOriginSchema = z
 
 export type ActorOrigin = z.output<typeof ActorOriginSchema>;
 
+/** A supported Dispatch OAuth scope, not an identity or a default grant set. */
 export type DispatchScope = (typeof DISPATCH_SCOPES)[number];
 
 /** The most characters, counted as Unicode code points, the reason of a request to the secrets
@@ -47,15 +48,18 @@ export type DispatchScope = (typeof DISPATCH_SCOPES)[number];
  *  `scripts/gen-go.ts` emits it as `contracts.BrokerRequestReasonMax`. */
 export const BROKER_REQUEST_REASON_MAX = 400;
 
+/** A supported personal-token scope word, including the read-only restriction `read`. */
 export type DispatchTokenScope = (typeof DISPATCH_TOKEN_SCOPES)[number];
 
 /** The agent that made an act for the person it acts for: the session a broker-issued token
  *  proved, and the personal token presented, by id and name. It is absent wherever the person
  *  acted themselves, which is every act made at a browser.
  *
- *  `scopes` is the set of `DISPATCH_SCOPES` (`person`, `approve`, `p0`) that credential held at
- *  the act (a Legion daemon's `legion-status` and `read` are never recorded), recorded with it and
- *  never read back from the token. A person who narrows a token afterwards narrows what it may do
+ *  `scopes` records the credential's authority at the act, never read back from the token.
+ *  Current writes record granted `DISPATCH_SCOPES`, not the read-only restriction `read`.
+ *  Historical acts keep their recorded words, including `person`. Readers also accept future words.
+ *  The credential kind decides the actor's identity independently of these scopes.
+ *  A person who narrows a token afterwards narrows what it may do
  *  next, and does not undo what it did while it held `approve` or `p0`. `p0` lets a credential
  *  make work P0, as `DISPATCH_SCOPES` says, and no mint gives it by default.
  *
@@ -67,7 +71,7 @@ export const ActorActSchema = z
     session_proven: z.literal(true).optional(),
     token_id: z.string().optional(),
     token_name: z.string().optional(),
-    scopes: z.array(z.enum(DISPATCH_SCOPES)).optional(),
+    scopes: z.array(z.string()).optional(),
   })
   .readonly();
 

@@ -2118,27 +2118,6 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  test("dispatch_answer's description, which --help prints, names the scope, each refusal Dispatch answers it with, and the document page for an approval", () => {
-    const { description } = specFor("dispatch_answer");
-
-    for (const words of [
-      "person scope",
-      "403 OAUTH_SCOPE_REQUIRED",
-      "400 INVALID_ANSWER",
-      "409 ASK_EDITED",
-      "409 ASK_CLOSED",
-      "409 ASK_RESOLVED",
-      "409 ISSUE_CLOSED",
-      "before any write",
-      "the document's page in Dispatch",
-      "AskGate",
-    ]) {
-      expect(description, words).toContain(words);
-    }
-    // An approval names no command: dispatch review is not a write AskGate reviews.
-    expect(description).not.toContain("dispatch review");
-  });
-
   // reviews.go trims the reason with Go's strings.TrimSpace, which reads U+0085 as space and
   // U+FEFF as content, where JavaScript's trim reads each the other way (go-blank.ts).
   test("dispatch_review requests changes only with a reason, and names the rule without one", () => {

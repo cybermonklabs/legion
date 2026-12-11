@@ -1505,13 +1505,7 @@ export const dispatchToolSpecs = [
       `${ISSUE_STATUSES.join(", ")}; outside Legion, move it yourself as the work advances; inside ` +
       "Legion the daemon moves it. labels_add adds labels and keeps every label the issue holds; " +
       "labels replaces the whole set, so a label it does not name is removed, and the two never " +
-      "go together. On a Legion issue, where Dispatch runs with " +
-      "DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status write, the removal of the legion label, " +
-      "and a move out from under every labelled issue (403 LEGION_STATUS_SCOPE_REQUIRED) unless the " +
-      "credential holds the person or legion-status scope. The one exception is an architect of an " +
-      "issue above, once its claim is ready: its own broker token writes the status done, backlog, " +
-      "icebox or triage (not done with include_children, and with neither unlink_children nor " +
-      "include_parent). A non-empty external_links is " +
+      "go together. A non-empty external_links is " +
       "merged into the issue's existing links by URL, so linking the pull request you just opened " +
       "keeps every earlier link; an empty external_links removes every link instead. components " +
       "replaces the issue's own attachment. Closing an issue " +
@@ -1713,8 +1707,9 @@ export const dispatchToolSpecs = [
       "need a subscription to it, except in an ask you follow: anyone else's answer, hand-back, " +
       "resolution or edit of it (other than a quiet edit), and every reply there (new, edited, resolved " +
       "or reopened), reach you " +
-      "as its follower. Claiming is refused with 409 ISSUE_CLAIMED " +
-      "when another session holds the issue and is still running; the refusal names that session, so talk to " +
+      "as its follower. A forced takeover of a live holder's claim needs the claims scope. " +
+      "An ordinary claim is refused with 409 ISSUE_CLAIMED " +
+      "when another session holds the issue and is still running. The refusal names that session, so talk to " +
       "it instead of working the same issue in parallel. When a human holds the claim the refusal names the " +
       "person, not a session: there is nothing running to message, so ask them on the issue rather than " +
       "taking it. 409 CLAIM_CONTENDED means the issue changed " +
@@ -1722,14 +1717,9 @@ export const dispatchToolSpecs = [
       "the issue and decide again. A claim whose session is no longer running may be " +
       "taken: the takeover is recorded on the issue and the session that lost it is told. A claim is not the " +
       "issue's status — claiming moves nothing, and the result names who moves the status: you, with " +
-      "dispatch issue-update, or Legion's daemon on an issue it runs. On such an issue, where " +
-      "Dispatch runs with DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status write from a " +
-      "credential that holds neither the person nor the legion-status scope " +
-      "(403 LEGION_STATUS_SCOPE_REQUIRED), but an architect of an issue above writes done, backlog, " +
-      "icebox or triage with its own broker token once its claim is ready. Otherwise the daemon " +
-      "undoes a status that anyone else " +
-      "writes. A claim is released by its holder or any human, and by " +
-      "any agent once the holder's session is no longer running. " +
+      "dispatch issue-update, or Legion's daemon on an issue it runs. The daemon " +
+      "undoes a status that anyone else writes. A claim is released by its holder, by a " +
+      "credential with the claims scope, or by any agent once the holder's session is no longer running. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),
@@ -1920,8 +1910,8 @@ export const dispatchToolSpecs = [
       "refused: that marks a retraction the document's own settlement wrote. Use retracted for an ask " +
       "a newer one replaces or the design made moot, resolved for one whose answer you found; an " +
       "answered ask cannot be resolved, and resolving records no decision by a person. An approval " +
-      "request is closed only by the session that asked for it or by a credential holding the person " +
-      "scope; any other session is refused (403 NOT_AUTHOR). An issue's " +
+      "request is closed only by the session that asked for it or by a credential holding the asks " +
+      "scope. Any other session is refused (403 NOT_AUTHOR). An issue's " +
       "close withdrew its open asks (kind withdrawn, which only Dispatch writes, never this tool); " +
       "a person who chose not to answer declined the ask on a route of their own (kind declined, " +
       "which only they write, never this tool); " +
@@ -1959,7 +1949,7 @@ export const dispatchToolSpecs = [
       "the two. An approval request is refused after the ask is read and before any write: its " +
       "answer is a review of a document version, which the person records on the document's " +
       "page in Dispatch. Dispatch takes an answer only from " +
-      "a token that holds the person scope, and refuses any other with 403 " +
+      "a token that holds the asks scope, and refuses any other with 403 " +
       "OAUTH_SCOPE_REQUIRED. An option the ask does not list, or a second one on a single-select " +
       "ask, is 400 INVALID_ANSWER; an ask already answered is 409 ASK_CLOSED, one already " +
       "resolved 409 ASK_RESOLVED, and one on a closed issue 409 ISSUE_CLOSED. The answer goes to " +
@@ -2004,8 +1994,7 @@ export const dispatchToolSpecs = [
     description:
       "Resolve a review comment thread once it has been addressed - typically your own comment " +
       "after the document was fixed. Any session or human may resolve any open comment on an " +
-      "open issue or project document. To reopen a resolved comment, the credential must hold " +
-      "the person scope: a browser sign-in, or a personal token that holds it. " +
+      "open issue or project document. Any writing credential may reopen a resolved comment. " +
       "Not for asks: use dispatch resolve-ask.",
     arguments: (z) => ({
       comment: z.string().describe(COMMENT_ARGUMENT),
@@ -2322,7 +2311,7 @@ export const dispatchToolSpecs = [
       "note on an issue (dispatch message --issue), which everyone reading that issue sees; this reaches that " +
       "one session. It spends that session a turn, so send once and read the reply with " +
       "dispatch read --message <id> rather than sending again. The call is answered once its first delivery " +
-      "attempt has settled. It needs a credential holding the person scope, and one without it is refused " +
+      "attempt has settled. It needs a credential holding the messages scope, and one without it is refused " +
       `403 OAUTH_SCOPE_REQUIRED, naming the scope. ${BODY_BLOCK_RULE}`,
     arguments: (z) => ({
       session: z
@@ -2366,7 +2355,7 @@ export const dispatchToolSpecs = [
       "Do not use it for review feedback or for reading; use dispatch comment, dispatch suggest, or dispatch doc-read instead. " +
       "For replace, delete, and quote anchors, find text as rendered: inline Markdown (**bold**, `code`) is tolerated and must be balanced; a leading '# ' matches a heading at any level whose whole text is the rest. A find that opens with a list marker ('- ', '5. ', with an optional '[ ] ' or '[x] ' after it) and matches no text as written selects an item of that kind of list whose text starts with the rest, its number not matched and a box matching only a task item in that state. A find or quote anchor stays inside one block, and in a table inside one cell: ' | ' is the boundary markdown writes between two cells, not text a cell holds, so a quote that runs across cells is refused, naming the cells; change several cells with one operation per cell in the same batch, and anchor on one cell's text. replace parses with as markdown, as insert parses its markdown: a with that parses to one paragraph is the new text of the matched span, and one that parses to blocks ('---' over a paragraph, a list, a table, two paragraphs) writes those blocks where the match sits, so a marker of a different kind from the block's own opens the block it names ('4. Design' is an ordered list, which a heading cannot hold) unless you escape it ('4\\. Design'). A with that opens with a marker of the same kind as the matched block's own would write it twice and is INVALID_OP - including prose that merely looks like one ('1999. was a year' into an ordered item), which you write as text by escaping it ('1999\\. was a year'). The exceptions are an item a find's list marker selected (it matched no text as written): replace(find=\"5. Old\", with=\"5. New\") gives the item the text 'New' under its own number, and a with that is the marker alone is INVALID_OP; and a heading rename whose find carried a heading marker: replace(find=\"## Old\", with=\"## New\") gives '## New', where a different level applies only when find named the heading's actual level (find \"## Old\" with \"### New\" makes it an h3), since '# ' selects a heading without naming its level. A task item (`- [ ]` / `- [x]`) is ticked the same way: when find matches from the start of the item's text and with opens with '[x] ' or '[ ] ', the opening sets the item's box and the rest is its new text (replace(find=\"Write it\", with=\"[x] Write it\") ticks it); the same opening over a plain list item or a paragraph stays literal text. Any non-empty with that renders to no text - whitespace alone - is INVALID_OP rather than a silent deletion; pass an empty with to delete the matched text on purpose - a list item, quote, typed block or footnote definition left holding only the emptied paragraph keeps it. " +
       "The blocks a with writes are refused, with the document unchanged, where the block holding the match cannot hold them: a heading and any cell of a table, which hold one line of text, and a typed block whose content rule they break - write that block's new text alone, and insert the blocks beside it (beside a typed block, anchor the insert on the typed block's own block:<id>). A hard break in with is INVALID_OP when the matched text is in a heading or a table cell, which are written on one line. In a table cell, with is the cell's text: write a | in it bare, in code too, since code whose text has an odd run of backslashes right before a | cannot be stored in a cell and is INVALID_OP, naming the cell. " +
-      "A delete whose find is a block's entire text removes the block (a list emptied of its items goes too), and one whose find's list marker selected an item removes that whole item, the items nested in it included; delete with block removes any block by id, and move with block relocates one. A delete or retype that would take an ask block out of the document while its ask is open is refused, with nothing sent; an answered ask block stays in its document (only a resolved one may be removed, and an agent's removal or retype of an answered one is refused 409 ANSWERED_ASK_KEPT). delete_row and delete_column take a table block and a zero-based index, preserving the table block id and refusing to remove cells with open asks or unresolved comments. " +
+      "A delete whose find is a block's entire text removes the block (a list emptied of its items goes too), and one whose find's list marker selected an item removes that whole item, the items nested in it included; delete with block removes any block by id, and move with block relocates one. A delete or retype that would take an ask block out of the document while its ask is open is refused, with nothing sent. Removing or retyping an answered ask's block needs the documents scope. Without it, the write is refused 409 ANSWERED_ASK_KEPT. A resolved ask's block may be removed. delete_row and delete_column take a table block and a zero-based index, preserving the table block id and refusing to remove cells with open asks or unresolved comments. " +
       "The ops apply in order, each reading the document as the ops before it left it, and none removes or changes a block it does not name: a delete of a block removes all it holds but the blocks an earlier insert or move wrote into it, so a list an earlier insert joined to it stays where it stood. An op whose block field names a block an earlier delete with block removed, that block or one inside it, is refused with INVALID_OP naming that delete; an after or before anchor block:<id> naming such a block, and an op naming any other block, text or heading an earlier op removed, get TARGET_NOT_FOUND, the document unchanged. " +
       "An insert anchored on a block lands beside that block, inside the block's own parent: the innermost typed block, list item or blockquote holding it, or the document. Markdown that parent's content rule cannot hold there (a heading in a requirement, a paragraph after an ask's options) is refused with INSERT_DOES_NOT_FIT, nothing written; to write beside a typed block, anchor on the typed block's own block:<id>. " +
       "A move lands the same way, so a block moved beside a requirement's paragraph lands in the requirement; a moved block that parent's content rule cannot hold there is refused with INSERT_DOES_NOT_FIT too, and a list item moves among the items of the innermost list holding its anchor. " +
@@ -2657,8 +2646,8 @@ export const dispatchToolSpecs = [
       "Approve one version of an issue's document, or request changes on it, as the person your " +
       "token names: what the document header's Approve and Request changes record. A review " +
       "records an approval or a changes request in the person's name at that version, so it " +
-      "works only with a token that names a person who holds approve; Dispatch refuses it to " +
-      "any other token, with 403 OAUTH_SCOPE_REQUIRED or 403 SIGN_IN_REQUIRED. A box sign-in " +
+      "works only with a token that names a person and holds approve. No other scope is required. " +
+      "Dispatch refuses any other token with 403 OAUTH_SCOPE_REQUIRED or 403 SIGN_IN_REQUIRED. A box sign-in " +
       "whose person confirmed approve in Dispatch after agent-secrets login --approve sends " +
       "the review straight to Dispatch. Any other box sign-in sends the review through Cipher's " +
       "proxy with the approve placeholder. A broker that serves no approve capability refuses " +
@@ -2771,7 +2760,7 @@ export const dispatchToolSpecs = [
       "from then on. Record a new result where the check still needs one. A retraction is " +
       "taken on a closed issue and for a check of any when. Three callers may retract: the " +
       "session that recorded the result, a session that holds the Dispatch claim of the issue " +
-      "the result was recorded on, and a caller whose credential carries a person. Every other " +
+      "the result was recorded on, and a caller whose credential holds the results scope. Every other " +
       "caller is 403 RETRACTION_FORBIDDEN. A result retracted already is 409 RESULT_RETRACTED. " +
       "With project, a CI job records its own result of one check of the spec files " +
       "(.dispatch/spec) at the commit it tested. The job runs the command under agent-secrets " +
@@ -3490,10 +3479,10 @@ export const dispatchToolSpecs = [
       "role its session holds only on a credential that proves that session, and no role on any " +
       "other. on sends PUT /api/v1/projects/{key}/proven-sessions, which " +
       "any credential that may write the project's issues may send. off sends DELETE on the same " +
-      "path, which needs the person scope: a credential without it is refused with 403 " +
+      "path, which needs the people scope: a credential without it is refused with 403 " +
       "OAUTH_SCOPE_REQUIRED, and the shared token and a pod's token hold none. A token scoped to " +
       "another project turns the setting on, as the shared token does, and off only with the " +
-      "person scope. A token scoped to one project gets 403 PROJECT_SCOPE for a project that " +
+      "people scope. A token scoped to one project gets 403 PROJECT_SCOPE for a project that " +
       "does not exist and for a private project that it does not name. Only the project's " +
       "roll-out issue turns it on, once the project's daemon and pods write with their own " +
       "tokens. Turned on before that, it stops every architect write and every role-holder " +
@@ -3504,7 +3493,7 @@ export const dispatchToolSpecs = [
       project: z.string().describe("Project key whose setting to change, such as CORE."),
       proven_sessions: z
         .enum(["on", "off"])
-        .describe("on turns the setting on; off turns it off and needs the person scope."),
+        .describe("on turns the setting on. off turns it off and needs the people scope."),
     }),
     validation: projectKeyValidation,
     strict: true,
@@ -3615,7 +3604,7 @@ export const dispatchToolSpecs = [
       "action add names repo a spec source read from branch, or moves it to that branch; list prints each " +
       "source; remove takes repo off the list. add is 409 SOURCE_ACCESS when the GitHub App cannot read " +
       "repo or branch is not the name of one of its branches (a SHA, HEAD or a refs/ path included). " +
-      "remove, and an add that moves a source to another branch, need the person scope: a credential " +
+      "remove, and an add that moves a source to another branch, need the people scope: a credential " +
       "without it, such as the shared token, is refused with 403 OAUTH_SCOPE_REQUIRED. 404 " +
       "SOURCE_NOT_FOUND when remove names no source of the project.",
     arguments: (z) => ({
@@ -3683,7 +3672,7 @@ export const dispatchToolSpecs = [
     name: "dispatch_whoami",
     example: {},
     description:
-      "Who Dispatch takes this session for: {session, owner, service, project, project_scope, scopes}. session is the session Dispatch records your writes as. It is the session your credential proved, and the tool says so when that is not the session you run in. owner is the lowercase email of the person you act for, and is the first choice of assignee for issues you create. owner is null under the shared token and under a broker token that names a service and no person. With a null owner, an issue you create with no assignee named falls back to the same-project parent's assignee, then the project's default. An ask reaches its explicit recipient, else the issue's assignee, else the project's default. service is the subject of the verified service-account token that authenticated you, or the service a broker token naming no person names: a job's identity as its job entry lists it, the Kubernetes account an exchange entry lists, or the fleet of a machine nobody has signed in on; else null. project_scope is a broker token's project scope, and null for every other credential. A job's broker token has the project scope named or public, holds no OAuth scope and writes as its service: a route that needs an OAuth scope refuses it with 403 OAUTH_SCOPE_REQUIRED before Dispatch's project check runs. named names one project, and that check judges its writes as it judges a person's named token's for the same project: it refuses a write that belongs to the deployment, such as a project create, with 403 PROJECT_SCOPE_DEPLOYMENT. public names no one project, so it may write wherever a token that names no project may. An exchange entry's broker token that names its account has the project scope named and no project, and writes as that account wherever a token that names no project may. A machine's broker token that names a service has the project scope person; it may read and is refused every write with SIGN_IN_REQUIRED, which names the command a person signs in on that machine with. project is the project your credential's token names, or null when it names none. A token that names a project also writes other projects' objects, as a credential that names none does. The one exception is a private project that the token does not name. scopes is the OAuth scopes your credential holds, such as those a Dispatch sign-in's person approved, and [] for none; the tool's text names them, and scopes is null where Dispatch names none.",
+      "Who Dispatch takes this session for: {session, owner, service, project, project_scope, scopes}. session is the session Dispatch records your writes as. It is the session your credential proved, and the tool says so when that is not the session you run in. owner is the lowercase email of the person you act for, and is the first choice of assignee for issues you create. owner is null under the shared token and under a broker token that names a service and no person. With a null owner, an issue you create with no assignee named falls back to the same-project parent's assignee, then the project's default. An ask reaches its explicit recipient, else the issue's assignee, else the project's default. service is the subject of the verified service-account token that authenticated you, or the service a broker token naming no person names: a job's identity as its job entry lists it, the Kubernetes account an exchange entry lists, or the fleet of a machine nobody has signed in on; else null. project_scope is a broker token's project scope, and null for every other credential. A job's broker token has the project scope named or public, holds no OAuth scope and writes as its service: a route that needs an OAuth scope refuses it with 403 OAUTH_SCOPE_REQUIRED before Dispatch's project check runs. named names one project, and that check judges its writes as it judges a person's named token's for the same project: it refuses a write that belongs to the deployment, such as a project create, with 403 PROJECT_SCOPE_DEPLOYMENT. public names no one project, so it may write wherever a token that names no project may. An exchange entry's broker token that names its account has the project scope named and no project, and writes as that account wherever a token that names no project may. A machine's broker token that names a service has the project scope person; it may read and is refused every write with SIGN_IN_REQUIRED, which names the command a person signs in on that machine with. project is the project your credential's token names, or null when it names none. A token that names a project also writes other projects' objects, as a credential that names none does. The one exception is a private project that the token does not name. scopes is the OAuth scopes your credential holds, and [] for none. The supported scope words are inbox, asks, messages, people, subscribers, documents, comments, credentials, claims, results, approve and p0. A token may also carry read, the read-only restriction. These words describe authority, not identity or a default grant set. The credential kind decides whom it acts as. The tool's text names the scopes held, and scopes is null where Dispatch names none.",
     arguments: () => ({}),
     strict: true,
   },
@@ -3889,7 +3878,7 @@ export const dispatchToolSpecs = [
       "identifiers, when it was requested, the sessions it names and the page where it is " +
       "decided, except that a request whose deadline passed before anybody decided it is marked " +
       "expired with its deadline, names no page, since nobody can decide it any more, and is not " +
-      "counted in Needs you. It needs a credential holding the person scope, and one without it " +
+      "counted in Needs you. It needs a credential holding the inbox scope, and one without it " +
       "is refused 403 OAUTH_SCOPE_REQUIRED, naming the scope. This is the person's Dispatch " +
       "Inbox, and not " +
       "the Envoy tool envoy_inbox, which lists the messages delivered to this session. Every " +
@@ -4175,13 +4164,14 @@ export const dispatchToolSpecs = [
       "question's state (its own ask or the source ask for a copy) or saying no ask holds " +
       "it yet. Write the state on the named ask instead. " +
       "Settle a proposal with dispatch settle. A node taken gone " +
-      "takes what stands under it, those nodes you may not see included, so a person alone " +
-      "takes a lens, a finding, a risk or a constraint to gone: any other caller, the node's " +
-      "own author included, is refused with 403 STATE_NOT_PERMITTED naming the node, whatever " +
-      "stands under it, and an agent marks a node it wrote overtaken instead. Any other move " +
-      "into or out of proposed or settled takes the settle's rule: a person makes it on any " +
-      "node, and an agent only on a node whose author is the author its credential proves; " +
-      "any other is refused with 403 STATE_NOT_PERMITTED, naming the node, so the " +
+      "takes what stands under it, those nodes you may not see included. Only a credential with " +
+      "the documents scope takes a lens, a finding, a risk or a constraint to gone. Any other caller, " +
+      "the node's own author included, is refused with 403 STATE_NOT_PERMITTED naming the node, " +
+      "whatever stands under it. Without that scope, a caller marks a node it wrote overtaken instead. " +
+      "Any other move into or out of proposed or settled takes the settle's rule. A credential with " +
+      "the documents scope makes it on any node. Without it, a caller makes it only on a node " +
+      "whose author is the author its credential proves. " +
+      "Any other is refused with 403 STATE_NOT_PERMITTED, naming the node, so the " +
       "deployment's shared agent token makes no such move, ends no proposal and takes nothing " +
       "out. The result names the node's state before and after. For a document block supplied as node, this rule takes precedence: " +
       `${BLOCK_INDEX_OWED_RULE}. ${REASONING_WRITE_RULE} ${ISSUE_REFERENCE}`,
@@ -4201,8 +4191,9 @@ export const dispatchToolSpecs = [
     example: { issue: "DSP-1", node: "dispatch://DSP-1/spec#b-r-cache" },
     description:
       "Settle one proposed node of an issue: its state becomes settled, written by you. A " +
-      "person settles any proposal. An agent settles only a proposal whose author (for a block " +
-      "of a document, the writer of the version that first held the block) is the author its " +
+      "credential with the documents scope settles any proposal. Without it, a caller settles " +
+      "only a proposal whose author (for a block of a document, the writer of the version that first " +
+      "held the block) is the author its " +
       "credential proves: the same person for a personal token or a secrets-broker session " +
       "that names a person, the same session for a broker session that names none, the same " +
       "workload for a pod's service-account token. Any other is refused with 403 " +

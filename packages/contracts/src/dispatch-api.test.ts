@@ -384,6 +384,33 @@ test("reads the proven mark of an actor and of its act's session, only as true",
   ).toBe(false);
 });
 
+test("ActorActSchema reads a stored act whose scopes are person and approve", () => {
+  const act = {
+    session: "ses_1",
+    token_id: "tok_1",
+    token_name: "Agent token",
+    scopes: ["person", "approve"],
+  };
+
+  expect(ActorActSchema.parse(act)).toEqual(act);
+});
+
+test("ActorActSchema reads an act whose scopes are messages and approve", () => {
+  for (const scopes of [
+    ["messages", "approve"],
+    ["messages", "approve", "future-scope"],
+  ]) {
+    const act = {
+      session: "ses_1",
+      token_id: "tok_1",
+      token_name: "Agent token",
+      scopes,
+    };
+
+    expect(ActorActSchema.parse(act)).toEqual(act);
+  }
+});
+
 test("keeps what an issue write changed, its ancestors and its thread logins, and accepts an event without them", () => {
   const payload = {
     status: "done",
