@@ -1,0 +1,105 @@
+package mergewindow_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+)
+
+func TestBotRepositoryReceivesOneJudgedEvaluationAfterEachBoot(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	for _, wants := range []bool{false, true} {
+		name := "control_without_bot"
+		if wants {
+			name = "bot_repository"
+		}
+		t.Run(name, func(t *testing.T) {
+			x := newPair(t)
+			h := x.h
+			h.Pass()
+			var completed string
+			if err := h.Store.Pool.QueryRow(t.Context(), `select completed from merge_window_passes where repo=$1`, mergewindowtest.Repo).Scan(&completed); err != nil || completed == "" {
+				t.Fatalf("control pass did not complete its input: %q %v", completed, err)
+			}
+			posted := len(h.Posted())
+			calls := 0
+			boot := func() {
+				h.Evaluator = replica(h.Evaluator)
+				h.Evaluator.WantsJudgement = func(repo string) bool { return wants && repo == mergewindowtest.Repo }
+				h.Evaluator.OnEvaluation = func(_ context.Context, repo string, _ mergewindow.Snapshot, evaluation mergewindow.Evaluation) {
+					calls++
+					if repo != mergewindowtest.Repo || evaluation.Judgement <= 0 || evaluation.PassAt.IsZero() {
+						t.Errorf("boot delivered no usable bot judgement: %s %+v", repo, evaluation)
+					}
+				}
+			}
+			for boots := 1; boots <= 2; boots++ {
+				boot()
+				for range 2 {
+					h.Clock.Advance(time.Second)
+					h.Pass()
+				}
+				want := 0
+				if wants {
+					want = boots
+				}
+				if calls != want {
+					t.Fatalf("unchanged input after %d boots delivered %d judgements, want %d", boots, calls, want)
+				}
+			}
+			if len(h.Posted()) != posted {
+				t.Fatal("replaying the bot's boot judgement republished unchanged checks")
+			}
+		})
+	}
+}
+
+func TestBotReplicaReceivesTheInputAnotherReplicaAlreadyJudged(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	x := newPair(t)
+	h := x.h
+	first := h.Evaluator
+	firstCalls := 0
+	var firstInput string
+	first.WantsJudgement = func(string) bool { return true }
+	first.OnEvaluation = func(_ context.Context, _ string, _ mergewindow.Snapshot, evaluation mergewindow.Evaluation) {
+		firstCalls++
+		firstInput = evaluation.InputFingerprint
+	}
+	h.Pass()
+	second := replica(first)
+	secondCalls := 0
+	second.WantsJudgement = first.WantsJudgement
+	second.OnEvaluation = func(context.Context, string, mergewindow.Snapshot, mergewindow.Evaluation) { secondCalls++ }
+	h.Evaluator = second
+	h.Pass()
+	var before string
+	if err := h.Store.Pool.QueryRow(t.Context(), `select completed from merge_window_passes where repo=$1`, mergewindowtest.Repo).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	h.Approve(2, x.q)
+	h.Clock.Advance(time.Second)
+	h.Pass()
+	var after string
+	if err := h.Store.Pool.QueryRow(t.Context(), `select completed from merge_window_passes where repo=$1`, mergewindowtest.Repo).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if before == "" || after == "" || before == after || secondCalls != 2 {
+		t.Fatalf("control did not change and judge the input: %q %q calls=%d", before, after, secondCalls)
+	}
+	h.Evaluator = first
+	h.Clock.Advance(time.Second)
+	h.Pass()
+	h.Pass()
+	if firstCalls != 2 {
+		t.Fatalf("replica did not refresh exactly once after the peer's changed input: %d", firstCalls)
+	}
+	if firstInput != after {
+		t.Fatalf("delivered fingerprint %q differs from the recorded window input %q", firstInput, after)
+	}
+}

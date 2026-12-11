@@ -59,14 +59,21 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 		t.Fatal(err)
 	}
 	job := func(id int, name, failedStep string) map[string]any {
-		return map[string]any{"id": id, "check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", stagingRepo, id), "name": name, "status": "completed", "conclusion": "failure", "steps": []any{
-			map[string]any{"name": "Set up job", "status": "completed", "conclusion": "success"},
-			map[string]any{"name": failedStep, "status": "completed", "conclusion": "failure"},
-		}}
+		steps := make([]any, 0, 2)
+		if failedStep != "Set up job" {
+			steps = append(steps, map[string]any{"name": "Set up job", "status": "completed", "conclusion": "success"})
+		}
+		steps = append(steps, map[string]any{"name": failedStep, "status": "completed", "conclusion": "failure"})
+		return map[string]any{"id": id, "check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", stagingRepo, id), "name": name, "status": "completed", "conclusion": "failure", "steps": steps}
 	}
 	jobs := []any{job(501, "setup shard", setupStep), job(503, "ci-ok", "Judge every job of this run"), map[string]any{"name": "private-names", "status": "completed", "conclusion": "success"}}
 	if testFailure != "" && testFailure != "outside_cancel" {
-		jobs = append(jobs, job(502, "test shard", mergebot.FailedTargetsStep))
+		testJob := job(502, "test shard", mergebot.FailedTargetsStep)
+		if conclusion, changed := strings.CutPrefix(testFailure, "conclusion:"); changed {
+			testJob["conclusion"] = conclusion
+			testJob["steps"] = []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": conclusion}}
+		}
+		jobs = append(jobs, testJob)
 	}
 	if testFailure == "unexplained" {
 		jobs = append(jobs, job(504, "unexplained test shard", mergebot.FailedTargetsStep))
@@ -90,7 +97,7 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 		case strings.HasSuffix(req.URL.Path, "/artifacts"):
 			var artifacts []any
 			for _, id := range []int{501, 502} {
-				if id == 501 && !setupFile || id == 502 && (testFailure == "" || testFailure == "outside_cancel") {
+				if id == 501 && !setupFile || id == 502 && (testFailure == "" || testFailure == "outside_cancel" || strings.HasPrefix(testFailure, "conclusion:")) {
 					continue
 				}
 				artifacts = append(artifacts, map[string]any{"id": id, "name": fmt.Sprintf("bazel-failed-%d", id), "size_in_bytes": zipped.Len(), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(zipped.Bytes()))})
@@ -197,6 +204,7 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		step    string
 		recover bool
 	}{
+		{"Set up job", true},
 		{"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", true},
 		{"Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e", true},
 		{"Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9", true},
@@ -208,6 +216,7 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		{"Install pinned Quint for model replay", true},
 		{"Run ./.github/actions/install-elan", true},
 		{"Check the cache setup contract", false},
+		{"Set up job diagnostics", false},
 		{mergebot.FailedTargetsStep, false},
 	} {
 		t.Run(tc.step, func(t *testing.T) {
