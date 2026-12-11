@@ -327,10 +327,13 @@ func TestHeldTopologyRoute(t *testing.T) {
 
 	// (9) A protected store with subject_delete_marker_ttl set: the ordinary hold workflow refuses
 	// before any store mutation, naming the setting as server-originated writing; its hold ends by
-	// its admitted path, and the store reads as it was.
+	// its admitted path, and the store reads as it was. A marker TTL needs allow_msg_ttl, which
+	// nats-server turns on with it and which the hold refuses first on a store whose row does not
+	// declare it, so the case plants the marker TTL on the session consumers' bucket, whose row
+	// declares a per-message TTL: the refusal it reads is the marker's.
 	t.Run("case_9_subject_delete_marker_ttl_refusal", func(t *testing.T) {
 		t.Parallel()
-		sessions := "KV_" + topology.SessionBucket
+		sessions := "KV_" + topology.SessionConsumersBucket
 		s := startStack(t, res, func(ctx context.Context, a *admin) {
 			a.makeDeclared(ctx)
 			a.update(ctx, sessions, func(config *nats.StreamConfig) { config.SubjectDeleteMarkerTTL = 30 * time.Second })
