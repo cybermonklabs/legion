@@ -49,7 +49,7 @@
 // MERGER_QUEUED_CONFLICT_BASE_PROMPTS, written over that snapshot before the pane starts. The
 // base is the fixed commit 372cd0be293af95ee147ef4533df6d842b5b2cd7, the first parent of the
 // commit that added the rule for such an entry to the merger's prompt (merger-queued-conflict.sh,
-// base_sha and base_rule), which the script resolves as an immutable historical fixture
+// base_sha and base_rule), an immutable historical fixture that the script checks the clone holds
 // (queued_base). The two arms differ by every change to the merger's prompts between them, so the
 // comparison does not isolate that one rule, and the base's revision alone does not prove a
 // negative control: each scenario's observed base verdict determines whether it bites.

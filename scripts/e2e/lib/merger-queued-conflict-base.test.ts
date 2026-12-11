@@ -30,7 +30,7 @@ git() {
   return 1
 }
 ${fn("queued_base")}
-root=$SCRATCH_ROOT check=arguments
+root=$SCRATCH_ROOT check=arguments base_sha=fixture-commit
 queued_base
 echo "base_sha=$base_sha"`,
     ],

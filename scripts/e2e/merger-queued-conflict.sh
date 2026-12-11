@@ -50,8 +50,8 @@
 # 576300b51a6d1d2a0c66bbc145e2493e1d2ab559 (base_rule below), the first commit whose
 # packages/daemon/internal/prompts/roles/merger.md carries the rule's opening, `Merge queue entry
 # UNMERGEABLE at`: `git log -S'Merge queue entry UNMERGEABLE at' --
-# packages/daemon/internal/prompts/roles/merger.md` names base_rule alone. The script resolves that
-# base as an immutable historical fixture (queued_base), without reading production prompt words.
+# packages/daemon/internal/prompts/roles/merger.md` names base_rule alone. queued_base checks that
+# the clone holds base_sha, an immutable historical fixture, without reading production prompt words.
 # The base is a fixed commit rather than the merge base with origin/main, which moves: from
 # base_rule on, that merge base carries the rule, and the base arm would run on the prompt it is
 # meant to precede. The two arms differ by every change to the merger's prompts between the base
@@ -368,13 +368,11 @@ scenario_runs() {
   scenario_said="$scenario $counts ($control)"
 }
 
-# queued_base resolves the immutable historical fixture for the base arm.
+# queued_base checks that the clone holds base_sha, the immutable historical fixture of the base arm.
 # Missing history refuses the run instead of selecting another revision.
 queued_base() {
-  local fixture=372cd0be293af95ee147ef4533df6d842b5b2cd7
-  base_sha=$(git -C "$root" rev-parse --verify --quiet "$fixture^{commit}") ||
-    refuse "the historical base fixture $fixture is missing from this clone, so the base arm has no base: fetch the history (git fetch --unshallow for a shallow clone)"
-  note "the base: $base_sha, the immutable historical fixture"
+  git -C "$root" rev-parse --verify --quiet "$base_sha^{commit}" >/dev/null ||
+    refuse "the historical base fixture $base_sha is missing from this clone, so the base arm has no base: fetch the history (git fetch --unshallow for a shallow clone)"
 }
 
 mkdir -p "$queued_evidence"
