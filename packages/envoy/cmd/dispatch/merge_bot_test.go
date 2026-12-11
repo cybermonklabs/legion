@@ -114,16 +114,18 @@ func (r *mergeableBootTransport) RoundTrip(req *http.Request) (*http.Response, e
 	return r.base.RoundTrip(req)
 }
 
-func TestMergeBotBootBarrierIsScopedToPrint(t *testing.T) {
+func TestMergeBotBootBarrierIsScopedToEnabledModes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		modes mergebot.Modes
-		print bool
+		name    string
+		modes   mergebot.Modes
+		barrier bool
 	}{
 		{"default off", nil, false},
 		{"every repository off", mergebot.Modes{mergewindowtest.Repo: mergebot.ModeOff, "o/other": mergebot.ModeOff}, false},
 		{"one repository print", mergebot.Modes{mergewindowtest.Repo: mergebot.ModePrint, "o/other": mergebot.ModeOff}, true},
+		{"one repository stage", mergebot.Modes{mergewindowtest.Repo: mergebot.ModeStage, "o/other": mergebot.ModeOff}, true},
+		{"one repository land", mergebot.Modes{mergewindowtest.Repo: mergebot.ModeLand, "o/other": mergebot.ModeOff}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -158,13 +160,13 @@ func TestMergeBotBootBarrierIsScopedToPrint(t *testing.T) {
 			}
 			reads := transport.graphQL.Load()
 			wantBefore, wantReads := mergewindow.MergeableYes, int32(0)
-			if row.print {
+			if row.barrier {
 				wantBefore, wantReads = mergewindow.MergeableUnknown, 1
 			}
 			if before.PullRequests[0].Mergeable != wantBefore || after.PullRequests[0].Mergeable != mergewindow.MergeableYes ||
-				reads != wantReads || since.IsZero() == row.print {
-				t.Fatalf("print=%t: before=%q after=%q mergeability queries=%d barrier=%v; want before=%q after=MERGEABLE queries=%d",
-					row.print, before.PullRequests[0].Mergeable, after.PullRequests[0].Mergeable, reads, since, wantBefore, wantReads)
+				reads != wantReads || since.IsZero() == row.barrier {
+				t.Fatalf("barrier=%t: before=%q after=%q mergeability queries=%d barrier=%v; want before=%q after=MERGEABLE queries=%d",
+					row.barrier, before.PullRequests[0].Mergeable, after.PullRequests[0].Mergeable, reads, since, wantBefore, wantReads)
 			}
 		})
 	}

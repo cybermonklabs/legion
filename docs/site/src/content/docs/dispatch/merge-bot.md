@@ -87,16 +87,16 @@ GitHub's `CONFLICTING` answer records the head and base branch and clears the af
 absent answer clears the affirmative pair but retains a known conflict. A push or retarget cannot
 reuse an answer from another head and base-branch pair.
 
-When any configured repository is in print mode, boot reads the database clock before starting
-its loops. A failed clock read stops boot. That process accepts an affirmative pair only when its
+When any configured repository is in print, stage or land mode, boot reads the database clock
+before starting its loops. A failed clock read stops boot. That process accepts an affirmative pair only when its
 dedicated `mergeable_read_at` is at or after the cutoff. The timestamp comes from the query's
 database-clock start and is written under the event fence. An unrelated `updated_at` write or an
 old process's `UNKNOWN` write cannot establish freshness.
 
-Each print process publishes its exact cutoff in `server_process_mergeable_barriers`.
+Each process with an enabled bot publishes its exact cutoff in `server_process_mergeable_barriers`.
 Its `server_processes` heartbeat and live window determine liveness. Every evaluator retains its
 own cutoff. Reconcile holders repair against the greater of their own cutoff and the newest live
-print cutoff, including when that holder's repositories are off.
+enabled-bot cutoff, including when that holder's repositories are off.
 
 Before unbounded list and review work, each reconcile pass reads at most 20 stale current-head
 candidates, oldest dedicated read time first. C stable stale candidates receive a fresh read within
@@ -105,7 +105,7 @@ The two-second wake gap can finish pending batches sooner. This bound assumes Gi
 availability and no event that fences out the read. Failed, fenced or omitted aliases stay
 unstamped for another pass.
 
-Without a print repository, boot reads no barrier clock and no targeted stale read runs. Ordinary
+Without an enabled bot repository, boot reads no barrier clock and no targeted stale read runs. Ordinary
 mergeability reads still write the dedicated timestamp in every mode. The window's conflict
 policy is independent of the print-mode freshness cutoff.
 
@@ -295,8 +295,9 @@ when the merge group's root tree equals the recorded staging tree.
 An applicable earlier prefix of a tested group receives a failing `merge-bot` check immediately
 and starts no CI. A different or unproven final tree receives an in-progress check and its own
 workflow dispatch. Missing group membership can wait **10 minutes** before taking that CI path.
-The canonical dispatched run must complete before the checker forwards its completed
-`ci-ok (dispatch)` job conclusion. If that job supplies no conclusion, the result is failure.
+The canonical dispatched run must complete before its `ci-ok (dispatch)` job can decide the check.
+Only that job's completed `success` conclusion passes `merge-bot`; a missing, unfinished,
+`skipped`, `neutral` or other conclusion fails it.
 
 `treeIntentRun` binds one canonical run to the durable intent; later visible duplicates do not
 become new subjects, and extra unfinished runs can be cancelled. A dispatch with no visible run

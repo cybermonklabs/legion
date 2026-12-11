@@ -141,6 +141,20 @@ test("dispatch merge-bot-staging prints ended verdicts and an empty day", async 
   expect(empty.output).toContain("No staging");
 });
 
+test("dispatch merge-bot-staging shows the short commit or not built for each staging", async () => {
+  const built = structuredClone(report);
+  built.stagings[0].sha = "abcdef1234567890abcdef1234567890abcdef1234";
+  const unbuilt = structuredClone(report.stagings[0]);
+  unbuilt.id = "0193f0aa-0000-7000-8000-000000000002";
+  unbuilt.sha = "";
+  built.stagings.push(unbuilt);
+  const result = await cli([], built);
+  expect(result.code, result.output).toBe(0);
+  expect(result.output).toContain("commit: abcdef123456");
+  expect(result.output).toContain("commit: not built");
+  expect(result.output).not.toContain(built.stagings[0].sha);
+});
+
 test("dispatch merge-bot-staging refuses an invalid day before a request", async () => {
   const result = await cli([], report, "not-a-date");
   expect(result.code).not.toBe(0);
