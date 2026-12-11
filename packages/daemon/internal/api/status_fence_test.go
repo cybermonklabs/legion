@@ -402,6 +402,7 @@ func queuedRoot(t *testing.T, h *harness, handlers []intake.Handler, key string)
 		Seq: 1, Type: "issue.updated", Status: "todo", Title: key, Rank: "C", HandedOver: true}, handlers...); err != nil {
 		t.Fatalf("apply %s's todo as a root of its own: %v", key, err)
 	}
+	settleOwedPasses(t, h.store.Pool(), handlers...)
 	if got := recordedChild(t, h, key); got == nil || got.Tree != key || got.Phase != phase.Admitted {
 		t.Fatalf("%s = %#v, want it queued in admission as a root of its own, admitted and never started", key, got)
 	}
