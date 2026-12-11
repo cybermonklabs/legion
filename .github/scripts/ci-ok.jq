@@ -28,7 +28,7 @@ def selection($job; $map; $out; $pr; $mg; $event):
   | (($out.held_back | try (fromjson | objects) catch empty) // {}) as $held
   | if $value != "true" then
       if $event == "pull_request" and ($held | has($job)) then
-        {selected: false, gated: true,
+        {selected: false,
          why: "reached by the tool, held back on a pull request: \(queue_runs)"}
       else {selected: false, why: "needs.changes.outputs.\($output) is \($value)"}
       end

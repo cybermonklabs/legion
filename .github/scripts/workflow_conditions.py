@@ -1,5 +1,4 @@
-"""Top-level condition terms for check-release-credentials.sh's workflow_run rule (rule 9) and
-release-push.test.sh's worker_image_release gate on worker_image_attest.
+"""Top-level condition terms shared by workflow checks and pull-request placement.
 
 A condition is the raw string YAML gives, read as GitHub reads an `if:`. One holding no `${{` is
 an expression written whole. One holding a `${{` anywhere is template text: GitHub reads it as
@@ -14,9 +13,6 @@ The expression's whitespace is then collapsed, and the parentheses around the wh
 are removed before splitting. An operator splits it only where no parenthesis and no string
 literal is open, so `a && (b || c)` has two conjuncts and no `||` at its top level, while
 `a && b || c` has two alternatives.
-
-Both importers run `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3`, or the same
-with this directory's absolute path, so nothing is written beside this file.
 """
 
 OPEN, CLOSE = "${{", "}}"
@@ -27,7 +23,7 @@ TEMPLATE_DELIMITERS = "template delimiters outside a single-quoted literal"
 
 
 class ConditionError(ValueError):
-    """A condition that these two readers cannot interpret as one expression."""
+    """A condition that a reader cannot interpret as one expression."""
 
 
 def expression_of(raw: str) -> str:

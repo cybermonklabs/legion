@@ -904,7 +904,6 @@ a required check is the repository owner's to change
 (.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs says the rest).
 `changelog-fragments` gives pull request authors warnings and never gates a merge.
 It checks out the pull request's merge commit and checks only fragments added relative to its first parent.
-It needs `changes`, and runs where `changes` says the run selects as a pull request (#a-dispatch-that-selects-as-a-pull-request), and on a draft, where `changes` is skipped.
 Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` field.
 The checker finds deployment project prefixes in the repository's `legion/<KEY>-<number>` branches.
 In other fields and the body, it warns only for keys with one of those prefixes, apart from `LEGION` and the placeholder `ACME`.
@@ -1046,17 +1045,6 @@ and each concludes the failure such an attempt must get in a step instead
 Selected like any other job now that no run of this workflow is a push to main.
 docs-pages.yaml still builds and deploys main's site, on a push trigger of its own.
 
-## The fast half of a split job comes back on every push
-
-tooling_checks, pi_legion_build and envoy_infra_build select the halves of three jobs that a
-pull request runs: the builds, lints, typechecks, vets and fast tests that shared a job with a
-slow suite until that job was split in two
-(.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue). No hold
-term, only the every-job one, so they come back on every push, as envoy_go_build does
-(.github/ci-notes/ci.md#why-envoy-gos-build-and-checks-come-back-on-every-push). The slow half
-keeps the old job's id and output and takes the hold term: test, pi_legion and envoy_infra_go.
-Each half runs all its steps wherever it runs, or its own output skips it, so no check of
-either reads `success` for a step that did not run.
 
 ## Why the plugin pack has an output of its own
 
@@ -1383,8 +1371,7 @@ that step found with edited-migrations-base.sh for the daemon API contract check
 checks measure the group from one commit and the group checks the files of every entry ahead of it
 (#the-commit-a-change-is-measured-against). That step runs under `!cancelled()`, as this one does,
 so an earlier failure does not skip it; where it found no commit it failed, and ShellCheck refuses
-rather than fetch. On a dispatch that selects as a pull request the base is the commit the changes
-job found. The census is a pooled command of its own and cannot stop ShellCheck;
+rather than fetch. The census is a pooled command of its own and cannot stop ShellCheck;
 ShellCheck runs after the contract check whatever its result; and `!cancelled()` lets the step
 queue them after an earlier plain step failed (the bun.lock check, the base step or the base
 fetch). The combined command exits 1 if either half failed. When the `shell` class lists no
@@ -1425,14 +1412,7 @@ head.
 The report writes summary.md, the job summary, within 1,000,000 bytes, and check-summary.md within 65,000 bytes: GitHub refuses a check run's summary longer than 65,535 characters.
 Both come from `tools/quality/internal/report/report.go#Summaries`: one past its budget stops at a whole line, closes an open details block, and after a blank line, outside the table, says that it stops there and how many rows of the tool table and findings it left out; report.json keeps every row and finding.
 .github/scripts/post-check-run.sh cuts any summary it posts at 65,000 characters, a cut that changes nothing for check-summary.md, which the report keeps within 65,000 bytes.
-On a dispatch that selects as a pull request (#a-dispatch-that-selects-as-a-pull-request), whose head is no merge commit, the report reads the base the changes job found, and no check is posted, since that step reads the pull request's head.
 
-The steps run in the lint job, which every pull-request run already starts, and not in a job of
-their own: a job of its own would add one runner allocation and one queue wait to every non-draft
-push, and the shared runner pool is full at its busiest hours; it would repeat the checkout and
-setup this job has already done; and it would hold the daemon's read of the head's checks open
-while it ran (`packages/daemon/internal/daemon/merge_state_query.go#headChecks` waits on every
-running check run).
 
 The build and report steps run on `pull_request` alone, never on a merge group or a dispatch, so
 the merge queue runs none of it. The build step runs synchronously after the Go-using checks are
@@ -2120,9 +2100,7 @@ Two jobs over packages/pi-legion, both calling ci-job-pi-legion.yaml
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file). pi-legion runs
 the plugin's test suite with what only it needs - jj, the pinned Oh My Pi, Go and the go-daemon
 restore for daemon-pane's `go run`, and the NATS service controller-start-omp.test.ts's role
-claim needs - on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone. It is a slow
-suite (14.8 minutes at the 90th percentile as the one job it was), held back behind its
-`pi_legion` output (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
+claim needs - on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone.
 pi-legion-build builds contracts, typechecks the plugin, runs the skills' guard
 (src/skills-guard.test.ts: every skill within its budget, every link resolving, and the Legion
 guides' sentences on what counts a review round) and packs the plugin as the release does,
@@ -2291,11 +2269,8 @@ cmd/ci-report and cmd/dispatch-readme-guard, whose one run this is (envoy-go's n
 It runs the architecture-note check over this repository's own .dispatch/architecture through the composite action
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec through the
 composite action .github/actions/spec-check,
-both of which other repositories can call. These come back on every push; the slow half, the
-envoy-go job (the module's unit tests, the container-backed NATS matrix and the integration
-suite), and the script tests, envoy-go-checks, are slow suites
-(.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue). No
-Postgres service: nothing here opens a database. It restores go-envoy rather than
+both of which other repositories can call.
+No Postgres service: nothing here opens a database. It restores go-envoy rather than
 go-envoy-test, the family of the slow half (the test binary of every package of the envoy
 module) and of dispatch-browser.yaml's Go-building jobs. It also runs the guard that no CI file
 of this repository compares the spec files with the approved spec.
@@ -2766,9 +2741,7 @@ Its quoted-path proof runs one head sample under each TMPDIR forcing (a space, a
 These builds, vets and fast tests run on a pull request (3.0 minutes).
 The unit tests start no container. envoy-infra-go runs the natslive files against real
 nats-server and Postgres, on testnats.Image, testnats.HubImage and testpg.Image, pulled first
-for the reason .github/actions/pull-test-images gives: a slow suite (14.0 minutes at the 90th
-percentile as the one job it was), held back behind its `envoy_infra_go` output
-(.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request). That step runs only
+for the reason .github/actions/pull-test-images gives. That step runs only
 the tests the tag adds, in one Bazel run of the three packages' targets: envoy-infra-build's "Vet and race-test envoy-infra" step
 runs every untagged test of core, seed and gcp, so the `envoy-infra-go` unit derives its test
 filter at run time with `.github/scripts/go-tagged-tests.sh` (reading the tests' own build tags,
@@ -3636,13 +3609,6 @@ the reconcile step reads this head's ci-ok check runs and PATCHes them with that
 `contents: read`, as `cancel-started`'s does not — this repository is public, and GitHub serves
 a public repository's git data to any valid token — and the hold step's `git ls-remote` of the
 queue's refs needs no token at all.
-
-## The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh and
-
-The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh, ci-ok-classes.jq,
-ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are read off), and
-the gh-read.sh and runner-shutdown.sh they source, so the .github cone is the whole checkout
-it needs.
 
 ## Why a draft pull request is refused in a step
 

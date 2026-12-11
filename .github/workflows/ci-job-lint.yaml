@@ -152,10 +152,8 @@ jobs:
       # checkout lacks it, and ShellCheck's own script fetches nothing, so after this step none of
       # the three fetches a commit, and no pooled command of this job fetches with a depth. It
       # writes no output: each of the three still reads its own base, and none takes it from here.
-      # Its condition is the union of the three steps' conditions: a pull request, a merge group,
-      # and a dispatch that selects as a pull request, whose base is the commit the changes job
-      # found (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request). The checkout
-      # keeps no credentials, so the fetch is anonymous.
+      # Its condition admits a pull request and a merge group.
+      # The checkout keeps no credentials, so the fetch is anonymous.
       - name: Fetch the base commits the daemon API contract check, ShellCheck and the quality report read
         if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}
         env:
@@ -188,19 +186,18 @@ jobs:
       # the pool runs it, and actionlint's ShellCheck reads it as code
       # (.github/ci-notes/ci.md#the-harness-pool says why).
       # Only on a pull request and a merge group, the two events that have a base to compare
-      # with, and on a dispatch that selects as a pull request, whose base the changes job found
-      # (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request): this job also runs on
-      # the bypass check's dispatched run at main's tip, where the change has already merged. The
-      # condition reads the event and the changes job's pull_request output, never its selection.
+      # with: this job also runs on the bypass check's dispatched run at main's tip, where the
+      # change has already merged. The condition reads the event and the changes job's
+      # pull_request output, never its selection.
       # The fetch step above brings the base each half compares with, one commit deep and without
       # blobs, and the contract check reads a base file's blob, where a rule needs it, through
       # git's lazy fetch of that partial clone, which passes no depth. On a merge group each half
       # reads the commit lint's base step found and fetched, main's commit under the group
       # (DAEMON_API_CONTRACT_BASE for the contract check, BASE for ShellCheck), so the group checks
-      # every entry ahead of it, not its own alone; on such a dispatch each reads the changes job's
-      # base. So neither half fetches a commit itself. Where the base step found none, it failed
-      # and so did the job: the contract check, which runs only while JOB_STATUS is success, does
-      # not run, and ShellCheck refuses with an ::error rather than fetch with a depth in the pool.
+      # every entry ahead of it, not its own alone. Neither half fetches a commit itself.
+      # Where the base step found none, it failed and so did the job: the contract check,
+      # which runs only while JOB_STATUS is success, does not run, and ShellCheck refuses
+      # with an ::error rather than fetch with a depth in the pool.
       # The checkout keeps no credentials, so every fetch is anonymous, and the step needs no token.
       # One pooled command runs the daemon API contract check, only while JOB_STATUS is success
       # (every step before this one passed), then ShellCheck, whatever the contract check did; the
