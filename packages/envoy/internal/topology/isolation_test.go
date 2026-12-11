@@ -189,6 +189,8 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 		inbox = natsgrant.MeasureInbox
 	case config.NATSJSRead:
 		inbox = natsgrant.JSReadInbox
+	case config.NATSProofFrontier:
+		scope, inbox = "PRIV", natsgrant.ProofFrontierInbox
 	case config.NATSStepDown:
 		inbox = natsgrant.StepDownInbox
 	case config.NATSOSSVFind:
