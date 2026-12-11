@@ -7,7 +7,7 @@ import { type ReactNode, type RefObject, useCallback, useRef, useState } from "r
 import { writeTriggerPick } from "../agent-view/ReferenceTriggers";
 import { appendToDraft } from "../artifacts/ArtifactUpload";
 import { appendUploadText, markHostEdit, replaceInTextarea } from "./textarea-edit";
-import { useTextareaHistory } from "./textarea-history";
+import { resetTextareaHistory, useTextareaHistory } from "./textarea-history";
 import { textareaListKey } from "./textarea-list-tab";
 
 // happy-dom has no `execCommand`, so every undo here is written back through the host's own write,
@@ -138,6 +138,53 @@ function SharedDraft(): ReactNode {
           markHostEdit(margin.current, (current) => appendToDraft(current, REFERENCE));
           markHostEdit(card.current, (current) => appendToDraft(current, SECOND));
           setText((current) => appendToDraft(appendToDraft(current, REFERENCE), SECOND));
+        }}
+        type="button"
+      >
+        Land
+      </button>
+    </>
+  );
+}
+
+/** One box, or two boxes of one shared draft, whose host replaces the whole draft with an empty
+ *  one (`Clear`), as unchecking Other empties an ask's answer: the host says so to the box's
+ *  history (`resetTextareaHistory`). `Clear and close` also takes the card's box away with the
+ *  write, and `Land` adds a file's reference noted as an edit of the margin's own. */
+function ClearedDraft({ shared }: { shared: boolean }): ReactNode {
+  const [text, setText] = useState("");
+  const [cardShown, setCardShown] = useState(true);
+  const card = useRef<HTMLTextAreaElement | null>(null);
+  const margin = useRef<HTMLTextAreaElement | null>(null);
+  const draft = shared ? "answer:ask-1" : undefined;
+  const clear = () => {
+    resetTextareaHistory(card.current, "");
+    setText("");
+  };
+  return (
+    <>
+      {cardShown ? (
+        <Box draft={draft} field={card} label="Card" onText={setText} text={text} />
+      ) : null}
+      {shared ? (
+        <Box draft={draft} field={margin} label="Margin" onText={setText} text={text} />
+      ) : null}
+      <button onClick={clear} type="button">
+        Clear
+      </button>
+      <button
+        onClick={() => {
+          clear();
+          setCardShown(false);
+        }}
+        type="button"
+      >
+        Clear and close
+      </button>
+      <button
+        onClick={() => {
+          markHostEdit(margin.current, (current) => appendToDraft(current, REFERENCE));
+          setText((current) => appendToDraft(current, REFERENCE));
         }}
         type="button"
       >
@@ -873,6 +920,52 @@ test("notes of two boxes of one draft drawn in one commit are undo steps in the 
   expect([card.value, margin.value]).toEqual([first, first]);
   await user.keyboard(UNDO);
   expect([card.value, margin.value]).toEqual(["Hi", "Hi"]);
+});
+
+// A write of the whole draft that leaves its text as it was is still a write of the whole draft:
+// unchecking Other on an answer the reader emptied with Ctrl+Z leaves nothing to redo.
+for (const shared of [false, true]) {
+  test(`a whole-draft write of the text the box already holds leaves nothing to redo or undo${shared ? ", in either box of a shared draft" : ""}`, async () => {
+    const user = userEvent.setup();
+    render(<ClearedDraft shared={shared} />);
+    const card = box("Card");
+    await user.click(card);
+    await user.keyboard("abc");
+    await user.keyboard(UNDO);
+    expect(card.value).toBe("");
+
+    await user.click(screen.getByRole("button", { name: "Clear" }));
+    for (const name of shared ? ["Card", "Margin"] : ["Card"]) {
+      await user.click(box(name));
+      await user.keyboard(REDO);
+      expect(box(name).value).toBe("");
+      await user.keyboard(UNDO);
+      expect(box(name).value).toBe("");
+    }
+  });
+}
+
+test("a whole-draft write from a box that leaves with it keeps no redo in the box that stays, and a host edit after it is one undo step", async () => {
+  const user = userEvent.setup();
+  render(<ClearedDraft shared />);
+  await user.click(box("Card"));
+  await user.keyboard("abc");
+  await user.keyboard(UNDO);
+  await user.click(screen.getByRole("button", { name: "Clear and close" }));
+  expect(screen.queryByRole("textbox", { name: "Card" })).toBeNull();
+
+  const margin = box("Margin");
+  await user.click(margin);
+  await user.keyboard(REDO);
+  expect(margin.value).toBe("");
+
+  await user.click(screen.getByRole("button", { name: "Land" }));
+  expect(margin.value).toBe(REFERENCE);
+  await user.click(margin);
+  await user.keyboard(UNDO);
+  expect(margin.value).toBe("");
+  await user.keyboard(REDO);
+  expect(margin.value).toBe(REFERENCE);
 });
 
 // WebKit sends its own Undo to the box of its last native edit, which can be the other box of a

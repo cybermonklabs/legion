@@ -1,7 +1,7 @@
 import type { CreateMessageInput } from "@legion/contracts";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../../api/client";
 import type { Agent, DeliveryCapability, Message } from "../../../api/types";
@@ -13,7 +13,7 @@ import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
-import { useTextareaHistory } from "../../conversation/textarea-history";
+import { resetTextareaHistory, useTextareaHistory } from "../../conversation/textarea-history";
 import { textareaListKey } from "../../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
 import { useAgents } from "../../conversation/useAgents";
@@ -124,14 +124,7 @@ export function MessageBox({
   // change does where the browser makes no native edit.
   const writeBody = (next: string) =>
     unsent.write(name, next === "" ? undefined : { body: next, replacement: "" });
-  const attachHistory = useTextareaHistory({ value: body, write: writeBody });
-  const fieldRef = useCallback(
-    (node: HTMLTextAreaElement | null) => {
-      field.current = node;
-      attachHistory(node);
-    },
-    [attachHistory]
-  );
+  const fieldRef = useTextareaHistory({ hostRef: field, value: body, write: writeBody });
   const { sending } = useSending(sendKey);
   // R10 and R15: the registry as the cache holds it, never read here, and only a current list.
   const { agents, current } = useAgents(false);
@@ -150,7 +143,10 @@ export function MessageBox({
     onSuccess: (message, press) => {
       // The words leave the store once Dispatch took them, unless the reader has written more
       // since, which are theirs to send.
-      if (unsent.read(name)?.body === press.body) unsent.write(name, undefined);
+      if (unsent.read(name)?.body === press.body) {
+        resetTextareaHistory(field.current, "");
+        unsent.write(name, undefined);
+      }
       if (message !== null) onSent?.(message);
     },
     write: (press, bounds) => api.createMessage(issueKey, press.input, bounds),

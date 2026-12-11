@@ -107,6 +107,11 @@ export function markHostEdit(
   else edits.push(note);
 }
 
+/** Forgets edits superseded by a whole-draft replacement, without running their writers. */
+export function forgetHostEdits(fields: Iterable<HTMLTextAreaElement>): void {
+  for (const field of fields) hostEdits.delete(field);
+}
+
 /** What each edit noted for any of `fields` (`markHostEdit`) makes of `text` in turn, in the
  *  order the hosts noted them across the fields - one text for each edit, the last what they all
  *  make - and the notes go; none where none is noted. */

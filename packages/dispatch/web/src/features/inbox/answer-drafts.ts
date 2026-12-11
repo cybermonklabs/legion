@@ -31,9 +31,12 @@ export const useAnswerDraft = store.useDraft;
 export const setAnswerDraft = store.set;
 
 /** Drops an ask's draft once a write of its words lands, only while its text is still the text
- *  sent: words the reader typed into the box since stay theirs (`clearReplyDraft`). */
-export function clearAnswerDraft(askId: string, sent: string): void {
-  if (store.read(askId).trim() === sent.trim()) store.set(askId, "");
+ *  sent: words the reader typed into the box since stay theirs (`clearReplyDraft`). Says whether
+ *  it dropped the draft. */
+export function clearAnswerDraft(askId: string, sent: string): boolean {
+  if (store.read(askId).trim() !== sent.trim()) return false;
+  store.set(askId, "");
+  return true;
 }
 
 /** Who is signed in now: another person's sign-in forgets every answer draft, since each is the

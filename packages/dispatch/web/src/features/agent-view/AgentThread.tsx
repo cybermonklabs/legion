@@ -11,6 +11,7 @@ import {
   type Unstable_TriggerMatcher,
   unstable_useTriggerPopoverScopeContext,
   useAui,
+  useAuiEvent,
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
@@ -67,23 +68,17 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import {
-  appendToDraft,
-  DraftUploadStatus,
-  useDraftUploadWithCounter,
-} from "../artifacts/ArtifactUpload";
+import { DraftUploadStatus, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
 import {
-  appendAsTypedInFocusedTextarea,
-  markHostEdit,
   refusesTyping,
   replaceInTextarea,
   replaceInTextareaOrNote,
   spliceText,
   type TextareaEdit,
 } from "../conversation/textarea-edit";
-import { useTextareaHistory } from "../conversation/textarea-history";
+import { resetTextareaHistory, useTextareaHistory } from "../conversation/textarea-history";
 import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { placeInView } from "../doc/readers-place";
@@ -97,6 +92,7 @@ import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
+import { settleDraftAttachment } from "./settle-draft-attachment";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
@@ -857,17 +853,13 @@ function LiveMessageBox({
   const aui = useAui();
   const text = useAuiState((state) => state.composer.text);
   const attachHistory = useTextareaHistory({
+    hostRef: box,
     value: text,
     write: (next) => aui.composer.setText(next),
   });
-  const boxRef = useCallback(
-    (node: HTMLTextAreaElement | null) => {
-      box.current = node;
-      attachHistory(node);
-    },
-    [attachHistory, box]
-  );
-  return <ComposerPrimitive.Input {...input} ref={boxRef} />;
+  // assistant-ui empties the box as it sends; that write replaces the whole draft.
+  useAuiEvent("composer.send", () => resetTextareaHistory(box.current, ""));
+  return <ComposerPrimitive.Input {...input} ref={attachHistory} />;
 }
 
 export interface StopPresentation {
@@ -1028,42 +1020,8 @@ export function AgentThread({
   const upload = useDraftUploadWithCounter<AttachmentTarget>({
     add: (count, target) => views.startAttachments(sessionId, count, target),
     pending: attachmentsPending,
-    settle: (reference, target) => {
-      if (
-        reference !== undefined &&
-        front &&
-        target === attachmentTarget &&
-        target === views.attachmentTarget(sessionId) &&
-        views.pendingAttachments(sessionId) > 0
-      ) {
-        const current = views.draft(sessionId);
-        const next = appendToDraft(current, reference);
-        // assistant-ui's input takes the edit into its store as it takes a key, and that store's
-        // subscriber hands it to the view's draft (`AgentRuntimeThread`). The view's draft written
-        // here first would reach React before assistant-ui's store, which writes the box in a
-        // later task, and React would write the old text back. So the draft takes the same text
-        // whether or not that subscriber has run yet, and this upload's count goes once.
-        if (appendAsTypedInFocusedTextarea(inputRef.current, current, next)) {
-          views.finishAttachment(sessionId, target, () => next);
-          return;
-        }
-      }
-      views.finishAttachment(
-        sessionId,
-        target,
-        reference === undefined
-          ? undefined
-          : (text) => {
-              // The view's draft takes the reference in this write, and the box shows that draft:
-              // the box is written by the draft, not by a native edit, so the write is noted as an
-              // edit of the box's own, which one undo takes back. The note is made here, in the
-              // write the draft takes, so a stale upload's write, which the draft declines, leaves
-              // no note on the box.
-              markHostEdit(inputRef.current, (current) => appendToDraft(current, reference));
-              return appendToDraft(text, reference);
-            }
-      );
-    },
+    settle: (reference, target) =>
+      settleDraftAttachment(views, sessionId, inputRef.current, front, reference, target),
   });
   const fileInputRef = useRef<HTMLInputElement>(null);
   // A file's reference joins the draft only once the upload succeeds. The Send control says

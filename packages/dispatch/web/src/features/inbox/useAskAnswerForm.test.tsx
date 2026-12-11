@@ -1131,3 +1131,31 @@ test("a kept answer whose card is hidden while its Retry is out shows the outcom
     }
   }
 });
+
+// Unchecking Other empties the answer, a write of the whole draft, also where the box is empty
+// already: words typed and taken back with Ctrl+Z before it do not come back on Ctrl+Shift+Z.
+test("Clear Other of an answer already empty after an undo leaves nothing to redo", async () => {
+  const user = userEvent.setup();
+  const open = answeredAsk({ answer: null, multiple: true, state: "open" });
+  const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
+  try {
+    const card = within(view.container);
+    const other = await card.findByRole("checkbox", { name: "Other" });
+    await user.click(other);
+    const answer = card.getByLabelText("Your answer");
+    await user.click(answer);
+    await user.keyboard("abc");
+    await user.keyboard("{Control>}z{/Control}");
+    expect(answer).toHaveValue("");
+
+    await user.click(other);
+    expect(other).not.toBeChecked();
+    await user.click(answer);
+    await user.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+    expect(answer).toHaveValue("");
+    await user.keyboard("{Control>}z{/Control}");
+    expect(answer).toHaveValue("");
+  } finally {
+    view.unmount();
+  }
+});

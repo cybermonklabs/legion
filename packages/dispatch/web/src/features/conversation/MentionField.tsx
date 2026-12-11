@@ -81,6 +81,13 @@ export interface SharedDraft {
   readonly store: "answer" | "reply";
 }
 
+/** The key every box that shows `draft` keeps its one undo history under (`useTextareaHistory`'s
+ *  `draft`), by which a host that empties the draft from outside its box starts that history
+ *  afresh (`resetTextareaHistory`). */
+export function sharedDraftKey(draft: SharedDraft): string {
+  return `${draft.store}:${draft.askId}`;
+}
+
 /** One edit of the field: the text now, and the edit the browser named, which a host following
  *  block spans maps its spans through (`followEdit`). */
 export interface MentionFieldChange {
@@ -316,7 +323,7 @@ export function MentionField({
   }, [body]);
   // The box's undo history, which looks at the box after the caret above is put back.
   const attachHistory = useTextareaHistory({
-    draft: sharedDraft === undefined ? undefined : `${sharedDraft.store}:${sharedDraft.askId}`,
+    draft: sharedDraft === undefined ? undefined : sharedDraftKey(sharedDraft),
     value: body,
     write: (text) => onChange({ body: text }),
   });

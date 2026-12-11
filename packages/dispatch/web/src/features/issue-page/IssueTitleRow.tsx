@@ -1,13 +1,5 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import {
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { bgTransparent, borderStrongHover, focusBorder } from "../../theme/classes";
@@ -134,20 +126,12 @@ export function IssueTitleRow({
     setWritten(next);
     drafts.writeTitle(next);
   };
-  // The editor's own undo history, which takes each input as the title takes it, and writes an
-  // undo back as the editor's change does where the browser makes no native edit.
   const attachHistory = useTextareaHistory({
+    hostRef: editor,
     normalize: titleLine,
     value: shown,
     write: writeTitle,
   });
-  const editorRef = useCallback(
-    (node: HTMLTextAreaElement | null) => {
-      editor.current = node;
-      attachHistory(node);
-    },
-    [attachHistory]
-  );
   useEffect(() => {
     if (editing || !returning.current) return;
     editButton.current?.focus({ preventScroll: true });
@@ -320,7 +304,7 @@ export function IssueTitleRow({
               event.currentTarget.blur();
             }
           }}
-          ref={editorRef}
+          ref={attachHistory}
           rows={1}
           value={shown}
         />

@@ -1,6 +1,6 @@
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, type Ref, useId, useRef, useState } from "react";
 
 import type { Agent, MessageDeliveryMode } from "../../api/types";
 import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
@@ -19,7 +19,7 @@ import {
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
 import { capabilityLabel, deliveryMode } from "../conversation/delivery";
-import { MentionField } from "../conversation/MentionField";
+import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { NARROW_OR_SHORT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import {
@@ -83,6 +83,7 @@ export function BroadcastComposer({
   body,
   chosenOpen: pageChosenOpen,
   delivery,
+  fieldRef,
   held = false,
   issuePicker,
   mode,
@@ -98,6 +99,8 @@ export function BroadcastComposer({
   /** Whether the reader opened the recipients past their "+N"; the page holds it. */
   chosenOpen?: boolean;
   delivery: MessageDeliveryMode;
+  /** The host's handle on the message box (`BroadcastComposition.field`). */
+  fieldRef?: Ref<MentionFieldHandle | null>;
   /** Holds Send by `aria-disabled` while the host's send is out, rather than disabling it, so the
    *  button the reader pressed keeps the focus (`RefusableButton`'s `busy`); the message box, the
    *  mode and the recipients' chips are held with it, so what is shown is what went out. */
@@ -302,6 +305,7 @@ export function BroadcastComposer({
       <MentionField
         body={body}
         className="text-sm narrow-or-short:mt-0 narrow-or-short:max-h-32 narrow-or-short:min-h-16! narrow-or-short:field-sizing-content short:max-h-16"
+        fieldRef={fieldRef}
         held={held}
         issueKey={isBroadcast ? undefined : mode.issueKey}
         label="Broadcast message"

@@ -41,8 +41,13 @@ import { TIMING_MARK } from "../../lib/timing-contract";
 import { appendToDraft, type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import type { AskAnswered } from "../ask-body/ask-writes";
-import type { MentionFieldHandle, SharedDraft } from "../conversation/MentionField";
+import {
+  type MentionFieldHandle,
+  type SharedDraft,
+  sharedDraftKey,
+} from "../conversation/MentionField";
 import { appendUploadText } from "../conversation/textarea-edit";
+import { resetTextareaHistory } from "../conversation/textarea-history";
 import {
   type FormRefusalPress,
   pressOfKeptRetry,
@@ -481,6 +486,17 @@ export function useAskAnswerForm({
     if (askId === ask.id) setAnswerText(next);
     else setAnswerDraft(askId, next);
   };
+  const answerFieldRef = useRef<MentionFieldHandle | null>(null);
+  /** Starts afresh the history of the answer text a landing of `askId`'s empties, as
+   *  `setAnswerTextOf` picks it: the change form's own box while this form changes a recorded
+   *  answer of that ask, else the ask's shared draft, in whichever box shows it. */
+  const resetLandedAnswer = (askId: string) =>
+    resetTextareaHistory(
+      askId === ask.id && changing
+        ? (answerFieldRef.current?.textarea() ?? null)
+        : sharedDraftKey({ askId, store: "answer" }),
+      ""
+    );
   // The question as the labels of this form's two writes read it: its plain-text projection,
   // the words the card draws (`useQuestionLabel`). A label is its press's ask's, so each press
   // carries the line as it reads at the press, while the form is drawn for that ask: a Retry
@@ -582,7 +598,9 @@ export function useAskAnswerForm({
       // kept as - leave the box only while the box still holds them: words the reader typed
       // there while its Retry was out are theirs, and stay.
       const sentText = updatedAsk === null ? keptAnswerText(body) : (updatedAsk.answer?.text ?? "");
-      if (sentText !== undefined) clearAnswerDraft(ask.id, sentText);
+      if (sentText !== undefined && clearAnswerDraft(ask.id, sentText)) {
+        resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "answer" }), "");
+      }
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
       void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
       onAnswered?.(ask.id);
@@ -628,6 +646,7 @@ export function useAskAnswerForm({
       }
       // The text is the recorded answer now, not an unsent draft: a later card for this ask
       // starts empty, and nothing offers to copy what the server already took.
+      resetLandedAnswer(press.ask.id);
       setAnswerTextOf(press.ask.id, "");
       if (changed || updatedAsk === null) {
         if (updatedAsk?.answer != null) {
@@ -692,7 +711,9 @@ export function useAskAnswerForm({
     // while its Retry was out are theirs, and stay.
     onKeptSuccess: (comment, _write, body) => {
       const sentText = comment?.body ?? keptClarificationText(body);
-      if (sentText !== undefined) clearAnswerDraft(ask.id, sentText);
+      if (sentText !== undefined && clearAnswerDraft(ask.id, sentText)) {
+        resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "answer" }), "");
+      }
       setQuestionChoice(false);
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
       invalidateOwnerReads(queryClient, ask);
@@ -702,6 +723,7 @@ export function useAskAnswerForm({
       submitGuard.release();
     },
     onSuccess: (_comment, press) => {
+      resetLandedAnswer(press.ask.id);
       setAnswerTextOf(press.ask.id, "");
       if (drawnFor(press)) {
         setQuestionChoice(false);
@@ -871,6 +893,8 @@ export function useAskAnswerForm({
   const toggleOther = () => {
     setQuestionChoice(false);
     if (displayedAsk.multiple) {
+      // Clearing Other replaces the whole draft, even when the box is already empty.
+      if (otherSelected) resetTextareaHistory(answerFieldRef.current?.textarea() ?? null, "");
       setOtherSelected((current) => {
         const next = !current;
         if (!next) {
@@ -937,7 +961,6 @@ export function useAskAnswerForm({
   // this: it left as a draft the moment the server recorded it.
   const unsentAnswer = completed !== null && justAnswered === null ? answerText : "";
   const reasonFieldShownBefore = useRef(false);
-  const answerFieldRef = useRef<MentionFieldHandle | null>(null);
   // A file's text joins the answer of the ask it was pasted or dropped under, which its press
   // carries (`useDraftUpload`, `setAnswerTextOf`); only text added to the field on screen puts its
   // question choice away.

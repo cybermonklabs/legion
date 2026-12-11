@@ -185,6 +185,7 @@ import {
   unedited,
   waitsBesideComment,
 } from "./send-request";
+import { resetTextareaHistory } from "./textarea-history";
 import { useUnsentDrafts } from "./unsent-drafts";
 import { useAgents } from "./useAgents";
 import { useComposerEscape } from "./useComposerEscape";
@@ -987,6 +988,8 @@ export function MentionComposer({
    *  with the request that supplied them - where the reader did not type it, so their next edit
    *  is measured from here (`previousBody`). */
   const replaceDraft = useCallback((draft: Draft) => {
+    resetTextareaHistory(field.current?.textarea() ?? null, draft.body);
+    resetTextareaHistory(replacementField.current?.textarea() ?? null, draft.replacement ?? "");
     setBody(draft.body);
     previousBody.current = draft.body;
     followedBlocks.current = followEdit(followedBlocks.current, draft.body, undefined, undefined);

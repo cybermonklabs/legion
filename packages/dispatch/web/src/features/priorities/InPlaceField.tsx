@@ -2,7 +2,6 @@ import {
   type ChangeEvent,
   type KeyboardEvent,
   type ReactNode,
-  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -408,16 +407,12 @@ export function InPlaceField({
     stopTimer(timer);
     timer.current = window.setTimeout(save, SAVE_AFTER_MS);
   };
-  // A heading's box keeps its own undo history (`useTextareaHistory`), which takes each input as
-  // the field takes it.
-  const attachHistory = useTextareaHistory({ normalize: oneLine, value: draft, write: took });
-  const headingBox = useCallback(
-    (node: HTMLTextAreaElement | null) => {
-      box.current = node;
-      attachHistory(node);
-    },
-    [attachHistory]
-  );
+  const headingBox = useTextareaHistory({
+    hostRef: box,
+    normalize: oneLine,
+    value: draft,
+    write: took,
+  });
   // What the open box does, in every shape: it is the one place the reader writes the text.
   const typing = {
     "aria-describedby": describedBy,

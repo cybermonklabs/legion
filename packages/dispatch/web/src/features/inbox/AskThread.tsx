@@ -23,8 +23,13 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
-import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
+import {
+  MentionField,
+  type MentionFieldHandle,
+  sharedDraftKey,
+} from "../conversation/MentionField";
 import { appendUploadText } from "../conversation/textarea-edit";
+import { resetTextareaHistory } from "../conversation/textarea-history";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
@@ -381,7 +386,10 @@ export function AskReplyComposer({
   // What a reply's landing clears and reads again, inside an Inbox and outside it: its draft, and
   // the ask's thread.
   const landReply = (press: ReplyPress) => {
-    clearReplyDraft(press.ask.id, press.text);
+    // A reply's landing empties its draft in whichever box shows it: a write of the whole draft.
+    if (clearReplyDraft(press.ask.id, press.text)) {
+      resetTextareaHistory(sharedDraftKey({ askId: press.ask.id, store: "reply" }), "");
+    }
     void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
   };
   // The form shows a refused reply itself, with Retry, under the draft it kept. Each press
@@ -401,7 +409,9 @@ export function AskReplyComposer({
     // A reply a reload kept lands from its Retry here: the draft it was sent from goes, as a
     // press's own landing lets it go, and the thread shows the reply.
     onKeptSuccess: (comment) => {
-      if (comment !== null) clearReplyDraft(ask.id, comment.body);
+      if (comment !== null && clearReplyDraft(ask.id, comment.body)) {
+        resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "reply" }), "");
+      }
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
     },
     refreshesUnanswered: (press) => press.inboxSend,

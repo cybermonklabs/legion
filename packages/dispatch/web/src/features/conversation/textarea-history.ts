@@ -51,14 +51,15 @@
  *   input that is none of its own, never at a change of focus between its two changes or from a
  *   task or a microtask, and ends at the selection the drop settled at, which its redo puts
  *   back. A drop the page cancels, as it cancels a file's, makes no step.
- * - A box whose text differs from the history's when the binding next looks - before a key or an
- *   input, on focus, and after each commit that draws a new text (`useTextareaHistory`) - was
- *   written by its host with no `input`. Where the host noted that write as edits of the box's
- *   own (`markHostEdit`) and the box holds what those edits make, each is one undo step, in the
- *   order the hosts noted them, in whichever box of a shared draft; any other such write
- *   replaced the whole draft - a draft restored, a prefill, a reset after a send or a discard, a
- *   dialog's opening text - and starts the history afresh, so no Undo brings back text that was
- *   sent, discarded or replaced.
+ * - A host replacing the whole draft signals `resetTextareaHistory`, including when its write
+ *   leaves the text unchanged: the shared model starts afresh, with nothing to undo or redo.
+ *   Earlier host-edit notes are superseded, and later notes still become steps. A box whose
+ *   text differs from the history's when the binding next looks - before a key or an input,
+ *   on focus, and after each commit that draws a new text (`useTextareaHistory`) - was written
+ *   by its host with no `input`. Where the host noted that write as edits of the box's own
+ *   (`markHostEdit`) and the box holds what those edits make, each is one undo step, in the order
+ *   the hosts noted them, in whichever box of a shared draft; any other such write starts the
+ *   history afresh as a fallback for a whole-draft write.
  * - An undo or a redo is written back as an edit of the browser's own over the shortest stretch
  *   that differs (`replaceInTextarea`), so React and assistant-ui take it as they take typing,
  *   then the selection the history restored is set, in its direction, and its caret kept in view.
@@ -77,10 +78,11 @@ import {
   type UndoAction,
   undoKeyOf,
 } from "@legion/proof-editor/textarea-history";
-import { useCallback, useLayoutEffect, useRef } from "react";
+import { type RefObject, useCallback, useLayoutEffect, useRef } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
+  forgetHostEdits,
   nativeEditOf,
   refusesTyping,
   replaceInTextarea,
@@ -145,6 +147,26 @@ interface Model {
 
 /** The history of each shared draft, by its key, while a box that shows it is mounted. */
 const sharedModels = new Map<string, Model>();
+
+/** The binding of each mounted box, reached by a host replacing its whole draft. */
+const bindings = new WeakMap<HTMLTextAreaElement, BoxHistory>();
+
+/** Starts a mounted box's draft afresh at the text its host is writing, even where that text
+ *  is unchanged. A shared draft can be named by its key when the write outlives its host's box.
+ *  The model is reset synchronously, so a box unmounting in that write does not keep an old redo
+ *  for another box. This neither writes to a host nor moves the focus. */
+export function resetTextareaHistory(
+  field: HTMLTextAreaElement | string | null,
+  text: string
+): void {
+  const box =
+    typeof field === "string"
+      ? sharedModels.get(field)?.boxes.values().next().value
+      : field === null
+        ? undefined
+        : bindings.get(field);
+  box?.reset(text);
+}
 
 /** The last undo group id handed out (`InputOptions.composition`): one for each input method's
  *  composition, in whichever box it runs, and one for each drop. */
@@ -284,6 +306,7 @@ class BoxHistory {
     this.model = shared ?? { boxes: new Set(), history: new TextHistory(node.value, at) };
     if (draft !== undefined && shared === undefined) sharedModels.set(draft, this.model);
     this.model.boxes.add(this);
+    bindings.set(node, this);
     for (const [type, listener] of this.listeners) node.addEventListener(type, listener, true);
     this.page.addEventListener("focusin", this.focusElsewhere, true);
   }
@@ -292,6 +315,7 @@ class BoxHistory {
     for (const [type, listener] of this.listeners) {
       this.node.removeEventListener(type, listener, true);
     }
+    bindings.delete(this.node);
     this.page.removeEventListener("focusin", this.focusElsewhere, true);
     this.model.boxes.delete(this);
     if (
@@ -300,6 +324,20 @@ class BoxHistory {
       sharedModels.get(this.draft) === this.model
     ) {
       sharedModels.delete(this.draft);
+    }
+  }
+
+  /** A host's whole-draft write supersedes earlier noted edits; edits noted after it start from
+   *  this text and still become steps when the host draws them. */
+  reset(text: string): void {
+    const at = within(selectionOf(this.node), text.length);
+    forgetHostEdits(Array.from(this.model.boxes, (box) => box.node));
+    this.model.history.reset(text, at);
+    for (const box of this.model.boxes) {
+      box.drop = undefined;
+      box.before = undefined;
+      box.changed = within(selectionOf(box.node), text.length);
+      box.rest = box.changed;
     }
   }
 
@@ -651,6 +689,11 @@ export interface TextareaHistoryOptions {
    *  it too: every box under one key keeps one history (`MentionField`'s `sharedDraft`). None for
    *  a box whose text is its own. */
   readonly draft?: string;
+  /** The host's handle on its textarea, assigned on attach and cleared on detach. A host that
+   *  shares its handle with an alternative input can keep that handle too. */
+  readonly hostRef?:
+    | RefObject<HTMLTextAreaElement | null>
+    | RefObject<HTMLInputElement | HTMLTextAreaElement | null>;
   /** The rewrite the host's change handler makes of what the box holds - a title's line break
    *  read as a space, say - which the binding takes each input's text through, so the history
    *  holds what the host draws. None for a host that draws what the box holds. */
@@ -666,20 +709,23 @@ export interface TextareaHistoryOptions {
 /**
  * Keeps the undo history of the textarea the returned callback ref is given, for as long as it
  * holds it (the head of this file says what the history does). The ref is the same function for
- * the life of the component, so the box is bound once per element; a box whose host composes it
- * with refs of its own calls it from a stable callback of its own too.
+ * the life of the component, so the box is bound once per element; a host that keeps its own ref
+ * to the box passes it as `hostRef`, and one that binds listeners of its own calls the returned
+ * callback from a stable callback of its own.
  */
 export function useTextareaHistory({
   draft,
+  hostRef,
   normalize,
   value,
   write,
 }: TextareaHistoryOptions): (node: HTMLTextAreaElement | null) => void {
-  const host = useRef({ draft, normalize, write });
-  host.current = { draft, normalize, write };
+  const host = useRef({ draft, hostRef, normalize, write });
+  host.current = { draft, hostRef, normalize, write };
   const bound = useRef<BoxHistory | null>(null);
   const attach = useCallback((node: HTMLTextAreaElement | null) => {
     bound.current?.unbind();
+    if (host.current.hostRef !== undefined) host.current.hostRef.current = node;
     bound.current =
       node === null
         ? null
