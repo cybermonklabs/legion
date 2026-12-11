@@ -188,20 +188,19 @@ const hiddenAttrs = { hidden: "until-found", [OUTLINE_HIDDEN_ATTR]: "" };
 
 /** A set's `children`, which prosemirror-view's typings leave out as `@internal`: for each child
  *  node that holds decorations, its start, its end and the set of the decorations inside it, in
- *  document order (`buildTree`, `dist/index.js:4561-4580` in prosemirror-view 1.42.3). */
+ *  document order (`buildTree` in prosemirror-view 1.42.3's `dist/index.js`). */
 type DecorationTree = readonly (number | DecorationSet)[];
 
-/** prosemirror-view's own `DecorationSet` constructor, `new DecorationSet(local, children)`
- *  (`dist/index.js:4134`), which its typings leave out as `@internal`. `FoldDecorations` extends
- *  it, for the reasons its comment gives. */
+/** prosemirror-view's own `DecorationSet` constructor, `new DecorationSet(local, children)`,
+ *  which its typings leave out as `@internal`. `FoldDecorations` extends it, for the reasons its
+ *  comment gives. */
 const BaseDecorationSet = DecorationSet as unknown as new (
   local: readonly Decoration[],
   children: DecorationTree
 ) => DecorationSet;
 
-/** The tree of `set`'s decorations below its own level, its `children`. */
+/** The tree of `set`'s decorations below its own level, its `children`, which every set has. */
 function treeOf(set: DecorationSet): DecorationTree {
-  // Every set has the field; the typings leave it out as `@internal`.
   const withTree = set as unknown as { readonly children: DecorationTree };
   return withTree.children;
 }
@@ -238,20 +237,20 @@ function topLevelBlocks(doc: Node): Map<number, number> {
  * this plugin builds and maps, in time linear in the blocks. prosemirror-view's own set takes time
  * that grows with the blocks times the decorations on its top level in three places: the view's
  * redraw asks `forChild` of each top-level block, which scans every decoration of the top level
- * (`dist/index.js:4281-4307`); `DecorationSet.create` scans every decoration for each block
- * (`takeSpansForNode`, `dist/index.js:4538-4549`); and `map` finds each decoration's block by a
- * walk from the document's start (`NodeType.valid`, `dist/index.js:4027-4030`). A large fold puts
- * thousands of decorations on the top level, and the reader pays for them on every keystroke.
+ * (`DecorationSet.forChild`); `DecorationSet.create` scans every decoration for each block
+ * (`takeSpansForNode`); and `map` finds each decoration's block by a walk from the document's
+ * start (`NodeType.valid`). A large fold puts thousands of decorations on the top level, and the
+ * reader pays for them on every keystroke.
  *
  * The set is built on prosemirror-view's `@internal` constructor because the view must take it
- * for a `DecorationSet`: `DecorationGroup.from` treats any other member as a group
- * (`dist/index.js:4417-4424`). Its own list, the base set's `local`, is `top`, and its children
- * are those of `nested`, an ordinary set that holds the decorations of deeper blocks, which are
- * few. So the base set holds each decoration where prosemirror-view's own set of the same blocks
- * holds it, and every base method that reads the set sees all of them, `find` and `eq` among
- * them. The view draws the document again only where its new decorations and its last ones
- * compare unequal (`NodeViewDesc.matchesNode`, `dist/index.js:1371-1373`), and the empty set it
- * takes once the last fold opens must not compare equal to a set that hides only deeper blocks.
+ * for a `DecorationSet`: `DecorationGroup.from` treats any other member as a group. Its own list,
+ * the base set's `local`, is `top`, and its children are those of `nested`, an ordinary set that
+ * holds the decorations of deeper blocks, which are few. So the base set holds each decoration
+ * where prosemirror-view's own set of the same blocks holds it, and every base method that reads
+ * the set sees all of them, `find` and `eq` among them. The view draws the document again only
+ * where its new decorations and its last ones compare unequal (`NodeViewDesc.matchesNode`), and
+ * the empty set it takes once the last fold opens must not compare equal to a set that hides only
+ * deeper blocks.
  *
  * `nested.local` is always empty, so its children hold all of it: each decoration of a deeper
  * block lies strictly inside a top-level block, where `DecorationSet.create` and the nested set's
@@ -270,7 +269,7 @@ class FoldDecorations extends BaseDecorationSet {
   }
 
   /** The base set's answer, in time that does not grow with the top level: the base set's loop
-   *  over its own list takes only inline decorations for a child (`dist/index.js:4293-4301`), and
+   *  over its own list takes only inline decorations for a child (`DecorationSet.forChild`), and
    *  `top` holds node decorations alone, so a child's decorations are the nested set's. That set
    *  answers a leaf with the empty set, as the base set does. */
   override forChild(offset: number, node: Node) {
@@ -278,10 +277,9 @@ class FoldDecorations extends BaseDecorationSet {
   }
 
   /** This set through any change, as the base set maps it: each top-level decoration moves as
-   *  `NodeType.map` moves it (`dist/index.js:4018-4026`) and stays where the new document has a
-   *  top-level block exactly there, read from one pass over the top level in place of
-   *  `NodeType.valid`. A hidden block the change lifts out of the nested set to the top level
-   *  joins the top-level list. */
+   *  `NodeType.map` moves it and stays where the new document has a top-level block exactly there,
+   *  read from one pass over the top level in place of `NodeType.valid`. A hidden block the change
+   *  lifts out of the nested set to the top level joins the top-level list. */
   override map(
     mapping: Mapping,
     doc: Node,
