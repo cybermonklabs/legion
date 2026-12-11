@@ -421,7 +421,7 @@ IMAGE_FROM = {
     ("scripts/e2e/broker-boot-recovery.sh", "nginx_image"): (
         "the script sets it to its default_image, which it assigns the nginx copy of "
         ".github/ci-images.yaml by digest, and this check reads that assignment; only a run by "
-        "hand passes --nginx-image, and .github/workflows/e2e.yaml runs the script with no argument"
+        "hand passes --nginx-image, and the hosted e2e workflow runs the script with no argument"
     ),
     (".github/workflows/ci-job-envoy-smoke.yaml", "steps.base-images.outputs.images"): (
         "the base-images step reads the FROM arguments of packages/envoy/docker/Dockerfile, "
