@@ -11,7 +11,7 @@
 # what each case drives, what each condition line checks and how this script reads them.
 #
 # Run from a checkout of the pull request's head on a Linux host with go, psql, python3,
-# docker, git, tar, curl, jq and flock, as
+# docker, git, tar, curl, jq, flock and cmp, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/broker-boot-recovery.sh [--evidence-dir <dir>] [--nginx-image <ref>]
 # With no --case it makes the whole of K9: it reads the merge base of HEAD with main from
@@ -195,7 +195,7 @@ finish() {
 trap 'finish "$?"' EXIT
 
 check=prerequisites
-for tool in go psql python3 docker git tar curl jq flock; do
+for tool in go psql python3 docker git tar curl jq flock cmp; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
 done
 docker info >/dev/null 2>&1 || refuse "docker does not answer, and the nginx sidecars run in it"

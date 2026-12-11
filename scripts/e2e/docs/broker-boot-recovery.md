@@ -329,7 +329,8 @@ The owner's fallback removes Docker objects in reverse creation order, samplers 
 It removes and verifies each object by recorded ID.
 A create that prints no ID is unknown, even if it failed before creating anything.
 The reaper removes its exact preselected random name and records Docker's answer, but an unknown create never counts as clean.
-An object already removed by normal cleanup counts as absent.
+An object already removed by normal cleanup counts as absent: its inspect answers `No such`, or, for a network whose create printed its ID, the inspect gives Docker 28.0.4's whole answer for a missing network: status 1, standard output `[]` and standard error `Error response from daemon: network <ID> not found`, each matched byte for byte with at most one newline after it.
+Any other failed inspect is `unverified`, that answer for a network whose create printed no ID included.
 There is no prefix, label or name scan, retry or sleep.
 The script's EXIT trap removes work/scratch and keeps evidence; it touches no Docker objects.
 
@@ -356,7 +357,7 @@ Focused checks in a gVisor pod do not prove Linux listen-queue or SYN behavior; 
 ## Exit status
 
 Exit 0 means the requested cases matched their expected outcomes, transport evidence was complete and Docker cleanup was clean; a complete K9 proof includes the base and stall controls' expected failures.
-Exit 2 is an input the run refuses: a missing tool (`go`, `psql`, `python3`, `docker`, `git`, `tar`, `curl`, `jq` or `flock`), a Docker that does not answer, a Docker that does not run its containers under cgroup v2, a missing or non-loopback `LEGION_TEST_PG_DSN`, an argument the script does not take, or, with no `--case`, a compare or a fetch of the base commit that failed.
+Exit 2 is an input the run refuses: a missing tool (`go`, `psql`, `python3`, `docker`, `git`, `tar`, `curl`, `jq`, `flock` or `cmp`), a Docker that does not answer, a Docker that does not run its containers under cgroup v2, a missing or non-loopback `LEGION_TEST_PG_DSN`, an argument the script does not take, or, with no `--case`, a compare or a fetch of the base commit that failed.
 Once the nginx image is pulled, `docker info` must give cgroup version `2`, and a probe container of the image at `--cpus 0.1 --memory 256m` must read `nr_periods`, `nr_throttled` and `throttled_usec` in its `/sys/fs/cgroup/cpu.stat`; the script prints one line saying what it found.
 Exit 1 is every other failure, each named by its step.
 A run by hand of the base's timeline or of `--case stall` exits 1 too, as K9 expects of it: its line under the run's name says whether it failed as expected (`matches`) or not (`DOES NOT MATCH`).

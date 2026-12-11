@@ -31,8 +31,11 @@ const (
 
 // bootDockerFake is the fake docker's script, after a line that sets state to its state
 // directory. It keeps a file per object, objects/<id> holding "<kind> <name>", and logs each
-// invocation's arguments to log. It finds an object by its full ID or its exact name, and answers
-// "No such <kind>" with exit 1 where it finds none. A file in state switches a behaviour on:
+// invocation's arguments to log. It finds an object by its full ID or its exact name, and exits 1
+// where it finds none, answering "Error response from daemon: network <ref> not found" for a
+// network, as Docker 28.0.4 does, and "No such container" for a container, on its standard error;
+// an inspect that finds none also prints "[]", as Docker does. A file in state switches a
+// behaviour on:
 //
 //	hold                  a create, once it has chosen the ID and before the object exists,
 //	                      writes "accepted" to the fifo accepted and reads a line from the fifo
@@ -42,6 +45,11 @@ const (
 //	start-fails           a start fails
 //	rm-fails              a removal fails and leaves the object
 //	version-fails         docker version fails, as with a daemon that does not answer
+//	inspect-says          an inspect answers with this file on its standard error, byte for
+//	                      byte but for each <ref> in it, which becomes the reference the inspect
+//	                      was given, with the file inspect-prints byte for byte on its standard
+//	                      output ("[]" and a newline without it), and with the status the file
+//	                      inspect-exits holds (1 without it)
 const bootDockerFake = `printf '%s\n' "$*" >>"$state/log"
 objects=$state/objects
 find_object() {
@@ -83,7 +91,10 @@ remove() {
 		printf '%s\n' "$2"
 		exit 0
 	fi
-	echo "Error response from daemon: No such $1: $2" >&2
+	case $1 in
+	network) echo "Error response from daemon: network $2 not found" >&2 ;;
+	*) echo "Error response from daemon: No such $1: $2" >&2 ;;
+	esac
 	exit 1
 }
 case $1 in
@@ -125,12 +136,22 @@ rm)
 	;;
 inspect)
 	if [ "$2" = --type ]; then
+		if [ -e "$state/inspect-says" ]; then
+			if [ -e "$state/inspect-prints" ]; then cat "$state/inspect-prints"; else echo '[]'; fi
+			sed "s/<ref>/$4/g" "$state/inspect-says" >&2
+			code=1
+			[ ! -e "$state/inspect-exits" ] || code=$(cat "$state/inspect-exits")
+			exit "$code"
+		fi
 		if f=$(find_object "$4" "$3"); then
 			printf '[{"Id":"%s"}]\n' "${f##*/}"
 			exit 0
 		fi
 		echo '[]'
-		echo "Error: No such $3: $4" >&2
+		case $3 in
+		network) echo "Error response from daemon: network $4 not found" >&2 ;;
+		*) echo "Error: No such $3: $4" >&2 ;;
+		esac
 		exit 1
 	fi
 	;;
@@ -423,7 +444,8 @@ func TestBootDockerOwnerRecordsACreateThatNeverHappenedAsUnknown(t *testing.T) {
 }
 
 // A create that made its object but printed no ID is unknown too, and the removal of its exact
-// name removes the object.
+// name removes the object. Docker's "network <name> not found" names no ID the create printed, so
+// the network's verification stays unverified.
 func TestBootDockerOwnerRemovesAnObjectWhoseCreatePrintedNoIDByItsName(t *testing.T) {
 	t.Parallel()
 	c := newBootDockerCase(t, "create-prints-no-id")
@@ -433,25 +455,41 @@ func TestBootDockerOwnerRemovesAnObjectWhoseCreatePrintedNoIDByItsName(t *testin
 	c.at(journal, "result 1 unknown 0 ")
 	c.at(journal, "remove 1 network "+name+" 0 "+name)
 	c.at(journal, "unknown 1 network "+name+" 0 "+name)
+	gone := "1 Error response from daemon: network " + name + " not found"
+	c.at(journal, "verify 1 unverified "+gone)
+	c.at(journal, "unverified 1 network "+name+" "+name+" "+gone)
 	c.at(c.logLines(), "network rm "+name)
-	c.requireRemoved(journal)
+	if journal[len(journal)-1] != "done" {
+		t.Fatalf("the journal does not end with done:\n%s", strings.Join(journal, "\n"))
+	}
+	if objects := c.objects(); len(objects) > 0 {
+		t.Fatalf("objects remain after the reaper exited: %v; journal:\n%s", objects, strings.Join(journal, "\n"))
+	}
 }
 
-// An object the driver's normal cleanup already removed counts as removed: the reaper's removal
-// finds it gone, its verification finds it absent, and no leak is named.
+// Objects the driver's normal cleanup already removed count as removed: the reaper's removal finds
+// each gone, its verification finds each absent, and no leak is named. The fake answers for the
+// missing network in Docker 28.0.4's words, "Error response from daemon: network <ID> not found",
+// and for the missing container with "No such container".
 func TestBootDockerOwnerCountsAnObjectNormalCleanupRemovedAsRemoved(t *testing.T) {
 	t.Parallel()
 	c := newBootDockerCase(t)
 	c.run("removed")
 	journal := c.journalLines()
-	id := c.rest(journal, "result 1 id ")
+	network := c.rest(journal, "result 1 id ")
+	id := c.rest(journal, "result 2 id ")
 	gone := "Error response from daemon: No such container: " + id
-	c.at(journal, "remove 1 container "+id+" 1 "+gone)
-	c.at(journal, "verify 1 absent 1 Error: No such container: "+id)
-	// The driver's own removal comes first in the fake's log, and the reaper's after it.
+	c.at(journal, "remove 2 container "+id+" 1 "+gone)
+	c.at(journal, "verify 2 absent 1 Error: No such container: "+id)
+	missing := "1 Error response from daemon: network " + network + " not found"
+	c.at(journal, "remove 1 network "+network+" "+missing)
+	c.at(journal, "verify 1 absent "+missing)
+	// The driver's own removals come first in the fake's log, and the reaper's after them.
 	log := c.logLines()
-	first := c.at(log, "rm --force --volumes "+id)
-	c.at(log[first+1:], "rm --force --volumes "+id)
+	for _, removal := range []string{"rm --force --volumes " + id, "network rm " + network} {
+		first := c.at(log, removal)
+		c.at(log[first+1:], removal)
+	}
 	c.requireRemoved(journal)
 }
 
@@ -507,22 +545,28 @@ func TestBootDockerOwnerRefusesWhatItsRequestsCannotCarry(t *testing.T) {
 	c.requireRemoved(journal)
 }
 
-// A removal Docker refuses leaves the object, and the summary names it as a leak.
+// A removal Docker refuses leaves the object, a container or a network, and the summary names it
+// as a leak.
 func TestBootDockerOwnerNamesAnObjectItCouldNotRemoveAsALeak(t *testing.T) {
 	t.Parallel()
-	c := newBootDockerCase(t, "rm-fails")
-	c.run("leak")
-	journal := c.journalLines()
-	name := c.rest(journal, "request 1 container ")
-	id := c.rest(journal, "result 1 id ")
-	c.at(journal, "remove 1 container "+id+" 1 Error response from daemon: the fake refuses to remove "+id)
-	c.at(journal, "verify 1 present 0 [{\"Id\":\""+id+"\"}]")
-	c.at(journal, "leak 1 container "+name+" "+id)
-	if journal[len(journal)-1] != "done" {
-		t.Fatalf("the journal does not end with done:\n%s", strings.Join(journal, "\n"))
-	}
-	if objects := c.objects(); len(objects) != 1 || objects[0] != id+": container "+name {
-		t.Fatalf("want the one container the fake would not remove, found %v", objects)
+	for _, tc := range []struct{ kind, scenario string }{{"container", "leak"}, {"network", "network"}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			t.Parallel()
+			c := newBootDockerCase(t, "rm-fails")
+			c.run(tc.scenario)
+			journal := c.journalLines()
+			name := c.rest(journal, "request 1 "+tc.kind+" ")
+			id := c.rest(journal, "result 1 id ")
+			c.at(journal, "remove 1 "+tc.kind+" "+id+" 1 Error response from daemon: the fake refuses to remove "+id)
+			c.at(journal, "verify 1 present 0 [{\"Id\":\""+id+"\"}]")
+			c.at(journal, "leak 1 "+tc.kind+" "+name+" "+id)
+			if journal[len(journal)-1] != "done" {
+				t.Fatalf("the journal does not end with done:\n%s", strings.Join(journal, "\n"))
+			}
+			if objects := c.objects(); len(objects) != 1 || objects[0] != id+": "+tc.kind+" "+name {
+				t.Fatalf("want the one %s the fake would not remove, found %v", tc.kind, objects)
+			}
+		})
 	}
 }
 
@@ -531,7 +575,7 @@ func TestBootDockerOwnerNamesAnObjectItCouldNotRemoveAsALeak(t *testing.T) {
 func TestBootDockerOwnerMarksEachEntryUnverifiedWhenDockerDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	c := newBootDockerCase(t, "version-fails")
-	c.run("unverified")
+	c.run("network")
 	journal := c.journalLines()
 	name := c.rest(journal, "request 1 network ")
 	id := c.rest(journal, "result 1 id ")
@@ -547,6 +591,72 @@ func TestBootDockerOwnerMarksEachEntryUnverifiedWhenDockerDoesNotAnswer(t *testi
 		if strings.HasPrefix(line, "leak ") {
 			t.Fatalf("the journal names a leak it could not verify: %q", line)
 		}
+	}
+}
+
+// The inspect of a network counts as absent only on Docker 28.0.4's whole answer for a network
+// missing by the ID its create printed: status 1, "[]" on standard output and "Error response
+// from daemon: network <ID> not found" on standard error, each byte for byte with at most one
+// newline after it. Any other failed inspect leaves the entry unverified, with the first line of
+// its answer, and an inspect that exits 0 found the network.
+func TestBootDockerOwnerCountsANetworkAbsentOnlyOnDockersWholeMissingAnswer(t *testing.T) {
+	t.Parallel()
+	const missing = "Error response from daemon: network <ref> not found"
+	const other = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	for _, tc := range []struct{ name, says, prints, exits, verdict string }{
+		{name: "the missing answer", says: missing + "\n", verdict: "absent"},
+		{name: "no newline after either stream", says: missing, prints: "[]", verdict: "absent"},
+		{name: "another error", says: "Error response from daemon: page not found\n", verdict: "unverified"},
+		{name: "another ID", says: "Error response from daemon: network " + other + " not found\n", verdict: "unverified"},
+		{name: "an empty ID", says: "Error response from daemon: network  not found\n", verdict: "unverified"},
+		{name: "no ID", says: "Error response from daemon: network not found\n", verdict: "unverified"},
+		{name: "a second line on standard error", says: missing + "\nError response from daemon: the fake says more\n", verdict: "unverified"},
+		{name: "two newlines after standard error", says: missing + "\n\n", verdict: "unverified"},
+		{name: "null on standard output", says: missing + "\n", prints: "null\n", verdict: "unverified"},
+		{name: "a second line on standard output", says: missing + "\n", prints: "[]\nnull\n", verdict: "unverified"},
+		{name: "two newlines after standard output", says: missing + "\n", prints: "[]\n\n", verdict: "unverified"},
+		{name: "a NUL byte on standard error", says: missing + "\x00\n", verdict: "unverified"},
+		{name: "a NUL byte on standard output", says: missing + "\n", prints: "[]\x00\n", verdict: "unverified"},
+		{name: "status 2", says: missing + "\n", exits: "2", verdict: "unverified"},
+		{name: "status 0", says: missing + "\n", exits: "0", verdict: "present"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := newBootDockerCase(t)
+			for file, body := range map[string]string{"inspect-says": tc.says, "inspect-prints": tc.prints, "inspect-exits": tc.exits} {
+				if body == "" {
+					continue
+				}
+				if err := os.WriteFile(filepath.Join(c.state, file), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.run("network")
+			journal := c.journalLines()
+			name := c.rest(journal, "request 1 network ")
+			id := c.rest(journal, "result 1 id ")
+			status := tc.exits
+			if status == "" {
+				status = "1"
+			}
+			// The journal's <said> is the answer's first line with its control characters taken out.
+			first, _, _ := strings.Cut(strings.ReplaceAll(tc.says, "<ref>", id), "\n")
+			first = strings.ReplaceAll(first, "\x00", "")
+			c.at(journal, "remove 1 network "+id+" 0 "+id)
+			c.at(journal, "version 0 27.0.0-fake")
+			c.at(journal, "verify 1 "+tc.verdict+" "+status+" "+first)
+			switch tc.verdict {
+			case "absent":
+				c.requireRemoved(journal)
+			case "unverified":
+				c.at(journal, "unverified 1 network "+name+" "+id+" "+status+" "+first)
+			case "present":
+				c.at(journal, "leak 1 network "+name+" "+id)
+			}
+			if journal[len(journal)-1] != "done" {
+				t.Fatalf("the journal does not end with done:\n%s", strings.Join(journal, "\n"))
+			}
+		})
 	}
 }
 
@@ -592,12 +702,19 @@ func TestBootDockerOwnerChild(t *testing.T) {
 			t.Fatal(err)
 		}
 	case "removed":
-		id, err := owner.createContainer(bootDockerName(prefix, "sidecar-0"), sampler...)
+		network := bootDockerName(prefix, "network")
+		networkID, err := owner.createNetwork(network, "--driver", "bridge")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if out, err := exec.Command("docker", "rm", "--force", "--volumes", id).CombinedOutput(); err != nil {
-			t.Fatalf("docker rm %s: %v: %s", id, err, out)
+		id, err := owner.createContainer(bootDockerName(prefix, "sidecar-0"), append([]string{"--network", network}, sampler...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, removal := range [][]string{{"rm", "--force", "--volumes", id}, {"network", "rm", networkID}} {
+			if out, err := exec.Command("docker", removal...).CombinedOutput(); err != nil {
+				t.Fatalf("docker %s: %v: %s", strings.Join(removal, " "), err, out)
+			}
 		}
 		if err := owner.close(); err != nil {
 			t.Fatal(err)
@@ -636,7 +753,7 @@ func TestBootDockerOwnerChild(t *testing.T) {
 		if err := owner.close(); err != nil {
 			t.Fatal(err)
 		}
-	case "unverified":
+	case "network":
 		if _, err := owner.createNetwork(bootDockerName(prefix, "network"), "--driver", "bridge"); err != nil {
 			t.Fatal(err)
 		}

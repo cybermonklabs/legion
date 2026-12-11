@@ -45,8 +45,9 @@ import (
 //	start <id>        runs docker start <id>, with no argument
 //
 // Docker's standard input is /dev/null, so docker reads no request, and it gets neither fd 3 nor
-// fd 9. Docker's standard error goes to <journal>.stderr, which the reaper reads <said> from and
-// removes after its done line. A request that ends before its "end" line, has a header of another
+// fd 9. Docker's standard output goes to <journal>.stdout and its standard error to
+// <journal>.stderr; the reaper reads <said> and an inspect's verdict from them, and removes both
+// after its done line. A request that ends before its "end" line, has a header of another
 // shape, a reference that is no Docker name or ID, or a start with arguments, is recorded as broken
 // and runs nothing; the reaper then reads no further request. The answer to a request, one line
 // on fd 3, is the text of its result line below after "result <seq> ", and the answer before the
@@ -74,8 +75,13 @@ import (
 //	                                    the create was unknown
 //	version <status> <said>             docker version, once, after the removals
 //	verify <seq> present|absent|unverified <status> <said>  docker inspect of that object, absent
-//	                                    being an inspect that answered "No such"; unverified when
-//	                                    docker version or the inspect failed otherwise
+//	                                    being an inspect that answered "No such", or Docker
+//	                                    28.0.4's whole answer for a network missing by the ID its
+//	                                    create printed: status 1, standard output "[]" and
+//	                                    standard error "Error response from daemon: network <ID>
+//	                                    not found", each compared byte for byte (cmp) with at most
+//	                                    one newline after it; unverified when docker version or
+//	                                    the inspect failed otherwise
 //
 // The summary follows, a line for each fact a reader reports, in this order:
 //
@@ -94,6 +100,7 @@ const bootDockerReaper = `trap '' PIPE
 journal=$1
 lock=$journal.lock
 err=$journal.stderr
+outf=$journal.stdout
 nl='
 '
 if ! true >>"$lock"; then
@@ -119,9 +126,13 @@ first_line() {
 	[ -n "$first" ] || first=$(printf '%s\n' "$1" | head -n 1 | tr -d '[:cntrl:]')
 	printf '%s' "$first"
 }
+holds() {
+	printf '%s\n' "$2" | cmp -s - "$1" || printf '%s' "$2" | cmp -s - "$1"
+}
 run() {
-	out=$(docker "$@" </dev/null 2>"$err" 3>&- 9>&-)
+	docker "$@" </dev/null >"$outf" 2>"$err" 3>&- 9>&-
 	status=$?
+	out=$(cat "$outf")
 	said=$(first_line "$out")
 }
 seq=0
@@ -209,6 +220,10 @@ while read -r s kind state ref name removed removed_said; do
 			verdict=present
 		else
 			case $said in *'No such'*) verdict=absent ;; *) verdict=unverified ;; esac
+			if [ "$kind" = network ] && [ "$state" != unknown ] && [ "$status" -eq 1 ] &&
+				holds "$err" "Error response from daemon: network $ref not found" && holds "$outf" '[]'; then
+				verdict=absent
+			fi
 		fi
 	fi
 	note "verify $s $verdict $status $said"
@@ -222,7 +237,7 @@ $checked
 EOF
 printf '%s' "$leaks$unknowns$unverified" >>"$journal"
 note 'done'
-rm -f "$err"
+rm -f "$err" "$outf"
 exit 0`
 
 // bootDockerNamePattern is Docker's rule for a container name, which this owner also holds a
