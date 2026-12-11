@@ -147,13 +147,13 @@ type Delivery struct {
 	// transition raised on the role's phases row when that entry handed this role work, which
 	// stands on the row beside the task itself. It is what tells one phase entry from the next
 	// within a run, so a turn that outlived its phase cannot complete the phase's next entry
-	// (intake.EntryFence). Zero for a task of no entry: an operator's own, every start of no entry
-	// (record.SuperviseRequest.Entry, which lists them), and every task queued before the daemon
-	// was upgraded to number them. The promotion's resume of a mid-phase worker is no such task:
-	// it carries the entry it raised (workflow.Engine.StartPromotedWorker).
+	// (intake.EntryFence). Zero for a task of no entry, including a level-entry resume; its start
+	// row uses the existing entry as a fence. The promotion's resume of a mid-phase worker carries
+	// the entry it raised (workflow.Engine.StartPromotedWorker).
 	Entry int64
-	// PhaseAssignment says this delivery is a workflow phase assignment. Its entry is kept
-	// separately because a resume still has Entry zero for the existing entry handshake.
+	// PhaseAssignment marks a phase task eligible to record completion. An update answer clears
+	// the mark on the confirmed task it stopped. Its entry is separate because a level resume's
+	// delivery carries Entry zero for the entry handshake.
 	PhaseAssignment      bool
 	PhaseAssignmentEntry int64
 	// CheckLook is the look and check instance this task gives the worker. ServingCheck reads it
@@ -2987,7 +2987,7 @@ func (m *Machine) settle(ctx context.Context) error {
 		}
 	}
 	completed := turnOver && !suspended && p.Ran && m.completedTask == p.ID &&
-		m.claim.State != StateFailed && m.claim.State != StateRetired
+		m.claim.State != StateFailed && m.claim.State != StateRetired && !m.claim.answeredOpenRound()
 	return m.retirePendingWithCompletion(ctx, completed)
 }
 

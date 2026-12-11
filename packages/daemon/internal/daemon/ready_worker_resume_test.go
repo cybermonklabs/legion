@@ -28,6 +28,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
+// The task owed to a worker is acknowledged within the ready-to-task bound of INFRA-714 A9.
+const taskWithinOfReady = 2 * time.Minute
+
 // readyWorkerRig is a tester at work in its issue's testing phase, as the daemon leaves one: the
 // start row that moved the issue into testing created and launched its claim, its agent said it
 // was ready, and that row's task was delivered to it. Its supervisor fires the ready fact the
@@ -196,6 +199,19 @@ func (r *readyWorkerRig) run() {
 
 func (r *readyWorkerRig) claim() supervise.Claim { return r.machine.Claim() }
 
+// noCompletedPhase reads the durable record, rather than just the pending task.
+func (r *readyWorkerRig) noCompletedPhase() {
+	r.t.Helper()
+	stored, found, err := r.st.ReadClaim(context.Background(), r.token)
+	if err != nil || !found {
+		r.t.Fatalf("read the tester's claim: found %v, error %v", found, err)
+	}
+	if stored.CompletedPhase.Session != "" || r.claim().CompletedPhase.Session != "" {
+		r.t.Fatalf("the tester has completion records in store %+v and memory %+v, want neither",
+			stored.CompletedPhase, r.claim().CompletedPhase)
+	}
+}
+
 // relaunched is how many times the runtime was asked to resume the claim's session, which every
 // come-back here does once: the process the come-back ended is replaced by one on the session the
 // claim keeps.
@@ -265,6 +281,26 @@ func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 	}
 }
 
+// A result that proves no successful settlement leaves the phase task owed on every return path.
+func TestEveryComeBackDeliversOwedWorkWithinTwoMinutes(t *testing.T) {
+	t.Parallel()
+	for name, comeBack := range comeBacks {
+		t.Run(name, func(t *testing.T) {
+			rig := newReadyWorkerRig(t)
+			rig.workTheTaskWithStatus("")
+			comeBack(rig)
+			rig.run()
+			got := rig.claim()
+			if got.Pending == nil || got.Pending.DeliveredAt.IsZero() || got.LastReady.IsZero() {
+				t.Fatalf("the returned worker has ready %v and pending %+v, want its acknowledged owed task", got.LastReady, got.Pending)
+			}
+			if elapsed := got.Pending.DeliveredAt.Sub(got.LastReady); elapsed < 0 || elapsed > taskWithinOfReady {
+				t.Fatalf("the task was acknowledged %s after ready, want within %s", elapsed, taskWithinOfReady)
+			}
+		})
+	}
+}
+
 // A phase holder that comes back still holding its task is given no second copy: the task it holds
 // is the work under way, and a second prompt for it would be a second turn of the same work. The
 // one it holds is sent again on the same delivery, which is the relaunch's own resend, not a task
@@ -326,6 +362,7 @@ func TestAnInterruptedPhaseTaskIsDeliveredAfterReplacement(t *testing.T) {
 	before := len(rig.conn.Prompts())
 	comeBacks["a resume after a pod replacement"](rig)
 	rig.run()
+	rig.noCompletedPhase()
 	if held := rig.claim().Pending; held == nil || held.Task != pending.Task || !held.Interrupted {
 		t.Fatalf("after replacement the claim holds %+v, want interrupted task %q", held, pending.Task)
 	}
@@ -342,13 +379,15 @@ func TestAProviderErrorKeepsAndRedeliversThePhaseTask(t *testing.T) {
 	for _, event := range []supervise.Event{
 		supervise.StreamTurnStart{Claim: rig.token},
 		supervise.StreamTurnEnd{Claim: rig.token},
-		supervise.StreamPromptResult{Claim: rig.token, DeliveryID: pending.ID, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529},
+		// Even a contradictory completed status cannot turn a provider failure into completion.
+		supervise.StreamPromptResult{Claim: rig.token, DeliveryID: pending.ID, AgentInvoked: true, Status: "completed", Error: "overloaded_error", HTTPStatus: 529},
 	} {
 		if err := rig.machine.Handle(ctx, event); err != nil {
 			t.Fatalf("handle %T: %v", event, err)
 		}
 	}
 	rig.machine.Wait()
+	rig.noCompletedPhase()
 	held := rig.claim().Pending
 	if held == nil || held.Task != pending.Task || held.ProviderErrorRetries != 1 {
 		t.Fatalf("after the provider error the claim holds %+v, want the phase task waiting for retry", held)
@@ -390,6 +429,7 @@ func TestANewerPhaseEntryIsDeliveredAfterACompletedTask(t *testing.T) {
 	before := len(rig.conn.Prompts())
 	comeBacks["a relaunch after a death"](rig)
 	rig.run()
+	rig.noCompletedPhase()
 	if held := rig.claim().Pending; held == nil || !strings.Contains(held.Task, newTask) || held.Entry != 2 {
 		t.Fatalf("the tester holds %+v, want the newer entry's task", held)
 	}
@@ -479,6 +519,7 @@ func TestAPromptThatRanNoTurnKeepsItsPhaseTask(t *testing.T) {
 		t.Fatalf("report the prompt that ran no turn: %v", err)
 	}
 	rig.machine.Wait()
+	rig.noCompletedPhase()
 	comeBacks["a relaunch after a death"](rig)
 	rig.run()
 	if held := rig.claim().Pending; held == nil || held.Task != pending.Task {
@@ -495,6 +536,7 @@ func TestAnUnprovenResultDoesNotSuppressTheNextPhaseTask(t *testing.T) {
 		t.Run(status, func(t *testing.T) {
 			rig := newReadyWorkerRig(t)
 			rig.workTheTaskWithStatus(status)
+			rig.noCompletedPhase()
 			before := len(rig.conn.Prompts())
 			comeBacks["a relaunch after a death"](rig)
 			rig.run()

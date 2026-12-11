@@ -419,6 +419,7 @@ func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) 
 	rig.report("subagent")
 
 	rig.observe(runtime.Gone, false)
+	rig.noCompletedPhase()
 	rig.boot()
 
 	relaunch := rig.claim().Pending
@@ -469,6 +470,7 @@ func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T
 	rig.report("subagent")
 
 	rig.observe(runtime.Gone, false)
+	rig.noCompletedPhase()
 	rig.conn.FailPrompt(keptBusy)
 	rig.boot()
 	rig.conn.FailPrompt(nil)
