@@ -3820,7 +3820,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         // A pending command runs, or is refused, below.
         const reply = command.state === "pending" ? undefined : recoveredCommandReply(command);
         if (reply !== undefined) {
-          // The recovered reply records its take where it names no outcome (`recoverCommandReply`).
           finishCommand(recoverCommandReply(command));
           return;
         }

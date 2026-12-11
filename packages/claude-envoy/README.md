@@ -82,7 +82,8 @@ message from Dispatch's Agents page as that person's own turn.
   A BTW counts only after its side answer is posted, not after a failed question's error reply.
   A command counts after its final reply is posted, never at a still-running notice.
   An attempt a Stop withdrew gets no take, since no answer posts on it.
-  A restart's recovery of a command's reply records the take its live final reply would,
+  A restart's recovery of a command's reply, and a relay that closes before the command ran,
+  post the recovered answer and record the take its live final reply would,
   so Codex's refusal and an interrupted command count once their reply posts,
   and a not-sent command records none: its `not_sent` outcome counts.
   An item's explicit `ran`, `refused` or `not_sent` outcome also counts under either release;

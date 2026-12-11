@@ -606,8 +606,8 @@ export function handledAttemptNaming(id: string): (entry: JournalEntry) => boole
 }
 
 /** The records pi-envoy writes with a Dispatch `message_id` that are no take: the handled
- *  attempt and the command receipt, and the write reservation and native-write receipt of the
- *  attempt's owner, each written before the take or with no take at all. */
+ *  attempt and the command receipt, and the native-write store's write reservation and receipt
+ *  (`NativeWriteReceipts`), each written before the take or with no take at all. */
 const NON_TAKE_MESSAGE_RECORDS: ReadonlySet<unknown> = new Set([
   HANDLED_ATTEMPT_ENTRY,
   COMMAND_RECEIPT_ENTRY,

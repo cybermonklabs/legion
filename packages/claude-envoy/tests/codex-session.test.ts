@@ -2382,6 +2382,23 @@ test("a heartbeat asks Dispatch nothing of a Send this Codex server queued until
   }
 })
 
+/** `state` with the real record of a row's message (`delivered`), whose returned save the test
+ *  holds once it has ended: `recording` resolves at the record, and the held save ends once
+ *  `saving` resolves. */
+function heldRowSave(state: UserTurnState) {
+  const recording = Promise.withResolvers<void>()
+  const saving = Promise.withResolvers<void>()
+  const held: UserTurnState = {
+    ...state,
+    delivered: (row, messageId) => {
+      const saved = state.delivered(row, messageId)
+      recording.resolve()
+      return saved.then(() => saving.promise)
+    },
+  }
+  return { held, recording, saving }
+}
+
 // Codex's row of the Send reaches the live view, which records the row's message at once and then
 // saves that record. The write's receipt is queued on the attempt's owner at the row, so a
 // heartbeat that comes while the save is still on its way waits behind the receipt and asks
@@ -2395,17 +2412,7 @@ test("a heartbeat while a Codex Send's native row is being saved waits behind it
   const answer = { body, delivery: "steer", message_id: MESSAGE, write_receipt: "pending" }
   const stream = startCodexAgentStream({ connection: fakeConnection().connection, sessionId: "s1" })
   const state = userTurnState(file, await readUserTurnState(file))
-  const recording = Promise.withResolvers<void>()
-  const saving = Promise.withResolvers<void>()
-  // The real record of a row's message, whose returned save the test holds once it has ended.
-  const held: UserTurnState = {
-    ...state,
-    delivered: (row, messageId) => {
-      const saved = state.delivered(row, messageId)
-      recording.resolve()
-      return saved.then(() => saving.promise)
-    },
-  }
+  const { held, recording, saving } = heldRowSave(state)
   const router = createCodexUserTurnRouter({
     taken: () => undefined,
     sessionId: () => "s1",
@@ -2487,17 +2494,7 @@ for (const moved of [false, true]) {
       sessionId: "s1",
     })
     const state = userTurnState(file, await readUserTurnState(file))
-    const recording = Promise.withResolvers<void>()
-    const saving = Promise.withResolvers<void>()
-    // The real record of a row's message, whose returned save the test holds once it has ended.
-    const held: UserTurnState = {
-      ...state,
-      delivered: (row, messageId) => {
-        const saved = state.delivered(row, messageId)
-        recording.resolve()
-        return saved.then(() => saving.promise)
-      },
-    }
+    const { held, recording, saving } = heldRowSave(state)
     const taken: TakenMessage[] = []
     const writes: Promise<void>[] = []
     const warnings: string[] = []

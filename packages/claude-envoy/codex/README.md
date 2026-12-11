@@ -175,7 +175,8 @@ Cards carry a separate take id, not the id that describes a person's own user tu
 Aside enters the conversation; BTW counts after its side answer posts, and a command refusal
 counts after its final reply posts.
 An attempt a Stop withdrew gets no take, since no answer posts on it.
-A restart's recovery of a command's reply records the take its live final reply would,
+A restart's recovery of a command's reply, and a relay that closes before the command ran,
+post the recovered answer and record the take its live final reply would,
 so a recovered refusal counts once it posts.
 A `!` line is plain input, not a shell command.
 Takes are immutable files in `turns/<encoded-session>.taken/` under `PLUGIN_DATA`.

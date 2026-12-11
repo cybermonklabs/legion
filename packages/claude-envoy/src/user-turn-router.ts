@@ -1777,14 +1777,20 @@ export function commandRecoveryAnswer(
     : { body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" }
 }
 
+/** Whether a recovered command answer records the take of its message. A recovered answer records
+ *  the take its live final reply would, so the host's refusal and the interrupted answer record
+ *  it, and the not-sent answer records none because its `not_sent` outcome lists the message. */
+export function commandRecoveryTakes(answer: DeliveryReplyArgs): boolean {
+  return answer.command_outcome !== "not_sent"
+}
+
 /** A restart retries missing command replies, never the command itself. Stored replies win, and
  *  a command a Stop withdrew settles with no reply (`UserTurnState.settleCommand`). Each reply is
  *  one action on its attempt's owner (`recoverOnAttempt`): one whose attempt another action holds
  *  waits its turn without holding up the pass, `log` says so (`logQueuedRecovery`), and it reads
- *  the command's state when its turn comes. Its post records the take of the message under
- *  `actorId`, the session that accepted the attempt, that the live final reply would record: once
- *  it posted or landed (`postThenRecordTake`), for the host's `refusal` and for the interrupted
- *  answer alike. The not-sent answer records none, since its outcome lists the message. */
+ *  the command's state when its turn comes. Once the reply posted or landed (`postThenRecordTake`),
+ *  it records the take of the message under `actorId`, the session that accepted the attempt,
+ *  where `commandRecoveryTakes` says the reply records one. */
 export async function recoverCommandReplies(
   options: Pick<UserTurnRouterOptions, "state" | "dispatch" | "taken" | "warn" | "log">,
   refusal: CommandRefusalReply | undefined,
@@ -1805,16 +1811,19 @@ export async function recoverCommandReplies(
             const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
             if (dispatch === undefined) return false
             const answer = commandRecoveryAnswer(options.state.command(key), refusal)
-            const post = () =>
-              dispatch.deliveryReply("message", id, {
-                actor: { kind: "session", id: actorId },
-                attempt,
-                ...answer,
-              })
-            const recordTake = () => options.taken({ sessionId: actorId, messageId: id })
-            await (answer.command_outcome === "not_sent"
-              ? post()
-              : postThenRecordTake(post, recordTake))
+            await postThenRecordTake(
+              () =>
+                dispatch.deliveryReply("message", id, {
+                  actor: { kind: "session", id: actorId },
+                  attempt,
+                  ...answer,
+                }),
+              () => {
+                if (commandRecoveryTakes(answer)) {
+                  options.taken({ sessionId: actorId, messageId: id })
+                }
+              },
+            )
             return true
           })
         } catch (error) {

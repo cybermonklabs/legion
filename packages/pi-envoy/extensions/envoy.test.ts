@@ -21697,7 +21697,7 @@ console.log(JSON.stringify(args));
             {
               actor: { kind: "session", id: "ses_delivery" },
               attempt: 1,
-              body: "The message was not sent: this session closed before the command ran.",
+              body: MOVED_COMMAND_REFUSAL,
               command_outcome: "not_sent",
             },
           ],
