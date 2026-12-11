@@ -522,10 +522,8 @@ func (c *comparisonReader) spelledOnce(repo string) string {
 }
 
 // linkedBranchBases chooses the branches of one linked repository, each naming its repository
-// and the merge a result there must hold. The memo is per issue, when and repository. It reads
-// the repository under the one spelling this read walks it by (spelledOnce), and its bases name
-// the repository as its first caller does: branchBases, which serves them, by the spelling of the
-// link they come from. With a known merge, only this repository's discovery can leave its
+// and the merge a result there must hold. The memo is per issue, when and repository.
+// With a known merge, only this repository's discovery can leave its
 // requirements unread (branchesIn); with none, the outer comparison's mergeUnread (branchBases)
 // answers every result before a walk reads this one. Where it names no branch and branchesIn
 // gives no reason, as for a linked repository no read named a default branch for, the reason is
