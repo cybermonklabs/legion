@@ -78,6 +78,22 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
+# Job test (unit test/test): the notices helper builds the real locked go-licenses tool,
+# then loads a small Go program for another platform. Corrupt copies of the downloaded
+# module proxy must fail an offline rebuild against the unchanged go.sum.
+harness_test(
+    name = "go_third_party_notices_test",
+    timeout = "long",
+    src = "go-third-party-notices.test.sh",
+    data = [
+        "go-licenses/go.mod",
+        "go-licenses/go.sum",
+        "go-third-party-notices.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+    tags = ["requires-network"],
+)
+
 # Not a target: daemon-contract-convert.test.sh, which no job runs (bazel/test-inventory.sh's
 # EXCLUDED).
 
@@ -220,7 +236,10 @@ exports_files(
         "e2e/share-volumes-kind.sh",
         "e2e/stage1-skeleton.sh",
         "e2e/tar-pin.sh",
+        "go-licenses/go.mod",
+        "go-licenses/go.sum",
         "go-third-party-notices.sh",
+        "go-third-party-notices.test.sh",
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",

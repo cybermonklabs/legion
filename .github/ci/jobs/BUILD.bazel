@@ -830,6 +830,8 @@ job_steps_test(
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
         "//packages/envoy:tree",
         "//packages/envoy/internal/dispatch/pmdoc/gen:differential.sh",
+        "//scripts:go-licenses/go.mod",
+        "//scripts:go-licenses/go.sum",
         "//scripts:go-third-party-notices.sh",
         "//scripts:tree",
     ],
@@ -1242,6 +1244,10 @@ job_steps_test(
         "//:go_work",
         "//packages/contracts:api_documents",
         "//packages/daemon:go.mod",
+        "//scripts:go-licenses/go.mod",
+        "//scripts:go-licenses/go.sum",
+        "//scripts:go-third-party-notices.sh",
+        "//scripts:go-third-party-notices.test.sh",
     ],
 )
 
@@ -1422,6 +1428,8 @@ job_steps_test(
         # reads internal/dispatch/specform/ste's the same way, for a command that links that
         # package, and none of these commands does.
         "//packages/envoy/infra/internal/natschart:all_files",
+        "//scripts:go-licenses/go.mod",
+        "//scripts:go-licenses/go.sum",
         "//scripts:go-third-party-notices.sh",
     ],
 )

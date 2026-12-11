@@ -64,6 +64,8 @@ step_test(
         "//packages/pi-shared:tree",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:daemon-contract.sh",
+        "//scripts:go-licenses/go.mod",
+        "//scripts:go-licenses/go.sum",
         "//scripts:go-third-party-notices.sh",
         "//scripts:pi-plugin-prepack.sh",
         "//scripts:third-party-notices.ts",

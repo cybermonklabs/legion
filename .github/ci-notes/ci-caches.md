@@ -249,9 +249,15 @@ The job runs the very script lint's notices step runs, .github/scripts/go-releas
 same loops over .github/go-release-targets.json, .github/agent-secrets-client-targets.json and
 .github/envoy-infra-targets.json, with the same GOOS, GOARCH and CGO_ENABLED per target, so the
 modules it downloads, the go-licenses it builds under ~/.cache/legion and the objects it leaves are
-the ones lint restores. go-licenses sits there in a directory that names this runner's OS and CPU
-(scripts/go-third-party-notices.sh), so a lint on another CPU that restores this entry finds no
-go-licenses at its own path and builds one rather than run this one. One script and not a copy of
+the ones lint restores. go-licenses sits there in a directory that names the locked tool graph's
+go.sum and go.mod SHA-256 prefixes (12 hex characters each), the pinned tool version, the Go
+toolchain version and this runner's OS and CPU (scripts/go-third-party-notices.sh), so another
+graph or host is not reused.
+go.mod is hashed separately because it can change module selection without changing any go.sum rows.
+The helper downloads the locked graph with --download and rebuilds with --build through a local
+file proxy and a fresh module cache, checking the downloaded bytes against go.sum without network.
+--install runs both, and runner notices calls install only when their matching executable is absent.
+One script and not a copy of
 those loops, because a copy stops warming a target the day lint gains one, and nothing fails: lint
 just builds those objects cold on every run.
 

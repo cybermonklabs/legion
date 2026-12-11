@@ -95,10 +95,10 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # The direct fallback uses Git, which the Alpine Go image does not include.
 RUN apk add --no-cache git
 
-# The image's third-party notices: go-licenses (pinned in go-third-party-notices.sh) is built in a
-# layer of its own, before the module files, so neither a source change nor a dependency bump
-# rebuilds it.
+# The image's third-party notices: go-licenses, locked in its own tool module, is built in a
+# layer before the application's module files, so application changes do not rebuild it.
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
+COPY scripts/go-licenses/go.mod scripts/go-licenses/go.sum /usr/local/bin/go-licenses/
 RUN go-third-party-notices.sh --install
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
 RUN go mod download

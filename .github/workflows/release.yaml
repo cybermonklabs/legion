@@ -49,6 +49,8 @@ on:
       # the Go archives' target list.
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
+      - "scripts/go-licenses/go.mod"
+      - "scripts/go-licenses/go.sum"
       - "scripts/assemble-third-party-notices.sh"
       - ".github/go-release-targets.json"
       # The daemon API contract's two scripts: legion_build's stamp, pi_legion_build's number, and
@@ -117,6 +119,7 @@ env:
   LEGION_VERSION_ARGS: >-
     --patch-path packages/daemon/internal/prompts/roles/ --patch-path packages/daemon/internal/prompts/go/
     --patch-path scripts/go-third-party-notices.sh --patch-path scripts/assemble-third-party-notices.sh
+    --patch-path scripts/go-licenses/go.mod --patch-path scripts/go-licenses/go.sum
     --patch-path .github/go-release-targets.json
     -- packages/daemon/ packages/daemon/internal/prompts/roles/ packages/daemon/internal/prompts/go/
     packages/envoy/awsbody/ packages/envoy/cipheraddr/ packages/envoy/cipherclient/ packages/envoy/dispatchblocks/
@@ -139,7 +142,8 @@ env:
     tools/moves/cmd/ tools/moves/internal/
     :(exclude)tools/**/*_test.go :(exclude)tools/**/testdata/**
     :(exclude)tools/moves/internal/testrepo :(exclude)tools/moves/internal/splittest
-    scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh .github/go-release-targets.json
+    scripts/go-third-party-notices.sh scripts/go-licenses/go.mod scripts/go-licenses/go.sum
+    scripts/assemble-third-party-notices.sh .github/go-release-targets.json
 
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
   GOPROXY: https://proxy.golang.org|direct

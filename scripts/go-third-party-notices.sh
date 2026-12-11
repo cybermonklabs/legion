@@ -5,9 +5,11 @@
 # which files, and so which modules, a program compiles in:
 #
 #   scripts/go-third-party-notices.sh <out> <package>...
-#   scripts/go-third-party-notices.sh --install   # only build go-licenses, for an early image layer
+#   scripts/go-third-party-notices.sh --download  # acquire the locked tool graph
+#   scripts/go-third-party-notices.sh --build     # build the host tool from that download, offline
+#   scripts/go-third-party-notices.sh --install   # download and build, for an early image layer
 #
-# The modules are read with go-licenses (GO_LICENSES_VERSION below), which takes as a module's
+# The modules are read with go-licenses (locked in go-licenses/go.mod and go.sum), which takes as a module's
 # license file the nearest one whose license it can identify. It fails, writing nothing, when a
 # module has none, or when go-licenses classes its license as forbidden or of an unknown type. The
 # repository's own modules (every module `go list -m` names from here) are left out: they are this
@@ -19,23 +21,32 @@ set -eu
 
 GO_LICENSES_VERSION=v2.0.1
 
-if [ "${1-}" != --install ] && [ "$#" -lt 2 ]; then
-  echo "usage: scripts/go-third-party-notices.sh <out> <package>... | --install" >&2
+if [ "${1-}" != --install ] && [ "${1-}" != --download ] &&
+   [ "${1-}" != --build ] && [ "$#" -lt 2 ]; then
+  echo "usage: scripts/go-third-party-notices.sh <out> <package>... | --download | --build | --install" >&2
   exit 2
 fi
+
+tool_module="$(cd "$(dirname "$0")" && pwd)/go-licenses"
+for file in go.mod go.sum; do
+  if [ ! -f "$tool_module/$file" ]; then
+    echo "go-third-party-notices: missing tool module file $tool_module/$file" >&2
+    exit 1
+  fi
+done
 
 # The toolchain's own go, never a wrapper on PATH: a version manager's shim can rewrite GOBIN. It
 # runs with its own GOROOT: a GOROOT the environment exports (a version manager's, for an older Go
 # that switched to this toolchain because go.mod asks for a newer one) would have it compile with
 # that older release's tools, which refuse ("compile: version ... does not match go tool version").
-goroot="$(go env GOROOT)"
+goroot="$(GOENV=off GOWORK=off GOTOOLCHAIN=local GOFLAGS='' go env GOROOT)"
 export GOROOT="$goroot"
 go_cmd="$goroot/bin/go"
 # The toolchain's version and its host, from one `go env`: the script runs once per release archive
 # (18 times in lint's notices step), and each go process it starts is time on every one of them.
 # The assignment, not the read, runs go, so `set -e` stops the script when it fails; a `go env` that
 # printed fewer than three lines is refused with a message naming the three values it reads.
-go_env="$("$go_cmd" env GOVERSION GOHOSTOS GOHOSTARCH)"
+go_env="$(GOENV=off GOWORK=off GOTOOLCHAIN=local GOFLAGS='' "$go_cmd" env GOVERSION GOHOSTOS GOHOSTARCH)"
 { read -r go_version; read -r go_hostos; read -r go_hostarch; } <<EOF || {
 $go_env
 EOF
@@ -43,31 +54,82 @@ EOF
   exit 1
 }
 
-# go-licenses runs on this machine whatever GOOS the packages target, so it is built for the host,
-# outside any module, once per version, toolchain and host. The host is the toolchain's own
-# GOHOSTOS and GOHOSTARCH, which a GOOS or GOARCH in the environment does not change, and it is in
-# the directory's name: a cache entry that another CPU filled can bring its go-licenses here, and
-# that binary is then at another host's path, so this one is built rather than the foreign one run
-# (an x86_64 lint that ran an arm64 one failed with "Exec format error", run 44437023306). The
-# install names those two values as its GOOS and GOARCH, where an empty value would fall back to a
-# `go env -w` file's, and it builds with CGO_ENABLED=0, so whether the tool links a C library no
-# longer depends on which caller's environment builds it first.
-tool_dir="${XDG_CACHE_HOME:-$HOME/.cache}/legion/go-licenses-$GO_LICENSES_VERSION-$go_version-$go_hostos-$go_hostarch"
+# The restored executable belongs to this exact tool graph, toolchain and host, never the
+# packages' target platform. Keep the runner's reuse across release targets, while an explicit
+# --build always verifies the download again and rebuilds.
+# go.mod can change module selection without changing any go.sum rows.
+sum_hash="$(sha256sum <"$tool_module/go.sum")"
+sum_hash="${sum_hash%% *}"
+sum_key="$(printf '%.12s' "$sum_hash")"
+mod_hash="$(sha256sum <"$tool_module/go.mod")"
+mod_hash="${mod_hash%% *}"
+mod_key="$(printf '%.12s' "$mod_hash")"
+tool_dir="${XDG_CACHE_HOME:-$HOME/.cache}/legion/go-licenses-$GO_LICENSES_VERSION-$go_version-$go_hostos-$go_hostarch-$sum_key-$mod_key"
+mkdir -p "$tool_dir"
+tool_dir="$(cd "$tool_dir" && pwd)"
 tool="$tool_dir/go-licenses"
+
+scratch="$(mktemp -d)"
+trap 'chmod -R u+w "$scratch"; rm -rf "$scratch"' EXIT
+
+# Even go mod download can add missing checksums despite -mod=readonly. Work on a copy, and
+# refuse any graph change, so no tool operation writes the checkout's module files.
+prepare_tool_module() {
+  mkdir -p "$scratch/module"
+  cp "$tool_module/go.mod" "$tool_module/go.sum" "$scratch/module/"
+}
+
+tool_go() (
+  cd "$scratch/module"
+  # Neither go env -w, workspace settings, private-module rules nor a proxy fallback may
+  # bypass the selected proxy or switch toolchains. These settings end with this subshell:
+  # notices below still load packages for the caller's GOOS, GOARCH and CGO_ENABLED.
+  export GOENV=off GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=local
+  export GOOS="$go_hostos" GOARCH="$go_hostarch" CGO_ENABLED=0 GOBIN=''
+  export GOPRIVATE='' GONOPROXY=none GONOSUMDB=none GOINSECURE='' GOVCS='*:off' GOAUTH=off
+  export GOTMPDIR="$scratch"
+  unset GOEXPERIMENT GOAMD64 GOARM GOARM64 GO386 GOMIPS GOMIPS64 GOPPC64 GORISCV64 GOWASM
+  "$go_cmd" "$@"
+)
+
+check_tool_module() {
+  if ! cmp -s "$tool_module/go.mod" "$scratch/module/go.mod" ||
+     ! cmp -s "$tool_module/go.sum" "$scratch/module/go.sum"; then
+    echo "go-third-party-notices: tool module is not locked; run GOWORK=off go mod tidy in $tool_module" >&2
+    exit 1
+  fi
+}
+
+download_tool() {
+  GOMODCACHE="$tool_dir/mod" GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
+    tool_go mod download
+  check_tool_module
+}
+
+build_tool() {
+  # A cold cache forces Go to hash the proxy's actual .mod and .zip bytes against go.sum.
+  # Reusing the download cache's extracted directories or .ziphash would miss corruption.
+  GOMODCACHE="$scratch/mod" GOPROXY="file://$tool_dir/mod/cache/download" GOSUMDB=off \
+    tool_go build -o "$scratch/go-licenses" github.com/google/go-licenses/v2
+  check_tool_module
+  mv "$scratch/go-licenses" "$tool"
+}
+
+case "$1" in
+  --download) prepare_tool_module; download_tool; exit 0 ;;
+  --build) prepare_tool_module; build_tool; exit 0 ;;
+  --install) prepare_tool_module; download_tool; build_tool; exit 0 ;;
+esac
 if [ ! -x "$tool" ]; then
-  (cd / && GOOS="$go_hostos" GOARCH="$go_hostarch" CGO_ENABLED=0 GOFLAGS='' GOBIN="$tool_dir" \
-    "$go_cmd" install "github.com/google/go-licenses/v2@$GO_LICENSES_VERSION")
-fi
-if [ "$1" = --install ]; then
-  exit 0
+  prepare_tool_module
+  download_tool
+  build_tool
 fi
 out=$1
 shift
 # Package paths hold no whitespace, so the list splits back into them.
 packages="$*"
 
-scratch="$(mktemp -d)"
-trap 'rm -rf "$scratch"' EXIT
 # One --ignore per module path; module paths hold no whitespace, so the split is the list.
 # shellcheck disable=SC2046
 set -- "$@" $("$go_cmd" list -m -f '--ignore={{.Path}}')

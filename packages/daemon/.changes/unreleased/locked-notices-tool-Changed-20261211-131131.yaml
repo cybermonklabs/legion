@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  Build the Go notices tool from its own locked module graph.
+  Separate verified dependency downloads from offline builds, and key restored tools on both module files, the Go toolchain and the host platform.
+time: 2026-12-11T13:11:31Z
+custom:
+  Issue: locked-notices-tool

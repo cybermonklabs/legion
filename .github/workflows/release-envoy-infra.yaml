@@ -26,6 +26,8 @@ on:
       - "tools/go.mod"
       - "tools/go.sum"
       - "scripts/go-third-party-notices.sh"
+      - "scripts/go-licenses/go.mod"
+      - "scripts/go-licenses/go.sum"
       - ".github/envoy-infra-targets.json"
       - ".github/actions/install-pulumi/**"
       - ".github/ci-tools.yaml"
@@ -121,7 +123,7 @@ jobs:
           # touching none of them, such as one to the module's README or its live-test harness, cuts
           # no version.
           infra=packages/envoy/infra
-          paths=(scripts/go-third-party-notices.sh .github/envoy-infra-targets.json)
+          paths=(scripts/go-third-party-notices.sh scripts/go-licenses/go.mod scripts/go-licenses/go.sum .github/envoy-infra-targets.json)
           # add <absolute path>: the path relative to the checkout. Every path the plugin builds
           # from must be one the push paths cover (packages/envoy, the root go.work and go.work.sum,
           # and the go.mod and go.sum of the workspace's other modules): any other path is refused,
@@ -167,6 +169,7 @@ jobs:
           # release-bump.sh reads a --patch-path only when it is also one of the paths after --.
           .github/scripts/release-push.sh version envoy-infra-v \
             --patch-path scripts/go-third-party-notices.sh --patch-path .github/envoy-infra-targets.json \
+            --patch-path scripts/go-licenses/go.mod --patch-path scripts/go-licenses/go.sum \
             -- "${paths[@]}" >> "$GITHUB_OUTPUT"
       # The module's vet, both live-test tags included, and its unit tests, before anything is
       # built: ci.yaml's envoy-infra-build job runs them on a pull request only when Bazel selects
