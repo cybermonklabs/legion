@@ -31,8 +31,8 @@ export interface EditorModel {
 /** Reads the whole editor model through its own Markdown serializer, and its selection from the
  *  editor's state, without moving the caret or copying a selection, which the outline's editor
  *  can hold to one block. It reads the handle the editor enters in `__dispatchEditorHandles` once
- *  it has finished binding, so it waits for that handle before sampling. The map is opt-in: the
- *  spec installs it with `page.addInitScript` before the page navigates, and a page without it
+ *  it has finished binding, so it waits for that handle before sampling. The map is opt-in: a
+ *  spec installs it with `installEditorHandles` before the page navigates, and a page without it
  *  fails here at once, since no handle can arrive there. */
 export async function editorDocument(scope: Locator): Promise<EditorModel> {
   let read: EditorModel | "no map" | undefined;
@@ -54,11 +54,20 @@ export async function editorDocument(scope: Locator): Promise<EditorModel> {
     .toBe(true);
   if (read === "no map") {
     throw new Error(
-      "the page has no window.__dispatchEditorHandles: the spec must install it with page.addInitScript before the page loads"
+      "the page has no window.__dispatchEditorHandles: the spec must install it with installEditorHandles before the page loads"
     );
   }
   if (read === undefined) throw new Error("the editor's whole model is unavailable");
   return read;
+}
+
+/** Installs on `page` the map each editor enters its handle in once bound, which `editorDocument`
+ *  reads: an init script, so the map stands before the page's own scripts on every document the
+ *  page loads. Call it before the page's first navigation. */
+export async function installEditorHandles(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    window.__dispatchEditorHandles = new WeakMap();
+  });
 }
 
 /** Reads document text without non-editable chrome, such as a collaborator's cursor label. */

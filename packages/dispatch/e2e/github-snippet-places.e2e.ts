@@ -7,10 +7,9 @@
 import { randomBytes } from "node:crypto";
 import type { Locator, Page, Route } from "@playwright/test";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
-import type {} from "../web/src/features/doc/editor";
 
 import { createProject, putProjectDefaultRepository } from "./api";
-import { editorDocument } from "./editor";
+import { editorDocument, installEditorHandles } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { goFile, linesOf } from "./github-snippet-sources";
 import {
@@ -186,15 +185,6 @@ function snippetGate() {
       opened = false;
     },
   };
-}
-
-/** Installs on `page` the map each editor enters its handle in once bound, which `editorDocument`
- *  reads: an init script, so the map stands before the page's own scripts on every document the
- *  page loads. Call it before the page's first navigation. */
-async function installEditorHandles(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    window.__dispatchEditorHandles = new WeakMap();
-  });
 }
 
 // SLOW(>=2s): opens the live spec, an older version, the Inbox pane, a priority and the editor box.

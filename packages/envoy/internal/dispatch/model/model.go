@@ -709,8 +709,10 @@ const GitHubRepositoryInvalidatedEvent = "github_repository.invalidated"
 // event moved the invalidation generation of the repositories it names. RepositoryIDs are their
 // numeric GitHub ids as decimal strings, the ids that the snippet route sends in
 // X-Dispatch-Snippet-Repository-ID. EveryRepository is true where the event named every
-// repository, and then RepositoryIDs is empty. A browser drops each snippet answer it holds of a
-// named repository and asks again. The event grants nothing, and it changes no document. A
+// repository, and then RepositoryIDs is empty. A browser deletes each snippet answer it keeps of a
+// named repository, and each kept answer without lines, which names no repository; it withdraws
+// those repositories' drawn snippets, discards a read of them still in flight and asks for none of
+// them again on a body already open. The event grants nothing, and it changes no document. A
 // repository belongs to no project, so the event names no owner: the outbox publishes it
 // nowhere, and it never notifies (events.Quiet).
 type GitHubRepositoryInvalidatedEventPayload struct {

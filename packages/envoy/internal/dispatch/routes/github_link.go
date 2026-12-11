@@ -165,10 +165,11 @@ func setNoStoreNoReferrer(header http.Header) {
 // verified browser principal (identity.PrincipalIdentity) and never the email: a request that
 // proves no person is refused as every route refuses one (401 NO_IDENTITY, or the IAP verifier's
 // own refusal); a person whose request carries no verified principal (a session cookie of a build
-// that bound none, a session whose binding a later sign-in replaced, a header identity) is sent to
-// a verified sign-in that returns to Settings where this server runs one (303 to /auth/start), and
-// is refused 403 BROWSER_SIGN_IN_REQUIRED where it runs none (IAP, dev sign-in). A request that
-// carries an Authorization header is refused 403 BROWSER_SIGN_IN_REQUIRED before anything is read,
+// that bound none; a session whose binding a later sign-in ended, whether a sign-in under another
+// issuer or subject or one that bound no principal; a header identity) is sent to a verified
+// sign-in that returns to Settings where this server runs one (303 to /auth/start), and is refused
+// 403 BROWSER_SIGN_IN_REQUIRED where it runs none (IAP, dev sign-in). A request that carries an
+// Authorization header is refused 403 BROWSER_SIGN_IN_REQUIRED before the route reads anything,
 // with or without a cookie beside it: a link starts from a browser's own sign-in, and a machine
 // credential, whoever owns it, starts none. A server whose GitHubLink is incomplete answers 503
 // GITHUB_LINK_UNCONFIGURED.
@@ -349,9 +350,9 @@ func (r *router) authGitHubRelay(w http.ResponseWriter, _ *http.Request) {
 
 // authGitHubComplete completes a link: the relay document's same-origin POST of the code and the
 // state, at the origin the link started at, which the origin guard holds to that origin with an
-// Authorization header or without one (enforceCookieOrigin). Every answer of the route clears the
-// flow cookie, so a flow completes or fails once in its browser; the origin guard's 403
-// ORIGIN_REFUSED never reaches the route. In order, it proves:
+// Authorization header or without one (enforceCookieOrigin). Every answer the handler writes
+// clears the flow cookie, so a flow completes or fails once in its browser; the origin guard's 403
+// ORIGIN_REFUSED runs before the handler and clears nothing. In order, it proves:
 //
 //   - the request's verified browser principal, as the start reads it (browserPrincipal): 403
 //     BROWSER_SIGN_IN_REQUIRED for an Authorization header or a person with no verified
@@ -378,8 +379,8 @@ func (r *router) authGitHubRelay(w http.ResponseWriter, _ *http.Request) {
 // and GitHub not answering, or answering with no token or account, is 502 GITHUB_LINK_FAILED; a
 // token no connection keeps is revoked at GitHub. A server whose link is unconfigured, or that
 // keeps no connections, answers 503 GITHUB_LINK_UNCONFIGURED. A completed link answers 200
-// {"ok": true}, which the relay document follows to Settings. Every answer sends Cache-Control:
-// no-store and Referrer-Policy: no-referrer, and none carries a token.
+// {"ok": true}, which the relay document follows to Settings. Every answer the handler writes sends
+// Cache-Control: no-store and Referrer-Policy: no-referrer, and none carries a token.
 func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	setNoStoreNoReferrer(w.Header())
 	http.SetCookie(w, githubLinkCookieFor("", -1, !r.ctx.InsecureCookie))

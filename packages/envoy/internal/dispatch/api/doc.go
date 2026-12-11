@@ -464,7 +464,7 @@
 // QUEUED_ON_BUS.
 //
 // POST /api/v1/github/_test/age changes only a durable GitHub timestamp, relative to PostgreSQL's
-// now(), and changes no process's hot cache. Its v2 path is /api/v2/_test/github/age.
+// now(), and changes no process's hot cache.
 //
 // The body names kind and that kind's fields. visibility takes repository and age_ms and ages the
 // repository's visibility decision. proof takes repository, github_user_id and age_ms and ages
@@ -477,12 +477,15 @@
 // ages that person's pending link flows. read_claim takes repository and ends the leases of its
 // read claims now.
 //
-// The hook returns 204, or 404 NOTHING_TO_AGE if no row matches. A missing field, a negative
-// age_ms, a github_user_id that is not a positive decimal or another kind returns 400
-// INVALID_BODY. A member the hook does not declare returns 400 INVALID_JSON.
+// The hook returns 204, or 404 NOTHING_TO_AGE if no row matches. A member the hook does not
+// declare, or one of the wrong JSON type (github_user_id is a string, age_ms and expires_in_ms
+// are integers), returns 400 INVALID_JSON. Another kind, or a field its kind needs that is missing
+// or empty, returns 400 INVALID_BODY, as does a negative age_ms for any kind but token and
+// read_claim, and a github_user_id that is not a positive decimal for proof, for token, or for
+// denial when it names one. The hook ignores the value of a field its kind does not take.
 //
 // GET /api/v1/github/_test/authority reads durable GitHub authority without changing it and reads
-// no hot cache. Its v2 path is /api/v2/_test/github/authority.
+// no hot cache.
 //
 // The query names kind and repository. kind=visibility returns {"validated_at_ms": n}, the epoch
 // milliseconds of the repository's visibility decision. kind=proof also takes github_user_id and
@@ -588,8 +591,11 @@
 //
 // The event has no issue or project owner. It has null issue_key, empty project and zero seq. It
 // sends no wake or NATS subject. The live socket's event feed carries it once the transaction
-// commits. The dashboard drops the GitHub snippet answers it keeps for those repositories and
-// withdraws their drawn snippets. The event grants no access and changes no document node.
+// commits. The dashboard deletes the GitHub snippet answers it keeps for those repositories, and
+// every kept answer without lines, which names no repository. It withdraws those repositories'
+// drawn snippets and discards a read of them still in flight, whose answer it neither keeps nor
+// draws. It asks for none of them again on a body already open. The event grants no access and
+// changes no document node.
 //
 // references_changed lists targets that readers can refresh by name.
 //

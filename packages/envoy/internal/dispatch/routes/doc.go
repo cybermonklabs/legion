@@ -62,9 +62,10 @@
 // session cookie alone.
 //
 // A later verified sign-in of the same account keeps the run, so each of that account's browsers
-// keeps its principal. A sign-in under another issuer or subject, and the first verified sign-in
-// after a sign-in that bound no principal, start a new run, so no earlier dprincipal cookie binds
-// again.
+// keeps its principal. A sign-in that binds no principal ends the binding at once, so no
+// dprincipal cookie of the address binds after it. A sign-in under another issuer or subject, and
+// the first verified sign-in after a sign-in that bound no principal, start a new run, so no
+// earlier dprincipal cookie binds again.
 //
 // Any process with the signing key can finish a sign-in that another process started.
 //
@@ -124,9 +125,8 @@
 // The dashboard uses it to partition the GitHub snippet answers it keeps. A signing-key rotation
 // changes it, which discards those answers.
 //
-// Without a verified principal the response omits principal_key: for a header identity, a session
-// cookie with no dprincipal cookie or one whose binding a later sign-in replaced, a server whose
-// people store keeps no principals, and an IAP assertion that names no subject.
+// Without a verified principal, which the GitHub account link routes below define, the response
+// omits principal_key.
 //
 // With DISPATCH_SERVED_ORIGINS or DISPATCH_FORMER_ORIGINS set, origins lists the
 // DISPATCH_SERVER_URL origin first. Served origins follow, then former origins.
@@ -166,9 +166,11 @@
 //
 // These routes link a person's GitHub account to their verified browser principal through
 // GitHub's web application flow. A verified principal is the issuer and subject of a verified
-// sign-in, read through the browser's dprincipal cookie, or of a verified IAP assertion. A header
-// identity, a session cookie with no dprincipal cookie, and one whose binding a later sign-in
-// replaced name none.
+// sign-in, read through the browser's dprincipal cookie, or of a verified IAP assertion. A request
+// has none with a header identity; with a session cookie and no dprincipal cookie that binds that
+// session cookie's exact value; with a session cookie whose binding a later sign-in ended, either
+// one under another issuer or subject or one that bound no principal; and with a session cookie on
+// a server whose people store keeps no principals.
 //
 // POST /auth/github/start resolves a browser session or an IAP assertion and needs a verified
 // browser principal.
@@ -189,18 +191,20 @@
 // database's clock. It first deletes the principal's flows older than ten minutes. The completion
 // takes that row once, so the database bounds the flow to ten minutes and refuses a replay.
 //
-// A request with an Authorization header returns 403 BROWSER_SIGN_IN_REQUIRED before anything is
-// read, with or without a cookie. The caller lookup returns 401 NO_IDENTITY, 503
-// SIGNIN_UNAVAILABLE or 500 IDENTITY_ERROR for the same conditions as logout.
+// Once the origin guard admits the request (below), a request with an Authorization header
+// returns 403 BROWSER_SIGN_IN_REQUIRED before the route reads anything else, with or without a
+// cookie. The caller lookup returns 401 NO_IDENTITY, 503 SIGNIN_UNAVAILABLE or 500 IDENTITY_ERROR
+// for the same conditions as logout. A failed read of the principal binding also returns 500
+// IDENTITY_ERROR.
 //
-// If the App's client ID, DISPATCH_GITHUB_LINK_CLIENT_SECRET, DISPATCH_GITHUB_WEB_ORIGIN or
-// DISPATCH_GITHUB_LINK_CALLBACK_URL is empty, the route returns 503 GITHUB_LINK_UNCONFIGURED.
+// If the App's client ID, DISPATCH_GITHUB_LINK_CLIENT_SECRET or DISPATCH_GITHUB_LINK_CALLBACK_URL
+// is empty, the route returns 503 GITHUB_LINK_UNCONFIGURED. An unset or blank
+// DISPATCH_GITHUB_WEB_ORIGIN means https://github.com.
 //
 // A person without a verified principal gets 303 to /auth/start?next=/settings where the server
 // has a sign-in issuer, and 403 BROWSER_SIGN_IN_REQUIRED where it has none.
 //
-// A request with a verified principal on a former origin's host returns 403 ORIGIN_REFUSED. If
-// Dispatch cannot draw a random value, sign the state or the flow cookie, or record the pending
+// If Dispatch cannot draw a random value, sign the state or the flow cookie, or record the pending
 // flow, it returns 500 GITHUB_LINK_START_FAILED.
 //
 // GET /auth/github/callback needs no credential.
@@ -236,8 +240,9 @@
 // POST /auth/github/complete resolves a browser session or an IAP assertion and needs a verified
 // browser principal. The form carries code and state.
 //
-// Every answer of the route clears the dispatch_github_link cookie and sets Cache-Control:
-// no-store and Referrer-Policy: no-referrer. No answer carries a token.
+// Every answer the route's handler writes clears the dispatch_github_link cookie and sets
+// Cache-Control: no-store and Referrer-Policy: no-referrer; the origin guard's refusal (below)
+// does none of these. No answer carries a token.
 //
 // Before it asks GitHub anything, the completion proves, in order: the request's verified browser
 // principal; the code and the state; the flow cookie and the state, each verified for its own
@@ -247,19 +252,21 @@
 // Only then does the completion exchange the code at /login/oauth/access_token at
 // DISPATCH_GITHUB_WEB_ORIGIN, with the App's client ID and secret, the flow's PKCE verifier and
 // DISPATCH_GITHUB_LINK_CALLBACK_URL as redirect_uri. It reads the numeric GitHub account the token
-// acts for at GitHub's /user, never a login the request names.
+// acts for at /user at DISPATCH_GITHUB_API_BASE (https://api.github.com when unset), never a login
+// the request names.
 //
 // The completion writes the sealed connection only while the pending row stands and the
 // principal's connection generation is the one the flow started from. A relink over a connected
 // account replaces its token pair, and after the commit the completion revokes the replaced access
-// token at GitHub. A failed revocation is logged, and the completion still succeeds. A token that
-// no connection keeps is revoked at GitHub. A completed link returns 200 {"ok": true}.
+// token at GitHub. A failed revocation is logged, and the completion still succeeds. An access
+// token that no connection keeps is revoked at GitHub. A completed link returns 200 {"ok": true}.
 //
 // A request with an Authorization header, and a person without a verified principal, return 403
 // BROWSER_SIGN_IN_REQUIRED. A server whose link is unconfigured or that keeps no GitHub connections
 // returns 503 GITHUB_LINK_UNCONFIGURED. The caller lookup returns 401 NO_IDENTITY, 503
-// SIGNIN_UNAVAILABLE or 500 IDENTITY_ERROR for the same conditions as logout. A browser signed out
-// since the start gets 401 NO_IDENTITY.
+// SIGNIN_UNAVAILABLE or 500 IDENTITY_ERROR for the same conditions as logout. A failed read of the
+// principal binding also returns 500 IDENTITY_ERROR. A browser signed out since the start gets 401
+// NO_IDENTITY.
 //
 // A form that cannot be read, a missing code or state, a code longer than oidc.MaxCallbackCode or
 // a state longer than 2048 bytes returns 400 GITHUB_LINK_PARAMS_INVALID.
@@ -279,9 +286,12 @@
 // account, such as a rate-limited /user, returns 502 GITHUB_LINK_FAILED. A pending row or a
 // connection that the database cannot read or write returns 500 GITHUB_LINK_FAILED.
 //
-// For a cookie or IAP request to the start or the completion, the origin guard returns 403
-// ORIGIN_REFUSED for another origin, even with an Authorization header. That refusal leaves the
-// flow cookie in place.
+// The origin guard runs before the start and the completion, and an Authorization header does not
+// skip it. For a request that carries a session cookie or an IAP assertion, it returns 403
+// ORIGIN_REFUSED on a former origin's host at any port, and on any other host unless the Origin
+// header is the request's own origin, or the request has no Origin header and sends
+// Sec-Fetch-Site: same-origin. The refusal leaves the flow cookie in place and sets neither
+// Cache-Control nor Referrer-Policy.
 //
 // # Served and former origins
 //

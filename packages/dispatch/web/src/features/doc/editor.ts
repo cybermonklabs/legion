@@ -33,7 +33,8 @@ export type EditorHandle = ProofEditorHandle;
 declare global {
   interface Window {
     /** A browser check sets this before the page loads to reach a loader the page offers no
-     *  control for. The page never sets it. */
+     *  control for, or to read a bound editor's whole model and selection (`e2e/editor.ts`,
+     *  `editorDocument`). The page never sets it. */
     __dispatchEditorHandles?: WeakMap<Element, EditorHandle>;
   }
 }
