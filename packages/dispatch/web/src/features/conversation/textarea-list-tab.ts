@@ -192,7 +192,8 @@ function touchesItem(
     firstStart !== undefined && !lines.has(lineStart(text, original(firstStart)))
       ? first?.position?.end.offset
       : undefined;
-  // A task's box alone, and the content a probe put after a bare marker, are no words.
+  // An empty task's box alone, `[ ]` or `[x]` (`empty`), and the content a probe put after a bare
+  // marker, are no words; `[X]` alone is the item's words.
   const opensWithWords = firstEnd !== undefined && !(head.empty && original(firstEnd) <= head.end);
   if (!opensWithWords) {
     const end = head.empty ? head.end : head.at + head.token.length + head.padding.length;
@@ -206,7 +207,10 @@ function touchesItem(
     if (childStart === undefined || childEnd === undefined || from >= original(childEnd)) {
       return false;
     }
-    const words = index === 0 ? afterTaskBox(text, original(childStart)) : original(childStart);
+    const words =
+      index === 0
+        ? afterTaskBox(text, original(childStart), original(childEnd))
+        : original(childStart);
     if (words >= to) return false;
     if (lines.size === 0) return true;
     // The selected part of the paragraph holds a list item line.
@@ -487,7 +491,7 @@ function selectionTabEdit(
         quotes,
         original,
         edits,
-        false,
+        undefined,
         shift,
         pending.shift !== 0
       );

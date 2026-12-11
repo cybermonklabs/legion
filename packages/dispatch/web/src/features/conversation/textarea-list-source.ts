@@ -221,6 +221,10 @@ export function markerWidth(token: string, padding: string, column: number): num
 export interface ListMarker {
   readonly at: number;
   readonly baseColumn: number;
+  /** Whether the line holds nothing after its marker but maybe a task's box alone, `[ ]` or `[x]`:
+   *  the empty item, or the empty task, that the Proof editor's own keys make there. `[X]` alone
+   *  asks for no task in the editor (`taskFromBox`), which holds it as the item's words; GFM reads
+   *  it as a task's box only before words on the next line (`openingWords`). */
   readonly empty: boolean;
   readonly end: number;
   readonly indent: number;
@@ -246,7 +250,7 @@ export function markerLine(
   return {
     ...indent,
     at: start + indent.indentEnd,
-    empty: /^(?:\[[ xX]\][ \t]*)?$/.test(match[3]),
+    empty: /^(?:\[[ x]\][ \t]*)?$/.test(match[3]),
     end,
     padding: match[2],
     token: match[1],
@@ -507,12 +511,15 @@ export function sameList(other: string, token: string): boolean {
   return /^\d/.test(token) ? /^\d/.test(other) && other.at(-1) === token.at(-1) : other === token;
 }
 
-/** CommonMark without GFM reads a task's box as words. GFM's words start after the box and its
- *  following space or tab, or on the next line when the box ends its own line. */
-export function afterTaskBox(text: string, words: number): number {
-  const box = /\[[ xX]\](?:[ \t]*\r?\n[ \t>]*|[ \t])/y;
+/** Where GFM's words start in the paragraph that opens at `words` and goes on at least to `end`,
+ *  its end or the end of its first line: after a task's box and the space or tab after it, where
+ *  words follow on its line, or on the next line, where the box ends its line and the paragraph
+ *  goes on there, before `end`. Anywhere else GFM reads the box as words, as CommonMark without GFM
+ *  always does, and they start at `words`. */
+export function afterTaskBox(text: string, words: number, end: number): number {
+  const box = /\[[ xX]\](?:[ \t]*\r?\n[ \t>]*|[ \t](?=[ \t]*[^ \t\r\n]))/y;
   box.lastIndex = words;
-  return box.test(text) ? box.lastIndex : words;
+  return box.test(text) && box.lastIndex < end ? box.lastIndex : words;
 }
 
 /** The marker, on the marker line whose marker `head` reads, of the item whose place `offset`
@@ -532,14 +539,16 @@ function placeMarker(text: string, head: ListMarker, offset: number): ListMarker
 
 /** Where `offset`, on the marker line whose marker `head` reads, stands in the Proof editor: an
  *  offset before the item's words stands at their start, since the editor has no place in the
- *  indent, quote prefix, marker, padding or task box before them. An offset past an item's place,
- *  inside the marker of an item on the same line, stands at that inner item's words
- *  (`placeMarker`). An empty item has one place, after its marker and box. An offset in or after
- *  the words stays where it is. */
+ *  indent, quote prefix, marker, padding or task box before them, where a box that words follow on
+ *  its line is a task's (`afterTaskBox`): a box before words on the next line is `openingWords`'s.
+ *  An offset past an item's place, inside the marker of an item on the same line, stands at that
+ *  inner item's words (`placeMarker`). An empty item has one place, after its marker and box. An
+ *  offset in or after the words stays where it is. */
 export function itemPlace(text: string, head: ListMarker, offset: number): number {
   const item = placeMarker(text, head, offset);
   if (item.empty) return Math.max(offset, item.end);
-  return Math.max(offset, afterTaskBox(text, item.at + item.token.length + item.padding.length));
+  const words = item.at + item.token.length + item.padding.length;
+  return Math.max(offset, afterTaskBox(text, words, item.end));
 }
 
 /** Whether `place`, on the marker line whose marker `head` reads, is the one place of an empty
@@ -550,14 +559,23 @@ export function atBareMarker(text: string, head: ListMarker, place: number): boo
   return item.empty && item.padding === "" && place === item.end;
 }
 
+/** Whether the marker line whose marker `head` reads holds nothing after its marker but maybe a
+ *  task's box alone: an empty item's line (`empty`), or `[X]` alone, which GFM reads as a task's
+ *  box where the item's words open on the next line, and as the item's words where they do not.
+ *  Only such an item can open its words on a later line (`openingWords`). */
+export function holdsBoxOrNothing(text: string, head: ListMarker): boolean {
+  const words = head.at + head.token.length + head.padding.length;
+  return head.empty || /^\[X\][ \t]*$/.test(text.slice(words, head.end));
+}
+
 /** Where the words of `item`, whose marker `head` reads, start where its marker line holds none,
- *  a task's box aside, and its first paragraph goes on past that line: at that paragraph's start
- *  on the next line, or, after a box alone on the marker line, where GFM's words start on the next
- *  line (`afterTaskBox`). The Proof editor holds those words as the item's first paragraph, and
- *  its caret has no place on the marker line before them. Undefined for any other item: one with
- *  words on its marker line, one that holds nothing more, a bare marker a probe fills
- *  (`probeAfter`), and one that opens with another block. `original` maps an offset of the source
- *  `item` was parsed from onto `text`. */
+ *  a task's box aside (`holdsBoxOrNothing`), and its first paragraph goes on past that line: at
+ *  that paragraph's start on the next line, or, after a box alone on the marker line, `[X]`
+ *  included, where GFM's words start on the next line (`afterTaskBox`). The Proof editor holds
+ *  those words as the item's first paragraph, and its caret has no place on the marker line before
+ *  them. Undefined for any other item: one with words on its marker line, one that holds nothing
+ *  more, a bare marker a probe fills (`probeAfter`), and one that opens with another block.
+ *  `original` maps an offset of the source `item` was parsed from onto `text`. */
 export function openingWords(
   text: string,
   item: Item,
@@ -567,13 +585,20 @@ export function openingWords(
   const first = item.children[0];
   const start = first?.type === "paragraph" ? first.position?.start.offset : undefined;
   const end = first?.position?.end.offset;
-  if (!head.empty || start === undefined || end === undefined || original(end) <= head.end) {
+  if (
+    !holdsBoxOrNothing(text, head) ||
+    start === undefined ||
+    end === undefined ||
+    original(end) <= head.end
+  ) {
     return undefined;
   }
   const words = head.at + head.token.length + head.padding.length;
   // In a task the paragraph CommonMark reads opens with the box, on the marker line.
   const opening =
-    words < head.end && original(start) === words ? afterTaskBox(text, words) : original(start);
+    words < head.end && original(start) === words
+      ? afterTaskBox(text, words, original(end))
+      : original(start);
   return opening > head.end ? opening : undefined;
 }
 
@@ -616,8 +641,8 @@ export function wordsPlace(
 
 /** `wordsPlace` of `offset` on the marker line whose marker `head` reads, for the item whose place
  *  `offset` stands at (`placeMarker`), which `tree` holds, and `original` maps an offset of the
- *  source `tree` was parsed from onto `text`. Only an empty item can open its words on a later
- *  line. */
+ *  source `tree` was parsed from onto `text`. Only an item whose marker line holds nothing after
+ *  its marker but maybe a task's box can open its words on a later line (`holdsBoxOrNothing`). */
 export function itemWordsPlace(
   text: string,
   head: ListMarker,
@@ -626,7 +651,7 @@ export function itemWordsPlace(
   original: (offset: number) => number
 ): number {
   const item = placeMarker(text, head, offset);
-  const node = item.empty ? itemAt(tree, item.at, original) : undefined;
+  const node = holdsBoxOrNothing(text, item) ? itemAt(tree, item.at, original) : undefined;
   return wordsPlace(text, item, offset, node, original);
 }
 

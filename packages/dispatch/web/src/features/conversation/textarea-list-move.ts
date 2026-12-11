@@ -5,6 +5,7 @@ import {
   endingParagraph,
   fits,
   followsParagraph,
+  holdsBoxOrNothing,
   holdsWords,
   type Item,
   indentation,
@@ -113,7 +114,7 @@ function markerLineOpening(
   quotes: number,
   original: (offset: number) => number
 ): readonly SourceEdit[] | "words" | "empty" | "blank" {
-  if (!head.empty) return "words";
+  if (!holdsBoxOrNothing(text, head)) return "words";
   const words = head.at + head.token.length + head.padding.length;
   const opening = openingWords(text, item, head, original);
   // The marker's padding, or the blanks after a box, become one space, and the line break and
@@ -471,13 +472,15 @@ export function joinsList(
  *  ends the list and holds nothing beyond its marker line, its marker on a line of its own or
  *  after `parent`'s, a blank line after it would end it, empty, and leave the blocks out of the
  *  list: the blank lines between its marker line and the blocks go, so they stay in it
- *  (`blanksAfterEmptyItem`). Where `apart`, as for the newline key on that item
- *  (`emptyItemEdit` in `textarea-list-newline.ts`), the blocks go in an item of their own right
- *  after it, as the Proof editor's Enter lifts the item and puts its parent's later blocks in a
- *  new item that copies `parent`: its marker is the next of the lifted item's list where that
+ *  (`blanksAfterEmptyItem`). Where `apart`, `parent`'s item, is given, as for the newline key on
+ *  that item (`emptyItemEdit` in `textarea-list-newline.ts`), the blocks go in an item of their own
+ *  right after it, as the Proof editor's Enter lifts the item and puts its parent's later blocks in
+ *  a new item that copies `parent`: its marker is the next of the lifted item's list where that
  *  item goes on `parent`'s list (`sameList`), else the next of `parent`'s (`nextMarker`), and a
- *  paragraph there takes `parent`'s task box, as GFM reads one (`afterTaskBox`). That marker
- *  takes the first block's indent up to `parent`'s content column. Indented code keeps its
+ *  paragraph there takes `parent`'s task box as the editor holds one: an empty task's (`empty`),
+ *  one that words follow on its line (`afterTaskBox`), or `[X]` alone before words that open on
+ *  the next line (`openingWords`), the two GFM reads as a task's box. That marker takes the first
+ *  block's indent up to `parent`'s content column. Indented code keeps its
  *  blanks past that column after the marker; any other block but a paragraph moves left by them
  *  instead, its later lines as far as that column, so the marker keeps its own padding and the
  *  blocks after it stay in the new item, and a fence's code keeps its own. Where the lifted item
@@ -511,7 +514,7 @@ export function liftItems(
   quotes: number,
   original: (offset: number) => number,
   edits: SourceEdit[],
-  apart = false,
+  apart?: Item,
   parentShift = 0,
   anew = false
 ): { readonly column: number; readonly end: number } | false | undefined {
@@ -537,7 +540,12 @@ export function liftItems(
       const itemEnd = item.position?.end.offset;
       if (itemEnd !== undefined && original(itemEnd) <= head.end) empty = { head, token };
     }
-    if (empty !== undefined && apart && head.split === undefined && sameList(parent.token, token)) {
+    if (
+      empty !== undefined &&
+      apart !== undefined &&
+      head.split === undefined &&
+      sameList(parent.token, token)
+    ) {
       // The blank lines between the line before and the lifted item's line go.
       const markerLineStart = head.at - head.indentEnd;
       let blankStart = markerLineStart;
@@ -611,7 +619,7 @@ export function liftItems(
     // The line after the empty item's marker line, where the blank lines after it start.
     const afterEmpty = text.indexOf("\n", empty.head.end) + 1;
     const before = sameList(parent.token, empty.token) ? empty.token : parent.token;
-    const token = apart ? nextMarker(before) : undefined;
+    const token = apart === undefined ? undefined : nextMarker(before);
     // The parent's later items then come right after the new item the blocks go in, whose content
     // starts one column past its marker.
     if (token !== undefined) column = parent.baseColumn + parent.indent + token.length + 1;
@@ -647,11 +655,15 @@ export function liftItems(
     if (token !== undefined) {
       const parentWords = parent.at + parent.token.length + parent.padding.length;
       const paragraph = after[0].type === "paragraph";
-      // A paragraph in the new item, which copies `parent`, takes `parent`'s task box.
-      const box =
-        paragraph && afterTaskBox(text, parentWords) !== parentWords
-          ? `${text.slice(parentWords, parentWords + 3)} `
-          : "";
+      // A paragraph in the new item, which copies `parent`, takes `parent`'s task box: an empty
+      // task's, `[ ]` or `[x]` alone on its line (`empty`), one that words follow on that line
+      // (`afterTaskBox`), or `[X]` alone before words that open on the next line, which GFM reads
+      // as a checked task's box (`openingWords`).
+      const parentBox = parent.empty
+        ? parentWords < parent.end
+        : afterTaskBox(text, parentWords, parent.end) !== parentWords ||
+          (apart !== undefined && openingWords(text, apart, parent, original) !== undefined);
+      const box = paragraph && parentBox ? `${text.slice(parentWords, parentWords + 3)} ` : "";
       const lineEnd = text.indexOf("\n", blocksStart);
       const line = text.slice(blocksStart, lineEnd === -1 ? text.length : lineEnd);
       const blocksIndent = indentation(line, quotes);
@@ -780,7 +792,7 @@ export function itemTabEdit(
       quotes,
       original,
       edits,
-      apart
+      apart ? otherItem : undefined
     );
     if (lift === undefined) return undefined;
     if (lift === false) return unchanged;

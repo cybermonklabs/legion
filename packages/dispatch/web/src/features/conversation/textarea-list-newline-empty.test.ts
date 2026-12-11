@@ -17,7 +17,14 @@ import {
   itemWords,
   type MarkdownNode,
 } from "../../__tests__/markdown-list-items";
-import { itemRuns, listBlocks, pressNewline, type Run, typeZed } from "./textarea-list-fixture";
+import {
+  itemRuns,
+  listBlocks,
+  pressedNewline,
+  pressNewline,
+  type Run,
+  typeZed,
+} from "./textarea-list-fixture";
 
 /** The blocks GFM reads in the first list item of `markdown`, in order: each paragraph as its
  *  words, a task's box not among them, and each other block as its type. */
@@ -393,20 +400,6 @@ for (const [before, at, after, caret, items, typed] of [
     ],
   ],
   [
-    "- [x] One\n  - [X]",
-    17,
-    "- [x] One\n- [ ] ",
-    16,
-    [
-      ["One", null, 1, true],
-      ["[ ]", null, 1, null],
-    ],
-    [
-      ["One", null, 1, true],
-      ["Zed", null, 1, false],
-    ],
-  ],
-  [
     "- Parent\n  - Before\n  - [ ]",
     27,
     "- Parent\n  - Before\n- [ ] ",
@@ -434,14 +427,17 @@ for (const [before, at, after, caret, items, typed] of [
 // code or another sublist, an empty item a blank line follows would end there and leave them out
 // of the list. Where the empty item is the first of its sublist, the editor's Enter lifts the item
 // and puts those blocks in an item of their own right after it, as ProseMirror's lift does, an
-// item that copies the parent: of the parent's list, with a task parent's box, as GFM reads one,
-// before a paragraph. So does the newline key, wherever the caret stands on the line, and where
-// the empty item's marker follows its parent's on the line too: the blocks' first line takes the
-// next marker of the moved item's list, or of the parent's where the moved item goes on no list of
-// the parent's kind, and the blank lines between the moved item and them go, and those before the
-// moved item where it goes on the parent's list, so no blank line separates it from the item
-// before it. GFM reads the editor's items (`items`); `Zed` typed at the caret goes into the moved
-// item (`typed`), and the blocks stay an item of their own in Charlie's list (`blocks`).
+// item that copies the parent: of the parent's list, with a task parent's box before a paragraph,
+// as the editor holds one: `[ ]` or `[x]` alone, one before words on its line, or `[X]` alone
+// before words that open on the next line, which GFM reads as a checked task's box, but not `[X]`
+// alone before none, which is the parent's words. So does the newline key, wherever the caret
+// stands on the line, and where the empty item's marker follows its parent's on the line too: the
+// blocks' first line takes the next marker of the moved item's list, or of the parent's where the
+// moved item goes on no list of the parent's kind, and the blank lines between the moved item and
+// them go, and those before the moved item where it goes on the parent's list, so no blank line
+// separates it from the item before it. GFM reads the editor's items (`items`); `Zed` typed at the
+// caret goes into the moved item (`typed`), and the blocks stay an item of their own in Charlie's
+// list (`blocks`).
 for (const [before, at, after, caret, items, typed, blocks] of [
   [
     "- Alpha\n- Echo\n\n    - \n\n  Para\n- Charlie",
@@ -782,6 +778,69 @@ for (const [before, at, after, caret, items, typed, blocks] of [
       ["Charlie", null, 1, null],
     ],
     [["Para"], ["Charlie"]],
+  ],
+  [
+    "- Alpha\n- [X]\n  Echo\n\n    - \n\n  Para\n- Charlie",
+    28,
+    "- Alpha\n- [X]\n  Echo\n- \n- [X] Para\n- Charlie",
+    23,
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, true],
+      ["", null, 1, null],
+      ["Para", null, 1, true],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, true],
+      ["Zed", null, 1, null],
+      ["Para", null, 1, true],
+      ["Charlie", null, 1, null],
+    ],
+    [["Alpha"], ["Echo"], ["Zed"], ["Para"], ["Charlie"]],
+  ],
+  [
+    "- Alpha\n- [x]\n  Echo\n\n    - \n\n  Para\n- Charlie",
+    28,
+    "- Alpha\n- [x]\n  Echo\n- \n- [x] Para\n- Charlie",
+    23,
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, true],
+      ["", null, 1, null],
+      ["Para", null, 1, true],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, true],
+      ["Zed", null, 1, null],
+      ["Para", null, 1, true],
+      ["Charlie", null, 1, null],
+    ],
+    [["Alpha"], ["Echo"], ["Zed"], ["Para"], ["Charlie"]],
+  ],
+  [
+    "- Alpha\n- [X]\n\n    - \n\n  Para\n- Charlie",
+    21,
+    "- Alpha\n- [X]\n- \n- Para\n- Charlie",
+    16,
+    [
+      ["Alpha", null, 1, null],
+      ["[X]", null, 1, null],
+      ["", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["[X]", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [["Alpha"], ["[X]"], ["Zed"], ["Para"], ["Charlie"]],
   ],
 ] as const) {
   test(`the newline key on an empty last item puts its parent's later blocks in an item of their own: ${JSON.stringify(before)} at ${at}`, () => {
@@ -1862,7 +1921,7 @@ for (const [before, carets, after, items, typed] of [
 // after the key, and `Zed` typed at the caret joins the paragraph, as difference (3) says.
 for (const at of [5, 6]) {
   test(`the newline key after an uppercase box alone before a blank line and a paragraph splits the words as the editor does: at ${at}`, () => {
-    const { caret, text } = pressNewline("- [X] \n\n  more", at);
+    const { caret, text } = pressedNewline("- [X] \n\n  more", at);
     expect(gfmItems(text)).toEqual([
       ["[X]", null, 1, null],
       ["more", null, 1, null],
@@ -1873,3 +1932,143 @@ for (const at of [5, 6]) {
     ]);
   });
 }
+
+// `[X]` is words in the editor wherever it stands, so the newline key after `- [X] ` alone, at the
+// end of a list or among other items, makes a new empty item after those words, as the editor's
+// Enter does at the end of an item's words: the words `[X]` stay, and `Zed` typed goes into the new
+// item. It never ends the list or moves an item out, which would drop the words.
+for (const [before, at, items, typed] of [
+  [
+    "- [X] ",
+    6,
+    [
+      ["[X]", null, 1, null],
+      ["", null, 1, null],
+    ],
+    [
+      ["[X]", null, 1, null],
+      ["Zed", null, 1, null],
+    ],
+  ],
+  [
+    "- Alpha\n- [X] \n- Bravo",
+    14,
+    [
+      ["Alpha", null, 1, null],
+      ["[X]", null, 1, null],
+      ["", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["[X]", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Alpha\n  - [X] ",
+    16,
+    [
+      ["Alpha", null, 1, null],
+      ["[X]", "Alpha", 2, null],
+      ["", "Alpha", 2, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["[X]", "Alpha", 2, null],
+      ["Zed", "Alpha", 2, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key after an uppercase box alone keeps its words and makes a new item, as the editor does: ${JSON.stringify(before)}`, () => {
+    const { caret, text } = pressedNewline(before, at);
+    expect(gfmItems(text)).toEqual(items);
+    expect(gfmItems(typeZed(text, caret))).toEqual(typed);
+  });
+}
+
+// `[X]` alone on its marker line is the item's words, as the editor holds it, wherever the caret
+// stands on that line, and in a sublist too: the newline key before those words, in the marker or
+// at their start, splits the item there, the item left empty and the new item taking the words and
+// the blank line and the paragraph after them, and inside them it splits the words, as the
+// editor's Enter does. After them in a sublist it makes a new empty item of the sublist, where the
+// key moved an empty task out. GFM reads the editor's items after the key (`items`), and `Zed`
+// typed at the caret joins the words after it (`typed`). `|` marks the caret after the key.
+for (const [before, carets, after, items, typed] of [
+  [
+    "- [X] \n\n  more",
+    [0, 1, 2],
+    "- \n- |[X] \n\n  more",
+    [
+      ["", null, 1, null],
+      ["[X]", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["Zed[X]", null, 1, null],
+    ],
+  ],
+  [
+    "- [X] \n\n  more",
+    [3],
+    "- [\n- |X] \n\n  more",
+    [
+      ["[", null, 1, null],
+      ["X]", null, 1, null],
+    ],
+    [
+      ["[", null, 1, null],
+      ["ZedX]", null, 1, null],
+    ],
+  ],
+  [
+    "- [X] \n\n  more",
+    [4],
+    "- [X\n- |] \n\n  more",
+    [
+      ["[X", null, 1, null],
+      ["]", null, 1, null],
+    ],
+    [
+      ["[X", null, 1, null],
+      ["Zed]", null, 1, null],
+    ],
+  ],
+  [
+    "- [x] One\n  - [X]",
+    [17],
+    "- [x] One\n  - [X]\n  - |",
+    [
+      ["One", null, 1, true],
+      ["[X]", "One", 2, null],
+      ["", "One", 2, null],
+    ],
+    [
+      ["One", null, 1, true],
+      ["[X]", "One", 2, null],
+      ["Zed", "One", 2, null],
+    ],
+  ],
+] as const) {
+  for (const at of carets) {
+    test(`the newline key on an uppercase box alone splits its words where the caret stands, as the editor does: ${JSON.stringify(before)} at ${at}`, () => {
+      const caret = after.indexOf("|");
+      const text = after.replace("|", "");
+      expect(pressNewline(before, at)).toEqual({ caret, text });
+      expect(gfmItems(text)).toEqual(items);
+      expect(gfmItems(typeZed(text, caret))).toEqual(typed);
+    });
+  }
+}
+
+// Before words that open on the next line GFM reads `[X]` alone as a checked task's box, as the
+// editor's parser does, so the newline key on its marker line splits the item at the start of
+// those words as for `[x]`: the box goes with them, and the item left is a plain empty item.
+test("the newline key on an uppercase box before words on the next line keeps it a task's box", () => {
+  expect(pressNewline("- [X]\n  words", 0)).toEqual({ caret: 9, text: "- \n- [X] words" });
+  expect(gfmItems("- \n- [X] words")).toEqual([
+    ["", null, 1, null],
+    ["words", null, 1, true],
+  ]);
+});

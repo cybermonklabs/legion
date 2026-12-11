@@ -2411,3 +2411,67 @@ test("Tab moves an item whose words a bare marker under them underlines in GFM",
   if (edit === undefined) throw new Error("The key was not taken");
   expect(applyEdit(text, edit)).toBe("- Zero\n  - Alpha\n    - ");
 });
+
+// `[X]` alone on its marker line asks for no task in the editor (`taskFromBox`), which holds it as
+// the item's words: Tab and Shift+Tab move the item with those words, and the caret keeps its
+// place in them, where a caret before them stands at their start, as the editor's caret does. GFM
+// reads the words `[X]` in the moved item (`items`). `|` marks the caret before the key and after
+// it.
+for (const [before, outdent, after, items] of [
+  [
+    "- Alpha\n|- [X] ",
+    false,
+    "- Alpha\n  - |[X] ",
+    [
+      ["Alpha", null, 1, null],
+      ["[X]", "Alpha", 2, null],
+    ],
+  ],
+  [
+    "- Alpha\n- [|X] ",
+    false,
+    "- Alpha\n  - [|X] ",
+    [
+      ["Alpha", null, 1, null],
+      ["[X]", "Alpha", 2, null],
+    ],
+  ],
+  [
+    "- Alpha\n  - |[X] ",
+    true,
+    "- Alpha\n- |[X] ",
+    [
+      ["Alpha", null, 1, null],
+      ["[X]", null, 1, null],
+    ],
+  ],
+  [
+    "- Alpha\n  - [X]| ",
+    true,
+    "- Alpha\n- [X]| ",
+    [
+      ["Alpha", null, 1, null],
+      ["[X]", null, 1, null],
+    ],
+  ],
+  [
+    "- [x] One\n  - [|X]",
+    true,
+    "- [x] One\n- [|X]",
+    [
+      ["One", null, 1, true],
+      ["[X]", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`${outdent ? "Shift+Tab" : "Tab"} moves an item whose words are an uppercase box alone with its caret in them: ${JSON.stringify(before)}`, () => {
+    const caret = before.indexOf("|");
+    const text = before.replace("|", "");
+    const edit = listTabEdit(text, caret, outdent);
+    if (edit === undefined) throw new Error("No list edit");
+    const moved = applyEdit(text, edit);
+    expect(moved).toBe(after.replace("|", ""));
+    expect(edit.map(caret)).toBe(after.indexOf("|"));
+    expect(gfmItems(moved)).toEqual(items);
+  });
+}

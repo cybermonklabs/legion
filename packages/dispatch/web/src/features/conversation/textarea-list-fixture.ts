@@ -205,6 +205,16 @@ export function pressNewline(text: string, caret = text.length) {
   return edit === undefined ? undefined : applyNewlineEdit(text, edit);
 }
 
+/** The text and caret after the newline key with the caret at `caret` (`pressNewline`), where the
+ *  key is the box's own; an error that names `text` and `caret` where it is the browser's. */
+export function pressedNewline(text: string, caret: number) {
+  const pressed = pressNewline(text, caret);
+  if (pressed === undefined) {
+    throw new Error(`the box takes no newline key in ${JSON.stringify(text)} at ${caret}`);
+  }
+  return pressed;
+}
+
 /** `text` with `Zed` typed at `caret`, where the newline key left the caret. */
 export function typeZed(text: string, caret: number): string {
   return `${text.slice(0, caret)}Zed${text.slice(caret)}`;

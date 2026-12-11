@@ -260,7 +260,8 @@ function sublistAt(item: Item, at: number, original: (offset: number) => number)
   return list?.type === "list" && start !== undefined && original(start) === at ? list : undefined;
 }
 
-/** The newline key on an empty item, one that holds nothing beyond its marker line, whose line
+/** The newline key on an empty item, one that holds nothing beyond its marker line and nothing
+ *  there after its marker but maybe an empty task's box, `[ ]` or `[x]` (`empty`), whose line
  *  starts at `start` and whose marker `head` reads, with the caret at `caret`, as the Proof
  *  editor's Enter in an empty item. The last item of a sublist moves out one level as Shift+Tab
  *  moves it (`itemTabEdit`), and the caret ends at the end of its marker line. A bare marker gets
@@ -872,26 +873,21 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     unitEdge(text, nodes, offset, lineEndAt(text, offset))
   );
   // Where the item's words open on the line after its marker line, past a task's box alone on that
-  // line (`openingWords`).
+  // line, `[X]` included, which GFM reads as a checked task's box there, as the editor does
+  // (`openingWords`).
   const opening = openingWords(text, found.item, head, original);
-  // `[X]` alone on the marker line where the item's first paragraph ends on that line: GFM reads it
-  // as words there, and so does the editor, whose Enter makes the item a task right after `[ ]` or
-  // `[x]` (`taskFromBox` in the Proof editor) but splits `[X]` as any other words. So the key reads
-  // it as the item's words, on a marker line that is not blank. Before words that open on the next
-  // line, GFM reads it as a checked task's box, as the editor does.
-  const boxWords =
-    head.empty && opening === undefined && /^\[X\]/.test(text.slice(words, head.end));
   // The caret stands on a marker line that holds nothing after the marker but maybe a task's box,
-  // of an item that holds more, but no words that open on a later line: where it holds such words,
-  // the caret stands at their start (`newlineItem`), and the split is in them, as anywhere else in
-  // an item's words.
-  const blankMarkerLine = head.empty && !boxWords && place <= head.end;
-  // A task's box. With words after it, it gives a new item an empty box, one whose words start on
-  // a later line too; alone on a blank marker line, it goes on to the new item, and the line left
-  // is a plain empty item (`emptied`).
-  const box = boxWords
-    ? null
-    : (head.empty ? /^\[[ xX]\]([ \t]*)/ : /^\[[ xX]\]([ \t]+)/).exec(text.slice(words, head.end));
+  // `[ ]` or `[x]` (`empty`), of an item that holds more, but no words that open on a later line:
+  // where it holds such words, the caret stands at their start (`newlineItem`), and the split is in
+  // them, as anywhere else in an item's words.
+  const blankMarkerLine = head.empty && place <= head.end;
+  // A task's box. With words after it on its line, or alone before words that open on the next
+  // line, it gives a new item an empty box; alone on a blank marker line, it goes on to the new
+  // item, and the line left is a plain empty item (`emptied`). `[X]` alone before no words on the
+  // next line is the item's words, as the editor holds them (`empty`).
+  const box = (
+    head.empty || opening !== undefined ? /^\[[ xX]\]([ \t]*)/ : /^\[[ xX]\]([ \t]+)(?=[^ \t])/
+  ).exec(text.slice(words, head.end));
   const emptyBox = box === null ? "" : `[ ]${box[1] || " "}`;
   // Where the item's words start, after a task's box.
   const boxEnd = words + (box?.[0].length ?? 0);
