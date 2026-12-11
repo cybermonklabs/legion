@@ -48,6 +48,7 @@ import {
   resolvedTopic,
   writeResultDetails,
 } from "./results";
+import { orDash } from "./steps";
 
 /**
  * The comment a `comment` argument names: its full id, and the project document it is on where
@@ -234,6 +235,49 @@ export function followCommand(context: CommandContext): Promise<DispatchToolResu
 /** `dispatch unfollow`: unfollow an ask or leave a comment thread (`setFollow`). */
 export function unfollowCommand(context: CommandContext): Promise<DispatchToolResult> {
   return setFollow(context, false);
+}
+
+/**
+ * `dispatch followers`: with `comment`, the sessions a person's later reply in the thread that
+ * comment is in reaches by the thread itself, each with how it follows the thread; with `issue`,
+ * the sessions whose Envoy subscriptions deliver the issue's events, each with the state the
+ * listener holds for it. Each prints a summary line, then one line per session, the title last
+ * since it can hold spaces and a field with no value as `-`. Any comment of the thread names it,
+ * resolved to its whole id first (`threadCommentId`), so the line names the id the read used. The
+ * contract refused a call that names both or neither, `resolveOwnerArguments` left a call by
+ * comment without an issue, and `argumentProblems` refused a comment value that is no comment id
+ * or comment reference.
+ */
+export async function followersCommand(context: CommandContext): Promise<DispatchToolResult> {
+  const { args, client, input, issue } = context;
+  const reference = optionalString(args, "comment");
+  if (reference === undefined) {
+    const key = await client.resolveIssue(issue());
+    const subscribers = await client.listIssueSubscribers(key);
+    return {
+      text: [
+        `${key}: ${subscribers.length} subscribers`,
+        ...subscribers.map(
+          (subscriber) =>
+            `${subscriber.session_id} ${orDash(subscriber.state ?? null)} ${orDash(subscriber.title)}`
+        ),
+      ].join("\n"),
+      details: { issue: key, subscribers },
+    };
+  }
+  const id = await threadCommentId(input.tool, reference, client);
+  const { followers } = await client.listCommentThreadFollowers(id).catch((error: unknown) => {
+    throw refuseMissingPost(error, { kind: "comment", id });
+  });
+  return {
+    text: [
+      `Thread of comment ${id}: ${followers.length} followers`,
+      ...followers.map(
+        (follower) => `${follower.session_id} ${follower.how} ${orDash(follower.title)}`
+      ),
+    ].join("\n"),
+    details: { comment: id, followers },
+  };
 }
 
 /** `dispatch edit-comment`: the author replaces the body of their own comment. */

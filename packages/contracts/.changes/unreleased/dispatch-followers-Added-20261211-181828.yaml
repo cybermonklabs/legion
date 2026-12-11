@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The `dispatch_followers` spec, `dispatch followers`: with `comment`, the sessions a person's
+  later reply in that comment's thread reaches by the thread itself, each with how it follows the
+  thread (`writer`, `document` or `explicit`); with `issue`, the sessions subscribed to the issue.
+  It takes exactly one of the two. Its Go entry follows `dispatch_unfollow`'s in the generated
+  catalogue.
+time: 2026-12-11T18:18:28Z
+custom:
+  Issue: dispatch-followers

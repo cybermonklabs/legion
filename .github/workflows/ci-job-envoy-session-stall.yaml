@@ -86,6 +86,7 @@ jobs:
         //packages/envoy-client:bun_test_design_gate_advice
         //packages/envoy-client:bun_test_dispatch_keyed_resend
         //packages/envoy-client:bun_test_moved_approval_advice
+        //packages/envoy-client:bun_test_followers
         //packages/envoy-client:bun_test_typed_block_insert
         //packages/envoy-client:bun_test_retired_document_read
         //packages/envoy-client:bun_test_result_role

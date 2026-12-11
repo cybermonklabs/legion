@@ -5,7 +5,7 @@ import type { CommandContext, DispatchToolResult } from "./context";
 import { oneLineJson } from "./one-line-json";
 
 /** A field the record holds empty or null prints `-`, so every line keeps its columns. */
-function orDash(value: string | null): string {
+export function orDash(value: string | null): string {
   return value === null || value === "" ? "-" : value;
 }
 

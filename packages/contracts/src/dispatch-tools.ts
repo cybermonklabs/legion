@@ -830,8 +830,8 @@ const BODY_BLOCK_RULE =
   "ask with `dispatch ask`.";
 
 /** How dispatch_resolve_comment, dispatch_edit_comment, dispatch_delete_comment,
- *  dispatch_follow and dispatch_unfollow each name the comment they act on, written once so the
- *  five say it the same way. */
+ *  dispatch_follow, dispatch_unfollow and dispatch_followers each name the comment they act on,
+ *  written once so the six say it the same way. */
 const COMMENT_ARGUMENT =
   "Comment id (uuid), or a dispatch://KEY/comment/<id> or " +
   "dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an " +
@@ -839,6 +839,17 @@ const COMMENT_ARGUMENT =
 
 const FOLLOW_TARGET_RULE =
   "Name exactly one of ask and comment: ask for an ask, comment for a comment thread.";
+
+/** The `comment` argument of a tool that names a comment thread by any comment of it:
+ *  dispatch_follow, dispatch_unfollow and dispatch_followers. */
+function threadCommentArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
+  return z
+    .string()
+    .describe(
+      `Any comment of the thread, its first or a reply. ${COMMENT_ARGUMENT} A bare 8+ hex prefix of its id works too, and the result names the comment's full id.`
+    )
+    .optional();
+}
 
 function followTargetArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): ToolArgumentsShape {
   return {
@@ -848,22 +859,32 @@ function followTargetArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): ToolAr
         "Ask id (uuid); an 8+ hex prefix unique among this session's own open asks works too."
       )
       .optional(),
-    comment: z
-      .string()
-      .describe(
-        `Any comment of the thread, its first or a reply. ${COMMENT_ARGUMENT} A bare 8+ hex prefix of its id works too, and the result names the comment's full id.`
-      )
-      .optional(),
+    comment: threadCommentArgument(z),
   };
 }
 
-const followTargetValidation: NonNullable<DispatchToolSpec["validation"]> = {
-  check: (value) => {
-    const input = value as { readonly ask?: unknown; readonly comment?: unknown };
-    return (input.ask === undefined) !== (input.comment === undefined);
-  },
-  message: FOLLOW_TARGET_RULE,
-};
+/** The validation of a tool that takes exactly one of the arguments `first` and `second`, `rule`
+ *  saying which and what each is for. */
+function oneOfTwoValidation(
+  first: string,
+  second: string,
+  rule: string
+): NonNullable<DispatchToolSpec["validation"]> {
+  return {
+    check: (value) => {
+      const input = value as Readonly<Record<string, unknown>>;
+      return (input[first] === undefined) !== (input[second] === undefined);
+    },
+    message: rule,
+  };
+}
+
+const followTargetValidation = oneOfTwoValidation("ask", "comment", FOLLOW_TARGET_RULE);
+
+const FOLLOWERS_TARGET_RULE =
+  "Name exactly one of comment and issue: comment for the sessions that follow a comment thread, issue for the sessions subscribed to an issue.";
+
+const followersTargetValidation = oneOfTwoValidation("comment", "issue", FOLLOWERS_TARGET_RULE);
 
 /** How dispatch_edit_message and dispatch_delete_message each name the message they act on. Both
  *  act on an issue message alone, which is the one kind a dispatch:// reference addresses. */
@@ -2044,6 +2065,30 @@ export const dispatchToolSpecs = [
       `${FOLLOW_TARGET_RULE} dispatch follow rejoins either.`,
     arguments: followTargetArguments,
     validation: followTargetValidation,
+    strict: true,
+  },
+  {
+    name: "dispatch_followers",
+    example: { comment: "01234567-0000-4000-8000-000000000001" },
+    description:
+      "Print the sessions that follow a comment thread, with how each follows it, or the sessions subscribed to an issue. It writes nothing. " +
+      "With comment, the first line is `Thread of comment <id>: <n> followers`, where id is the comment's full id, and then each session a person's later reply in the thread reaches by the thread itself prints one line, `<session_id> <how> <title>`. " +
+      "how is writer for a session that wrote a comment in the thread, document for one the thread's document credits, and explicit for one that followed the thread with dispatch follow --comment. " +
+      "The thread's writers come first, its first comment's then each reply's in the order they were written, then the document's credits, then the sessions that follow it and are neither. " +
+      "A session that left the thread with dispatch unfollow --comment, and wrote nothing in it since, is no longer listed. " +
+      "Delivery applies one rule the list does not model: on an issue a session claims, a person's comment reaches the claim holder and not a session the thread's document alone credits. " +
+      "The issue's claim holder, the session the issue is routed to and a session a reply mentions are reached by their own rules, which the list does not show. " +
+      "A comment in an ask's thread is refused with 409 ASK_THREAD: an ask's followers are the ask's own. " +
+      "With issue, the first line is `<KEY>: <n> subscribers`, and then each session whose Envoy subscriptions deliver the issue's events prints one line, `<session_id> <state> <title>`, newest heartbeat first. " +
+      "state is live or unresponsive, as the Envoy listener judges the session, or - where the listener holds no record of it. " +
+      "Dispatch reads that list from the Envoy listener, and answers 503 ENVOY_UNAVAILABLE or ENVOY_REFILLING when it cannot. " +
+      "A field with no value prints -, and the title comes last, since it can hold spaces. " +
+      `${FOLLOWERS_TARGET_RULE} ${ISSUE_REFERENCE} A Legion session may leave both out: LEGION_ISSUE names its issue.`,
+    arguments: (z) => ({
+      comment: threadCommentArgument(z),
+      issue: z.string().describe(ISSUE_REFERENCE).optional(),
+    }),
+    validation: followersTargetValidation,
     strict: true,
   },
   {

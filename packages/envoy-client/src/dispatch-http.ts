@@ -24,6 +24,7 @@ import type {
   ClaimedIssue,
   Comment,
   CommentRead,
+  CommentThreadFollowers,
   CommentWriteResponse,
   ConstraintInput,
   ConstraintRead,
@@ -109,6 +110,7 @@ import type {
   SpecSource,
   StatusChangeAnswer,
   StatusChangeInput,
+  Subscriber,
   Suggestions,
   UpdateIssueInput,
   Version,
@@ -3476,6 +3478,14 @@ export class DispatchClient {
     await this.#json("DELETE", ["api", "v1", "comments", id, "followers", sessionId], { actor });
   }
 
+  /** `GET /api/v1/comments/{id}/followers`: the sessions a person's later reply in the thread
+   *  `id` is in reaches by the thread itself, each with how it follows the thread and the newest
+   *  title it stamped, less each session whose leave of the thread stands. Any comment of the
+   *  thread names it, by its whole id; a comment in an ask's thread is refused `409 ASK_THREAD`. */
+  async listCommentThreadFollowers(id: string): Promise<CommentThreadFollowers> {
+    return this.#json("GET", ["api", "v1", "comments", id, "followers"]);
+  }
+
   async getComment(id: string, read: AsOfRead = {}): Promise<CommentRead> {
     return this.#read(["api", "v1", "comments", id], undefined, read);
   }
@@ -3696,6 +3706,21 @@ export class DispatchClient {
    *  with no task; a key Dispatch does not hold is `404 NOT_FOUND`, as the issue read. */
   async listSteps(issue: string): Promise<IssueSteps> {
     return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(issue), "steps"]);
+  }
+
+  /** `GET /api/v1/issues/{key}/subscribers`: each session whose Envoy subscriptions deliver the
+   *  issue's events, newest heartbeat first, with the state and title the Envoy listener holds for
+   *  it. Dispatch reads the list from the listener, and answers `503 ENVOY_UNAVAILABLE` or
+   *  `503 ENVOY_REFILLING` when it cannot; an issue of a project the caller cannot read is
+   *  `404 NOT_FOUND`, as one that does not exist. */
+  async listIssueSubscribers(issue: string): Promise<Subscriber[]> {
+    return this.#json("GET", [
+      "api",
+      "v1",
+      "issues",
+      await this.#resolveIssue(issue),
+      "subscribers",
+    ]);
   }
 
   /** `GET /api/v1/projects/{key}/plans`: the finished issues of the project, newest close first,

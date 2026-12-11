@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `dispatch followers --comment <id>` prints the sessions a person's later reply in that comment's
+  thread reaches by the thread itself, from `GET /api/v1/comments/{id}/followers`: the line
+  `Thread of comment <id>: <n> followers`, then `<session_id> <how> <title>` for each, where how is
+  `writer`, `document` or `explicit`; a session that ran `dispatch unfollow --comment` is no longer
+  listed. `<id>` is any comment of the thread, its `dispatch://` reference or an 8+ hex prefix, and
+  the read names its whole id. `dispatch followers --issue <KEY>` prints the sessions subscribed to
+  the issue, from `GET /api/v1/issues/{key}/subscribers`: `<KEY>: <n> subscribers`, then
+  `<session_id> <state> <title>` for each. A field with no value prints `-`. With `--comment`,
+  `LEGION_ISSUE` names no issue; with neither flag, it names the issue as for any issue command.
+  `DispatchClient` gains `listCommentThreadFollowers` and `listIssueSubscribers`.
+time: 2026-12-11T18:18:28Z
+custom:
+  Issue: dispatch-followers

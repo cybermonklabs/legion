@@ -123,6 +123,7 @@ const validCalls = {
   dispatch_resolve_comment: { comment: "dispatch://DSP-1/comment/comment-1" },
   dispatch_follow: { ask: "ask-1" },
   dispatch_unfollow: { comment: "comment-1" },
+  dispatch_followers: { comment: "comment-1" },
   dispatch_comment: { issue: "DSP-1", body: "Looks good." },
   dispatch_suggest: {
     issue: "DSP-1",
@@ -287,6 +288,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_resolve_comment",
       "dispatch_follow",
       "dispatch_unfollow",
+      "dispatch_followers",
       "dispatch_comment",
       "dispatch_suggest",
       "dispatch_edit_comment",
@@ -2327,6 +2329,21 @@ describe("dispatchToolSpecs", () => {
       }
     }
   );
+
+  test("dispatch_followers takes one comment or one issue, nothing else", () => {
+    const schema = schemaFor("dispatch_followers");
+    expect(schema.safeParse({ comment: "comment-1" }).success).toBe(true);
+    expect(schema.safeParse({ issue: "DSP-1" }).success).toBe(true);
+    expect(schema.safeParse({ issue: "acme/infra#12" }).success).toBe(true);
+    expect(schema.safeParse({ comment: "comment-1", ask: "ask-1" }).success).toBe(false);
+    for (const call of [{ comment: "comment-1", issue: "DSP-1" }, {}]) {
+      const parsed = schema.safeParse(call);
+      expect(parsed.success, JSON.stringify(call)).toBe(false);
+      expect(parsed.error?.issues.map((issue) => issue.message)).toEqual([
+        "Name exactly one of comment and issue: comment for the sessions that follow a comment thread, issue for the sessions subscribed to an issue.",
+      ]);
+    }
+  });
 
   test("dispatch_follow says what a thread's follower hears, and dispatch_unfollow what still reaches a session that left", () => {
     const follow = specFor("dispatch_follow").description;
