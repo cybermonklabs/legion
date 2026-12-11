@@ -3725,6 +3725,73 @@ for (const [name, body, refused] of [
     rowLimit("short")
   );
 
+// A helper a declared view calls is a source wherever its body uses status words outside the
+// accepted positions: a method of an exported `const` object literal or a static method of an
+// exported class is read as the body the name selects, and a body that returns plain text after
+// such a use is still a source. The same calls drawn in the status mark pass.
+for (const [name, helper, call, refused] of [
+  [
+    "status words an exported object's method returns, drawn privately by a view, fail",
+    "export const h = { words(status: string) { return statusLabel(status as never); } };",
+    "h.words(column.status)",
+    true,
+  ],
+  [
+    "status words an exported object's method returns, drawn in the status mark by a view, pass",
+    "export const h = { words(status: string) { return statusLabel(status as never); } };",
+    "h.words(column.status)",
+    false,
+  ],
+  [
+    "status words an exported class's static method returns, drawn privately by a view, fail",
+    "export class H { static words(status: string) { return statusLabel(status as never); } }",
+    "H.words(column.status)",
+    true,
+  ],
+  [
+    "status words an exported class's static method returns, drawn in the status mark by a view, pass",
+    "export class H { static words(status: string) { return statusLabel(status as never); } }",
+    "H.words(column.status)",
+    false,
+  ],
+  [
+    "a helper that uses status words outside the accepted positions and returns plain text, drawn privately by a view, fails",
+    'const seen: string[] = [];\nexport function words(status: string) { seen.push(statusLabel(status as never)); return "plain"; }',
+    "words(column.status)",
+    true,
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      const board = "features/project/IssueBoard.tsx";
+      built.table.inventory = [{ file: board, parts: ["status"] }];
+      built.files["features/project/words.ts"] =
+        `import { statusLabel } from "./board-model";\n${helper}\n`;
+      const others = viewOf(built.table, "board").expected.filter((part) => part !== "status");
+      const tag = refused ? "span" : "StatusPill";
+      const taken = call.slice(0, call.search(/[.(]/));
+      built.files[board] =
+        imports(built.table, board, others) +
+        `import { StatusPill } from "../../components/list/status";\nimport { ${taken} } from "./words";\n` +
+        `export const ColumnHead = ({ column }) => <header><StatusPill>{column.status}</StatusPill><${tag}>{${call}}</${tag}></header>;\n`;
+      const result = await census(treeOf(built));
+      if (refused) {
+        expect(result.code, result.output).toBe(1);
+        expect(result.hits, result.output).toEqual([
+          expect.stringMatching(
+            /^hit features\/project\/IssueBoard\.tsx:\d+: outside-the-set status: status words drawn in <span>$/
+          ),
+        ]);
+      } else {
+        expect(result.hits, result.output).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+      }
+    },
+    rowLimit("short")
+  );
+
 // A view takes a part through `require(...)` only where `require` is the runtime's; a function of
 // the file named `require` loads nothing, so the view still misses the part.
 for (const [name, declaration, refused] of [
