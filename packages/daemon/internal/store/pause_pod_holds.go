@@ -329,7 +329,7 @@ func unusedPausePod(project, issue string) string {
 // ignores only merge_forward rows for the reviewer and role_message rows to the token of that
 // issue's reviewer claim.
 func pausePodNeededOnlyByClaims(project, issue, reviewerWaiting string) string {
-	return `not exists (select 1 from project_pauses active where lower(active.project) = ` + project + ` and active.ended_at is null offset 0)
+	return `not exists (select 1 from project_pauses active where active.project = upper(` + project + `) and lower(active.project) = ` + project + ` and active.ended_at is null offset 0)
 		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null
 			and ((` + reviewerWaiting + `) and (
 				(o.kind = 'merge_forward' and o.payload->>'role' = '` + string(claim.RoleReviewer) + `')
@@ -347,7 +347,7 @@ func pausePodNeededOnlyByClaims(project, issue, reviewerWaiting string) string {
 // pause launches still needs: no pause of the project stands, no outbox row of the issue that a
 // pause held is still queued, and no claim of the issue records a process (locator is not null).
 func pausePodNeededOnlyByRoles(project, issue string) string {
-	return `not exists (select 1 from project_pauses active where lower(active.project) = ` + project + ` and active.ended_at is null offset 0)
+	return `not exists (select 1 from project_pauses active where active.project = upper(` + project + `) and lower(active.project) = ` + project + ` and active.ended_at is null offset 0)
 		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null offset 0)
 		and not exists (select 1 from claims c where c.project = ` + project + ` and c.issue = ` + issue + ` and c.locator is not null offset 0)`
 }

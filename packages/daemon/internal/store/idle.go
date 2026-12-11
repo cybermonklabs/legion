@@ -1354,8 +1354,8 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	// admits.
 	var pauseRolesOnly []string
 	if err := tx.QueryRow(ctx, `select
-		exists (select 1 from project_pauses where lower(project) = $1 and ended_at is null),
-		exists (select 1 from project_pause_pod_holds where lower(project) = $1 and issue = $2 and ended_at is null),
+		exists (select 1 from project_pauses where project = upper($1) and lower(project) = $1 and ended_at is null),
+		exists (select 1 from project_pause_pod_holds where project = upper($1) and lower(project) = $1 and issue = $2 and ended_at is null),
 		`+unusedPausePod("$1", "$2")+`,
 		case when `+pausePodNeededOnlyByRoles("$1", "$2")+`
 			then `+pausePodRolesNeeded("$1", "$2")+` else '{}'::text[] end`,

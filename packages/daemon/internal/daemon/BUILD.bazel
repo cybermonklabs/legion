@@ -612,6 +612,8 @@ go_test(
         "pause_held_delivery_test.go",
         "pause_held_role_message_test.go",
         "pause_held_wake_overtaken_test.go",
+        "pause_hold_whole_test.go",
+        "pause_idle_rate_test.go",
         "pause_keyed_test.go",
         "pause_lines_test.go",
         "pause_pods_test.go",
