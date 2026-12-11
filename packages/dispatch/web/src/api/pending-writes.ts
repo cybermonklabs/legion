@@ -10,7 +10,7 @@ import {
   replaceEqualDeep,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useRef, useSyncExternalStore } from "react";
+import { useInsertionEffect, useRef, useSyncExternalStore } from "react";
 
 /**
  * Which of a client's mutations a reader of pending writes reads: each whose key begins with
@@ -267,16 +267,53 @@ export function anyPendingMutation(client: QueryClient, filters: PendingMutation
   return anyPendingIn(entries, filters.predicate);
 }
 
-/** What a reader of one key's mutations keeps between renders (`useKeyedRead`). */
+/** What a reader of one key's mutations keeps for that key (`useKeyedRead`): what `read` makes of
+ *  them, kept by a subscription of the reading's own. A reader drawn for another key makes a
+ *  reading of that key, so no render changes what another key's subscription reads. */
 interface Reading<T> {
   readonly exact: boolean;
   readonly hash: string;
   readonly index: MutationsByKey;
-  /** What the newest render makes of the key's mutations. */
+  /** What the newest committed render makes of the key's mutations. */
   read: (entries: ReadonlySet<Mutation>) => T;
-  /** What `read` made of them last, sharing each part that did not change with what it made
-   *  before (`replaceEqualDeep`). */
-  value: T;
+  /** What `read` made of the key's mutations last, as `useSyncExternalStore` reads it. */
+  readonly snapshot: () => T;
+  /** Hears the key's mutations from now on, as `useSyncExternalStore` subscribes, and makes
+   *  `snapshot` again as one of them changes. */
+  readonly subscribe: (onStoreChange: () => void) => () => void;
+}
+
+/** The reading of the mutations under the key whose hash is `hash`, or of that key alone with
+ *  `exact`, in `index`, as `read` makes them now. */
+function keyedReading<T>(
+  index: MutationsByKey,
+  hash: string,
+  exact: boolean,
+  read: (entries: ReadonlySet<Mutation>) => T
+): Reading<T> {
+  // What `read` made last, sharing each part that did not change with what it made before
+  // (`replaceEqualDeep`).
+  let value = read(index.read(hash, exact));
+  const reading: Reading<T> = {
+    exact,
+    hash,
+    index,
+    read,
+    snapshot: () => value,
+    subscribe: (onStoreChange) => {
+      const refresh = () => {
+        const next = replaceEqualDeep(value, reading.read(index.read(hash, exact)));
+        if (next === value) return;
+        value = next;
+        notifyManager.schedule(onStoreChange);
+      };
+      const unsubscribe = index.subscribe(hash, exact, refresh);
+      // A change between the render that read the key and this subscription told no one.
+      refresh();
+      return unsubscribe;
+    },
+  };
+  return reading;
 }
 
 /**
@@ -286,6 +323,12 @@ interface Reading<T> {
  * `notifyManager` where it changed. It is read as the hook is first drawn and as the key changes.
  * A change of `read` alone shows from the next change of one of the key's mutations, as a change
  * of `useMutationState`'s options does.
+ *
+ * A render drawn for another key makes a reading of its own, and the reading of the last
+ * committed render, with its subscription, goes on as it was until React commits the new one. A
+ * render React throws away, such as a transition's that suspends, then leaves the committed
+ * reader hearing and showing its own key, as `useMutationState` does, which takes its options
+ * only from a committed render.
  */
 function useKeyedRead<T>(
   mutationKey: MutationKey,
@@ -295,45 +338,21 @@ function useKeyedRead<T>(
   const index = mutationsByKeyOf(useQueryClient());
   const hash = hashKey(mutationKey);
   const ref = useRef<Reading<T> | null>(null);
-  let reading = ref.current;
-  if (
-    reading === null ||
-    reading.index !== index ||
-    reading.hash !== hash ||
-    reading.exact !== exact
-  ) {
-    reading = { exact, hash, index, read, value: read(index.read(hash, exact)) };
+  const committed = ref.current;
+  const reading =
+    committed !== null &&
+    committed.index === index &&
+    committed.hash === hash &&
+    committed.exact === exact
+      ? committed
+      : keyedReading(index, hash, exact, read);
+  // The render's reading and `read` become the reader's as React commits the render, before every
+  // layout effect of that commit, as `useStableMutationOptions` hands a write its functions.
+  useInsertionEffect(() => {
     ref.current = reading;
-  } else {
     reading.read = read;
-  }
-  const subscribe = useCallback(
-    (onStoreChange: () => void) => {
-      const refresh = () => {
-        const current = ref.current;
-        if (
-          current === null ||
-          current.index !== index ||
-          current.hash !== hash ||
-          current.exact !== exact
-        ) {
-          return;
-        }
-        const next = replaceEqualDeep(current.value, current.read(index.read(hash, exact)));
-        if (next === current.value) return;
-        current.value = next;
-        notifyManager.schedule(onStoreChange);
-      };
-      const unsubscribe = index.subscribe(hash, exact, refresh);
-      // A change between the render that read the key and this subscription told no one.
-      refresh();
-      return unsubscribe;
-    },
-    [exact, hash, index]
-  );
-  const drawn = reading;
-  const snapshot = () => drawn.value;
-  return useSyncExternalStore(subscribe, snapshot, snapshot);
+  });
+  return useSyncExternalStore(reading.subscribe, reading.snapshot, reading.snapshot);
 }
 
 /** What `select` makes of each mutation that `filters` keep, in the order the cache made them:
