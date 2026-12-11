@@ -1205,7 +1205,16 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 		nextAt = at.UTC()
 		r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", nextAt)
 	}
-	return r.retryAt(ctx, row, nextAt, cause)
+	if err := r.retryAt(ctx, row, nextAt, cause); err != nil {
+		return err
+	}
+	if r.claimWaitEnded(row.Wait.WaitFor, cause) {
+		if err := r.releaseChanged(ctx, []string{row.Wait.WaitFor}); err != nil {
+			r.log.Warn("outbox row wait ended before its retry committed, and its release failed; it runs again at its backoff",
+				"row", row.ID, "key", row.Wait.WaitFor, "error", err)
+		}
+	}
+	return nil
 }
 
 // retryAt returns row to the outbox, due again at nextAt, with cause as its last error and the
@@ -4744,8 +4753,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return nil
 		}
 		if brought != nil {
-			// The machine's refusal of the spawn or the resume, as the row's event wait where it is
-			// one whose end the daemon records (claimWait, dispatch://INFRA-4131/spec#b-r-wait-event).
 			return claimWait(token, issue.Tree, brought)
 		}
 		// A claim that, once brought back above, still holds a task of this row's phase and run that

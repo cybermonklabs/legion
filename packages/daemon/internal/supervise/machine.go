@@ -4066,9 +4066,7 @@ func claimChanged(before, after ClaimView) bool {
 
 // PendingChanged is whether the pending delivery after is another than before, or the same with
 // its confirmation changed: a task queued, retired or replaced, confirmed by a turn, or its
-// confirmation taken back. It is the one reading of such a change: claimChanged reads it as a
-// change of the claim, and the daemon's claim-change hook (Deps.ClaimChanged) as the one event a
-// start refused behind the pending delivery (ErrDeliveryPending) waits for.
+// confirmation taken back.
 func PendingChanged(before, after *Delivery) bool {
 	if before == nil || after == nil {
 		return (before == nil) != (after == nil)

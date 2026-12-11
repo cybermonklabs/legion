@@ -847,6 +847,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 				if m.send != nil || (drop == dropPhaseLeft && m.awaitsResult()) {
 					why := ErrDeliveryPending
 					if m.send != nil {
+						// The ended task would be retired below; its send must settle first.
 						why = errPendingTaskSending
 					}
 					return m.refuseBehindPending(ctx, why)

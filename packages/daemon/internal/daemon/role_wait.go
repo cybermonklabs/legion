@@ -344,10 +344,10 @@ func eventWait(key string, waiting error) error {
 // (record.WaitForClaim): a task on its way to the agent (supervise.ErrTaskSending), which the
 // send's end settles; a suspension held for a turn, a launch or a compaction
 // (supervise.ErrSuspendHeld), which lands at its end; and a suspension that holds
-// (supervise.ErrHeldByOperator, supervise.ErrHeldByController), which a resume lifts. A delivery
-// behind the claim's pending one (supervise.ErrDeliveryPending) ends only when that pending
-// delivery changes: a turn confirms it, or it is retired, dropped or replaced
-// (supervise.PendingChanged). So the row waits for that change alone
+// (supervise.ErrHeldByOperator, supervise.ErrHeldByController), which a resume lifts. A change of
+// the claim's pending delivery makes a delivery refused behind it (supervise.ErrDeliveryPending)
+// due: a turn confirms it, or it is retired, dropped or replaced (supervise.PendingChanged).
+// So the row waits for that change alone
 // (record.WaitForPendingDelivery), whatever key it held before, and a relaunch, a failure, a ready
 // or a turn start that leaves the pending delivery as it was does not cut its backoff short. The
 // one such refusal that waits for a send carries supervise.ErrTaskSending as well: a delivery
@@ -376,6 +376,31 @@ func claimWait(token claim.Token, tree string, err error) error {
 		return eventWait(record.WaitForPendingDelivery(token), err)
 	}
 	return err
+}
+
+// claimWaitEnded rechecks the condition behind a claimWait refusal after retry commits key as the
+// row's subscription. A release before that commit may have found the row on another key; a release
+// after it finds the new key, even if this read still finds the condition holding. Ordinary pending
+// deliveries keep their own key and are not released by a send's end.
+func (r *outbox) claimWaitEnded(key string, cause error) bool {
+	if r.supervisor == nil {
+		return false
+	}
+	token, ok := strings.CutPrefix(key, record.WaitForClaim(""))
+	if !ok {
+		return false
+	}
+	machine, found := r.supervisor.Machine(claim.Token(token))
+	switch {
+	case errors.Is(cause, supervise.ErrTaskSending):
+		return !found || !machine.View().SendInFlight
+	case errors.Is(cause, supervise.ErrSuspendHeld):
+		return !found || !machine.Published().SuspensionHeld
+	case errors.Is(cause, supervise.ErrHeldByOperator), errors.Is(cause, supervise.ErrHeldByController):
+		return !found || !machine.Published().RuleHolds()
+	default:
+		return false
+	}
 }
 
 // launchWait is waiting, the wait of a row of a kind that waits for its role

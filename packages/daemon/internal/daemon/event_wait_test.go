@@ -821,46 +821,60 @@ func eventWaitLookTaskSending(t *testing.T) {
 	eventWaitRetirementSending(t, true)
 }
 
-// eventWaitRetirementSending exercises both retirement paths while a real claim's send is blocked.
-func eventWaitRetirementSending(t *testing.T, lookTask bool) {
+type eventWaitBlockedSend struct {
+	h         *eventWaitHarness
+	token     claim.Token
+	machine   *supervise.Machine
+	conn      *gatedPrompt
+	look      supervise.CheckLook
+	lookHolds atomic.Bool
+}
+
+func newEventWaitBlockedSend(t *testing.T, lookTask bool) *eventWaitBlockedSend {
+	t.Helper()
 	h := newEventWaitHarness(t, "LEGION-208")
 	h.sup.deps.Timeouts.RPC = time.Minute
 	h.issue("LEGION-208", phase.Implementing, "in_progress", nil)
-	var look supervise.CheckLook
-	var lookHolds atomic.Bool
-	lookHolds.Store(true)
+	r := &eventWaitBlockedSend{h: h}
+	r.lookHolds.Store(true)
 	if lookTask {
-		look = supervise.CheckLook{Look: 1, OpenedAt: h.clock.Now()}
+		r.look = supervise.CheckLook{Look: 1, OpenedAt: h.clock.Now()}
 		h.sup.deps.LookHolds = func(context.Context, string, supervise.CheckLook, string) (bool, error) {
-			return lookHolds.Load(), nil
+			return r.lookHolds.Load(), nil
 		}
 	}
-	implementer := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	machine, _, err := h.sup.Create(h.ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+	r.token = mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	machine, _, err := h.sup.Create(h.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 	if err != nil {
-		t.Fatalf("create %s: %v", implementer, err)
+		t.Fatalf("create %s: %v", r.token, err)
 	}
-	conn := newGatedPrompt()
-	h.sup.deps.Conns.(*fake.Conns).Register(implementer, conn)
-	if err := machine.Handle(h.ctx, supervise.RequestSpawn{Claim: implementer}); err != nil {
-		t.Fatalf("spawn %s: %v", implementer, err)
+	r.machine, r.conn = machine, newGatedPrompt()
+	h.sup.deps.Conns.(*fake.Conns).Register(r.token, r.conn)
+	if err := machine.Handle(h.ctx, supervise.RequestSpawn{Claim: r.token}); err != nil {
+		t.Fatalf("spawn %s: %v", r.token, err)
 	}
-	readyClaimAs(t, h.sup, implementer, claim.RoleImplementer, "ses-implementer")
-	delivery := supervise.RequestDeliver{Claim: implementer, Task: "Implement the plan.", ID: "outbox:1",
+	readyClaimAs(t, h.sup, r.token, claim.RoleImplementer, "ses-implementer")
+	delivery := supervise.RequestDeliver{Claim: r.token, Task: "Implement the plan.", ID: "outbox:1",
 		Phase: phase.Implementing, Generation: 1, Entry: 1}
 	if lookTask {
-		delivery.Phase, delivery.CheckLook, delivery.LookID = "", look, "look-1"
+		delivery.Task, delivery.Phase, delivery.CheckLook, delivery.LookID = "Look at production.", "", r.look, "look-1"
 	}
 	if err := machine.Handle(h.ctx, delivery); err != nil {
-		t.Fatalf("deliver the implementing task: %v", err)
+		t.Fatalf("deliver the pending task: %v", err)
 	}
-	testwait.Receive(t, "the implementing task's prompt to leave", conn.entered)
+	testwait.Receive(t, "the pending task's prompt to leave", r.conn.entered)
+	return r
+}
+
+func eventWaitRetirementSending(t *testing.T, lookTask bool) {
+	send := newEventWaitBlockedSend(t, lookTask)
+	h, implementer, machine, conn := send.h, send.token, send.machine, send.conn
 	retirement := record.SuperviseRequest{Op: "retire_task", Tree: "LEGION-208", Role: claim.RoleImplementer,
 		Generation: 1, Phase: phase.Implementing, Entry: 1}
 	if lookTask {
-		lookHolds.Store(false)
-		retirement.Op, retirement.Phase, retirement.CheckLook, retirement.CheckOpenedAt = "retire_look", "", look.Look, look.OpenedAt
+		send.lookHolds.Store(false)
+		retirement.Op, retirement.Phase, retirement.CheckLook, retirement.CheckOpenedAt = "retire_look", "", send.look.Look, send.look.OpenedAt
 	}
 	retire := h.queue("LEGION-208", retirement, h.clock.Now())
 
@@ -1932,34 +1946,10 @@ func TestEventWaitPendingDeliveryWaitsOutEveryOtherChangeOfItsClaim(t *testing.T
 func TestEventWaitPendingDeliveryBehindAnEndedLookRunsWhenItsSendEnds(t *testing.T) {
 	t.Parallel()
 	const task = "Take the review into account."
-	h := newEventWaitHarness(t, "LEGION-208")
-	h.sup.deps.Timeouts.RPC = time.Minute
-	h.issue("LEGION-208", phase.Implementing, "in_progress", nil)
-	look := supervise.CheckLook{Look: 1, OpenedAt: h.clock.Now()}
-	var lookHolds atomic.Bool
-	lookHolds.Store(true)
-	h.sup.deps.LookHolds = func(context.Context, string, supervise.CheckLook, string) (bool, error) {
-		return lookHolds.Load(), nil
-	}
-	implementer := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	machine, _, err := h.sup.Create(h.ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
-	if err != nil {
-		t.Fatalf("create %s: %v", implementer, err)
-	}
-	conn := newGatedPrompt()
-	h.sup.deps.Conns.(*fake.Conns).Register(implementer, conn)
-	if err := machine.Handle(h.ctx, supervise.RequestSpawn{Claim: implementer}); err != nil {
-		t.Fatalf("spawn %s: %v", implementer, err)
-	}
-	readyClaimAs(t, h.sup, implementer, claim.RoleImplementer, "ses-implementer")
-	if err := machine.Handle(h.ctx, supervise.RequestDeliver{Claim: implementer, Task: "Look at production.", ID: "outbox:1",
-		CheckLook: look, LookID: "look-1"}); err != nil {
-		t.Fatalf("deliver the look's task: %v", err)
-	}
-	testwait.Receive(t, "the look's task's prompt to leave", conn.entered)
+	send := newEventWaitBlockedSend(t, true)
+	h, implementer, machine, conn := send.h, send.token, send.machine, send.conn
 	// The look ends while its task's prompt is still on its way to the agent.
-	lookHolds.Store(false)
+	send.lookHolds.Store(false)
 	start := h.queue("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer,
 		Generation: 1, Phase: phase.Implementing, Task: task}, h.clock.Now())
 
@@ -1980,6 +1970,79 @@ func TestEventWaitPendingDeliveryBehindAnEndedLookRunsWhenItsSendEnds(t *testing
 	}
 	if held := machine.Claim().Pending; held == nil || held.Task != task {
 		t.Fatalf("the claim holds %+v pending, want the start's task in the ended look's task's place", held)
+	}
+}
+
+// A send's release can drain after the start is refused but before its retry replaces the pending
+// delivery's key with the claim's. Registering that new key must find the send ended without another
+// event, even when the row had reached the cap on its old key.
+func TestEventWaitPendingDeliveryRegistersTheClaimWaitAfterItsSendEnds(t *testing.T) {
+	t.Parallel()
+	const task = "Take the review into account."
+	send := newEventWaitBlockedSend(t, true)
+	h, machine := send.h, send.machine
+	pendingKey, claimKey := record.WaitForPendingDelivery(send.token), record.WaitForClaim(send.token)
+	start := h.queue("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer,
+		Generation: 1, Phase: phase.Implementing, Task: task}, h.clock.Now())
+	start.waitsOnToTheCap(pendingKey)
+	before := start.state()
+	if record.RoleWaitBackoff(before.step) != record.RoleWaitBackoffMost {
+		t.Fatalf("the start's wait at step %d has not reached the cap", before.step)
+	}
+
+	send.lookHolds.Store(false)
+	h.clock.advance(before.due.Sub(h.clock.Now()))
+	var held record.OutboxRow
+	if err := store.Transact(h.ctx, h.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var claimed bool
+		var err error
+		held, claimed, err = h.records.ClaimRow(ctx, tx, start.id, h.clock.Now(), time.Hour)
+		if err == nil && !claimed {
+			err = errors.New("the start could not be claimed")
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("claim the start on its old pending-delivery key: %v", err)
+	}
+	cause := h.runner.execute(h.ctx, held)
+	if !errors.Is(cause, supervise.ErrTaskSending) || !errors.Is(cause, supervise.ErrDeliveryPending) {
+		t.Fatalf("the start behind the ended look's send answered %v, want both task-sending and pending-delivery refusals", cause)
+	}
+	var waiting eventWaiting
+	if !errors.As(cause, &waiting) || waiting.key != claimKey {
+		t.Fatalf("the start's refusal is %v with key %q, want its claim's key %q", cause, waiting.key, claimKey)
+	}
+
+	start.waitsOut(machine, pendingKey, "the look task's send ending before retry", func() {
+		close(send.conn.release)
+		machine.Wait()
+		if machine.View().SendInFlight {
+			t.Fatal("the look task's send is still in flight after its prompt was let through")
+		}
+	}, claimKey)
+	var key, lease string
+	var woken bool
+	if err := h.pool.QueryRow(h.ctx, "select wait_for, wait_woken, lease_token from outbox where id = $1", start.id).
+		Scan(&key, &woken, &lease); err != nil {
+		t.Fatalf("read the start after the send-end release: %v", err)
+	}
+	if key != pendingKey || woken || lease != held.LeaseToken {
+		t.Fatalf("after the send-end release the start has key %q, woken %t and lease %q, want its old key %q, not woken and still leased by %q",
+			key, woken, lease, pendingKey, held.LeaseToken)
+	}
+
+	h.runner.settle(h.ctx, held, cause)
+	retried := start.state()
+	if !retried.queued || retried.key != claimKey || retried.step != 0 || retried.due.After(h.clock.Now()) || retried.attempts != held.Attempts+1 {
+		t.Fatalf("immediately after retry the start is %+v, want due now at step zero on %q after %d attempts",
+			retried, claimKey, held.Attempts+1)
+	}
+	start.drain()
+	if got := start.state(); got.queued {
+		t.Fatalf("the next drain left the start waiting for %q at step %d, want it run and finished", got.key, got.step)
+	}
+	if pending := machine.Claim().Pending; pending == nil || pending.Task != task {
+		t.Fatalf("the claim holds %+v pending, want the start's task in the ended look task's place", pending)
 	}
 }
 

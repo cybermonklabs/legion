@@ -374,7 +374,7 @@ func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 // is the addressee coming, not is it here). A failed child architect is such a case: its child's
 // next phase start brings it back (workflow's reviveArchitect). For a claim this daemon supervises
 // none of, it is coming too once it has made its claim since the caller read none. A notice for
-// such an architect is held until it comes (noticeAnswered): finished, it would be recorded as
+// such an architect is held until it comes (noticeArchitectEnded): finished, it would be recorded as
 // delivered to nobody, and a record that tells once a generation (the branch-refused notice) would
 // then silence every later row. The architect's issue is the tree issue token names; a token that
 // names none of them is not coming.
