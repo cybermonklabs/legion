@@ -336,7 +336,13 @@ An entry carries, for each pin it names, the hashes of that pin's own source, an
 An entry whose bound hash differs at the run's pin gives nothing, and every case it does not name stays a gap.
 So a helper's statements to a fake admin leave every server's request count only where an entry, reviewed beside the refusal table, binds the fake and each test that uses it at the run's pin, and a span of a two-service row takes the server its variable names only where an entry binds the helper's path from that variable there ([the note](../../.github/ci-notes/ci-database-cost.md#statement-outcomes-and-phase-domains)).
 Other binaries' request figures are finite L–U bounds over union windows, not their overlapping-binary count.
-The first phase covers API race leg 3 alone; the seed phase uses seed-operation unions, and the migration phase includes complete tests with attributed setup and cleanup.
+The first rows cover each execution of `internal/dispatch/api` in `envoy-go-race-api` separately, labelled by Bazel target then share, with no sum across their separate runners.
+The phase details list the API targets the run reached.
+An unreached target has no phase row.
+A reached target without a completed, binary-running execution is `not read: <reason>`.
+A share execution without a readable Bazel target is a gap, never assigned a target.
+A run before the Bazel cutover keeps its single API race leg-3 row.
+The legionfacts seed phase follows, using seed-operation unions, then the dispatch/store migration phase, using complete tests with attributed setup and cleanup.
 Work outside a phase has its own table and remains in the complete package record.
 
 `database_cost.py` has four commands.

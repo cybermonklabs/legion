@@ -8,6 +8,7 @@ body: |-
   `WriteProductionShape` calls the vector write without another span because its outer seed span already includes that work.
   `pgmigrate` reads the reporting clock and defers its report only where an observer is set, names in the report the database of the connection the runner applied the migration on, or none where `Exec` returned before taking its transaction's connection, so the report calls `tx.Conn()` nowhere, and reports once for each attempt that reaches the report point.
   Database cost reports distinguish complete source populations from reporting cohorts and retain missing recorder evidence from database-using peers.
+  The API parallel phase has one row per execution in `envoy-go-race-api`, labelled by Bazel target then share, with no sum across runners; reached targets without an execution remain gaps, and runs before the Bazel cutover keep their leg-3 row.
   Database cost reports read a successful drop of a name with no current established lifetime in the job, on its established server, as `0–1 (bound: a successful drop of a name with no lifetime in the job)`, and each count or sum that holds it as its labelled range; a gap in the same sum still reads as a gap.
   A successful drop leaves no absent name behind, so a later drop of the same name with no recorded create between reads the bound again; only a drop after a create refused at the verified `55006` site counts 0.
   Corpus comparisons require complete current records and admit a reviewed historical capture only by its exact stored-byte identity.

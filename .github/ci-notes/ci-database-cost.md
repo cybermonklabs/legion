@@ -385,7 +385,13 @@ An operation wholly inside contributes to both bounds; one that straddles an edg
 Each statement counts once across the union, and equal bounds are labelled exact.
 No counter records the internal request instant.
 
-The first phase row reads API race leg 3 alone, from its first parallel `cont` to its last matching terminal event.
+The first rows read each execution of `internal/dispatch/api` in `envoy-go-race-api` separately, labelled by Bazel target then share, from its first parallel `cont` to its last matching terminal event.
+No row sums them: they run at the same time on separate runners.
+The phase details list the API targets the run reached from each share's saved workload.
+A target not reached has no phase row.
+A reached target with no completed, binary-running execution is `not read: <reason>`.
+A share execution whose Bazel target is not read is a gap, never assigned a target.
+A run before the Bazel cutover keeps its single API race leg-3 row.
 The seed row uses the union of the matching seed envelopes.
 The migration row uses complete matching test intervals with attributed setup, CREATE and cleanup DROP envelopes.
 The phase tables list each server, each window part, work outside the phase, and the raw untrimmed server counter envelopes separately.

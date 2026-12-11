@@ -312,7 +312,8 @@ The document, in this order: Method and sources (the run, attempt, event, head, 
 SHA-256 and stated head, each read job's checkout where its log shows it, each read job's workload
 and cache restores, the sources and what counts as what, the recorder's own cost, the database
 users only build-tagged files make); the table
-(three phase rows first, then one row per package of users.txt and ci.yaml job that ran its
+(API parallel phase rows first, then the legionfacts seed and dispatch/store migration tests,
+then one row per package of users.txt and ci.yaml job that ran its
 binary, its legs summed, then the total); the phase rows in detail; Executions (one line per
 job, leg and binary) and their servers; what the artifacts lack; the suites over 8 minutes and
 each database cost on their jobs over the bar, with the tests whose spans explain less than half
@@ -320,11 +321,15 @@ their elapsed; the cuts, with their whole-suite trials and each run's method fac
 costs. A completed observation of no work is 0; missing
 evidence is `not read: <reason>`, never 0.
 
-The three phase rows: (1) internal/dispatch/api's parallel phase in envoy-go-race-api leg 3 alone; (2)
-the seed spans of the tests of internal/dispatch/legionfacts's plans_test.go that call its seed
-helper (read from that file at --repo), with each test's own figure; (3) the top-level tests of
-internal/dispatch/store that migrated a database they created, each test once and each second
-once, serial and parallel apart, in each leg.
+The phases: (1) one row for each execution of internal/dispatch/api in envoy-go-race-api,
+labelled by Bazel target then share, with no sum across their separate runners; a run before
+the Bazel cutover keeps its single leg-3 row; (2) the seed spans of the tests of
+internal/dispatch/legionfacts's plans_test.go that call its seed helper (read from that file at
+--repo), with each test's own figure; (3) the top-level tests of internal/dispatch/store that
+migrated a database they created, each test once and each second once, serial and parallel
+apart, in each leg. The phase details list the API targets each share's saved workload reached;
+an unreached target has no phase row, and a reached target without a completed, binary-running
+execution or a share execution without a readable Bazel target is `not read: <why>`, never 0.
 
 The suites: a job's time is its work (Job.work), from the start of its first step to the end of
 its last step, as the jobs page gives them, its setup, compilation and teardown inside it and the
@@ -4560,7 +4565,7 @@ def phase_kind(execution: Execution, repo: Repo) -> str | None:
     if execution.case is not None or execution.end is None or not execution.ran_binary:
         return None
     if (execution.package == repo.import_path(API_PACKAGE_DIR) and execution.job.suite == RACE_API_SUITE
-            and re.search(r"\(leg 3\)$", execution.job.name)):
+            and re.search(r"\((?:leg 3|share [1-9]\d*)\)$", execution.job.name)):
         return "parallel"
     if execution.package == repo.import_path(LEGIONFACTS_DIR):
         return "plans"
@@ -5479,7 +5484,8 @@ class Document:
 
     def package_table(self) -> None:
         self.section("The table", [
-            "The first three rows are the phases R2 names, counted in no package total; then one row for each package "
+            "The first rows are the API parallel phase rows, then the legionfacts seed and dispatch/store migration "
+            "tests R2 names, counted in no package total; then one row for each package "
             "of users.txt and each ci.yaml job that ran its binary, its legs summed; then the total of the package "
             "rows, which sums checkpoints requested and not the servers' deltas, since binaries that overlap share "
             "them.",
@@ -5506,16 +5512,83 @@ class Document:
                 groups[which].append(execution)
         rows = []
         api_execs = groups["parallel"]
-        rows.append(self.phase_row("phase 1: the API's parallel phase", api_execs, "parallel"))
+        self.api_reached_rows: list[list[str]] = []
+        if self.run.bazel is None:
+            rows.append(self.phase_row("phase 1: the API's parallel phase", api_execs, "parallel"))
+        else:
+            rows.extend(self.api_share_rows())
         facts_execs = groups["plans"]
         rows.append(self.phase_row("phase 2: the legionfacts seed", facts_execs, "plans"))
         store_execs = groups["migrated"]
         rows.append(self.phase_row("phase 3: the dispatch/store migration tests", store_execs, "migrated"))
-        for directory, executions, label in ((API_PACKAGE_DIR, api_execs, "API race leg 3 parallel phase"),
-                                             (LEGIONFACTS_DIR, facts_execs, "legionfacts seed phase"),
-                                             (STORE_PACKAGE_DIR, store_execs, "dispatch/store migration-test phase")):
+        required = [(LEGIONFACTS_DIR, facts_execs, "legionfacts seed phase"),
+                    (STORE_PACKAGE_DIR, store_execs, "dispatch/store migration-test phase")]
+        if self.run.bazel is None:
+            required.insert(0, (API_PACKAGE_DIR, api_execs, "API race leg 3 parallel phase"))
+        for directory, executions, label in required:
             if directory in self.users.dirs and not executions:
                 model.problems.append(f"{label}: not read: no applicable execution recorded")
+        return rows
+
+    def api_share_rows(self) -> list[list[str]]:
+        """Each share execution separately, with the saved workload's missing targets kept as gaps."""
+        prefix = f"//{API_PACKAGE_DIR}:"
+        shares = {job: match.group(1) for job in self.run.jobs
+                  if job.suite == RACE_API_SUITE and not job.skipped
+                  and (match := re.search(r"\((share [1-9]\d*)\)$", job.name))}
+        package = self.repo.import_path(API_PACKAGE_DIR)
+        executions = [ex for ex in self.run.executions if ex.job in shares and ex.case is None
+                      and ex.package == package]
+        targets = {ex: (ex.bazel or {}).get("target") for ex in executions}
+        targets = {ex: target if isinstance(target, str) and target.startswith(prefix)
+                   and target[len(prefix):] and not any(char.isspace() for char in target) else None
+                   for ex, target in targets.items()}
+        counts = Counter((ex.job, target) for ex, target in targets.items())
+        entries = []
+        for ex, target in targets.items():
+            name = target[len(prefix):] if target else "not read: Bazel target"
+            suffix = f"; {ex.label}" if not target or counts[ex.job, target] > 1 else ""
+            label = f"phase 1: the API's parallel phase, {name} ({shares[ex.job]}{suffix})"
+            reason = None
+            if not target:
+                reason = "not read: no readable Bazel target identity"
+            elif ex.end is None:
+                reason = "not read: no completed execution recorded"
+            elif not ex.ran_binary:
+                reason = f"not read: execution {ex.no_binary}"
+            entries.append((target or "", label, ex.job, ex, reason))
+        legs = [leg for leg in self.run.bazel.legs if leg.job in shares and leg.call["command"] == "test"]
+        for leg in legs:
+            reached = [target for target in leg.targets or [] if target.startswith(prefix)]
+            for target in reached:
+                held = [ex for ex in executions if ex.job is leg.job and targets[ex] == target
+                        and ex.bazel.get("unit") == leg.unit and ex.bazel.get("leg") == leg.leg]
+                reason = "not read: no completed, binary-running execution recorded"
+                self.api_reached_rows.append([target, leg.job.name, leg.unit, str(leg.leg),
+                                              "; ".join(ex.label for ex in held) or reason])
+                if not held:
+                    label = f"phase 1: the API's parallel phase, {target[len(prefix):]} ({shares[leg.job]})"
+                    entries.append((target, label, leg.job, None, reason))
+            if leg.targets is None:
+                reason = "not read: no saved target selection"
+                label = f"phase 1: the API's parallel phase, not read: reached API targets ({shares[leg.job]})"
+                self.api_reached_rows.append([reason, leg.job.name, leg.unit, str(leg.leg), reason])
+                entries.append(("", label, leg.job, None, reason))
+        for job, share in shares.items():
+            if job.ran and not any(leg.job is job for leg in legs):
+                reason = "not read: no saved Bazel leg workload"
+                label = f"phase 1: the API's parallel phase, not read: reached API targets ({share})"
+                self.api_reached_rows.append([reason, job.name, "", "", reason])
+                entries.append(("", label, job, None, reason))
+        rows = []
+        for _, label, job, ex, reason in sorted(entries, key=lambda entry: (entry[0], entry[2].name,
+                                                                          entry[3].start if entry[3] else -1)):
+            if reason:
+                rows.append([label, job.suite, short_leg(job)] + [reason] * len(COLUMNS))
+                self.model.problems.append(f"{label} / {job.name}: {reason}")
+            else:
+                rows.append(self.phase_row(label, [ex], "parallel"))
+        self.api_reached_rows.sort(key=lambda row: (row[0], row[1], row[2], row[3]))
         return rows
 
 
@@ -5614,6 +5687,14 @@ class Document:
     def phase_details(self) -> None:
         model = self.model
         self.section("The phase rows in detail")
+        if self.run.bazel is not None:
+            self.add(Table("The API targets the run reached",
+                           ["target", "job", "unit", "leg", "execution"], 4, self.api_reached_rows),
+                     ["These per-job facts sit beside the phase windows and servers they explain. They are the API "
+                      "targets each share's saved workload names, not targets inferred from completed executions. "
+                      "A target not reached has no phase row; a reached target without a completed, binary-running "
+                      "execution and a share execution without a readable Bazel target remain named gaps. Each "
+                      "execution has its own phase row, with no sum across separate runners.", ""])
         self.add(Table("Each phase's windows and servers",
                        ["phase", "job", "binary", "server", "phase window parts", "own requests inside",
                         "own requests outside", "other binaries' requests", "overlapping binaries", "counter read windows"],
