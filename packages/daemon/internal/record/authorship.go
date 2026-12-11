@@ -307,3 +307,19 @@ func AuthorshipFence(p *StoredPlan, task string, position int, starts int64, att
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
+
+// AuthorshipSnapshot is what one attesting start's authorship decision reads of the store, given
+// the store's own reads: the heads the step at position of task judges (CompletionInputs over
+// rows, the issue's phases rows), whether those heads are recorded, and the fence (AuthorshipFence)
+// over them, every run of the issue, the place's start count before the start, the join attempt
+// and the candidate claim. The workflow's gate and the outbox's read of the commits both take it,
+// so the two compute one fence for one start. Heads that are not ready are none, and their fence
+// is computed all the same: no commit read can decide such a start.
+func AuthorshipSnapshot(p *StoredPlan, rows []PhaseRow, runs []Run, starts int64, task string, position, attempt int, candidate claim.Token) ([]string, bool, string) {
+	inputs, ready := p.CompletionInputs(task, position, rows)
+	heads := make([]string, 0, len(inputs))
+	for _, head := range inputs {
+		heads = append(heads, head)
+	}
+	return heads, ready, AuthorshipFence(p, task, position, starts, attempt, candidate, runs, heads)
+}

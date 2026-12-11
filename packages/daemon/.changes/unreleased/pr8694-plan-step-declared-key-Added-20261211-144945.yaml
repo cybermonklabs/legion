@@ -5,7 +5,8 @@ body: |-
   20261211144945_plan_step_declared_key). A text-only plan version keeps that fresh agent while
   comparison and plan text use the declaration. The record can replace a step's agent without
   restoring its author, and can choose an unused numbered name from every stored step, key name,
-  claim and run. No start path chooses or writes a replacement yet. The migration fills no
+  claim and run. The authorship gate of an attesting step writes such a replacement when its
+  candidate authored the judged work or its authorship cannot be decided. The migration fills no
   declarations. Its header's way back drops the column without restoring the declared agent;
   under the earlier release the owner stops a replaced running task before giving a later
   version of its text.

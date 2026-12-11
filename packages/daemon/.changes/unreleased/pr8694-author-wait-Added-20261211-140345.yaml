@@ -15,11 +15,24 @@ body: |-
   implemented work, even when a later plan changes the role at its place. Without a kept
   type, only a candidate run whose stored role matches the current step can use that step's
   type; another claim's untyped run adds no range. Retro and merge runs never count.
-  No workflow step queues the read yet. Migration 20261211140345_author_wait fills in
+  Migration 20261211140345_author_wait fills in
   nothing. Its way back is the last paragraph of its header: it ends each `author` wait,
   deletes each queued `step_author` row, drops both decision columns and restores the
   earlier step-wait check. The earlier release names every column of both tables it reads
   and writes, so it reads no row of either added column and writes none.
+
+  A new testing or review run whose candidate claim ran implementation work the step judges
+  waits for that read before any agent starts. The daemon's outbox reads the commits outside
+  the workflow's transaction: the head of the issue's default branch once, then every page of
+  each judged head and each recorded implementation range compared from that one commit, a
+  task's first implementation run that names no start commit included. A list shorter than
+  GitHub's `ahead_by`, a judged commit outside every recorded range, a run with no end commit
+  or judged heads that are not recorded are undecidable. An author or an undecidable decision
+  starts a fresh agent at the step; a candidate that authored none of the judged work starts
+  itself. A failed GitHub read is tried again on the outbox's backoff, at most seven attempts
+  in all, and the last attempt's failure is decided undecidable; a failed store read is retried
+  and decides nothing. A read the store has moved past since it was queued reads nothing of
+  GitHub, and the start goes back through the wait, which queues the current read.
 time: 2026-12-11T14:03:45Z
 custom:
     Issue: pr8694

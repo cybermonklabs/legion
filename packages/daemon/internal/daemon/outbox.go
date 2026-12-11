@@ -80,10 +80,10 @@ const (
 	// operator should look. A wait that ends on its own (routineWait) stays debug at every
 	// attempt.
 	waitWarnAttempts = 7
-	// branchRowTimeout bounds the GitHub calls of one issue_branch or task_branch row, its
-	// token's mint with them: the row runs on its issue's lifecycle lane, one row at a time, so a
-	// call GitHub never answers would hold the lane and every later lifecycle row of the issue
-	// behind it — the starts that wait for the branch first of all.
+	// branchRowTimeout bounds the GitHub calls of one issue_branch, task_branch or step_author
+	// row, its token's mint with them: the row runs on its issue's lifecycle lane, one row at a
+	// time, so a call GitHub never answers would hold the lane and every later lifecycle row of
+	// the issue behind it — the starts that wait for the branch or the authorship read first of all.
 	branchRowTimeout = 30 * time.Second
 )
 
@@ -1070,6 +1070,9 @@ type rateLimit struct {
 // MergeRead counts attempts in its own progress, so a deferral spends none and a later shared
 // rate-limit deadline holds it.
 // CloseRead uses its existing failed-read retry for merge snapshots and ancestry comparisons.
+// StepAuthor stays out as well: a deferral would spend one of its authorshipReadAttempts without
+// a read, and its failed read is retried on the row's backoff, or after GitHub's Retry-After when
+// that is longer (retry).
 var githubBudgets = map[record.OutboxKind][]githubrest.Budget{
 	record.OutboxKindIssueBranch:           {githubrest.BudgetCore, githubrest.BudgetSecondary},
 	record.OutboxKindTaskBranch:            {githubrest.BudgetCore, githubrest.BudgetSecondary},
@@ -1314,6 +1317,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.issueBranch(ctx, row, value)
 	case record.TaskBranch:
 		return r.taskBranch(ctx, row, value)
+	case record.StepAuthor:
+		return r.stepAuthor(ctx, row, value)
 	case record.TaskPullRequestsClose:
 		return r.closeTaskPullRequests(ctx, row, value)
 	case record.CheckWakeDue:

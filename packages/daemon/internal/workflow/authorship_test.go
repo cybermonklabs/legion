@@ -195,7 +195,7 @@ func TestANotAuthorReadStartsTheCandidate(t *testing.T) {
 	}
 }
 
-// One-site control in authorship.go, immediately after the CompletionInputs call:
+// One-site control in record/authorship.go (AuthorshipSnapshot), immediately after the CompletionInputs call:
 // add: ready = true
 // The read assertion fails with "unavailable judged heads queued an authorship read".
 func TestUnavailableJudgedHeadsStartFreshWithoutAnotherAuthorshipRead(t *testing.T) {
@@ -262,8 +262,8 @@ func TestUnavailableJudgedHeadsStartFreshWithoutAnotherAuthorshipRead(t *testing
 }
 
 // One-site control in authorship.go:
-// old: read.Fence = record.AuthorshipFence(s.plan, read.Task, read.Position, starts, read.Attempt, candidate, runs, heads)
-// new: read.Fence = "unchanging-fence"
+// old: Attempt: s.walk.JoinAttempt, Candidate: candidate, Fence: fence}
+// new: Attempt: s.walk.JoinAttempt, Candidate: candidate, Fence: "unchanging-fence"}
 // The new-row assertion fails with "a stale authorship read did not queue the current fence".
 func TestAChangedAuthorshipFenceQueuesANewReadWithoutStarting(t *testing.T) {
 	t.Parallel()

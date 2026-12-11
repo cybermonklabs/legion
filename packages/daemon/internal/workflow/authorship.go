@@ -42,14 +42,9 @@ func (e *Engine) readAuthorship(ctx context.Context, tx pgx.Tx, s TaskScope) (au
 	if err != nil {
 		return authorshipStart{}, err
 	}
-	inputs, ready := s.plan.CompletionInputs(s.walk.Task, s.walk.Place.Position, rows)
-	heads := make([]string, 0, len(inputs))
-	for _, head := range inputs {
-		heads = append(heads, head)
-	}
+	heads, ready, fence := record.AuthorshipSnapshot(s.plan, rows, runs, starts, s.walk.Task, s.walk.Place.Position, s.walk.JoinAttempt, candidate)
 	read := record.StepAuthor{Generation: s.issue.Generation, Task: s.walk.Task, Position: s.walk.Place.Position,
-		Attempt: s.walk.JoinAttempt, Candidate: candidate}
-	read.Fence = record.AuthorshipFence(s.plan, read.Task, read.Position, starts, read.Attempt, candidate, runs, heads)
+		Attempt: s.walk.JoinAttempt, Candidate: candidate, Fence: fence}
 	return authorshipStart{read: read, starts: starts, runs: runs, heads: heads, ready: ready}, nil
 }
 
