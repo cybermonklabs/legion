@@ -140,14 +140,8 @@ test("a new project-setting family is detected and an omitted operational route 
   expect(OMITTED["PUT /api/v1/projects/{key}/controller"]).toBeTruthy();
 });
 
-test("v2 setting and project write routes have a declared v1 twin or an explicit omission", () => {
-  const v2 = (
-    JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas/dispatch-openapi-v2.json"))) as {
-      paths: OpenApiPaths;
-    }
-  ).paths;
-  const declared = declaredOperations(Object.values(DISPATCH_SETTINGS));
-  const candidates = Object.entries(v2).flatMap(([path, methods]) =>
+function v2Candidates(v2: OpenApiPaths): string[] {
+  return Object.entries(v2).flatMap(([path, methods]) =>
     Object.keys(methods)
       .filter(
         (method) =>
@@ -156,15 +150,34 @@ test("v2 setting and project write routes have a declared v1 twin or an explicit
       )
       .map((method) => `${method.toUpperCase()} ${path}`)
   );
+}
+
+function undeclaredV2Operations(v2: OpenApiPaths): string[] {
+  const declared = declaredOperations(Object.values(DISPATCH_SETTINGS));
+  return v2Candidates(v2).filter(
+    (operation) =>
+      !OMITTED_V2[operation] && !declared.has(operation.replace("/api/v2/", "/api/v1/"))
+  );
+}
+
+test("v2 setting and project write routes have a declared v1 twin or an explicit omission", () => {
+  const v2 = (
+    JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas/dispatch-openapi-v2.json"))) as {
+      paths: OpenApiPaths;
+    }
+  ).paths;
+  const candidates = v2Candidates(v2);
   expect(candidates.length).toBeGreaterThan(10);
   expect(candidates).toContain("GET /api/v2/settings/text-model");
   expect(candidates).toContain("GET /api/v2/settings/credential-broker");
+  expect(undeclaredV2Operations(v2)).toEqual([]);
   expect(
-    candidates.filter(
-      (operation) =>
-        !OMITTED_V2[operation] && !declared.has(operation.replace("/api/v2/", "/api/v1/"))
-    )
-  ).toEqual([]);
+    undeclaredV2Operations({
+      ...v2,
+      "/api/v2/settings/x": { put: {} },
+      "/api/v2/projects/{key}/x": { delete: {} },
+    })
+  ).toEqual(["PUT /api/v2/settings/x", "DELETE /api/v2/projects/{key}/x"]);
   expect(
     Object.entries(OMITTED_V2).every(
       ([operation, reason]) => candidates.includes(operation) && reason.length > 0
