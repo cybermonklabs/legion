@@ -35,7 +35,6 @@ go_test(
     ],
     # The split recovery tests build the CLI with the host go from this target's runfiles.
     data = [
-        "//:go_work",  # keep
         "//tools/moves/cmd/legion-carry:legion-carry_go_srcs",  # keep
     ],
     embed = [":carry"],

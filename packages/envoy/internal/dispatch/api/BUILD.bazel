@@ -2198,7 +2198,6 @@ go_test_part(
     ],
     data = [
         ":commands_go_srcs",
-        "//:go_work",
         "//packages/contracts:testdata/approval-readers.json",
         "//packages/envoy:tree",
     ],

@@ -174,7 +174,6 @@ go_test_part(
         PREPUSH_STEP_HARNESS,
     ],
     data = glob(["testdata/**"]) + [
-        "//:go_work",
         "//packages/daemon:files_docker_all",
         "//packages/daemon:legion_go_srcs",
         "//packages/daemon/cmd/legion:testdata/gh-help/api.txt",
