@@ -321,6 +321,110 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 	}
 }
 
+// readCatchUp reads the rows' guarded markers only when its first statement reports a guarded
+// range. For a document with no range, with one, and after one landed or was refused, it returns
+// from every cursor what guardedCatchUpStatement alone returns, so the probe never drops a row's
+// markers.
+func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	guardedRead := func(t *testing.T, p *PgVersioned, room string, through int64) (int64, int64, []storedRow) {
+		t.Helper()
+		low, high, rows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return low, high, rows
+	}
+	describe := func(rows []storedRow) string {
+		var b strings.Builder
+		for _, row := range rows {
+			fmt.Fprintf(&b, "[version %d, update %x, markers %q]", row.version, row.update, row.markers)
+		}
+		return b.String()
+	}
+	cases := []struct {
+		name  string
+		build func(t *testing.T) (*store.Store, *PgVersioned, string)
+	}{
+		{"no guarded range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
+			db := storetest.Open(t)
+			room := createDocument(t, db, "Earlier.")
+			p := NewPgVersioned(db)
+			f := makeGuardedHistory(t, false)
+			appendUpdates(t, p, room, f.base)
+			appendUpdates(t, p, room, f.predecessor)
+			appendUpdates(t, p, room, f.update)
+			if guardedMarkerCount(t, db, room) != 0 {
+				t.Fatal("ordinary appends stored a guarded marker")
+			}
+			return db, p, room
+		}},
+		{"a guarded range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
+			db, p, room, _ := storeGuardedHistory(t, false, true)
+			if guardedMarkerCount(t, db, room) == 0 {
+				t.Fatal("the guarded append stored no marker")
+			}
+			// A read with no row's markers would make the comparison below prove nothing.
+			marked := false
+			_, _, rows := guardedRead(t, p, room, 0)
+			for _, row := range rows {
+				marked = marked || row.markers != nil
+			}
+			if !marked {
+				t.Fatalf("the guarded statement read no row's markers: %s", describe(rows))
+			}
+			return db, p, room
+		}},
+		{"a landed range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
+			db, p, room, _ := storeGuardedHistory(t, false, true)
+			s := newTestServiceOn(t, db)
+			s.settle = time.Hour
+			if err := s.warmLiveDocument(ctx, room); err != nil {
+				t.Fatal(err)
+			}
+			waitForLandedAppends(t, s, room)
+			if guardedMarkerCount(t, db, room) != 0 {
+				t.Fatal("stored landing left pending markers")
+			}
+			return db, p, room
+		}},
+		{"a refused range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
+			db, p, room, f := storeGuardedHistory(t, true, true)
+			won, err := p.RefuseGuarded(ctx, room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership"))
+			if err != nil || len(won) != 1 {
+				t.Fatalf("refusal = %v, %v", won, err)
+			}
+			return db, p, room
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			db, p, room := c.build(t)
+			throughs := []int64{0}
+			for _, row := range storedRows(t, db, room) {
+				throughs = append(throughs, row.version)
+			}
+			for _, through := range throughs {
+				low, high, rows, err := readCatchUp(ctx, p.pool(), room, through)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantLow, wantHigh, want := guardedRead(t, p, room, through)
+				equal := low == wantLow && high == wantHigh && len(rows) == len(want)
+				for i := 0; equal && i < len(rows); i++ {
+					equal = rows[i].version == want[i].version && bytes.Equal(rows[i].update, want[i].update) &&
+						bytes.Equal(rows[i].markers, want[i].markers)
+				}
+				if !equal {
+					t.Fatalf("%s, through %d: the gated read gave low %d, high %d, rows %s; the guarded statement gave low %d, high %d, rows %s",
+						c.name, through, low, high, describe(rows), wantLow, wantHigh, describe(want))
+				}
+			}
+		})
+	}
+}
+
 func TestALandedPartLosesItsMarkerInTheTransactionThatStoresIt(t *testing.T) {
 	t.Parallel()
 	for _, joined := range []bool{false, true} {
