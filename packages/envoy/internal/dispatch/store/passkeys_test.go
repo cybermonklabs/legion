@@ -36,14 +36,10 @@ func TestAPasskeySessionIsIssuedOnlyAtAConfirmedGeneration(t *testing.T) {
 				want = true
 			case "a_deletion_after_the_finish_does_not", "deletion_and_new_enrollment_cannot_revive_the_old_generation":
 				passkeyTransaction(t, database, func(tx pgx.Tx) error {
-					deleted, confirmed, err := DeletePasskeysTx(t.Context(), tx, email)
-					if err != nil {
-						return err
+					revoked, err := DeletePasskeysTx(t.Context(), tx, email)
+					if err == nil && !revoked {
+						t.Fatal("the deletion revoked nothing")
 					}
-					if deleted != 1 || !confirmed {
-						t.Fatalf("delete: %d keys, confirmed %t; want 1, true", deleted, confirmed)
-					}
-					_, err = tx.Exec(t.Context(), revokeSessionsSQL, email)
 					return err
 				})
 				if state == "deletion_and_new_enrollment_cannot_revive_the_old_generation" {
@@ -557,8 +553,8 @@ func TestPasskeyDeletionLocksAnAddressBeforeItsFirstEnrollment(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer deleting.Rollback(context.Background())
-	if deleted, confirmed, err := DeletePasskeysTx(t.Context(), deleting, email); err != nil || deleted != 0 || confirmed {
-		t.Fatalf("delete before an account exists: %d keys, confirmed %t (%v), want 0, false", deleted, confirmed, err)
+	if revoked, err := DeletePasskeysTx(t.Context(), deleting, email); err != nil || revoked {
+		t.Fatalf("delete before an account exists: revoked %t (%v), want false", revoked, err)
 	}
 	enrolling, err := database.Pool.Begin(t.Context())
 	if err != nil {

@@ -40,14 +40,8 @@ func (s *server) deletePasskeys(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	err = pgx.BeginFunc(ctx, s.deps.System.Pool, func(tx pgx.Tx) error {
-		deleted, confirmed, err := store.DeletePasskeysTx(ctx, tx, email)
-		if err != nil {
-			return err
-		}
-		if deleted > 0 || confirmed {
-			return store.RevokeSessionsIn(ctx, tx, email)
-		}
-		return nil
+		_, err := store.DeletePasskeysTx(ctx, tx, email)
+		return err
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)

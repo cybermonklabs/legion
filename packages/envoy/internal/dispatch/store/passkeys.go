@@ -409,48 +409,53 @@ func CountsByEmail(ctx context.Context, q Queryer, emails []string) (map[string]
 	return counts, nil
 }
 
-// DeletePasskeysTx locks the account, deletes every key and clears its confirmation, keeping
-// the handle for re-enrollment. It reports the deleted count and whether it cleared a
-// confirmation. The admin's deletion revokes sessions in this transaction only if either is
-// nonzero; EndPasskeySignInTx applies that rule and also deletes unused links.
-func DeletePasskeysTx(ctx context.Context, tx pgx.Tx, email string) (deleted int64, confirmed bool, err error) {
-	login := model.CanonicalLogin(email)
-	account, _, err := lockPasskeyAccountTx(ctx, tx, login)
-	if err != nil {
-		return 0, false, err
-	}
-	keys, err := tx.Exec(ctx, `delete from passkeys where email = $1`, login)
-	if err != nil {
-		return 0, false, fmt.Errorf("delete the person's passkeys: %w", err)
-	}
-	if account.Confirmed {
-		if _, err := tx.Exec(ctx, `update passkey_accounts set confirmed_at = null where email = $1`, login); err != nil {
-			return 0, false, fmt.Errorf("end the passkey confirmation: %w", err)
-		}
-	}
-	return keys.RowsAffected(), account.Confirmed, nil
+// DeletePasskeysTx locks the account, deletes every passkey, clears its confirmation and, when
+// either existed, revokes the email's browser sessions in the same transaction. It keeps the
+// stable handle for re-enrollment, leaves unused links alone, and never writes Google's people
+// columns. It reports whether any key or confirmation was cleared.
+func DeletePasskeysTx(ctx context.Context, tx pgx.Tx, email string) (bool, error) {
+	return deletePasskeysTx(ctx, tx, email, false)
 }
 
 // EndPasskeySignInTx deletes passkeys, clears confirmation, ends unused links and revokes
-// browser sessions only if it deleted a key or cleared confirmation. A repeated end changes
-// no generation and never writes Google's people columns or the account's stable handle.
-// Its result reports whether any key, confirmation or unused link was ended.
+// browser sessions only if it deleted a key or cleared confirmation. Ending unused links alone
+// revokes no sessions. A repeated end changes no generation and never writes Google's people
+// columns or the account's stable handle. Its result reports whether any key, confirmation or
+// unused link was ended.
 func EndPasskeySignInTx(ctx context.Context, tx pgx.Tx, email string) (bool, error) {
+	return deletePasskeysTx(ctx, tx, email, true)
+}
+
+func deletePasskeysTx(ctx context.Context, tx pgx.Tx, email string, endLinks bool) (bool, error) {
 	login := model.CanonicalLogin(email)
-	deleted, confirmed, err := DeletePasskeysTx(ctx, tx, login)
+	account, _, err := lockPasskeyAccountTx(ctx, tx, login)
 	if err != nil {
 		return false, err
 	}
-	links, err := tx.Exec(ctx, `delete from passkey_links where email = $1 and used_at is null`, login)
+	keys, err := tx.Exec(ctx, `delete from passkeys where email = $1`, login)
 	if err != nil {
-		return false, fmt.Errorf("end the person's unused passkey links: %w", err)
+		return false, fmt.Errorf("delete the person's passkeys: %w", err)
 	}
-	if deleted > 0 || confirmed {
-		if _, err := tx.Exec(ctx, revokeSessionsSQL, login); err != nil {
-			return false, fmt.Errorf("end the person's sessions: %w", err)
+	if account.Confirmed {
+		if _, err := tx.Exec(ctx, `update passkey_accounts set confirmed_at = null where email = $1`, login); err != nil {
+			return false, fmt.Errorf("end the passkey confirmation: %w", err)
 		}
 	}
-	return deleted > 0 || confirmed || links.RowsAffected() > 0, nil
+	var endedLinks int64
+	if endLinks {
+		links, err := tx.Exec(ctx, `delete from passkey_links where email = $1 and used_at is null`, login)
+		if err != nil {
+			return false, fmt.Errorf("end the person's unused passkey links: %w", err)
+		}
+		endedLinks = links.RowsAffected()
+	}
+	revoked := keys.RowsAffected() > 0 || account.Confirmed
+	if revoked {
+		if err := RevokeSessionsIn(ctx, tx, login); err != nil {
+			return false, err
+		}
+	}
+	return revoked || endedLinks > 0, nil
 }
 
 // aaguidOf stores no AAGUID for an absent or all-zero authenticator id.
