@@ -764,18 +764,22 @@ export async function openEveryDeeperBranch(page: Page): Promise<void> {
 /**
  * Moves to the view `name` by pressing the view row itself, however that row draws at the width
  * a row runs at: five toggles from 1280 px, and one control opening a menu of five below it. A
- * toggle already pressed is left as it is, since pressing it again turns it off. `openPreset`
- * goes to the control's own address instead, which is a load.
+ * toggle already pressed is left as it is, since pressing it again turns it off. In the menu a
+ * press of the view that is on is the page's own press of it: Conversation's goes to its own
+ * address, and any other view's changes nothing. `openPreset` goes to the control's own address
+ * instead, which is a load.
  */
 export async function pickPreset(page: Page, name: string): Promise<void> {
   const row = presetRow(page);
   // The row has to be on the page before its shape can be read: a count taken while the page
   // is still loading answers zero for both shapes.
   await row.waitFor();
-  const toggle = row.getByRole("button", { exact: true, name });
   // The wait above drew the row, which draws one shape or the other with it by one media query
-  // and its negation, so one count says which shape this width draws.
-  if ((await toggle.count()) > 0) {
+  // and its negation, so one count says which shape this width draws. The one control is read
+  // by its own shape, as `expectActivePreset` reads it: a view with no signal names that control
+  // by the view's name alone, as a toggle is named.
+  if ((await presetChooser(page).count()) === 0) {
+    const toggle = row.getByRole("button", { exact: true, name });
     // Its `aria-pressed` is drawn with it, from the address the page is on, so it says whether
     // its view is on now: a press on one already on would turn it off.
     if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();

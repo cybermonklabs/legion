@@ -42,6 +42,7 @@ import type {
   DispatchEvent,
   HandoffSummary,
   IssueAskRow,
+  IssueCollaborators,
   IssueCoverage,
   IssueDetails,
   IssueSteps,
@@ -4396,6 +4397,273 @@ test.each(["reader", "automatic"] as const)(
       expect(page.fold).toHaveAttribute("aria-expanded", "true");
       expect(page.control(), "the fresh chord lost its Collaborators landing").toHaveFocus();
       expect(page.control()).toHaveAttribute("aria-expanded", "true");
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+/** What a held Collaborators read answers: nobody worked the issue, so the count is 0. */
+const NOBODY_WORKED_IT: IssueCollaborators = {
+  agents: [],
+  issue_key: KEY,
+  legion_registry: "ok",
+  people: [],
+};
+
+/** Holds the next Collaborators read on `drawPeopleInDrawer`'s own spy until the case answers or
+ *  fails it; each read after it gets the fixture's answer. */
+function holdCollaboratorsRead() {
+  const held = Promise.withResolvers<IssueCollaborators>();
+  const read = api.getIssueCollaborators as unknown as Mock<typeof api.getIssueCollaborators>;
+  read.mockImplementationOnce(() => held.promise);
+  return held;
+}
+
+/** The list the Collaborators control opens, where it is mounted: the box its `aria-controls`
+ *  names, which a role query misses inside a closed fold. */
+function collaboratorList(control: HTMLElement): HTMLElement | null {
+  return document.getElementById(control.getAttribute("aria-controls") ?? "");
+}
+
+/** Expects the answered Collaborators control to show its count, shut, with no list mounted. */
+function expectCountedShut(control: HTMLElement, why: string): void {
+  expect(control).toHaveAttribute("aria-label", `${PROPERTY_LABELS.collaborators} 0`);
+  expect(control, why).toHaveAttribute("aria-expanded", "false");
+  expect(collaboratorList(control), why).toBeNull();
+}
+
+// A fold close while the collaborators address's read is out withdraws the opening the address
+// owes its list - the reader's press of the fold, the host's close, or the host's close after a
+// turn of the wheel has already ended the address's landing: the answer shows the count with the
+// list shut inside the closed fold, a reopen of the fold leaves it shut, and one press of the
+// control opens it. The browser rows "at 1024 px a reader fold close survives the Collaborators
+// answer and Back follows the address afresh" and its host twin (`e2e/issue-page-m.e2e.ts`) draw
+// the real page.
+test.each(["the reader's", "the host's", "a turn of the wheel and the host's"] as const)(
+  "after %s fold close while the collaborators address's read is out, the answer leaves the list shut until one press opens it",
+  async (close) => {
+    const page = drawPendingSidebar(`/issues/${KEY}/collaborators`, 1024);
+    try {
+      const held = holdCollaboratorsRead();
+      const fold = page.fold;
+      if (fold === null) throw new Error("the tablet fixture drew no sidebar fold");
+      act(() => page.hold.draw?.());
+      await nextFrames(4);
+      expect(fold, "the address did not open the fold").toHaveAttribute("aria-expanded", "true");
+      expect(page.control()).toHaveAttribute("aria-busy", "true");
+      expect(page.control()).toHaveAttribute("aria-expanded", "false");
+      if (close === "a turn of the wheel and the host's") {
+        act(() => window.dispatchEvent(new WheelEvent("wheel")));
+      }
+      if (close === "the reader's") await userEvent.click(fold);
+      else act(() => page.hold.open?.(false));
+      expect(fold).toHaveAttribute("aria-expanded", "false");
+      held.resolve(NOBODY_WORKED_IT);
+      await waitFor(() => expect(page.control()).toHaveAttribute("aria-busy", "false"));
+      await nextFrames(2);
+      expectCountedShut(page.control(), "the answer expanded the list the fold close withdrew");
+      expect(page.sidebar).toHaveAttribute("hidden");
+      await userEvent.click(fold);
+      expect(fold).toHaveAttribute("aria-expanded", "true");
+      expectCountedShut(page.control(), "reopening the fold revived the withdrawn opening");
+      await userEvent.click(page.control());
+      expect(page.control()).toHaveAttribute("aria-expanded", "true");
+      expect(collaboratorList(page.control()), "one press did not open the list").not.toBeNull();
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+// A turn of the wheel is no fold close: it ends the address's landing, so the answer takes no
+// focus and scrolls nothing, and the list the address owes still opens at the answer.
+test("a turn of the wheel while the collaborators address's read is out leaves its opening owed, and the answer moves no focus and no scroll", async () => {
+  const page = drawPendingSidebar(`/issues/${KEY}/collaborators`, 1024);
+  try {
+    const held = holdCollaboratorsRead();
+    act(() => page.hold.draw?.());
+    act(() => window.dispatchEvent(new WheelEvent("wheel")));
+    await nextFrames(4);
+    expect(page.control()).toHaveAttribute("aria-busy", "true");
+    expect(page.source, "the expired address took the focus").toHaveFocus();
+    const before = page.box.scrollTop;
+    held.resolve(NOBODY_WORKED_IT);
+    await waitFor(() => expect(page.control()).toHaveAttribute("aria-expanded", "true"));
+    await nextFrames(4);
+    expect(collaboratorList(page.control()), "the wheel withdrew the opening").not.toBeNull();
+    expect(page.source, "the answer took the focus after the wheel").toHaveFocus();
+    expect(page.box.scrollTop, "the answer scrolled the sidebar after the wheel").toBe(before);
+  } finally {
+    page.restore();
+  }
+});
+
+// The close withdraws the opening as it happens, not when the answer lands: a move to another
+// view of the issue before the answer starts a following whose fold has not closed, and the
+// answer still leaves the list shut.
+test("a fold close while the collaborators address's read is out keeps the list shut though the reader moves to another view of the issue before the answer", async () => {
+  const page = drawPendingSidebar(`/issues/${KEY}/collaborators`, 1024);
+  try {
+    const held = holdCollaboratorsRead();
+    act(() => page.hold.draw?.());
+    await nextFrames(4);
+    expect(page.control()).toHaveAttribute("aria-busy", "true");
+    act(() => page.hold.open?.(false));
+    act(() => page.hold.navigate?.(buildIssuePath({ key: KEY, kind: "conversation" })));
+    held.resolve(NOBODY_WORKED_IT);
+    await waitFor(() => expect(page.control()).toHaveAttribute("aria-busy", "false"));
+    await nextFrames(2);
+    expectCountedShut(page.control(), "the answer at the next view expanded the withdrawn list");
+  } finally {
+    page.restore();
+  }
+});
+
+// Back to the collaborators address after a fold close withdrew its opening is a fresh following
+// of it, which owes a fresh opening: with the count already read, the list opens in the commit
+// that follows the address, before any frame runs.
+test("Back to the collaborators address after a fold close withdrew its opening opens the counted list before any frame", async () => {
+  const page = drawPendingSidebar(`/issues/${KEY}/collaborators`, 1024);
+  let frames: HeldFrames | undefined;
+  try {
+    const held = holdCollaboratorsRead();
+    act(() => page.hold.draw?.());
+    await nextFrames(4);
+    act(() => page.hold.open?.(false));
+    held.resolve(NOBODY_WORKED_IT);
+    await waitFor(() => expect(page.control()).toHaveAttribute("aria-busy", "false"));
+    await nextFrames(2);
+    expectCountedShut(page.control(), "the answer expanded the list the fold close withdrew");
+    act(() => page.hold.navigate?.(buildIssuePath({ key: KEY, kind: "conversation" })));
+    frames = framesByHand();
+    act(() => page.hold.navigate?.(-1));
+    expect(frames.asked().length, "Back to the address asked for no frame").toBeGreaterThan(0);
+    expect(page.fold, "Back did not open the fold").toHaveAttribute("aria-expanded", "true");
+    expect(page.control(), "Back left the counted list shut").toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
+    expect(collaboratorList(page.control())).not.toBeNull();
+  } finally {
+    page.restore();
+    frames?.restore();
+  }
+});
+
+// A press of Count them is the reader's own request, not an opening the address owes, and a fold
+// close leaves it standing: at another view of the issue, the list the reader asked for opens at
+// the answer though they closed the fold meanwhile.
+test("a press of Count them at another view of the issue opens its list at the answer though the reader closed the fold meanwhile", async () => {
+  const page = drawPendingSidebar(buildIssuePath({ key: KEY, kind: "conversation" }), 1024);
+  try {
+    const held = holdCollaboratorsRead();
+    const fold = page.fold;
+    if (fold === null) throw new Error("the tablet fixture drew no sidebar fold");
+    act(() => page.hold.draw?.());
+    await userEvent.click(fold);
+    await userEvent.click(page.control());
+    expect(page.control()).toHaveAttribute("aria-busy", "true");
+    await userEvent.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    held.resolve(NOBODY_WORKED_IT);
+    await waitFor(() => expect(page.control()).toHaveAttribute("aria-busy", "false"));
+    await nextFrames(2);
+    expect(page.control(), "the fold close withdrew the reader's own request").toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
+    expect(collaboratorList(page.control())).not.toBeNull();
+  } finally {
+    page.restore();
+  }
+});
+
+// A press of the control while the collaborators address's read is out withdraws the opening
+// the address owes, as a press of the list the address opened closes it; a second press opens
+// the list, whether it comes before the answer or after it.
+test.each(["before", "after"] as const)(
+  "a press of the collaborators control while its address's read is out keeps the answered list shut, and a second press %s the answer opens it",
+  async (second) => {
+    const page = drawPendingSidebar(`/issues/${KEY}/collaborators`, 1024);
+    try {
+      const held = holdCollaboratorsRead();
+      act(() => page.hold.draw?.());
+      await nextFrames(4);
+      expect(page.control()).toHaveAttribute("aria-busy", "true");
+      await userEvent.click(page.control());
+      if (second === "before") await userEvent.click(page.control());
+      held.resolve(NOBODY_WORKED_IT);
+      await waitFor(() => expect(page.control()).toHaveAttribute("aria-busy", "false"));
+      await nextFrames(2);
+      if (second === "after") {
+        expectCountedShut(page.control(), "the press during the read left the opening owed");
+        await userEvent.click(page.control());
+      }
+      expect(page.control()).toHaveAttribute("aria-expanded", "true");
+      expect(collaboratorList(page.control()), "the second press kept it shut").not.toBeNull();
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+// A first read that failed leaves the address's opening owed until a Retry is answered, so a
+// fold close before then withdraws it as a close before a first answer does, and with no close
+// the answered Retry opens the list.
+test.each(["a fold close", "no close"] as const)(
+  "a Retry of the collaborators address's failed read after %s opens the list only where the fold did not close",
+  async (between) => {
+    const page = drawPendingSidebar(`/issues/${KEY}/collaborators`, 1024);
+    try {
+      const held = holdCollaboratorsRead();
+      const fold = page.fold;
+      if (fold === null) throw new Error("the tablet fixture drew no sidebar fold");
+      act(() => page.hold.draw?.());
+      await nextFrames(4);
+      const closed = between === "a fold close";
+      if (closed) act(() => page.hold.open?.(false));
+      held.reject(new Error("the collaborators' read failed"));
+      await within(page.box).findByText("Could not load the collaborators.");
+      if (closed) await userEvent.click(fold);
+      expect(fold).toHaveAttribute("aria-expanded", "true");
+      await userEvent.click(within(page.box).getByRole("button", { name: "Retry" }));
+      await waitFor(() =>
+        expect(page.control()).toHaveAttribute("aria-label", `${PROPERTY_LABELS.collaborators} 0`)
+      );
+      await nextFrames(2);
+      if (closed) {
+        expectCountedShut(page.control(), "the Retry's answer expanded the withdrawn list");
+      } else {
+        expect(page.control()).toHaveAttribute("aria-expanded", "true");
+        expect(collaboratorList(page.control()), "the Retry left the list shut").not.toBeNull();
+      }
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+// A fold close withdraws only an opening still owed: the list the address opened stays open
+// across a close and a reopen of the fold, and one the reader shut stays shut.
+test.each(["open", "shut by the reader"] as const)(
+  "a collaborators list %s before the fold closes keeps that state when the fold reopens",
+  async (state) => {
+    const page = drawPendingSidebar(`/issues/${KEY}/collaborators`, 1024);
+    try {
+      const fold = page.fold;
+      if (fold === null) throw new Error("the tablet fixture drew no sidebar fold");
+      act(() => page.hold.draw?.());
+      await waitFor(() => expect(page.control()).toHaveAttribute("aria-expanded", "true"));
+      await nextFrames(4);
+      const open = state === "open";
+      if (!open) await userEvent.click(page.control());
+      await userEvent.click(fold);
+      expect(fold).toHaveAttribute("aria-expanded", "false");
+      await userEvent.click(fold);
+      expect(fold).toHaveAttribute("aria-expanded", "true");
+      expect(page.control()).toHaveAttribute("aria-expanded", String(open));
+      expect(collaboratorList(page.control()) !== null, "the close changed the list").toBe(open);
     } finally {
       page.restore();
     }

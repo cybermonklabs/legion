@@ -1,5 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Link, useLocation } from "react-router-dom";
 
 import { apiErrorMessage } from "../../api/client";
@@ -29,7 +37,7 @@ import {
 } from "../issue-page/details-error";
 import { IssueCollaboratorList } from "../issue-page/IssueCollaboratorList";
 import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
-import { useSidebarFoldClosed } from "../issue-page/reader-acts";
+import { useSidebarFoldClose } from "../issue-page/reader-acts";
 import { useFollowing } from "../issue-page/slots/following";
 import { firstUsableControlIn, firstUsableIn } from "../issue-page/usable-control";
 import type { IssueHeaderWrites } from "../issue-page/useIssueHeaderWrites";
@@ -84,10 +92,15 @@ export const PARENT_ERROR_ID = "issue-parent-error";
  * focus to the page's body.
  *
  * Where this row owns the issue's `/collaborators` address (`openAtAddress`), that address
- * reads the count and opens the list itself, unless the reader or host closed this following's
- * sidebar fold before the row mounted. A fresh following can expand it again. An expired focus
- * grant alone still allows expansion inside a closed fold. The legacy page owns its list in a
- * tab instead, so its sidebar opens a list only when the reader presses the control.
+ * reads the count and owes the list an opening, which the row applies in the commit the count
+ * lands in. A reader or host close of this following's sidebar fold withdraws an opening still
+ * owed, whether it comes before the row mounts or while the read is out: the answer then leaves
+ * the list shut inside the closed fold, reopening the fold does not revive it, and one press of
+ * the control opens it. A press while the opening is owed withdraws it too, as a press of the
+ * list the address opened closes it. A close once the list has opened, or once the reader shut
+ * it, changes nothing, and a fresh following owes a fresh opening. An expired focus grant alone
+ * withdraws nothing, so the list still expands inside a closed fold. The legacy page owns its
+ * list in a tab instead, so its sidebar opens a list only when the reader presses the control.
  *
  * It lives here, and not in `IssueSidebar.tsx` beside the group and the row, because it draws
  * `IssueCollaboratorList` of the new page's own modules: a browser row that reads the sidebar's
@@ -103,22 +116,48 @@ export function CollaboratorsValue({
 }): ReactNode {
   const [asked, setAsked] = useState(false);
   const [open, setOpen] = useState(false);
+  // The address's opening while it waits for the count, which the answer applies.
+  const [owed, setOwed] = useState(false);
   const listId = useId();
   const countControl = useRef<HTMLButtonElement>(null);
   const { pathname } = useLocation();
   const following = useFollowing();
-  const sidebarFoldClosed = useSidebarFoldClosed();
+  const foldClose = useSidebarFoldClose();
   const addressedFollowing =
     openAtAddress && pathname === buildIssuePath({ key: issueKey, kind: "collaborators" })
       ? following
       : undefined;
   useEffect(() => {
-    if (addressedFollowing === undefined || sidebarFoldClosed()) return;
+    if (addressedFollowing === undefined || foldClose()?.aborted === true) return;
     setAsked(true);
-    setOpen(true);
-  }, [addressedFollowing, sidebarFoldClosed]);
+    setOwed(true);
+  }, [addressedFollowing, foldClose]);
+  // A fold close withdraws the owed opening as it happens, so the answer cannot expand the list
+  // inside the closed fold, even after the reader has moved on to another address. The watch's
+  // own layout effect has set this following's signal before this one reads it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `following` is the trigger, not a read: each following has a signal of its own, which `foldClose` reads as it stands
+  useLayoutEffect(() => {
+    const close = foldClose();
+    if (close === undefined) return;
+    if (close.aborted) {
+      setOwed(false);
+      return;
+    }
+    const watching = new AbortController();
+    close.addEventListener("abort", () => setOwed(false), {
+      once: true,
+      signal: watching.signal,
+    });
+    return () => watching.abort();
+  }, [following, foldClose]);
   const query = useQuery({ ...issueCollaboratorsQuery(issueKey), enabled: asked });
   const counted = asked && query.isSuccess;
+  // The owed opening applies in the commit the count lands in, so no frame paints the list shut.
+  useLayoutEffect(() => {
+    if (!owed || !counted) return;
+    setOwed(false);
+    setOpen(true);
+  }, [counted, owed]);
   const people = counted ? (query.data.people ?? []) : [];
   const count = counted ? people.length + (query.data.agents ?? []).length : undefined;
   return (
@@ -138,6 +177,13 @@ export function CollaboratorsValue({
         className={`ds-control -ml-2 inline-flex h-7 items-center rounded-md px-2 text-sm outline-none focus-visible:ring-2 max-md:h-9 ${counted ? `${linkText} ${linkHoverText}` : `${textSecondaryOnSurface} ${dsGhostHoverOnHead}`} ${focusVisibleRing}`}
         data-sidebar-collaborators=""
         onClick={() => {
+          // A press while the address's opening is owed withdraws it, as a press of the list the
+          // address opened closes it.
+          if (owed) {
+            setOwed(false);
+            setOpen(false);
+            return;
+          }
           if (!asked) {
             setAsked(true);
             setOpen(true);

@@ -23,7 +23,8 @@ type ReaderActs = RefObject<AbortController | undefined>;
 
 interface FollowingWatch {
   readonly acts: ReaderActs;
-  readonly sidebarFoldClosed: RefObject<boolean>;
+  /** Aborted by a reader or host close of the sidebar fold; each following has its own. */
+  readonly sidebarFoldClose: RefObject<AbortController | undefined>;
 }
 
 const FollowingReaderActs = createContext<FollowingWatch | undefined>(undefined);
@@ -32,8 +33,9 @@ const FollowingReaderActs = createContext<FollowingWatch | undefined>(undefined)
  * Shares one following's watch across both issue layouts, nested providers and Details' portal.
  * Opening stops and continued redirects retain that permission only while it remains live (see
  * `components/focus-place.ts`).
- * A fold close is recorded separately from other expired focus grants: only that close prevents
- * a deferred Collaborators row from expanding inside the closed fold.
+ * A fold close aborts a signal of its own, apart from the other ends of a focus grant: only that
+ * close withdraws a Collaborators opening still waiting for its read, so the answer cannot
+ * expand the list inside the closed fold.
  */
 export function FollowingReaderActsProvider({
   children,
@@ -46,8 +48,8 @@ export function FollowingReaderActsProvider({
   const inherited = useContext(FollowingReaderActs);
   const following = useFollowing();
   const own = useRef<AbortController | undefined>(undefined);
-  const sidebarFoldClosed = useRef(false);
-  const value = useMemo(() => ({ acts: own, sidebarFoldClosed }), [own, sidebarFoldClosed]);
+  const sidebarFoldClose = useRef<AbortController | undefined>(undefined);
+  const value = useMemo(() => ({ acts: own, sidebarFoldClose }), [own, sidebarFoldClose]);
   return createElement(
     FollowingReaderActs.Provider,
     { value: inherited ?? value },
@@ -56,7 +58,7 @@ export function FollowingReaderActsProvider({
           choice,
           into: own,
           key: following,
-          sidebarFoldClosed,
+          sidebarFoldClose,
         })
       : null,
     children
@@ -64,24 +66,25 @@ export function FollowingReaderActsProvider({
 }
 
 /**
- * Starts the keyed watch before sibling layout effects read it. A same-following choice swap
- * expires it through suspended reveals and swaps back, as required by `components/focus-place.ts`.
+ * Starts the keyed watch, with a fresh fold-close signal for the following, before sibling
+ * layout effects read it. A same-following choice swap expires the watch through suspended
+ * reveals and swaps back, as required by `components/focus-place.ts`.
  */
 function FollowingReaderActsWatch({
   choice,
   into,
-  sidebarFoldClosed,
+  sidebarFoldClose,
 }: {
   choice: IssuePageChoice | undefined;
   into: ReaderActs;
-  sidebarFoldClosed: RefObject<boolean>;
+  sidebarFoldClose: RefObject<AbortController | undefined>;
 }): null {
   const watch = useDelayedFocus();
   const opened = useRef(choice);
   const changed = useRef(false);
   useLayoutEffect(() => {
-    sidebarFoldClosed.current = false;
-  }, [sidebarFoldClosed]);
+    sidebarFoldClose.current = new AbortController();
+  }, [sidebarFoldClose]);
   useLayoutEffect(() => {
     if (choice !== opened.current) changed.current = true;
     if (changed.current) return;
@@ -106,20 +109,23 @@ export function useFollowingReaderActs(): ReaderActs {
   return acts.acts;
 }
 
-/** Reads a fold close at the time a deferred row expands. Legacy and standalone sidebars have
- * no following's fold watch, so their address behavior is unchanged. */
-export function useSidebarFoldClosed(): () => boolean {
-  const closed = useContext(FollowingReaderActs)?.sidebarFoldClosed;
-  return useCallback(() => closed?.current === true, [closed]);
+/** The signal of this following's sidebar fold close, read where a row acts on it, never in
+ * render: a reader or host close aborts it, and each following has a fresh one. Legacy and
+ * standalone sidebars have no following's fold watch, so it reads `undefined` there and their
+ * address behavior is unchanged. */
+export function useSidebarFoldClose(): () => AbortSignal | undefined {
+  const close = useContext(FollowingReaderActs)?.sidebarFoldClose;
+  return useCallback(() => close?.current?.signal, [close]);
 }
 
-/** Records a reader or host close before deferred sidebar content can mount. The close also
- * ends the following's pending focus landing; a new following starts a fresh watch. */
+/** Records a reader or host close of the sidebar fold: it aborts the following's fold-close
+ * signal, which withdraws a sidebar opening still waiting for its read, then ends the following's
+ * pending focus landing. A new following starts a fresh watch and signal. */
 export function useMarkSidebarFoldClosed(): () => void {
   const watch = useContext(FollowingReaderActs);
   return useCallback(() => {
     if (watch === undefined) throw new Error("the issue page has no following's reader-act watch");
-    watch.sidebarFoldClosed.current = true;
+    watch.sidebarFoldClose.current?.abort();
     watch.acts.current?.abort();
   }, [watch]);
 }

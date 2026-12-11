@@ -132,15 +132,8 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
-import {
-  detailsRow,
-  filesList,
-  liveUpdateTakesTheParentLink,
-  marginSection,
-  marginSectionDisclosure,
-  pinsList,
-} from "./issue-page-h";
-import { focusedNodeId, focusInside, openEveryDeeperBranch } from "./issue-page-i";
+import { detailsRow, filesList, liveUpdateTakesTheParentLink, pinsList } from "./issue-page-h";
+import { focusedNodeId, focusInside, openEveryDeeperBranch, pickPreset } from "./issue-page-i";
 import {
   clearOfBox,
   composer,
@@ -9675,6 +9668,397 @@ test("a link in the Reviews dialog, pressed at ?issue_page=new with the setting 
     await alice.close();
   }
 });
+
+interface BodySentencePlace {
+  readonly top: number;
+  readonly foldBottom: number;
+  readonly chrome: string;
+  readonly height: number;
+}
+
+/**
+ * Keeps the first drawn sentence's text node and Range, including across an API answer. Install
+ * before releasing the issue read: the observer catches a draw made after this frame's callback,
+ * and the native frame loop records every rendering opportunity after it, without a fake clock.
+ */
+function recordBodySentence(page: Page, id: string, sentence: string) {
+  return page.evaluateHandle(
+    ({ id, sentence }) => {
+      const selector = `[data-issue-body] [data-node-id="${CSS.escape(id)}"] [data-node-words]`;
+      const range = document.createRange();
+      let text: Text | null = null;
+      let first: BodySentencePlace | null = null;
+      const frames: BodySentencePlace[] = [];
+      let still = 0;
+      let lost = false;
+      const retained = () =>
+        text !== null &&
+        text.isConnected &&
+        range.startContainer === text &&
+        range.endContainer === text &&
+        range.toString() === sentence;
+      const measure = (): BodySentencePlace | undefined => {
+        if (text === null) {
+          const words = document.querySelector(selector);
+          if (words === null) return;
+          const walker = document.createTreeWalker(words, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+            if (node.textContent !== sentence) continue;
+            text = node as Text;
+            range.selectNodeContents(text);
+            break;
+          }
+          if (text === null) return;
+        }
+        if (!retained()) {
+          lost = true;
+          return;
+        }
+        const box = [...range.getClientRects()].find((rect) => rect.width > 0 && rect.height > 0);
+        const fold = document.querySelector("[data-sidebar-fold] > button[aria-controls]");
+        const root = document.querySelector("[data-issue-page]");
+        const foldBox = fold?.closest("[data-sidebar-fold]")?.parentElement;
+        if (box === undefined || fold === null || root === null || foldBox == null) {
+          if (first !== null) lost = true;
+          return;
+        }
+        const above = [...root.children];
+        const foldAt = above.indexOf(foldBox);
+        if (foldAt < 0) throw new Error("the sidebar fold is outside the issue page's header");
+        return {
+          chrome: JSON.stringify(
+            above.slice(0, foldAt).map((element) => {
+              const bounds = element.getBoundingClientRect();
+              return {
+                bottom: bounds.bottom,
+                text: element.textContent,
+                top: bounds.top,
+              };
+            })
+          ),
+          foldBottom: fold.getBoundingClientRect().bottom,
+          height: document.documentElement.scrollHeight,
+          top: box.top,
+        };
+      };
+      const capture = () => {
+        const place = measure();
+        if (first === null && place !== undefined) {
+          first = place;
+          observer.disconnect();
+        }
+        return place;
+      };
+      const observer = new MutationObserver(capture);
+      observer.observe(document.body, { characterData: true, childList: true, subtree: true });
+      capture();
+      let frame: number;
+      const tick = () => {
+        const place = capture();
+        if (place !== undefined) {
+          const previous = frames.at(-1);
+          still =
+            previous !== undefined &&
+            previous.top === place.top &&
+            previous.foldBottom === place.foldBottom &&
+            previous.chrome === place.chrome &&
+            previous.height === place.height
+              ? still + 1
+              : 0;
+          frames.push(place);
+        }
+        frame = requestAnimationFrame(tick);
+      };
+      frame = requestAnimationFrame(tick);
+      return {
+        read: () => ({ first, frames, lost, retained: retained() }),
+        ready: () => first !== null && still >= 10 && document.fonts.status === "loaded" && !lost,
+        stop: () => {
+          cancelAnimationFrame(frame);
+          observer.disconnect();
+        },
+      };
+    },
+    { id, sentence }
+  );
+}
+
+/** Compares like header states, or the sentence's distance below the fold control on both loads. */
+function expectBodySentenceStill(
+  places: readonly BodySentencePlace[],
+  baseline: BodySentencePlace,
+  after: string
+): void {
+  expect(places.length, `${after} recorded no native body frames`).toBeGreaterThan(0);
+  const belowFold = places.some((place) => place.chrome !== baseline.chrome);
+  const baselineTop = baseline.top - (belowFold ? baseline.foldBottom : 0);
+  const measurement = belowFold
+    ? "sentence top minus fold-control bottom"
+    : "absolute sentence top";
+  test.info().annotations.push({ description: `${after}: ${measurement}`, type: "body baseline" });
+  expect(
+    Math.max(
+      ...places.map((place) =>
+        Math.abs(place.top - (belowFold ? place.foldBottom : 0) - baselineTop)
+      )
+    ),
+    `${after} displaced the body by more than 1 px (${measurement})`
+  ).toBeLessThanOrEqual(1);
+}
+
+const FOLDED_BODY_SENTENCE = "The first body sentence stays where the reader left it.";
+
+async function seedFoldedBody() {
+  await createProject({ key: "FOLD", name: "Folded issue properties" });
+  const issue = await createIssue({ project: "FOLD", title: "A body below folded properties" });
+  const comment = await createComment(issue.key, { body: FOLDED_BODY_SENTENCE });
+  return { id: comment.id, key: issue.key };
+}
+
+// SLOW(>=2s): two real loads, both held reads, native frame capture and the final load's quiet window.
+test("at 1024 px a delayed /collaborators address after native focus loss keeps its first-draw sentence and retained Range within 1 px", async ({
+  browser,
+}) => {
+  await phase(browser, seedFoldedBody, async (page, seeded) => {
+    await page.setViewportSize(viewportAt(1024));
+    const traffic = watchApiRequests(page);
+    const words = rowWords(nodeRow(page, seeded.id));
+    const fold = sidebarFold(page);
+    const collaborators = collaboratorsControl(page);
+    const list = issueSidebar(page).getByRole("region", {
+      exact: true,
+      includeHidden: true,
+      name: PROPERTY_LABELS.collaborators,
+    });
+    // Conversation is the same body that /collaborators draws; the bare issue opens Dashboard.
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expect(words).toHaveText(FOLDED_BODY_SENTENCE);
+    await expect(tree(page).locator("[data-node-words]").first()).toHaveText(FOLDED_BODY_SENTENCE);
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await expect(issueSidebar(page)).toBeHidden();
+    await expectLoadSettled(traffic);
+    const control = await recordBodySentence(page, seeded.id, FOLDED_BODY_SENTENCE);
+    let baseline: BodySentencePlace;
+    try {
+      await expect.poll(() => control.evaluate((watch) => watch.ready())).toBe(true);
+      const recorded = await control.evaluate((watch) => watch.read());
+      const last = recorded.frames.at(-1);
+      if (last === undefined) throw new Error("the closed-fold control drew no body sentence");
+      baseline = last;
+    } finally {
+      await control.evaluate((watch) => watch.stop());
+      await control.dispose();
+    }
+
+    const readPath = `/api/v1/issues/${seeded.key}`;
+    const peoplePath = `${readPath}/collaborators`;
+    const issueReadHeld = await holdFirstRequest(page, new RegExp(`${readPath}(?:\\?.*)?$`), {
+      method: "GET",
+    });
+    const peopleReadHeld = await holdFirstRequest(page, new RegExp(`${peoplePath}(?:\\?.*)?$`), {
+      method: "GET",
+    });
+    await page.goto(`/issues/${seeded.key}/collaborators`);
+    await expect(issuePage(page)).toHaveCount(1);
+    const issueRoute = await issueReadHeld.held;
+    expect(new URL(issueRoute.request().url()).pathname).toBe(readPath);
+    expect(issueRoute.request().method()).toBe("GET");
+    await expect(page.getByTestId("issue-column")).toHaveCount(0);
+    const shell = page
+      .getByTestId("app-shell")
+      .getByRole("link", { exact: true, name: "Skip to content" });
+    await expect(shell).toHaveCount(1);
+    await expect(shell).toHaveAttribute("href", "#main-content");
+    await shell.focus();
+    await expect(shell).toBeFocused();
+    // Native blur loses the shell focus without a reader key, press or a change to React's DOM.
+    await shell.blur();
+    const shellOffsets = await scrollOffsets(page);
+    const beforeMount = await shellOffsets();
+    await expectStillOnBody(page, shellOffsets, beforeMount, "the shell control lost focus");
+    const recorder = await recordBodySentence(page, seeded.id, FOLDED_BODY_SENTENCE);
+    try {
+      expect(await recorder.evaluate((watch) => watch.read().first)).toBeNull();
+      const issueAnswered = answerTo(page, "GET", readPath);
+      await issueRoute.continue();
+      const issueResponse = await issueAnswered;
+      expect(issueResponse.ok(), `the issue read answered ${issueResponse.status()}`).toBe(true);
+      await issueRead(page);
+      const peopleRoute = await peopleReadHeld.held;
+      expect(new URL(peopleRoute.request().url()).pathname).toBe(peoplePath);
+      expect(peopleRoute.request().method()).toBe("GET");
+      await expect(words).toHaveText(FOLDED_BODY_SENTENCE);
+      await expect(tree(page).locator("[data-node-words]").first()).toHaveText(
+        FOLDED_BODY_SENTENCE
+      );
+      await expect.poll(() => recorder.evaluate((watch) => watch.ready())).toBe(true);
+      const mounted = await recorder.evaluate((watch) => watch.read());
+      if (mounted.first === null) throw new Error("the issue read drew no first body frame");
+      expectBodySentenceStill(
+        [mounted.first, ...mounted.frames],
+        baseline,
+        "the first draw after the issue answer"
+      );
+      expect(mounted.retained, "the first draw lost its text node or Range").toBe(true);
+      expect(mounted.lost).toBe(false);
+      await expect(fold).toHaveAttribute("aria-expanded", "false");
+      await expect(issueSidebar(page)).toBeHidden();
+      await expect(collaborators).toHaveAttribute("aria-busy", "true");
+      await expect(collaborators).toHaveAttribute("aria-expanded", "false");
+      await expectStillOnBody(page, shellOffsets, beforeMount, "the held issue read answered");
+      const offsets = await scrollOffsets(page);
+      const beforeAnswer = await offsets();
+      expect(beforeAnswer.window).toEqual(beforeMount.window);
+      expect(beforeAnswer.boxes, "a newly mounted scroll box already moved").toEqual(
+        beforeAnswer.boxes.map(() => [0, 0])
+      );
+      const standing = mounted.frames.at(-1);
+      if (standing === undefined) throw new Error("the mounted sentence recorded no native frames");
+
+      const peopleAnswered = answerTo(page, "GET", peoplePath);
+      await peopleRoute.continue();
+      const peopleResponse = await peopleAnswered;
+      expect(peopleResponse.ok(), `Collaborators answered ${peopleResponse.status()}`).toBe(true);
+      await peopleResponse.finished();
+      await expectLoadSettled(traffic);
+      await expect.poll(() => recorder.evaluate((watch) => watch.ready())).toBe(true);
+      await nextFrames(page);
+      const answered = await recorder.evaluate((watch) => watch.read());
+      // Geometry comes before disclosure state, so an answer that opens the fold fails here.
+      expectBodySentenceStill(
+        answered.frames.slice(mounted.frames.length),
+        standing,
+        "the Collaborators answer on the retained text Range"
+      );
+      expectBodySentenceStill(
+        [mounted.first, ...answered.frames],
+        baseline,
+        "every body frame from first draw through the settled Collaborators answer"
+      );
+      expect(answered.retained, "the answer replaced the retained text node or Range").toBe(true);
+      expect(answered.lost, "the retained text disappeared between native frames").toBe(false);
+      await expect(fold).toHaveAttribute("aria-expanded", "false");
+      await expect(issueSidebar(page)).toBeHidden();
+      await expect(collaborators).toHaveAttribute("aria-busy", "false");
+      await expect(collaborators).toHaveAttribute("aria-expanded", "true");
+      await expect(list).toHaveCount(1);
+      await expectStillOnBody(page, shellOffsets, beforeMount, "the Collaborators answer settled");
+      await expectStillOnBody(page, offsets, beforeAnswer, "the Collaborators answer settled");
+    } finally {
+      await recorder.evaluate((watch) => watch.stop());
+      await recorder.dispose();
+    }
+    // A later reader press still opens the real fold with the addressed list kept inside it.
+    await fold.click();
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
+    await expect(fold).toBeFocused();
+    await expect(issueSidebar(page)).toBeVisible();
+    await expect(collaborators).toHaveAttribute("aria-expanded", "true");
+    await expect(list).toBeVisible();
+  });
+});
+
+for (const closer of ["reader", "host"] as const) {
+  // SLOW(>=2s): hold Collaborators through a fold close, then use the real view choice and Back.
+  test(`at 1024 px a ${closer} fold close survives the Collaborators answer and Back follows the address afresh`, async ({
+    browser,
+  }) => {
+    await phase(browser, seedFoldedBody, async (page, seeded) => {
+      await page.setViewportSize(viewportAt(1024));
+      const traffic = watchApiRequests(page);
+      const path = `/api/v1/issues/${seeded.key}/collaborators`;
+      const first = await holdFirstRequest(page, new RegExp(`${path}(?:\\?.*)?$`), {
+        method: "GET",
+      });
+      await gotoIssue(page, `/issues/${seeded.key}/collaborators`);
+      const held = await first.held;
+      expect(new URL(held.request().url()).pathname).toBe(path);
+      expect(held.request().method()).toBe("GET");
+      const fold = sidebarFold(page);
+      const collaborators = collaboratorsControl(page);
+      const list = issueSidebar(page).getByRole("region", {
+        exact: true,
+        includeHidden: true,
+        name: PROPERTY_LABELS.collaborators,
+      });
+      await expect(fold).toHaveAttribute("aria-expanded", "true");
+      await expect(collaborators).toHaveAttribute("aria-busy", "true");
+      await expect(collaborators).toHaveAttribute("aria-expanded", "false");
+      await expect(list).toHaveCount(0);
+      await expect(collaborators).toBeFocused();
+      if (closer === "reader") await fold.click();
+      else await fold.evaluate((button) => (button as HTMLButtonElement).click());
+      await expect(fold).toHaveAttribute("aria-expanded", "false");
+      await expect(issueSidebar(page)).toBeHidden();
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+      if (closer === "reader") await expect(fold).toBeFocused();
+      else await expectStillOnBody(page, offsets, before, "the host closed the focused group");
+      const recorder = await recordBodySentence(page, seeded.id, FOLDED_BODY_SENTENCE);
+      try {
+        await expect.poll(() => recorder.evaluate((watch) => watch.ready())).toBe(true);
+        const closed = await recorder.evaluate((watch) => watch.read());
+        const baseline = closed.frames.at(-1);
+        if (baseline === undefined) throw new Error("the closed fold drew no body sentence");
+        const answered = answerTo(page, "GET", path);
+        await held.continue();
+        const response = await answered;
+        expect(response.ok(), `Collaborators answered ${response.status()}`).toBe(true);
+        await response.finished();
+        await expectLoadSettled(traffic);
+        await nextFrames(page);
+        const settled = await recorder.evaluate((watch) => watch.read());
+        expectBodySentenceStill(
+          settled.frames.slice(closed.frames.length),
+          baseline,
+          `the Collaborators answer after the ${closer} close on the retained text Range`
+        );
+        expect(settled.retained).toBe(true);
+        expect(settled.lost).toBe(false);
+        await expect(fold).toHaveAttribute("aria-expanded", "false");
+        await expect(issueSidebar(page)).toBeHidden();
+        await expect(collaborators).toHaveAttribute("aria-expanded", "false");
+        await expect(list, "the answer expanded a list the fold close had cancelled").toHaveCount(
+          0
+        );
+        if (closer === "reader") {
+          await expect(fold).toBeFocused();
+          await nextFrames(page);
+          await expect(fold).toBeFocused();
+          expect(await offsets(), "the answer scrolled after the reader close").toEqual(before);
+        } else {
+          await expectStillOnBody(page, offsets, before, "the answer followed the host close");
+        }
+      } finally {
+        await recorder.evaluate((watch) => watch.stop());
+        await recorder.dispose();
+      }
+      // Opening the fold does not undo the close; a new press on the list's control may open it.
+      await fold.click();
+      await expect(fold).toHaveAttribute("aria-expanded", "true");
+      await expect(collaborators).toHaveAttribute("aria-expanded", "false");
+      await collaborators.click();
+      await expect(collaborators).toHaveAttribute("aria-expanded", "true");
+      await expect(list).toBeVisible();
+      await collaborators.click();
+      await expect(collaborators).toHaveAttribute("aria-expanded", "false");
+      await closeDetails(page);
+      await nextFrames(page);
+      await expect(fold).toHaveAttribute("aria-expanded", "false");
+      await expect(collaborators).toHaveAttribute("aria-expanded", "false");
+      await pickPreset(page, "Conversation");
+      await expect(page).toHaveURL(`/issues/${seeded.key}/conversation`);
+      await page.goBack();
+      await expect(page).toHaveURL(`/issues/${seeded.key}/collaborators`);
+      await issueRead(page);
+      await expect(fold).toHaveAttribute("aria-expanded", "true");
+      await expect(collaborators).toHaveAttribute("aria-expanded", "true");
+      await expect(collaborators).toBeFocused();
+      await nextFrames(page);
+      await expect(collaborators).toBeFocused();
+    });
+  });
+}
 
 for (const address of ["collaborators", "activity"] as const) {
   // WebKit: a late margin disclosure must not run the phone modal's focus and scroll frames.
