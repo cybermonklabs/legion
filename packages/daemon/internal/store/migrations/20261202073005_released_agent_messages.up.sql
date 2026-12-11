@@ -6,7 +6,7 @@
 -- gives that agent everything else it does not answer through one outbox row, which is for waking
 -- the claim and delivering the message once the woken session holds its role: the outbox kind
 -- agent_message (record.AgentMessage), which 20261203093000_outbox_kind_agent_message inserts
--- into the outbox's table of kinds, outbox_kinds.
+-- into outbox_kinds where that table stands.
 --
 -- answer_questions.wake marks a question whose claim was released when the loop received or
 -- decided it: a person's decision that also asks, received for a released claim, is held for the

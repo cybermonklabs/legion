@@ -69,9 +69,9 @@ const (
 // DecisionRelayed is set with HoldsDecision and never changed either: whether the parked-decision
 // relay carries the held decision itself, as the loop read it where it recorded the question
 // (workflow.RelaysDecision), since that relay acts when the person decides. The wake row carries
-// it with the decision (record.AgentMessageDecision.Relayed), and a pass of the decision, the
-// row's or the loop's own for a claim held since, goes by it rather than by the tree as it stands
-// at the pass. A question recorded before the column existed reads false.
+// it with the decision (record.AgentMessageDecision.Relayed), and the row's pass of the decision
+// goes by it rather than by the tree as it stands at the pass. A question recorded before the
+// column existed reads false.
 type AnswerQuestion struct {
 	ID               string
 	Project          string
