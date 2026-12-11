@@ -9,6 +9,8 @@ body: |-
   `envoy.ci.revisions.<owner>.<repository>.<head SHA>`) and Dispatch's durable
   (`dispatch-ci-revisions`). `cievidence/kvask` puts a read request into the CI store over a
   JetStream KV handle. Nothing publishes a revision or answers a read request yet.
+  The strict decoder keeps diagnostic path segments on its traversal stack and builds the full
+  path only when it refuses a repeated member.
   Delivery's failed-job lists and root failing job include timed-out jobs.
   Delivery's SQL reads and deploy-run measures use the same conclusion-class table.
   The replacement failed-job index builds before the superseded index drops concurrently in the

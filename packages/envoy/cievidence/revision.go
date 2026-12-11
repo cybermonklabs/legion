@@ -8,6 +8,8 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -245,12 +247,37 @@ func inflateRevision(data []byte) ([]byte, string) {
 // exhaust the call stack while decoding.
 const maxRevisionJSONDepth = 10000
 
+// revisionJSONPath keeps one segment on the traversal stack, not a copy of its full prefix.
+// A negative index names an object member; otherwise it names an array element.
+type revisionJSONPath struct {
+	parent *revisionJSONPath
+	name   string
+	index  int
+}
+
+// writeTo builds a diagnostic path only when an object repeats a member.
+func (path *revisionJSONPath) writeTo(dst *strings.Builder) {
+	if path == nil {
+		return
+	}
+	path.parent.writeTo(dst)
+	if path.index < 0 {
+		dst.WriteByte('.')
+		dst.WriteString(path.name)
+	} else {
+		var index [20]byte
+		dst.WriteByte('[')
+		dst.Write(strconv.AppendInt(index[:0], int64(path.index), 10))
+		dst.WriteByte(']')
+	}
+}
+
 // decodeUniqueJSON decodes data, one JSON value, as json.Unmarshal into any does, while refusing
 // any JSON object at any depth that repeats a decoded member name. Where an object repeats a
 // member, repeated names its path and err is nil.
 func decodeUniqueJSON(data []byte) (value any, repeated string, err error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
-	value, repeated, err = decodeUniqueJSONValue(decoder, "", 0)
+	value, repeated, err = decodeUniqueJSONValue(decoder, nil, 0)
 	if err != nil || repeated != "" {
 		return nil, repeated, err
 	}
@@ -265,7 +292,7 @@ func decodeUniqueJSON(data []byte) (value any, repeated string, err error) {
 
 // decodeUniqueJSONValue reads the next JSON value from decoder at path, returning the path of the
 // first repeated decoded member name in any object at or below path.
-func decodeUniqueJSONValue(decoder *json.Decoder, path string, depth int) (any, string, error) {
+func decodeUniqueJSONValue(decoder *json.Decoder, path *revisionJSONPath, depth int) (any, string, error) {
 	token, err := decoder.Token()
 	if err != nil {
 		return nil, "", err
@@ -289,11 +316,13 @@ func decodeUniqueJSONValue(decoder *json.Decoder, path string, depth int) (any, 
 			if !ok {
 				return nil, "", fmt.Errorf("expected object member name, got %T", keyToken)
 			}
-			member := path + "." + name
+			member := revisionJSONPath{parent: path, name: name, index: -1}
 			if _, exists := object[name]; exists {
-				return nil, member, nil
+				var repeated strings.Builder
+				member.writeTo(&repeated)
+				return nil, repeated.String(), nil
 			}
-			value, repeated, err := decodeUniqueJSONValue(decoder, member, depth+1)
+			value, repeated, err := decodeUniqueJSONValue(decoder, &member, depth+1)
 			if err != nil || repeated != "" {
 				return nil, repeated, err
 			}
@@ -310,7 +339,8 @@ func decodeUniqueJSONValue(decoder *json.Decoder, path string, depth int) (any, 
 	case '[':
 		items := []any{}
 		for decoder.More() {
-			value, repeated, err := decodeUniqueJSONValue(decoder, fmt.Sprintf("%s[%d]", path, len(items)), depth+1)
+			element := revisionJSONPath{parent: path, index: len(items)}
+			value, repeated, err := decodeUniqueJSONValue(decoder, &element, depth+1)
 			if err != nil || repeated != "" {
 				return nil, repeated, err
 			}
