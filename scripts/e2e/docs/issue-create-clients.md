@@ -26,12 +26,16 @@ The script registers in `.github/e2e-scripts.json` under `hosted`, so `.github/w
 gh workflow run e2e.yaml --ref <branch> -f script=issue-create-clients
 ```
 
+The nightly run and an explicit `e2e` label selection also run it.
+It never runs automatically on push or pull-request synchronization and is not a required check.
+
 The script builds the pre-migration producer, the candidate Dispatch server, the candidate broker, the dashboard bundle and one Go driver binary.
 It reuses that compiled driver and producer for the baseline and all eight independent controls.
 Controls run serially.
 Each real-process run keeps the receiver proof's `-test.timeout 12m` bound.
-The registration's 150-minute outer limit is a provisional scheduling guard, not a measured runtime.
-Measure the baseline and all eight controls from `timings.tsv` before finalizing the published outer envelope.
+The registration's 45-minute outer limit permits twice the 1350-second elapsed time of one complete off-pod run; its timed stages totaled 1323 seconds.
+That run passed the baseline and all eight controls.
+This is one observation, not a percentile or a GitHub-hosted measurement.
 Before nesting the work and Go test directories, the launcher creates one short mode-0700 browser temporary directory directly below its original `TMPDIR`.
 It passes this path through the private proof input and overrides `TMPDIR` only in Chromium's child environment, keeping Chromium's Unix socket path short.
 The driver and CLI keep their existing private `HOME` and `TMPDIR`.
@@ -113,6 +117,6 @@ Failure diagnostics are screened in full against known credentials and token/key
 Otherwise, diagnostics omit Chromium's `<launching>` command lines and URL queries before the existing 800-character display bound.
 Before exporting structured output or process logs, the Go driver rejects any byte sequence matching a token/key shape or any recorded secret.
 Short database passwords are checked in DSN context (`user:password@` and `password=<value>`), and bare passwords are checked when at least 8 characters long.
+Both shell entry points use [`lib/print-log.sh`](lib/print-log.md) to copy each sanitized log in full, restoring blocking output and propagating a copy failure.
 
-No runtime pass or control result follows from adding this driver.
-A verified result requires executing the baseline and all eight independent controls on the candidate head.
+A complete result requires executing the baseline and all eight independent controls on the same candidate tree.

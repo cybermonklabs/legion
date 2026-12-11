@@ -149,8 +149,8 @@
       "bun": true,
       "omp": false,
       "evidence_variable": "ISSUE_CREATE_CLIENTS_EVIDENCE_DIR",
-      "timeout_minutes": 150,
-      "why_hosted": "The hosted pgvector service supplies the loopback database server. The proof builds real Dispatch, broker and dashboard artifacts, downloads and verifies the pinned public @sjawhar/pi-envoy@21.115.0 CLI archive, launches Playwright Chromium against the built dashboard, and repeats the check serially under eight independent source patches. It needs no outside credential or container. Each case keeps the 12m test bound; timeout_minutes is a provisional outer limit until real build and control timings are measured.",
+      "timeout_minutes": 45,
+      "why_hosted": "The hosted pgvector service supplies the loopback database server. The proof builds real Dispatch, broker and dashboard artifacts, downloads and verifies the pinned public @sjawhar/pi-envoy@21.115.0 CLI archive, launches Playwright Chromium against the built dashboard, and repeats the check serially under eight independent source patches. It needs no outside credential or container. Each case keeps the 12m test bound. The 45m outer limit permits twice one complete off-pod run's 1350s elapsed time (1323s in timed stages), a single observation rather than a percentile or hosted-runner measurement.",
       "jj": false
     },
     {

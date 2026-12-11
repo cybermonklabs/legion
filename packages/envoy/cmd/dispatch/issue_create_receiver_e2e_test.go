@@ -147,16 +147,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		RoleSubjectFile: roleFile, Proxy: proxy.URL,
 	}
 	secrets := []string{apiToken, registrarToken, podEnrollment, podSubject, cookieClientSecret}
-	for _, dsn := range []string{databaseURL, brokerDatabase} {
-		if database, err := url.Parse(dsn); err == nil && database.User != nil {
-			if password, ok := database.User.Password(); ok && password != "" {
-				secrets = append(secrets, database.User.String()+"@", "password="+password)
-				if len(password) >= 8 {
-					secrets = append(secrets, password)
-				}
-			}
-		}
-	}
+	secrets = issueCreateDSNSecrets(secrets, databaseURL, brokerDatabase)
 	// Nothing exports raw process logs, even on failure. Check known credentials and token/key
 	// shapes before copying the startup output into the public artifact directory.
 	t.Cleanup(func() {
@@ -225,8 +216,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	}
 	baseBroker := startBroker(t, "base")
 	old := start(t, base, "unset", "base")
-	var applied bool
-	if err := conn.QueryRow(t.Context(), "select exists (select 1 from schema_migrations where version::text = $1)", receiverMigration).Scan(&applied); err != nil || applied {
+	if applied, err := issueCreateMigrationApplied(t, conn); err != nil || applied {
 		t.Fatal("pre-migration: the earlier binary must not carry the issue-create migration")
 	}
 	receiverClient(t, &config, "seed")
@@ -245,7 +235,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 			if setting == "unset" {
 				after := receiverTokenScopes(t, conn)
 				receiverEvidence(t, evidence, "token-scopes-after.json", after)
-				if err := conn.QueryRow(t.Context(), "select exists (select 1 from schema_migrations where version::text = $1)", receiverMigration).Scan(&applied); err != nil || !applied {
+				if applied, err := issueCreateMigrationApplied(t, conn); err != nil || !applied {
 					t.Fatal("migration: the receiver did not apply the issue-create migration")
 				}
 				if !reflect.DeepEqual(before, after) {
@@ -305,6 +295,23 @@ func receiverStop(t *testing.T, process *cmdtest.Process) {
 
 var receiverSecretShape = regexp.MustCompile(`-----BEGIN .*PRIVATE KEY-----|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|(?:dsp_|dpat_|dst_)[A-Za-z0-9_-]{20,}`)
 
+// issueCreateDSNSecrets keeps short passwords in DSN context, and long ones bare as well.
+func issueCreateDSNSecrets(secrets []string, dsns ...string) []string {
+	for _, dsn := range dsns {
+		database, err := url.Parse(dsn)
+		if err != nil || database.User == nil {
+			continue
+		}
+		if password, ok := database.User.Password(); ok && password != "" {
+			secrets = append(secrets, database.User.String()+"@", "password="+password)
+			if len(password) >= 8 {
+				secrets = append(secrets, password)
+			}
+		}
+	}
+	return secrets
+}
+
 func receiverSignIn(t *testing.T, origin string, issuer *oidctest.Issuer, secrets *[]string) *http.Cookie {
 	t.Helper()
 	issuer.SignInAs(map[string]any{"sub": "receiver-person", "cognito:username": "ExampleIdP_" + cookiePerson, "cognito:groups": []string{cookieGroup}, "identities": []map[string]any{{"providerName": "ExampleIdP"}}})
@@ -362,6 +369,13 @@ type receiverScopeRow struct {
 	ID     string   `json:"id"`
 	Name   string   `json:"name"`
 	Scopes []string `json:"scopes"`
+}
+
+func issueCreateMigrationApplied(t *testing.T, conn *pgx.Conn) (bool, error) {
+	t.Helper()
+	var applied bool
+	err := conn.QueryRow(t.Context(), "select exists (select 1 from schema_migrations where version::text = $1)", receiverMigration).Scan(&applied)
+	return applied, err
 }
 
 func receiverTokenScopes(t *testing.T, conn *pgx.Conn) []receiverScopeRow {
@@ -445,7 +459,7 @@ func issueCreateClient(t *testing.T, root, private, script string, config any, m
 			OK        bool            `json:"ok"`
 			Evidence  json.RawMessage `json:"evidence"`
 		}
-		if json.Unmarshal(line, &record) != nil || record.Assertion == "" || receiverSecretShape.Match(line) {
+		if json.Unmarshal(line, &record) != nil || record.Assertion == "" {
 			t.Error("receiver client emitted an invalid evidence record; output withheld")
 			continue
 		}

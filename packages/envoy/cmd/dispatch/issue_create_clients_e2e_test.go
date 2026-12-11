@@ -119,18 +119,7 @@ func TestIssueCreateClientsLive(t *testing.T) {
 		BrowserTmp: os.Getenv("ISSUE_CREATE_BROWSER_TMPDIR"),
 	}
 	secrets := []string{apiToken, cookieClientSecret}
-	for _, rawURL := range []string{database, brokerDatabase} {
-		parsed, err := url.Parse(rawURL)
-		if err != nil || parsed.User == nil {
-			continue
-		}
-		if password, ok := parsed.User.Password(); ok && password != "" {
-			secrets = append(secrets, parsed.User.String()+"@", "password="+password)
-			if len(password) >= 8 {
-				secrets = append(secrets, password)
-			}
-		}
-	}
+	secrets = issueCreateDSNSecrets(secrets, database, brokerDatabase)
 	file("secrets.json", `[]`)
 	logs := map[string]*cmdtest.Process{}
 	// Never publish raw process output, including a failed mutant's token-mint diagnostics.
@@ -198,8 +187,7 @@ func TestIssueCreateClientsLive(t *testing.T) {
 		issueCreateClient(t, config.Root, config.Private, "issue-create-clients.ts", &config, mode)
 	}
 	migration := func(want bool) {
-		var applied bool
-		if conn.QueryRow(t.Context(), "select exists (select 1 from schema_migrations where version::text = $1)", receiverMigration).Scan(&applied) != nil || applied != want {
+		if applied, err := issueCreateMigrationApplied(t, conn); err != nil || applied != want {
 			t.Fatal("client migration prerequisite: wrong producer/receiver migration state")
 		}
 	}

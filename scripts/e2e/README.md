@@ -215,6 +215,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [lib/go-tests-passed.sh](docs/lib/go-tests-passed.md)
 
+## [lib/print-log.sh](docs/lib/print-log.md)
+
 ## [lib/merge-base.sh](docs/lib/merge-base.md)
 
 ## [lib/rig.sh](docs/lib/rig.md)

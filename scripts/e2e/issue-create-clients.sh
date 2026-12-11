@@ -4,8 +4,8 @@
 # Needs Go, Bun, Git, tar, patch, curl, openssl, Python 3, libpq, Chromium's OS libraries,
 # and loopback PostgreSQL with pgvector, with a login that creates and drops databases.
 # The previous packaged CLI is pinned and integrity-checked, not rebuilt from checkout sources.
-# Each real-process case keeps the receiver proof's 12m bound. The registration's outer limit
-# is a scheduling guard, not a runtime measurement. Measure build and case timings before sizing it.
+# Each real-process case keeps the receiver proof's 12m bound. The 45m outer limit allows
+# twice one complete off-pod run's 1350s (1323s in timed stages), not a hosted-runner percentile.
 # BASE_BIN, DISPATCH_BIN, BROKER_BIN, WEB_DIST, CHROMIUM and RELEASED_CLI_TGZ may supply inputs.
 # --baseline-only is a measurement aid, never the complete approved check.
 set -eu
@@ -28,6 +28,8 @@ esac
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/print-log.sh
+. "$root/scripts/e2e/lib/print-log.sh"
 fail() { printf 'FAIL %s: %s\n' "$stage" "$*" >&2; exit 1; }
 finish() {
   local status=$1
@@ -93,18 +95,19 @@ absolute_binary() {
   printf '%s/%s\n' "$(cd "$(dirname "$1")" && pwd -P)" "$(basename "$1")"
 }
 stage=released-cli
-archive=$work/release/pi-envoy-21.115.0.tgz
+released_cli_version=21.115.0
+archive=$work/release/pi-envoy-$released_cli_version.tgz
 if [ -n "$released_cli_tgz" ]; then
   cp -- "$released_cli_tgz" "$archive" || fail 'copy supplied released CLI archive'
 else
-  curl -fsSL --max-time 120 -o "$archive" 'https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-21.115.0.tgz' || fail 'download pinned released CLI'
+  curl -fsSL --max-time 120 -o "$archive" "https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-$released_cli_version.tgz" || fail 'download pinned released CLI'
 fi
 integrity=$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)
 [ "$integrity" = 'iDbSXee8QG900/jx+Y40aPp9HnapRW9UbBJ4ueBUjZpjpg11muy//PwT1BmcLP8BjW2R7gMcjWP7cnhaxTa+ng==' ] || fail 'released CLI integrity mismatch; archive not extracted'
 tar -xzf "$archive" -C "$work/release" || fail 'extract verified released CLI'
 old_cli=$work/release/package/bin/dispatch
 [ -x "$old_cli" ] && [ -f "$work/release/package/dist/dispatch.js" ] || fail 'released CLI package lacks its executable or bundle'
-bun -e 'const p=await Bun.file(process.argv[1]).json(); if(p.name!=="@sjawhar/pi-envoy"||p.version!=="21.115.0")process.exit(1)' "$work/release/package/package.json" || fail 'wrong released package name/version'
+bun -e 'const p=await Bun.file(process.argv[1]).json(); if(p.name!=="@sjawhar/pi-envoy"||p.version!==process.argv[2])process.exit(1)' "$work/release/package/package.json" "$released_cli_version" || fail 'wrong released package name/version'
 stage=dependencies
 if [ ! -d "$root/node_modules" ]; then
   (cd "$root" && timed dependencies bun install --frozen-lockfile --ignore-scripts) || fail 'install repository dependencies'
@@ -146,8 +149,8 @@ timed build-driver go -C "$root/packages/envoy" test -c -tags e2e -o "$work/bin/
 {
   printf 'candidate_checkout_commit=%s\nproducer_requested_commit=%s\n' "$head_commit" "$base_commit"
   printf 'candidate_and_broker_release=unreleased-source-builds\n'
-  printf 'released_package=@sjawhar/pi-envoy\nreleased_version=21.115.0\n'
-  printf 'released_url=https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-21.115.0.tgz\n'
+  printf 'released_package=@sjawhar/pi-envoy\nreleased_version=%s\n' "$released_cli_version"
+  printf 'released_url=https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-%s.tgz\n' "$released_cli_version"
   printf 'released_integrity=sha512-%s\n' "$integrity"
   go version
   bun --version
@@ -176,16 +179,6 @@ run_case() {
     cd "$root/packages/envoy/cmd/dispatch" || exit 1
     "$work/bin/clients.test" -test.v -test.run '^TestIssueCreateClientsLive$' -test.timeout 12m
   ) >"$evidence/$label.log" 2>&1
-}
-print_log() {
-  # An earlier bun command on the same pipe leaves O_NONBLOCK set on fd 1/2,
-  # which makes cat fail with EAGAIN once a log fills the 64 KiB pipe buffer.
-  python3 -c 'import os, shutil, sys
-os.set_blocking(1, True)
-os.set_blocking(2, True)
-with open(sys.argv[1], "rb") as src:
-  shutil.copyfileobj(src, sys.stdout.buffer)
-sys.stdout.buffer.flush()' "$1"
 }
 stage=baseline
 status=0

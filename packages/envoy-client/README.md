@@ -1918,10 +1918,11 @@ scopes on Dispatch's machine-login page, which offers only the requested scopes 
 Dispatch and works on Envoy as its own session within its person's projects. `person` adds
 acting as the person, and `p0` adds making work P0: setting P0, or moving, clearing or filing work
 under a P0 issue. `--scope issue-create` asks only for issue creation within existing project
-access, without acting as the person on other routes. Scope-aware writers can grant
-`issue-create` with `DISPATCH_ISSUE_CREATE_SCOPE` on or off. The setting is off by default
-and controls issue-creation enforcement, not the grant. Off preserves existing create behavior;
-P0 and parent rules still apply.
+access, without acting as the person on other routes. The machine-login page and personal-token
+APIs can grant `issue-create` whether `DISPATCH_ISSUE_CREATE_SCOPE` is on or off.
+The setting controls enforcement, not grants, and is off by default.
+With it on, issue creation requires `person` or `issue-create`; with it off, existing create behavior
+remains. Neither scope bypasses P0 or parent rules.
 A broker whose `BROKER_DISPATCH_SIGNIN` is off answers the request `400 invalid_scope` in its own
 words, which the command prints as it got them:
 "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off". A

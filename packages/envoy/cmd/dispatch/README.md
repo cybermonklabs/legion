@@ -135,7 +135,11 @@ A personal token holds `p0` or `issue-create` only where its maker gave it, at t
 A mint that names no scopes gives every scope its maker holds except `p0` and `issue-create`, for a browser and for a token alike; a browser's default remains `["person", "approve"]`.
 A caller can grant only scopes it holds, even when editing a token that already holds them.
 A Dispatch sign-in's broker-issued token holds `p0` only where its person ticked it on the machine-login page, which starts it unticked.
-The page starts a requested `issue-create` ticked; it permits issue creation within existing project access when `DISPATCH_ISSUE_CREATE_SCOPE` is on (off by default), without bypassing P0 or parent rules.
+The page starts a requested `issue-create` ticked.
+Dispatch sign-ins and personal tokens can receive `issue-create` with `DISPATCH_ISSUE_CREATE_SCOPE` on or off.
+That setting controls enforcement, not grants, and is off by default.
+With it on, issue creation requires `person` or `issue-create` within existing project access; with it off, existing create behavior remains.
+Neither scope bypasses P0 or parent rules.
 No other broker-issued token, and no shared token or service-account token, holds `p0` or `issue-create`.
 Personal tokens cannot combine `read` with `approve`, `p0` or `issue-create`; both token API versions refuse those combinations with `400 TOKEN_SCOPES_INPUT` before storage.
 

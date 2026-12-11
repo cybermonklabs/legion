@@ -362,10 +362,9 @@ const (
 // access, without granting ScopePerson or bypassing P0 rules, regardless of Dispatch's
 // issue-creation enforcement setting. Every other word is outside the set, Dispatch's approve
 // first: it settles what only the person settles, so no token traded from a Dispatch sign-in
-// holds it. The
-// one broker token that holds approve is the approve capability's, which the broker mints and
-// holds itself for a person's own sign-in (oauth.Provider.grantApprove), and which no Dispatch
-// sign-in is traded for.
+// holds it. The one broker token that holds approve is the approve capability's, which the
+// broker mints and holds itself for a person's own sign-in (oauth.Provider.grantApprove), and
+// which no Dispatch sign-in is traded for.
 //
 // It is contracts.DispatchSignInScopes, generated from DISPATCH_SIGN_IN_SCOPES in
 // packages/contracts, so the broker that takes a sign-in's scopes and the clients and page that

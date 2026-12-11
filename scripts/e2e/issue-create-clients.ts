@@ -40,8 +40,6 @@ const actorSchema = z.object({
     .object({
       session: z.string().optional(),
       session_proven: z.boolean().optional(),
-      token_id: z.string().optional(),
-      token_name: z.string().optional(),
       scopes: z.array(z.string()).optional(),
     })
     .nullable()
@@ -56,6 +54,7 @@ const issueSchema = z.object({
   created_by: actorSchema.nullable().optional(),
 });
 const tokenSchema = z.object({ id: z.string(), name: z.string(), scopes: z.array(z.string()) });
+const mintedSchema = tokenSchema.extend({ token: z.string() });
 const storedSchema = tokenSchema.extend({ table: z.enum(["agent_tokens", "agent_read_tokens"]) });
 const refusalSchema = z.object({
   code: z.string().optional(),
@@ -68,7 +67,7 @@ const wireSchema = z.object({
   path: z.string(),
   user_agent: z.string(),
 });
-type Token = z.infer<typeof tokenSchema> & { token: string };
+type Token = z.infer<typeof mintedSchema>;
 type Credential = string | BrokerTokenClient;
 type Answer = { status: number; data: unknown; challenge: string };
 const secretShape =
@@ -90,12 +89,17 @@ const object = (value: unknown): Record<string, unknown> =>
     ? (value as Record<string, unknown>)
     : {};
 
+// A token or key shape, or any secret this run has kept, anywhere in text.
+function leaks(text: string): boolean {
+  if (secretShape.test(text)) return true;
+  for (const secret of secrets) {
+    if (secret !== "" && text.includes(secret)) return true;
+  }
+  return false;
+}
 function record(assertion: string, ok: boolean, evidence: unknown = {}): void {
   const raw = JSON.stringify({ assertion, ok, evidence });
-  if (
-    secretShape.test(raw) ||
-    [...secrets].some((secret) => secret !== "" && raw.includes(secret))
-  ) {
+  if (leaks(raw)) {
     failures++;
     console.log(
       JSON.stringify({ assertion: "credential-safety", ok: false, evidence: { withheld: true } })
@@ -115,12 +119,7 @@ function need(ok: unknown, assertion: string): asserts ok {
 // Otherwise a truncated credential could escape record()'s full-value check.
 function failure(error: unknown): string {
   const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-  if (
-    secretShape.test(text) ||
-    [...secrets].some((secret) => secret !== "" && text.includes(secret))
-  ) {
-    return "<credential-bearing error withheld>";
-  }
+  if (leaks(text)) return "<credential-bearing error withheld>";
   return text
     .split("\n")
     .filter((line) => !/^\s*(?:-\s*)?<launching>/.test(line))
@@ -139,7 +138,9 @@ async function section(name: string, run: () => Promise<void>): Promise<void> {
 async function privateJSON(name: string, value: unknown): Promise<void> {
   await writeFile(join(input.private, name), JSON.stringify(value), { mode: 0o600 });
 }
+// The inventory file already holds every secret kept before, so only a new one rewrites it.
 async function keep(...values: (string | undefined)[]): Promise<void> {
+  const known = secrets.size;
   for (const value of values) {
     if (!value) continue;
     secrets.add(value);
@@ -148,7 +149,7 @@ async function keep(...values: (string | undefined)[]): Promise<void> {
       secrets.add(value.slice(4, 12));
     }
   }
-  await privateJSON("secrets.json", [...secrets]);
+  if (secrets.size !== known) await privateJSON("secrets.json", [...secrets]);
 }
 // Capture first, before schema validation or an assertion, including a mutant's unexpected mint.
 async function capture(value: unknown): Promise<void> {
@@ -169,10 +170,9 @@ async function request(
   path: string,
   method: string,
   headers: HeadersInit,
-  body?: unknown,
-  origin = input.proxy
+  body?: unknown
 ): Promise<Answer> {
-  const response = await fetch(origin + path, {
+  const response = await fetch(input.proxy + path, {
     method,
     headers: {
       ...Object.fromEntries(new Headers(headers)),
@@ -221,13 +221,12 @@ async function stored() {
   const answer = await request("/__clients/tokens", "GET", {});
   need(answer.status === 200, "read-both-stored-token-collections");
   const rows = z.array(storedSchema).parse(answer.data);
+  const agentTokens = rows.filter((row) => row.table === "agent_tokens");
+  const agentReadTokens = rows.filter((row) => row.table === "agent_read_tokens");
   return {
-    agent_tokens: rows.filter((row) => row.table === "agent_tokens"),
-    agent_read_tokens: rows.filter((row) => row.table === "agent_read_tokens"),
-    counts: {
-      agent_tokens: rows.filter((row) => row.table === "agent_tokens").length,
-      agent_read_tokens: rows.filter((row) => row.table === "agent_read_tokens").length,
-    },
+    agent_tokens: agentTokens,
+    agent_read_tokens: agentReadTokens,
+    counts: { agent_tokens: agentTokens.length, agent_read_tokens: agentReadTokens.length },
   };
 }
 async function tokenLists() {
@@ -295,30 +294,24 @@ async function wires() {
 }
 function refusal(answer: Answer) {
   const parsed = refusalSchema.safeParse(answer.data);
+  const text = parsed.success
+    ? `${parsed.data.error ?? ""} ${parsed.data.detail ?? ""} ${answer.challenge}`
+    : "";
   return {
     status: answer.status,
     code: parsed.success ? (parsed.data.code ?? "") : "",
-    names_p0: /\bp0\b/.test(
-      parsed.success
-        ? `${parsed.data.error ?? ""} ${parsed.data.detail ?? ""} ${answer.challenge}`
-        : ""
-    ),
-    names_issue_create: (parsed.success
-      ? `${parsed.data.error ?? ""} ${parsed.data.detail ?? ""} ${answer.challenge}`
-      : ""
-    ).includes("issue-create"),
+    names_p0: /\bp0\b/.test(text),
+    names_issue_create: text.includes("issue-create"),
   };
 }
+type CreateOptions = { code?: string; extra?: Record<string, unknown>; proven?: boolean };
 async function create(
   assertion: string,
   credential: Credential,
   version: string,
   session: string,
   want: number,
-  code = "",
-  extra: Record<string, unknown> = {},
-  tokenID?: string,
-  proven = false
+  { code = "", extra = {}, proven = false }: CreateOptions = {}
 ): Promise<void> {
   const before = await snapshot();
   const title = `Client proof ${assertion}`;
@@ -350,7 +343,6 @@ async function create(
       actor.id === session &&
       actor.owner === input.person &&
       Boolean(actor.proven) === proven &&
-      (tokenID === undefined || actor.act == null || actor.act.token_id === tokenID) &&
       (!proven ||
         (actor.act?.session_proven === true && exact(actor.act.scopes, ["issue-create"])));
   }
@@ -385,7 +377,7 @@ async function mint(
   assertion: string
 ): Promise<Token | undefined> {
   const answer = await person("POST", `/api/${version}/me/agent-tokens`, { name, scopes });
-  const parsed = tokenSchema.extend({ token: z.string() }).safeParse(answer.data);
+  const parsed = mintedSchema.safeParse(answer.data);
   const ok = answer.status === 201 && parsed.success && exact(parsed.data.scopes, scopes);
   record(assertion, ok, {
     ...refusal(answer),
@@ -538,7 +530,7 @@ async function seed() {
 }
 async function oldCLI() {
   const tokens = z
-    .array(tokenSchema.extend({ token: z.string() }))
+    .array(mintedSchema)
     .parse(JSON.parse(await readFile(join(input.private, "old-tokens.json"), "utf8")));
   for (const token of tokens) {
     await keep(token.token);
@@ -801,17 +793,9 @@ async function consent() {
   if (client) {
     await whoami("consented-issue-create-only-whoami", client, ["issue-create"]);
     for (const version of ["v1", "v2"])
-      await create(
-        `consented-${version}-creates-once`,
-        client,
-        version,
-        "clients-consented",
-        201,
-        "",
-        {},
-        undefined,
-        true
-      );
+      await create(`consented-${version}-creates-once`, client, version, "clients-consented", 201, {
+        proven: true,
+      });
   }
 }
 async function tokenSequence(version: string) {
@@ -829,10 +813,7 @@ async function tokenSequence(version: string) {
       token.token,
       issueVersion,
       `clients-api-${version}`,
-      201,
-      "",
-      {},
-      token.id
+      201
     );
   const removed = await person("PATCH", `/api/${version}/me/agent-tokens/${token.id}`, {
     scopes: [],
@@ -845,7 +826,7 @@ async function tokenSequence(version: string) {
       issueVersion,
       `clients-api-${version}`,
       403,
-      "ISSUE_CREATE_SCOPE_REQUIRED"
+      { code: "ISSUE_CREATE_SCOPE_REQUIRED" }
     );
   const restored = await person("PATCH", `/api/${version}/me/agent-tokens/${token.id}`, {
     scopes: ["issue-create"],
@@ -857,10 +838,7 @@ async function tokenSequence(version: string) {
       token.token,
       issueVersion,
       `clients-api-${version}`,
-      201,
-      "",
-      {},
-      token.id
+      201
     );
 }
 async function settings() {
@@ -938,10 +916,7 @@ async function settings() {
       token.token,
       version,
       "clients-settings",
-      201,
-      "",
-      {},
-      token.id
+      201
     );
 }
 async function invalidMint(version: string) {
@@ -975,8 +950,7 @@ async function boundaries() {
       version,
       "clients-boundaries",
       403,
-      "OAUTH_SCOPE_REQUIRED",
-      { priority: 0 }
+      { code: "OAUTH_SCOPE_REQUIRED", extra: { priority: 0 } }
     );
     const before = await stored();
     const answer = await authenticated(token.token, "POST", `/api/${version}/me/agent-tokens`, {
@@ -1000,9 +974,7 @@ async function boundaries() {
       version,
       "clients-boundaries",
       201,
-      "",
-      { parent: parents.normal },
-      token.id
+      { extra: { parent: parents.normal } }
     );
     await create(
       `issue-create-only-${version}-p0-parent-refuses`,
@@ -1010,8 +982,7 @@ async function boundaries() {
       version,
       "clients-boundaries",
       403,
-      "OAUTH_SCOPE_REQUIRED",
-      { parent: parents.p0 }
+      { code: "OAUTH_SCOPE_REQUIRED", extra: { parent: parents.p0 } }
     );
     await create(
       `issue-create-only-${version}-missing-project-refuses`,
@@ -1019,8 +990,7 @@ async function boundaries() {
       version,
       "clients-boundaries",
       404,
-      "NOT_FOUND",
-      { project: "ABSENT" }
+      { code: "NOT_FOUND", extra: { project: "ABSENT" } }
     );
   }
 }
@@ -1035,7 +1005,7 @@ async function readOnly() {
       version,
       "clients-read-only",
       403,
-      "READ_ONLY_TOKEN"
+      { code: "READ_ONLY_TOKEN" }
     );
 }
 

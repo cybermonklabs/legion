@@ -415,13 +415,13 @@ function renderMintForm(listed: AgentToken[] = []): () => void {
 type WhoamiAnswer = { readonly scopes: readonly string[] } | "failed";
 
 /** A browser whoami answer naming person, approve, p0 and issue-create. */
-const NAMES_P0: WhoamiAnswer = { scopes: ["person", "approve", "p0", "issue-create"] };
+const NAMES_ALL_OPT_IN: WhoamiAnswer = { scopes: ["person", "approve", "p0", "issue-create"] };
 
 /** A browser whoami answer naming person, approve and p0, but no issue-create. */
 const NAMES_NO_ISSUE_CREATE: WhoamiAnswer = { scopes: ["person", "approve", "p0"] };
 
 /** The same person, as a build before p0 answers one: the two scopes it knew. */
-const NAMES_NO_P0: WhoamiAnswer = { scopes: ["person", "approve"] };
+const NAMES_NO_OPT_IN: WhoamiAnswer = { scopes: ["person", "approve"] };
 
 /**
  * Answers the row's `GET /api/v1/whoami` with `answer` at the test network layer, and counts the
@@ -572,11 +572,11 @@ for (const row of STATE_TABLE) {
   const result = row.result.length === 0 ? "nothing" : row.result.join(" and ");
   test(`the mint form ${row.state}: ${event} leaves ${result} on`, async () => {
     const user = userEvent.setup();
-    answerWhoami(NAMES_P0);
+    answerWhoami(NAMES_ALL_OPT_IN);
     const restore = renderMintForm();
     try {
       await drawnSetP0Box("new token");
-      await screen.findByRole("checkbox", { name: "Create issues (new token)" });
+      await drawnIssueCreateBox("new token");
       for (const scope of SETUP[row.holds.join(",")] ?? []) {
         await user.click(box(LABELS[scope], "new token"));
       }
@@ -753,7 +753,7 @@ async function pressNewToken(user: UserEvent, label: string): Promise<void> {
 }
 
 test("once whoami names p0, the mint form draws Set P0, clear, with the line saying what it allows", async () => {
-  answerWhoami(NAMES_P0);
+  answerWhoami(NAMES_ALL_OPT_IN);
   const restore = renderMintForm();
 
   try {
@@ -770,7 +770,7 @@ test("once whoami names p0, the mint form draws Set P0, clear, with the line say
 
 test("while whoami has not answered, the mint form draws no Set P0 and mints person and approve; once it names p0, the box is drawn, clear", async () => {
   const user = userEvent.setup();
-  const whoami = answerWhoami(NAMES_P0, { held: true });
+  const whoami = answerWhoami(NAMES_ALL_OPT_IN, { held: true });
   const createAgentToken = answerMints();
   const restore = renderMintForm();
 
@@ -800,7 +800,7 @@ test("while whoami has not answered, the mint form draws no Set P0 and mints per
 // says nothing of it. Neither draws the box anywhere, and the form mints as it did before p0. The
 // read is asserted to have been made, since a section that never asked would draw no box either.
 for (const [state, answer] of [
-  ["was answered by a build before p0", NAMES_NO_P0],
+  ["was answered by a build before p0", NAMES_NO_OPT_IN],
   ["failed", "failed"],
 ] as const) {
   test(`a whoami that ${state} draws no Set P0 on the mint form or on a token's row, and the form still mints person and approve with nothing else on the page broken`, async () => {
@@ -841,7 +841,7 @@ for (const [state, answer] of [
 
 test("with whoami naming p0, ticking Set P0 and pressing New token sends person, approve and p0", async () => {
   const user = userEvent.setup();
-  answerWhoami(NAMES_P0);
+  answerWhoami(NAMES_ALL_OPT_IN);
   const createAgentToken = answerMints();
   const restore = renderMintForm();
 
@@ -866,7 +866,7 @@ test("with whoami naming p0, ticking Set P0 and pressing New token sends person,
 // change sends the whole set, since the PATCH replaces it.
 test("with whoami naming p0, a writing token's row shows Set P0 as the token holds it, and ticking it sends the token's whole set with p0", async () => {
   const user = userEvent.setup();
-  answerWhoami(NAMES_P0);
+  answerWhoami(NAMES_ALL_OPT_IN);
   const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(
     async (id: string, scopes: WritingTokenScope[]) => ({ ...token, id, scopes })
   );
@@ -899,8 +899,8 @@ test("with whoami naming p0, a writing token's row shows Set P0 as the token hol
 // that row keeps p0 all the same: the change sends the token's whole set, and that set keeps each
 // word the token holds that the row does not draw, so no change drops p0 in silence.
 for (const [state, answer, held] of [
-  ["has not answered", NAMES_P0, true],
-  ["was answered by a build before p0", NAMES_NO_P0, false],
+  ["has not answered", NAMES_ALL_OPT_IN, true],
+  ["was answered by a build before p0", NAMES_NO_OPT_IN, false],
   ["failed", "failed", false],
 ] as const) {
   test(`while whoami ${state}, the row of a token holding p0 draws no Set P0, and clearing Approve sends person and p0`, async () => {
@@ -940,7 +940,7 @@ for (const [state, answer, held] of [
 // A read-only token's scopes never change, so its row offers no Set P0 either, while the row of a
 // token that writes beside it does.
 test("with whoami naming p0, a read-only token's row offers no Set P0 box", async () => {
-  answerWhoami(NAMES_P0);
+  answerWhoami(NAMES_ALL_OPT_IN);
   const reader: AgentToken = {
     ...token,
     id: "33333333-3333-3333-3333-333333333333",
@@ -964,7 +964,7 @@ test("with whoami naming p0, a read-only token's row offers no Set P0 box", asyn
 
 test("with whoami naming p0, the mint form after a mint with Set P0 ticked is back at person and approve, with Set P0 clear", async () => {
   const user = userEvent.setup();
-  answerWhoami(NAMES_P0);
+  answerWhoami(NAMES_ALL_OPT_IN);
   const createAgentToken = answerMints();
   const restore = renderMintForm();
 
@@ -1004,7 +1004,7 @@ for (const row of [
 ] as const) {
   test(`the mint form grants issue-create ${row.name} only when ticked, then resets to the unchanged defaults`, async () => {
     const user = userEvent.setup();
-    answerWhoami(NAMES_P0);
+    answerWhoami(NAMES_ALL_OPT_IN);
     const createAgentToken = answerMints();
     const restore = renderMintForm();
 
@@ -1032,7 +1032,7 @@ for (const row of [
 
 test("a token row removes and restores issue-create by sending the whole set on each checkbox change", async () => {
   const user = userEvent.setup();
-  answerWhoami(NAMES_P0);
+  answerWhoami(NAMES_ALL_OPT_IN);
   const creator: AgentToken = { ...token, scopes: ["person", "approve", "issue-create"] };
   const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(
     async (id: string, scopes: WritingTokenScope[]) => ({ ...creator, id, scopes })
@@ -1070,9 +1070,9 @@ test("a token row removes and restores issue-create by sending the whole set on 
 });
 
 for (const [state, answer, held] of [
-  ["has not answered", NAMES_P0, true],
+  ["has not answered", NAMES_ALL_OPT_IN, true],
   ["names p0 but no issue-create", NAMES_NO_ISSUE_CREATE, false],
-  ["names neither opt-in scope", NAMES_NO_P0, false],
+  ["names neither opt-in scope", NAMES_NO_OPT_IN, false],
   ["failed", "failed", false],
 ] as const) {
   test(`while whoami ${state}, Settings hides Create issues and preserves held issue-create when Approve changes`, async () => {
@@ -1130,7 +1130,7 @@ for (const [state, answer, held] of [
 }
 
 test("a read-only token's row never offers Create issues even when whoami names it", async () => {
-  answerWhoami(NAMES_P0);
+  answerWhoami(NAMES_ALL_OPT_IN);
   const reader: AgentToken = { ...token, name: "reader", scopes: ["read", "person"] };
   const restore = renderMintForm([reader]);
 
