@@ -162,16 +162,16 @@ func startSmokeStack(t *testing.T) (*tcnats.NATSContainer, string) {
 	image := os.Getenv("ENVOY_SMOKE_IMAGE")
 	if image == "" {
 		t.Fatalf("%s", "ENVOY_SMOKE_IMAGE is unset, and this test never builds the image itself.\n"+
-			"From the repository root:\n" +
-			"  img=$(docker buildx build --load -q " +
-			"--build-arg DISPATCH_BUILD=\"$(git rev-parse HEAD)\" " +
-			"--build-arg SOURCE_DATE_EPOCH=\"$(git log -1 --format=%ct HEAD)\" " +
-			"-f packages/envoy/docker/Dockerfile .)\n" +
-			"then, in packages/envoy:\n" +
-			"  ENVOY_SMOKE_IMAGE=$img go test -tags smoke -v ./internal/smoke/\n" +
-			"`-q` prints the image id, and go's test cache keys on the value of this variable, " +
-			"so rebuilding re-runs the test. A fixed tag would replay a cached PASS against an " +
-			"image that had since changed. In CI the build is a step of its own; see the " +
+			"From the repository root:\n"+
+			"  img=$(docker buildx build --load -q "+
+			"--build-arg DISPATCH_BUILD=\"$(git rev-parse HEAD)\" "+
+			"--build-arg SOURCE_DATE_EPOCH=\"$(git log -1 --format=%ct HEAD)\" "+
+			"-f packages/envoy/docker/Dockerfile .)\n"+
+			"then, in packages/envoy:\n"+
+			"  ENVOY_SMOKE_IMAGE=$img go test -tags smoke -v ./internal/smoke/\n"+
+			"`-q` prints the image id, and go's test cache keys on the value of this variable, "+
+			"so rebuilding re-runs the test. A fixed tag would replay a cached PASS against an "+
+			"image that had since changed. In CI the build is a step of its own; see the "+
 			"envoy-smoke job's steps in .github/workflows/ci-job-envoy-smoke.yaml.")
 	}
 
