@@ -79,7 +79,8 @@ fi
 initdb --pgdata=/tmp/data --username=postgres --auth=trust --encoding=UTF8 --no-sync >/dev/null
 exec postgres -D /tmp/data -c listen_addresses= -c unix_socket_directories=/server -c fsync=off -c full_page_writes=off \
 	-c log_destination=jsonlog -c logging_collector=on -c log_directory=/server/log -c log_filename=server.log \
-	-c log_rotation_age=0 -c log_rotation_size=0 -c log_min_duration_statement=0 -c log_min_error_statement=error`
+	-c log_rotation_age=0 -c log_rotation_size=0 -c log_min_duration_statement=0 -c log_min_error_statement=error \
+	-c pg_textsearch.compress_segments=off`
 
 // poolSet4 is the PgBouncer entry of the pooled run's pool of four (poolOfFour), with four server
 // connections, which reaches the database of its name, one of its own. Each slot's two entries are
