@@ -7,14 +7,14 @@
  * letter outside the run a reference too where the run needs one, it reads back as the mark.
  *
  * `tests/fixtures/inline-unicode-boundaries.json` is the inventory: each mark, each of the three
- * characters, at the marked words' start, end or both, beside letters (`Alpha`, `Omega`) or at the
- * paragraph's edges. The row holds it to the rule that prescribes it, reads each fixture's seed -
- * every character a numeric character reference - with the engine, which must read it as the
- * fixture, and then holds the headless writer's Markdown of each fixture to the same reading. Go's
- * `TestRenderInlineUnicodeBoundaryFixtures` (`pmdoc/render_readback_test.go`) reads the same
- * inventory and reads this writer's Markdown, the live editor's and Go's own with Go's reader and
- * the engine's; `packages/dispatch/e2e/inline-writer-boundaries.e2e.ts` drives the live editor
- * and a priority's save in a browser over it.
+ * characters, at the marked words' start, end or both, or alone as the marked text, beside letters
+ * (`Alpha`, `Omega`) or at the paragraph's edges. The row holds it to the rule that prescribes it,
+ * reads each fixture's seed - every character a numeric character reference - with the engine,
+ * which must read it as the fixture, and then holds the headless writer's Markdown of each fixture
+ * to the same reading. Go's `TestRenderInlineUnicodeBoundaryFixtures` (`pmdoc/render_readback_test.go`)
+ * reads the same inventory and reads this writer's Markdown, the live editor's and Go's own with
+ * Go's reader and the engine's; `packages/dispatch/e2e/inline-writer-boundaries.e2e.ts` drives the
+ * live editor and a priority's save in a browser over it.
  */
 
 import { beforeAll, expect, test } from "bun:test";
@@ -25,7 +25,7 @@ import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headle
 import { serverBlockSchema } from "./block-schema-fixture";
 
 type MarkName = "strong" | "emphasis" | "strikethrough";
-type Edge = "leading" | "trailing" | "both";
+type Edge = "leading" | "trailing" | "both" | "only";
 type Context = "adjacent-letters" | "paragraph-edges";
 
 interface Fixture {
@@ -61,7 +61,13 @@ const MARKS: Record<
   strikethrough: { mark: { type: "strike_through" }, leftWord: "del", delimiter: "~~" },
 };
 const CHARACTERS = [0xa0, 0x3000, 0xfeff];
-const EDGES: readonly Edge[] = ["leading", "trailing", "both"];
+/** The marked text of each edge, from the character and the mark's word. */
+const MARKED: Record<Edge, (space: string, leftWord: string) => string> = {
+  leading: (space) => `${space}text`,
+  trailing: (space, leftWord) => `${leftWord}${space}`,
+  both: (space) => `${space}text${space}`,
+  only: (space) => space,
+};
 /** The plain text before and after the marked words. */
 const CONTEXTS: Record<Context, readonly [string, string]> = {
   "adjacent-letters": ["Alpha", "Omega"],
@@ -81,14 +87,9 @@ function prescribed(): Fixture[] {
     for (const point of CHARACTERS) {
       const space = String.fromCodePoint(point);
       const character = `U+${point.toString(16).toUpperCase().padStart(4, "0")}`;
-      for (const edge of EDGES) {
+      for (const edge of Object.keys(MARKED) as Edge[]) {
         for (const context of Object.keys(CONTEXTS) as Context[]) {
-          const marked =
-            edge === "leading"
-              ? `${space}text`
-              : edge === "trailing"
-                ? `${leftWord}${space}`
-                : `${space}text${space}`;
+          const marked = MARKED[edge](space, leftWord);
           const [before, after] = CONTEXTS[context];
           const content: DocumentJSON[] = [];
           if (before) content.push({ type: "text", text: before });
