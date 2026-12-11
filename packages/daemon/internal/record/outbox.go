@@ -29,11 +29,10 @@ import (
 // OutboxKind names one durable side effect.
 type OutboxKind string
 
-// The kinds the outbox's rows carry. The store holds each in the table outbox_kinds, which the
-// outbox's foreign key refers to, so a row of a kind the table does not hold is refused (store
-// migration 20261203030347_outbox_kinds). A new kind's payload type and that type's OutboxKind
-// method go in a file of their own, record/outbox_<kind>.go, rather than after the last type of
-// this file, and its migration inserts its one row into outbox_kinds and rewrites no list. Its
+// The kinds the outbox's rows carry. These constants are the one list of them: the store holds no
+// list of kinds and takes a row of any kind (store migration 20261207062440_drop_outbox_kinds), so a
+// new kind needs no migration. A new kind's payload type and that type's OutboxKind method go in a
+// file of their own, record/outbox_<kind>.go, rather than after the last type of this file. Its
 // constant, its lane's line in laneKinds and its decode case still join the lists in this file.
 const (
 	OutboxKindDispatchStatus   OutboxKind = "dispatch_status"

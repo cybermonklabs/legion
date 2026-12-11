@@ -104,7 +104,6 @@ exports_files(
         "src/content/docs/legion/running-legion.md",
         "src/content/docs/legion/troubleshooting.md",
         "src/content/docs/legion/using-legion.md",
-        "src/content/docs/legion/walkthrough.md",
     ],
     visibility = [
         "//packages/daemon/internal/textcheck:__pkg__",
