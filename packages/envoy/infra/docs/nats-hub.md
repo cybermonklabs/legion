@@ -2262,7 +2262,36 @@ kubectl -n envoy port-forward pod/envoy-nats-0 4222:4222
 ```
 
 **The provisioning step's apply and check.**
-Pulumi runs the hub's provisioning Job once and does not run it again while its inputs stay the same, so a recovery runs `envoy-infra topology apply` and then `envoy-infra topology check` as one-off Jobs copied from the rendered provisioning Job.
+Pulumi runs the hub's provisioning Job once and does not run it again while its inputs stay the same.
+Before the auth service's cut, `BROKER_NATS_STREAMS_OPERATOR_MADE=false` and all three cutover settings are off.
+`envoy-infra topology apply` then creates and updates both declared stores and declared consumers outside a writer hold.
+After the cut (`BROKER_NATS_STREAMS_OPERATOR_MADE=true`), `natsgrant.Topology()` keeps only its declared reads and consumer calls.
+It permits no stream create or update.
+Run post-cut stream provisioning in a separate `streams-update` writer hold.
+Use the released topology table and the provisioning Job's `--session-max-age` and other topology settings for both stream commands.
+Keep these settings and the hold flags unchanged between `streams lower` and `streams update`.
+
+1. When lowering byte or message-count limits, run `envoy-infra streams lower --reason "<reason>" <the hold's flags>`.
+   The new limits must fit stored data and the hold's barrier reserve.
+   Never lower age.
+   This command starts a `streams-update` hold and prints its id.
+
+2. After a lower, run `envoy-infra streams update --hold <provisioning hold id> --reason "<reason>" <the hold's flags>`.
+   When only creating stores or raising limits, omit the lower.
+   Instead, run `envoy-infra streams update --reason "<reason>" <the hold's flags>` without `--hold` to start its own `streams-update` hold.
+   Record the printed hold id.
+
+3. End the provisioning hold with `envoy-infra hold release --hold <provisioning hold id> --reason "<reason>" <the hold's flags>`.
+
+A `store-recovery` hold admits neither `streams lower` nor `streams update`.
+End that recovery hold first with `envoy-infra hold release --hold <recovery hold id> --reason "<reason>" <the hold's flags>`.
+For store and region restores, keep every serving process stopped between and during both holds.
+Keep `servingHold` set and each VM and edge listener stopped by its supervisor.
+
+Only after the provisioning hold ends, run the one-off `topology apply` Job to create or update declared consumers in fixed mode.
+In fresh mode, Dispatch creates its own durable after that hold ends and before the check.
+Then run the one-off `topology check` Job.
+Copy both Jobs from the rendered provisioning Job, as the script below does.
 `envoy-operator@` creates them in `envoy` after the writer hold has ended, and they run as the topology service, since the hold refuses every client but the operator:
 
 ```sh
@@ -2288,7 +2317,9 @@ kubectl -n envoy logs "job/topology-check-$lower"
 
 The four labels come off the pod template too, since the API server would validate a kept one against the new Job's own uid and name.
 The copy keeps the image, the ServiceAccount and every other argument, `--session-max-age` among them.
-The apply prints one line for each change, `made stream <name>`, `made consumer <durable> on stream <name>` or `stream <name>: set <field> from <old> to <new>`, and the check prints nothing and exits 0 when the hub holds the table.
+The apply prints one line for each consumer change, `made consumer <durable> on stream <name>`.
+Before the cut, it also reports stream changes: `made stream <name>` or `stream <name>: set <field> from <old> to <new>`.
+The check prints nothing and exits 0 when the hub holds the table.
 A rerun with the same recovery id meets `AlreadyExists`: read that Job's log instead.
 
 **The holder-generation advance.**
@@ -2367,7 +2398,23 @@ New writes after a lossy recovery take the lost sequence numbers again, so a res
 6. Take the holder-generation advance with the recovery id, and record `show` before and after.
 7. End the hold: `envoy-infra hold release --hold <hold id> --reason "quorum recovered"`.
    The serving processes reconnect.
-8. Run the provisioning step's apply and then its check, which here only confirm the table, since no store is missing.
+
+8. After the cut, run the provisioning step's `envoy-infra topology check` Job to confirm the table.
+   No store is missing.
+   If any stream setting differs, complete a separate `streams-update` hold before that check:
+
+   a. Run `envoy-infra streams lower` if lowering byte or message-count limits that fit stored data and the barrier reserve.
+      Never lower age.
+
+   b. After a lower, run `envoy-infra streams update --hold <provisioning hold id>`.
+      Without a lower, run `envoy-infra streams update` to start its own hold.
+
+   c. Run `envoy-infra hold release --hold <provisioning hold id>`.
+
+   Use the provisioning step's `--reason`, hold flags and topology settings, including `--session-max-age`.
+   Then run the `topology check` Job.
+   Before the cut (`streamsOperatorMade` false), run the provisioning step's `topology apply` and then `topology check` outside a hold.
+
 9. Start the role service: clear `servingHold` in its program and apply it.
 
 The recovery loses at most 5 minutes of acknowledged messages, the stream accepts writes again within 1 hour of the fault, and every recipient whose resume names the old stream id is answered `gap: true`.
@@ -2398,9 +2445,31 @@ When every server's store is lost, the stores marked for backup come back from t
    Keep serving stopped and restart the store-loss procedure from empty targets; do not continue from the next archive.
 7. Take the holder-generation advance with the recovery id, and record `show` before and after.
 8. End the hold: `envoy-infra hold release --hold <hold id> --reason "the store is restored"`.
-9. Run the provisioning step's apply and then its check, which make each declared store no backup holds and each declared consumer still missing, and move the restored settings toward the table.
-10. Start fresh processes: clear `servingHold` in each program and apply it, and start each VM and edge listener by its supervisor.
+
+9. Keep every serving process stopped after ending the `store-recovery` hold in step 8.
+   Keep `servingHold` set and each VM and edge listener stopped by its supervisor.
+   After the cut, use a separate `streams-update` hold to create every declared store absent from the backups and align restored settings:
+
+   a. Run `envoy-infra streams lower` if lowering byte or message-count limits that fit stored data and the barrier reserve.
+      Never lower age.
+
+   b. After a lower, run `envoy-infra streams update --hold <provisioning hold id>`.
+      Without a lower, run `envoy-infra streams update` to start its own hold.
+      The update creates missing stores and raises or aligns restored stream settings to the table.
+
+   c. Run `envoy-infra hold release --hold <provisioning hold id>`.
+
+   Use the provisioning step's `--reason`, hold flags and topology settings, including `--session-max-age`.
+   Keep serving processes stopped between and during both holds.
+   Only after the provisioning hold ends, run the fixed-mode consumer `topology apply` Job, or Dispatch's fresh-mode create.
+   Then run the `topology check` Job.
+   Before the cut (`streamsOperatorMade` false), `topology apply` then `topology check` provision both stores and consumers outside a hold.
+
+10. Only after `topology check` passes, start fresh processes.
+    Clear `servingHold` in each program and apply it.
+    Start each VM and edge listener by its supervisor.
     The recovery is complete once each fresh process has a new process identity and has logged its first full read of each bucket it watches.
+
 11. Resume the backup: clear `storeBackupSuspend` and apply `envoy-cluster`; the next backup runs on the restored hub.
 
 The selected run's earliest cutoff must be at most one hour before the stated fault, and the hub must serve again within two hours of the fault.
@@ -2418,10 +2487,34 @@ The order is fixed: the provisioning step makes every declared store, and a rest
 3. Once the three servers have formed, remove `startGateBootstrapRelease` and apply, then set the writer hold's recovery mode, `envoy-infra hold set --recovery <recovery id> --reason "the region is lost" <the hold's flags>`, which takes a formed hub whose protected streams are all absent.
 4. Through the port-forward to the new hub, restore one complete run from the copy outside the lost region, as step 6 of [The loss of the store](#the-loss-of-the-store) runs `envoy-infra store restore`.
 5. Take the holder-generation advance with the recovery id, and record `show` before and after.
-6. End the hold, clear `topologyJobHold` and apply: the apply runs the provisioning Job's `topology apply`.
-   Then run the provisioning step's check as its own step; together they make each store and declared consumer still missing, `dispatch-ci-revisions` and intake's durables among them, and move the restored settings toward the table.
-7. Once the apply and the check have passed, clear `servingHold` in each program and apply it, which starts a fresh pod of each serving Deployment, and start each VM and edge listener by its supervisor.
+
+6. End the `store-recovery` hold: `envoy-infra hold release --hold <recovery hold id> --reason "the region is restored" <the hold's flags>`.
+   Keep `servingHold` and `topologyJobHold` set, and keep each VM and edge listener stopped.
+   After the cut, provision streams in a separate `streams-update` hold:
+
+   a. Run `envoy-infra streams lower` if lowering byte or message-count limits that fit stored data and the barrier reserve.
+      Never lower age.
+
+   b. After a lower, run `envoy-infra streams update --hold <provisioning hold id>`.
+      Without a lower, run `envoy-infra streams update` to start its own hold.
+      The update creates every declared store absent from the backups and raises or aligns restored stream settings to the table.
+
+   c. Run `envoy-infra hold release --hold <provisioning hold id>`.
+
+   Use the provisioning step's `--reason`, hold flags and topology settings, including `--session-max-age`.
+   Keep serving processes stopped between and during both holds.
+   Before the cut (`streamsOperatorMade` false), omit the separate provisioning hold.
+   Only after all writer holds have ended, clear `topologyJobHold` and apply `envoy-cluster`.
+   Before the cut, the provisioning Job's `topology apply` creates and updates both stores and consumers outside a hold.
+   After the cut, that Job creates or updates fixed-mode consumers, including `dispatch-ci-revisions` and intake's durables.
+   In fresh mode, Dispatch creates its own durable instead.
+   Then run the provisioning step's `topology check` Job.
+
+7. Only after `topology check` passes, clear `servingHold` in each program and apply it.
+   This starts a fresh pod of each serving Deployment.
+   Start each VM and edge listener by its supervisor.
    The recovery is complete once each fresh process has a new process identity and has logged its first full read of each bucket it watches.
+
 8. Only then clear `storeBackupSuspend`, so the next backup runs on the restored hub.
 
 The recovery loses at most 1 hour of acknowledged messages and the hub serves again within 2 hours of the fault, with every recipient whose resume names a stream id from before the restore answered `gap: true`.
@@ -2433,9 +2526,22 @@ A full bucket refuses a delete too.
 Free room by raising the store's byte limit:
 
 1. Raise the row's byte limit in the topology table (`packages/envoy/topology/rows_<owner>.go`) and the table's `topology.Version`, in one change, with the row's source naming why.
-2. Read the file store each hub member then needs, `envoy-infra topology list --json`'s `fileStore`, and raise the hub's file store first where it is below it.
-3. Release the change, and run `envoy-infra topology apply` with that release, as the provisioning Job runs it.
-   It prints `stream <name>: set max_bytes from <old> to <new>` for the raised store.
+
+2. Read the file store each hub member then needs, `envoy-infra topology list --json`'s `fileStore`.
+   Raise `maxFileStoreGb` and `diskSizeGb` first where needed to fit it.
+
+3. Release the change.
+   After the cut, `topology apply` cannot raise a stream's byte limit.
+   Run `envoy-infra streams update --reason "raise the store byte limit" <the hold's flags>` with that release.
+   Use the provisioning Job's `--session-max-age` and other topology settings.
+   The command starts a `streams-update` hold and prints its id.
+   Then run `envoy-infra hold release --hold <provisioning hold id> --reason "the byte limit is raised" <the hold's flags>`.
+   Before the cut (`streamsOperatorMade` false), `envoy-infra topology apply` applies the raise outside a hold instead.
+
 4. Run `envoy-infra topology check`, which prints nothing and exits 0 once the hub holds the table.
 
-`topology apply` never lowers a byte limit below the bytes a store holds, so a raise is the only change that frees room without deleting a message.
+`streams update` never lowers a limit.
+Inside a `streams-update` hold, run `streams lower` before `streams update` to lower byte or message-count limits.
+The lower limits must fit stored data and the hold's barrier reserve.
+`streams lower` never lowers age.
+Raising the byte limit frees room without deleting any message.

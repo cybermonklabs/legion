@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Host-Go race helpers for local runs and cache compilation. CI runs the database-free
-# and writer-hold units through Bazel. The writer-hold unit also runs run_2153_race.sh.
+# and writer-hold units through Bazel. The writer-hold unit also runs run_2151_race.sh.
 #
 #   race-unit.sh run       go test -json -count=1 -race over database-free packages
 #   race-unit.sh compile   go test -c -o /dev/null -race over all non-textcheck packages

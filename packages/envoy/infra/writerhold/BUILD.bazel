@@ -227,18 +227,18 @@ go_test(
     ],
 )
 
-# The same whole-package race tests as writerhold_test and buckets_test, linked to 2.15.3.
-# The linked Bazel targets use 2.15.1. This host-Go run uses a temporary module file only.
+# The same whole-package race tests as writerhold_test and buckets_test, linked to 2.15.1.
+# The linked Bazel targets use 2.15.3. This host-Go run uses a temporary module file only.
 # keep
 step_test(
-    name = "writerhold_buckets_2153_race_test",
+    name = "writerhold_buckets_2151_race_test",
     timeout = "eternal",
     command = [
         "bash",
-        "writerhold/run_2153_race.sh",
+        "writerhold/run_2151_race.sh",
     ],
     data = [
-        "run_2153_race.sh",
+        "run_2151_race.sh",
         "//packages/envoy:tree",
         "//packages/envoy/infra:go.mod",
         "//packages/envoy/infra:go.sum",

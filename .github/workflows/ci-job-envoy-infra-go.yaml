@@ -72,7 +72,7 @@ jobs:
     # like the live tests: each runs under forced-order.sh's -timeout of 10 minutes and is given
     # 15, as the envoy-go-race job's are (at 67ead489fc each took under a minute: run 46781149870,
     # job 143121793458). The writer-hold Bazel unit runs writerhold and buckets under -race on
-    # linked 2.15.1 and on 2.15.3. A separate unconditional step runs external runtime exclusion
+    # linked 2.15.3 and on 2.15.1. A separate unconditional step runs external runtime exclusion
     # on both releases, without bazel-reached selection. Each has a 40-minute test limit.
     # The earlier allowance for the live tests and compile is 32 minutes; the three forced-order
     # steps get 15 each: 32 + 3 x 15 + 2 x 40 = 157.
@@ -105,7 +105,7 @@ jobs:
         //packages/envoy/infra/seed:seed_test
         //packages/envoy/infra/gcp:gcp_test
         //.github/ci/jobs:envoy-infra-go_steps
-      # This second unit runs the hold tests and the 2.15.3 host-Go race run.
+      # This second unit runs the hold tests and the 2.15.1 host-Go race run.
       BAZEL_UNIT_2: envoy-infra-go/writer-hold
       BAZEL_TARGETS_2: >-
         //packages/envoy/infra/writerhold/...
@@ -266,9 +266,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: ../scripts/forced-order.sh -C . ./writerhold/ ./streams/
         working-directory: packages/envoy/infra
-      - name: Forced-order tests of the writer hold on the hooked nats-server v2.15.3
+      - name: Forced-order tests of the writer hold on the hooked nats-server v2.15.1
         if: ${{ !cancelled() }}
-        run: ../scripts/forced-order.sh -C . -server 2.15.3 ./writerhold/ ./streams/
+        run: ../scripts/forced-order.sh -C . -server 2.15.1 ./writerhold/ ./streams/
         working-directory: packages/envoy/infra
       - name: Forced-order tests of the writer hold on the hooked nats-server v2.10.29
         if: ${{ !cancelled() }}
