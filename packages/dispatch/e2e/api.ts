@@ -671,6 +671,12 @@ export function snoozeAsk(id: string, snoozedUntil: string, options: ApiOptions 
   );
 }
 
+/** `DELETE /api/v1/me/asks/{id}/snooze`: ends the caller's own snooze on an Inbox row, as the
+ *  page's Un-snooze does. */
+export function unsnoozeAsk(id: string, options: ApiOptions = {}) {
+  return del("/api/v1/me/asks/{id}/snooze", { params: { id } }, options);
+}
+
 /** The Agents page's rows: every live Envoy session merged with its Dispatch activity. */
 export function listAgents(options: ApiOptions = {}) {
   return get("/api/v1/agents", {}, options);

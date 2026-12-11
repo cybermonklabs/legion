@@ -11,6 +11,8 @@ import {
   shipAsALinearHistory,
 } from "./delivery-seed";
 import { seedDeliveryReconcileGithub } from "./fake-github-helpers";
+import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
+import { onBody } from "./keyboard-issue";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
 import { expect, type Page, type TestInfo, test, type WebSocketRoute } from "./test";
@@ -507,3 +509,219 @@ test("on a phone the delivery page shows a merge without a reload", async ({
     await context.close();
   }
 });
+
+declare global {
+  interface Window {
+    __prLandingLive?: { holding: boolean; held: { data: string; deliver: () => void }[] };
+    __prLandingFocus?: string[];
+  }
+}
+
+const LANDING_FIRST = 7001;
+const LANDING_ROWS = 80;
+
+function landingPR(number: number): string {
+  return `acme/widgets#${number}`;
+}
+
+function shiftMerges(numbers: readonly number[], direction: "-" | "+"): Promise<string> {
+  return sql(
+    `UPDATE delivery_pull_requests
+       SET created_at = created_at ${direction} interval '60 days',
+           merged_at = merged_at ${direction} interval '60 days',
+           updated_at = now()
+     WHERE repo = 'acme/widgets' AND number IN (${numbers.join(", ")})`
+  );
+}
+
+async function holdLandingData(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const gate: { holding: boolean; held: { data: string; deliver: () => void }[] } = {
+      held: [],
+      holding: false,
+    };
+    window.__prLandingLive = gate;
+    const dataFrame = (data: string): boolean => {
+      let frame: unknown;
+      try {
+        frame = JSON.parse(data);
+      } catch {
+        return false;
+      }
+      if (typeof frame !== "object" || frame === null || !("type" in frame)) return false;
+      return frame.type === "delta" || frame.type === "snapshot";
+    };
+    const Native = window.WebSocket;
+    class HeldSocket extends Native {
+      override addEventListener(
+        type: string,
+        listener: EventListenerOrEventListenerObject | null,
+        options?: boolean | AddEventListenerOptions
+      ): void {
+        if (listener === null) return;
+        if (type !== "message" || typeof listener !== "function") {
+          super.addEventListener(type, listener, options);
+          return;
+        }
+        super.addEventListener(
+          type,
+          (event: Event) => {
+            const data: unknown = event instanceof MessageEvent ? event.data : undefined;
+            if (gate.holding && typeof data === "string" && dataFrame(data)) {
+              gate.held.push({ data, deliver: () => listener.call(this, event) });
+              return;
+            }
+            listener.call(this, event);
+          },
+          options
+        );
+      }
+    }
+    Reflect.set(window, "WebSocket", HeldSocket);
+  });
+}
+
+function removedLandingPRs(frames: readonly string[], ids: readonly string[]): string[] {
+  const removed = new Set<string>();
+  for (const data of frames) {
+    const frame = parseLiveFrame(data);
+    if (frame.type === "delta" && isLiveRecord(frame.items) && isLiveRecord(frame.items.prs)) {
+      const remove = frame.items.prs.remove;
+      if (Array.isArray(remove)) {
+        for (const id of remove) removed.add(String(id));
+      }
+    }
+    if (frame.type === "snapshot" && isLiveRecord(frame.body) && Array.isArray(frame.body.prs)) {
+      const present = new Set(deliveryPRIDs(frame.body));
+      for (const id of ids) if (!present.has(id)) removed.add(id);
+    }
+  }
+  return ids.filter((id) => removed.has(id));
+}
+
+for (const key of ["End", "ArrowDown"] as const) {
+  const press = key === "End" ? "End" : "arrow down";
+  // SLOW(>=2s): Holds a live removal through the key's frame, then waits for the restoring live update; see the module doc of `components/focus-place.ts`.
+  test(`a pull request a live update takes away between ${press} and its draw, put back later, takes no focus from the body`, async ({
+    browser,
+  }) => {
+    await seedDeliveryFixture();
+    await sql(
+      `UPDATE delivery_settings SET last_event_at = now(), last_reconcile_at = now() WHERE singleton`,
+      `INSERT INTO delivery_pull_requests (
+         repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
+       )
+       SELECT 'acme/widgets', ${LANDING_FIRST - 1} + i, 'feat: landing row ' || i,
+         'https://github.com/acme/widgets/pull/' || (${LANDING_FIRST - 1} + i), 'octocat',
+         now() - make_interval(mins => i) - interval '1 hour', now() - make_interval(mins => i),
+         3, 1, false, null, ARRAY[]::text[], false
+       FROM generate_series(1, ${LANDING_ROWS}) AS i`
+    );
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: 900, width: 1440 });
+      await holdLandingData(page);
+      await page.goto("/delivery?mode=list");
+      await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+      const box = page.getByTestId("delivery-pr-list");
+      const row = (number: number) => box.locator(`tr[data-pr-row="${landingPR(number)}"]`);
+      await expect(row(LANDING_FIRST)).toBeVisible();
+      expect(
+        await box.evaluate((element) => element.scrollHeight > element.clientHeight),
+        "the list's box does not scroll, so no row is left undrawn"
+      ).toBe(true);
+      await settledScrollTop(box);
+
+      let reader = LANDING_FIRST;
+      let target = LANDING_FIRST + LANDING_ROWS - 1;
+      if (key === "ArrowDown") {
+        const edge = await box.evaluate((element) => {
+          const last = [...element.querySelectorAll("tr[data-pr-row]")].at(-1);
+          return {
+            id: last?.getAttribute("data-pr-row") ?? "",
+            index: Number(last?.getAttribute("data-index")),
+          };
+        });
+        reader = LANDING_FIRST + edge.index;
+        target = reader + 1;
+        expect(edge.id, "the drawn rows are not in the seeded order").toBe(landingPR(reader));
+        expect(target, "the reader's row is the list's last").toBeLessThan(
+          LANDING_FIRST + LANDING_ROWS
+        );
+      }
+      await row(reader).evaluate((element) => {
+        if (element instanceof HTMLElement) element.focus({ preventScroll: true });
+      });
+      await expect(row(reader)).toBeFocused();
+      await nextFrames(page);
+      await expect(
+        row(target),
+        `the target row is drawn before ${press}: nothing is left to wait for`
+      ).toHaveCount(0);
+      await page.evaluate(() => {
+        const seen: string[] = [];
+        window.__prLandingFocus = seen;
+        document.addEventListener(
+          "focusin",
+          (event) => {
+            const at = event.target;
+            seen.push(at instanceof Element ? (at.getAttribute("data-pr-row") ?? at.tagName) : "?");
+          },
+          true
+        );
+        if (window.__prLandingLive === undefined) throw new Error("the live gate is not installed");
+        window.__prLandingLive.holding = true;
+      });
+      const removed = key === "End" ? [target] : [reader, target];
+      await shiftMerges(removed, "-");
+      await expect
+        .poll(async () =>
+          removedLandingPRs(
+            await page.evaluate(
+              () => window.__prLandingLive?.held.map((frame) => frame.data) ?? []
+            ),
+            removed.map(landingPR)
+          )
+        )
+        .toEqual(removed.map(landingPR));
+
+      await page.evaluate((key) => {
+        const pressed = Promise.withResolvers<void>();
+        requestAnimationFrame(() => {
+          const gate = window.__prLandingLive;
+          const at = document.activeElement;
+          if (gate === undefined || at === null || at === document.body) {
+            pressed.reject(new Error(`no row holds the focus for ${key}`));
+            return;
+          }
+          at.dispatchEvent(
+            new KeyboardEvent("keydown", { bubbles: true, cancelable: true, code: key, key })
+          );
+          gate.holding = false;
+          for (const frame of gate.held.splice(0)) frame.deliver();
+          pressed.resolve();
+        });
+        return pressed.promise;
+      }, key);
+      await settledScrollTop(box);
+      if (key === "ArrowDown") await expect(row(reader)).toHaveCount(0);
+      await expect(row(target)).toHaveCount(0);
+      expect(
+        await page.evaluate(() => window.__prLandingFocus ?? []),
+        "the target row was drawn and focused before the live update took it: the race was not set up, and this run says nothing"
+      ).not.toContain(landingPR(target));
+      await expect
+        .poll(() => onBody(page), "the focus is not on the page's body once the key is over")
+        .toBe(true);
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+
+      await shiftMerges([target], "+");
+      await expect(row(target)).toHaveCount(1);
+      await expectStillOnBody(page, offsets, before, "a live update put the pull request back");
+    } finally {
+      await alice.close();
+    }
+  });
+}

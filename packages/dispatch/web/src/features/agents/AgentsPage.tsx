@@ -864,8 +864,15 @@ function AgentRowDetails({
     () => (messages.data === undefined ? undefined : listedReplies(messages.data)),
     [messages.data]
   );
+  // The conversation grows above the composer inside the same absolutely positioned row.
+  // Exclude this box from window anchoring so an anchor below the inserted content cannot move
+  // the window when a send lands after a loss the reader did not cause.
   return (
-    <div className={`border-t px-4 pb-4 ${borderDefault}`} hidden={!expanded} id={id}>
+    <div
+      className={`border-t px-4 pb-4 [overflow-anchor:none] ${borderDefault}`}
+      hidden={!expanded}
+      id={id}
+    >
       <div
         className={`mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs ${textMutedOnCanvas}`}
       >

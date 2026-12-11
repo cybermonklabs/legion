@@ -1,10 +1,11 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { realClock, tick } from "./__tests__/fake-clock";
+import { nextFrame } from "./__tests__/frames";
 import { graphNode } from "./__tests__/graph-fixture";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
@@ -13,7 +14,7 @@ import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
-import type { AuthenticatedUser } from "./api/types";
+import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
 import { AuthGate } from "./app";
 import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
 // These route and shell modules load lazily in the app. The desktop shell row checks only the
@@ -22,9 +23,16 @@ import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
 import "./features/answers/AnswersPage";
 import "./features/document/DocumentPage";
 import "./features/issue-page/IssuePage";
+import "./features/issue-page/IssueOutlinePage";
 import "./features/margin/Margin";
 import "./features/project/ProjectPage";
+import { issueDetails } from "./features/issue-page/decisions-filter/decisions-fixtures";
+import { readComment } from "./features/issue-page/outline-fixtures";
+import { stubReads } from "./features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
+import { buildIssuePath } from "./features/refs/page-routes";
+import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
+import { userPreferenceStorageKey } from "./features/shell/userPreference";
 import { SendStoppedError } from "./features/writes/keyed-write";
 import { plainWrite, writesOf } from "./features/writes/write-store";
 import * as browserTimings from "./lib/browser-timings";
@@ -971,6 +979,304 @@ test("a whoami 401 drops every other read the page holds", async () => {
     listProjects.mockRestore();
     whoAmI.mockRestore();
     window.matchMedia = originalMatchMedia;
+  }
+});
+
+// A stored choice removes the rail at the same Threads address, then a link changes the page;
+// see the module doc of `components/focus-place.ts`.
+test("a page identity change at an unchanged location leaves the focus on the body, while navigation focuses main", async () => {
+  const user = userEvent.setup();
+  const storageKey = userPreferenceStorageKey("alice", "issue.page");
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: query === MD_VIEWPORT_QUERY,
+      media: query,
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  window.localStorage.setItem(storageKey, "outline");
+  const sockets = installFakeLiveSockets();
+  const reads = [
+    spyOn(api, "whoAmI").mockResolvedValue({
+      event_head: "0",
+      kind: "user",
+      login: "alice",
+    }),
+    spyOn(api, "listIssues").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "getIssue").mockRejectedValue(new ApiError(404, { error: "not_found" })),
+    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listIssueAsks").mockResolvedValue([]),
+  ];
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1/threads"]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+        <RouterAddress />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await screen.findByRole("heading", { name: "Issue not found" });
+    expect(screen.getByTestId("main-content")).not.toHaveFocus();
+    const navigation = within(screen.getByRole("navigation", { name: "App" })).getByRole("button", {
+      name: "Open navigation",
+    });
+    act(() => navigation.focus());
+    expect(navigation).toHaveFocus();
+    await act(async () => {
+      window.localStorage.setItem(storageKey, "tabs");
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: storageKey,
+          newValue: "tabs",
+          oldValue: "outline",
+          storageArea: window.localStorage,
+        })
+      );
+    });
+    await screen.findByRole("heading", { name: "Page not found" });
+    expect(routerAddress.pathname).toBe("/issues/CORE-1/threads");
+    expect(navigation.isConnected).toBe(false);
+    expect(document.body).toHaveFocus();
+
+    await user.click(screen.getByRole("link", { name: "Back to inbox" }));
+    await waitFor(() => expect(routerAddress.pathname).toBe("/"));
+    expect(screen.getByTestId("main-content")).toHaveFocus();
+  } finally {
+    view.unmount();
+    liveSocketFor(queryClient).close();
+    sockets.restore();
+    for (const read of reads) read.mockRestore();
+    window.localStorage.removeItem(storageKey);
+    window.matchMedia = originalMatchMedia;
+  }
+});
+
+/** The issue whose key an item's address names, and the issue that owns the item. */
+const ADDRESSED_ISSUE: IssueDetails = {
+  ...issueDetails(),
+  artifacts: [],
+  title: "The address starts here",
+};
+const OWNER_ISSUE: IssueDetails = {
+  ...issueDetails(),
+  artifacts: [],
+  key: "CORE-2",
+  number: 2,
+  title: "The comment belongs here",
+};
+/** A comment of the owner issue, its address under the other issue's key, which the rows load,
+ *  and its address under its own issue's key, which the page goes to. */
+const OWNED_COMMENT: Comment = {
+  ...readComment("9b1d7e52-4c3a-4f0e-8d21-6a5b3c2e1f40", 1),
+  issue_key: OWNER_ISSUE.key,
+};
+const MISADDRESSED = buildIssuePath({
+  id: OWNED_COMMENT.id,
+  key: ADDRESSED_ISSUE.key,
+  kind: "comment",
+});
+const OWNED_ADDRESS = buildIssuePath({
+  id: OWNED_COMMENT.id,
+  key: OWNER_ISSUE.key,
+  kind: "comment",
+});
+
+/** The router's navigate, which a row calls as a followed link or the browser's Back does. */
+const router: { navigate?: NavigateFunction } = {};
+function RouterNavigate(): null {
+  router.navigate = useNavigate();
+  return null;
+}
+
+/** The owner issue's row of `OWNED_COMMENT`, or null where none is drawn. */
+const OWNED_ROW = `[data-node-row][data-node-id="${OWNED_COMMENT.id}"]`;
+function ownedRow(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(OWNED_ROW);
+}
+
+/**
+ * The shell on the new issue page at a desktop width, loaded at the address of `OWNED_COMMENT`
+ * under `ADDRESSED_ISSUE`'s key, with every read of both issues' pages answered but two, each held
+ * until the row lets it go: the comment's own read, whose answer sends the page to the issue that
+ * owns it (`useItemLanding`), and the owner issue's read.
+ */
+function loadOwnedCommentUnderAnotherKey() {
+  const storageKey = userPreferenceStorageKey("alice", "issue.page");
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: false,
+      media: query,
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  window.localStorage.setItem(storageKey, "outline");
+  const sockets = installFakeLiveSockets();
+  const comment = Promise.withResolvers<void>();
+  const owner = Promise.withResolvers<void>();
+  const reads = [
+    ...stubReads(),
+    spyOn(api, "listIssues").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "getIssue").mockImplementation(async (key) => {
+      if (key !== OWNER_ISSUE.key) return ADDRESSED_ISSUE;
+      await owner.promise;
+      return OWNER_ISSUE;
+    }),
+    spyOn(api, "getComment").mockImplementation(async () => {
+      await comment.promise;
+      return { comment: OWNED_COMMENT, replies: [] };
+    }),
+    spyOn(api, "getIssueCollaborators").mockResolvedValue({
+      agents: [],
+      issue_key: OWNER_ISSUE.key,
+      legion_registry: "ok",
+      people: [],
+    }),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
+    spyOn(api, "listSteps").mockResolvedValue({ issue: OWNER_ISSUE.key, tasks: [] }),
+  ];
+  (api.listComments as Mock<typeof api.listComments>).mockImplementation(async (key) =>
+    key === OWNER_ISSUE.key ? [OWNED_COMMENT] : []
+  );
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={[`/issues/${ADDRESSED_ISSUE.key}`, MISADDRESSED]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+        <RouterAddress />
+        <RouterNavigate />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return {
+    /** Answers the comment's own read, held until now. */
+    answerComment: () => act(async () => comment.resolve()),
+    /** Answers the owner issue's read, held until now. */
+    answerOwner: () => act(async () => owner.resolve()),
+    done(): void {
+      view.unmount();
+      liveSocketFor(queryClient).close();
+      sockets.restore();
+      for (const read of reads) read.mockRestore();
+      window.localStorage.removeItem(storageKey);
+      window.matchMedia = originalMatchMedia;
+    },
+  };
+}
+
+// The owner issue read stays out while the shell's landing is checked, then answers for the
+// addressed-row check. Back, Forward and following the same address again each renew permission;
+// see the module doc of `components/focus-place.ts`.
+test("an item's address under another issue's key, sent to the owner issue after the reader's key, keeps their focus until a new navigation", async () => {
+  const page = loadOwnedCommentUnderAnotherKey();
+  try {
+    await waitFor(() => expect(api.getComment).toHaveBeenCalledWith(OWNED_COMMENT.id));
+    const control = screen.getByRole("link", { name: "Skip to content" });
+    act(() => {
+      control.focus();
+      control.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Shift" }));
+    });
+    expect(document.activeElement).toBe(control);
+
+    await page.answerComment();
+    await waitFor(() => expect(routerAddress.pathname).toBe(OWNED_ADDRESS));
+    await act(nextFrame);
+    expect(
+      document.activeElement,
+      "the page change to the owner issue took the focus from the reader's control"
+    ).toBe(control);
+
+    await page.answerOwner();
+    await waitFor(() =>
+      expect(ownedRow(), "the owner issue drew no row of the comment").not.toBeNull()
+    );
+    await act(nextFrame);
+    await act(nextFrame);
+    expect(
+      document.activeElement,
+      "the owner issue's row of the comment took the focus from the reader's control"
+    ).toBe(control);
+
+    await act(async () => router.navigate?.(`/issues/${ADDRESSED_ISSUE.key}`));
+    await waitFor(() => expect(routerAddress.pathname).toBe(`/issues/${ADDRESSED_ISSUE.key}`));
+    await act(async () => router.navigate?.(-1));
+    await waitFor(() => expect(routerAddress.pathname).toBe(OWNED_ADDRESS));
+    await waitFor(() =>
+      expect(document.activeElement, "Back to the owner issue's entry landed on no row").toBe(
+        ownedRow()
+      )
+    );
+
+    await act(async () => router.navigate?.(-1));
+    await waitFor(() => expect(routerAddress.pathname).toBe(`/issues/${ADDRESSED_ISSUE.key}`));
+    await act(async () => router.navigate?.(1));
+    await waitFor(() => expect(routerAddress.pathname).toBe(OWNED_ADDRESS));
+    await waitFor(() =>
+      expect(document.activeElement, "Forward to the owner issue's entry landed on no row").toBe(
+        ownedRow()
+      )
+    );
+
+    act(() => {
+      control.focus();
+      control.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Shift" }));
+    });
+    await act(async () => router.navigate?.(OWNED_ADDRESS));
+    await waitFor(() =>
+      expect(document.activeElement, "following the owner address again landed on no row").toBe(
+        ownedRow()
+      )
+    );
+  } finally {
+    page.done();
+  }
+});
+
+// Before the reader acts, the move to the owner issue lands as the address itself would: the
+// shell's page change on main, then the owner issue's row of the comment.
+test("an item's address under another issue's key, sent to the owner issue before the reader acts, lands on main and then on the comment's row", async () => {
+  const page = loadOwnedCommentUnderAnotherKey();
+  try {
+    await waitFor(() => expect(api.getComment).toHaveBeenCalledWith(OWNED_COMMENT.id));
+    expect(document.activeElement).toBe(document.body);
+
+    await page.answerComment();
+    await waitFor(() => expect(routerAddress.pathname).toBe(OWNED_ADDRESS));
+    await waitFor(() =>
+      expect(
+        document.activeElement,
+        "the page change to the owner issue left the focus off main"
+      ).toBe(screen.getByTestId("main-content"))
+    );
+
+    await page.answerOwner();
+    await waitFor(() =>
+      expect(document.activeElement, "the owner issue's row of the comment took no focus").toBe(
+        ownedRow()
+      )
+    );
+  } finally {
+    page.done();
   }
 });
 

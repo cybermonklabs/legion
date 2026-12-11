@@ -161,10 +161,16 @@ export function mockAskReads(rows: readonly InboxRow[]) {
 }
 
 /** Selects every word of the first element `selector` names under `root`, as a drag of the mouse
- *  across them would, leaving the focus where it is. */
+ *  across them would, leaving the focus where it is (`selectWordsOf`). */
 export function selectWords(root: HTMLElement, selector: string): void {
   const element = root.querySelector(selector);
   if (element === null) throw new Error(`nothing matches ${selector}`);
+  selectWordsOf(element);
+}
+
+/** Selects every word under `element`, as a drag of the mouse across them would, leaving the
+ *  focus where it is. */
+export function selectWordsOf(element: Element): void {
   const range = document.createRange();
   range.selectNodeContents(element);
   const selection = window.getSelection();

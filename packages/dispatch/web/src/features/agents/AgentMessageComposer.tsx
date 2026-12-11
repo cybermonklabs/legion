@@ -12,6 +12,7 @@ import {
 import { api } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
 import { MultiSelect } from "../../components/MultiSelect";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import type { Sending } from "../../hooks/useSending";
 import {
   borderDefault,
@@ -27,13 +28,14 @@ import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
 import type { AgentRow } from "../refs/agent-registry";
-import { focusOnDocument } from "../shell/roving";
+import { focusIsLoose, focusOnDocument } from "../shell/roving";
 import { StopTrying } from "../writes/StopTrying";
 import { isLive, ofKind, useWriteSelection, useWrites, type Write } from "../writes/write-store";
 import {
   AGENT_ROW_SELECTOR,
   ISSUE_LIST_MARKS,
   ISSUE_PICKER_SELECTOR,
+  issuePanelOf,
   issueSearchOf,
 } from "./keyboard";
 
@@ -135,22 +137,50 @@ export function AgentMessageComposer({
   // and consumed by the `onClose` that follows it.
   const sentJustNow = useRef(false);
   const box = useRef<HTMLDivElement>(null);
+  /** This composer's own form, the `MentionComposer`'s: its held fieldset, with the field and
+   *  Send, and its own send's late status. */
+  const form = useRef<HTMLDivElement>(null);
   // `MentionComposer` holds its control fieldset while a send is in flight (`aria-disabled`, each
-  // text field read-only), never disabled, so this textarea keeps the focus through the send. A
-  // focus that is on the document once the send lands is given back to the field then, and a
-  // field disabled at that moment is given it once it is enabled again - watched, rather than
-  // guessed at with a frame or timer.
+  // text field read-only), never disabled, so the field the reader sent from keeps the focus
+  // through the send. A focus the send took is the send's to give back once it lands, while the
+  // reader has not moved the focus out of this composer's form since the act of theirs that sent
+  // it (`sentHere`, `useLeavingWatch`): one on the document, from a field disabled under it, and
+  // one on an element that holds the form (`focusIsLoose`). The watch runs from that act, so a
+  // move of theirs made before the page draws the send out still ends it (`watchFromAct`). Safari
+  // focuses no button a pointer presses, so its press of Send puts the focus on the nearest
+  // element above Send with a `tabindex` - on the Agents page the row (`<article tabIndex={-1}>`)
+  // - which holds the form, and that focus is the send's own while its watch is live. The
+  // session's other sends, drawn in the same box with their own Stop trying, Retry and Discard,
+  // and the Issue toggle are no place a send of this composer leaves the focus in. A composer
+  // that mounts with a send already out starts no watch for it, since no act of the reader's in
+  // its form sent it.
+  const sentHere = useLeavingWatch();
+  // A field disabled as the send lands is given the focus once it is enabled again - watched,
+  // rather than guessed at with a frame or timer.
   const refocusWatcher = useRef<MutationObserver | null>(null);
-  useEffect(() => () => refocusWatcher.current?.disconnect(), []);
-  /** Only a focus left on the document is the composer's to give back: a reader who has clicked
-   *  something else while the send was out keeps where they went - otherwise the next keys,
-   *  `Ctrl+Enter` included, would land in the composer they have already sent from, addressed to
-   *  another agent. */
+  /** Starts the watch of a send from this composer (`sentHere`) at an act of the reader's in its
+   *  form that can send - a key or a click, as Ctrl+Enter in the field, Send and Retry are - when
+   *  no send of this composer is out, rather than at the render that draws the send out: the act
+   *  sends in its own task and the page draws the send out only in a later render, so a move of
+   *  the reader's made between the two still ends the watch. While a send is out, a key or a
+   *  press in the form starts no new watch, so the walk of Safari's press of the held Send is kept
+   *  only by the live watch's walk rule (`watchFocusLeaving`), and a watch the reader ended by
+   *  moving out of the form stays ended. The capture is React's, on an ancestor of the held
+   *  fieldset, so it runs before the fieldset's own capture stops a key or a click bound for a
+   *  control in it, and before the handler that sends, so at the Ctrl+Enter keydown and the click
+   *  of Send `sendingNow()` is still false. */
+  const watchFromAct = () => {
+    if (!sendingNow()) sentHere.start(true, (node) => form.current?.contains(node) === true);
+  };
+  /** Gives a focus the send took back to the field. A reader who has moved the focus while the
+   *  send was out keeps where they went - otherwise the next keys, `Ctrl+Enter` included, would
+   *  land in the composer they have already sent from, addressed to another agent - and a focus
+   *  that fell to the document after they moved is left there, since a live update took it. */
   const refocusComposer = () => {
     const field = box.current?.querySelector("textarea");
     if (field === null || field === undefined) return;
     const takeBack = () => {
-      if (focusOnDocument()) field.focus();
+      if (sentHere.take() !== undefined && focusIsLoose(form.current)) field.focus();
     };
     refocusWatcher.current?.disconnect();
     if (!field.matches(":disabled")) {
@@ -165,6 +195,13 @@ export function AgentMessageComposer({
     watcher.observe(field.closest("fieldset") ?? field, { attributeFilter: ["disabled"] });
     refocusWatcher.current = watcher;
   };
+  // Leaving the page, the composer leaves no observer waiting on its field.
+  useEffect(
+    () => () => {
+      refocusWatcher.current?.disconnect();
+    },
+    []
+  );
   /** Bumped by every pick, the issue changed or not. The composer counts it among the reader's
    *  own moves of its address (`ownMoves`): a pick is the reader's, so the draft goes with it, and
    *  a refusal and the files pasted into the draft with it. */
@@ -200,46 +237,56 @@ export function AgentMessageComposer({
       ) : (
         <OtherSessionSends sendKey={sendKey} sessionId={agent.session_id} thread={thread} />
       )}
-      <MentionComposer
-        box="agents-row-composer"
-        // The channel decides which mention the message needs - an issue comment reaches this
-        // agent by mentioning it, a direct message does not. The composer takes a changed seed
-        // into its live draft in place, so one instance holds the draft across every pick.
-        seedMentions={
-          useDirectChannel
-            ? undefined
-            : [{ target: `session:${agent.session_id}`, title: agent.title || agent.session_id }]
-        }
-        heldSend={heldSend}
-        hostDraft={keptDraft}
-        listed={listed}
-        mutationKey={sendKey}
-        onCancelReply={onCancelReply}
-        onClose={() => {
-          if (sentJustNow.current) {
-            sentJustNow.current = false;
-            return;
+      <div
+        className="contents"
+        onClickCapture={watchFromAct}
+        onKeyDownCapture={watchFromAct}
+        ref={form}
+      >
+        <MentionComposer
+          box="agents-row-composer"
+          // The channel decides which mention the message needs - an issue comment reaches this
+          // agent by mentioning it, a direct message does not. The composer takes a changed seed
+          // into its live draft in place, so one instance holds the draft across every pick.
+          seedMentions={
+            useDirectChannel
+              ? undefined
+              : [{ target: `session:${agent.session_id}`, title: agent.title || agent.session_id }]
           }
-          onClose();
-        }}
-        onSent={(answer) => {
-          sentJustNow.current = true;
-          onCancelReply();
-          // Direct sends are already refreshed by the held-send store.
-          if (!useDirectChannel) {
-            void queryClient.invalidateQueries({
-              queryKey: agentMessagesQuery(agent.session_id).queryKey,
-            });
-          }
-          if (inboxThreadSentBy(sendKey) === undefined) refocusComposer();
-          onSent?.(answer);
-        }}
-        owner={composerOwner}
-        ownMoves={commits}
-        replyParent={replyParent}
-        replyTo={replyTo?.target ?? null}
-        standing={standing}
-      />
+          heldSend={heldSend}
+          hostDraft={keptDraft}
+          listed={listed}
+          mutationKey={sendKey}
+          onCancelReply={onCancelReply}
+          onClose={() => {
+            if (sentJustNow.current) {
+              sentJustNow.current = false;
+              return;
+            }
+            onClose();
+          }}
+          onSent={(answer) => {
+            sentJustNow.current = true;
+            onCancelReply();
+            // Direct sends are already refreshed by the held-send store.
+            if (!useDirectChannel) {
+              void queryClient.invalidateQueries({
+                queryKey: agentMessagesQuery(agent.session_id).queryKey,
+              });
+            }
+            // Outside an Inbox thread, `refocusComposer` gives the field back a focus its own send
+            // took and leaves one a live update dropped after the reader moved on. An Inbox
+            // thread's send is landed by the Inbox (`own-send-landing.ts`).
+            if (inboxThreadSentBy(sendKey) === undefined) refocusComposer();
+            onSent?.(answer);
+          }}
+          owner={composerOwner}
+          ownMoves={commits}
+          replyParent={replyParent}
+          replyTo={replyTo?.target ?? null}
+          standing={standing}
+        />
+      </div>
     </div>
   );
 }
@@ -358,16 +405,22 @@ export function AgentIssuePicker({
   // could then reach would be a dead end) and what a pointer wants too.
   //
   // That wait is the whole latency of `GET /issues`, and a reader who has roved on in the
-  // meantime keeps where they went - `takeBack`'s rule above, widened to the row this composer
-  // belongs to: focus is the list's to take only while it is still where the open left it.
-  // Once per open, so a refetch behind the reader never pulls them back either.
-  const pickerTookFocus = useRef(false);
+  // meantime keeps where they went: focus is the list's to take only while it is still where the
+  // open left it - on the row, where `i` was pressed or where Safari's press of the toggle puts
+  // it, on the toggle a press focused (`focusOnOpen={false}`), or on the document, where no
+  // control holds it - and the reader has not moved it since the open (`opened`,
+  // `useLeavingWatch`). The places the open leaves the focus in are the row itself, not the
+  // controls inside it (the session's other sends among them), the toggle, and the list's own
+  // panel, which is portalled out of the row and found through the toggle (`issuePanelOf`). The
+  // list takes the focus once per open, and ends the watch as it does, so a refetch behind the
+  // reader never pulls them back either.
+  const opened = useLeavingWatch();
   useEffect(() => {
     if (!issuePickerOpen) {
-      pickerTookFocus.current = false;
+      opened.take();
       return;
     }
-    if (issues.data === undefined || pickerTookFocus.current) return;
+    if (issues.data === undefined || opened.held() === undefined) return;
     const toggle = box.current?.querySelector(ISSUE_PICKER_SELECTOR) ?? null;
     const search = toggle === null ? null : issueSearchOf(toggle);
     if (search === null) return;
@@ -378,9 +431,9 @@ export function AgentIssuePicker({
     const openedOn =
       focusOnDocument() || active === box.current?.closest(AGENT_ROW_SELECTOR) || active === toggle;
     if (!openedOn) return;
-    pickerTookFocus.current = true;
+    opened.take();
     search.focus();
-  }, [box, issuePickerOpen, issues.data]);
+  }, [box, issuePickerOpen, issues.data, opened]);
 
   return (
     <MultiSelect
@@ -393,7 +446,18 @@ export function AgentIssuePicker({
       mode="single"
       onOpenChange={(open, closedBy) => {
         if (open) {
-          if (!sendingNow()) setIssuePickerOpen(true);
+          if (!sendingNow()) {
+            setIssuePickerOpen(true);
+            opened.start(true, (node) => {
+              const toggle = box.current?.querySelector(ISSUE_PICKER_SELECTOR) ?? null;
+              const panel = toggle === null ? null : issuePanelOf(toggle);
+              return (
+                node === box.current?.closest(AGENT_ROW_SELECTOR) ||
+                toggle?.contains(node) === true ||
+                panel?.contains(node) === true
+              );
+            });
+          }
           return;
         }
         setIssuePickerOpen(false);

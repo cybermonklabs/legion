@@ -41,6 +41,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
   const view = renderWithQueries(
     <MarginSheet
       model={{
+        readerNavigated: () => false,
         actions: {
           closeComposer: () => {},
           discardKeptDraft: () => {},
@@ -101,6 +102,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
           showResolved: false,
         },
         sheet: {
+          closedByReader: () => false,
           closeThread: () => {},
           expanded: false,
           replySending: false,
@@ -139,6 +141,7 @@ test("a document owner shows the Comments tab and comment composer only", () => 
     <QueryClientProvider client={queryClient}>
       <MarginSheet
         model={{
+          readerNavigated: () => false,
           actions: {
             closeComposer: () => {},
             discardKeptDraft: () => {},
@@ -212,6 +215,7 @@ test("a document owner shows the Comments tab and comment composer only", () => 
             showResolved: false,
           },
           sheet: {
+            closedByReader: () => false,
             closeThread: () => {},
             expanded: true,
             replySending: false,
@@ -285,6 +289,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
       <KeymapProvider>
         <MarginSheet
           model={{
+            readerNavigated: () => false,
             actions: {
               closeComposer: () => {},
               discardKeptDraft: () => {},
@@ -351,6 +356,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
               showResolved: false,
             },
             sheet: {
+              closedByReader: () => false,
               closeThread: () => {
                 closed = true;
               },
@@ -439,6 +445,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
       <KeymapProvider>
         <MarginSheet
           model={{
+            readerNavigated: () => false,
             actions: {
               closeComposer: () => {},
               discardKeptDraft: () => {},
@@ -517,6 +524,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
               showResolved: false,
             },
             sheet: {
+              closedByReader: () => false,
               closeThread: () => {},
               expanded: true,
               replySending: false,
@@ -607,6 +615,7 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
           <IssuePageKeys>
             <MarginSheet
               model={{
+                readerNavigated: () => false,
                 actions: {
                   closeComposer: () => {},
                   discardKeptDraft: () => {},
@@ -673,6 +682,7 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
                   showResolved: false,
                 },
                 sheet: {
+                  closedByReader: () => false,
                   closeThread: () => {},
                   expanded: true,
                   replySending: false,

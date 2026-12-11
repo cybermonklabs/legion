@@ -5,6 +5,8 @@
  *  (`me/replies` and its read marks), the reader's last read of the issue and the event log past
  *  it, and the records each write the rows send is stored as, which a recording would freeze. */
 
+import { randomUUID } from "node:crypto";
+
 import { DISPATCH_WRITING_BOXES } from "@legion/contracts";
 import type { Locator, Page, Response } from "@playwright/test";
 
@@ -22,13 +24,14 @@ import {
   createComment,
   createIssue,
   createMessage,
+  createProject,
   getAsk,
   getComment,
   getMessage,
   listComments,
 } from "./api";
 import { literal } from "./dashboard-support";
-import { nextFrames } from "./frames";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { replyRowId } from "./inbox-threads";
 import {
   contentsPane,
@@ -59,6 +62,7 @@ import {
 import { childrenSection, expectActivePreset, focusedNodeId, focusInside } from "./issue-page-i";
 import { composer, composerTarget, outlineEnd, panelEntry, replyFromRow } from "./issue-page-l";
 import { historyItem } from "./issue-page-m";
+import { withIssuePage } from "./issue-page-option";
 import {
   agentsPages,
   allFirstPages,
@@ -2555,4 +2559,104 @@ test.skip("a thread is one record: a reply sent in Threads is drawn in Conversat
       `the margin beside the node draws no reply ${reply.id} sent in Threads`
     ).toBeVisible();
   });
+});
+
+// The message fallback and opened record are read after Tab to the rail; see the module doc
+// of `web/src/components/focus-place.ts`.
+// SLOW(>=2s): seeds the thread matrix and holds the message read through the reader's first Tab.
+test("a message address whose record opens after Tab keeps the focus on the reader's control", async ({
+  browser,
+}) => {
+  const seed = await seedThreads();
+  const note = seed.messages.note;
+  const reader = await asUser(browser, READER);
+  try {
+    await withIssuePage(reader, READER);
+    const page = await reader.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const released = Promise.withResolvers<void>();
+    let held = 0;
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${seed.key}/messages`,
+      async (route) => {
+        if (route.request().method() === "GET") {
+          held += 1;
+          await released.promise;
+        }
+        await route.continue();
+      }
+    );
+    const address = buildIssuePath({ id: note, key: seed.key, kind: "message" });
+    await gotoIssue(page, address);
+    await expect.poll(() => held).toBeGreaterThan(0);
+    expect(new URL(page.url()).pathname).toBe(address);
+    await expect(threadsView(page)).toHaveCount(0);
+    const skip = page.getByRole("link", { exact: true, name: "Skip to content" });
+    await skip.focus();
+    await expect(skip).toBeFocused();
+    await page.keyboard.press("Tab");
+    await page.evaluate(() => document.activeElement?.setAttribute("data-reader-placed", ""));
+    const placed = page.locator("[data-reader-placed]");
+    await expect(placed).toHaveCount(1);
+    await expect(placed).toBeFocused();
+    await expect(issuePage(page).locator("[data-reader-placed]")).toHaveCount(0);
+    released.resolve();
+    await expect.poll(() => new URL(page.url()).pathname).toBe(threadsPath(seed.key, note));
+    await expect(openedRecord(page)).toHaveAttribute("data-thread-record", note);
+    await expect(recordEntry(page, note)).toHaveCount(1);
+    await nextFrames(page);
+    await expect(placed).toBeFocused();
+    await nextFrames(page);
+    await expect(placed).toBeFocused();
+  } finally {
+    await reader.close();
+  }
+});
+
+// @webkit: the focused-control removal clause of "The Playwright configuration": a second tab
+// removes New thread by storing its page choice; see the module doc of `components/focus-place.ts`.
+// SLOW(>=2s): seeds an issue, loads Threads, then turns off the new issue page in a second tab.
+test("an issue page choice another tab stores, under the focus at a Threads address, leaves the focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  const project = `P${randomUUID().replaceAll("-", "").slice(0, 8).toUpperCase()}`;
+  await createProject({ key: project, name: "Issue page choice" });
+  const { key } = await createIssue({ project, title: "A page identity another tab moves" });
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await gotoIssue(page, threadsPath(key));
+    await expectThreadsDrawn(page, threadsPath(key));
+    const newThread = threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD });
+    await newThread.focus();
+    await expect(newThread, "New thread took no focus").toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    const second = await alice.newPage();
+    await second.setViewportSize({ height: 900, width: 1440 });
+    await second.goto("/settings");
+    const choice = second
+      .getByRole("region", { name: "Preview" })
+      .getByRole("checkbox", { exact: true, name: "New issue page" });
+    await expect(choice, "Settings says the new issue page is off").toBeChecked();
+    await choice.uncheck();
+    await expect(choice, "Settings kept the new issue page on").not.toBeChecked();
+
+    await expect(issuePage(page), "the first tab still draws the new issue page").toHaveCount(0);
+    await expect(
+      page.getByRole("heading", { exact: true, level: 1, name: "Page not found" }),
+      "the first tab draws no not-found page at the Threads address"
+    ).toBeVisible();
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "another tab's issue page choice redrew the Threads address under the focus"
+    );
+  } finally {
+    await alice.close();
+  }
 });
