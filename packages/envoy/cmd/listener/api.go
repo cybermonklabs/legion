@@ -4040,7 +4040,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// The roles are the last plan's, which decided the row that was stored. A topic of the
 		// stored row that the edge's hold dropped from that plan (edgeTopicHold.holdPlan) is named
 		// last: it is gone from the row and from the consumer's filter.
-		uncaptured := d.consumers.uncapturedTopics(ctx, requested)
+		uncaptured := registered.uncaptured
+		if !registered.unchanged {
+			uncaptured = d.consumers.uncapturedTopics(ctx, requested)
+		}
 		warnings := make([]string, 0)
 		for _, topic := range requested {
 			if bus.ReachesPrivateStreamSubject(body.SessionID, topic, plan.Roles) {
