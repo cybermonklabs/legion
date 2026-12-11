@@ -82,7 +82,8 @@ body: |-
   In a writing box, a line of a heading, a quote, a table or code inside a list item, its marker
   line included, is no list line: Tab, Shift+Tab and the newline key act there as outside a
   list, as the document editor's Tab moves only items whose own paragraphs the caret touches. A
-  list inside a quote keeps its items' lines as list lines.
+  list inside a quote is the exception: in `> - Bravo`, and in `- > - Bravo`, the keys act on
+  Bravo's item, the innermost one.
   In a writing box, words typed, pasted, dropped or written with an input method right before the
   second marker of a line of two markers, such as after the first `- ` of `- - Bravo`, go on the
   first item's own line, and the second marker moves to a line of its own under them, after a

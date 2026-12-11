@@ -93,7 +93,7 @@ Another key or leaving the box cancels that exit.
 The keyboard shortcuts list (`?`) names these list keys under **Writing**.
 Outside a list, both keys move focus as before.
 In a textarea, a line of a heading, a quote, a table or code inside a list item, its marker line included, such as `- # Title` or `- > Quote`, is outside a list: `Tab` and `Shift+Tab` move focus there, and the newline key adds a new line, as outside a list.
-A list inside a quote, such as `> - Bravo`, keeps its items' lines as list lines.
+A list inside a quote is the exception: in `> - Bravo`, and in `- > - Bravo` where the quote stands on an item's marker line, the keys act on Bravo's item, the innermost one.
 The existing send and close keys do not change.
 
 ## Versions
