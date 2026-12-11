@@ -1,6 +1,6 @@
 // Package github reads and dispatches repository workflows through GitHub's REST API.
-// It provides workflow runs, attempts, artifacts, downloads and commit comparisons, with shared
-// artifact metadata and name/time helpers for CI tools. Client.Source applies the shared rule
+// It provides workflow runs, attempts, jobs, job logs, artifacts, downloads and commit
+// comparisons, with shared artifact metadata and name/time helpers for CI tools. Client.Source
 // for refusing a source run or attempt before an upload.
 // tools/bazelci/testdata/github holds GitHub's own answers.
 package github
@@ -45,8 +45,9 @@ type Repository struct {
 // Run is a workflow run (GET /repos/{owner}/{repo}/actions/runs/{run_id}), or one of its attempts
 // (…/runs/{run_id}/attempts/{attempt_number}: the run's resource as that attempt left it).
 type Run struct {
-	ID   int64  `json:"id"`
-	Path string `json:"path"`
+	ID         int64  `json:"id"`
+	RunAttempt int    `json:"run_attempt"`
+	Path       string `json:"path"`
 	// DisplayTitle is the run's title: an upload run's run-name, which names its source.
 	DisplayTitle string    `json:"display_title"`
 	CreatedAt    time.Time `json:"created_at"`
@@ -79,7 +80,8 @@ type Artifact struct {
 	// ExpiresAt is the end of the artifact's retention, when GitHub expires it.
 	ExpiresAt   time.Time `json:"expires_at"`
 	WorkflowRun struct {
-		ID int64 `json:"id"`
+		ID      int64  `json:"id"`
+		HeadSHA string `json:"head_sha"`
 	} `json:"workflow_run"`
 }
 
