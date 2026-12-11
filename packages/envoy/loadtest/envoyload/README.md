@@ -64,6 +64,13 @@ The build farm's heavy-work procedure, which the deployment repository documents
   The pod runs unsandboxed, so each NATS container has cgroup v2 files of its own (`memory.current`, `memory.stat`) and the drives see real kernel socket queues.
   It runs on demand, so no reclaim cuts a timed run.
 
+- **Default allocations.**
+  `envoy-job render` uses `job.yaml.tmpl`'s default resource requests and limits.
+  `size.<label-domain>/source` and each container's sizing JSON identify these as `default-allocations`.
+  The render does not read the build farm's live kind measurements.
+  The annotations record allocation provenance, not a measurement or capacity result.
+  Use the run's measured resource and workload results to assess whether its allocations suffice.
+
 - **Dispatch and its Postgres.**
   A run whose profile has a question-map rate above 0 runs Dispatch's server, with a PostgreSQL of its own in the pod and a seed.
 
@@ -172,6 +179,11 @@ The harness commit must be pushed, or held by a git bundle staged under `gs://<b
    ```
 
    The render prints the run id it gives this run, and refuses a run file that breaks a rule of "The run file".
+
+   Before the manager dry run, follow the heavy-work procedure: read the live kind measurements and justify the run's resource requests and limits.
+   Put any per-run resource changes in the rendered file, not in `job.yaml.tmpl`.
+   Update that file's `size.<label-domain>/source` and per-container sizing JSON with the kind row read, any available earlier per-container measurements, and each allocation's justification.
+   Keep this evidence with the run in the issue tracker, not in committed files.
 
 2. Dry-run it on the manager, then create it:
 

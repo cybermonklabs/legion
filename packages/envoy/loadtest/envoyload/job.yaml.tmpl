@@ -38,10 +38,10 @@ spec:
         {{.LabelDomain}}/cpu-qos: guaranteed
       annotations:
         {{.LabelDomain}}/omp-session-title: {{q .Title}}
-        size.{{.LabelDomain}}/source: placeholder
-        size.{{.LabelDomain}}/driver: '{"source":"placeholder","purpose":"the spike sizing; no measured envoy-harness size exists"}'
+        size.{{.LabelDomain}}/source: default-allocations
+        size.{{.LabelDomain}}/driver: '{"source":"default-allocations","purpose":"template default allocation; not measured sizing evidence"}'
 {{- range .Servers}}
-        size.{{$.LabelDomain}}/{{.}}: '{"source":"placeholder","purpose":"the spike sizing"}'
+        size.{{$.LabelDomain}}/{{.}}: '{"source":"default-allocations","purpose":"template default allocation; not measured sizing evidence"}'
 {{- end}}
     spec:
       restartPolicy: Never
