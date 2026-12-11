@@ -449,10 +449,10 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 
 // changeResolved says whether each reason the issue's open change carries is resolved (D7, B08):
 // a check's reason by that check passing in a fresh read of the generation (waitsInRead: a check
-// with no result or an unknown answer has not passed, so it resolves nothing), a reported defect
-// or a request by a withdrawal that ended it, and a production reason by the check this end opens.
-// The other terms of the close are not asked: the open change, the superseded check and the check
-// not yet opened hold nothing here.
+// with no result or an unknown answer has not passed, so it resolves nothing), and a reported
+// defect or a request by a withdrawal that ended it. A production failure needs the change's
+// own merge: a read of Verification checks cannot answer it, and reopening production at the
+// predecessor would skip the repair. The other terms of the close are not asked here.
 func changeResolved(issue record.Issue, view closeView) bool {
 	if view.wait.Unread {
 		return false
@@ -462,7 +462,6 @@ func changeResolved(issue record.Issue, view closeView) bool {
 			continue
 		}
 		switch defect.Kind {
-		case record.DefectKindProduction:
 		case record.DefectKindCheck:
 			if waitsInRead(view, defect.Check) {
 				return false
@@ -651,15 +650,18 @@ func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.recordCheckReasons(ctx, tx, issue, view); err != nil {
 		return err
 	}
+	if view, err = e.closeWait(ctx, tx, issue); err != nil {
+		return err
+	}
 	if !record.AcceptedPhase(record.StandsAt(issue)) {
 		if joined := changeReasons(issue, view); len(joined) > 0 {
 			if err := e.joinReasons(ctx, tx, issue, joined); err != nil {
 				return err
 			}
+			if view, err = e.closeWait(ctx, tx, issue); err != nil {
+				return err
+			}
 		}
-	}
-	if view, err = e.closeWait(ctx, tx, issue); err != nil {
-		return err
 	}
 	none, err := e.changeOpenedNoPullRequest(ctx, tx, issue)
 	if err != nil {

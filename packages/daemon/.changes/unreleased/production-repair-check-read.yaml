@@ -1,0 +1,4 @@
+kind: Fixed
+custom:
+  Issue: production-repair-check-read
+body: Keep a next change open while it carries an unresolved production failure. A Verification check read no longer completes an unperformed repair or reopens production checks on its predecessor. Newly failed checks join an open change on the same read before its last step. Corrected check-only changes can still finish without a pull request.
