@@ -195,12 +195,17 @@ def judge_slot(slot, controls):
     used_r2 = False
     for path in carry["conflicted_paths"]:
         unit = carry["per_path"][path]
-        need(field(unit, "stages", list) == [1, 2, 3], label + ": staged path lacks stages 1/2/3: " + path)
+        stages = field(unit, "stages", list)
+        need(stages and all(type(stage) is int and stage in (1, 2, 3) for stage in stages) and
+             stages == sorted(set(stages)), label + ": staged path has an unreadable stage inventory: " + path)
         ordinary = path in control["per_path"] and unit["blocks"] <= control["per_path"][path]["blocks"]
         claim = claims_by_path.get(path)
+        # An ordinary conflict keeps the stages native Git left, such as modify/delete's two;
+        # only a path that needs R2 must hold stages 1, 2 and 3.
         if ordinary and claim is None:
             continue
         need(claim is not None, label + ": added conflict block or path: " + path)
+        need(stages == [1, 2, 3], label + ": staged path lacks stages 1/2/3: " + path)
         conditions = field(claim, "conditions", dict)
         need(all(field(conditions, name) is True for name in CONDITIONS),
              label + ": R2 condition is false at " + path)
@@ -279,8 +284,20 @@ def validate_manifest(manifest, pins, tools_tree):
         need("path" not in slot, label + ": obsolete fixture path field")
         if computed == "run":
             oid(field(slot, "commit_sha"), label + " case commit")
+            oid(field(slot, "stage_commit"), label + " stage commit")
         else:
             need("commit_sha" not in slot, label + ": a non-run slot publishes a commit")
+            need("stage_commit" not in slot, label + ": a non-run slot has stage_commit")
+    chain = field(manifest, "chain", list)
+    run_count = sum(value == "run" for value in classes.values())
+    need(0 < len(chain) <= run_count + 1, "fixture chain length must be between 1 and run slots plus S0")
+    for stage in chain:
+        oid(stage, "fixture chain stage")
+    need(len(chain) == len(set(chain)) and pins["Pprime"] not in chain,
+         "fixture chain must contain unique stages distinct from P'")
+    for label, slot in by_id.items():
+        if classes[label] == "run":
+            need(slot["stage_commit"] in chain, label + ": stage_commit is not in chain")
     return by_id, classes
 
 
@@ -417,15 +434,24 @@ class Runner:
         self.env = env
         self.records = []
 
-    def run(self, argv, cwd, env=None, required=None):
+    def run(self, argv, cwd, env=None, required=None, stdin=None, raw=False):
+        """Run and record one command.
+
+        The record keeps the decoded standard input, output and error; with raw, the call also
+        returns the exact output bytes, which no record holds.
+        """
         effective = self.env | (env or {})
         record = {"argv": [str(arg) for arg in argv], "cwd": str(cwd), "start": stamp(),
                   "env": {name: effective.get(name, "") for name in ENVIRONMENT}}
+        if stdin is not None:
+            record["stdin"] = stdin.decode("utf-8", "replace")
         started = time.monotonic()
         self.records.append(record)
         try:
-            child = subprocess.run(record["argv"], cwd=cwd, env=effective, capture_output=True, check=False)
-            record.update(exit=child.returncode, stdout=child.stdout.decode("utf-8", "replace"),
+            child = subprocess.run(record["argv"], cwd=cwd, env=effective, input=stdin, capture_output=True,
+                                   check=False)
+            output = child.stdout
+            record.update(exit=child.returncode, stdout=output.decode("utf-8", "replace"),
                           stderr=child.stderr.decode("utf-8", "replace"))
         except OSError as error:
             record.update(exit=127, stdout="", stderr=str(error))
@@ -434,12 +460,12 @@ class Runner:
             record.update(end=stamp(), seconds=round(time.monotonic() - started, 6))
         if required:
             need(record["exit"] == 0, "missing prerequisite: " + required + " (exit " + str(record["exit"]) + ")")
-        return record
+        return (record, output) if raw else record
 
-    def git(self, cwd, *args, required="git source input"):
+    def git(self, cwd, *args, required="git source input", stdin=None, raw=False):
         return self.run(["git", "-c", "credential.helper=", "-c", "core.askPass=", "-c", "http.extraHeader=",
                          "-c", "core.hooksPath=/dev/null", "-C", str(cwd), *args], cwd,
-                        required=required)
+                        required=required, stdin=stdin, raw=raw)
 
     def gitq(self, cwd, *args, required="git source input"):
         return self.git(cwd, *args, required=required)["stdout"].strip()
@@ -455,11 +481,35 @@ def tree_entries(runner, repo, tree):
     return entries
 
 
-def commit_info(runner, repo, commit):
-    raw = runner.gitq(repo, "cat-file", "commit", commit, required="case commit " + commit)
-    headers = raw.split("\n\n", 1)[0].splitlines()
-    return {"tree": next(line[5:] for line in headers if line.startswith("tree ")),
-            "parents": [line[7:] for line in headers if line.startswith("parent ")]}
+def read_commits(runner, repo, commits, label):
+    """Read each named commit's tree and parents through one `git cat-file --batch`.
+
+    Each reply is `<id> <type> <size>`, then exactly size bytes and a newline, so the output is
+    framed as bytes by the declared size, and a commit that is not read whole fails by name.
+    Every `parent` header is kept in order, a duplicate included.
+    """
+    request = "".join(commit + "\n" for commit in commits).encode()
+    _, output = runner.git(repo, "cat-file", "--batch", required=label + " batch read", stdin=request, raw=True)
+    infos, offset = {}, 0
+    for commit in commits:
+        name = f"missing prerequisite: {label} {commit}"
+        end = output.find(b"\n", offset)
+        need(end >= 0, name + " is truncated")
+        header = output[offset:end].split(b" ")
+        need(header != [commit.encode(), b"missing"], name + " is missing")
+        need(len(header) == 3 and header[0] == commit.encode() and header[2].isdigit(),
+             name + " has an unreadable cat-file header")
+        need(header[1] == b"commit", name + " is a " + header[1].decode("ascii", "replace") + ", not a commit")
+        start = end + 1
+        stop = start + int(header[2])
+        need(output[stop:stop + 1] == b"\n", name + " is truncated")
+        lines = output[start:stop].split(b"\n\n", 1)[0].decode("utf-8", "replace").split("\n")
+        trees = [line[5:] for line in lines if line.startswith("tree ")]
+        need(len(trees) == 1, name + " has no single tree header")
+        infos[commit] = {"tree": trees[0], "parents": [line[7:] for line in lines if line.startswith("parent ")]}
+        offset = stop + 1
+    need(offset == len(output), "missing prerequisite: " + label + " batch read returned more than it was asked")
+    return infos
 
 
 def validate_index_tree(root, pprime_root):
@@ -483,18 +533,29 @@ def validate_index_tree(root, pprime_root):
          "; ".join(problems))
 
 
-def validate_index(parents, commits, slots, classes, pins):
-    """Check the index's parents and each case's arm-specific Git ancestry."""
-    need(parents and parents[0] == pins["Pprime"],
-         "wrong index parent: parent 1 must be P' " + pins["Pprime"])
+def validate_index(commits, slots, classes, pins, chain, stages):
+    """Check the stage chain's shape and each case's arm-specific Git ancestry.
+
+    fixture_identity has already required F's exact parents before it read the stages, and each
+    case's stage membership before it read the cases, so neither is checked again here.
+    """
     published = [slots[label]["commit_sha"] for label in sorted(slots) if classes[label] == "run"]
-    need(len(published) == len(set(published)) and pins["Pprime"] not in published,
+    need(len(published) == len(set(published)) and
+         not (set(published) & {pins["Pprime"], *chain}),
          "duplicate case commit in manifest")
+    for index, stage in enumerate(reversed(chain)):
+        stage_parents = stages[stage]["parents"]
+        need(1 <= len(stage_parents) <= 25, stage + ": stage must have at most 25 parents")
+        previous = pins["Pprime"] if index == 0 else chain[-index]
+        need(stage_parents[0] == previous, stage + ": broken stage first-parent link")
+        if index == 0:
+            need(stage_parents == [pins["Pprime"]], "S0 must have only P' as parent")
+        else:
+            need(len(stage_parents) > 1, stage + ": stage introduces no run case")
     for label, slot in slots.items():
         if classes[label] != "run":
             continue
         commit = slot["commit_sha"]
-        need(commit in parents[1:], label + ": commit_sha is not a direct index parent: " + commit)
         info = commits[commit]
         need(info["tree"] == slot["tree"], label + ": case tree differs from manifest")
         arm = slot["arm"]
@@ -505,8 +566,11 @@ def validate_index(parents, commits, slots, classes, pins):
                         [slot["head_commit"]] if arm == "T(H)" else
                         [slot["head_commit"], pins["Pprime"]])
             need(info["parents"] == expected, label + ": wrong case-commit parents")
-    need(len(parents) == len(set(parents)) and parents[1:] == published,
-         "missing, extra or unordered index parent")
+    for stage in chain:
+        assigned = [slots[label]["commit_sha"] for label in sorted(slots)
+                    if classes[label] == "run" and slots[label]["stage_commit"] == stage]
+        need(stages[stage]["parents"][1:] == assigned,
+             stage + ": missing, extra, duplicate or unordered stage case parent")
 
 
 def fixture_identity(runner, checkout, scratch, pins, evidence):
@@ -515,34 +579,54 @@ def fixture_identity(runner, checkout, scratch, pins, evidence):
     ref = "refs/heads/" + pins["fixture_ref_prefix"] + tools_tree[:12]
     repo = scratch / "fixture.git"
     runner.run(["git", "init", "--bare", str(repo)], scratch, required="scratch bare repository")
-    runner.git(repo, "fetch", "--depth=2", "--no-tags", pins["origin"], ref,
+    runner.git(repo, "fetch", "--depth=1", "--no-tags", pins["origin"], ref,
                required="fixture ref " + ref)
     fixture = runner.gitq(repo, "rev-parse", "FETCH_HEAD", required="fixture ref " + ref)
-    parents = commit_info(runner, repo, fixture)["parents"]
-    need(parents and parents[0] == pins["Pprime"],
-         "wrong index parent: parent 1 must be P' " + pins["Pprime"])
-    tree = runner.gitq(repo, "rev-parse", pins["Pprime"] + "^{tree}", required="P' " + pins["Pprime"])
-    need(tree == pins["Pprime_tree"], "P' tree differs from pin")
     raw = runner.git(repo, "show", fixture + ":manifest.json", required="manifest.json")["stdout"]
     (evidence / "manifest.json").write_text(raw, encoding="utf-8")
     manifest = json.loads(raw)
     slots, classes = validate_manifest(manifest, pins, tools_tree)
+    chain = manifest["chain"]
+    depth = len(chain) + 3
+    runner.git(repo, "fetch", "--depth=" + str(depth), "--no-tags", pins["origin"], fixture,
+               required="pinned fixture commit " + fixture)
+    need(runner.gitq(repo, "rev-parse", "FETCH_HEAD") == fixture, "fixture commit changed between fetches")
+    parents = read_commits(runner, repo, [fixture], "fixture commit")[fixture]["parents"]
+    need(parents and parents[0] == pins["Pprime"],
+         "wrong index parent: parent 1 must be P' " + pins["Pprime"])
+    need(parents == [pins["Pprime"], chain[0]],
+         "wrong index parents: F must have exactly [P', chain[0]]")
+    tree = runner.gitq(repo, "rev-parse", pins["Pprime"] + "^{tree}", required="P' " + pins["Pprime"])
+    need(tree == pins["Pprime_tree"], "P' tree differs from pin")
     root = tree_entries(runner, repo, fixture)
     pprime_root = tree_entries(runner, repo, tree)
     validate_index_tree(root, pprime_root)
-    commits = {}
-    for label, slot in slots.items():
-        if classes[label] == "run" and slot["commit_sha"] in parents[1:]:
-            commits[slot["commit_sha"]] = commit_info(runner, repo, slot["commit_sha"])
-    validate_index(parents, commits, slots, classes, pins)
-    checked = {label: {"commit_sha": slot["commit_sha"], **commits[slot["commit_sha"]]}
+    stage_root = {name: entry for name, entry in pprime_root.items() if name != ".github"}
+    stages = read_commits(runner, repo, chain, "fixture stage")
+    roots = {}  # A tree ID names one immutable tree, so each distinct stage tree is listed once.
+    for stage in chain:
+        stage_tree = stages[stage]["tree"]
+        if stage_tree not in roots:
+            roots[stage_tree] = tree_entries(runner, repo, stage_tree)
+        need(roots[stage_tree] == stage_root,
+             stage + ": fixture stage tree must be P' tree without .github and without manifest.json")
+    run = [label for label in slots if classes[label] == "run"]
+    for label in run:
+        commit = slots[label]["commit_sha"]
+        need(commit in stages[slots[label]["stage_commit"]]["parents"][1:],
+             label + ": commit_sha is not a direct stage parent: " + commit)
+    commits = read_commits(runner, repo, list(dict.fromkeys(slots[label]["commit_sha"] for label in run)),
+                           "case commit")
+    validate_index(commits, slots, classes, pins, chain, stages)
+    checked = {label: {"commit_sha": slot["commit_sha"], "stage_commit": slot["stage_commit"],
+                       **commits[slot["commit_sha"]]}
                for label, slot in slots.items() if classes[label] == "run"}
     identity = {"checkout_head": head, "GITHUB_SHA": os.environ.get("GITHUB_SHA"),
                 "run_id": os.environ.get("GITHUB_RUN_ID"), "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
                 "checkout_tools_tree": tools_tree, "fixture_ref": ref, "fixture_commit": fixture,
                 "manifest_sha256": hashlib.sha256(raw.encode()).hexdigest(),
                 "producer_commit": manifest["producer"]["commit"], "case_commits": checked,
-                "pprime_tree": tree,
+                "pprime_tree": tree, "chain": chain, "stage_commits": stages, "fetch_depth": depth,
                 "pins": pins, "started": stamp()}
     for name in ("GITHUB_SHA", "run_id", "attempt"):
         need(isinstance(identity[name], str) and identity[name], "missing prerequisite: provenance field " + name)

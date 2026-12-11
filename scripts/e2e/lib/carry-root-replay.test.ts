@@ -48,6 +48,7 @@ type Slot = {
   sequence?: number;
   production_exit?: number;
   commit_sha?: string;
+  stage_commit?: string;
   control_conflicts?: Conflict;
   carry_conflicts?: Conflict;
   arm1_control_conflicts?: Conflict;
@@ -74,6 +75,7 @@ type Manifest = {
   patch_hunks: RecordValue;
   overlap_definition: string;
   slot_rules: RecordValue;
+  chain: string[];
   slots: Slot[];
 };
 
@@ -163,6 +165,10 @@ class Fixture {
   pinFile = join(this.checkout, "scripts/e2e/lib/carry-root-replay.pins.json");
   ref = "";
   serial = 0;
+  // A tree or commit depends only on its arguments and on env's fixed identity and dates, and no
+  // object leaves these repositories during the row, so each one is built once per fixture.
+  made = new Map<string, string>();
+  stageRootEntries?: Record<string, Entry>;
 
   constructor(
     readonly git: string,
@@ -182,6 +188,16 @@ class Fixture {
       );
     }
     return result.stdout.toString().trim();
+  }
+
+  once(key: unknown[], make: () => string) {
+    const id = JSON.stringify(key);
+    let made = this.made.get(id);
+    if (made === undefined) {
+      made = make();
+      this.made.set(id, made);
+    }
+    return made;
   }
 
   blob(repo: string, content: string, mode = "100644"): Entry {
@@ -204,38 +220,74 @@ class Fixture {
     return entries;
   }
 
-  tree(repo: string, files: Record<string, string | Entry>): string {
-    const nested = new Map<string, Record<string, string | Entry>>();
-    const entries: Record<string, Entry> = {};
-    for (const [path, value] of Object.entries(files)) {
-      const slash = path.indexOf("/");
-      if (slash === -1) {
-        entries[path] = typeof value === "string" ? this.blob(repo, value) : value;
-      } else {
-        const name = path.slice(0, slash);
-        const children = nested.get(name) ?? {};
-        nested.set(name, children);
-        children[path.slice(slash + 1)] = value;
-      }
-    }
-    for (const [name, children] of nested)
-      entries[name] = { mode: "040000", kind: "tree", oid: this.tree(repo, children) };
-    return this.command(
-      repo,
-      ["mktree", "-z"],
-      Object.entries(entries)
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([name, entry]) => `${entry.mode} ${entry.kind} ${entry.oid}\t${name}\0`)
-        .join("")
+  // P' root without .github: every stage tree, and F's tree without its manifest.
+  stageRoot(): Record<string, Entry> {
+    this.stageRootEntries ??= Object.fromEntries(
+      Object.entries(this.entries(this.remote, this.original)).filter(
+        ([name]) => name !== ".github"
+      )
     );
+    return { ...this.stageRootEntries };
+  }
+
+  tree(repo: string, files: Record<string, string | Entry>): string {
+    return this.once(["tree", repo, files], () => {
+      const nested = new Map<string, Record<string, string | Entry>>();
+      const entries: Record<string, Entry> = {};
+      for (const [path, value] of Object.entries(files)) {
+        const slash = path.indexOf("/");
+        if (slash === -1) {
+          entries[path] = typeof value === "string" ? this.blob(repo, value) : value;
+        } else {
+          const name = path.slice(0, slash);
+          const children = nested.get(name) ?? {};
+          nested.set(name, children);
+          children[path.slice(slash + 1)] = value;
+        }
+      }
+      for (const [name, children] of nested)
+        entries[name] = { mode: "040000", kind: "tree", oid: this.tree(repo, children) };
+      return this.command(
+        repo,
+        ["mktree", "-z"],
+        Object.entries(entries)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([name, entry]) => `${entry.mode} ${entry.kind} ${entry.oid}\t${name}\0`)
+          .join("")
+      );
+    });
   }
 
   commit(repo: string, tree: string, parents: string[], message: string) {
-    return this.command(
-      repo,
-      ["commit-tree", tree, ...parents.flatMap((parent) => ["-p", parent])],
-      `${message}\n`
-    );
+    return this.once(["commit", repo, tree, parents, message], () => {
+      return this.command(
+        repo,
+        ["commit-tree", tree, ...parents.flatMap((parent) => ["-p", parent])],
+        `${message}\n`
+      );
+    });
+  }
+
+  // Writes every parent header as given, a duplicate included, which commit-tree would drop.
+  rawCommit(repo: string, tree: string, parents: string[], message: string) {
+    return this.once(["raw commit", repo, tree, parents, message], () => {
+      const template = this.commit(repo, tree, [...new Set(parents)], message);
+      const raw = this.command(repo, ["cat-file", "commit", template]);
+      const [header, ...body] = raw.split("\n\n");
+      const headers = header.split("\n").filter((line) => !line.startsWith("parent "));
+      return this.command(
+        repo,
+        ["hash-object", "-t", "commit", "-w", "--stdin"],
+        [
+          headers[0],
+          ...parents.map((parent) => `parent ${parent}`),
+          ...headers.slice(1),
+          "",
+          body.join("\n\n"),
+          "",
+        ].join("\n")
+      );
+    });
   }
 
   conflict(tree: string, paths: Record<string, number> = {}, exit = 0): Conflict {
@@ -300,7 +352,13 @@ class Fixture {
     this.pins.heads = Object.fromEntries(
       Array.from({ length: 10 }, (_, index) => [
         String(index + 1),
-        this.commit(this.remote, this.original, [this.pins.P0], `Head ${index + 1}`),
+        // Head 1's message is multibyte UTF-8, so the driver's batch read must frame by bytes.
+        this.commit(
+          this.remote,
+          this.original,
+          [this.pins.P0],
+          index === 0 ? "Head 1: café" : `Head ${index + 1}`
+        ),
       ])
     );
     this.ref = `refs/heads/${this.pins.fixture_ref_prefix}${this.toolsTree.slice(0, 12)}`;
@@ -387,6 +445,7 @@ class Fixture {
       patch_hunks: {},
       overlap_definition: "Native patch hunk overlaps the head hunk.",
       slot_rules: {},
+      chain: [],
       slots,
     };
     this.makeCases(this.manifest);
@@ -397,6 +456,7 @@ class Fixture {
     for (const entry of manifest.slots) {
       if (entry.class !== "run") {
         delete entry.commit_sha;
+        delete entry.stage_commit;
         continue;
       }
       const parents =
@@ -412,27 +472,68 @@ class Fixture {
     }
   }
 
+  makeStages(
+    manifest: Manifest,
+    mutate?: (
+      index: number,
+      stage: { entries: Record<string, string | Entry>; parents: string[] }
+    ) => void,
+    layout?: (batches: Slot[][]) => Slot[][]
+  ) {
+    const root = this.stageRoot();
+    const heads = Object.keys(this.pins.heads).sort((a, b) => Number(a) - Number(b));
+    const runSlots = manifest.slots
+      .filter((entry) => entry.class === "run")
+      .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const grouped: Slot[][] = [
+      [],
+      ...heads.map((pr, index) =>
+        runSlots.filter(
+          (entry) => entry.pr === Number(pr) || (index === 0 && entry.arm === "T(Pprime)")
+        )
+      ),
+    ];
+    const batches = layout?.(grouped) ?? grouped;
+    const chain: string[] = [];
+    for (const [index, batch] of batches.entries()) {
+      const stage = {
+        entries: { ...root },
+        parents: [
+          chain[index - 1] ?? this.pins.Pprime,
+          ...batch.map((entry) => present(entry.commit_sha, `commit_sha of ${entry.id}`)),
+        ],
+      };
+      mutate?.(index, stage);
+      const tree = this.tree(this.remote, stage.entries);
+      const message = `Replay fixture stage ${index} for producer tools tree ${manifest.producer.tools_tree.slice(0, 12)}`;
+      const commit =
+        new Set(stage.parents).size === stage.parents.length
+          ? this.commit(this.remote, tree, stage.parents, message)
+          : this.rawCommit(this.remote, tree, stage.parents, message);
+      chain.push(commit);
+      for (const entry of batch) entry.stage_commit = commit;
+    }
+    manifest.chain = chain.reverse();
+  }
+
   publish(
     manifest = this.manifest,
     options: {
       first?: string;
       parents?: string[];
       index?: (entries: Record<string, string | Entry>) => void;
+      stage?: Parameters<Fixture["makeStages"]>[1];
+      batches?: Parameters<Fixture["makeStages"]>[2];
+      staged?: (manifest: Manifest) => void;
     } = {}
   ) {
-    const entries: Record<string, string | Entry> = Object.fromEntries(
-      Object.entries(this.entries(this.remote, this.original)).filter(
-        ([name]) => name !== ".github"
-      )
-    );
+    this.makeStages(manifest, options.stage, options.batches);
+    const newestStage = manifest.chain[0];
+    options.staged?.(manifest);
+    const entries: Record<string, string | Entry> = this.stageRoot();
     entries["manifest.json"] = JSON.stringify(manifest);
     options.index?.(entries);
-    const parents =
-      options.parents ??
-      manifest.slots
-        .filter((entry) => entry.class === "run")
-        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-        .map((entry) => present(entry.commit_sha, `commit_sha of ${entry.id}`));
+    const parents = options.parents ?? [newestStage];
     const tree = this.tree(this.remote, entries);
     const commit = this.commit(
       this.remote,
@@ -755,23 +856,134 @@ host.describe("carry-root-replay.py uses fresh fixture commits", () => {
       fault("missing-provenance", "provenance field harness_sha256", (manifest) => {
         delete manifest.producer.harness_sha256;
       });
-      const published = fixture.manifest.slots
-        .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-        .map((entry) => present(entry.commit_sha, `commit_sha of ${entry.id}`));
-      fault("extra-index-parent", "missing, extra or unordered index parent", () => {}, {
-        parents: [...published, fixture.pins.P0],
+      const finalParents = "wrong index parents: F must have exactly [P', chain[0]]";
+      fault("extra-index-parent", finalParents, () => {}, {
+        parents: [fixture.manifest.chain[0], fixture.pins.P0],
       });
-      fault("missing-index-parent", "commit_sha is not a direct index parent", () => {}, {
-        parents: published.slice(1),
+      fault("missing-index-parent", finalParents, () => {}, { parents: [] });
+      fault("wrong-index-stage-parent", finalParents, () => {}, {
+        parents: [fixture.manifest.chain[1]],
       });
-      fault(
-        "non-parent-case-commit",
-        "commit_sha is not a direct index parent",
-        (manifest) => {
+      fault("reordered-index-parents", "wrong index parent", () => {}, {
+        first: fixture.manifest.chain[0],
+        parents: [fixture.pins.Pprime],
+      });
+      fault("non-parent-case-commit", "commit_sha is not a direct stage parent", () => {}, {
+        staged: (manifest) => {
           slot(manifest, "1/s1/T(H)").commit_sha = fixture.pins.P0;
         },
-        { parents: published }
-      );
+      });
+      const stageTreeRule = "fixture stage tree must be P' tree without .github";
+      fault("bad-stage-tree", stageTreeRule, () => {}, {
+        stage: (index, stage) => {
+          if (index === 1) stage.entries["extra.txt"] = "not in P'\n";
+        },
+      });
+      fault("stage-kept-github", stageTreeRule, () => {}, {
+        stage: (index, stage) => {
+          if (index === 1)
+            stage.entries[".github"] = fixture.entries(fixture.remote, fixture.original)[".github"];
+        },
+      });
+      fault("stage-added-manifest", stageTreeRule, () => {}, {
+        stage: (index, stage) => {
+          if (index === 1) stage.entries["manifest.json"] = "{}\n";
+        },
+      });
+      fault("broken-stage-first-parent", "broken stage first-parent link", () => {}, {
+        stage: (index, stage) => {
+          if (index === 2) {
+            stage.parents.push(stage.parents[0]);
+            stage.parents[0] = fixture.pins.Pprime;
+          }
+        },
+      });
+      fault("s0-case-parent", "S0 must have only P' as parent", () => {}, {
+        stage: (index, stage) => {
+          if (index === 0) stage.parents.push(fixture.pins.heads["1"]);
+        },
+      });
+      fault("empty-later-stage", "stage introduces no run case", () => {}, {
+        // S2 has only S1 as parent; every case keeps its stage, so no other rule refuses it.
+        batches: (batches) => [...batches.slice(0, 2), [], ...batches.slice(2)],
+      });
+      fault("stage-parent-cap", "stage must have at most 25 parents", () => {}, {
+        stage: (index, stage) => {
+          if (index !== 1) return;
+          for (let extra = 0; stage.parents.length <= 25; extra++)
+            stage.parents.push(
+              fixture.commit(fixture.remote, fixture.original, [], `Extra stage case ${extra}`)
+            );
+        },
+      });
+      const stageCaseRule = "missing, extra, duplicate or unordered stage case parent";
+      fault("duplicate-stage-case", stageCaseRule, () => {}, {
+        stage: (index, stage) => {
+          if (index === 1) stage.parents.push(stage.parents[1]);
+        },
+      });
+      fault("extra-stage-case", stageCaseRule, () => {}, {
+        stage: (index, stage) => {
+          if (index === 1) stage.parents.push(fixture.pins.P0);
+        },
+      });
+      fault("missing-stage-case", "commit_sha is not a direct stage parent", () => {}, {
+        stage: (index, stage) => {
+          if (index === 1) stage.parents.pop();
+        },
+      });
+      fault("unordered-stage-cases", stageCaseRule, () => {}, {
+        stage: (index, stage) => {
+          if (index === 1)
+            stage.parents.splice(1, stage.parents.length - 1, ...stage.parents.slice(1).reverse());
+        },
+      });
+      fault("duplicate-case-assignment", "duplicate case commit in manifest", () => {}, {
+        staged: (manifest) => {
+          slot(manifest, "1/s1/T(H)").commit_sha = slot(manifest, "1/s1/Arm3").commit_sha;
+        },
+      });
+      fault("absent-stage-commit", "provenance field stage_commit", () => {}, {
+        staged: (manifest) => {
+          delete slot(manifest, "1/H").stage_commit;
+        },
+      });
+      fault("unknown-stage-commit", "stage_commit is not in chain", () => {}, {
+        staged: (manifest) => {
+          slot(manifest, "1/H").stage_commit = fixture.pins.P0;
+        },
+      });
+      fault("wrong-stage-commit", "commit_sha is not a direct stage parent", () => {}, {
+        staged: (manifest) => {
+          slot(manifest, "1/H").stage_commit = manifest.chain[0];
+        },
+      });
+      const chainLength = "fixture chain length must be between 1 and run slots plus S0";
+      fault("chain-empty", chainLength, () => {}, {
+        staged: (manifest) => {
+          manifest.chain = [];
+        },
+      });
+      const chainUnique = "fixture chain must contain unique stages distinct from P'";
+      fault("chain-duplicate", chainUnique, () => {}, {
+        staged: (manifest) => {
+          manifest.chain[1] = manifest.chain[0];
+        },
+      });
+      // Distinct well-formed IDs, one more than the run slots plus S0,
+      // so only the length bound can refuse them.
+      fault("chain-too-long", chainLength, () => {}, {
+        staged: (manifest) => {
+          const runs = manifest.slots.filter((entry) => entry.class === "run").length;
+          const ids = Array.from({ length: runs + 2 }, (_, index) => index + 1);
+          manifest.chain = ids.map((id) => id.toString(16).padStart(40, "0"));
+        },
+      });
+      fault("chain-unreadable", "fixture chain stage is not a 40-hex object identity", () => {}, {
+        staged: (manifest) => {
+          manifest.chain[0] = "not-an-object-id";
+        },
+      });
       fault("wrong-case-parents", "1/s1/T(H): wrong case-commit parents", (manifest) => {
         slot(manifest, "1/s1/T(H)").commit_sha = fixture.commit(
           fixture.remote,
@@ -911,6 +1123,52 @@ host.describe("carry-root-replay.py uses fresh fixture commits", () => {
       expect(omitted.code).toBe(1);
       expect(omitted.record.missing_from_root).toEqual([`${fixture.pins.root_module}/tools`]);
       expect(strings(omitted.record.failures)[0]).toContain("folded-module package omitted");
+
+      // Head 1's Arm1 and its s1 carry both conflict at two modify/delete paths, where native Git
+      // leaves one side's stage missing and no marker block.
+      const stageSetup =
+        `manifest=json.loads((root/'manifest.json').read_text());tools=json.loads((root/'run.json').read_text())['checkout_tools_tree']\n` +
+        `slots={entry['id']:entry for entry in manifest['slots']};ordinary={'delete-modify.txt':[1,2],'modify-delete.txt':[1,3]}\n` +
+        `control=slots['1/Arm1']['control_conflicts'];control.update(exit=1,conflicted_paths=list(ordinary),conflicted_path_count=2,per_path={path:{'blocks':0} for path in ordinary})\n` +
+        `for sequence in (1,2,3): slots[f'1/s{sequence}/Arm3']['arm1_control_conflicts']=json.loads(json.dumps(control))\n` +
+        `carried=slots['1/s1/Arm3'];carried['production_exit']=2;carried['class']='ordinary_pre_move_conflict';del carried['commit_sha'],carried['stage_commit']\n` +
+        `carried['carry_conflicts'].update(exit=2,conflicted_paths=list(ordinary),conflicted_path_count=2,per_path={path:{'blocks':0,'stages':stages} for path,stages in ordinary.items()})\n`;
+      const refused =
+        `try:\n` +
+        ` replay.validate_manifest(manifest,pins,tools)\n` +
+        `except replay.Failure as error:\n` +
+        ` print(json.dumps({'failure':str(error)}));sys.exit(1)\n` +
+        `print(json.dumps({'failure':'manifest was accepted'}))\n`;
+      const ordinaryStages = fixture.judge(
+        "ordinary-modify-delete-stages",
+        passing.evidence,
+        stageSetup +
+          `classes=replay.validate_manifest(manifest,pins,tools)[1];print(json.dumps({'class':classes['1/s1/Arm3']}))\n`
+      );
+      expect(ordinaryStages.code, ordinaryStages.text).toBe(0);
+      expect(ordinaryStages.record.class).toBe("ordinary_pre_move_conflict");
+      const missingR2Stage = fixture.judge(
+        "r2-missing-stage",
+        passing.evidence,
+        stageSetup +
+          `carried['class']='r2_required_patch_conflict';carried['r2_conditions']=[{'path':'modify-delete.txt','conditions':{name:True for name in replay.CONDITIONS}}]\n` +
+          refused
+      );
+      expect(missingR2Stage.code, missingR2Stage.text).toBe(1);
+      expect(missingR2Stage.record.failure).toBe(
+        "1/s1/Arm3: staged path lacks stages 1/2/3: modify-delete.txt"
+      );
+      const emptyStages = fixture.judge(
+        "empty-stage-inventory",
+        passing.evidence,
+        stageSetup +
+          `carried['carry_conflicts']['per_path']['modify-delete.txt']['stages']=[]\n` +
+          refused
+      );
+      expect(emptyStages.code, emptyStages.text).toBe(1);
+      expect(emptyStages.record.failure).toBe(
+        "1/s1/Arm3: staged path has an unreadable stage inventory: modify-delete.txt"
+      );
 
       const acquisition = structuredClone(fixture.manifest);
       const missingModule = fixture.tree(fixture.remote, {

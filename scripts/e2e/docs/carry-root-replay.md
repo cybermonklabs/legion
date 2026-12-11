@@ -27,13 +27,20 @@ A run of one cohort costs at most $0.242 at the gross list prices of the two job
 ## What a run needs
 
 The fixture is one published branch, `<the prefix of lib/carry-root-replay.pins.json><first 12 hex of HEAD:tools>`, that the carry's producer pushed.
-Its head is an index commit `F`.
-`F`'s root tree is `P′`'s root tree without its `.github` entry, plus `manifest.json`.
-Every other root entry is `P′`'s own entry, so the manifest is the only new blob `F` adds.
-`F` holds no `.github/workflows`, so its push starts no workflow.
-The rest of `P′`'s tree stays because the public leak check that guards pushes reads the combined diff of a commit against its parents, and a tree of `manifest.json` alone would differ from every parent at every path.
-`F`'s first parent is the pinned base commit `P′`, a merge of the two pinned public commits `P0` and `main`.
-Its other parents are the case commits, one for each slot that runs:
+Its head is an index commit `F`, reached by fast-forward updates `S0`, `S1`, …, `Sk`, then `F` on that one ref.
+Every stage has exactly `P′`'s root tree without `.github`, and no manifest.
+`F` has the same root entries plus `manifest.json` as a `100644` blob.
+Every retained entry keeps `P′`'s mode, kind and object ID.
+Neither a stage nor `F` holds `.github/workflows`, so publishing them starts no workflow.
+The rest of `P′`'s tree stays at its original paths for the public leak check.
+`P′` is a merge of the two pinned public commits `P0` and `main`.
+`S0` has only `P′` as parent and introduces no case.
+Each later stage has the previous stage as first parent and a nonempty batch of case commits as its remaining parents, sorted by slot ID, with at most 25 parents in total.
+The producer's measured layout puts all `H` and `Arm1` run slots in `S1` and one module-fold case commit (`T_s(H)`, `Arm3_s`, or `T_s(P′)`) in each later stage in slot-ID order, making 52 stages including `S0` for the ten-head cohort.
+The driver does not require that grouping: it accepts any chain that meets the structural rules here, and checks no head boundary.
+`F` has exactly two parents, `[P′, Sk]`, so its first parent remains the pinned base and its publication fast-forwards `Sk`.
+A parent cap alone does not prove that a batch's publication checks fit their time limit; each batch needs measured timing.
+The case commits retain these arm-specific parents:
 
 |slot|case commit|parents|
 |:---|:---|:---|
@@ -46,11 +53,15 @@ Its other parents are the case commits, one for each slot that runs:
 `s` is the sequence, 1 to 3: the fold, then the fold with a patch, then the fold with the patch and `bazel_format`.
 Each case commit keeps the repository's own paths.
 That is why the layout is a commit per case and not a tree per case under new paths: the public leak check that guards pushes counts a line as public only at the path where it is already public, and a copy under a new path is refused.
-Every new commit has the author and committer `Replay fixture <replay-fixture@example.invalid>`, the date `2026-12-08T15:00:00Z` and a one-line message, so the same inputs always make the same commits.
-A slot that does not run publishes no commit; it stays data in the manifest.
+Every new case, stage and index commit has the author and committer `Replay fixture <replay-fixture@example.invalid>` and the date `2026-12-08T15:00:00Z`, so the same inputs always make the same commits.
+Stage `Si` has message `Replay fixture stage <i> for producer tools tree <12hex>` and depends only on its tree, parents and fixed metadata, never on the manifest.
+A slot that does not run publishes no commit and has no `stage_commit`; it stays data in the manifest.
 
 `manifest.json` lists the 83 slots of a cohort: 10 `H`, 10 `Arm1`, 30 `T_s(H)`, 30 `Arm3_s` and 3 `T_s(P′)`.
-Each slot holds its identity and, for the ones that run, `commit_sha` and `tree`; each of the others holds the carry's refusal or its staged conflict, the pre-move control's conflicts, the native `git apply --3way` reference and the four R2 conditions, so the driver can judge the slot from the manifest alone.
+Each run slot holds its identity, `commit_sha`, `tree` and `stage_commit`, the stage of which its case commit is a direct parent.
+The top-level `chain` lists the stage commits newest first, `[Sk, …, S0]`.
+Every run case occurs exactly once across the stage batches and assignments, with no extra case parent.
+Each non-run slot holds the carry's refusal or its staged conflict, the pre-move control's conflicts, the native `git apply --3way` reference and the four R2 conditions, so the driver can judge the slot from the manifest alone.
 The manifest also names the producer commit, the producer's `tools/` tree, the harness hash and the pins the driver holds.
 It holds no Job name, bucket, host or build-machine path.
 
@@ -59,9 +70,22 @@ What is fixed here is the format above, which the driver checks, so a fixture th
 
 ## What a run does
 
-1. It computes `HEAD:tools`, derives the ref, and fetches it anonymously from the pinned origin with depth 2: that holds `F`, `P′` and every case commit with its tree.
+1. It computes `HEAD:tools`, derives the ref, and fetches `F` anonymously from the pinned origin with `--depth=1`.
+   It reads the manifest, checks the producer's tools tree against `HEAD:tools`, and requires a nonempty list of unique stage IDs.
+   The list cannot have more entries than the run slots plus `S0`, because every later stage must introduce at least one case.
+   It then fetches that same exact `F` commit, not the moving ref, with `--depth=len(chain)+3`.
+   This holds the complete chain, `P′`, and every case commit and tree.
 
-2. It checks the fixture: the first parent and its tree are the pins; `F`'s root entries are `P′`'s root entries less `.github`, each with `P′`'s mode, kind and object ID, plus `manifest.json` as a `100644` blob, and nothing else; the producer's `tools/` tree equals `HEAD:tools`; the manifest has exactly the 83 slots, each once; every run slot's `commit_sha` is a direct parent of `F` with the slot's `tree`; the parents after the first are exactly those commits; and each case commit's own parents are those of the table.
+2. It checks the fixture: `F` has exactly `[P′, chain[0]]` as parents and `P′` has the pinned tree.
+   `F`'s root entries are `P′`'s root entries less `.github`, each with `P′`'s mode, kind and object ID, plus `manifest.json` as a `100644` blob, and nothing else.
+   Only then does it read the stages, all of them through one `git cat-file --batch`, and every stage has exactly the same root without the manifest; a tree ID names one tree, so each distinct stage tree is listed once.
+   Every run slot's `stage_commit` belongs to the chain and directly parents its `commit_sha`, which it checks from the stages alone before it reads the case commits through one more `git cat-file --batch`.
+   Each batch read frames every object by its declared size in bytes and keeps every parent header, a duplicate included.
+   Every stage has at most 25 parents.
+   `S0` has only `P′` as parent; each later stage links to its predecessor as first parent and introduces a nonempty case batch.
+   The manifest has exactly the 83 slots, each once, and no case commit twice.
+   Each stage's remaining parents equal exactly its assigned cases in slot-ID order, with no missing, duplicate or extra case or assignment.
+   Each case commit's tree equals the slot's `tree`, and its own parents follow the table above.
 
 3. It recomputes each slot's class from the slot's own data, and fails when the manifest's `class` differs.
 
@@ -82,6 +106,8 @@ A slot ends in exactly one class:
 |run|`H`, `Arm1` and `T_s(P′)` always; `T_s(H)` and `Arm3_s` when the carry exited 0|its commands run|
 |ordinary pre-move conflict|an `Arm3_s` whose carry exited 2|every staged path is a path the head's `Arm1` control conflicts at, with no more conflict blocks there|
 |required patch conflict|a `T_s(H)` the patch refused, or an `Arm3_s` path that carries a patch conflict|all four conditions hold against the native `git apply --3way` reference: the head's edit overlaps a patch hunk; the conflict equals the reference's, block for block; the carry exited 2 with stages 1, 2 and 3 and markers with the branch on one side and the patch on the other; and every other path is as clean as in `Arm1`|
+
+An ordinary modify/delete conflict may lack stage 2 or 3; the three-stage requirement applies to the required patch-conflict exception.
 
 Anything else, such as an unexpected refusal, a staged conflict outside both rules, a missing control or reference record, or a slot the manifest calls one class and its data another, fails the cohort.
 Not applicable is no waiver.
@@ -115,9 +141,9 @@ A package that the root listing omits, a failed listing and a package error each
 
 |file|holds|
 |:---|:---|
-|`run.json`|the identity: the checkout's `HEAD`, the run and attempt, the fixture ref, `F`, the manifest's SHA-256, the producer commit, every case commit with its tree and parents|
+|`run.json`|the identity: the checkout's `HEAD`, the run and attempt, the fixture ref, `F`, the manifest's SHA-256, the producer commit, the chain and each stage's tree and parents, the fetch depth, and every case commit with its tree, parents and stage|
 |`manifest.json`|the manifest as fetched|
-|`toolchain.json`, `setup.json`|the toolchain record and the setup commands|
+|`toolchain.json`, `setup.json`|the toolchain record and the setup commands, each batch read with the object IDs it was given on standard input|
 |`cases/<slot>.json`|one case's full command records: argv, working directory, start, end, exit, complete stdout and stderr, the policy variables it ran under and its brackets|
 |`results.json`, `comparisons.json`, `coverage.json`|each case's class, state and failure, each pair's judgement, and each listing's coverage|
 |`timings.json`|each case's start, end and seconds, `df` and the cgroup memory figures, written after the case and before the next starts|
@@ -129,6 +155,8 @@ A verdict is final for its head: the proof refuses an evidence directory that al
 
 ## The test
 
-`lib/carry-root-replay.test.ts` runs the real driver, from a copy placed under a temporary checkout, against a fixture it builds with plain git: an index commit over small Go modules, with case commits of the layout above.
-It holds a passing cohort, and a fixture that breaks each rule above, one at a time, failing by name: an extra, missing or reordered parent, an extra, missing or changed root entry in `F`, a retained `.github` entry, a `manifest.json` that is not a `100644` blob, a case commit with the wrong parents, a tree that differs from the manifest, a wrong producer tools tree, an absent or unreachable ref, a duplicate or missing slot, an added conflict block, a refusal called not applicable, a false R2 condition, a missing provenance field, a changed diagnostic, an omitted package and a failed module acquisition read as an unchanged failure.
+`lib/carry-root-replay.test.ts` runs the real driver, from a copy placed under a temporary checkout, against a fixture it builds with plain git: staged commits and an index over small Go modules, with case commits of the layout above.
+Its passing cohort requires the staged fixture and all case trees to be fetched from real Git objects, and one pinned head's message is multibyte UTF-8, so the batch reads must frame by bytes.
+It holds a passing cohort, and a fixture that breaks each rule above, one at a time, failing by name: a wrong final parent shape, an empty, duplicate, unreadable or overlong chain, a changed stage tree, a broken first-parent link, a case on `S0`, an empty later stage, more than 25 stage parents, duplicate, extra, missing or unordered stage cases, an absent or wrong `stage_commit`, an extra, missing or changed root entry in `F`, a retained `.github` entry, a `manifest.json` that is not a `100644` blob, a case commit with the wrong parents, a tree that differs from the manifest, a wrong producer tools tree, an absent or unreachable ref, a duplicate or missing slot, an added conflict block, a refusal called not applicable, a false R2 condition, a missing provenance field, a changed diagnostic, an omitted package and a failed module acquisition read as an unchanged failure.
+Its overlong chain holds distinct well-formed IDs, so only the length bound can refuse it.
 It needs `git`, `go`, a C compiler and the C++ compiler `g++`, which the driver records.
