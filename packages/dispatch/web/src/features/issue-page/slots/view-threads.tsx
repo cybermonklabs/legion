@@ -14,7 +14,13 @@ import type { ViewSlotProps } from "./stage";
  * the stage at once that it draws none (`ViewSlotProps.onAddressDrawn`), and the stage draws the
  * outline in its place, as it does for Dashboard (`view-dashboard.tsx`).
  */
-export function ViewThreadsSlot({ issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
+export function ViewThreadsSlot({ acts, issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
   useEffect(() => onAddressDrawn(false), [onAddressDrawn]);
-  return <ThreadsView issue={issue} route={route} />;
+  return (
+    <ThreadsView
+      {...(acts === undefined ? {} : { addressActs: acts })}
+      issue={issue}
+      route={route}
+    />
+  );
 }

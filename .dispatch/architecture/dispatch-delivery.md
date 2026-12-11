@@ -1,6 +1,6 @@
 ---
 title: Delivery timeline intake and reconcile
 parent: dispatch-deploys
-depends_on: [contracts, envoy-listener, dispatch-github, dispatch-duty, dispatch-events, dispatch-model, dispatch-refs, dispatch-store]
+depends_on: [contracts, clock, envoy-listener, daemon-api, dispatch-checks, dispatch-github, dispatch-duty, dispatch-events, dispatch-graph, dispatch-issues, dispatch-legion, dispatch-model, dispatch-platform, dispatch-refs, dispatch-store, dispatch-text]
 paths: [packages/envoy/internal/dispatch/delivery, packages/envoy/internal/dispatch/mergewindow, packages/envoy/internal/dispatch/prclose, packages/envoy/mergegroupcancel]
 ---
