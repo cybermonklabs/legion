@@ -116,6 +116,9 @@ type rigOptions struct {
 	// stand-in unless the proof points it there before it boots (cfg.DispatchURL,
 	// cfg.DispatchTokenFile).
 	dispatch bool
+	// headListener builds the listener from this checkout for a proof of an unreleased listener.
+	// The production-pin proofs leave this false.
+	headListener bool
 }
 
 // rig is one run of the rig.
@@ -179,7 +182,12 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatalf("%s is %q: it takes %q, which leaves the listener out, or the empty value, which runs every part", rigLeaveOutEnv, leaveOut, rigLeaveOutListener)
 	}
 	grants := readRigGrants(t, os.Getenv(rigGrantsEnv))
-	listenerBinary := testenvoy.PinnedBinary(t)
+	listenerBinary, listenerRevision := "", testenvoy.PinnedRevision
+	if opts.headListener {
+		listenerBinary, listenerRevision = rigHeadListener(t)
+	} else {
+		listenerBinary = testenvoy.PinnedBinary(t)
+	}
 	r := &rig{opts: opts, built: &built{}, root: t}
 	r.evidence = t.TempDir()
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
@@ -282,9 +290,13 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 			rigLeaveOutEnv, rigLeaveOutListener, r.listenerURL)
 	} else {
 		health := r.listenerHealth()
-		r.note("the listener: %s (%s) at %s: %v, session_max_age %v, its NATS user holding core.ListenerHostPermissions(%s) of %s (%s)",
-			testenvoy.PinnedRelease, testenvoy.PinnedRevision, r.listenerURL, health["status"], health["session_max_age"],
-			grants.Machine, testenvoy.PinnedGrantsRelease, grants.Revision)
+		if opts.headListener {
+			r.note("the listener built from checkout revision %s at %s: %v, session_max_age %v", listenerRevision, r.listenerURL, health["status"], health["session_max_age"])
+		} else {
+			r.note("the listener: %s (%s) at %s: %v, session_max_age %v, its NATS user holding core.ListenerHostPermissions(%s) of %s (%s)",
+				testenvoy.PinnedRelease, testenvoy.PinnedRevision, r.listenerURL, health["status"], health["session_max_age"],
+				grants.Machine, testenvoy.PinnedGrantsRelease, grants.Revision)
+		}
 	}
 	r.note("nats-server on %s, /connz on %s:%d, sessions admitted with no credential as members (core.SessionPermissions)",
 		r.nats.url, r.nats.host, r.nats.monitorPort)
