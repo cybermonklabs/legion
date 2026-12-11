@@ -11,6 +11,7 @@ import {
 import { basename, join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { libRowBoundMs, rowWaits } from "./row-waits";
 import { scriptAssignments } from "./script-functions";
 
 // scripts/e2e/review-clone-refs-job.sh reads back what its Job wrote to Cloud Storage with the
@@ -46,6 +47,9 @@ const script =
   join(import.meta.dir, "..", "review-clone-refs-job.sh");
 const recordFile = process.env.REVIEW_CLONE_REFS_READBACK_RECORD;
 const scratch = temporaryDirectories("review-clone-refs-readback");
+// Each row's one bound is the directory's (lib/row-waits.ts): a row's run of the script is killed
+// at the end of the row's waits, 20 s before that bound, so a run that hangs fails with its output.
+const waits = rowWaits(libRowBoundMs);
 // Read once, at module scope, before any row's stand-ins go first on a PATH. A host without one of
 // these programs skips the rows outside CI, naming it, and under GITHUB_ACTIONS fails each by its
 // own name (hostGate).
@@ -63,6 +67,7 @@ const L = 4_194_304;
 
 type Key = "result" | "result-meta" | "log-meta" | "log";
 const caps: Record<Key, number> = { result: R, "result-meta": M, "log-meta": M, log: L };
+const capNumberPattern = new RegExp(`\\b(${[...new Set(Object.values(caps))].join("|")})\\b`, "g");
 const N4: Key[] = ["result", "result-meta", "log-meta", "log"];
 
 const harnessCommit = "0123456789abcdef0123456789abcdef01234567";
@@ -797,7 +802,11 @@ function runRow(row: ScriptRow): void {
     },
     stdout: "pipe",
     stderr: "pipe",
-    timeout: 60_000,
+    // The end is SIGKILL: the script traps TERM (`trap 'exit 143' TERM`), and bash runs that trap
+    // only once its foreground command ends, so a TERM would wait out a command that hangs.
+    // spawnSync takes whole milliseconds, and reads 0 as no bound at all.
+    timeout: Math.max(1, Math.floor(waits.end() - performance.now())),
+    killSignal: "SIGKILL",
   });
   const stdout = run.stdout.toString();
   const stderr = run.stderr.toString();
@@ -813,7 +822,7 @@ function runRow(row: ScriptRow): void {
   const json = `gs://example-bucket/readback-test/${runId}.json`;
   const log = `gs://example-bucket/readback-test/${runId}.log`;
   const capsIn = (line: string) =>
-    [...line.matchAll(/\b(1048576|4194304)\b/g)].map((found) => Number(found[1]));
+    [...line.matchAll(capNumberPattern)].map((found) => Number(found[1]));
   const isCapLine = (line: string) =>
     (line.includes(json) || line.includes(log)) && capsIn(line).length > 0;
   const capLines = lines.filter(isCapLine).map((line) => ({
@@ -881,7 +890,7 @@ function runRow(row: ScriptRow): void {
   // The harness itself: the script ended inside its bound, no stand-in met a call it does not
   // answer, and the create named the run.
   expect({
-    ended: run.exitCode === null ? `no end inside 60 s (${run.signalCode}): ${stderr}` : true,
+    ended: run.exitCode === null ? `no end by the row's end (${run.signalCode}): ${stderr}` : true,
     refused: [...curls, ...kubectls].filter((call) => call.refused !== undefined),
     created: runId !== "",
     ...(row.serve?.log?.realCurl ? { realCurlRan: realCurlExit !== undefined } : {}),
@@ -986,12 +995,9 @@ function capsRow(): void {
 }
 
 for (const row of rows) {
-  host.test(`${row.id}: ${row.what}`, () => runRow(row), 120_000);
-  if (row.id === "b24") {
-    host.test(
-      "b25: the script assigns the caps of 1 MiB for the result and each metadata answer and 4 MiB for the log",
-      capsRow,
-      120_000
-    );
-  }
+  host.test(`${row.id}: ${row.what}`, () => runRow(row));
 }
+host.test(
+  "b25: the script assigns the caps of 1 MiB for the result and each metadata answer and 4 MiB for the log",
+  capsRow
+);
