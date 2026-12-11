@@ -25,9 +25,13 @@ func TestAStoppedTaskCannotTakeAFirstMessage(t *testing.T) {
 			"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal}})
 	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Stopped first-message proof"}, nil)
 	newIssue := func(title string) string {
-		var result struct { Key string `json:"key"` }
+		var result struct {
+			Key string `json:"key"`
+		}
 		dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": title}, &result)
-		if result.Key == "" || !claim.KeyOfProject(r.cfg.Project, result.Key) { t.Fatalf("issue %q is not in %s", result.Key, r.cfg.Project) }
+		if result.Key == "" || !claim.KeyOfProject(r.cfg.Project, result.Key) {
+			t.Fatalf("issue %q is not in %s", result.Key, r.cfg.Project)
+		}
 		return result.Key
 	}
 	stopped, live := newIssue("stopped task"), newIssue("live task")
@@ -39,22 +43,34 @@ func TestAStoppedTaskCannotTakeAFirstMessage(t *testing.T) {
 		assertFirstMessageClaimVisible(t, r, implementer)
 	}
 	r.boot()
-	for _, issue := range []string{stopped, live} { r.awaitReady(r.token(issue, claim.RoleImplementer)) }
+	for _, issue := range []string{stopped, live} {
+		r.awaitReady(r.token(issue, claim.RoleImplementer))
+	}
 	if err := store.Transact(testwait.Context(t), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.StopTask(ctx, tx, stopped, 1, "p", "stopped before the wake")
-	}); err != nil { t.Fatal(err) }
+	}); err != nil {
+		t.Fatal(err)
+	}
 	token := r.token(stopped, claim.RoleTester)
-	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(token), "STOPPED-FIRST-MESSAGE", nil, "stopped-before-"+stopped); err != nil { t.Fatal(err) }
+	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(token), "STOPPED-FIRST-MESSAGE", nil, "stopped-before-"+stopped); err != nil {
+		t.Fatal(err)
+	}
 	firstMessageAwaitWakeAck(t, r, token)
 	var queued int
 	if err := r.st.Pool().QueryRow(testwait.Context(t), `select count(*) from outbox where kind = 'supervise'
-		and payload->>'op' = 'start' and payload->>'wakeKind' = 'role_message' and payload->>'wakeDetail' = $1`, string(token)).Scan(&queued); err != nil { t.Fatal(err) }
-	if queued != 0 { t.Fatalf("stopped task's role %s has %d queued starts, want none", token, queued) }
+		and payload->>'op' = 'start' and payload->>'wakeKind' = 'role_message' and payload->>'wakeDetail' = $1`, string(token)).Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	if queued != 0 {
+		t.Fatalf("stopped task's role %s has %d queued starts, want none", token, queued)
+	}
 	assertNoFirstMessageClaim(t, r, token)
 
 	liveTester := r.token(live, claim.RoleTester)
 	text := "LIVE-FIRST-MESSAGE-" + live
-	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(liveTester), text, nil, "live-before-"+live); err != nil { t.Fatal(err) }
+	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(liveTester), text, nil, "live-before-"+live); err != nil {
+		t.Fatal(err)
+	}
 	firstMessageAwaitWakeAck(t, r, liveTester)
 	firstMessageAwaitInput(t, r, liveTester, text)
 	waitFirstMessageStartSettled(t, r, live, liveTester)
