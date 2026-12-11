@@ -4,9 +4,16 @@ package aws_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -58,8 +65,9 @@ func requireRenderedImage(t *testing.T, children map[string]pulumitest.Registrat
 		"%s runs %s, which the copy %s is not", c.Name, c.Image, copy)
 }
 
-// rig is one PostgreSQL 16 server with pgvector on a network of its own, and one long-running
-// container of each client image beside it, all sharing the volumes /work and /dump.
+// rig is one PostgreSQL server on a network of its own, serving TLS as host pg under a CA of the
+// test's own, and one long-running container of each client image beside it, all sharing the
+// volumes /work and /dump; /work/test-ca.pem is the test's CA.
 type rig struct {
 	server, client, awscli testcontainers.Container
 }
@@ -70,27 +78,53 @@ func limits(hc *container.HostConfig) {
 	hc.Memory = 1 << 30
 }
 
-// newRig starts the rig. The server's master is NOSUPERUSER CREATEROLE CREATEDB, as a managed
-// server's master is, so it cannot SET ROLE to a role it creates until the bootstrap's GRANT;
-// pgvector is marked trusted, which lets that master create the extension, as a managed server's
-// master may; and the two people's roles exist.
-func newRig(t *testing.T) *rig {
+// testCA is a certificate authority of the test's own and the server certificate it issued for
+// the host name pg, each as PEM.
+type testCA struct{ ca, cert, key string }
+
+func newTestCA(t *testing.T) testCA {
+	t.Helper()
+	pemOf := func(kind string, der []byte) string {
+		return string(pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}))
+	}
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	now := time.Now()
+	caTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "script tests CA"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, &caKey.PublicKey, caKey)
+	require.NoError(t, err)
+	serverKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	serverDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "pg"}, DNSNames: []string{"pg"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}, caTemplate, &serverKey.PublicKey, caKey)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(serverKey)
+	require.NoError(t, err)
+	return testCA{ca: pemOf("CERTIFICATE", caDER), cert: pemOf("CERTIFICATE", serverDER), key: pemOf("PRIVATE KEY", keyDER)}
+}
+
+// newRigOn starts a rig whose server runs serverImage, after the shell commands prepare when they
+// are not empty and with initSQL run at its first start, and whose client runs clientImage.
+func newRigOn(t *testing.T, serverImage, clientImage, prepare, initSQL string) *rig {
 	t.Helper()
 	ctx := context.Background()
 	net, err := network.New(ctx)
 	testcontainers.CleanupNetwork(t, net)
 	require.NoError(t, err)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	work, dump := "dispatch-work-"+suffix, "dispatch-dump-"+suffix
+	work, dump := "scripts-work-"+suffix, "scripts-dump-"+suffix
 	mounts := testcontainers.ContainerMounts{
 		testcontainers.VolumeMount(work, "/work"),
 		testcontainers.VolumeMount(dump, "/dump"),
 	}
-	var roles strings.Builder
-	fmt.Fprintf(&roles, "CREATE ROLE %s LOGIN CREATEROLE CREATEDB NOSUPERUSER PASSWORD '%s';\n", masterRole, masterSecret)
-	for _, r := range connectRoles {
-		fmt.Fprintf(&roles, "CREATE ROLE %s LOGIN PASSWORD '%s';\n", r, r)
-	}
+	ca := newTestCA(t)
 	start := func(req testcontainers.ContainerRequest, removeVolumes bool) testcontainers.Container {
 		t.Helper()
 		req.Networks = []string{net.Name}
@@ -105,25 +139,84 @@ func newRig(t *testing.T) *rig {
 		return c
 	}
 	idle := []string{"/bin/sh", "-c", "trap 'exit 0' TERM; while :; do sleep 1; done"}
+	tls := "/var/lib/postgresql/tls"
+	files := []testcontainers.ContainerFile{
+		{Reader: strings.NewReader(ca.cert), ContainerFilePath: "/certs/server.crt", FileMode: 0o644},
+		{Reader: strings.NewReader(ca.key), ContainerFilePath: "/certs/server.key", FileMode: 0o600},
+	}
+	if initSQL != "" {
+		files = append(files, testcontainers.ContainerFile{
+			Reader: strings.NewReader(initSQL), ContainerFilePath: "/docker-entrypoint-initdb.d/init.sql", FileMode: 0o644,
+		})
+	}
+	if prepare != "" {
+		prepare += " && "
+	}
 	r := &rig{}
 	r.server = start(testcontainers.ContainerRequest{
-		Image:          PgvectorImage,
+		Image:          serverImage,
 		NetworkAliases: map[string][]string{net.Name: {"pg"}},
 		Env:            map[string]string{"POSTGRES_PASSWORD": "root"},
 		Tmpfs:          map[string]string{"/var/lib/postgresql/data": "rw"},
-		Entrypoint: []string{"/bin/sh", "-c",
-			"echo 'trusted = true' >> /usr/share/postgresql/16/extension/vector.control && exec docker-entrypoint.sh postgres"},
-		Files: []testcontainers.ContainerFile{{
-			Reader: strings.NewReader(roles.String()), ContainerFilePath: "/docker-entrypoint-initdb.d/roles.sql", FileMode: 0o644,
-		}},
+		Entrypoint: []string{"/bin/sh", "-ec", prepare + "mkdir -p " + tls + " && cp /certs/server.crt /certs/server.key " + tls +
+			" && chown -R postgres " + tls + " && chmod 600 " + tls + "/server.key && exec docker-entrypoint.sh postgres" +
+			" -c ssl=on -c ssl_cert_file=" + tls + "/server.crt -c ssl_key_file=" + tls + "/server.key"},
+		Files:      files,
 		WaitingFor: wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(3 * time.Minute),
 	}, false)
 	// Cleanups run last first, so the client started first is removed after the other and removes
 	// the volumes once no container mounts them.
 	r.awscli = start(testcontainers.ContainerRequest{Image: AWSCLIImage, Entrypoint: idle, Mounts: mounts}, true)
-	r.client = start(testcontainers.ContainerRequest{Image: PostgresClientImage, Entrypoint: idle, Mounts: mounts}, false)
+	r.client = start(testcontainers.ContainerRequest{Image: clientImage, Entrypoint: idle, Mounts: mounts}, false)
 	r.run(t, r.client, []string{"/bin/sh", "-ec", "mkdir -p /work/bin /work/s3"}, nil)
+	require.NoError(t, r.client.CopyToContainer(ctx, []byte(ca.ca), "/work/test-ca.pem", 0o644))
 	return r
+}
+
+// newRig starts aws:Dispatch's rig: PostgreSQL 16 with pgvector. The server's master is
+// NOSUPERUSER CREATEROLE CREATEDB, as a managed server's master is, so it cannot SET ROLE to a role
+// it creates until the bootstrap's GRANT; pgvector is marked trusted, which lets that master create
+// the extension, as a managed server's master may; and the two people's roles exist. The client's
+// psql verifies the server through the test's CA (verifiedThroughTestCA), since the oracle's host is
+// an RDS host and the bootstrap verifies it against the region's RDS roots.
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	var roles strings.Builder
+	fmt.Fprintf(&roles, "CREATE ROLE %s LOGIN CREATEROLE CREATEDB NOSUPERUSER PASSWORD '%s';\n", masterRole, masterSecret)
+	for _, r := range connectRoles {
+		fmt.Fprintf(&roles, "CREATE ROLE %s LOGIN PASSWORD '%s';\n", r, r)
+	}
+	r := newRigOn(t, PgvectorImage, PostgresClientImage,
+		"echo 'trusted = true' >> /usr/share/postgresql/16/extension/vector.control", roles.String())
+	r.stub(t, "psql", verifiedThroughTestCA("psql"))
+	return r
+}
+
+// verifiedThroughTestCA is a stand-in for name, a client the rendered script runs, that records
+// how the script asked it to verify the server (its PGSSLMODE, and a copy of the root certificate
+// file PGSSLROOTCERT or the conninfo names) and then runs the real client with every argument and
+// variable as the script gave them but that root file, which it points at the test's CA: the
+// server is still verified, against a root the test's server chains to.
+func verifiedThroughTestCA(name string) string {
+	return `printf '%s\n' "$@" > /work/` + name + `-args
+printf '%s' "${PGSSLMODE-}" > /work/` + name + `-sslmode
+[ -n "${PGSSLROOTCERT-}" ] && cp "$PGSSLROOTCERT" /work/` + name + `-rootcert
+first=1
+for a do
+  if [ "$first" = 1 ]; then set --; first=0; fi
+  case $a in *sslrootcert=*) cp "${a##*sslrootcert=}" /work/` + name + `-rootcert; a="${a%sslrootcert=*}sslrootcert=/work/test-ca.pem" ;; esac
+  set -- "$@" "$a"
+done
+[ -n "${PGSSLROOTCERT-}" ] && export PGSSLROOTCERT=/work/test-ca.pem
+tee /work/` + name + `-stdin | /usr/local/bin/` + name + ` "$@"
+`
+}
+
+// read is the file at path in c, or "" when there is none.
+func (r *rig) read(t *testing.T, c testcontainers.Container, path string) string {
+	t.Helper()
+	_, out := r.run(t, c, []string{"/bin/sh", "-c", "cat " + shellQuote(path) + " 2>/dev/null"}, nil)
+	return out
 }
 
 // run runs argv in c with env added and returns its exit code and its combined output.
