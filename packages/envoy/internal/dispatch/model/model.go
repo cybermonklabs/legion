@@ -35,8 +35,13 @@ const (
 	// gave it, and a Dispatch sign-in's broker token only where its person ticked it.
 	ScopeP0 = "p0"
 	// ScopeIssueCreate permits issue creation where DISPATCH_ISSUE_CREATE_SCOPE is on.
-	// ScopePerson also permits it; neither scope bypasses access, P0 or parent rules.
-	// Readers retain this scope before sign-in and token APIs can grant it.
+	// ScopePerson also permits it; neither scope bypasses access, P0 or parent rules. A
+	// credential that holds it and not ScopePerson and names one project creates in that project
+	// alone (api's refuseIssueCreateWithoutScope). The secrets broker grants it to a project
+	// controller's own token alone (BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS), and Dispatch reads it
+	// from the broker's answer (brokerTokenActor). No Dispatch sign-in holds it, and the personal
+	// token APIs neither mint nor edit a token to hold it; a stored token whose scopes name it is
+	// read as holding it.
 	ScopeIssueCreate = oauthwire.ScopeIssueCreate
 )
 

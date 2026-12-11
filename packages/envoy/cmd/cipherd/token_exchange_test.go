@@ -1886,26 +1886,17 @@ func TestTheBinaryGrantsIssueCreateToMarkedControllerAcrossDynamicSessions(t *te
 	broker.AwaitRecord(t, "token exchange", map[string]any{"state": "on", "accounts": 2})
 	live := newLiveBroker(broker.Addr, key)
 
-	exchangeAndIntrospect := func(t *testing.T, account, podUID, session, askScope string) map[string]any {
+	// register records that the pod uid of account may exchange under session, as the registrar
+	// does before it starts that pod. Each subtest registers its own pod and session, so it holds
+	// whichever subtests run before it.
+	register := func(t *testing.T, account, uid, session string) {
 		t.Helper()
-		live.registered(t, mintPodToken(t, cluster, clusterKey, account, enrolmentAudience, podUID), session, registrarToken)
-		form := exchangeForm(mintPodToken(t, cluster, clusterKey, account, exchangeAudience, podUID), session)
-		if askScope != "" {
-			form = with(form, "scope", askScope)
-		}
-		status, body := live.exchange(t, form)
-		if status != http.StatusOK {
-			t.Fatalf("exchange for %s (%s) = %d (error=%v), want 200", account, session, status, body["error"])
-		}
-		token, _ := body["access_token"].(string)
-		if token == "" {
-			t.Fatalf("exchange for %s (%s) returned no access token", account, session)
-		}
-		istatus, ibody := live.introspect(t, token, apiToken)
-		if istatus != http.StatusOK || ibody["active"] != true {
-			t.Fatalf("introspect for %s (%s) = %d active=%v, want 200 active=true", account, session, istatus, ibody["active"])
-		}
-		return ibody
+		live.registered(t, mintPodToken(t, cluster, clusterKey, account, enrolmentAudience, uid), session, registrarToken)
+	}
+	// trade is the exchange of the token of account's pod uid for session.
+	trade := func(t *testing.T, account, uid, session string) url.Values {
+		t.Helper()
+		return exchangeForm(mintPodToken(t, cluster, clusterKey, account, exchangeAudience, uid), session)
 	}
 
 	// Dynamic controller sessions: initial launch, resume on a second pod, and fresh-session replacement.
@@ -1917,43 +1908,35 @@ func TestTheBinaryGrantsIssueCreateToMarkedControllerAcrossDynamicSessions(t *te
 		{"fresh-session replacement on third pod", "pod-uid-ctrl-3", replacementSess},
 	} {
 		t.Run(step.name, func(t *testing.T) {
-			ibody := exchangeAndIntrospect(t, controllerAccount, step.uid, step.session, "")
-			for _, check := range []struct {
-				field     string
-				got, want any
-			}{
-				{"session", ibody["session"], step.session},
-				{"person", ibody["person"], person},
-				{"projects", fmt.Sprint(ibody["projects"]), "[" + project + "]"},
-				{"project_scope", ibody["project_scope"], oauthwire.ProjectScopeNamed},
-				{"scope", ibody["scope"], oauthwire.ScopeIssueCreate},
-				{"jkt", ibody["jkt"], jkt},
-			} {
-				if check.got != check.want {
-					t.Errorf("%s: introspection %s = %v, want %v", step.name, check.field, check.got, check.want)
-				}
+			register(t, controllerAccount, step.uid, step.session)
+			answer := live.introspected(t, live.exchanged(t, trade(t, controllerAccount, step.uid, step.session)), apiToken)
+			want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: step.session, Person: person,
+				ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, Scope: oauthwire.ScopeIssueCreate, ExpiresAt: answer.ExpiresAt}
+			if !reflect.DeepEqual(answer, want) {
+				t.Errorf("%s: introspection answered %+v, want %+v", step.name, answer, want)
 			}
 		})
 	}
 
 	// Read narrowing drops issue-create.
 	t.Run("read narrowing drops issue-create", func(t *testing.T) {
-		ibody := exchangeAndIntrospect(t, controllerAccount, "pod-uid-ctrl-3", replacementSess, oauthwire.ScopeRead)
-		if ibody["project_scope"] != oauthwire.ProjectScopeReadNamed || ibody["scope"] != oauthwire.ScopeRead {
-			t.Errorf("read-narrowed introspection project_scope=%v scope=%v, want %q and %q",
-				ibody["project_scope"], ibody["scope"], oauthwire.ProjectScopeReadNamed, oauthwire.ScopeRead)
+		register(t, controllerAccount, "pod-uid-ctrl-3", replacementSess)
+		answer := live.introspected(t, live.exchanged(t, with(trade(t, controllerAccount, "pod-uid-ctrl-3", replacementSess), "scope", oauthwire.ScopeRead)), apiToken)
+		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: replacementSess, Person: person,
+			ProjectScope: oauthwire.ProjectScopeReadNamed, Projects: []string{project}, Scope: oauthwire.ScopeRead, ExpiresAt: answer.ExpiresAt}
+		if !reflect.DeepEqual(answer, want) {
+			t.Errorf("read-narrowed introspection answered %+v, want %+v", answer, want)
 		}
 	})
 
 	// Unmarked issue-pod account for the same project gets no issue-create scope.
 	t.Run("unmarked issue-pod account receives no issue-create scope", func(t *testing.T) {
-		ibody := exchangeAndIntrospect(t, podAccount, "pod-uid-worker-1", workerSession, "")
-		if ibody["project_scope"] != oauthwire.ProjectScopeNamed || fmt.Sprint(ibody["projects"]) != "["+project+"]" {
-			t.Errorf("unmarked worker introspection project_scope=%v projects=%v, want %q [%s]",
-				ibody["project_scope"], ibody["projects"], oauthwire.ProjectScopeNamed, project)
-		}
-		if scope, _ := ibody["scope"].(string); scope != "" {
-			t.Errorf("unmarked worker introspection scope = %q, want empty", scope)
+		register(t, podAccount, "pod-uid-worker-1", workerSession)
+		answer := live.introspected(t, live.exchanged(t, trade(t, podAccount, "pod-uid-worker-1", workerSession)), apiToken)
+		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: workerSession, Person: person,
+			ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt}
+		if !reflect.DeepEqual(answer, want) {
+			t.Errorf("unmarked worker introspection answered %+v, want %+v: no scope", answer, want)
 		}
 	})
 }

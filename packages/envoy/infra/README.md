@@ -1893,8 +1893,8 @@ template does.
 
 `issueCreateScope`, `false` by default, renders `DISPATCH_ISSUE_CREATE_SCOPE=on` only when true.
 It reaches the `envoy-dispatch` container alone in every mode that runs Dispatch, after `DISPATCH_LEGION_STATUS_SCOPE` when present.
-With it on, both issue-create APIs and external imports require `person` or `issue-create` on the authenticated credential before writing an issue, parent link, graph node or event.
-Holding neither answers `403 ISSUE_CREATE_SCOPE_REQUIRED` naming `issue-create`.
+With it on, both issue-create APIs and external imports require `person` or `issue-create` on the authenticated credential before writing an issue, parent link, graph node or event, and a credential that holds `issue-create` without `person` and names one project creates issues only in that project.
+Holding neither scope, or `issue-create` without `person` on a credential that names another project, answers `403 ISSUE_CREATE_SCOPE_REQUIRED` naming `issue-create`.
 Every other access, P0 and parent rule still applies.
 False leaves the variable unset and existing pods unchanged; `clusterOnly` refuses it because that mode runs no Dispatch.
 Leave it false until the rollout prerequisites in `packages/envoy/cmd/dispatch/settings_legion.go` hold.

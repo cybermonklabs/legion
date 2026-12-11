@@ -2535,13 +2535,16 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 		}
 	})
 
+	// One unmarked worker pod of the same project, registered once for the two subtests below.
+	const workerUID, workerSession = "pod-uid-worker-1", "ses_worker_1"
+	f.registers(t, account, workerUID, workerSession)
+
 	// Requesting scope=issue-create explicitly is refused invalid_scope even for an unmarked or marked account.
 	t.Run("requesting scope=issue-create is refused invalid_scope", func(t *testing.T) {
-		f.registers(t, account, "pod-uid-worker-scope", "ses_worker_scope")
 		before := f.count(t, "oauth_access_tokens")
 		for _, form := range []url.Values{
 			exchangeForm(f.podTokenOf(t, controllerAccount, "pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2"),
-			exchangeForm(f.podTokenOf(t, account, "pod-uid-worker-scope"), oauthwire.SubjectTokenTypeKubernetes, "ses_worker_scope"),
+			exchangeForm(f.podTokenOf(t, account, workerUID), oauthwire.SubjectTokenTypeKubernetes, workerSession),
 		} {
 			form.Set("scope", oauthwire.ScopeIssueCreate)
 			status, body := f.exchange(t, form, key)
@@ -2558,8 +2561,7 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 
 	// Unmarked account for the same project gets no issue-create scope.
 	t.Run("unmarked account for same project gets no issue-create", func(t *testing.T) {
-		f.registers(t, account, "pod-uid-worker-1", "ses_worker_1")
-		answer := f.introspected(t, f.exchanged(t, exchangeForm(f.podTokenOf(t, account, "pod-uid-worker-1"), oauthwire.SubjectTokenTypeKubernetes, "ses_worker_1"), key))
+		answer := f.introspected(t, f.exchanged(t, exchangeForm(f.podTokenOf(t, account, workerUID), oauthwire.SubjectTokenTypeKubernetes, workerSession), key))
 		if answer.Scope != "" || answer.ProjectScope != oauthwire.ProjectScopeNamed || !slices.Equal(answer.Projects, []string{project}) {
 			t.Fatalf("unmarked account Introspect = %+v, want empty scope and named [%s]", answer, project)
 		}

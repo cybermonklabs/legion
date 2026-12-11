@@ -74,20 +74,7 @@ func TestIssueCreationRequiresPersonOrIssueCreateWhenEnabled(t *testing.T) {
 							response := agentRequest(t, rig.handler, http.MethodPost, path, body, token)
 							awaitBackgroundWrites(t, rig.served)
 							if on && len(row.scopes) == 0 {
-								requireRefused(t, response, http.StatusForbidden, apicode.IssueCreateScopeRequired.V1Name())
-								_, message := refusalOf(t, response)
-								if !strings.Contains(message, model.ScopeIssueCreate) {
-									t.Errorf("refusal %q names no issue-create scope", message)
-								}
-								if got, want := response.Header().Get("WWW-Authenticate"), `Bearer error="insufficient_scope", scope="issue-create"`; got != want {
-									t.Errorf("challenge = %q, want %q", got, want)
-								}
-								after := issueCreateRowCounts(t, rig.database)
-								for table, want := range before {
-									if got := after[table]; got != want {
-										t.Errorf("refused create changed %s from %d rows to %d", table, want, got)
-									}
-								}
+								requireIssueCreateRefused(t, rig.database, response, before)
 								return
 							}
 							if response.Code != http.StatusCreated {
@@ -152,6 +139,40 @@ func issueCreateRowCounts(t *testing.T, database *store.Store) map[string]int64 
 	}
 }
 
+// requireIssueCreateRefused requires response to be 403 ISSUE_CREATE_SCOPE_REQUIRED, its message
+// and its WWW-Authenticate challenge naming issue-create, and every table issueCreateRowCounts
+// reads in database to hold the rows it held in before.
+func requireIssueCreateRefused(t *testing.T, database *store.Store, response *httptest.ResponseRecorder, before map[string]int64) {
+	t.Helper()
+	requireRefused(t, response, http.StatusForbidden, apicode.IssueCreateScopeRequired.V1Name())
+	_, message := refusalOf(t, response)
+	if !strings.Contains(message, model.ScopeIssueCreate) {
+		t.Errorf("refusal %q names no issue-create scope", message)
+	}
+	if got, want := response.Header().Get("WWW-Authenticate"), `Bearer error="insufficient_scope", scope="issue-create"`; got != want {
+		t.Errorf("challenge = %q, want %q", got, want)
+	}
+	after := issueCreateRowCounts(t, database)
+	for table, want := range before {
+		if got := after[table]; got != want {
+			t.Errorf("refused create changed %s from %d rows to %d", table, want, got)
+		}
+	}
+}
+
+// requireCreateRefused serves the create request builds and requires requireIssueCreateRefused of
+// its answer. It reads the row counts once the server's background writes have landed and builds
+// the request after that, so a DPoP proof the request signs is fresh when it is served, and reads
+// them again once the writes the create started have landed.
+func (r *brokerTokenRig) requireCreateRefused(t *testing.T, request func() *http.Request) {
+	t.Helper()
+	awaitBackgroundWrites(t, r.served)
+	before := issueCreateRowCounts(t, r.database)
+	response := r.serve(request())
+	awaitBackgroundWrites(t, r.served)
+	requireIssueCreateRefused(t, r.database, response, before)
+}
+
 // The reader stage must not let an expanded model.Scopes change either token API's mint or edit
 // inputs, or give issue-create through a mint that names no scopes.
 func TestIssueCreateReaderDoesNotEnableTokenMintOrEdit(t *testing.T) {
@@ -210,13 +231,7 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		projectB = "PROJB"
 	)
 	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
-	for _, proj := range []struct{ key, name string }{{projectA, "Project A"}, {projectB, "Project B"}} {
-		if response := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
-			"key": proj.key, "name": proj.name,
-		}); response.Code != http.StatusCreated {
-			t.Fatalf("create project %s: %d %s", proj.key, response.Code, response.Body.String())
-		}
-	}
+	createTestProject(t, rig.handler, projectA, projectB)
 
 	ctrlA := newBrokerCaller(t)
 	const ctrlAToken1 = "controller-a-session-1"
@@ -247,24 +262,6 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 	spoofedBothAnswer.Projects = []string{projectA}
 	spoofedBothAnswer.Scope = ciphertoken.ScopeLegionStatus + " " + ciphertoken.ScopeIssueCreate
 	rig.broker.Says(spoofedBothToken, spoofedBothAnswer)
-
-	requireIssueCreateRefused := func(t *testing.T, response *httptest.ResponseRecorder, before map[string]int64) {
-		t.Helper()
-		requireRefused(t, response, http.StatusForbidden, apicode.IssueCreateScopeRequired.V1Name())
-		_, message := refusalOf(t, response)
-		if !strings.Contains(message, model.ScopeIssueCreate) {
-			t.Errorf("refusal %q names no issue-create scope", message)
-		}
-		if got, want := response.Header().Get("WWW-Authenticate"), `Bearer error="insufficient_scope", scope="issue-create"`; got != want {
-			t.Errorf("challenge = %q, want %q", got, want)
-		}
-		after := issueCreateRowCounts(t, rig.database)
-		for table, want := range before {
-			if got := after[table]; got != want {
-				t.Errorf("refused create changed %s from %d rows to %d", table, want, got)
-			}
-		}
-	}
 
 	// whoami reports project A and ["issue-create"] alone for Controller A.
 	t.Run("controller A whoami reports project and issue-create scope alone", func(t *testing.T) {
@@ -326,11 +323,9 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 				if external {
 					body["external"] = fmt.Sprintf("example/repo#%d", serial)
 				}
-				awaitBackgroundWrites(t, rig.served)
-				before := issueCreateRowCounts(t, rig.database)
-				response := rig.serve(ctrlA.presenting(t, http.MethodPost, path, ctrlAToken1, body))
-				awaitBackgroundWrites(t, rig.served)
-				requireIssueCreateRefused(t, response, before)
+				rig.requireCreateRefused(t, func() *http.Request {
+					return ctrlA.presenting(t, http.MethodPost, path, ctrlAToken1, body)
+				})
 			})
 		}
 	}
@@ -348,13 +343,11 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		})
 		t.Run("controller B refused in A "+path, func(t *testing.T) {
 			serial++
-			awaitBackgroundWrites(t, rig.served)
-			before := issueCreateRowCounts(t, rig.database)
-			response := rig.serve(ctrlB.presenting(t, http.MethodPost, path, ctrlBToken, map[string]any{
-				"project": projectA, "title": fmt.Sprintf("Controller B cross-project %d", serial), "force": true,
-			}))
-			awaitBackgroundWrites(t, rig.served)
-			requireIssueCreateRefused(t, response, before)
+			rig.requireCreateRefused(t, func() *http.Request {
+				return ctrlB.presenting(t, http.MethodPost, path, ctrlBToken, map[string]any{
+					"project": projectA, "title": fmt.Sprintf("Controller B cross-project %d", serial), "force": true,
+				})
+			})
 		})
 	}
 
@@ -363,13 +356,11 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
 			t.Run("unmarked issue pod refused in "+target+" "+path, func(t *testing.T) {
 				serial++
-				awaitBackgroundWrites(t, rig.served)
-				before := issueCreateRowCounts(t, rig.database)
-				response := rig.serve(workerA.presenting(t, http.MethodPost, path, workerAToken, map[string]any{
-					"project": target, "title": fmt.Sprintf("Worker refused %d", serial), "force": true,
-				}))
-				awaitBackgroundWrites(t, rig.served)
-				requireIssueCreateRefused(t, response, before)
+				rig.requireCreateRefused(t, func() *http.Request {
+					return workerA.presenting(t, http.MethodPost, path, workerAToken, map[string]any{
+						"project": target, "title": fmt.Sprintf("Worker refused %d", serial), "force": true,
+					})
+				})
 			})
 		}
 	}
@@ -425,13 +416,11 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		}
 		for _, target := range []string{projectA, projectB} {
 			serial++
-			awaitBackgroundWrites(t, rig.served)
-			before := issueCreateRowCounts(t, rig.database)
-			response := rig.serve(sharedPublic.presenting(t, http.MethodPost, "/api/v1/issues", sharedPublicToken, map[string]any{
-				"project": target, "title": fmt.Sprintf("Shared public spoofed %d", serial), "force": true,
-			}))
-			awaitBackgroundWrites(t, rig.served)
-			requireIssueCreateRefused(t, response, before)
+			rig.requireCreateRefused(t, func() *http.Request {
+				return sharedPublic.presenting(t, http.MethodPost, "/api/v1/issues", sharedPublicToken, map[string]any{
+					"project": target, "title": fmt.Sprintf("Shared public spoofed %d", serial), "force": true,
+				})
+			})
 		}
 	})
 
@@ -445,12 +434,10 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 			t.Errorf("spoofed combined token whoami scopes = %q, must not hold issue-create beside legion-status", got.Scopes)
 		}
 		serial++
-		awaitBackgroundWrites(t, rig.served)
-		before := issueCreateRowCounts(t, rig.database)
-		response := rig.serve(spoofedBoth.presenting(t, http.MethodPost, "/api/v1/issues", spoofedBothToken, map[string]any{
-			"project": projectA, "title": fmt.Sprintf("Combined scopes refused %d", serial), "force": true,
-		}))
-		awaitBackgroundWrites(t, rig.served)
-		requireIssueCreateRefused(t, response, before)
+		rig.requireCreateRefused(t, func() *http.Request {
+			return spoofedBoth.presenting(t, http.MethodPost, "/api/v1/issues", spoofedBothToken, map[string]any{
+				"project": projectA, "title": fmt.Sprintf("Combined scopes refused %d", serial), "force": true,
+			})
+		})
 	})
 }

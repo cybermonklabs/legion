@@ -260,8 +260,6 @@ func New(c Config) (*Provider, error) {
 				return nil, fmt.Errorf("exchange: %s: a job entry cannot carry %s", where, oauthwire.ScopeIssueCreate)
 			case entry.Project == "":
 				return nil, fmt.Errorf("exchange: %s: %s requires an entry that names one project", where, oauthwire.ScopeIssueCreate)
-			case entry.Person == "":
-				return nil, fmt.Errorf("exchange: %s: %s requires an entry that names a person", where, oauthwire.ScopeIssueCreate)
 			case entry.Session != "":
 				return nil, fmt.Errorf("exchange: %s: %s cannot be set on an entry that fixes a session (%q)", where, oauthwire.ScopeIssueCreate, entry.Session)
 			case isDefaultServiceAccount(entry.Account):

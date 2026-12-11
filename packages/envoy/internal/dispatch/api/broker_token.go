@@ -296,13 +296,12 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// or a results token, so the scope and project checks cannot drift apart. A results token
 	// never holds legion-status.
 	//
-	// A token scoped to one project whose answer holds issue-create (and not legion-status) gets
-	// issueCreateScopes alone. The broker grants it only to an account entry marked by
+	// A token scoped to one project whose answer holds issue-create gets issueCreateScopes alone.
+	// The broker grants it only to an account entry marked by
 	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS. A named token that names no project, including the
-	// shared public-session account's token, gets no scope because oneProject is false.
-	// refuseIssueCreateWithoutScope binds a credential holding issue-create with a non-empty
-	// callerProject strictly to that one project (never via access.CredentialCovers).
-	// LegionStatus and IssueCreate are never combined.
+	// shared public-session account's token, gets no scope because oneProject is false. The
+	// broker never grants issue-create beside legion-status; an answer that held both would get
+	// legionStatusScopes alone, since that case comes first below.
 	oneProject := (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
 	var scopes []string
 	switch {

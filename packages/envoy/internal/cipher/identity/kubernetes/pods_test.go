@@ -15,6 +15,9 @@ import (
 const (
 	workerAccount = "system:serviceaccount:example-ns:example-worker"
 	daemonAccount = "system:serviceaccount:example-ns:example-daemon"
+	// controllerAccount is a project controller's own account, whose entry
+	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks IssueCreate.
+	controllerAccount = "system:serviceaccount:example-ns:example-controller"
 	// readerAccount is the account the read entry lists, readerService the service its token
 	// names and readerSession the session it fixes.
 	readerAccount = "system:serviceaccount:example-ns:example-reader"
@@ -76,13 +79,15 @@ func podToken(account, uid string) map[string]any {
 	return token
 }
 
+// with is entry with change made to it, for a row that differs from a valid entry in what change
+// sets.
+func with(entry kubernetes.AccountEntry, change func(*kubernetes.AccountEntry)) kubernetes.AccountEntry {
+	change(&entry)
+	return entry
+}
+
 func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 	account := kubernetes.AccountEntry{Account: workerAccount, Project: project, Person: person}
-	with := func(change func(*kubernetes.AccountEntry)) kubernetes.AccountEntry {
-		entry := account
-		change(&entry)
-		return entry
-	}
 	reader := kubernetes.ReadEntry{Account: readerAccount, Service: readerService, Session: readerSession}
 	withReader := func(change func(*kubernetes.ReadEntry)) kubernetes.ReadEntry {
 		entry := reader
@@ -96,26 +101,26 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 		names    string
 	}{
 		{name: "an account that is not a service account subject",
-			accounts: []kubernetes.AccountEntry{with(func(e *kubernetes.AccountEntry) { e.Account = "example-worker" })}, names: "example-worker"},
+			accounts: []kubernetes.AccountEntry{with(account, func(e *kubernetes.AccountEntry) { e.Account = "example-worker" })}, names: "example-worker"},
 		{name: "an account with no namespace",
-			accounts: []kubernetes.AccountEntry{with(func(e *kubernetes.AccountEntry) { e.Account = "system:serviceaccount:example-worker" })}, names: "system:serviceaccount:example-worker"},
+			accounts: []kubernetes.AccountEntry{with(account, func(e *kubernetes.AccountEntry) { e.Account = "system:serviceaccount:example-worker" })}, names: "system:serviceaccount:example-worker"},
 		{name: "an empty account",
-			accounts: []kubernetes.AccountEntry{with(func(e *kubernetes.AccountEntry) { e.Account = "" })}, names: "account entry 1"},
+			accounts: []kubernetes.AccountEntry{with(account, func(e *kubernetes.AccountEntry) { e.Account = "" })}, names: "account entry 1"},
 		{name: "an account with no project",
-			accounts: []kubernetes.AccountEntry{with(func(e *kubernetes.AccountEntry) { e.Project = "  " })}, names: workerAccount},
+			accounts: []kubernetes.AccountEntry{with(account, func(e *kubernetes.AccountEntry) { e.Project = "  " })}, names: workerAccount},
 		{name: "an account with no person",
-			accounts: []kubernetes.AccountEntry{with(func(e *kubernetes.AccountEntry) { e.Person = "" })}, names: workerAccount},
+			accounts: []kubernetes.AccountEntry{with(account, func(e *kubernetes.AccountEntry) { e.Person = "" })}, names: workerAccount},
 		{name: "an account whose fixed session carries whitespace",
-			accounts: []kubernetes.AccountEntry{with(func(e *kubernetes.AccountEntry) { e.Session = "legion daemon" })}, names: workerAccount},
+			accounts: []kubernetes.AccountEntry{with(account, func(e *kubernetes.AccountEntry) { e.Session = "legion daemon" })}, names: workerAccount},
 		{name: "an account whose fixed session is too long",
-			accounts: []kubernetes.AccountEntry{with(func(e *kubernetes.AccountEntry) { e.Session = strings.Repeat("s", exchange.MaxSessionBytes+1) })}, names: workerAccount},
+			accounts: []kubernetes.AccountEntry{with(account, func(e *kubernetes.AccountEntry) { e.Session = strings.Repeat("s", exchange.MaxSessionBytes+1) })}, names: workerAccount},
 		{name: "an account whose fixed session is a wildcard",
-			accounts: []kubernetes.AccountEntry{with(func(e *kubernetes.AccountEntry) { e.Session = "*" })}, names: workerAccount},
+			accounts: []kubernetes.AccountEntry{with(account, func(e *kubernetes.AccountEntry) { e.Session = "*" })}, names: workerAccount},
 		{name: "the same account twice",
-			accounts: []kubernetes.AccountEntry{account, with(func(e *kubernetes.AccountEntry) { e.Project = "OTHER" })}, names: "account entry 2"},
+			accounts: []kubernetes.AccountEntry{account, with(account, func(e *kubernetes.AccountEntry) { e.Project = "OTHER" })}, names: "account entry 2"},
 		{name: "a session name two accounts fix",
 			accounts: []kubernetes.AccountEntry{
-				with(func(e *kubernetes.AccountEntry) { e.Session = fixedSession }),
+				with(account, func(e *kubernetes.AccountEntry) { e.Session = fixedSession }),
 				{Account: daemonAccount, Project: project, Person: person, Session: fixedSession},
 			}, names: "account entry 1"},
 		{name: "a read entry whose account is not a service account subject",
@@ -140,7 +145,7 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 			accounts: []kubernetes.AccountEntry{account},
 			reads:    []kubernetes.ReadEntry{withReader(func(e *kubernetes.ReadEntry) { e.Account = workerAccount })}, names: `read entry 1, "` + workerAccount + `"`},
 		{name: "a session name a read entry and an account fix",
-			accounts: []kubernetes.AccountEntry{with(func(e *kubernetes.AccountEntry) { e.Session = readerSession })},
+			accounts: []kubernetes.AccountEntry{with(account, func(e *kubernetes.AccountEntry) { e.Session = readerSession })},
 			reads:    []kubernetes.ReadEntry{reader}, names: `read entry 1, "` + readerAccount + `"`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -150,6 +155,42 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), c.names) {
 				t.Errorf("NewSet(%s) refused with %q, which does not name %q", c.name, err, c.names)
+			}
+		})
+	}
+}
+
+// TestNewRefusesInvalidIssueCreateEntries verifies that kubernetes.New directly refuses any
+// AccountEntry marked IssueCreate that lacks a project, carries a job list, fixes a session
+// (including a daemon's fixed session), or names a namespace's default account. An entry that
+// names a project and no person is refused whether or not it is marked
+// (TestNewSetRefusesAnEntryItCannotServe).
+func TestNewRefusesInvalidIssueCreateEntries(t *testing.T) {
+	controller := kubernetes.AccountEntry{Account: controllerAccount, Project: project, Person: person, IssueCreate: true}
+	for _, tc := range []struct {
+		name  string
+		entry kubernetes.AccountEntry
+	}{
+		{name: "namespace default account",
+			entry: with(controller, func(e *kubernetes.AccountEntry) { e.Account = "system:serviceaccount:example-ns:default" })},
+		{name: "shared public-session entry with no project",
+			entry: with(controller, func(e *kubernetes.AccountEntry) { e.Project = "" })},
+		{name: "personless entry with no project and no person",
+			entry: with(controller, func(e *kubernetes.AccountEntry) { e.Project, e.Person = "", "" })},
+		{name: "job entry",
+			entry: with(controller, func(e *kubernetes.AccountEntry) { e.Project, e.Person, e.Job = "", "", jobList(t, project) })},
+		{name: "fixed session",
+			entry: with(controller, func(e *kubernetes.AccountEntry) { e.Session = "fixed-controller" })},
+		{name: "daemon fixed session",
+			entry: with(controller, func(e *kubernetes.AccountEntry) { e.Session = fixedSession })},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := kubernetes.New(kubernetes.Config{Accounts: []kubernetes.AccountEntry{tc.entry}})
+			if err == nil {
+				t.Fatalf("kubernetes.New(%s) = %v, want refusal", tc.name, p)
+			}
+			if !strings.Contains(err.Error(), tc.entry.Account) {
+				t.Errorf("kubernetes.New(%s) refused with %q, which does not name %q", tc.name, err, tc.entry.Account)
 			}
 		})
 	}
@@ -238,6 +279,71 @@ func TestPodAnswersTheListedAccount(t *testing.T) {
 				t.Fatalf("decide(a pod's trade, %s) = %+v, %v; want %+v", c.name, claims, err, c.want)
 			}
 		})
+	}
+}
+
+// TestPodPropagatesIssueCreateWithDynamicSessions verifies that a marked controller account entry
+// sets exchange.Claims.IssueCreate while preserving dynamic session resolution and pod Instance
+// binding across resume and fresh-session replacement, and never grants LegionStatus or lets a
+// caller claim a daemon session.
+func TestPodPropagatesIssueCreateWithDynamicSessions(t *testing.T) {
+	controllerPrincipal := kubernetes.Principal(controllerAccount)
+	p, err := kubernetes.New(kubernetes.Config{
+		Accounts: []kubernetes.AccountEntry{
+			{Account: controllerAccount, Project: project, Person: person, IssueCreate: true},
+			{Account: workerAccount, Project: project, Person: person},
+		},
+	})
+	if err != nil {
+		t.Fatalf("kubernetes.New: %v", err)
+	}
+
+	// Resume across two pods under one session, then fresh-session replacement on a third pod.
+	for _, step := range []struct {
+		name, uid, session string
+	}{
+		{"initial controller session", "pod-uid-ctrl-1", "ses_ctrl_initial"},
+		{"resumed controller session on replacement pod", "pod-uid-ctrl-2", "ses_ctrl_initial"},
+		{"fresh replacement session on new pod", "pod-uid-ctrl-3", "ses_ctrl_replacement"},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			if err := p.Registration(controllerAccount, step.uid, step.session); err != nil {
+				t.Fatalf("Registration(%s): %v", step.name, err)
+			}
+			got, err := decide(p, podToken(controllerAccount, step.uid), step.session, nil)
+			want := exchange.Claims{
+				Session:     step.session,
+				Person:      person,
+				Scope:       exchange.ProjectScopeNamed,
+				Projects:    []string{project},
+				IssueCreate: true,
+				Principal:   controllerPrincipal,
+				Instance:    step.uid,
+			}
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("decide(%s) = %+v, %v; want %+v", step.name, got, err, want)
+			}
+		})
+	}
+
+	// Dynamic session rules remain enforced: empty session and daemon sessions are refused.
+	if _, err := decide(p, podToken(controllerAccount, podUID), "", nil); !errors.Is(err, exchange.ErrSessionRequired) {
+		t.Errorf("decide with empty session = %v, want ErrSessionRequired", err)
+	}
+	if _, err := decide(p, podToken(controllerAccount, podUID), fixedSession, nil); !errors.Is(err, exchange.ErrSessionInvalid) {
+		t.Errorf("decide with daemon session = %v, want ErrSessionInvalid", err)
+	}
+	if err := p.Registration(controllerAccount, podUID, fixedSession); !errors.Is(err, exchange.ErrSessionInvalid) {
+		t.Errorf("Registration with daemon session = %v, want ErrSessionInvalid", err)
+	}
+
+	// Unmarked account for the same project gets IssueCreate == false.
+	got, err := decide(p, podToken(workerAccount, podUID), "ses_worker_1", nil)
+	if err != nil {
+		t.Fatalf("decide(unmarked worker): %v", err)
+	}
+	if got.IssueCreate {
+		t.Errorf("unmarked worker claims.IssueCreate = true, want false")
 	}
 }
 

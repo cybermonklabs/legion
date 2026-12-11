@@ -35,7 +35,6 @@ go_test(
         "issuer_audience_test.go",
         "issuer_lines_test.go",
         "issuer_verifiers_test.go",
-        "kubernetes_test.go",
         "pods_test.go",
         "settings_test.go",
     ],

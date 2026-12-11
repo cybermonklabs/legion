@@ -73,8 +73,15 @@ const (
 	// it, alone or beside ScopePerson, and only when its person ticked it for that Dispatch sign-in
 	// (ConsentableScopes); the exchange grants it to no other token.
 	ScopeP0 = "p0"
-	// ScopeIssueCreate is read before the sign-in and exchange flows can grant it. Keeping its
-	// word separate from ConsentableScopes lets resource servers deploy before those writers.
+	// ScopeIssueCreate is the OAuth scope the exchange grants a project controller's own token:
+	// the token of an account entry BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks, which names one
+	// project and a person and fixes no session, for a trade that does not ask for ScopeRead.
+	// Where DISPATCH_ISSUE_CREATE_SCOPE is on, Dispatch lets a credential that holds it or
+	// ScopePerson create an issue, and holds a token that names one project to creating in that
+	// project. The entry decides it, never the request: the exchange client is not registered for
+	// it, so the library refuses a request that names it invalid_scope. No other flow grants it: it
+	// is not in ConsentableScopes, so no Dispatch sign-in holds it, and Dispatch's personal-token
+	// mint does not give it.
 	ScopeIssueCreate = "issue-create"
 	// ScopeLegionStatus is the OAuth scope the exchange grants a Legion daemon's own token: the
 	// token of an account entry that names a project and fixes the session legion-daemon:<that

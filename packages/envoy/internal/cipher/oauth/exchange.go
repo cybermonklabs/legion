@@ -1239,16 +1239,17 @@ func readCut(form url.Values, read bool, now time.Time) (time.Time, error) {
 //
 // The request's own scope parameter decides only whether the trade is narrowed: the exchange client
 // is registered for oauthwire.Scope and oauthwire.ScopeRead (oauthstore.Store.exchangeClient), the
-// library refuses any other scope invalid_scope before decide runs, oauthwire.ScopeResults and
-// oauthwire.ScopeLegionStatus among them, and it validates a requested scope without granting it.
-// So a request naming oauthwire.Scope is granted nothing for it: under a read entry it is granted
-// read and nothing else, under a result entry results and nothing else, under a Legion daemon's own
-// entry legion-status and nothing else, and under any other entry nothing at all. The result entry
-// decides its scope, and no results token is narrowed, so a trade under a result entry that asks
-// for read is refused invalid_scope. A Legion daemon's trade that asks for read is narrowed and is
-// granted no legion-status: a token narrowed to reading writes nothing, and a verifier takes a
-// narrowed token that holds any word beside read and person for no session's (ciphertoken's
-// shapeOf).
+// library refuses any other scope invalid_scope before decide runs, oauthwire.ScopeResults,
+// oauthwire.ScopeLegionStatus and oauthwire.ScopeIssueCreate among them, and it validates a
+// requested scope without granting it. So a request naming oauthwire.Scope is granted nothing for
+// it: under a read entry it is granted read and nothing else, under a result entry results and
+// nothing else, under a Legion daemon's own entry legion-status and nothing else, under an entry
+// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks issue-create and nothing else, and under any other
+// entry nothing at all. The result entry decides its scope, and no results token is narrowed, so
+// a trade under a result entry that asks for read is refused invalid_scope. A Legion daemon's
+// trade that asks for read is narrowed and is granted no legion-status: a token narrowed to
+// reading writes nothing, and a verifier takes a narrowed token that holds any word beside read
+// and person for no session's (ciphertoken's shapeOf).
 //
 // claims.LegionStatus beside any project scope but exchange.ProjectScopeNamed is a server error
 // that names it, and nothing is written or granted. The kubernetes provider sets it for a Legion
