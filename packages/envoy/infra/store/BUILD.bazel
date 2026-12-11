@@ -8,6 +8,7 @@ go_library(
         "epoch.go",
         "gcs.go",
         "held.go",
+        "manifest.go",
         "restore.go",
         "store.go",
     ],
@@ -33,7 +34,10 @@ go_library(
 
 go_test(
     name = "store_test",
-    srcs = ["store_test.go"],
+    srcs = [
+        "manifest_test.go",
+        "store_test.go",
+    ],
     data = glob(["testdata/**"]),
     embed = [":store"],
     deps = [

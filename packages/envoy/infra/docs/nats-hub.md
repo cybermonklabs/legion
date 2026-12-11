@@ -2188,25 +2188,55 @@ Each is set in the program's stack config of the deployment repository, theorem-
 **Three current copies.**
 A stream has its three copies again when the query of [Metrics and alerts](#metrics-and-alerts) for the streams with fewer than three current copies, scoped with `{stream_name=~"ENVOY_.+|KV_.+|OBJ_.+"}` on both selectors, returns no series.
 
-**The upload receipts.**
-The backup CronJob runs `envoy-infra store backup` every 30 minutes as the backup service (`natsgrant.Backup()`, the auth service's kind `backup`).
-It snapshots every store the topology table marks for backup and writes each store's archive to both buckets of production's pair, one in the hub's region and its copy outside it, each in one create under a new name.
-For each upload Cloud Storage accepted it prints one JSON line, the upload receipt:
+**The archive and complete-run receipts.**
+The backup CronJob runs `envoy-infra store backup` as the backup service (`natsgrant.Backup()`, the auth service's kind `backup`).
+It snapshots every store the topology table marks for backup and writes each store's archive to both destination buckets, one in the hub's region and its copy outside it.
+Each archive is one create under a new name, with `ifGenerationMatch=0`, so it never overwrites an existing object.
+For each archive Cloud Storage accepted it prints one JSON line, the archive upload receipt:
 
 ```json
-{"event":"envoy_store_backup_upload","store":"ENVOY_NOTIFICATIONS","bucket":"<bucket>","object":"<prefix>/<UTC time>-<run id>/ENVOY_NOTIFICATIONS.tar.gz","generation":"1796886923481029"}
+{"event":"envoy_store_backup_upload","store":"ENVOY_NOTIFICATIONS","bucket":"<bucket>","object":"<prefix>/<UTC time>-<run id>/ENVOY_NOTIFICATIONS.tar.gz","generation":"1796886923481029012"}
 ```
 
-A refused upload prints no receipt, and the Job ends with status 1.
-A restore takes each archive by the bucket, object and generation its receipt names, never the newest object.
-Read the receipts of the last backup whose Job succeeded from Cloud Logging, which keeps them after the Job's pods are gone:
+That receipt proves only that archive's upload, not a complete run.
+Once every snapshot and archive upload has ended, each destination that accepted every marked store from this run gets one complete-run manifest, uploaded last with the same create-only precondition.
+Its object is `<prefix>/manifests/<UTC time>-<run id>.json`, separate from the archive paths, so an operator can list only the explicit `<prefix>/manifests/` prefix when selecting a run.
+The backup itself lists, reads, composes and deletes no object.
+The manifest's schema is `envoy_store_backup_run_v1`; it records the run id and, for each archive, its store, exact bucket, object and generation, full-archive SHA-256 (`archive_sha256`), conservative UTC cutoff (`captured_at`) and exact snapshot `last_seq`.
+Each archive's own metadata records the same run id and cutoff.
+The cutoff is taken immediately before requesting that store's snapshot, not at backup completion.
+The metadata keeps snapshot end as `backed_up_at` and the snapshot data file's hash as `sha256`, distinct from the manifest's hash of the entire `.tar.gz`.
+The facts allow a restore to check run binding, complete inventory and full-archive hashes without listing archives or overwriting an object.
+
+An accepted manifest prints a distinct complete-run receipt:
+
+```json
+{"event":"envoy_store_backup_manifest","run_id":"<run id>","bucket":"<bucket>","object":"<prefix>/manifests/<UTC time>-<run id>.json","generation":"1796886923481029013","earliest_captured_at":"2026-12-10T06:55:23Z"}
+```
+
+Keep bucket, object and generation as exact strings; generations can exceed 2^53.
+The complete-run receipt names the immutable manifest, and its `earliest_captured_at` is the earliest cutoff among that run's archives.
+A refused archive prints no archive receipt and prevents a complete manifest at that destination, but does not prevent the other destination from completing.
+A failed snapshot stops the run before later stores and writes no complete manifest anywhere.
+Previously accepted archives and their receipts remain facts of a partial run, not a complete run.
+A refused manifest prints no complete-run receipt.
+Any failure makes the Job exit 1, even if the other destination completed.
+
+Read both receipt types from Cloud Logging, which keeps them after the Job's pods are gone:
 
 ```sh
-gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace_name="envoy" AND jsonPayload.event="envoy_store_backup_upload"' \
-  --project theorem-agent-infra --freshness 2h --format json
+gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace_name="<namespace>" AND (jsonPayload.event="envoy_store_backup_upload" OR jsonPayload.event="envoy_store_backup_manifest")' \
+  --project <project> --freshness 2h --format json
 ```
 
-Take one receipt for each store, all from one run (the object's `<UTC time>-<run id>`), from the bucket the runbook names.
+Select a run from a complete-run receipt in the bucket the runbook names, even if another destination made that Job fail.
+Use the exact manifest generation and its named archive generations, never an object's newest generation or archive receipts assembled from different runs.
+The existing single-store restore still takes an archive's exact bucket, object and generation; an archive receipt alone is not evidence that all stores are recoverable.
+
+A 30-minute schedule alone does not prove the one-hour recovery point.
+The deployment must measure the maximum complete-run duration `D` at ten times the load and choose an interval no greater than `(60m-D)/2`, allowing one failed run.
+Alert when the newest complete run's earliest cutoff is older than `60m-D`.
+Record the measured duration, selected interval and alert threshold in the rehearsal; the deployment owns those settings.
 
 **The connection to the hub.**
 In production `envoy-infra store restore` and `envoy-infra store new-epoch` run `--as operator`, as held commands of the writer hold's `store-recovery` workflow: they take the hold's flags, `--hold <hold id>` and `--reason`, reach the hub as `envoy-infra hold` does, and connect as the hold's operator (inbox prefix `_INBOX_envoy._operator`, named `envoy-infra hold legion@<commit> selection-ttl` as `envoy-infra hold` names its own connection, so the auth service admits the held grant with `BROKER_NATS_REQUIRE_SELECTION_TTL` on).

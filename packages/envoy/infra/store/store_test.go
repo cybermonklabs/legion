@@ -345,10 +345,10 @@ func archiveOf(t *testing.T, nc *natsgo.Conn, storage *Storage, bucket, store st
 	t.Helper()
 	mgr, err := jsm.New(nc, jsm.WithTimeout(snapshotRequest))
 	require.NoError(t, err)
-	path, err := snapshotArchive(testwait.Context(t), mgr, store, filepath.Join(t.TempDir(), store))
+	archive, err := snapshotArchive(testwait.Context(t), mgr, store, filepath.Join(t.TempDir(), store), nuid.Next())
 	require.NoError(t, err)
 	object := "envoy-store/test-" + nuid.Next() + "/" + store + archiveSuffix
-	receipt, err := uploadArchive(testwait.Context(t), storage, io.Discard, store, bucket, object, path)
+	receipt, err := uploadArchive(testwait.Context(t), storage, io.Discard, store, bucket, object, archive.path)
 	require.NoError(t, err)
 	return ArchiveRef{Bucket: receipt.Bucket, Object: receipt.Object, Generation: receipt.Generation}
 }
@@ -361,9 +361,9 @@ func streamID(t *testing.T, js natsgo.JetStreamContext, stream string) string {
 	return info.Config.Metadata[bus.StreamIDMetadataKey]
 }
 
-// A backup sends Cloud Storage one create for each archive at each destination and nothing else:
-// no compose, no delete, no read and no list (decision 41 of dispatch://INFRA-7052: under the
-// fence the backup writer may only create objects). Each create is a media insert with
+// A backup sends Cloud Storage one create for each archive and one final manifest at each
+// destination, and nothing else: no compose, no delete, no read and no list. Under the fence the
+// backup writer may only create objects. Each create is a media insert with
 // ifGenerationMatch=0, so it never replaces an object, of the object its receipt names. The
 // controls are a parallel composite upload's calls, two parts, a compose and a part's delete, and
 // a media read and a list, each of which the check refuses.
@@ -383,15 +383,23 @@ func TestTheBackupUploadSendsOneCreateAndNoComposeDeleteOrRead(t *testing.T) {
 
 	requests := fake.taken()
 	require.Empty(t, forbiddenStorageCalls(requests), "the backup sent Cloud Storage a call other than one create of each archive")
-	require.Len(t, requests, 2*len(rows), "one create of each store's archive at each destination")
-	require.Len(t, receipts, len(requests))
+	require.Len(t, requests, 2*(len(rows)+1), "one create of each archive and one final manifest at each destination")
+	archiveReceipts, manifestReceipts := backupOutput(t, out.String())
+	require.Equal(t, receipts, archiveReceipts)
+	require.Len(t, manifestReceipts, 2)
+	require.Len(t, receipts, 2*len(rows))
 	for i, request := range requests {
-		receipt := receipts[i]
+		var bucket, object string
+		if i < len(receipts) {
+			bucket, object = receipts[i].Bucket, receipts[i].Object
+		} else {
+			bucket, object = manifestReceipts[i-len(receipts)].Bucket, manifestReceipts[i-len(receipts)].Object
+		}
 		query, err := url.ParseQuery(request.Query)
 		require.NoError(t, err)
 		require.Equal(t, http.MethodPost, request.Method)
-		require.Equal(t, "/upload/storage/v1/b/"+receipt.Bucket+"/o", request.Path)
-		require.Equal(t, url.Values{"uploadType": {"media"}, "name": {receipt.Object}, "ifGenerationMatch": {"0"}}, query)
+		require.Equal(t, "/upload/storage/v1/b/"+bucket+"/o", request.Path)
+		require.Equal(t, url.Values{"uploadType": {"media"}, "name": {object}, "ifGenerationMatch": {"0"}}, query)
 		require.Equal(t, "application/octet-stream", request.ContentType)
 	}
 
@@ -422,10 +430,10 @@ func TestTheBackupUploadSendsOneCreateAndNoComposeDeleteOrRead(t *testing.T) {
 // Each upload Cloud Storage accepts prints one JSON line naming the store and the bucket, object
 // and generation the insert's answer named, the generation a string exactly as Cloud Storage wrote
 // it; an upload it refuses with 412 prints none, and is an error naming the status, the bucket, the
-// object and the reason. Against a server answering testdata/insert.json and
-// testdata/precondition-failed.json, the line is spelled out whole. A backup run whose second
-// destination refuses every create prints a line for each archive at the first, keeps each
-// generation, above 2^53, whole, and returns an error, which ends the command with status 1.
+// object and the reason. Captured Cloud Storage insert and refusal answers check these wire
+// fields without requiring JSON field order. A backup whose second destination refuses every
+// create preserves each accepted generation above 2^53, creates the first destination's manifest
+// last, and returns an error.
 func TestTheBackupLogsTheObjectAndGenerationOfEachUpload(t *testing.T) {
 	t.Parallel()
 	insert, refused := readFixture(t, "insert.json"), readFixture(t, "precondition-failed.json")
@@ -447,7 +455,9 @@ func TestTheBackupLogsTheObjectAndGenerationOfEachUpload(t *testing.T) {
 	var out bytes.Buffer
 	receipt, err := uploadArchive(testwait.Context(t), storage, &out, topology.Stream, inRegionBucket, object, archivePath)
 	require.NoError(t, err)
-	require.Equal(t, `{"event":"envoy_store_backup_upload","store":"ENVOY_NOTIFICATIONS","bucket":"envoy-store-backup-us-east4","object":"envoy-store/20261210T065523Z-QnVJ8rS0f2tYk1hW3xZ9aB/ENVOY_NOTIFICATIONS.tar.gz","generation":"1796886923481029"}`+"\n", out.String())
+	var printed Receipt
+	require.NoError(t, json.Unmarshal(out.Bytes(), &printed))
+	require.Equal(t, Receipt{Event: UploadEvent, Store: topology.Stream, Bucket: inRegionBucket, Object: object, Generation: "1796886923481029"}, printed)
 	require.Equal(t, Receipt{Event: UploadEvent, Store: topology.Stream, Bucket: inRegionBucket, Object: object, Generation: "1796886923481029"}, receipt)
 
 	_, err = uploadArchive(testwait.Context(t), storage, &out, topology.Stream, outRegionBucket, object, archivePath)
@@ -468,17 +478,20 @@ func TestTheBackupLogsTheObjectAndGenerationOfEachUpload(t *testing.T) {
 		require.Error(t, err, "a backup whose destination refused every create ended without an error")
 		require.Equal(t, len(rows), strings.Count(err.Error(), "answered 412 Precondition Failed"), "each refused create is named: %v", err)
 		lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
-		require.Len(t, lines, len(rows))
+		require.Len(t, lines, len(rows)+1, "accepted archives and the complete first destination")
 		require.Len(t, receipts, len(rows))
-		for i, line := range lines {
+		for i, line := range lines[:len(rows)] {
 			receipt := receipts[i]
 			require.Equal(t, inRegionBucket, receipt.Bucket)
 			require.Equal(t, strconv.FormatUint(firstGeneration+uint64(i), 10), receipt.Generation)
-			want, err := json.Marshal(receipt)
-			require.NoError(t, err)
-			require.Equal(t, string(want), line)
-			require.Contains(t, line, `"generation":"`+receipt.Generation+`"`)
+			var printed Receipt
+			require.NoError(t, json.Unmarshal([]byte(line), &printed))
+			require.Equal(t, receipt, printed)
 		}
+		_, complete := backupOutput(t, out.String())
+		require.Len(t, complete, 1)
+		require.Equal(t, inRegionBucket, complete[0].Bucket)
+		require.Equal(t, strconv.FormatUint(firstGeneration+uint64(len(rows)), 10), complete[0].Generation)
 	})
 }
 

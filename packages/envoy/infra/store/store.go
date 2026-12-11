@@ -7,11 +7,13 @@
 // SnapshotToDirectory) as the backup service (natsgrant.Backup, inbox prefix
 // natsgrant.BackupInbox), packs the snapshot's files and a metadata file (MetadataFile) into one
 // .tar.gz archive, and uploads it to each destination bucket under a new name in one insert
-// (Storage.Upload), printing one JSON receipt line (Receipt) for each upload Cloud Storage
-// accepted. restore downloads the exact archive a receipt names (bucket, object and generation),
-// refuses a store that exists unless --replace-empty finds it holding no message and no consumer,
-// and restores it with jsm.go's RestoreSnapshotFromDirectory under a new StreamIDMetadataKey, so
-// the restored stream starts a new epoch and needs no update after it. new-epoch stamps a new
+// (Storage.Upload), printing one JSON receipt line (Receipt) for each accepted archive. Once all
+// stores are captured, each destination that accepted them all gets a complete-run Manifest,
+// created last, and its own ManifestReceipt. An archive receipt alone proves no complete run.
+// restore downloads the exact archive a receipt names (bucket, object and generation), refuses a
+// store that exists unless --replace-empty finds it holding no message and no consumer, and
+// restores it with jsm.go's RestoreSnapshotFromDirectory under a new StreamIDMetadataKey, so the
+// restored stream starts a new epoch and needs no update after it. new-epoch stamps a new
 // StreamIDMetadataKey on a stream that a recovery from a lost quorum kept, since new writes after a
 // lossy recovery reuse the lost sequence numbers and a resume whose cursor they pass reads no gap
 // from its sequence alone.
@@ -45,9 +47,9 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// MetadataFile is the file each archive holds beside the snapshot's own files: the store's name,
-// its last sequence and message count at the snapshot, the time of the snapshot and the sha256 of
-// the snapshot's data file (Metadata).
+// MetadataFile is the file each archive holds beside the snapshot's own files: its run id,
+// conservative capture cutoff, snapshot end time, store, last sequence, message count and the
+// sha256 of the snapshot's data file (Metadata).
 const MetadataFile = "store-backup.json"
 
 // archiveSuffix ends every archive's object name and file.
@@ -60,10 +62,14 @@ const (
 	NewEpochEvent = "envoy_store_new_epoch"
 )
 
-// Metadata is an archive's MetadataFile: the store, the state jsm.go's meta file (backup.json)
-// recorded at the snapshot, the snapshot's time in UTC as RFC 3339, and the sha256 of the
-// snapshot's data file, in hex, which a restore checks before it sends any chunk.
+// Metadata is an archive's MetadataFile. CapturedAt is the conservative UTC cutoff immediately
+// before requesting the snapshot, and BackedUpAt is when the snapshot ended, both as RFC 3339.
+// LastSeq and Messages are the state jsm.go's meta file (backup.json) recorded. SHA256 is the
+// snapshot data file's hex hash, checked before a restore sends any chunk; the full archive's hash
+// is ManifestArchive.ArchiveSHA256, since an archive cannot contain its own hash.
 type Metadata struct {
+	RunID      string `json:"run_id"`
+	CapturedAt string `json:"captured_at"`
 	Store      string `json:"store"`
 	LastSeq    uint64 `json:"last_seq"`
 	Messages   uint64 `json:"messages"`
@@ -71,9 +77,10 @@ type Metadata struct {
 	SHA256     string `json:"sha256"`
 }
 
-// Receipt is the line backup prints for each upload Cloud Storage accepted: the store, and the
-// bucket, object and generation the insert's answer named, the generation a decimal string as
-// Cloud Storage wrote it. restore takes the same three as --bucket, --object and --generation.
+// Receipt is the line backup prints for each archive upload Cloud Storage accepted: the store,
+// and the bucket, object and generation the insert's answer named, the generation a decimal
+// string exactly as Cloud Storage wrote it. It proves that archive was accepted, not that a run
+// is complete. restore takes the same three as --bucket, --object and --generation.
 type Receipt struct {
 	Event      string `json:"event"`
 	Store      string `json:"store"`
@@ -118,50 +125,55 @@ func printJSON(w io.Writer, v any) error {
 var snapshotFiles = []string{MetadataFile, jsm.SnapshotMetaFile, jsm.SnapshotDataFile, jsm.SnapshotLegacyDataFile}
 
 // writeArchive writes the archive at path: meta as MetadataFile, then each file of snapshotDir,
-// jsm.go's meta and data files, in name order. The data file is already s2-compressed, so gzip
-// stores it rather than compress it again.
-func writeArchive(path string, meta Metadata, snapshotDir string) (err error) {
+// jsm.go's meta and data files, in name order. It hashes the full archive as it writes and returns
+// that hex SHA-256. The data file is already s2-compressed, so gzip stores it rather than compress
+// it again.
+func writeArchive(path string, meta Metadata, snapshotDir string) (sum string, err error) {
 	raw, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
-		return err
+		return "", err
 	}
 	raw = append(raw, '\n')
 	entries, err := os.ReadDir(snapshotDir)
 	if err != nil {
-		return err
+		return "", err
 	}
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
-	zipped, err := gzip.NewWriterLevel(file, gzip.NoCompression)
+	hash := sha256.New()
+	zipped, err := gzip.NewWriterLevel(io.MultiWriter(file, hash), gzip.NoCompression)
 	if err != nil {
-		return err
+		return "", err
 	}
 	archive := tar.NewWriter(zipped)
 	modTime, err := time.Parse(time.RFC3339, meta.BackedUpAt)
 	if err != nil {
-		return fmt.Errorf("the metadata's backed_up_at %q: %w", meta.BackedUpAt, err)
+		return "", fmt.Errorf("the metadata's backed_up_at %q: %w", meta.BackedUpAt, err)
 	}
 	if err := archive.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: MetadataFile, Mode: 0o600, Size: int64(len(raw)), ModTime: modTime}); err != nil {
-		return err
+		return "", err
 	}
 	if _, err := archive.Write(raw); err != nil {
-		return err
+		return "", err
 	}
 	for _, entry := range entries {
 		if !slices.Contains(snapshotFiles[1:], entry.Name()) || !entry.Type().IsRegular() {
-			return fmt.Errorf("the snapshot directory holds %s, which no snapshot writes", entry.Name())
+			return "", fmt.Errorf("the snapshot directory holds %s, which no snapshot writes", entry.Name())
 		}
 		if err := addFile(archive, filepath.Join(snapshotDir, entry.Name()), modTime); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if err := archive.Close(); err != nil {
-		return err
+		return "", err
 	}
-	return zipped.Close()
+	if err := zipped.Close(); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 // addFile writes the regular file at path into archive under its base name.
