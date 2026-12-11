@@ -63,19 +63,20 @@ const referencesSinceWait = time.Second
 // getReferences reads one node's edges in the reference graph: ?to= lists every edge pointing
 // at the node (backlinks), ?from= every edge it writes; exactly one is required. ?kind= narrows
 // edge types, ?dependency_kind= (build or runtime) keeps the depends_on edges of that kind alone,
-// each depends_on edge answering its kind as dependency_kind, and ?since= keeps mentions
-// introduced after an events.id, which excludes structural edges. Cross-project by design: no
-// project filter. A block reference names a block node carrying its whole current text; one
-// pinned to a version of its document, or a revision of its ask's parts or of its comment, also
-// reads the block as that version or revision recorded it (blockReferenceNode,
-// itemBlockReferenceNode). A finding of a lens (`dispatch://lens/<uuid>#b-<id>`) is the
-// registry's lens_block node, read as a lens, a risk or a constraint is (refs.Node). A document's
-// address that moved to a lens - the pre-mortem conversion retires a document and moves its
-// address to the lens it writes in its place - answers that lens (movedDocumentNode), as a moved
-// block's old address answers the block it moved to. A ?kind= this build does not emit - a newer
-// build's, during a release - has no edges here, and the answer lists it in unknown_kinds rather
-// than refusing the read. The edges, with the excerpts of their document mentions, are read with
-// JIT off (inReferencesListRead); the node is read before them on the pool.
+// each depends_on edge answering its kind as dependency_kind, and ?since= keeps the mentions
+// whose publication position (source_seq) is above an events.id, which excludes structural
+// edges. Cross-project by design: no project filter. A block reference names a block node
+// carrying its whole current text; one pinned to a version of its document, or a revision of its
+// ask's parts or of its comment, also reads the block as that version or revision recorded it
+// (blockReferenceNode, itemBlockReferenceNode). A finding of a lens
+// (`dispatch://lens/<uuid>#b-<id>`) is the registry's lens_block node, read as a lens, a risk or a
+// constraint is (refs.Node). A document's address that moved to a lens - the pre-mortem
+// conversion retires a document and moves its address to the lens it writes in its place -
+// answers that lens (movedDocumentNode), as a moved block's old address answers the block it
+// moved to. A ?kind= this build does not emit - a newer build's, during a release - has no edges
+// here, and the answer lists it in unknown_kinds rather than refusing the read. The edges, with
+// the excerpts of their document mentions, are read with JIT off (inReferencesListRead); the node
+// is read before them on the pool.
 //
 // A since read keeps only mentions whose event is at or below the safe horizon
 // (events.Horizon), at or below which every event is final. A poller passes the highest
