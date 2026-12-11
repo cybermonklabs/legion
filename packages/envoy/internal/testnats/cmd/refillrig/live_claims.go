@@ -95,20 +95,20 @@ func directRole(js nats.JetStreamContext, key string, accept func(roleMessage) b
 // command reports and the scenario reads as INVALID, never a marker the judge reads.
 const replicaWait = 30 * time.Second
 
-// awaitReplicas waits until each member's own copy of the role bucket's stream has applied through
-// seq, as each member's monitoring port reports its local stream state, and prints what each copy
-// held. A direct get is answered by any copy near enough to current (bus.KeyValue.Get). A listener
+// awaitReplicas waits for each member's copy of the role bucket's stream to apply through seq.
+// Each member's monitoring endpoint reports its local stream state, and the function prints what each copy held.
+// A direct get is answered by any copy near enough to current (bus.KeyValue.Get). A listener
 // build that decides a release on such a read, rather than on a read of the stream's leader, can
 // meet a copy that answers the role unclaimed and delete nothing if a release arrives before every
 // copy applies its claim. Once every copy holds the claims, the release finds its claim whichever
 // copy answers, so the markers the judge reads are the releases' own on every build.
-func awaitReplicas(client *http.Client, monitors []string, seq uint64, what string) error {
+func awaitReplicas(client *http.Client, monitorURLs []string, seq uint64, what string) error {
 	deadline := time.Now().Add(replicaWait)
-	applied := make([]uint64, len(monitors))
+	applied := make([]uint64, len(monitorURLs))
 	for {
 		behind := false
-		for i, monitor := range monitors {
-			last, err := testnats.MemberStreamLastSeq(client, monitor, "KV_"+bus.RoleClaimBucket)
+		for i, monitorURL := range monitorURLs {
+			last, err := testnats.MemberStreamLastSeq(client, monitorURL, "KV_"+bus.RoleClaimBucket)
 			if err != nil {
 				return err
 			}
@@ -135,7 +135,7 @@ func runClaims(args []string) error {
 	flags := flag.NewFlagSet("claims", flag.ContinueOnError)
 	url := flags.String("url", "", "listener URL")
 	natsURL := flags.String("nats", "", "NATS URL")
-	monitors := flags.String("monitors", "", "comma-separated monitoring ports of the cluster's members, whose copies of the role bucket each phase waits for")
+	monitors := flags.String("monitors", "", "comma-separated member monitoring base URLs (http://host:port) for waiting on each role bucket copy")
 	set := flags.String("set", "base", "claimant session set")
 	count := flags.Int("count", 1000, "number of distinct roles")
 	role := flags.String("role", "", "one exact role; requires count=1")
@@ -156,14 +156,14 @@ func runClaims(args []string) error {
 	}
 	defer conn.Close()
 	client := &http.Client{Timeout: 30 * time.Second}
-	var members []string
+	var monitorURLs []string
 	if *monitors != "" {
-		members = strings.Split(*monitors, ",")
+		monitorURLs = strings.Split(*monitors, ",")
 		state, err := readStream(conn, "KV_"+bus.RoleClaimBucket)
 		if err != nil {
 			return err
 		}
-		if err := awaitReplicas(client, members, state.Info.State.LastSeq, "before the claims"); err != nil {
+		if err := awaitReplicas(client, monitorURLs, state.Info.State.LastSeq, "before the claims"); err != nil {
 			return err
 		}
 	}
@@ -220,7 +220,7 @@ func runClaims(args []string) error {
 	}
 	var waitErr error
 	if *release && claimed {
-		waitErr = awaitReplicas(client, members, newest, "before the releases")
+		waitErr = awaitReplicas(client, monitorURLs, newest, "before the releases")
 	}
 	if *release && claimed && waitErr == nil {
 		each(func(index int, proof *claimEvidence) error {

@@ -5,7 +5,7 @@
 
 declare -A live_children=() live_names=()
 cluster_urls=""
-cluster_monitor_ports=()
+cluster_monitor_urls=()
 cluster_pids=()
 live_setup_end=0
 live_store_dirs=()
@@ -119,33 +119,33 @@ live_warm() {
 }
 
 live_cluster() {
-  local base=${E2E_REFILL_CLUSTER_PORT:-$((nats_port + 100))} i routes="" deadline healthy port
+  local base=${E2E_REFILL_CLUSTER_PORT:-$((nats_port + 100))} i routes="" deadline healthy monitor
   cluster_urls=""
-  cluster_monitor_ports=()
+  cluster_monitor_urls=()
   cluster_pids=()
   for i in 0 1 2; do
-    routes+="${routes:+,}nats-route://127.0.0.1:$((base + 10 + i))"
-    cluster_urls+="${cluster_urls:+,}nats://127.0.0.1:$((base + i))"
+    routes+="${routes:+,}nats-route://${nats_host}:$((base + 10 + i))"
+    cluster_urls+="${cluster_urls:+,}nats://${nats_host}:$((base + i))"
   done
   for i in 0 1 2; do
     printf 'ping_interval: "2s"\nping_max: 2\n' >"${run_dir}/member-$((i + 1)).conf"
     live_spawn "member-$((i + 1))" "${run_dir}/member-$((i + 1)).log" "$natsd_binary" \
-      -p "$((base + i))" -store_dir "${run_dir}/stores/member-$((i + 1))" \
+      -a "$nats_host" -p "$((base + i))" -store_dir "${run_dir}/stores/member-$((i + 1))" \
       -n "refill-$((i + 1))" -cluster_name refill-live \
-      -cluster "nats://127.0.0.1:$((base + 10 + i))" -routes "$routes" \
+      -cluster "nats://${nats_host}:$((base + 10 + i))" -routes "$routes" \
       -m "$((base + 20 + i))" -c "${run_dir}/member-$((i + 1)).conf" || return
     cluster_pids+=("$live_pid")
-    cluster_monitor_ports+=("$((base + 20 + i))")
+    cluster_monitor_urls+=("http://${nats_host}:$((base + 20 + i))")
   done
   deadline=$((SECONDS + 120))
   while ((SECONDS < deadline)); do
     healthy=1
     for i in 0 1 2; do
       kill -0 "${cluster_pids[$i]}" 2>/dev/null || return 1
-      port=${cluster_monitor_ports[$i]}
-      if ! curl -fsS --max-time 2 "http://127.0.0.1:${port}/healthz" \
+      monitor=${cluster_monitor_urls[$i]}
+      if ! curl -fsS --max-time 2 "${monitor}/healthz" \
         >"${run_dir}/member-$((i + 1))-health.json" ||
-        ! curl -fsS --max-time 2 "http://127.0.0.1:${port}/jsz" \
+        ! curl -fsS --max-time 2 "${monitor}/jsz" \
           >"${run_dir}/member-$((i + 1))-jsz.json" ||
         ! jq -e '.meta_cluster.cluster_size == 3 and (.meta_cluster.leader | length > 0)' \
           "${run_dir}/member-$((i + 1))-jsz.json" >/dev/null; then
@@ -166,13 +166,13 @@ readonly live_client_match_jq='def client_matches($base): (. // "") | . == $base
 # Observe the actual server-side loss of every main-listener connection. The minimum stop
 # exceeds ping_interval * (ping_max + 1); no banner or fixed sleep alone proves disconnection.
 live_disconnected() {
-  local instance=$1 phase=$2 child=$3 start=$SECONDS deadline=$((SECONDS + 25)) i port gone
+  local instance=$1 phase=$2 child=$3 start=$SECONDS deadline=$((SECONDS + 25)) i monitor gone
   while ((SECONDS < deadline)); do
     gone=1
-    for i in "${!cluster_monitor_ports[@]}"; do
+    for i in "${!cluster_monitor_urls[@]}"; do
       [[ -n "${live_children[${cluster_pids[$i]}]:-}" ]] || continue
-      port=${cluster_monitor_ports[$i]}
-      curl -fsS --max-time 2 "http://127.0.0.1:${port}/connz?limit=100000" \
+      monitor=${cluster_monitor_urls[$i]}
+      curl -fsS --max-time 2 "${monitor}/connz?limit=100000" \
         >"${run_dir}/connections-${phase}-${i}.json" || return
       if ! jq -e --arg name "envoy-listener ${instance}" \
         "${live_client_match_jq}"' (.connections | type == "array") and ([.connections[] | select(.name | client_matches($name))] | length == 0)' \
@@ -194,11 +194,11 @@ live_disconnected() {
 # lists are what name the member it is on. Exactly one live member may hold the connection; every
 # answer is kept.
 live_connected() {
-  local instance=$1 phase=$2 child=$3 i port held members=()
-  for i in "${!cluster_monitor_ports[@]}"; do
+  local instance=$1 phase=$2 child=$3 i monitor held members=()
+  for i in "${!cluster_monitor_urls[@]}"; do
     [[ -n "${live_children[${cluster_pids[$i]}]:-}" ]] || continue
-    port=${cluster_monitor_ports[$i]}
-    curl -fsS --max-time 2 "http://127.0.0.1:${port}/connz?limit=100000" \
+    monitor=${cluster_monitor_urls[$i]}
+    curl -fsS --max-time 2 "${monitor}/connz?limit=100000" \
       >"${run_dir}/connections-${phase}-${i}.json" || return
     held=$(jq --arg name "envoy-listener ${instance}" \
       "${live_client_match_jq}"' [.connections[]? | select(.name | client_matches($name))] | length' \
@@ -283,7 +283,7 @@ live_role_markers() {
   live_cluster || return
   # Every claims command waits until each member's own copy of the role bucket has applied what
   # it is about to read past, and releases only claims each copy holds.
-  monitors=$(IFS=,; printf '%s' "${cluster_monitor_ports[*]}")
+  monitors=$(IFS=,; printf '%s' "${cluster_monitor_urls[*]}")
   live_command "$rig" seed -nats "$cluster_urls" -buckets sessions -sets early=5000,late=5000,live=3,again=1 \
     -create -replicas 3 || return
   live_listener listener "$listener_port" refill-markers "$cluster_urls" 3 30s || return
@@ -305,11 +305,11 @@ live_role_markers() {
 }
 
 live_wait_server() {
-  local name=$1 port=$2 log=$3 deadline=$((SECONDS + 60)) banner
+  local name=$1 address=$2 log=$3 deadline=$((SECONDS + 60)) banner
   while ((SECONDS < deadline)); do
     kill -0 "${live_names[$name]}" 2>/dev/null || return 1
     if grep -q 'Server is ready' "$log"; then
-      banner=$(curl -s --max-time 1 "telnet://127.0.0.1:${port}" </dev/null 2>/dev/null || true)
+      banner=$(curl -s --max-time 1 "telnet://${address}" </dev/null 2>/dev/null || true)
       [[ "$banner" != 'INFO '* ]] || return 0
     fi
     sleep 0.25
@@ -327,23 +327,24 @@ live_restore_restart() {
     go install github.com/nats-io/nats-server/v2@v2.14.10 || return
   "${tools}/bin/nats-server" -v >"${run_dir}/producer-version.txt" 2>&1 || return
   sha256sum "${tools}/bin/nats-server" "$listener_binary" "$natsd_binary" >"${run_dir}/binaries.sha256" || return
-  live_spawn legacy "${run_dir}/legacy.log" "${tools}/bin/nats-server" -js -a 127.0.0.1 \
+  live_spawn legacy "${run_dir}/legacy.log" "${tools}/bin/nats-server" -js -a "$nats_host" \
     -p "$legacy_port" -sd "${run_dir}/stores/legacy" || return
-  live_wait_server legacy "$legacy_port" "${run_dir}/legacy.log" || return
+  live_wait_server legacy "${nats_host}:${legacy_port}" "${run_dir}/legacy.log" || return
   seeded=$(date +%s%N)
-  live_command "$rig" seed -nats "nats://127.0.0.1:${legacy_port}" -buckets sessions,interests \
+  live_command "$rig" seed -nats "nats://${nats_host}:${legacy_port}" -buckets sessions,interests \
     -sets restored=2 -create || return
   for kind in sessions interests; do
-    live_command "$rig" snapshot -nats "nats://127.0.0.1:${legacy_port}" -stream "KV_envoy_${kind}" \
+    live_command "$rig" snapshot -nats "nats://${nats_host}:${legacy_port}" -stream "KV_envoy_${kind}" \
       -out "${run_dir}/snapshots/${kind}" || return
   done
   capture_end=$(date +%s%N)
   printf 'capture\t%s\n' "$((capture_end - capture_start))" >>"${run_dir}/timings-ns.tsv"
   live_stop legacy || return
   printf 'ping_interval: "2s"\nping_max: 2\n' >"${run_dir}/standalone.conf"
-  live_spawn head-nats "${run_dir}/nats.log" "$natsd_binary" -p "$nats_port" \
+  nats_url="nats://${nats_host}:${nats_port}"
+  live_spawn head-nats "${run_dir}/nats.log" "$natsd_binary" -a "$nats_host" -p "$nats_port" \
     -m "$monitor" -store_dir "${run_dir}/stores/head" -c "${run_dir}/standalone.conf" || return
-  live_wait_server head-nats "$nats_port" "${run_dir}/nats.log" || return
+  live_wait_server head-nats "${nats_url#nats://}" "${run_dir}/nats.log" || return
   live_command "$rig" account-keeper -nats "$nats_url" || return
   for kind in sessions interests; do
     live_command "$rig" restore -nats "$nats_url" -stream "KV_envoy_${kind}" \
@@ -381,7 +382,7 @@ live_restore_restart() {
   jq -n --argjson seeded "$seeded" --arg control "$restore_control" --argjson count "$count" \
     '{seeded:$seeded,control:$control,count:$count}' >"${run_dir}/trial.json" || return
   if [[ "$restore_control" == keep-old-process ]]; then
-    cluster_monitor_ports=("$monitor")
+    cluster_monitor_urls=("http://${nats_host}:${monitor}")
     cluster_pids=("${live_names[head-nats]}")
     live_disconnected refill-old-a old-a old-a || return
     live_signal CONT continue old-a || return

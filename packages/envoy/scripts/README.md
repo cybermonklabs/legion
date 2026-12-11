@@ -52,14 +52,19 @@ The run writes its reusable evidence to `packages/envoy/out/e2e/`:
   status and `time_total`
 - `bus-down-client-error.json` — the `EnvoySendUnconfirmedError` the real client raised for it
 
-The OS chooses the NATS and listener ports, and each URL is built from the port
-its own process reports. `E2E_NATS_PORT` or `E2E_PORT` sets a port explicitly:
-it is used as given, and one already in use fails the run with `address already
-in use`. The session opens no port: it registers with none, which a listener
-now refuses above 0, and takes its messages from its own NATS consumer. The
-NATS server is a process of this checkout's own build, stopped on exit with the
-listener and the two fake clients. CI runs it as the `envoy-e2e-local` job of
-`.github/workflows/ci.yaml` on every change its `envoy_e2e_local` filter matches.
+The OS chooses the NATS and listener ports, and each URL is built from the address
+its own process reports. natsd listens on a loopback address it claims for itself
+(a `127.a.b.c` other than 127.0.0.1 on Linux, 127.0.0.1 elsewhere), so no client of
+another stack on the machine reaches it. `E2E_NATS_PORT` or `E2E_PORT` sets a port
+explicitly: it is used as given. An `E2E_PORT` already in use fails the run with
+`address already in use`. An `E2E_NATS_PORT` another program holds on 127.0.0.1
+does not stop the run on Linux, where natsd serves that port on its own address;
+off Linux it fails the same way. The session opens no port: it registers with
+none, which a listener now refuses above 0, and takes its messages from its own
+NATS consumer. The NATS server is a process of this checkout's own build,
+stopped on exit with the listener and the two fake clients. CI runs it as the
+`envoy-e2e-local` job of `.github/workflows/ci.yaml` on every change that reaches
+a file the run reads (`//.github/ci/jobs:envoy-e2e-local_steps` holds them).
 
 ## e2e-refill.sh
 
@@ -153,6 +158,7 @@ fills the bucket, and continues it once the bucket is full, just after a tick of
 - `role-markers`: on another three-member cluster, with a 30 s role reaper interval, claims and
   releases 10,000 distinct roles through the listener's actual claim and unsubscribe routes.
   Claims and releases carry matching `client_instance_id` values.
+  The `refillrig claims -monitors` argument takes comma-separated monitoring base URLs (`http://<nats_host>:<port>`), not port numbers.
   Each claims command waits until every member's own copy of the role bucket (its `/jsz`) holds
   the stream's last record, and releases only once every copy holds every claim, so a release
   that reads its claim from whichever copy answers finds it on any listener build.
@@ -189,19 +195,32 @@ The pinned producer's binary, module cache and build cache stay under the output
 which Bazel excludes from retained outputs.
 
 Each scenario prints `verdict <scenario> PASS <what it saw>`, `FAIL <reason>`, or
-`INVALID <reason>` when setup failed or the run missed the window it was there to observe
-(including expired input, a scan that finished before interruption, or an age-forced restore
-control full read), which is never a pass. `recreate-live` runs an
-`INVALID` shape again, up to three attempts (above). It exits 0 when every verdict passes, 1 on a
-`FAIL`, and 4 on an `INVALID` with no `FAIL`. `--listener-bin` and `--natsd-bin` run other builds,
-such as the merge base's for the `resume` and `role-markers` negative controls.
+`INVALID <reason>` when setup failed or the run missed the window it was there to observe.
+This includes expired input, a scan that finished before interruption, or an age-forced restore
+control full read.
+An `INVALID` is never a pass.
+`recreate-live` runs an `INVALID` shape again, up to three attempts (above).
+The script exits 0 when every verdict passes, 1 on a `FAIL`, and 4 on an `INVALID` with no `FAIL`.
+
+`--listener-bin` and `--natsd-bin` run other builds, such as the merge base's for the `resume` and
+`role-markers` negative controls.
 Run the separate restore control with this checkout's listener build, without `--listener-bin`.
-The evidence goes to `--out` (default `$TMPDIR/envoy-e2e-refill`): listener and NATS logs,
-commands, exact child-process order and identities, all observations, config and stream metadata,
-archives and hashes, and capture/setup/scenario wall times in `timings-ns.tsv`.
+A natsd given with `--natsd-bin` must honor `-a` and `-p`.
+The run claims its loopback address through `lib/nats-host.sh` (`127.a.b.c` on Linux, `127.0.0.1` elsewhere).
+Every server, including the legacy producer, binds that address with `-a`.
+NATS client, route, monitoring and readiness-probe URLs use that same address.
+The driver's `start_nats` helper also refuses a server that reports another host.
+Listener HTTP URLs keep the listener's own address.
+NATS restarts on the same address and port, so its URLs in the output name that address.
+
+The evidence goes to `--out` (default `$TMPDIR/envoy-e2e-refill`).
+It includes listener and NATS logs, commands, exact child-process order and identities, and all observations.
+Each poll is one JSON line.
+It also includes config and stream metadata, archives and hashes, and capture/setup/scenario wall times in `timings-ns.tsv`.
 Cleanup continues stopped children before TERM and waits for this run's exact PIDs.
-`E2E_REFILL_NATS_PORT` (14232) and `E2E_REFILL_PORT` (19030) move the standalone and first
-listener ports; restore uses the next listener port.
+
+`E2E_REFILL_NATS_PORT` (14232) and `E2E_REFILL_PORT` (19030) move the standalone and first listener ports.
+Restore uses the next listener port.
 `E2E_REFILL_CLUSTER_PORT` (standalone NATS port + 100) starts the three client ports, with route
 ports at +10 and monitor ports at +20.
 `E2E_REFILL_LEGACY_PORT` (standalone NATS port + 200) moves the legacy producer.

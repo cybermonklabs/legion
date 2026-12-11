@@ -20,20 +20,20 @@ type memberStreams struct {
 	} `json:"account_details"`
 }
 
-// MemberStreamLastSeq is the last sequence that the server on this host whose monitoring port is
-// port holds in its own copy of stream, as that server's monitoring endpoint reports its local
-// stream state. A JetStream API read of a replicated stream is answered by the stream's leader, so
-// only a member's own monitoring port says how far that member's copy has applied. The refill rig
-// (internal/testnats/cmd/refillrig) reads its cluster's members through it, so the rig's own HTTP
-// calls are its calls to the listener alone, each held to listenerwire.
-func MemberStreamLastSeq(client *http.Client, port, stream string) (uint64, error) {
-	response, err := client.Get("http://127.0.0.1:" + port + "/jsz?accounts=true&streams=true")
+// MemberStreamLastSeq returns the last sequence in this server's own copy of stream.
+// monitorURL is the full monitoring base URL, as returned by Server.MonitorURL or HubProcess.MonitorURL.
+// A JetStream API read of a replicated stream is answered by the stream's leader.
+// Only a member's own monitoring endpoint reports how far that member's copy has applied.
+// The refill rig (internal/testnats/cmd/refillrig) reads its cluster's members through this function.
+// The rig's own HTTP calls are to the listener alone, each held to listenerwire.
+func MemberStreamLastSeq(client *http.Client, monitorURL, stream string) (uint64, error) {
+	response, err := client.Get(monitorURL + "/jsz?accounts=true&streams=true")
 	if err != nil {
 		return 0, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("member monitor %s answered %d", port, response.StatusCode)
+		return 0, fmt.Errorf("member monitor %s answered %d", monitorURL, response.StatusCode)
 	}
 	var reads memberStreams
 	if err := json.NewDecoder(response.Body).Decode(&reads); err != nil {
@@ -46,5 +46,5 @@ func MemberStreamLastSeq(client *http.Client, port, stream string) (uint64, erro
 			}
 		}
 	}
-	return 0, fmt.Errorf("member monitor %s lists no copy of %s", port, stream)
+	return 0, fmt.Errorf("member monitor %s lists no copy of %s", monitorURL, stream)
 }
