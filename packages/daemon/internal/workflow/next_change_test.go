@@ -944,6 +944,7 @@ func TestAnActiveChangeWithdrawalRequestsItsOwnRead(t *testing.T) {
 // A parked change keeps its generation and tasks even when its last reported reason is withdrawn
 // with a counted current read already stored. The withdrawal is recorded without a new read,
 // status write or task. An already-queued read landing later must not restart it either.
+// A later read with a newly failed check adds no defect and queues no notice or other work.
 func TestAParkedChangeWithdrawalStartsNoWork(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"backlog", "icebox", "done"} {
@@ -991,6 +992,26 @@ func TestAParkedChangeWithdrawalStartsNoWork(t *testing.T) {
 			}
 			rig.readAt(waitRoot, changeGeneration, answer)
 			parked()
+
+			defects := rig.defectRows(waitRoot)
+			if len(defects) != 1 || defects[0].id != defect || !defects[0].withdrawn {
+				t.Fatalf("parked withdrawal's durable defects = %+v, want the original defect %d withdrawn", defects, defect)
+			}
+			failedReadMark := lastOutboxID(t, rig.pool)
+
+			rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
+
+			parked()
+			if got := rig.defectRows(waitRoot); !reflect.DeepEqual(got, defects) {
+				t.Fatalf("parked failed read changed durable defects: got %+v, want %+v", got, defects)
+			}
+			queued, err := queuedSince(t.Context(), rig.pool, failedReadMark)
+			if err != nil {
+				t.Fatalf("read the parked failed read's queued effects: %v", err)
+			}
+			if len(queued) != 0 {
+				t.Fatalf("parked failed read queued new effects: %+v", queued)
+			}
 		})
 	}
 }
