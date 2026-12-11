@@ -298,8 +298,8 @@ type Sizing struct {
 	// Terms are the parts of the input, whose bytes add up; nil where Population is set.
 	Terms []Term
 	// Population is a stream's whole population over its window, in place of Terms, for a stream
-	// whose writers' messages and bytes were counted or modelled as one population rather than as a
-	// size, a rate and a hold time; nil for a row sized by its Terms.
+	// whose messages, subjects and bytes were counted or modelled together rather than as a size,
+	// a rate and a hold time; nil for a row sized by its Terms.
 	Population *Population
 	// MaxMsgs is the message-count limit of a stream that sets one, its Stream.MaxMsgs, with its
 	// source, and nil for every other row.
@@ -311,10 +311,8 @@ type Sizing struct {
 // Population is the messages a stream holds over one window, the subjects they are on and their
 // stored bytes, at today's load and at ten times it, each number with its source. The row's byte
 // limit is at least ⌈TenTimes.Bytes ÷ 0.7⌉, rounded up to a whole MiB. Window is the stream's age,
-// which its duplicate window equals, so TenTimes.Messages is also the message ids that duplicate
-// window holds at ten times: the count the hub's memory formula takes for the stream's duplicate
-// map. Today.Subjects and TenTimes.Subjects are the subjects the stream's window holds at each
-// load: the counts the hub's memory formula takes for the stream's subject index.
+// which its duplicate window equals, so TenTimes.Messages is also the message-id population
+// for duplicate-map accounting at ten times.
 type Population struct {
 	// Window is the seconds one window lasts: the stream's age.
 	Window Number

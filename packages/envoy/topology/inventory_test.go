@@ -389,7 +389,7 @@ func TestEachRowSitsInItsOwnersFile(t *testing.T) {
 		declared[store.Owner]++
 	}
 	if len(declared) != len(counts) {
-		t.Fatalf("the table's owners %v, the files' %v", declared, counts)
+		t.Fatalf("the owners of the table's rows and the fixed declarations %v, the files' %v", declared, counts)
 	}
 	for owner, n := range declared {
 		if counts[owner] != n {
