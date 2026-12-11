@@ -429,13 +429,13 @@ export async function turnsUntilQuiet(
 ): Promise<void> {
   let previous: string | undefined
   await turnsUntil(
+    what,
     () => {
       const current = progress()
       const quiet = current === previous && settled()
       previous = current
       return quiet
     },
-    what,
     { state },
   )
 }

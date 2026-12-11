@@ -433,13 +433,12 @@ export class PiOrderDriver implements HostDriver {
           JSON.stringify({ type: "interrupt", turnId: turn.turnId, v: AGENT_STREAM_PROTOCOL }),
           inbox
         );
-        await turnsUntil(() => process.aborted, "Pi's interrupt to call the real host abort");
+        await turnsUntil("Pi's interrupt to call the real host abort", () => process.aborted);
         await this.#emit(process, "agent_end", {
           messages: [{ role: "assistant", stopReason: "aborted" }],
         });
-        await turnsUntil(
-          () => natsState.published.some((packet) => packet.subject === inbox),
-          "Pi's stopped stream answer"
+        await turnsUntil("Pi's stopped stream answer", () =>
+          natsState.published.some((packet) => packet.subject === inbox)
         );
         const packet = natsState.published.find((packet) => packet.subject === inbox);
         const answer = parseAgentStreamInterruptAnswer(
@@ -577,6 +576,7 @@ export class PiOrderDriver implements HostDriver {
   async flush(): Promise<void> {
     let previous: string | undefined;
     await turnsUntil(
+      "the Pi extension to reach its next external gate",
       () => {
         if (this.#failure !== undefined) throw this.#failure;
         const current = this.#progress();
@@ -585,7 +585,6 @@ export class PiOrderDriver implements HostDriver {
         previous = current;
         return quiet;
       },
-      "the Pi extension to reach its next external gate",
       {
         state: () =>
           JSON.stringify({
