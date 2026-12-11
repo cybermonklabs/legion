@@ -34,20 +34,13 @@ func (r *bootRun) startDiagnostics() {
 			}
 		}
 		r.diagnostics.finish(r.diagnosticRootsStopped && forwarderStopped && dialsStopped)
-		closeError := file.Close()
-		r.diagnostics.mu.Lock()
-		if closeError != nil {
-			r.diagnostics.integrity.WriteErrors++
-		}
-		account := r.diagnostics.integrity
-		account.ActiveDials = r.diagnostics.activeDials
-		r.diagnostics.mu.Unlock()
+		account := r.diagnostics.finalAccount(file.Close())
 		r.condition("transport-evidence", account.complete(), account)
 	})
 }
 
 // Existing timeline/control defers cancel their registrar contexts. This cleanup also covers
-// early test exits: it joins all initial Keep calls, then each keeper's stop waits for its last
+// early test exits: it joins all Keep calls, then each keeper's stop waits for its last
 // write and prevents later timers from starting another. Role Run and offered load are joined
 // before Dispatch or any sidecar stops. No quiet interval stands in for producer ownership.
 func (r *bootRun) stopDiagnosticRoots() {
@@ -56,7 +49,6 @@ func (r *bootRun) stopDiagnosticRoots() {
 		r.endRoles()
 	}
 	r.keepRuns.Wait()
-	r.diagnosticKeepRuns.Wait()
 	r.mu.Lock()
 	keepers := append([]*bootKeeper(nil), r.keepers...)
 	r.mu.Unlock()

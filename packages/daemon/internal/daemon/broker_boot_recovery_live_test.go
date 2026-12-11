@@ -202,7 +202,6 @@ type bootRun struct {
 	roleRefusals             atomic.Int64
 	setup, complete          bool
 	diagnosticRootsStopped   bool
-	diagnosticKeepRuns       sync.WaitGroup
 }
 
 func TestBrokerBootRecoveryLive(t *testing.T) {
@@ -707,11 +706,11 @@ func (r *bootRun) endProcess(name string) {
 func (r *bootRun) wave(ctx context.Context, client *cipher.Client, process string, roles []*bootRole, blocked, trading func(*bootRole) bool) *sync.WaitGroup {
 	var pending sync.WaitGroup
 	for _, role := range roles {
-		r.diagnosticKeepRuns.Add(1)
+		r.keepRuns.Add(1)
 		pending.Add(1)
 		go func() {
 			defer pending.Done()
-			defer r.diagnosticKeepRuns.Done()
+			defer r.keepRuns.Done()
 			r.keep(ctx, client, process, role, blocked(role))
 			if trading(role) {
 				r.startRole(role)

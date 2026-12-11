@@ -11,13 +11,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type bootHeldDiagnosticSink struct {
@@ -82,23 +83,15 @@ func TestBootDiagnosticsHeldSinkDoesNotBlockTLSOrCapture(t *testing.T) {
 	}
 	finished := make(chan bootDiagnosticIntegrity, 1)
 	go func() { finished <- d.finish(false) }()
-	select {
-	case <-sink.entered:
-	case <-ctx.Done():
-		t.Fatal("final persistence did not reach the held sink")
-	}
+	testwait.Receive(t, "the final flush to reach the held sink", sink.entered)
 	captured := make(chan struct{})
 	go func() {
 		d.record(bootDiagnostic{Component: "transport", Operation: "round-trip"}, context.DeadlineExceeded)
 		close(captured)
 	}()
-	select {
-	case <-captured:
-	case <-ctx.Done():
-		t.Fatal("post-seal capture waited on persistence")
-	}
+	testwait.Receive(t, "a post-seal capture to return while the sink is held", captured)
 	release.Do(func() { close(sink.release) })
-	account := <-finished
+	account := testwait.Receive(t, "the final flush to end once the sink is released", finished)
 	if account.LostLines != 1 || account.LateLines != 1 || account.LostBytes == 0 || account.complete() {
 		t.Fatalf("post-seal loss was not accounted: %+v", account)
 	}
@@ -244,12 +237,7 @@ func TestBootDiagnosticsCountsFlushFailures(t *testing.T) {
 
 func TestBootDiagnosticsHeldSinkDoesNotBlockForwarderShutdown(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "boot-diag.")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
-	socket := filepath.Join(dir, "refused.sock")
+	socket := testtmp.Socket(t, "refused.sock")
 	sidecar, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
@@ -272,14 +260,15 @@ func TestBootDiagnosticsHeldSinkDoesNotBlockForwarderShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	if err := client.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
+	ctx := testwait.Context(t)
+	if deadline, bounded := ctx.Deadline(); bounded {
+		if err := client.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := io.Copy(io.Discard, client); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	if !forwarder.closeAndWait(ctx) {
 		t.Fatal("forwarder shutdown waited on the held diagnostic sink")
 	}
@@ -313,5 +302,50 @@ func TestBootDiagnosticsHeldSinkDoesNotBlockForwarderShutdown(t *testing.T) {
 	}
 	if !mapping || !refusal || !shutdown {
 		t.Fatalf("missing final captures: mapping=%t refusal=%t shutdown=%t", mapping, refusal, shutdown)
+	}
+}
+
+func TestBootDiagnosticsFinalAccountFollowsTheClose(t *testing.T) {
+	t.Parallel()
+	var output bytes.Buffer
+	d := newBootDiagnostics(&output, "candidate", "all")
+	d.record(bootDiagnostic{Component: "transport", Operation: "round-trip"}, io.EOF)
+	if early := d.finish(true); !early.complete() {
+		t.Fatalf("the flush lost evidence: %+v", early)
+	}
+	// The account finish returns is taken before the sink closes. A capture after the flush, a
+	// failed close and a dial still active reach only the account taken after the close.
+	d.record(bootDiagnostic{Component: "transport", Operation: "round-trip"}, io.EOF)
+	d.mu.Lock()
+	d.activeDials = 1
+	d.mu.Unlock()
+	account := d.finalAccount(io.ErrClosedPipe)
+	if account.complete() || account.LateLines != 1 || account.LostLines != 1 || account.WriteErrors != 1 || account.ActiveDials != 1 {
+		t.Fatalf("the final account missed what followed the flush: %+v", account)
+	}
+	clean := newBootDiagnostics(&bytes.Buffer{}, "candidate", "all")
+	clean.record(bootDiagnostic{Component: "transport", Operation: "round-trip"}, io.EOF)
+	clean.finish(true)
+	if account := clean.finalAccount(nil); !account.complete() {
+		t.Fatalf("a clean close made the final account incomplete: %+v", account)
+	}
+}
+
+func TestBootDiagnosticsWaitDialsCountsADialThatDoesNotEnd(t *testing.T) {
+	t.Parallel()
+	d := newBootDiagnostics(io.Discard, "candidate", "all")
+	if !d.waitDials(testwait.Context(t)) {
+		t.Fatal("waitDials failed with no dial active")
+	}
+	d.mu.Lock()
+	d.activeDials = 1
+	d.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if d.waitDials(ctx) {
+		t.Fatal("waitDials reported a dial that never ended as stopped")
+	}
+	if account := d.finalAccount(nil); account.DrainErrors != 1 || account.ActiveDials != 1 || account.complete() {
+		t.Fatalf("the unfinished dial was not accounted: %+v", account)
 	}
 }

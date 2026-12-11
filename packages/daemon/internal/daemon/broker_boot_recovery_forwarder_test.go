@@ -108,9 +108,7 @@ func (f *bootForwarder) accept(sidecars []string) {
 func (f *bootForwarder) closeAndWait(ctx context.Context) bool {
 	f.closeOnce.Do(func() {
 		if err := f.front.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-			f.diagnostics.mu.Lock()
-			f.diagnostics.integrity.DrainErrors++
-			f.diagnostics.mu.Unlock()
+			f.diagnostics.drainFailed()
 		}
 		go func() {
 			f.work.Wait()
@@ -121,9 +119,7 @@ func (f *bootForwarder) closeAndWait(ctx context.Context) bool {
 	case <-f.drained:
 		return true
 	case <-ctx.Done():
-		f.diagnostics.mu.Lock()
-		f.diagnostics.integrity.DrainErrors++
-		f.diagnostics.mu.Unlock()
+		f.diagnostics.drainFailed()
 		return false
 	}
 }

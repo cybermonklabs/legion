@@ -247,9 +247,12 @@ func (d *bootDiagnostics) finish(producersQuiesced bool) bootDiagnosticIntegrity
 // already in DialContext is counted through its final capture. A callback starting later
 // cannot connect to that closed origin, so it cannot produce another dial-connected mapping.
 func (d *bootDiagnostics) waitDials(ctx context.Context) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	for d.activeDials != 0 {
+	for {
+		d.mu.Lock()
+		if d.activeDials == 0 {
+			d.mu.Unlock()
+			return true
+		}
 		if d.dialChanged == nil {
 			d.dialChanged = make(chan struct{})
 		}
@@ -258,13 +261,32 @@ func (d *bootDiagnostics) waitDials(ctx context.Context) bool {
 		select {
 		case <-changed:
 		case <-ctx.Done():
-			d.mu.Lock()
-			d.integrity.DrainErrors++
+			d.drainFailed()
 			return false
 		}
-		d.mu.Lock()
 	}
-	return true
+}
+
+// drainFailed counts a cleanup join that did not finish, or a component that closed with an
+// error. It never touches the sink, and the account stays incomplete.
+func (d *bootDiagnostics) drainFailed() {
+	d.mu.Lock()
+	d.integrity.DrainErrors++
+	d.mu.Unlock()
+}
+
+// finalAccount is the account taken after the sink is closed, so it holds a close failure, any
+// capture lost after finish and the dials still active now. The account finish returns is taken
+// before that close and is not the final one.
+func (d *bootDiagnostics) finalAccount(closeError error) bootDiagnosticIntegrity {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if closeError != nil {
+		d.integrity.WriteErrors++
+	}
+	account := d.integrity
+	account.ActiveDials = d.activeDials
+	return account
 }
 
 func bootDiagnosticLabel(value string, allowed ...string) string {
