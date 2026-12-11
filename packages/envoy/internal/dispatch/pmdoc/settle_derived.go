@@ -180,7 +180,8 @@ func (held *heldDerived) kept(node *Node) bool {
 	return stale == nil || stale[id]
 }
 
-// unchanged reports whether before holds node as it is: a node of node's id Equal to it.
+// unchanged reports whether before holds a list, list item or table header or body cell of node's
+// id Equal to node (derivedByID); it reports false for any other node.
 func (held *heldDerived) unchanged(node *Node) bool {
 	previous, ok := held.derived[node.ID()]
 	return ok && previous.Equal(node)
