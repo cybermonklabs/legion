@@ -22,18 +22,52 @@ import (
 	"time"
 )
 
-// bootDiagnostics writes K9's transport-errors.jsonl: sanitized connection mappings and failed
-// calls, dials, forwarded copies and component ends the live driver observes. It has no build tag, so
-// the privacy and classification tests below run in ordinary daemon CI, and broker-boot-recovery.sh
-// copies it into the base's tree with the rest of the driver. The phase and the case's start are
-// set at the driver's existing transitions; a record reads both without a lock of the driver's.
+// bootDiagnostics captures sanitized JSONL in bounded memory. Only finish touches the sink,
+// after the driver has stopped its producers. The phase and timeline zero are read at capture,
+// not persistence, so late dial callbacks keep their original socket joins.
 type bootDiagnostics struct {
-	mu        sync.Mutex
-	writer    io.Writer
-	dialer    net.Dialer
-	arm, name string
-	phase     atomic.Value
-	start     atomic.Pointer[time.Time]
+	mu          sync.Mutex
+	writer      io.Writer
+	chunks      [][]byte
+	integrity   bootDiagnosticIntegrity
+	sealed      bool
+	activeDials int64
+	dialChanged chan struct{}
+	dialer      net.Dialer
+	arm, name   string
+	phase       atomic.Value
+	start       atomic.Pointer[time.Time]
+}
+
+const (
+	bootDiagnosticChunkBytes  = 1 << 20
+	bootDiagnosticBudgetBytes = 256 << 20
+)
+
+// Counts describe encoded JSONL bytes, including each terminating newline. Unencodable
+// records count as lost lines but have no encoded byte length. Unwritten counts retained
+// lines whose newline was not persisted; write errors also fail a fully written last line.
+type bootDiagnosticIntegrity struct {
+	KeptLines         int64 `json:"kept_lines"`
+	KeptBytes         int64 `json:"kept_bytes"`
+	LostLines         int64 `json:"lost_lines"`
+	LostBytes         int64 `json:"lost_bytes"`
+	Unencodable       int64 `json:"unencodable"`
+	FlushedLines      int64 `json:"flushed_lines"`
+	FlushedBytes      int64 `json:"flushed_bytes"`
+	Unwritten         int64 `json:"unwritten"`
+	BudgetBytes       int64 `json:"budget_bytes"`
+	WriteErrors       int64 `json:"write_errors"`
+	DrainErrors       int64 `json:"drain_errors"`
+	LateLines         int64 `json:"late_lines"`
+	ActiveDials       int64 `json:"active_dials"`
+	ProducersQuiesced bool  `json:"producers_quiesced"`
+}
+
+func (a bootDiagnosticIntegrity) complete() bool {
+	return a.ProducersQuiesced && a.ActiveDials == 0 && a.DrainErrors == 0 &&
+		a.KeptLines > 0 && a.LostLines == 0 && a.LostBytes == 0 && a.LateLines == 0 && a.Unencodable == 0 && a.WriteErrors == 0 &&
+		a.Unwritten == 0 && a.FlushedLines == a.KeptLines && a.FlushedBytes == a.KeptBytes
 }
 
 // Only the proxy's own Rewrite installs this holder; no incoming header supplies its value.
@@ -75,7 +109,7 @@ type bootErrorFacts struct {
 // bootDiagnostic is one line of transport-errors.jsonl. Side is the end that failed where the
 // observer can tell it, else unknown; Context is the state of the failed request's own context.
 // Intentional marks the run's own close or stop; CleanupRequested, a component end after the run
-// signalled it. cause is never encoded: write reduces it to bootErrorFacts.
+// signalled it. Errors are reduced to bootErrorFacts when the event is stamped.
 type bootDiagnostic struct {
 	Time             time.Time       `json:"time"`
 	Arm              string          `json:"arm"`
@@ -97,12 +131,12 @@ type bootDiagnostic struct {
 	Intentional      bool            `json:"intentional"`
 	CleanupRequested bool            `json:"cleanup_requested"`
 	Error            *bootErrorFacts `json:"error,omitempty"`
-	cause            error
 }
 
 func newBootDiagnostics(writer io.Writer, arm, scenario string) *bootDiagnostics {
 	d := &bootDiagnostics{writer: writer, arm: bootDiagnosticLabel(arm, "base", "candidate"),
-		name: bootDiagnosticLabel(scenario, "restart", "replace", "all", "upgrade", "stall", "cancel")}
+		name:      bootDiagnosticLabel(scenario, "restart", "replace", "all", "upgrade", "stall", "cancel"),
+		integrity: bootDiagnosticIntegrity{BudgetBytes: bootDiagnosticBudgetBytes}}
 	d.setPhase("setup")
 	return d
 }
@@ -117,40 +151,120 @@ func (d *bootDiagnostics) begin(start time.Time) {
 }
 
 // event stamps site with the time, arm, case and phase of the moment it is called, so a caller
-// that must first finish its own closes can call write later with the moment of the failure.
+// that must first finish its own closes can capture later with the moment of the failure.
 func (d *bootDiagnostics) event(site bootDiagnostic, cause error) bootDiagnostic {
 	site.Time, site.Arm, site.Case, site.Phase = time.Now().UTC(), d.arm, d.name, d.phase.Load().(string)
 	if start := d.start.Load(); start != nil {
 		seconds := site.Time.Sub(*start).Seconds()
 		site.Seconds = &seconds
 	}
-	site.cause = cause
+	if cause != nil {
+		facts := bootDescribeError(cause)
+		site.Error = &facts
+	}
 	return site
 }
 
-func (d *bootDiagnostics) record(site bootDiagnostic, cause error) { d.write(d.event(site, cause)) }
+func (d *bootDiagnostics) record(site bootDiagnostic, cause error) { d.capture(d.event(site, cause)) }
 
-// write appends event as one line. A line the evidence file no longer takes, as after its close at
-// the test's end, goes to standard error, which go-test.log keeps; neither changes a verdict.
-func (d *bootDiagnostics) write(event bootDiagnostic) {
-	if event.cause != nil {
-		facts := bootDescribeError(event.cause)
-		event.Error = &facts
-		if event.Component == "forwarder" && event.Operation == "copy" && event.Side == "unknown" {
-			event.Side = bootForwardSide(facts.NetOps)
-		}
-	}
+// capture never touches the sink, including encoding failure and post-seal loss. Its mutex
+// protects bounded memory only; finish releases it before invoking any external writer.
+func (d *bootDiagnostics) capture(event bootDiagnostic) {
 	line, err := json.Marshal(event)
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "K9_TRANSPORT_ERROR_UNENCODABLE")
+		d.integrity.LostLines++
+		d.integrity.Unencodable++
+		if d.sealed {
+			d.integrity.LateLines++
+		}
+		return
+	}
+	size := int64(len(line)) + 1
+	if d.sealed || size > bootDiagnosticChunkBytes || size > d.integrity.BudgetBytes-d.integrity.KeptBytes {
+		d.integrity.LostLines++
+		d.integrity.LostBytes += size
+		if d.sealed {
+			d.integrity.LateLines++
+		}
 		return
 	}
 	line = append(line, '\n')
+	d.integrity.KeptLines++
+	d.integrity.KeptBytes += size
+	for len(line) > 0 {
+		last := len(d.chunks) - 1
+		if last < 0 || len(d.chunks[last]) == cap(d.chunks[last]) {
+			capacity := min(int64(bootDiagnosticChunkBytes), d.integrity.BudgetBytes-int64(len(d.chunks))*bootDiagnosticChunkBytes)
+			d.chunks = append(d.chunks, make([]byte, 0, int(capacity)))
+			last++
+		}
+		n := min(len(line), cap(d.chunks[last])-len(d.chunks[last]))
+		d.chunks[last] = append(d.chunks[last], line[:n]...)
+		line = line[n:]
+	}
+}
+
+// finish is called once, after all capture producers have joined. Detaching the chunks keeps
+// even a held sink outside capture's lock. Any unexpected late capture remains a counted loss.
+func (d *bootDiagnostics) finish(producersQuiesced bool) bootDiagnosticIntegrity {
+	d.mu.Lock()
+	if d.sealed {
+		d.integrity.DrainErrors++
+		account := d.integrity
+		d.mu.Unlock()
+		return account
+	}
+	d.sealed = true
+	chunks := d.chunks
+	d.chunks = nil
+	d.mu.Unlock()
+	var lines, written, failures int64
+	for _, chunk := range chunks {
+		n, err := d.writer.Write(chunk)
+		if n < 0 || n > len(chunk) {
+			n, err = 0, io.ErrShortWrite
+		}
+		written += int64(n)
+		lines += int64(bytes.Count(chunk[:n], []byte{'\n'}))
+		if err != nil || n != len(chunk) {
+			failures++
+			break
+		}
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if _, err := d.writer.Write(line); err != nil {
-		_, _ = os.Stderr.Write(append([]byte("K9_TRANSPORT_ERROR_UNWRITTEN "), line...))
+	d.integrity.FlushedLines, d.integrity.FlushedBytes = lines, written
+	d.integrity.Unwritten = d.integrity.KeptLines - lines
+	d.integrity.WriteErrors += failures
+	d.integrity.ActiveDials = d.activeDials
+	d.integrity.ProducersQuiesced = producersQuiesced
+	return d.integrity
+}
+
+// waitDials runs only after client roots stop and the origin listener closes. A callback
+// already in DialContext is counted through its final capture. A callback starting later
+// cannot connect to that closed origin, so it cannot produce another dial-connected mapping.
+func (d *bootDiagnostics) waitDials(ctx context.Context) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for d.activeDials != 0 {
+		if d.dialChanged == nil {
+			d.dialChanged = make(chan struct{})
+		}
+		changed := d.dialChanged
+		d.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			d.mu.Lock()
+			d.integrity.DrainErrors++
+			return false
+		}
+		d.mu.Lock()
 	}
+	return true
 }
 
 func bootDiagnosticLabel(value string, allowed ...string) string {
@@ -172,6 +286,18 @@ func bootTCPPort(address net.Addr) int {
 // defaults of http.DefaultTransport. Record before TLS starts, returning the exact connection and
 // error. Transport retains context values while dialing even if RoundTrip has already returned.
 func (d *bootDiagnostics) dialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	d.mu.Lock()
+	d.activeDials++
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		d.activeDials--
+		if d.activeDials == 0 && d.dialChanged != nil {
+			close(d.dialChanged)
+			d.dialChanged = nil
+		}
+		d.mu.Unlock()
+	}()
 	connection, err := d.dialer.DialContext(ctx, network, address)
 	if err == nil && connection != nil {
 		if call, ok := ctx.Value(bootDiagnosticCallKey{}).(bootDiagnosticCall); ok {
@@ -193,6 +319,13 @@ func bootDiagnosticContext(ctx context.Context) string {
 	default:
 		return "active"
 	}
+}
+
+func bootDiagnosticErrorSide(ctx context.Context, err error, caller string) string {
+	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return caller
+	}
+	return "unknown"
 }
 
 func bootDiagnosticProcessState(state *os.ProcessState) *bootErrorFacts {
@@ -218,11 +351,8 @@ func bootDescribeError(err error) bootErrorFacts {
 		Deadline: errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		code := exit.ExitCode()
-		facts.ExitCode = &code
-		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			signal := int(status.Signal())
-			facts.ExitSignal = &signal
+		if state := bootDiagnosticProcessState(exit.ProcessState); state != nil {
+			facts.ExitCode, facts.ExitSignal = state.ExitCode, state.ExitSignal
 		}
 	}
 	var walk func(error)
@@ -363,6 +493,9 @@ func TestBootDiagnosticsDoesNotRecordErrorPayloads(t *testing.T) {
 	d := newBootDiagnostics(&output, payload, payload)
 	d.record(bootDiagnostic{Component: "transport", Operation: "round-trip", Side: "unknown", Direction: "caller-to-broker", RequestID: 7},
 		errors.Join(wrapped, tls.RecordHeaderError{Msg: payload}, fmt.Errorf("%s: %w", payload, context.DeadlineExceeded)))
+	if account := d.finish(true); !account.complete() {
+		t.Fatalf("incomplete diagnostics: %+v", account)
+	}
 	encoded := output.String()
 	for _, secret := range []string{"credential-sentinel", "query-sentinel", "body-sentinel", "header-sentinel", "password-sentinel",
 		"private-sentinel", "example.invalid", "192.0.2.9", ":12345", "Authorization", "Bearer", "https://"} {

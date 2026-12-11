@@ -17,7 +17,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -30,7 +29,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -195,13 +193,11 @@ func (b bootTransport) RoundTrip(in *http.Request) (*http.Response, error) {
 	entry.DeadlineReached = err != nil && !deadline.IsZero() && !entry.End.Before(deadline.Add(-bootDeadlineSlack))
 	b.traffic.add(entry)
 	if err != nil {
-		side := "unknown"
-		if in.Context().Err() != nil && errors.Is(err, in.Context().Err()) {
-			side = "caller"
-			if b.caller == "dispatch" {
-				side = "dispatch"
-			}
+		caller := "caller"
+		if b.caller == "dispatch" {
+			caller = "dispatch"
 		}
+		side := bootDiagnosticErrorSide(in.Context(), err, caller)
 		b.diagnostics.record(bootDiagnostic{Component: "transport", Operation: "round-trip", Side: side,
 			Direction: "caller-to-broker", RequestID: id, Caller: b.caller, Process: b.process,
 			Context: bootDiagnosticContext(in.Context())}, err)
@@ -397,6 +393,9 @@ func bootStartProcess(t *testing.T, diagnostics *bootDiagnostics, sidecar *int, 
 		p.err = p.command.Wait()
 		p.exitEvent = diagnostics.event(bootDiagnostic{Component: name, Operation: "exit", Side: "component",
 			Direction: "process", Sidecar: sidecar, CleanupRequested: p.stopping.Load()}, p.err)
+		if p.err == nil {
+			p.exitEvent.Error = bootDiagnosticProcessState(p.command.ProcessState)
+		}
 		close(p.done)
 	}()
 	t.Cleanup(func() {
@@ -423,8 +422,7 @@ func bootStartProcess(t *testing.T, diagnostics *bootDiagnostics, sidecar *int, 
 
 func (p *bootProcess) observeExit() {
 	p.exitOnce.Do(func() {
-		p.exitEvent.Error = bootDiagnosticProcessState(p.command.ProcessState)
-		p.diagnostics.write(p.exitEvent)
+		p.diagnostics.capture(p.exitEvent)
 	})
 }
 
@@ -555,6 +553,7 @@ type bootInfrastructure struct {
 	containers                                         []string
 	binaries                                           map[string]string
 	diagnostics                                        *bootDiagnostics
+	forwarder                                          *bootForwarder
 }
 
 // bootBinaries are the three external executables, by the name K9_BINARY lines give them, and
@@ -611,7 +610,17 @@ func newBootInfrastructure(t *testing.T, dir string, traffic *bootTraffic, diagn
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = front.Close() })
+	t.Cleanup(func() {
+		if b.forwarder == nil {
+			_ = front.Close()
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), bootDiagnosticDrainBound)
+		defer cancel()
+		if !b.forwarder.closeAndWait(ctx) {
+			t.Error("transport evidence: the forwarder did not drain within the cleanup bound")
+		}
+	})
 	b.origin = "https://" + front.Addr().String()
 	var sidecars []string
 	for i := range 2 {
@@ -648,7 +657,7 @@ func newBootInfrastructure(t *testing.T, dir string, traffic *bootTraffic, diagn
 		t.Cleanup(hop.Close)
 		sidecars = append(sidecars, b.nginx(t, dir, work, i, hop.URL))
 	}
-	go bootRoundRobin(front, sidecars, diagnostics)
+	b.forwarder = bootRoundRobin(front, sidecars, diagnostics)
 	client := &http.Client{Transport: &http.Transport{Proxy: nil, TLSClientConfig: b.tls, DisableKeepAlives: true}, Timeout: 2 * time.Second}
 	if !testwait.Holds(time.Minute, 50*time.Millisecond, func() bool {
 		for range 2 {
@@ -671,79 +680,6 @@ func newBootInfrastructure(t *testing.T, dir string, traffic *bootTraffic, diagn
 		t.Fatalf("setup: waited %s for both sidecars to serve the broker's /healthz", time.Minute)
 	}
 	return b
-}
-
-// bootRoundRobin forwards each TCP connection to the origin to a sidecar's unix socket in turn,
-// without terminating TLS.
-func bootRoundRobin(front net.Listener, sidecars []string, diagnostics *bootDiagnostics) {
-	for next := 0; ; next++ {
-		connection, err := front.Accept()
-		if err != nil {
-			diagnostics.record(bootDiagnostic{Component: "forwarder", Operation: "accept", Side: "forwarder",
-				Direction: "client-to-forwarder", Intentional: errors.Is(err, net.ErrClosed)}, err)
-			return
-		}
-		accepted := diagnostics.event(bootDiagnostic{Component: "forwarder", Operation: "accept-connected", Side: "unknown",
-			Direction: "client-to-forwarder", ConnectionID: int64(next) + 1, RemoteTCPPort: bootTCPPort(connection.RemoteAddr())}, nil)
-		go func(sidecar string, index int, connectionID int64) {
-			var dial, sentError, halfClose, received bootDiagnostic
-			var closedLocally atomic.Bool
-			// Records are written only after the original close and half-close sequence has ended. A
-			// connection whose only error is the forwarder's own close of the client connection, after
-			// the sidecar's side ended, writes only its accept mapping; on any other connection that
-			// close is written beside the other errors, marked intentional and charged to the forwarder.
-			defer func() {
-				accepted.Sidecar = &index
-				diagnostics.write(accepted)
-				events := []*bootDiagnostic{&dial, &sentError, &halfClose, &received}
-				if !slices.ContainsFunc(events, func(event *bootDiagnostic) bool { return !event.Time.IsZero() && !event.Intentional }) {
-					return
-				}
-				for _, event := range events {
-					if !event.Time.IsZero() {
-						diagnostics.write(*event)
-					}
-				}
-			}()
-			defer connection.Close()
-			upstream, err := net.DialTimeout("unix", sidecar, 5*time.Second)
-			if err != nil {
-				dial = diagnostics.event(bootDiagnostic{Component: "forwarder", Operation: "dial", Side: bootUnixDialSide(err),
-					Direction: "forwarder-to-sidecar", Sidecar: &index, ConnectionID: connectionID}, err)
-				return
-			}
-			defer upstream.Close()
-			sent := make(chan struct{})
-			go func() {
-				if _, err := io.Copy(upstream, connection); err != nil {
-					event := bootDiagnostic{Component: "forwarder", Operation: "copy", Side: "unknown",
-						Direction: "client-to-sidecar", Sidecar: &index, ConnectionID: connectionID}
-					if errors.Is(err, net.ErrClosed) {
-						// Nothing but the forwarder's own close below closes connection while this copy runs.
-						event.Side, event.Intentional = "forwarder", closedLocally.Load()
-					}
-					sentError = diagnostics.event(event, err)
-				}
-				if unix, ok := upstream.(*net.UnixConn); ok {
-					if err := unix.CloseWrite(); err != nil {
-						halfClose = diagnostics.event(bootDiagnostic{Component: "forwarder", Operation: "close-write", Side: "forwarder",
-							Direction: "forwarder-to-sidecar", Sidecar: &index, ConnectionID: connectionID}, err)
-					}
-				}
-				close(sent)
-			}()
-			if copied, err := io.Copy(connection, upstream); err != nil {
-				received = diagnostics.event(bootDiagnostic{Component: "forwarder", Operation: "copy", Side: "unknown",
-					Direction: "sidecar-to-client", Sidecar: &index, ConnectionID: connectionID}, err)
-			} else if copied == 0 {
-				received = diagnostics.event(bootDiagnostic{Component: "forwarder", Operation: "copy-eof", Side: "sidecar",
-					Direction: "sidecar-to-client", Sidecar: &index, ConnectionID: connectionID}, io.EOF)
-			}
-			closedLocally.Store(true)
-			_ = connection.Close()
-			<-sent
-		}(sidecars[next%len(sidecars)], next%len(sidecars), int64(next)+1)
-	}
 }
 
 // nginx starts sidecar i in Docker, with the run's CPU quota and worker count

@@ -7,6 +7,7 @@ body: |-
     independently of enrollment, falling back to process state and a 30-minute ready-age window
     for rows written before the migration. Every registration write logs one outcome or
     cancellation line naming its write count and stage.
+    The header of migration `20261210175931_claim_pod_session_registered` carries its way back.
 time: 2026-12-10T17:59:31Z
 custom:
     Issue: pod-session-registration-pacing

@@ -103,6 +103,9 @@ daemon_dir=packages/daemon/internal/daemon
 # adapter file, the one place the two sides differ.
 driver_files=(
   broker_boot_recovery_diagnostics_test.go
+  broker_boot_recovery_capture_test.go
+  broker_boot_recovery_forwarder_test.go
+  broker_boot_recovery_lifecycle_live_test.go
   broker_boot_recovery_live_test.go
   broker_boot_recovery_infra_live_test.go
   broker_boot_recovery_observe_live_test.go
@@ -324,6 +327,87 @@ binaries_of() {
   printf 'the %s ran the built cipherd, dispatch and dev-oidc-issuer' "$2"
 }
 
+# transport_evidence_of LOG SIDE requires one complete account and its exact JSONL contents.
+# It runs before every behavioral expectation, including controls whose Go test must fail.
+transport_evidence_of() {
+  python3 - "$1" "$2" <<'PY'
+import json
+import pathlib
+import sys
+
+def refuse(reason):
+    print("transport-evidence: " + reason)
+    sys.exit(1)
+
+def object_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate field")
+        result[key] = value
+    return result
+
+def invalid_constant(value):
+    raise ValueError("nonfinite number")
+
+def decode(value):
+    return json.loads(value, object_pairs_hook=object_fields, parse_constant=invalid_constant)
+
+try:
+    log = pathlib.Path(sys.argv[1])
+    accounts = []
+    with log.open() as stream:
+        for line in stream:
+            fields = line.split(maxsplit=3)
+            if fields[:2] == ["K9_CONDITION", "transport-evidence"]:
+                accounts.append(fields)
+    if len(accounts) != 1:
+        refuse("one integrity account is required")
+    fields = accounts[0]
+    if len(fields) != 4 or fields[2] != "PASS":
+        refuse("the integrity account did not pass")
+    account = decode(fields[3])
+    counts = ("kept_lines", "kept_bytes", "lost_lines", "lost_bytes", "unencodable",
+              "flushed_lines", "flushed_bytes", "unwritten", "budget_bytes", "write_errors",
+              "drain_errors", "late_lines", "active_dials")
+    if not isinstance(account, dict) or any(
+            type(account.get(key)) is not int or not 0 <= account[key] <= 2**53 - 1
+            for key in counts):
+        refuse("a required nonnegative integer count is missing or invalid")
+    if account.get("producers_quiesced") is not True:
+        refuse("capture producers did not quiesce")
+    if any(account[key] != 0 for key in ("lost_lines", "lost_bytes", "unencodable",
+                                        "unwritten", "write_errors", "drain_errors",
+                                        "late_lines", "active_dials")):
+        refuse("capture, persistence or producer integrity failed")
+    if not (account["budget_bytes"] == 256 * 1024 * 1024
+            and 0 < account["kept_lines"] <= account["kept_bytes"] // 3
+            and account["kept_bytes"] <= account["budget_bytes"]
+            and account["flushed_lines"] == account["kept_lines"]
+            and account["flushed_bytes"] == account["kept_bytes"]):
+        refuse("retained and persisted counts are inconsistent")
+    lines = size = 0
+    with log.with_name("transport-errors.jsonl").open("rb") as stream:
+        while raw := stream.readline(1024 * 1024 + 1):
+            if len(raw) > 1024 * 1024 or not raw.endswith(b"\n"):
+                refuse("JSONL contains an oversized or incomplete line")
+            event = decode(raw)
+            if not isinstance(event, dict) or event.get("arm") != sys.argv[2] or any(
+                    not isinstance(event.get(key), str) or not event[key]
+                    for key in ("time", "case", "phase", "component", "operation", "side", "direction")):
+                refuse("JSONL contains an invalid diagnostic record")
+            lines += 1
+            size += len(raw)
+            if lines > account["kept_lines"] or size > account["kept_bytes"]:
+                refuse("JSONL exceeds the integrity account")
+    if lines != account["kept_lines"] or size != account["kept_bytes"]:
+        refuse("JSONL is incomplete against the integrity account")
+except (OSError, ValueError, TypeError, OverflowError):
+    refuse("the integrity account or JSONL could not be read")
+print("complete transport evidence")
+PY
+}
+
 # judge NAME EXPECTATION SIDE STATUS LOG prints whether run NAME ended as EXPECTATION says
 # (pass, base, stall or cancel), and returns 1 where it did not. A run that did not reach its
 # claim (its binaries, its setup, its load or its timeline) is a harness failure, never a control.
@@ -333,9 +417,13 @@ binaries_of() {
 throttled_growth='' throttled_usec_growth=''
 judge() {
   local name=$1 expectation=$2 side=$3 status=$4 log=$5 found='' wanted=() condition verdict deadlines unavailable
-  local sidecars throttled_sidecars reasons=''
+  local sidecars throttled_sidecars reasons='' integrity=''
   if ! found=$(binaries_of "$log" "$side"); then
     echo "$name: HARNESS: $found"
+    return 1
+  fi
+  if ! integrity=$(transport_evidence_of "$log" "$side"); then
+    echo "$name: HARNESS: $integrity"
     return 1
   fi
   case $expectation in

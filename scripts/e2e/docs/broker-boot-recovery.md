@@ -130,6 +130,14 @@ The driver prints one `K9_CONDITION <name> PASS|FAIL <details>` line for each co
 
 - `authorization`: a token the broker never issued is refused 401 `BROKER_TOKEN_NOT_ACTIVE` at Dispatch, and a registrar the broker does not list is refused 403 `POD_REGISTRAR_NOT_LISTED`.
 
+- `transport-evidence`: every retained diagnostic line was persisted after its producers stopped, with no capture, encoding, write, close or drain error.
+  Its account gives `kept_lines`, `kept_bytes`, `lost_lines`, `lost_bytes`, `unencodable`, `flushed_lines`, `flushed_bytes`, `unwritten`, `budget_bytes`, `write_errors`, `drain_errors`, `late_lines`, `active_dials` and `producers_quiesced`.
+  Byte counts include JSONL newlines; an unencodable record has no encoded length and adds only to `lost_lines` and `unencodable`.
+  `unwritten` counts retained lines whose terminating newline was not written.
+  Before judging any pass, base, stall or cancel expectation, the script requires exactly one PASS account, nonnegative integer counts within their bounds, quiesced producers, zero losses and errors, and persisted counts equal to retained counts.
+  It also parses every JSONL record and checks the file's exact line and byte totals against the account.
+  A missing, duplicate, malformed, failed or incomplete account is `HARNESS:`, even when a control's Go test otherwise fails as expected.
+
 The candidate's `all` and `upgrade` must pass every condition.
 The base's `all` must fail `introspection-availability`, having counted introspection deadlines and 503 `BROKER_UNAVAILABLE` answers, with `setup`, `fixture-load`, `timeline-complete` and `sidecar-cpu` passed.
 Its sidecars' `nr_throttled` must also grow on every sidecar from minute 2 to the end, as nginx doing a full TLS handshake for each call under its CPU quota is the cause the base reproduces: a base that fails without that throttling does not match, since it did not reproduce the cause.
@@ -170,10 +178,17 @@ Each run has a directory of its own, holding:
   A port is not globally unique across a 32-minute run, and time alone is not an unambiguous per-call join.
   Caller records in `requests.csv` and `transport` lines still have no sidecar index.
   The observer records only numeric ports, never complete addresses, and adds no protocol or header value for this join.
-  Dial mappings are written in the dial callback, not flushed by `RoundTrip`, so a late callback retains its mapping without a background recorder or an unbounded queue.
-  Accept mappings retain their acceptance time and phase but are written after the forwarder's original close and half-close sequence, outside the error-only predicate that suppresses normal intentional-close errors.
-  The diagnostic cost is a small context value per call, one retained accept record per live connection, and two additional JSON encodings and serialized evidence writes per connected, accepted call.
-  The synchronous dial write can delay TLS startup; this diagnostic overhead is not measured or subtracted from deadlines.
+  Dial mappings are captured in the dial callback, not by `RoundTrip`, so a callback that finishes after its request returns still retains its mapping.
+  Accept mappings retain their acceptance time and phase but are captured after the forwarder's original close and half-close sequence, outside the error-only predicate that suppresses normal intentional-close errors.
+  Callbacks encode sanitized JSONL into memory only, including transport errors and encoding failures.
+  They never invoke the evidence sink or stderr, or wait on a lock held during persistence.
+  Storage grows lazily in fixed 1 MiB chunks to a 256 MiB retained-byte budget; a line larger than 1 MiB, a line beyond that budget and an encoding failure are counted losses, never waits for space.
+  Final cleanup stops and joins offered load, roles and registrar work, preserves Dispatch's process wait and proxy-handler join, then stops the sidecars and closes the origin listener.
+  The forwarder owns and joins its accept loop and both copies of each connection after their final captures.
+  Active dial observers are counted through their final capture and drained after origin close; a transport callback starting later cannot connect to that closed run origin and so cannot create another successful connection mapping.
+  Forwarder and dial drain waits each have a 30 s cleanup bound, which changes no network call deadline; failure to drain fails evidence integrity.
+  The final cleanup seals and detaches the retained chunks under the memory lock, releases that lock, persists them, closes the evidence file, and prints the integrity account.
+  An unexpected post-seal record performs no I/O and counts as lost; no PASS account is valid without producer quiescence.
   `caller` and `process` name the fixture caller, and `context` says whether the failed request's own context was `active`, `canceled` or at its `deadline` when the failure returned.
   A caller's or the pass-through's failure is charged to the caller, or to Dispatch, only where the error is that ended context's own error.
   `error` holds only a class, every errno found through wrapped and joined errors, each `net.OpError`'s operation and network and each `os.SyscallError`'s call from a fixed list (anything else reads `unknown`), whether a deadline, a cancellation, a timeout or TLS is in it, and a process's exit code and signal.
@@ -190,8 +205,9 @@ Each run has a directory of its own, holding:
   `intentional` marks the run's own close or stop.
   `phase` is `setup` before timeline zero, `t+<offset>` from each step of the timeline or control, `stall-active`, `cancel-stop` and `cancel-release` at those controls' transitions, then `load-stop` while the run stops its load and roles, `evaluation` while it reads its conditions, and `cleanup` from the test's deferred stops on.
   A refusal or reset supports the measured overload only beside the same sidecar's `nr_throttled` growth in that minute and no Dispatch-side, component-exit, setup or cleanup line that explains it; an unknown cause proves no overload.
-  No line changes a condition or a `requests.csv` row, and a line the evidence file no longer takes goes to `go-test.log` after `K9_TRANSPORT_ERROR_UNWRITTEN`.
-  The recorder is `broker_boot_recovery_diagnostics_test.go`, which has no build tag, so its tests also run in the daemon's ordinary tests.
+  Diagnostic evidence does not change behavioral conditions, thresholds or `requests.csv` rows.
+  Loss, incomplete persistence or failed producer shutdown instead fails the separate `transport-evidence` harness guard.
+  The recorder and its stdlib regressions have no build tag (`broker_boot_recovery_diagnostics_test.go`, `broker_boot_recovery_capture_test.go` and `broker_boot_recovery_forwarder_test.go`), so they also compile in ordinary daemon tests.
 
 - `fixture.json` and `final-fixture.json`, each role's pod, session, key thumbprint, generation, source address and claim record.
 

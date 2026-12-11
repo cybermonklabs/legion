@@ -201,6 +201,8 @@ type bootRun struct {
 	loadRefusals             atomic.Int64
 	roleRefusals             atomic.Int64
 	setup, complete          bool
+	diagnosticRootsStopped   bool
+	diagnosticKeepRuns       sync.WaitGroup
 }
 
 func TestBrokerBootRecoveryLive(t *testing.T) {
@@ -229,11 +231,11 @@ func TestBrokerBootRecoveryLive(t *testing.T) {
 		}
 		r.traffic.save(t, filepath.Join(r.dir, "requests.csv"))
 	}()
-	// Created before every component, so its file closes after their cleanups have written.
-	r.diagnostics = newBootDiagnostics(bootEvidenceFile(t, r.dir, "transport-errors.jsonl"), os.Getenv("BROKER_BOOT_RECOVERY_ARM"), r.scenario)
+	r.startDiagnostics()
 	r.infra = newBootInfrastructure(t, r.dir, r.traffic, r.diagnostics)
 	r.roleLog = slog.New(slog.NewJSONHandler(bootEvidenceFile(t, r.dir, "roles.log"), nil))
 	r.startDispatch()
+	t.Cleanup(r.stopDiagnosticRoots)
 	r.prepare()
 	r.setup = true
 	pods := bootPods
@@ -269,7 +271,7 @@ func TestBrokerBootRecoveryLive(t *testing.T) {
 
 // condition prints one machine-readable condition line, which the script reads: its name, PASS
 // or FAIL, and its details as one JSON object. A FAIL fails the test.
-func (r *bootRun) condition(name string, pass bool, details map[string]any) {
+func (r *bootRun) condition(name string, pass bool, details any) {
 	verdict := "FAIL"
 	if pass {
 		verdict = "PASS"
@@ -311,10 +313,7 @@ func (r *bootRun) startDispatch() {
 			if requestID, ok := request.Context().Value(bootDiagnosticRequestIDKey{}).(*atomic.Int64); ok {
 				id = requestID.Load()
 			}
-			side := "unknown"
-			if request.Context().Err() != nil && errors.Is(err, request.Context().Err()) {
-				side = "dispatch"
-			}
+			side := bootDiagnosticErrorSide(request.Context(), err, "dispatch")
 			r.diagnostics.record(bootDiagnostic{Component: "dispatch-proxy", Operation: "upstream", Side: side,
 				Direction: "dispatch-to-broker", RequestID: id, Context: bootDiagnosticContext(request.Context())}, err)
 		},
@@ -708,9 +707,11 @@ func (r *bootRun) endProcess(name string) {
 func (r *bootRun) wave(ctx context.Context, client *cipher.Client, process string, roles []*bootRole, blocked, trading func(*bootRole) bool) *sync.WaitGroup {
 	var pending sync.WaitGroup
 	for _, role := range roles {
+		r.diagnosticKeepRuns.Add(1)
 		pending.Add(1)
 		go func() {
 			defer pending.Done()
+			defer r.diagnosticKeepRuns.Done()
 			r.keep(ctx, client, process, role, blocked(role))
 			if trading(role) {
 				r.startRole(role)
