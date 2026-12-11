@@ -97,7 +97,9 @@ func newRepairRig(t *testing.T, seed func(roles natsgo.KeyValue), options ...Ope
 }
 
 // openRepairRig is newRepairRig on conn. It opens the registry through openRegistry, with the rig's
-// clock, a logger of the rig's own (ownLogs) and the rig's AfterFunc before options.
+// clock, a logger of the rig's own (ownLogs), the rig's AfterFunc and a monotonic clock that stands
+// still (kvwatch.WithMonotonic) before options, so the role claim watcher measures elapsed time on
+// the registry's clock alone.
 func openRepairRig(t *testing.T, conn *natsgo.Conn, seed func(roles natsgo.KeyValue), options ...OpenOption) *repairRig {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -113,7 +115,8 @@ func openRepairRig(t *testing.T, conn *natsgo.Conn, seed func(roles natsgo.KeyVa
 	}
 	logs, logger := ownLogs()
 	rig := &repairRig{t: t, conn: conn, clock: &manualClock{at: repairBase}, waits: &kvwatchtest.Waits{}, logs: logs, checkedAt: repairBase, arms: map[time.Duration]int{}}
-	rig.reg = openRegistry(t, conn, append([]OpenOption{WithClock(rig.clock.Now), WithLogger(logger), WithRoleClaimWatch(kvwatch.WithAfterFunc(rig.after))}, options...)...)
+	rig.reg = openRegistry(t, conn, append([]OpenOption{WithClock(rig.clock.Now), WithLogger(logger), WithRoleClaimWatch(kvwatch.WithAfterFunc(rig.after),
+		kvwatch.WithMonotonic(func() time.Duration { return 0 }))}, options...)...)
 	if err := rig.reg.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("WaitForCacheReady: %v", err)
 	}

@@ -107,7 +107,7 @@ func TestProbeExpiryRequiresCertifiedNotMerelyDeliveredRange(t *testing.T) {
 				w := kvwatch.New("leaderless", kv, cache, kvwatch.WithResumeAge(resumeAge), kvwatch.WithNow(r.now.Now), kvwatch.WithAfterFunc(r.timers.afterFunc()), kvwatch.WithStreamProbeInterval(0))
 				t.Cleanup(w.Stop)
 				w.Start()
-				eventually(t, "certified R3 anchor", w.Following)
+				warmCertifiedAnchor(t, w, kv)
 				if _, valid, _, _ := kvwatch.Certification(w); !valid {
 					t.Fatal("R3 warm-up did not certify")
 				}

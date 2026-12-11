@@ -356,7 +356,7 @@ func (f *cacheResumeFixture) put(t *testing.T, label string, wide bool) (string,
 	}
 	written, err := kvchunk.Write(t.Context(), f.raw, key, value, nil, kvchunk.Layout{},
 		func(value []byte) (uint64, error) { return f.raw.Put(key, value) },
-		time.Now, slog.Default(), "cache regression")
+		time.Now, slog.Default(), "cache regression", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

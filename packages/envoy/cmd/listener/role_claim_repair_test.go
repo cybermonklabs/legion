@@ -712,6 +712,8 @@ func TestARoleCopyCheckStartedAfterWarmUpKeepsHealthAndTheGrantGuardFresh(t *tes
 			if after.Completed != before.Completed {
 				t.Fatalf("the first check completed %d whole reads, want a comparison alone", after.Completed-before.Completed)
 			}
+			// A real probe must certify the aged revision inside the 100s window before the jump.
+			rig.awaitProbeAt(t)
 
 			// At this point a full interval after the delayed start would still be waiting,
 			// while the start's showing has passed the health and grant guard's 120s bound.
@@ -787,6 +789,10 @@ func TestHealthzReportsWhenTheRoleCopyWasLastShownCompleteAndIsDegradedPast120s(
 		requireHealthy(t, answer, "the check showed the copy complete just now")
 		requireRepairField(t, answer, repairField(shown, 0, 0, 0))
 		reports.requireRepairSamples(t, shown, 0, 0)
+		if checks == 1 {
+			// Certify the seeded revision by a real probe inside the 100s window.
+			rig.awaitProbeAt(t)
+		}
 	}
 
 	// The copy, settled by a whole read, drifts both ways, and the clock moves past the bound with

@@ -169,12 +169,18 @@ func (r *grantGuardRig) fireCheck(t *testing.T) {
 // check has the loop run its next check at the registry clock's current moment, once the copy has
 // caught up with its bucket, and returns once the check showed the copy complete at that moment,
 // or the whole read it asked for completed, with the report then (testwait.Until, whose failure
-// prints the report it read last). The case moves the clock past the copy's last showing first.
+// prints the report it read last). Equality after catch-up moves the clock on by one tick; a clock
+// behind the last showing still fails.
 func (r *grantGuardRig) check(t *testing.T) store.RoleClaimRepairReport {
 	t.Helper()
 	r.caughtUp(t)
 	before := r.deps.registry.RoleClaimRepair()
 	at := r.clock.Now()
+	if at.Equal(before.CompletedAt) {
+		r.clock.Advance(time.Nanosecond)
+		before = r.deps.registry.RoleClaimRepair()
+		at = r.clock.Now()
+	}
 	if !at.After(before.CompletedAt) {
 		t.Fatalf("a check at %s, no later than the copy was last shown complete at %s, would show nothing new", at, before.CompletedAt)
 	}
@@ -467,6 +473,10 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 		rig.seed(t, holder, role)
 		rig.ageClaim(t, role, 2*rig.liveWindow())
 		completed := rig.deps.registry.RoleClaimRepair().CompletedAt
+		// A real probe must certify the aged revision inside the 100s window before the jump.
+		rig.caughtUp(t)
+		rig.clock.Advance(time.Nanosecond)
+		rig.awaitProbeAt(t)
 		rig.clock.Advance(completed.Add(store.RoleClaimRepairBound + time.Second).Sub(rig.clock.Now()))
 		requireGuardState(t, rig.deps.registry, role, holder, rig.liveWindow(), true, false, false)
 
@@ -560,6 +570,10 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 		// The clock stands where case two's does, past the bound from the start's read, and a
 		// check shows the copy complete there: the showing's age is all that told the two apart.
 		completed := rig.deps.registry.RoleClaimRepair().CompletedAt
+		// A real probe must certify the aged revision inside the 100s window before the jump.
+		rig.caughtUp(t)
+		rig.clock.Advance(time.Nanosecond)
+		rig.awaitProbeAt(t)
 		rig.clock.Advance(completed.Add(store.RoleClaimRepairBound + time.Second).Sub(rig.clock.Now()))
 		report := rig.check(t)
 		t.Logf("the check showed the copy complete at %s: %+v", report.CompletedAt.Format(time.RFC3339Nano), report)
@@ -605,6 +619,10 @@ func TestTheGrantGuardStaysOpenWhileTheCopyIsShownComplete(t *testing.T) {
 		if verdict, err := roleOwnSessionVerdict(rig.deps.registry, role, claim, secondProcess, rig.liveWindow()); verdict != roleTakenFromHolder || err != nil {
 			t.Fatalf("%s after the start's read, with the copy shown complete by check %d, the guard answers %v (%v), want the role given away",
 				rig.clock.Now().Sub(from), checks, verdict, err)
+		}
+		if checks == 1 {
+			// Certify the aged revision by a real probe inside the 100s window.
+			rig.awaitProbeAt(t)
 		}
 	}
 	t.Logf("for %s no whole read ran and the guard stayed open", rig.clock.Now().Sub(from))
@@ -772,6 +790,10 @@ func TestTheGrantGuardRefusesARelaunchedProcessOnlyUntilItsPredecessorsLastFailu
 
 		requireGuardRefusal(t, recorder, role, holder, arm)
 		rig.requireHeldBy(t, role, holdingProcess, "a claim refused writes nothing")
+		if beats == 1 {
+			// Certify the aged revision by a real probe inside the 100s window.
+			rig.awaitProbeAt(t)
+		}
 	}
 	if beats < 2 {
 		t.Fatalf("the relaunched process registered %d times inside the %s window, want more than once", beats, window)

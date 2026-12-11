@@ -3296,6 +3296,26 @@ func clusterBucket(t *testing.T, keys ...string) (*testnats.Cluster, *natsgo.Con
 	return cluster, conn, kv
 }
 
+// warmCertifiedAnchor waits for a certified whole read before a row's observation. A completed
+// uncertified read may be followed by another real full read, under the same test give-up, without
+// moving the watcher's clock or changing its bucket handle.
+func warmCertifiedAnchor(t *testing.T, w *kvwatch.Watcher, kv bus.KeyValue) {
+	t.Helper()
+	run := testwait.Context(t)
+	eventually(t, "a completed read with a genuine certified anchor", func() bool {
+		if !w.Following() {
+			return false
+		}
+		if _, valid, _, _ := kvwatch.Certification(w); valid {
+			return true
+		}
+		if err := kvwatch.RereadUnder(w, run, kv, kvwatch.Generation(w)); err != nil {
+			t.Fatalf("the R3 warm-up's full read: %v", err)
+		}
+		return false
+	})
+}
+
 // A restore through a cluster can keep a stream's creation time and gives it a new Raft group, and a
 // new group forces a whole read in a new epoch: the bucket is deleted and created again on a
 // three-server cluster, and its stream read through the creation-time fixture (createdAs) reports the
@@ -3310,7 +3330,7 @@ func TestARaftGroupChangeWithTheSameCreatedTimeForcesAFullRead(t *testing.T) {
 	w := kvwatch.New("test cache", kv, cache, kvwatch.WithResumeAge(time.Hour), kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(w.Stop)
 	w.Start()
-	eventually(t, "the first read's completion", w.Following)
+	warmCertifiedAnchor(t, w, kv)
 	if _, valid, _, _ := kvwatch.Certification(w); !valid {
 		t.Fatal("the R3 warm-up did not establish a genuine certified anchor")
 	}
@@ -3355,7 +3375,7 @@ func TestAStableRaftGroupResumesAcrossALeaderChange(t *testing.T) {
 	w := kvwatch.New("test cache", kv, cache, kvwatch.WithResumeAge(time.Hour), kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(w.Stop)
 	w.Start()
-	eventually(t, "the first read's completion", w.Following)
+	warmCertifiedAnchor(t, w, kv)
 	if _, valid, _, _ := kvwatch.Certification(w); !valid {
 		t.Fatal("the R3 warm-up did not establish a genuine certified anchor")
 	}
