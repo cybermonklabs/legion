@@ -348,6 +348,8 @@ const kept: Readonly<Record<string, string>> = {
     "marks a fill done, without which GET /api/v1/search/coverage answers 503",
   parent_status_fix: "records a boot fix",
   text_tree_rebuild: "records the hourly display-tree fill of each version",
+  text_tree_builds:
+    "each serving build records its display-tree version and latest start at boot; retention needs those records across resets",
   access_events_scrubbed:
     "a marker no code reads yet (migration 20261116085957_project_access_changes)",
   schema_migrations: "the schema's own rows: boot applies every version it does not hold",

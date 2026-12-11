@@ -3,8 +3,9 @@ body: |-
   Dispatch's display tree fill (`texttreefill`, lease `text-tree-fill`) now rests after each batch for as long as the batch ran, so it works at most half of its time, and each of its statements runs under a one-minute `statement_timeout`.
   It walks each source kind by keyset over its primary key; the finding source can still probe every finding on each batch, so the batch limit does not bound all of its work.
   It logs `dispatch: display tree fill began` with the rows left past its cursor, and `dispatch: display tree fill progress` at most every 30 s with the rows and texts it stored, its rate and its time left.
-  The retention now runs only once this build's fill has finished, and deletes the trees of the versions below the two newest in batches of at most 1,000 rows, each batch but the last followed by the same rest, where it deleted them in one statement on every pass.
-  `DISPATCH_TEXT_TREE_FILL=off`, read once at boot, defers the fill and the retention: the process takes no lease of the fill's and writes nothing of it, and logs `dispatch: the display tree fill is deferred; this process fills and drops no display tree` once; a later process with the setting `on`, or unset, takes the fill up at its cursor.
+  The retention runs only once this build's fill has finished and deletes trees below the versions read by this build and the most recently started other build, in batches of at most 1,000 rows, each batch but the last followed by the same rest.
+  Every boot records the build's display version and latest start, including on rollback; when no other build is recorded, the retention keeps the two newest table versions for the previous release that does not record itself.
+  `DISPATCH_TEXT_TREE_FILL=off`, read once at boot, defers the fill and the retention: the process takes no lease of the fill's and writes nothing of the fill, and logs `dispatch: the display tree fill is deferred; this process fills and drops no display tree` once; a later process with the setting `on`, or unset, takes the fill up at its cursor.
   A read of a text with no stored tree still answers it at once and stores its tree, with the fill on or off.
 time: 2026-12-10T03:22:40Z
 custom:

@@ -1,3 +1,4 @@
+-- replaces: 20261210035042_text_tree_rebuild_keyset.up.sql sha256:af48d5dd8aa230f6cb680e0e0fd6126b3c240ac40525139f76ea0039ca464ef3
 -- 20261210035042_text_tree_rebuild_keyset.up.sql — the key the display tree fill's pass has
 -- reached, beside the time bound it already keeps (text_tree_rebuild, 20261105121325).
 --
@@ -27,7 +28,7 @@
 -- passes, which a pass of this release then reads under the lower bound and skips. A rollback to
 -- it leaves the columns, which it never reads.
 --
--- Locks and pre-deploy census: the `alter table` adds nullable columns with no default, which
+-- Locks: the `alter table` adds nullable columns with no default, which
 -- writes the catalog alone and reads and rewrites no row. It holds text_tree_rebuild, a table of
 -- one row per display parser version, ACCESS EXCLUSIVE for that catalog write alone, and locks no
 -- other table.

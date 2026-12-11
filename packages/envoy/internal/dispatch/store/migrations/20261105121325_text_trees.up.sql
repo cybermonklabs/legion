@@ -1,4 +1,5 @@
 -- replaces: 20261105121325_text_trees.up.sql sha256:1757669b83781fc03f289ca79a217115b88cf415994f56831b68686fb8ad8190
+-- replaces: 20261105121325_text_trees.up.sql sha256:f357a45e0fe6b38bfda5dfb6b7bc4c05764d1575d5aa0aaaa903b177acd78345
 -- 20261105121325_text_trees.up.sql — the display tree of every stored text, so a read serves
 -- stored bytes instead of reading the markdown again.
 --
@@ -31,9 +32,10 @@
 --
 -- One index beside the primary key, on version alone. A read names the whole key - `where
 -- version = $1 and mode = $2 and sum = any($3)` - and reads the primary key by its leading
--- column. The background retention deletes rows below the versions read by this build and the
--- newest other recorded build (texttreefill's retainBoundQuery), in version order and bounded
--- batches. The primary key leads on sum, so the delete uses this index instead.
+-- column. The background retention deletes rows below this build's version and the most recently
+-- started other build's version, or the two newest table versions when no other build is recorded
+-- (texttreefill's retainBoundQuery), in version order and bounded batches. The primary key leads
+-- on sum, so the delete uses this index instead.
 --
 -- Two new tables, nothing altered: the release before this one neither reads nor writes them, so
 -- it rolls beside this one and reads and writes this schema as it always did (store/README.md).

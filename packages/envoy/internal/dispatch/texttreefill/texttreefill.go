@@ -1,6 +1,6 @@
 // Package texttreefill is the background pass that gives every stored text written before its
 // display tree was stored one, and the retention that keeps the versions read by this build and
-// the build before it (texttrees, migration 20261105121325).
+// the most recently started other build, or the two newest table versions if none is recorded.
 //
 // Every path of the server that stores a text stores that text's display tree beside it
 // (api/text_trees.go, docs/ledger.go, architecture/importer.go), so a read of it copies the stored
@@ -89,11 +89,10 @@ const fillChunk = 50
 // It is a variable only so a test can make a pass take several batches over a handful of texts.
 var fillBatch = 1000
 
-// retainBatch is how many rows below the retention bound one statement of the
-// retention deletes. A version is every stored text's tree - 1.2 million rows and tens of GB of
-// TOAST for one version on production - and one statement over all of it would hold its locks and
-// its transaction, and write its whole share of the write-ahead log, as one; a thousand rows is
-// about 40 MB of tree at production's average. It is a variable only so a test can make the
+// retainBatch is how many rows below the retention bound one statement deletes. A version can
+// hold millions of trees and tens of GB of TOAST, and one statement over all of it would hold its
+// locks and transaction, and write its whole share of the write-ahead log, as one. A thousand rows
+// is about 40 MB of tree at production's average. It is a variable only so a test can make the
 // retention take several batches over a handful of rows.
 var retainBatch = 1000
 
@@ -306,17 +305,18 @@ func treeSourceAt(kind string) (int, error) {
 	return at, nil
 }
 
-// RecordBuild records this build before it serves or runs a retention pass. A restart leaves its
-// first-seen time and version unchanged.
+// RecordBuild records this build before it serves or runs a retention pass. Every start refreshes
+// its version and start time, so a rollback is the newest build when the next deploy begins.
 func RecordBuild(ctx context.Context, pool *store.Pool, commit string) error {
-	_, err := pool.Exec(ctx, `insert into text_tree_builds (build_commit, version) values ($1, $2) on conflict (build_commit) do nothing`, commit, pmdoc.DisplayTreeVersionNow())
+	_, err := pool.Exec(ctx, `insert into text_tree_builds (build_commit, version) values ($1, $2)
+		on conflict (build_commit) do update set version = excluded.version, last_started = now()`, commit, pmdoc.DisplayTreeVersionNow())
 	return err
 }
 
 // Run fills the display trees of the stored texts that have none at this build's display parser
-// version, and then retains the versions read by this build and the newest other recorded build,
-// once an aligned hour across every
-// process that serves the database and across restarts (duty.Exclusive, fillLease), at the pace
+// version, and then retains the versions read by this build and the most recently started other
+// recorded build, once an aligned hour across every process that serves the database and across
+// restarts (duty.Exclusive, fillLease), at the pace
 // newPacer gives it on the wall clock, logging to the default logger. It runs until ctx ends.
 //
 // Its ticks are duty.RunLeased's, a ticker's of fillPeriod, the first at the moment it starts: a
@@ -762,14 +762,16 @@ func storeTexts(ctx context.Context, table texttrees.Table, texts []texttrees.Mo
 	return group.Wait()
 }
 
-// retainBoundQuery keeps this build's version and the newest other recorded build's version.
-// A rolling deploy can run both builds at once, and a rollback can run the build before this one.
+// retainBoundQuery keeps this build's version and the most recently started other build's version.
+// A rolling deploy can run both builds at once, and a rollback starts the older build again.
 // A read that misses a deleted tree parses and stores it again.
-// The bound never rises above this build's version, even when the other build reads a newer one.
-// With no other recorded build it is this build's version.
+// With no other recorded build, the release before this one may not record itself, so the bound
+// keeps the two newest table versions. In either case it never rises above this build's version.
 const retainBoundQuery = `
 	select least($1::integer, coalesce(
-	  (select version from text_tree_builds where build_commit <> $2 order by first_seen desc, build_commit desc limit 1),
+	  (select version from text_tree_builds where build_commit <> $2 order by last_started desc, build_commit desc limit 1),
+	  (select max(version) from text_trees where version < (select max(version) from text_trees)),
+	  (select max(version) from text_trees),
 	  $1::integer))`
 
 // retainBatchQuery deletes at most $2 rows of the versions below $1: the first rows the version
