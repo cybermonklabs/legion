@@ -292,7 +292,10 @@ export LEGION_PROOF_DEADLINE_MS
 # Sourcing this script defines its functions, checks the deadline above and runs nothing else.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
-version="${CODEX_SMOKE_VERSION:-0.171.0}"
+# With no CODEX_SMOKE_VERSION, the version is the first field of the repository root's .codex-pin.
+version="${CODEX_SMOKE_VERSION:-}"
+[[ -n "$version" ]] || read -r version _ <"$(dirname -- "${BASH_SOURCE[0]}")/../../../.codex-pin" ||
+  unknown "Could not read the default version from the repository root's .codex-pin; set CODEX_SMOKE_VERSION"
 model="${CODEX_SMOKE_MODEL:-gpt-5.5}"
 no_hold="${CODEX_SMOKE_NO_HOLD:-0}"
 [[ "$no_hold" == 0 || "$no_hold" == 1 ]] || unknown "CODEX_SMOKE_NO_HOLD must be 0 or 1"

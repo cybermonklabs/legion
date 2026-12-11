@@ -1,0 +1,1 @@
+A parent whose pass names an older base commit, or none, goes back to `testing` (`implementing` where no tester step comes before acceptance, with a reason that tells the implementer to run those checks on the head merged with the base tip, in a checkout of its own, push that merge nowhere and record each result at the head with that base commit). 
