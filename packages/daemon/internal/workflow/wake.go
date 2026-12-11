@@ -481,7 +481,7 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 		return intake.Result{}, err
 	}
 	if !found {
-		if fact.Kind == intake.ListenerWakeRole && fact.Kept {
+		if fact.Kind == intake.ListenerWakeRole {
 			return intake.Result{}, e.firstMessageWake(ctx, tx, claim.Token(fact.Role))
 		}
 		// A followed-topic report can name a session this daemon never held.
