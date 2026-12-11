@@ -27,6 +27,16 @@ export type TextSelectionClass = {
   create(doc: ProseNode, anchor: number, head?: number): View["state"]["selection"];
 };
 
+/** The delimiter a strong or an emphasis mark's `marker` attribute names. */
+type Marker = "*" | "_";
+
+/** One text of the paragraph a `set-inline` edit sets: under one attention mark with its marker,
+ *  or under none. */
+export type InlineRun = {
+  readonly text: string;
+  readonly mark?: { readonly type: "strong" | "emphasis"; readonly marker: Marker };
+};
+
 /** One edit, made in the live editor over a seed. A word is found where it first stands. */
 export type Edit =
   /** Enter with the caret right before `word`, or right after it. */
@@ -79,6 +89,10 @@ export type Edit =
       readonly breaks: number;
       readonly empty: boolean;
     }
+  /** The first paragraph's whole inline content set by a transaction to `runs`, in order, each
+   *  mark with the marker it names, which no keystroke picks and an imported or a collaborator's
+   *  document can hold. */
+  | { readonly kind: "set-inline"; readonly runs: readonly InlineRun[] }
   /** Each of `words` deleted in turn, as Backspace over it deletes it, and then, where `tighten`,
    *  every list and list item made tight, as the editor's Enter and Tab make them. */
   | { readonly kind: "delete"; readonly words: readonly string[]; readonly tighten: boolean };
@@ -419,6 +433,49 @@ add(
   deleted([])
 );
 
+// A space or a tab under one attention mark beside words or whitespace under a mark of either
+// kind, each mark holding the marker named, `*` or `_`: the seed's paragraph set by a
+// transaction, since no keystroke picks a mark's marker. Each run keeps its text and the kind of
+// each mark on it, whatever marker a writer writes.
+const bold = (text: string, marker: Marker): InlineRun => ({
+  text,
+  mark: { type: "strong", marker },
+});
+const italic = (text: string, marker: Marker): InlineRun => ({
+  text,
+  mark: { type: "emphasis", marker },
+});
+for (const [name, runs] of [
+  ["italic Zed (`_`) then a bold space (`*`)", [italic("Zed", "_"), bold(" ", "*")]],
+  [
+    "bold Zed (`_`) then an italic space (`*`) and More",
+    [bold("Zed", "_"), italic(" ", "*"), { text: "More" }],
+  ],
+  ["a bold space (`*`) before italic More (`_`)", [bold(" ", "*"), italic("More", "_")]],
+  ["an italic space (`*`) before bold More (`_`)", [italic(" ", "*"), bold("More", "_")]],
+  [
+    "a bold space (`*`) between italic Zed (`*`) and italic More (`_`)",
+    [italic("Zed", "*"), bold(" ", "*"), italic("More", "_")],
+  ],
+  [
+    "a bold space (`*`) between italic Zed (`_`) and italic More (`*`)",
+    [italic("Zed", "_"), bold(" ", "*"), italic("More", "*")],
+  ],
+  [
+    "an italic space (`*`) between bold Zed (`*`) and bold More (`_`)",
+    [bold("Zed", "*"), italic(" ", "*"), bold("More", "_")],
+  ],
+  [
+    "a bold space (`*`) and a bold tab (`_`) between italic Zed (`*`) and italic More (`*`)",
+    [italic("Zed", "*"), bold(" ", "*"), bold("\t", "_"), italic("More", "*")],
+  ],
+  [
+    "a bold space (`*`) after italic Zed (`*`) and italic Mid (`_`), before italic More (`*`)",
+    [italic("Zed", "*"), italic("Mid", "_"), bold(" ", "*"), italic("More", "*")],
+  ],
+] as const)
+  add(name, "X\n", { kind: "set-inline", runs });
+
 // A paragraph's final run of hard breaks, put in as nodes: one to three breaks after Zed, or in a
 // paragraph of breaks alone, at the top level and in each container; and alone in an item's first
 // paragraph over another block of the item, which must stay in the item once that paragraph is
@@ -699,6 +756,25 @@ export function makeEdit(view: View, edit: Edit, TextSelection: TextSelectionCla
         hardbreak.create({ isInline: false })
       );
       view.dispatch(view.state.tr.insert(at, breaks));
+      return;
+    }
+    case "set-inline": {
+      // The first paragraph's content, from its first position to its last.
+      let from = -1;
+      let to = -1;
+      view.state.doc.descendants((node, pos) => {
+        if (from < 0 && node.type.name === "paragraph") {
+          from = pos + 1;
+          to = from + node.content.size;
+        }
+        return from < 0;
+      });
+      if (from < 0) throw new Error("no paragraph in the editor's document");
+      const { schema } = view.state;
+      const texts = edit.runs.map(({ text, mark }) =>
+        schema.text(text, mark ? [schema.marks[mark.type].create({ marker: mark.marker })] : [])
+      );
+      view.dispatch(view.state.tr.replaceWith(from, to, texts));
       return;
     }
     case "delete": {
