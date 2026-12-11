@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -141,11 +143,20 @@ func backfillAsks(ctx context.Context, database *store.Store) (KindBackfill, err
 	done := KindBackfill{Kind: "asks"}
 	after := zeroUUID
 	for {
+		readAt := time.Now()
 		batch, err := readAskBatch(ctx, database, askBatchRead, after, backfillBatch)
+		var ids strings.Builder
+		ids.Grow(len(batch) * (len(zeroUUID) + 1))
+		for index, row := range batch {
+			if index > 0 {
+				ids.WriteByte(',')
+			}
+			ids.WriteString(row.askID)
+		}
+		logAskBatchRead(ctx, "asks", readAt, after, ids.String(), len(batch), err)
 		if err != nil {
 			return done, fmt.Errorf("read the asks naming no node: %w", err)
 		}
-		done.ReadRows += int64(len(batch))
 		if len(batch) == 0 {
 			break
 		}
@@ -275,9 +286,15 @@ func writeAskBatch(ctx context.Context, database *store.Store, batch []askBatchR
 	`, ids, graphstore.KindAsk); err != nil {
 		return 0, 0, 0, fmt.Errorf("name the nodes of an ask batch on their rows: %w", err)
 	}
+	xid, err := askBatchTransaction(ctx, tx)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	pid := tx.Conn().PgConn().PID()
 	if err := tx.Commit(ctx); err != nil {
 		return 0, 0, 0, fmt.Errorf("commit an ask batch: %w", err)
 	}
+	logAskBatchWrite(ctx, "writeAskBatch", ids, pid, xid)
 	return int64(len(ids)), int64(len(nodes)), int64(len(tuples)) + 2*int64(len(nodes)), nil
 }
 
@@ -415,6 +432,62 @@ func writeAskFollowerBatch(ctx context.Context, database *store.Store, batch []a
 // run them.
 var askPasses = []func(context.Context, *store.Store) (KindBackfill, error){backfillAsks, backfillAskFollowers}
 
+type askBackfillLoggerKey struct{}
+type askObjectPassKey struct{}
+
+type askBackfillLog struct {
+	logger      *slog.Logger
+	tickStarted time.Time
+}
+
+// WithAskBackfillLogger sends the ask batch read and committed-write evidence to logger.
+// A nonzero tickStarted identifies the caller's decisions tick. Batches are logged as they
+// finish, not retained across the pass. Nil resolves the default logger at each line.
+func WithAskBackfillLogger(ctx context.Context, logger *slog.Logger, tickStarted time.Time) context.Context {
+	return context.WithValue(ctx, askBackfillLoggerKey{}, askBackfillLog{logger: logger, tickStarted: tickStarted})
+}
+
+func askBackfillLogger(ctx context.Context) *slog.Logger {
+	trace, _ := ctx.Value(askBackfillLoggerKey{}).(askBackfillLog)
+	logger := trace.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if !trace.tickStarted.IsZero() {
+		logger = logger.With("tick_started", trace.tickStarted)
+	}
+	if pass, _ := ctx.Value(askObjectPassKey{}).(string); pass != "" {
+		logger = logger.With("object_pass", pass)
+	}
+	return logger
+}
+
+// logAskBatchRead records this read alone, including an empty or failed read, before any write.
+// IDs are bounded by backfillBatch; neither rows nor document content survive the batch.
+func logAskBatchRead(ctx context.Context, pass string, at time.Time, after, ids string, rows int, err error) {
+	askBackfillLogger(ctx).InfoContext(ctx, "dispatch: ask backfill read a batch",
+		"pass", pass, "read_at", at, "read_done", time.Now(), "after", after,
+		"ask_ids", ids, "rows", rows, "succeeded", err == nil, "error", err)
+}
+
+// askBatchTransaction reads the identity SQL witnesses of this transaction can also record.
+// Its writes have already assigned the transaction an ID.
+func askBatchTransaction(ctx context.Context, tx pgx.Tx) (string, error) {
+	var xid string
+	if err := tx.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&xid); err != nil {
+		return "", fmt.Errorf("read the ask batch's transaction identity: %w", err)
+	}
+	return xid, nil
+}
+
+// logAskBatchWrite is called only after commit. Backend and transaction together join this
+// source path to a committed SQL witness, even when independent loops share a pool.
+func logAskBatchWrite(ctx context.Context, writer string, ids []string, pid uint32, xid string) {
+	askBackfillLogger(ctx).InfoContext(ctx, "dispatch: ask backfill committed a batch",
+		"writer", writer, "ask_ids", strings.Join(ids, ","), "backend_pid", pid,
+		"transaction_id", xid, "committed_at", time.Now())
+}
+
 // AsksBackfill is what one run of BackfillAsks did: what each of its passes did (Kinds), and
 // every row its object pass left because the store holds the row's node in another project
 // (Moved, nil where there is none), as ObjectPass answers them.
@@ -423,12 +496,6 @@ var askPasses = []func(context.Context, *store.Store) (KindBackfill, error){back
 type AsksBackfill struct {
 	Kinds []KindBackfill
 	Moved error
-	// AsksReadAt is when the object pass began its read of the ask rows with no node, zero
-	// where the run stopped before that kind. AsksFound is how many ask rows that read and the
-	// asks pass's read answered, a row the object pass leaves (writableRows) among them. A
-	// process reads them to say whether a run read an ask another build wrote.
-	AsksReadAt time.Time
-	AsksFound  int64
 }
 
 // BackfillAsks is the boot step's first phase (docs' decision step): the object nodes of every
@@ -445,12 +512,6 @@ type AsksBackfill struct {
 func BackfillAsks(ctx context.Context, database *store.Store) (AsksBackfill, error) {
 	objects, err := backfillObjectNodes(ctx, database)
 	done := AsksBackfill{Kinds: objects}
-	for _, kind := range objects {
-		if kind.Kind == graphstore.KindAsk {
-			done.AsksReadAt, done.AsksFound = kind.ReadAt, kind.ReadRows
-			break
-		}
-	}
 	switch {
 	case onlyProjectMoved(err):
 		done.Moved = err
@@ -460,7 +521,6 @@ func BackfillAsks(ctx context.Context, database *store.Store) (AsksBackfill, err
 	for _, write := range askPasses {
 		report, err := write(ctx, database)
 		done.Kinds = append(done.Kinds, report)
-		done.AsksFound += report.ReadRows
 		if err != nil {
 			return done, err
 		}

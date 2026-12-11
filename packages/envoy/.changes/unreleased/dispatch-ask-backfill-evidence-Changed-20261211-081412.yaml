@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The decisions step logs `decisions step finished tick` for every tick, with its `tick_started` and `backfill_status` (`not_run`, `complete` or `failed`), in place of `decisions step read the asks owed`.
+  The ask backfill logs each batch it reads (`ask backfill read a batch`, with `pass=objects` or `pass=asks`, the batch's own read times, its ask IDs and whether it succeeded) and each committed batch (`ask backfill committed a batch`, with the writer, the Postgres backend and the transaction), so a reader can tell which pass created an ask's bare node and which tick stated its facts.
+time: 2026-12-11T08:14:12Z
+custom:
+    Issue: INFRA-7368

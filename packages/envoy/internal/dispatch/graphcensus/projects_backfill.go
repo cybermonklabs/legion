@@ -205,17 +205,18 @@ const zeroUUID = "00000000-0000-0000-0000-000000000000"
 // issue's key and an issue's project never changes - so it is a store a person has to read. The
 // run answers every such row joined, after writing all the others.
 func backfillObjectNodes(ctx context.Context, database *store.Store) ([]KindBackfill, error) {
+	ctx = context.WithValue(ctx, askObjectPassKey{}, "backfillObjectNodes")
 	var done []KindBackfill
 	var moved []error
 	for _, kind := range objectKinds {
 		report, _, refused, err := writeObjectKind(ctx, database, kind, nil)
 		if err != nil {
-			return done, err
+			return append(done, report), err
 		}
 		moved = append(moved, refused...)
 		var remaining int64
 		if err := database.Pool.QueryRow(ctx, `select count(*) from (`+kind.read+`) as remaining`, kind.start, nil).Scan(&remaining); err != nil {
-			return done, fmt.Errorf("count the %s rows their marker does not mark: %w", kind.kind, err)
+			return append(done, report), fmt.Errorf("count the %s rows their marker does not mark: %w", kind.kind, err)
 		}
 		report.Remaining = remaining
 		report.Complete = report.Remaining == 0
@@ -254,6 +255,7 @@ type ObjectPass struct {
 // (writeObjectKind): no second run cures it, so it holds back no run, and the census names that
 // row until a person reads it.
 func WriteOwedObjectNodes(ctx context.Context, database *store.Store, batches int) (ObjectPass, error) {
+	ctx = context.WithValue(ctx, askObjectPassKey{}, "WriteOwedObjectNodes")
 	var pass ObjectPass
 	var failed, moved []error
 	budget := &batches
@@ -306,12 +308,25 @@ func writeObjectKind(ctx context.Context, database *store.Store, kind objectKind
 			left, err := writableRowLeft(ctx, database, kind, after)
 			return report, left, moved, err
 		}
-		report.ReadAt = time.Now()
+		var readAt time.Time
+		if kind.kind == graphstore.KindAsk {
+			readAt = time.Now()
+		}
 		nodes, err := readObjectNodes(ctx, database, kind.kind, kind.read, after, backfillBatch)
+		if kind.kind == graphstore.KindAsk {
+			var ids strings.Builder
+			ids.Grow(len(nodes) * (len(zeroUUID) + 1))
+			for index, node := range nodes {
+				if index > 0 {
+					ids.WriteByte(',')
+				}
+				ids.WriteString(node.ID)
+			}
+			logAskBatchRead(ctx, "objects", readAt, after, ids.String(), len(nodes), err)
+		}
 		if err != nil {
 			return report, false, moved, err
 		}
-		report.ReadRows += int64(len(nodes))
 		if len(nodes) == 0 {
 			return report, false, moved, nil
 		}
@@ -570,6 +585,9 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 		ids[index] = node.ID
 	}
 	var written KindBackfill
+	var askIDs []string
+	var xid string
+	var pid uint32
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if kind.owners != "" {
 			if err := lockObjectOwners(ctx, tx, kind, ids); err != nil {
@@ -645,9 +663,23 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 			written.Tuples += appended
 			start = end
 		}
+		if kind.kind == graphstore.KindAsk && len(write) > 0 {
+			askIDs = make([]string, len(write))
+			for index, node := range write {
+				askIDs[index] = node.ID
+			}
+			xid, err = askBatchTransaction(ctx, tx)
+			if err != nil {
+				return err
+			}
+			pid = tx.Conn().PgConn().PID()
+		}
 		return nil
 	}); err != nil {
 		return KindBackfill{}, fmt.Errorf("write a batch of %s nodes: %w", kind.kind, err)
+	}
+	if len(askIDs) > 0 {
+		logAskBatchWrite(ctx, "writeObjectBatch", askIDs, pid, xid)
 	}
 	return written, nil
 }
