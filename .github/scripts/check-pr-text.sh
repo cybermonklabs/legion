@@ -54,6 +54,18 @@
 # and those runs' checks are the ones the merge reads. A NUL byte in any of them, which would make
 # `grep -I` treat the file as binary and skip it, is stripped first.
 #
+# Modes: by default (`with-list`), it applies the conventional-title rule and rules 1 to 6,
+# with rule 6 limited to the cutoff-derived new text above. PRIVATE_NAME_PUBLIC_ONLY=yes selects
+# `public-only`: the title rule and rules 1 to 4, with no deployment list.
+# PR_TEXT_LIST_ONLY=yes selects `list-only`: rule 5 over the same names-scan inputs and rule 6
+# over the same new text, with neither the title rule nor rules 1 to 4.
+# PR_TEXT_LIST_ONLY accepts empty/no or yes; another value, or yes beside
+# PRIVATE_NAME_PUBLIC_ONLY=yes, exits 2. A missing required list still exits 2.
+# Before reporting checks it prints one PR_TEXT_RECEIPT JSON line: v (1), pr, the event's head,
+# mode, updated_at from the same API answer, sha256 and encoding (json-array-utf8-v1).
+# The hash is of the UTF-8 bytes `jq -cj '[.title, (.body // "")]'` prints, with no trailing
+# newline; a null body hashes as empty. The receipt prints no title, body, term or key.
+#
 # Usage: GITHUB_EVENT_PATH=<payload> GITHUB_REPOSITORY=<owner>/<repo> .github/scripts/check-pr-text.sh
 # CI runs it in `.github/workflows/ci.yaml#pr-title` job, through pr-title-check.sh, at every push to
 # a pull request that is not a draft, when a draft is marked ready, and on the merge queue's group,
@@ -71,6 +83,27 @@
 # pull request's events, under the check name private-names; without the list there, a
 # pull_request_target run, the script exits 2.
 set -euo pipefail
+
+list_only=${PR_TEXT_LIST_ONLY:-no}
+case $list_only in
+  yes | no) ;;
+  *)
+    echo "check-pr-text: PR_TEXT_LIST_ONLY must be yes or no" >&2
+    exit 2
+    ;;
+esac
+if [ "$list_only" = yes ] && [ "${PRIVATE_NAME_PUBLIC_ONLY:-no}" = yes ]; then
+  echo "::error::check-pr-text: PR_TEXT_LIST_ONLY=yes cannot use PRIVATE_NAME_PUBLIC_ONLY=yes" >&2
+  exit 2
+fi
+mode=with-list
+names_rules=names
+if [ "$list_only" = yes ]; then
+  mode=list-only
+  names_rules=terms
+elif [ "${PRIVATE_NAME_PUBLIC_ONLY:-no}" = yes ]; then
+  mode=public-only
+fi
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
 repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
@@ -91,8 +124,8 @@ base=$(jq -er '.base.sha' "$pull")
 head=$(jq -er '.head.sha' "$pull")
 cutoff_file=.github/issue-key-cutoff
 
-# THE READ. One GraphQL query, PrText, asks for the pull request's title, body, branch names,
-# creation time and diff totals; the commits of GitHub's comparison of its base branch with the
+# THE READ. One GraphQL query, PrText, asks for the pull request's title, body, updatedAt, branch
+# names, creation time and diff totals; the commits of GitHub's comparison of its base branch with the
 # event's head; the commits on the base branch that touch the issue-key rule's marker (THE
 # ISSUE-KEY RULE below); and its issue comments, reviews and review threads, each thread with its
 # review comments. Every list comes as a page of 100 with its total, but a thread's comments come
@@ -127,6 +160,7 @@ query PrText($owner: String!, $repo: String!, $number: Int!, $head: String!, $ma
     pullRequest(number: $number) {
       title @include(if: $full)
       body @include(if: $full)
+      updatedAt @include(if: $full)
       headRefName @include(if: $full)
       baseRefName @include(if: $full)
       createdAt @include(if: $full)
@@ -304,16 +338,26 @@ whole() {
   done
 }
 
-if ! jq -e '(.title | type == "string") and (.headRefName | type == "string")' "$live" > /dev/null 2>&1; then
-  echo "::error::GitHub's GraphQL API answered no title and head branch for #$number" >&2
+# Keep the text and update time from the same full answer, never a later pagination answer.
+# A missing body is not an empty body: only an explicit null is hashed and scanned as empty.
+# The update time must round-trip as a whole-second UTC timestamp, including its calendar date.
+if ! jq -e '(.title | type == "string") and has("body") and (.body | type == "string" or type == "null")
+    and (.headRefName | type == "string") and (.updatedAt | type == "string")
+    and (.updatedAt | try ((fromdateiso8601 | todateiso8601) == .) catch false)' "$live" > /dev/null 2>&1; then
+  echo "::error::GitHub's GraphQL API answered no title, body, head branch and update time for #$number" >&2
   exit 1
 fi
+digest=$(jq -cj '[.title, (.body // "")]' "$live" | sha256sum)
+receipt=$(jq -c --argjson pr "$number" --arg head "$head" --arg mode "$mode" --arg sha256 "${digest%% *}" \
+  '{v: 1, pr: $pr, head: $head, mode: $mode, updated_at: .updatedAt,
+    sha256: $sha256, encoding: "json-array-utf8-v1"}' "$live")
+echo "PR_TEXT_RECEIPT $receipt"
 jq -r '.title' "$live" | tr -d '\000' > "$text/title"
 jq -r '.body // ""' "$live" | tr -d '\000' > "$text/body"
 jq -r '.headRefName' "$live" | tr -d '\000' > "$text/branch"
 base_ref=$(jq -r '.baseRefName // "main"' "$live")
 title_status=0
-if ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
+if [ "$list_only" != yes ] && ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
   echo "::error::PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read."
   title_status=1
 fi
@@ -462,7 +506,7 @@ done
 # temporary directory, and an item as <kind>:<id>.
 kind_pattern="($(IFS='|'; echo "${kinds[*]}"))"
 status=0
-PRIVATE_NAME_BARE_HOSTS=yes "$script_dir/check-private-names.sh" "$text/title" "$text/body" "$text/branch" "$text/commits" \
+PRIVATE_NAME_RULES=$names_rules PRIVATE_NAME_BARE_HOSTS=yes "$script_dir/check-private-names.sh" "$text/title" "$text/body" "$text/branch" "$text/commits" \
   "${kinds[@]/#/$text/}" 2>&1 | sed -E -e "s|$text/||g" -e "s#(^|[:=])$kind_pattern/([0-9]+)#\\1\\2:\\3#g" \
   > "$work/report" || status=$?
 cat "$work/report"

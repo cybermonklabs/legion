@@ -74,9 +74,10 @@
 #      in it is still refused.
 #
 # Rule 6 reads new text only: it does not ask to remove the keys the tree held before it.
-# PRIVATE_NAME_RULES picks the rules a run reads: `names`
-# (the default) reads rules 1 to 5, and `keys` reads rule 6 alone, which check-pr-text.sh asks for
-# over a pull request's new text (its header says which text, and from when).
+# PRIVATE_NAME_RULES picks the rules a run reads: `names` (the default) reads rules 1 to 5,
+# `terms` reads rule 5 alone over text and paths, and `keys` reads rule 6 alone.
+# check-pr-text.sh uses `terms` in list-only mode, and `keys` over its cutoff-derived new text.
+# `terms` with PRIVATE_NAME_PUBLIC_ONLY=yes is refused with exit 2: it requires the list.
 #
 # One matching engine reads everything: GNU grep, in the run's locale. The repository's contents
 # and a named path's are read by the same grep over the same file list, a file's path by grep -z,
@@ -231,9 +232,9 @@ term_label="names a term of the deployment's own list (PRIVATE_NAME_TERMS)"
 issue_key_label="names an issue key of the deployment's own projects (PRIVATE_NAME_TERMS key: lines)"
 rules=${PRIVATE_NAME_RULES:-names}
 case $rules in
-  names | keys) ;;
+  names | terms | keys) ;;
   *)
-    echo "check-private-names: PRIVATE_NAME_RULES must be names or keys" >&2
+    echo "check-private-names: PRIVATE_NAME_RULES must be names, terms or keys" >&2
     exit 2
     ;;
 esac
@@ -260,6 +261,10 @@ case $public_only in
     exit 2
     ;;
 esac
+if [ "$rules" = terms ] && [ "$public_only" = yes ]; then
+  echo "::error::check-private-names: PRIVATE_NAME_RULES=terms cannot use PRIVATE_NAME_PUBLIC_ONLY=yes" >&2
+  exit 2
+fi
 
 lockfiles=(bun.lock go.sum go.work.sum)
 targets=("$@")
@@ -363,9 +368,9 @@ fi
 for i in "${!term_patterns[@]}"; do printf '%s\n' "${term_patterns[i]}" > "$pattern_dir/term.$i"; done
 # One line says how many terms and keys the run read, and never a term or a key: on a pull
 # request's own run, the proof that the job holds the list. It counts a key as read only in a
-# `keys` run, the one run that checks it: a `names` run reads the `key:` lines too, since its
-# masking hides a key, but checks none, so its line says that its keys were not checked. An empty
-# list prints the warning below instead.
+# `keys` run, the one run that checks it: `names` and `terms` runs read the `key:` lines too,
+# since their masking hides a key, but check none, so the line says those keys were not checked.
+# An empty list prints the warning below instead.
 if [ ${#terms[@]} -gt 0 ]; then
   printf '%s\n' "${term_patterns[@]}" > "$patterns_file"
   if [ ${#terms[@]} -eq 1 ]; then read_count="1 term"; else read_count="${#terms[@]} terms"; fi
@@ -477,6 +482,9 @@ elif [ ${#terms[@]} -eq 0 ]; then
       if [ "$rules" = names ]; then
         echo "::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty, so only the" \
           "rules this script spells ran, and no term of the deployment's own list was checked" >&2
+      elif [ "$rules" = terms ]; then
+        echo "::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty, so no term" \
+          "of the deployment's own list was checked" >&2
       elif [ ${#keys[@]} -eq 0 ]; then
         echo "::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty, so no issue" \
           "key of the deployment's own projects was checked" >&2
@@ -610,10 +618,10 @@ if [ "$rules" = names ]; then
   search_paths "$repository_label" -E -i -e "$repository_rule"
   search_paths "$company_label" -E -i -e "$company_rule"
   search_paths "$company_label" -E -e "$proper_noun_rule"
-  if [ ${#terms[@]} -gt 0 ]; then
-    search "$term_label" term -E -i -f "$patterns_file"
-    search_paths "$term_label" -E -i -f "$patterns_file"
-  fi
+fi
+if [ "$rules" != keys ] && [ ${#terms[@]} -gt 0 ]; then
+  search "$term_label" term -E -i -f "$patterns_file"
+  search_paths "$term_label" -E -i -f "$patterns_file"
 fi
 # Rule 6: over everything a `keys` run reads. A key has no allowed form, so it is a `term` search,
 # which drops nothing.
@@ -678,6 +686,16 @@ if [ -s "$hits" ]; then
   echo "    LEGION-<n>; the Dispatch issue links the pull request instead;"
   echo "  - for a file or directory whose path is reported with <name> in it, rename it."
   exit 1
+fi
+
+if [ "$rules" = terms ]; then
+  if [ ${#terms[@]} -eq 0 ]; then
+    echo "check-private-names: no term was checked: PRIVATE_NAME_TERMS is unset or empty ($scanned)"
+  else
+    echo "check-private-names: no file or path names a term of PRIVATE_NAME_TERMS" \
+      "(${#terms[@]} terms; $scanned)"
+  fi
+  exit 0
 fi
 
 if [ "$rules" = keys ]; then

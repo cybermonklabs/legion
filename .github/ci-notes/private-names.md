@@ -46,6 +46,12 @@ no `private-names` check run. That stops a merge only once main's ruleset requir
 `private-names` (the next section but one); until then a run that does not start, for that or any
 other reason (a disabled workflow, a changed policy), lets the pull request merge unchecked.
 
+## What the run's name records
+
+The run name records the pull request number, action and changed fields: `title`, `body` and `base`.
+An `edited` event that changes none of them records `nothing`.
+The Actions API exposes no run's event payload, so this name distinguishes text edits from other edits.
+
 ## What a newer event cancels
 
 No run of this workflow cancels a run of it that is in progress: the job reports
@@ -54,8 +60,9 @@ is no pass (pr-title.yaml's concurrency comment holds the measurement). A run he
 long, so letting two finish costs a runner for those seconds. A run that has not started is
 GitHub's to drop: of the runs waiting on the group's running one it keeps the newest pending and
 cancels the one before it, which costs nothing here, since the newer run checks the head its own
-event names and the text as it now is. The one event family carries the pull request, so its
-number is the whole key.
+event names and the text as it now is.
+An edit that changes none of the title, body and base uses `private-names-<number>-none` and starts no job.
+Every other run uses `private-names-<number>`, so a no-field edit cannot displace a pending scan.
 
 ## Why the job has a check name of its own, and skips a fork's pull request
 
@@ -100,8 +107,9 @@ A fork's pull request is skipped, by the same-event id pair
 (docs/solutions/github/a-same-event-id-pair-answers-is-this-a-fork-and-needs-a-partner-clause-pr2734.md):
 actions/checkout refuses a fork's head under `pull_request_target`, and the job's verdict would let
 a fork's author probe the list one guess at a time. The name is an expression whose condition is
-the job's `if:`, so a skipped run posts the expression's text, not `private-names`, and a fork's
-head carries no `private-names` check from this workflow. Once the ruleset requires the name, a
+the job's `if:`, including the no-field edit guard, so a skipped run posts the expression's text,
+not `private-names`, and a fork's head carries no `private-names` check from this workflow.
+Once the ruleset requires the name, a
 fork's pull request therefore waits out of the queue until its branch is taken into this
 repository, unless a job of its own workflow files carries the name: rule 9 refuses that in its
 ci-ok while the pull request leaves the rule as main has it, and the review of its workflow files
@@ -111,12 +119,21 @@ list is checked against it.
 
 ## What is checked when
 
-The head's files and the pull request's title, body, branch name, commit messages, issue comments,
-reviews and review comments are checked at each of the types above. An issue comment, review or
-review comment posted after the last of those events is not checked against the list before the
-merge: `pull_request_target` does not run on a comment or a review, and ci.yaml's merge-group
-pr-title is public-only. Such text is public from the moment it is posted, and the squash merge
-takes the title alone, so the merge publishes nothing it adds.
+Every admitted run scans the head's files.
+On an `edited` event that changes the title or body, the text step sets `PR_TEXT_LIST_ONLY=yes`:
+it applies only the deployment's list rules, rules 5 and 6, with rule 6's existing cutoff and new-text scope.
+A combined text and base edit also uses list-only mode.
+`pr-title.yaml` applies the conventional-title rule and public rules once on each text edit, for every base and origin.
+Other admitted events, including a base-only change into `main`, keep the full text scan here.
+A no-field edit starts no job, and a base-only edit starts no `pr-title.yaml` job.
+
+Each text scan prints a `PR_TEXT_RECEIPT` with its mode, a SHA-256 hash of the title and body,
+and `updatedAt` from the same API answer, never a copy of the text.
+An issue comment, review or review comment posted after the last admitted event is not checked
+against the list before the merge: `pull_request_target` does not run on a comment or review,
+and ci.yaml's merge-group pr-title is public-only.
+Such text is public from the moment it is posted, and the squash merge takes the title alone,
+so the merge publishes nothing it adds.
 
 ## Where the list comes from
 

@@ -172,9 +172,9 @@ GREP
 # answers find-pr-payload.sh's QueuedPull read of a pull request with its number and its event's
 # base and head sha: pr-title-check.sh's merge-group case reads two. The files it answers from keep the
 # REST shapes the cases write. The pull request as it is now is `$work/pull` (the event's own
-# unless a case rewrites it): title, body, head.ref, base.ref, created_at, changed_files,
-# additions and deletions. The comparison of the base branch with the head the query names comes
-# from `$work/compare` (one REST compare page a JSON object, as `gh api --paginate` prints them:
+# unless a case rewrites it): title, body, head.ref, base.ref, created_at, updated_at (GraphQL's
+# updatedAt), changed_files, additions and deletions. The comparison of the base branch with the
+# head the query names comes from `$work/compare` (one REST compare page a JSON object, as `gh api --paginate` prints them:
 # each a GraphQL page, the first's total_commits the totalCount) when that head is the event's,
 # and from `$work/pr-commits`, whatever head the pull request has by then, when it is not: a run
 # that asked for the pull request's head rather than the event's would read the later commit the
@@ -372,7 +372,7 @@ if [ "$1 $2" = "api graphql" ]; then
         $pull[0] as $pull
         | {data: {repository: {pullRequest: (
             (if $v.full then {title: $pull.title, body: ($pull.body // ""), headRefName: $pull.head.ref,
-                baseRefName: ($pull.base.ref // "main"), createdAt: $pull.created_at,
+                baseRefName: ($pull.base.ref // "main"), createdAt: $pull.created_at, updatedAt: $pull.updated_at,
                 changedFiles: $pull.changed_files, additions: $pull.additions, deletions: $pull.deletions}
               else {} end)
             + {baseRef: (if $base_gone then null else
@@ -445,7 +445,7 @@ write_pr_text() {
   jq -nc --argjson commit "$commit" '[$commit]' > "$work/pr-commits"
   printf '%s' "$body" > "$work/pr-body"
   jq -n --arg title "$title" --arg branch "$branch" --rawfile body "$work/pr-body" \
-    '{pull_request: {number: 7, title: $title, commits: 1,
+    '{pull_request: {number: 7, title: $title, commits: 1, updated_at: "2026-12-01T09:00:00Z",
                       head: {ref: $branch, sha: "event-head-sha"}, base: {sha: "base-sha"},
                       body: (if $body == "" then null else $body end)}}' \
     > "$work/event.json"

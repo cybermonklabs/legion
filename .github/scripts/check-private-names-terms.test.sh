@@ -588,5 +588,87 @@ check "the run's term search, its patterns from a file, reached the fake grep" \
   "$(contains "$(< "$argv_log")" '^<search grep -f>$')"
 check "no grep was handed a term in its arguments" "$(is "$(names_planted "$(< "$argv_log")")" false)"
 
+echo "case: G1 terms-only scans lines and paths without printing their terms"
+root=$(fixture terms-only-hit)
+mkdir -p "$root/docs/${planted_owner^^}"
+printf 'See %s.\n' "$planted" > "$root/docs/${planted_owner^^}/notes.md"
+PRIVATE_NAME_RULES=terms run_check "$root"
+check "terms-only finds both the line and path" "$(is "$status" 1)"
+check "terms-only annotates the masked file and line" \
+  "$(contains "$out" '^::error file=docs/<name>/notes.md,line=1::docs/<name>/notes.md:1: names a term')"
+check "terms-only reports the masked path" "$(contains "$out" '^::error::docs/<name>/notes.md: names a term')"
+check "terms-only prints neither a term nor its path fragments" "$(is "$(names_planted "$out")" false)"
+
+echo "case: G2 terms-only skips the public rules and the issue-key rule"
+root=$(fixture terms-only-public)
+mode_project="QUI""LL"
+{
+  printf '%s\n%s %s\n' "$repo" "$company_proper" "$labs"
+  printf 'listener.%s.%s\nmill.%s.%s\n' "$internal" "$private_host_suffix" "$tailnet_label" "$tailnet_suffix"
+  printf '%s-123\n' "$mode_project"
+} > "$root/docs/notes.md"
+printf 'clean\n' > "$root/docs/$repo.md"
+PRIVATE_NAME_RULES=terms run_check_as pull_request \
+  "$(printf '%s\nkey:%s\n' "$planted_terms" "$mode_project")" "$root"
+check "terms-only passes content and paths belonging to the other rules" "$(is "$status" 0)"
+check "terms-only does not claim to have checked public rules" \
+  "$(is "$(contains "$out" 'no file or path names the private deployment repository')" false)"
+
+echo "case: G3 list-only scans every existing names input and skips the public and title rules"
+write_pr_text "Keep the $planted order" "$planted" "fix: keep the $planted_dotted order" "fix/$planted-steps"
+items 101 "See ${planted_owner^^}." > "$work/comments.1"
+items 201 "See $planted." > "$work/reviews.1"
+items 301 "See $planted_dotted." > "$work/review-comments.1"
+PR_TEXT_LIST_ONLY=yes run_pr_text
+check "list-only refuses terms" "$(is "$status" 1)"
+for place in title body branch commits comment:101 review:201 review-comment:301; do
+  check "list-only reads $place" "$(contains "$out" "$place:1: names a term")"
+done
+check "list-only prints no term or path fragment" "$(is "$(names_planted "$out")" false)"
+check "list-only does not apply the title rule" \
+  "$(is "$(contains "$out" 'PR title must be a conventional commit subject')" false)"
+PR_TEXT_LIST_ONLY=yes run_pr_text "Keep the inbox order" \
+  "https://listener.$internal.$private_host_suffix" "fix: keep the order"
+check "list-only passes a bad conventional title and a public-rule host" "$(is "$status" 0)"
+
+echo "case: G5 list-only and terms-only never accept a missing required list"
+clean_pr
+for list in - '' $' \n\t'; do
+  if [ "$list" = - ]; then
+    unset PRIVATE_NAME_TERMS
+    GITHUB_EVENT_NAME=pull_request_target PR_TEXT_LIST_ONLY=yes run_pr_text
+    export PRIVATE_NAME_TERMS=$planted_terms
+  else
+    GITHUB_EVENT_NAME=pull_request_target PRIVATE_NAME_TERMS=$list PR_TEXT_LIST_ONLY=yes run_pr_text
+  fi
+  check "list-only without required terms exits 2" "$(is "$status" 2)"
+done
+root=$(fixture terms-only-required)
+for list in - ''; do
+  PRIVATE_NAME_RULES=terms run_check_as pull_request_target "$list" "$root"
+  check "terms-only without required terms exits 2" "$(is "$status" 2)"
+done
+PRIVATE_NAME_RULES=terms PRIVATE_NAME_PUBLIC_ONLY=yes run_check_as pull_request - "$root"
+check "terms-only plus public-only without a list exits 2" "$(is "$status" 2)"
+
+echo "case: G6 terms-only and list-only keep terms out of logs and command arguments"
+root=$(fixture terms-only-quiet)
+mkdir -p "$root/docs/${planted_owner^^}"
+printf 'See %s.\n' "$planted" > "$root/docs/${planted_owner^^}/notes.md"
+: > "$argv_log"
+PATH="$argv_dir:$PATH" PRIVATE_NAME_RULES=terms run_check "$root"
+check "terms-only still refuses its line and path" "$(is "$status" 1)"
+check "terms-only logs no term or fragment" "$(is "$(names_planted "$out")" false)"
+check "terms-only passes search patterns in files" "$(contains "$(< "$argv_log")" '^<search grep -f>$')"
+check "terms-only puts no term in grep arguments" "$(is "$(names_planted "$(< "$argv_log")")" false)"
+write_pr_text "fix: keep the order" "$planted" "fix: keep the order"
+items 401 "fine" > "$work/comments.1"
+by "$planted-fan" User NONE "$work/comments.1"
+: > "$argv_log"
+PATH="$argv_dir:$PATH" PR_TEXT_LIST_ONLY=yes run_pr_text
+check "list-only still refuses its term" "$(is "$status" 1)"
+check "list-only omits the body and stranger's login" "$(is "$(names_planted "$out")" false)"
+check "list-only puts no term in grep arguments" "$(is "$(names_planted "$(< "$argv_log")")" false)"
+
 finish_self_log
 summary "check-private-names.sh's term list"

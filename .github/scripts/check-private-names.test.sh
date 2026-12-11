@@ -1162,5 +1162,14 @@ check "it names both pull requests" \
   "$(is "$(grep '^pr-title: the text of #' <<<"$out")" $'pr-title: the text of #6\npr-title: the text of #7')"
 rm -rf "$stdin_dir"
 
+echo "case: G5 list-only rejects contradictory or invalid mode settings"
+clean_pr
+PR_TEXT_LIST_ONLY=yes PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_TERMS='' run_pr_text
+check "list-only plus public-only exits 2" "$(is "$status" 2)"
+PR_TEXT_LIST_ONLY=maybe run_pr_text
+check "an invalid list-only value exits 2" "$(is "$status" 2)"
+PR_TEXT_LIST_ONLY=no run_pr_text "Keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+check "list-only=no retains the conventional-title rule" "$(is "$status" 1)"
+
 finish_self_log
 summary "check-private-names.sh"
