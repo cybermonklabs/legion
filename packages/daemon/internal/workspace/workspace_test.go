@@ -62,6 +62,45 @@ func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
 	testparallel.Require(t, ".")
 }
 
+func TestRunnerBoundsPrivateStdout(t *testing.T) {
+	t.Parallel()
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := NewRunnerIn(procgroup.NoReaper, []string{"LC_ALL=C"}, CommandTimeout, map[string]string{"sh": shell})
+	command := func(script string, limit int64) (Result, error) {
+		return run.Run(t.Context(), Command{
+			Argv:        []string{"sh", "-c", script},
+			Dir:         t.TempDir(),
+			Timeout:     10 * time.Second,
+			stdoutLimit: limit,
+		})
+	}
+	t.Run("at its limit", func(t *testing.T) {
+		result, err := command("printf read", int64(len("read")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(result.stdoutBytes); got != "read" {
+			t.Fatalf("bounded stdout = %q, want the command's output", got)
+		}
+	})
+	t.Run("past its limit", func(t *testing.T) {
+		started := time.Now()
+		result, err := command("printf read; sleep 4", int64(len("read")-1))
+		if !errors.Is(err, errCommandStdoutTooLarge) {
+			t.Fatalf("overflow = %v, want the stdout limit refusal", err)
+		}
+		if result.Stdout != "" || result.stdoutBytes != nil {
+			t.Fatal("overflow retained partial stdout")
+		}
+		if time.Since(started) >= 2*time.Second {
+			t.Fatal("stdout limit did not cancel the command")
+		}
+	})
+}
+
 // runUnderAHomeOfThePackagesOwn does the setup the comment above describes, makes the directory the
 // seeded remotes' templates go in (seedTemplates), and removes both afterwards. The removal is
 // deferred, so it also runs when the setup below panics. A run killed by a signal still keeps them,
@@ -1577,7 +1616,7 @@ func TestAZeroRepositoryNeverReachesTheVolume(t *testing.T) {
 		t.Errorf("Fetch with the zero Repository = %v, want it refused", err)
 	}
 	if calls := run.Calls(); len(calls) != 0 {
-		t.Errorf("the refusals ran %q", calls)
+		t.Errorf("the refusals ran %+v", calls)
 	}
 	entries, err := os.ReadDir(state)
 	if err != nil {
