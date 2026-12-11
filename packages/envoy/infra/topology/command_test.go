@@ -657,6 +657,7 @@ type refusalLog struct {
 	mu     sync.Mutex
 	buffer bytes.Buffer
 	times  []time.Time
+	other  time.Time
 	cancel context.CancelFunc
 }
 
@@ -668,8 +669,17 @@ func (l *refusalLog) Write(p []byte) (int, error) {
 		if l.cancel != nil {
 			l.cancel()
 		}
+	} else if l.other.IsZero() {
+		l.other = time.Now()
 	}
 	return l.buffer.Write(p)
+}
+
+// admitted is when the first line that is no refusal arrived, or zero when none did.
+func (l *refusalLog) admitted() time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.other
 }
 
 // snapshot reads a completed command's log and the arrival times of its refusal lines.
@@ -771,7 +781,12 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 						require.Contains(t, text, "connect: "+serverAuthorizationRefusal)
 					case "A3":
 						require.GreaterOrEqual(t, elapsed, 19*time.Second)
-						require.LessOrEqual(t, elapsed, 40*time.Second)
+						// The wait ends at the admission: at most three refusals 10±1 seconds apart put the
+						// admitting attempt within 33 seconds, and the first line after it follows at once.
+						// The apply's own writes on the cluster come after and are not the wait's.
+						admitted := stderr.admitted()
+						require.False(t, admitted.IsZero(), "no line after the admission")
+						require.LessOrEqual(t, admitted.Sub(started), 35*time.Second)
 						require.GreaterOrEqual(t, len(times), 2)
 						require.LessOrEqual(t, len(times), 3)
 					case "A4":
