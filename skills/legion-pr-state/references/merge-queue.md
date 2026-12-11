@@ -12,8 +12,8 @@ Take a queued entry out, or enter its head again, only as the rows below say. Ne
 
 | What you read | Do |
 | --- | --- |
-| A finding, the change's own failure or a confirmed conflict needs a new head | Push it: the push takes the entry out. Enqueue the new head once its required reviews and checks pass. |
-| `DIRTY`, or the daemon's merge-forward message, for a queued head | Neither shows a conflict alone. Test the head with `git merge-tree` against the base's tip. A conflict: merge the base (`skill://legion-pr-state` part 4). A clean tree: take nothing out and push nothing. |
+| A finding, the change's own failure or a confirmed conflict needs a new head | For a retained `UNMERGEABLE` entry that conflicts with the base, follow the next row without a push. Otherwise push the new head: the push takes its entry out. Enqueue it once its required reviews and checks pass. |
+| `DIRTY`, or the daemon's merge-forward message, for a queued head | Neither shows a conflict alone. Test the head with `git merge-tree` against the base's tip. If the entry remains `UNMERGEABLE` and the head conflicts, publish the entry's pull request or head, the base commit and every conflicting file to the architect's topic. End with a `WAITING` line about that queue entry. Do not push, dequeue, enqueue or call `request_backward_move`. Otherwise a confirmed conflict: merge the base (`skill://legion-pr-state` part 4). A clean tree: take nothing out and push nothing. |
 | A `merge_conflict` removal | Test the head the same way. A conflict: merge the base. A clean tree: the conflict was with an entry ahead. Enqueue the same head once more, once for each head, and record it as below. |
 | `UNMERGEABLE` with no merge group, and a clean tree | Wait while an entry ahead conflicts with the head. Then take the entry out and enqueue the same head again, once for each head. |
 | `UNMERGEABLE` on a merge group | Take nothing out. Decide the failed check's cause as below. The change's own fault and the base's newer code each get a new head. For another cause, tell the architect once. |

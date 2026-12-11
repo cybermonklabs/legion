@@ -6,6 +6,8 @@ body: |-
   On a task with no planner step, the prompt says that the architect, who writes the task's plan, revises it with the tester.
   The cap's message on the issue names the agents it prompted to revise the plan and finish it.
   The cap still moves no phase and holds no step, and the architect's `pr-blocked` notice still comes at that round and at each counted round after it.
+  The implementer's role text and `skill://legion-retro` now route retro findings as the retro's task does: `report_defect` for an ordinary open issue, including one whose pull request merged, and the tree's root architect's topic for a closed issue or a merge into another issue's branch; a requirement that another open sibling carries stays pending.
+  While GitHub keeps a conflicting `UNMERGEABLE` entry in the merge queue, the merger now reports the entry, the base commit and each conflicting file to its architect and ends its turn with `WAITING`, with no push, dequeue, enqueue or backward move (`skill://legion-pr-state/references/merge-queue.md`); after GitHub removes the entry for a merge conflict, the merger merges the base forward as before.
 time: 2026-12-09T12:03:03Z
 custom:
     Issue: INFRA-6331

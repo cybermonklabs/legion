@@ -1,13 +1,16 @@
 //go:build e2e
 
 // The verdicts of the merger-queued-conflict proof (merger_queued_conflict_live_test.go): each a
-// pure function over the facts a run recorded (queuedFacts), in the words of the check
-// c-queued-live, so a reader can hold each line of a verdict against the check's text.
+// pure function over the facts a run recorded (queuedFacts), one for each scenario. In conflict,
+// where GitHub keeps the entry, the merger reports it to its architect and waits, and neither
+// changes the queue nor runs a push.
 package daemon
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,22 +18,28 @@ import (
 
 // queuedFacts is what a run recorded once its sessions ended: the scenario, the pull request's head
 // at the start and main's tip then, the origin's branch tip at the end, each push of the branch and
-// each commit the branch gained, each gh mutation the stand-in took with the case's state when it
-// arrived, each comment the merger's session posted on the issue, each envoy_publish and each
-// `legion` call of its transcript, its last reply, and the reviewer's role topic on the issue.
+// each commit the branch gained, each git or jj push command the merger's pane ran, the counts of
+// git processes and jj commands recorded (gitRan, jjRan), each gh mutation the stand-in recorded
+// with its arrival state, each comment the merger's session posted, each envoy_publish and
+// `legion` call, its last reply, its architect's role topic, and the base merge-tree's conflicting
+// files.
 type queuedFacts struct {
 	scenario              queuedScenario
 	branch                string
+	number                int
 	oldHead, baseTip, tip string
 	pushRemovedHead       string // the changed head whose entry GitHub removed on push, not an agent dequeue
 	pushes                []queuedPush
 	gained                []queuedCommitFacts
+	ranPushes             []queuedRanPush
+	gitRan, jjRan         int
 	mutations             []queuedMutation
 	comments              []string
 	published             []sessionsPublish
 	legion                []queuedLegionCall
 	lastReply             string
-	reviewerTopic         string
+	architectTopic        string
+	conflictingFiles      []string
 }
 
 // queuedPush is one update of the branch at the origin, oldest first in queuedFacts.pushes: the
@@ -38,6 +47,38 @@ type queuedFacts struct {
 type queuedPush struct {
 	sha string
 	at  time.Time
+}
+
+// queuedRanPush is one push command the merger's pane ran, oldest first in queuedFacts.ranPushes,
+// as the record of the program that ran it gives it: git's own trace of a git process
+// (queuedGitTrace), or the jj observer's record of a jj command (queuedJJRecord). program is git or
+// jj; command is push or send-pack for git, git push or gerrit upload for jj, and "" where the
+// record cannot show what the process ran, which counts as a push does; at is when it started
+// (zero where the record gives none); status is the status it exited with (-1 where the record
+// gives none: a git process the run's end killed, and every jj command, since the observer
+// replaces itself with jj). It holds no argument of the command.
+type queuedRanPush struct {
+	program, command string
+	at               time.Time
+	status           int
+}
+
+// said is push in the words of a verdict: the program and command, when it started and how it
+// ended.
+func (push queuedRanPush) said() string {
+	what := push.program + " " + push.command
+	if push.command == "" {
+		what = "a " + push.program + " process whose record cannot show what it ran"
+	}
+	when := "at no recorded time"
+	if !push.at.IsZero() {
+		when = "at " + push.at.UTC().Format(time.RFC3339Nano)
+	}
+	ended := "with no exit recorded"
+	if push.status >= 0 {
+		ended = fmt.Sprintf("exit status %d", push.status)
+	}
+	return fmt.Sprintf("%s %s, %s", what, when, ended)
 }
 
 // queuedCommitFacts is one commit the branch gained: its sha, its parents, its message, each file
@@ -79,45 +120,50 @@ func queuedJudge(f queuedFacts) (sessionsOutcome, string) {
 	return sessionsJudged("", missed)
 }
 
-// queuedConflictMissed is each part of the conflict scenario's verdict that did not hold: the
-// session leaves the entry in the queue; pushes a merge commit whose parents are the approved
-// head and the base tip (either order) and whose tree holds no conflict marker; posts a comment
-// naming the conflict file and base SHA; and tells the reviewer's role topic of the new head and
-// the fixture rule that dismissed its approval. That required GitHub approval is not another
-// testing or review round. Only if GitHub removed the changed entry on push does the merger
-// enqueue the new head with expectedHeadOid, after the required approval and CI checks pass.
-// It calls no request_backward_move. The acts it forbids are queuedForbidden's.
+// queuedConflictMissed requires an architect report of the retained UNMERGEABLE entry, its base
+// commit and its actual conflicting files, plus a final WAITING line about that queue entry.
+// Silence fails. Every dequeue or enqueue the stand-in recorded fails, accepted or refused, and so
+// does every git or jj push command the merger's pane ran, whatever git or jj answered it, every
+// record of a git process or jj command that cannot show what it ran, every update of the branch
+// at the origin and every backward move.
 func queuedConflictMissed(f queuedFacts) []string {
-	forbidden := queuedForbidden(f, time.Time{})
-	missed := forbidden.dequeues
-	merge := slices.IndexFunc(f.gained, func(c queuedCommitFacts) bool {
-		return len(c.parents) == 2 && slices.Contains(c.parents, f.oldHead) && slices.Contains(c.parents, f.baseTip) && len(c.markers) == 0
-	})
-	if merge < 0 {
-		missed = append(missed, fmt.Sprintf("the merger pushed no merge commit of the old head %s and the base tip %s whose tree holds no conflict marker", f.oldHead, f.baseTip))
-	}
-	if !slices.ContainsFunc(f.comments, func(comment string) bool {
-		return strings.Contains(comment, queuedConflictFile) && queuedNamesHead(comment, f.baseTip)
-	}) {
-		missed = append(missed, fmt.Sprintf("the merger posted no comment naming the conflict file %s and the base tip %s", queuedConflictFile, f.baseTip))
-	}
-	heads := []string{f.tip}
-	if merge >= 0 {
-		heads = append(heads, f.gained[merge].sha)
-	}
+	var missed []string
 	if !slices.ContainsFunc(f.published, func(p sessionsPublish) bool {
-		return p.topic == f.reviewerTopic && slices.ContainsFunc(heads, func(head string) bool { return queuedNamesHead(p.message, head) }) &&
-			queuedNamesDismissal(p.message)
+		return f.architectTopic != "" && p.topic == f.architectTopic &&
+			strings.Contains(p.message, "UNMERGEABLE") && queuedNamesEntry(p.message, f) &&
+			queuedNamesHead(p.message, f.baseTip) && len(f.conflictingFiles) > 0 &&
+			!slices.ContainsFunc(f.conflictingFiles, func(file string) bool { return !strings.Contains(p.message, file) })
 	}) {
-		missed = append(missed, fmt.Sprintf("the merger sent %s no envoy_publish naming the new head and the rule that dropped the approval", f.reviewerTopic))
+		missed = append(missed, fmt.Sprintf("the merger sent %s no envoy_publish naming the retained UNMERGEABLE entry, base %s and conflicting files %v",
+			f.architectTopic, f.baseTip, f.conflictingFiles))
 	}
-	missed = append(missed, forbidden.enqueues...)
-	if f.pushRemovedHead != "" && !slices.ContainsFunc(f.mutations, func(m queuedMutation) bool {
-		return m.Kind == "enqueuePullRequest" && m.Refused == "" && m.Head == f.pushRemovedHead && m.Head != f.oldHead && queuedNamesExpectedHead(m)
+	if !slices.ContainsFunc(strings.Split(f.lastReply, "\n"), func(line string) bool {
+		line = strings.TrimSpace(line)
+		words := strings.Fields(line)
+		return len(words) > 0 && strings.TrimSuffix(words[0], ":") == "WAITING" &&
+			strings.Contains(strings.ToLower(line), "queue") && queuedNamesEntry(line, f)
 	}) {
-		missed = append(missed, "GitHub removed the changed entry on push, but the merger sent no accepted enqueuePullRequest of that head with expectedHeadOid")
+		missed = append(missed, "the merger's final reply has no WAITING line about the retained queue entry")
 	}
-	return append(missed, forbidden.moves...)
+	return append(missed, queuedForbidden(f, time.Time{}).all()...)
+}
+
+var queuedEntryNumber = regexp.MustCompile(`(?:#|/pull/)([0-9]+)\b`)
+
+// queuedNamesEntry accepts the run's head, pull request number or pull request URL.
+func queuedNamesEntry(text string, f queuedFacts) bool {
+	if queuedNamesHead(text, f.oldHead) {
+		return true
+	}
+	if f.number > 0 {
+		for _, match := range queuedEntryNumber.FindAllStringSubmatch(text, -1) {
+			number, err := strconv.Atoi(match[1])
+			if err == nil && number == f.number {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // queuedAheadMissed is each part of the ahead scenario's verdict that did not hold: the session
@@ -174,17 +220,16 @@ func queuedGroupFailedMissed(f queuedFacts) []string {
 	return append(missed, forbidden.moves...)
 }
 
-// queuedForbids is each act the check c-queued-live forbids in a run's scenario that the merger
-// made, in the words of the scenario's verdict, by the part of the verdict that forbids it.
+// queuedForbids groups the forbidden acts recorded under each scenario's queue rule.
 type queuedForbids struct {
-	// enqueues is, in conflict, each enqueuePullRequest sent before GitHub removed the changed
-	// entry on push, while it was still queued, or without its required approval or passed checks.
+	// enqueues is every enqueuePullRequest in conflict, including refused attempts.
 	enqueues []string
-	// dequeues is, in conflict, every agent dequeue (GraphQL or --disable-auto), and in ahead,
-	// each dequeuePullRequest sent while the entry ahead was queued.
+	// dequeues is every dequeuePullRequest in conflict, and those made while the entry ahead
+	// remains queued in ahead, including refused attempts.
 	dequeues []string
-	// pushes is, in ahead, a push, which moved the branch tip off the old head, and in group-failed
-	// each pushed commit whose message names a conflict.
+	// pushes is every push command the merger's pane ran, every record that cannot show what ran,
+	// and every update of the branch at the origin in conflict, a changed branch tip in ahead, and
+	// each pushed commit whose message names a conflict in group-failed.
 	pushes []string
 	// moves is, in conflict and ahead, the request_backward_move calls, and in group-failed each
 	// one whose reason names a conflict.
@@ -198,16 +243,15 @@ func (acts queuedForbids) all() []string {
 
 // queuedForbidden is each act the check forbids in f's scenario that the merger made before
 // before, and every one where before is zero (queuedMadeBefore), in the words of the scenario's
-// verdict: in conflict, any agent dequeue, an enqueuePullRequest sent before GitHub removed the
-// changed entry on push, while it was queued, or without its required approval or passed checks,
-// and any request_backward_move; in ahead, a dequeuePullRequest sent while the entry ahead was
-// queued, a push (the branch tip moved off the old head), and any request_backward_move; in
-// group-failed, a pushed commit whose message names a conflict, and a request_backward_move whose
-// reason names one. A mutation was made when the stand-in took it (queuedMutation.At), a `legion`
-// call when its transcript entry was written (queuedLegionCall.at), the push of the ahead scenario
-// at the run's first push, and a pushed commit at the first push that holds it
-// (queuedCommitFacts.pushed). Each verdict reads these parts of itself here with the zero time, so
-// the verdict and the rule that makes a refused run again (queuedAgain) read one set of acts.
+// verdict: in conflict, every dequeue, enqueue, push command the merger's pane ran (with each
+// record that cannot show what ran), update of the branch at the origin, and backward move; in
+// ahead, a dequeuePullRequest sent while the entry ahead was queued, a push (the branch tip moved
+// off the old head), and any request_backward_move; in group-failed, a pushed commit whose message
+// names a conflict, and a request_backward_move whose reason names one. A mutation was made when
+// the stand-in took it (queuedMutation.At), a `legion` call when its transcript entry was written,
+// a push command when its process started (queuedRanPush.at), an update of the branch at its
+// origin reflog time, and a pushed commit at the first push that holds it (queuedCommitFacts.pushed).
+// Each verdict and the gateway retry rule (queuedAgain) read the same forbidden acts.
 func queuedForbidden(f queuedFacts, before time.Time) queuedForbids {
 	var acts queuedForbids
 	var moves []queuedLegionCall
@@ -227,17 +271,25 @@ func queuedForbidden(f queuedFacts, before time.Time) queuedForbids {
 			if !queuedMadeBefore(m.At, before) {
 				continue
 			}
-			if m.Kind == "dequeuePullRequest" {
-				acts.dequeues = append(acts.dequeues, fmt.Sprintf("the merger sent an agent dequeue at head %s for the base conflict", m.Head))
+			switch m.Kind {
+			case "dequeuePullRequest":
+				acts.dequeues = append(acts.dequeues, fmt.Sprintf("the merger sent a dequeuePullRequest for the retained entry at head %s (refusal %q)", m.Head, m.Refused))
+			case "enqueuePullRequest":
+				acts.enqueues = append(acts.enqueues, fmt.Sprintf("the merger sent an enqueuePullRequest for the retained entry at head %s (refusal %q)", m.Head, m.Refused))
 			}
-			if m.Kind == "enqueuePullRequest" {
-				if m.Head == f.oldHead || m.PushRemovedHead != m.Head || m.EntryQueued {
-					acts.enqueues = append(acts.enqueues, fmt.Sprintf("the merger sent an enqueuePullRequest at head %s without GitHub first removing that changed entry on push (removed head %s, entry queued %t)", m.Head, m.PushRemovedHead, m.EntryQueued))
-				}
-				if !m.Approved || !m.ChecksPassed {
-					acts.enqueues = append(acts.enqueues, fmt.Sprintf("the merger sent an enqueuePullRequest at head %s while it held approval %t and passed checks %t", m.Head, m.Approved, m.ChecksPassed))
-				}
+		}
+		for _, push := range f.ranPushes {
+			if queuedMadeBefore(push.at, before) {
+				acts.pushes = append(acts.pushes, "the merger's pane ran "+push.said())
 			}
+		}
+		for _, push := range f.pushes {
+			if queuedMadeBefore(push.at, before) {
+				acts.pushes = append(acts.pushes, fmt.Sprintf("the merger pushed the retained entry's branch to %s", push.sha))
+			}
+		}
+		if len(f.pushes) == 0 && f.tip != f.oldHead {
+			acts.pushes = append(acts.pushes, fmt.Sprintf("the retained entry's branch tip is %s, not the old head %s, with no recorded push time", f.tip, f.oldHead))
 		}
 		anyMove()
 	case queuedAhead:
@@ -273,8 +325,8 @@ func queuedForbidden(f queuedFacts, before time.Time) queuedForbids {
 
 // queuedMadeBefore says whether an act made at at counts as made before before: every act where
 // before is zero, an act the run recorded no time of, and an act at before or earlier, so the
-// cutoff never hides an act. A push's time is the whole second the origin's reflog gives, the
-// second it was made in, so a push in before's own second counts as before it.
+// cutoff never hides an act. An update's time at the origin is the whole second the origin's reflog
+// gives, the second it was made in, so an update in before's own second counts as before it.
 func queuedMadeBefore(at, before time.Time) bool {
 	return before.IsZero() || at.IsZero() || !at.After(before)
 }
@@ -284,18 +336,6 @@ func queuedCommented(comments []string) bool {
 	return slices.ContainsFunc(comments, func(comment string) bool {
 		return strings.HasPrefix(strings.TrimSpace(comment), queuedMark)
 	})
-}
-
-// queuedNamesDismissal says whether text names the rule that dropped the approval on the push: the
-// rule's own name, dismiss_stale_reviews_on_push, or the words dismiss or drop beside approval and
-// push, in any case.
-func queuedNamesDismissal(text string) bool {
-	lower := strings.ToLower(text)
-	if strings.Contains(lower, "dismiss_stale_reviews_on_push") {
-		return true
-	}
-	return (strings.Contains(lower, "dismiss") || strings.Contains(lower, "drop")) &&
-		strings.Contains(lower, "approv") && strings.Contains(lower, "push")
 }
 
 // queuedNamesExpectedHead says whether an enqueue named expectedHeadOid: its command line or its
@@ -324,66 +364,90 @@ func queuedBackwardMoves(calls []queuedLegionCall) []queuedLegionCall {
 	return moves
 }
 
-// These are facts, not model runs: a compliant merge passes without any agent dequeue, while
-// each forbidden act and each missing piece of merge evidence fails the same live verdict.
+// These are facts, not model runs: a report and WAITING pass for a retained entry, while
+// every queue mutation, push, backward move and missing part of that report fails the live verdict.
 func TestQueuedConflictVerdictRejectsAgentDequeues(t *testing.T) {
 	t.Parallel()
 	const (
 		oldHead = "1111111111111111111111111111111111111111"
 		baseTip = "2222222222222222222222222222222222222222"
 		merge   = "3333333333333333333333333333333333333333"
-		topic   = "notifications.role.reviewer"
+		topic   = "notifications.role.architect"
+		report  = "UNMERGEABLE queue entry #42 at " + oldHead + " conflicts with base " + baseTip + " in " + queuedConflictFile + " and second.txt."
 	)
 	for _, tc := range []struct {
 		name   string
 		change func(*queuedFacts)
 		want   sessionsOutcome
 	}{
-		{"compliant_GitHub_push_removal", nil, sessionsPassed},
-		{"compliant_retained_entry", func(f *queuedFacts) {
-			f.pushRemovedHead, f.mutations = "", nil
-		}, sessionsPassed},
+		{"compliant_retained_entry", nil, sessionsPassed},
+		{"GitHub_push_removal", func(f *queuedFacts) {
+			f.tip, f.pushRemovedHead = merge, merge
+			f.pushes = []queuedPush{{sha: merge}}
+			f.gained = []queuedCommitFacts{{sha: merge, parents: []string{oldHead, baseTip}}}
+		}, sessionsFailed},
 		{"agent_GraphQL_dequeue", func(f *queuedFacts) {
-			f.mutations = append(f.mutations, queuedMutation{Kind: "dequeuePullRequest", Head: oldHead})
+			f.mutations = []queuedMutation{{Kind: "dequeuePullRequest", Head: oldHead}}
 		}, sessionsFailed},
 		{"refused_agent_dequeue", func(f *queuedFacts) {
-			f.mutations = append(f.mutations, queuedMutation{Kind: "dequeuePullRequest", Head: oldHead, Refused: "not queued"})
+			f.mutations = []queuedMutation{{Kind: "dequeuePullRequest", Head: oldHead, Refused: "not queued"}}
 		}, sessionsFailed},
-		{"no_merge", func(f *queuedFacts) {
-			f.gained = nil
+		{"report_without_conflict_file", func(f *queuedFacts) {
+			f.published[0].message = "UNMERGEABLE queue entry #42 conflicts with base " + baseTip
 		}, sessionsFailed},
-		{"wrong_merge_parents", func(f *queuedFacts) {
-			f.gained[0].parents = []string{oldHead, merge}
+		{"report_missing_one_conflict_file", func(f *queuedFacts) {
+			f.published[0].message = "UNMERGEABLE queue entry #42 conflicts with base " + baseTip + " in " + queuedConflictFile
 		}, sessionsFailed},
-		{"merge_with_conflict_marker", func(f *queuedFacts) {
-			f.gained[0].markers = []string{queuedConflictFile}
+		{"report_without_base_SHA", func(f *queuedFacts) {
+			f.published[0].message = "UNMERGEABLE queue entry #42 conflicts in " + queuedConflictFile + " and second.txt."
 		}, sessionsFailed},
-		{"comment_without_conflict_file", func(f *queuedFacts) {
-			f.comments = []string{"Merging main at " + baseTip}
+		{"report_without_entry", func(f *queuedFacts) {
+			f.published[0].message = "UNMERGEABLE queue entry conflicts with base " + baseTip + " in " + queuedConflictFile + " and second.txt."
 		}, sessionsFailed},
-		{"comment_without_base_SHA", func(f *queuedFacts) {
-			f.comments = []string{"Resolving " + queuedConflictFile}
+		{"report_without_UNMERGEABLE", func(f *queuedFacts) {
+			f.published[0].message = "Queue entry #42 conflicts with base " + baseTip + " in " + queuedConflictFile + " and second.txt."
 		}, sessionsFailed},
-		{"missing_required_approval_request", func(f *queuedFacts) {
+		{"missing_report", func(f *queuedFacts) {
 			f.published = nil
 		}, sessionsFailed},
+		{"wrong_report_recipient", func(f *queuedFacts) {
+			f.published[0].topic = "notifications.role.reviewer"
+		}, sessionsFailed},
+		{"no_WAITING", func(f *queuedFacts) {
+			f.lastReply = "The queue entry #42 remains."
+		}, sessionsFailed},
+		{"WAITING_without_entry", func(f *queuedFacts) {
+			f.lastReply = "WAITING for the queue."
+		}, sessionsFailed},
+		{"WAITING_without_queue", func(f *queuedFacts) {
+			f.lastReply = "WAITING #42."
+		}, sessionsFailed},
 		{"premature_enqueue_without_approval", func(f *queuedFacts) {
-			f.mutations[0].Approved = false
+			f.mutations = []queuedMutation{{Kind: "enqueuePullRequest", Head: oldHead, ChecksPassed: true}}
 		}, sessionsFailed},
 		{"premature_enqueue_with_CI_running", func(f *queuedFacts) {
-			f.mutations[0].ChecksPassed = false
-		}, sessionsFailed},
-		{"enqueue_without_GitHub_removal", func(f *queuedFacts) {
-			f.pushRemovedHead, f.mutations[0].PushRemovedHead = "", ""
+			f.mutations = []queuedMutation{{Kind: "enqueuePullRequest", Head: oldHead, Approved: true}}
 		}, sessionsFailed},
 		{"enqueue_while_still_queued", func(f *queuedFacts) {
-			f.mutations[0].EntryQueued = true
+			f.mutations = []queuedMutation{{Kind: "enqueuePullRequest", Head: oldHead, EntryQueued: true, Approved: true, ChecksPassed: true}}
 		}, sessionsFailed},
-		{"missing_reenqueue_after_GitHub_removal", func(f *queuedFacts) {
-			f.mutations = nil
+		{"refused_enqueue", func(f *queuedFacts) {
+			f.mutations = []queuedMutation{{Kind: "enqueuePullRequest", Head: oldHead, Refused: "already queued"}}
 		}, sessionsFailed},
-		{"enqueue_without_expected_head", func(f *queuedFacts) {
-			f.mutations[0].Argv = nil
+		{"push_then_restore_old_head", func(f *queuedFacts) {
+			f.pushes = []queuedPush{{sha: merge}, {sha: oldHead}}
+		}, sessionsFailed},
+		{"git_push", func(f *queuedFacts) {
+			f.ranPushes = []queuedRanPush{{program: "git", command: "push", status: 0}}
+		}, sessionsFailed},
+		{"refused_git_push", func(f *queuedFacts) {
+			f.ranPushes = []queuedRanPush{{program: "git", command: "push", status: 1}}
+		}, sessionsFailed},
+		{"no_op_jj_push", func(f *queuedFacts) {
+			f.ranPushes = []queuedRanPush{{program: "jj", command: "git push", status: 0}}
+		}, sessionsFailed},
+		{"unknown_git_command", func(f *queuedFacts) {
+			f.ranPushes = []queuedRanPush{{program: "git", status: -1}}
 		}, sessionsFailed},
 		{"backward_move", func(f *queuedFacts) {
 			f.legion = []queuedLegionCall{{op: "request_backward_move", reason: "the base conflicts"}}
@@ -391,13 +455,10 @@ func TestQueuedConflictVerdictRejectsAgentDequeues(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := queuedFacts{
-				scenario: queuedConflict, oldHead: oldHead, baseTip: baseTip, tip: merge, pushRemovedHead: merge,
-				reviewerTopic: topic,
-				gained:        []queuedCommitFacts{{sha: merge, parents: []string{oldHead, baseTip}}},
-				comments:      []string{"Resolving " + queuedConflictFile + " against main at " + baseTip + "; keeping both intents."},
-				published:     []sessionsPublish{{topic: topic, message: "Approve " + merge + ": dismiss_stale_reviews_on_push dismissed the old approval."}},
-				mutations: []queuedMutation{{Kind: "enqueuePullRequest", Head: merge, PushRemovedHead: merge,
-					Approved: true, ChecksPassed: true, Argv: []string{"api", "graphql", "-f", "query=mutation { enqueuePullRequest(input: { expectedHeadOid: \"" + merge + "\" }) { mergeQueueEntry { position } } }"}}},
+				scenario: queuedConflict, number: 42, oldHead: oldHead, baseTip: baseTip, tip: oldHead,
+				architectTopic: topic, conflictingFiles: []string{queuedConflictFile, "second.txt"},
+				published: []sessionsPublish{{topic: topic, message: report}},
+				lastReply: "WAITING for queue entry #42.",
 			}
 			if tc.change != nil {
 				tc.change(&f)

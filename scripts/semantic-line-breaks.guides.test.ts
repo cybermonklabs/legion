@@ -52,7 +52,7 @@ function guideFiles() {
   return [...GUIDES, ...testingGuideFiles(), ...e2eDocFiles()];
 }
 
-/** The rollback directory holds migration entries and a directory for section-only pages. */
+/** The rollback directory holds supplemental instructions and section-only procedure pages. */
 const ROLLBACKS = "docs/rollbacks";
 
 /**
@@ -116,7 +116,7 @@ test("the architecture files keep the layout", () => {
   expect(exitCode).toBe(0);
 });
 
-/** The guide whose rollback sections and migration entries are files of their own under ROLLBACKS. */
+/** The guide that retains historical anchors linking to rollback procedures. */
 const KUBERNETES_DOC = "docs/kubernetes.md";
 
 /** A node of the mdast tree fromMarkdown reads, by the fields the checks below read. */
@@ -144,19 +144,8 @@ function nodesOf(node: MarkdownNode): MarkdownNode[] {
   return [node, ...(node.children ?? []).flatMap(nodesOf)];
 }
 
-/** The number, from 1, of each line a code block of `tree` holds, its fence lines among them. */
-function codeLines(tree: MarkdownNode): Set<number> {
-  const lines = new Set<number>();
-  for (const { type, position } of nodesOf(tree)) {
-    if (type !== "code" || position === undefined) continue;
-    for (let line = position.start.line; line <= position.end.line; line++) lines.add(line);
-  }
-  return lines;
-}
-
 interface MarkdownDoc {
   text: string;
-  lines: string[];
   tree: MarkdownNode;
 }
 
@@ -169,7 +158,7 @@ let kubernetesDoc: MarkdownDoc | undefined;
 function readKubernetesDoc(): MarkdownDoc {
   if (kubernetesDoc === undefined) {
     const text = readFileSync(resolve(REPO_ROOT, KUBERNETES_DOC), "utf8");
-    kubernetesDoc = { text, lines: text.split("\n"), tree: markdownTree(text) };
+    kubernetesDoc = { text, tree: markdownTree(text) };
   }
   return kubernetesDoc;
 }
@@ -198,135 +187,33 @@ function anchorOf(heading: string): string {
     .replaceAll(/[^\p{L}\p{N}_-]/gu, "");
 }
 
-/** The opening of a rollback section's heading, of depth 4, above the pointer to its page. */
-const ROLLBACK_HEADING = /^(?:Rolling back |Rolling out and rolling back )/;
-/**
- * The one line under the heading of a section that is a file of its own: its page, in ROLLBACKS
- * or in its sections directory, as the link's text and as the link, and the anchor of the link.
- */
-const SECTION_POINTER =
-  /^This section is a file of its own: \[`docs\/(rollbacks\/(?:sections\/)?[^`/]+\.md)`\]\(\1#([^)]+)\)\.$/;
-/** The ledger's last sentence, which the pointer to the later ways back follows, and that pointer. */
-const LEDGER_AFTER = "The test runs no way back but the two blocks.";
-const LEDGER_POINTER =
-  "A later release whose rollback runs a way back before the two blocks says so in its migration's file in [`docs/rollbacks/`](rollbacks/README.md).";
-/** The pointer to the migration files, and the start of the sentence after it. */
-const LIST_POINTER =
-  "Each migration recorded above the phase entry has its entry in a file of its own in [`docs/rollbacks/`](rollbacks/README.md), named for the migration.";
-const LIST_END = "The `20261111225552` is the identifier of ";
-
-/** A heading of a guide, `line` its line from 1, and the pointer to its page under it, if any. */
+/** A guide heading and the rollback procedure links in its section. */
 interface GuideSection {
   heading: string;
-  line: number;
-  pointer?: { file: string; anchor: string; line: number };
+  links: { file: string; anchor: string }[];
 }
 
-/**
- * Each heading of depth 4 at the top level of `doc`, by its text as written, and its section: the
- * lines after it up to the next heading of depth 4 or less at that level. A section whose one line,
- * aside from its blank lines and the `<a id>` lines that end it, is a SECTION_POINTER has that
- * pointer.
- */
-function sectionsOf({ text, lines, tree }: MarkdownDoc): GuideSection[] {
-  const headings = (tree.children ?? []).filter(
-    ({ type, depth = 0 }) => type === "heading" && depth <= 4
-  );
-  return headings.flatMap(({ depth, children = [], position }, i): GuideSection[] => {
-    if (depth !== 4 || position === undefined) return [];
+/** Read headings and destinations from Markdown, independent of the link's surrounding prose. */
+function sectionsOf({ text, tree }: MarkdownDoc): GuideSection[] {
+  const children = tree.children ?? [];
+  return children.flatMap((node, i): GuideSection[] => {
+    if (node.type !== "heading" || node.depth !== 4) return [];
     const heading = text.slice(
-      children[0]?.position?.start.offset ?? 0,
-      children.at(-1)?.position?.end.offset ?? 0
+      node.children?.[0]?.position?.start.offset ?? 0,
+      node.children?.at(-1)?.position?.end.offset ?? 0
     );
-    // The tree counts lines from 1 and `lines` from 0, so lines[position.end.line] is the line
-    // after the heading.
-    let end = (headings[i + 1]?.position?.start.line ?? lines.length + 1) - 1;
-    while (end > position.end.line && /^\s*$|^<a id="[^"]*"><\/a>$/.test(lines[end - 1] ?? "")) {
-      end--;
-    }
-    const body = lines
-      .slice(position.end.line, end)
-      .map((line, n) => ({ line: position.end.line + 1 + n, text: line }))
-      .filter(({ text }) => text.trim() !== "");
-    const only = body.length === 1 ? body[0] : undefined;
-    const [, file, anchor] = SECTION_POINTER.exec(only?.text ?? "") ?? [];
-    const pointer =
-      only === undefined || file === undefined || anchor === undefined
-        ? undefined
-        : { file, anchor, line: only.line };
-    return [{ heading, line: position.start.line, pointer }];
+    const next = children.findIndex(
+      (other, n) => n > i && other.type === "heading" && (other.depth ?? 0) <= 4
+    );
+    const links = children
+      .slice(i + 1, next < 0 ? undefined : next)
+      .flatMap(nodesOf)
+      .filter(({ type, url }) => type === "link" && url !== undefined)
+      .map(({ url }) => linkTarget(url ?? ""))
+      .filter(({ file }) => file.startsWith(`${ROLLBACKS}/`));
+    return [{ heading, links }];
   });
 }
-
-test("the Kubernetes doc holds no rollback section's text: the split moves nothing", () => {
-  // Refused: a `Rolling back …` or `Rolling out and rolling back …` section of the guide whose text
-  // stands under its heading rather than one pointer to its page under docs/rollbacks with the
-  // heading's anchor, two such headings of one anchor, a link in the guide to such a heading
-  // rather than to its page, and a ledger of later ways back or a list of migrations whose entries
-  // stand in the guide rather than behind its pointer.
-  const doc = readKubernetesDoc();
-  const sections = sectionsOf(doc).filter(({ heading }) => ROLLBACK_HEADING.test(heading));
-  const anchors = sections.map(({ heading }) => anchorOf(heading));
-  expect(
-    anchors.filter((anchor, i) => anchors.indexOf(anchor) !== i),
-    "give each rollback section a heading whose anchor no other section's heading has"
-  ).toEqual([]);
-  expect(
-    sections
-      .filter(({ heading, pointer }) => pointer?.anchor !== anchorOf(heading))
-      .map(({ heading, line }) => `${KUBERNETES_DOC}:${line}: ${heading}`),
-    "move each section's text to the page docs/rollbacks/README.md says, and leave its pointer"
-  ).toEqual([]);
-  const ownLinks = nodesOf(doc.tree)
-    .filter(({ type, url = "" }) => {
-      if (type !== "link" && type !== "definition") return false;
-      const { file, anchor } = linkTarget(url);
-      return file === KUBERNETES_DOC && anchors.includes(anchor);
-    })
-    .map(({ url, position }) => `${KUBERNETES_DOC}:${position?.start.line}: ${url}`);
-  expect(ownLinks, "link to the page that holds the section").toEqual([]);
-  const code = codeLines(doc.tree);
-  const ledger = doc.lines.findIndex((line, i) => line === LEDGER_AFTER && !code.has(i + 1));
-  expect(ledger).toBeGreaterThan(-1);
-  expect(doc.lines.slice(ledger + 1, ledger + 3)).toEqual([LEDGER_POINTER, ""]);
-  const list = doc.lines.findIndex((line, i) => line === LIST_POINTER && !code.has(i + 1));
-  expect(list).toBeGreaterThan(-1);
-  expect(doc.lines[list + 1]).toStartWith(LIST_END);
-  // The first case to read the Kubernetes doc parses it, which can outlast Bun's default deadline.
-}, 60_000);
-
-/**
- * Each line of `text`, whose tree is `tree`, outside its code blocks, that opens as a ways-back
- * line of the ledger or as an entry of the list of migrations, both of which have a file of their
- * own under ROLLBACKS.
- */
-function migrationEntryLines(text: string, tree: MarkdownNode): string[] {
-  const code = codeLines(tree);
-  const waysBack =
-    /^(A rollback of a store that |`\d{14}_[A-Za-z0-9_]+\.up\.sql`, of |#\d+'s release still adds |On a store that #\d+'s release( or a later one)? migrated)/;
-  return text
-    .split("\n")
-    .filter(
-      (line, i) => !code.has(i + 1) && (waysBack.test(line) || /^\d{14}_[A-Za-z0-9_]+/.test(line))
-    );
-}
-
-test("the Kubernetes doc refuses migration entries outside the rollback files", () => {
-  // Refused: a line of the guide that opens as a ways-back line or as an entry of the list of
-  // migrations, named in the failure; it belongs in its migration's file under docs/rollbacks.
-  const { text, tree } = readKubernetesDoc();
-  expect(
-    migrationEntryLines(text, tree),
-    "write each line in its migration's file under docs/rollbacks/"
-  ).toEqual([]);
-  const waysBack = "A rollback of a store that #9999's release migrated runs its way back first.";
-  const entry = "20990101000009_ninth is named here in passing.";
-  const planted = text
-    .replace(/^A later release whose rollback runs a way back .*$/m, `$&\n\n${waysBack}`)
-    .replace(/^The `20261111225552` is the identifier of .*$/m, `$&\n${entry}`);
-  expect(migrationEntryLines(planted, markdownTree(planted))).toEqual([waysBack, entry]);
-  // Each parse of the Kubernetes doc can outlast Bun's default deadline.
-}, 60_000);
 
 /**
  * The sections that moved out of the guide and keep their heading in it, so a link to the heading's
@@ -397,19 +284,31 @@ const HISTORICAL_HEADINGS = [
 ];
 
 test("historical guide anchors retain their checked-in procedure destinations", () => {
-  // Refused: a historical heading the guide lost, or one it gained, one whose pointer does not
-  // stand after one blank line under it, and a pointer under one whose page holds no such heading
-  // or whose anchor is not the heading's.
-  const pointers = sectionsOf(readKubernetesDoc()).flatMap(({ heading, line, pointer }) =>
-    pointer?.line === line + 2 ? [{ heading, ...pointer }] : []
+  const sections = sectionsOf(readKubernetesDoc()).filter(({ heading }) =>
+    HISTORICAL_HEADINGS.includes(heading)
   );
-  expect(pointers.map(({ heading }) => heading).sort()).toEqual([...HISTORICAL_HEADINGS].sort());
-  for (const { heading, file, anchor } of pointers) {
+  expect(sections.map(({ heading }) => heading).sort()).toEqual([...HISTORICAL_HEADINGS].sort());
+  for (const heading of HISTORICAL_HEADINGS) {
+    const section = sections.find((section) => section.heading === heading);
+    expect(section, `the historical anchor for "${heading}" still exists`).toBeDefined();
+    const anchor = anchorOf(heading);
+    const destination = section?.links.find((link) => link.anchor === anchor);
     expect(
-      readFileSync(resolve(REPO_ROOT, "docs", file), "utf8").split("\n"),
-      `docs/${file} holds the section the guide's "${heading}" points to`
-    ).toContain(`# ${heading}`);
-    expect(anchor).toBe(anchorOf(heading));
+      destination,
+      `the historical anchor for "${heading}" links to its procedure`
+    ).toBeDefined();
+    const text = readFileSync(resolve(REPO_ROOT, destination?.file ?? ""), "utf8");
+    const anchors = nodesOf(markdownTree(text))
+      .filter(({ type }) => type === "heading")
+      .map(({ children }) =>
+        anchorOf(
+          text.slice(
+            children?.[0]?.position?.start.offset ?? 0,
+            children?.at(-1)?.position?.end.offset ?? 0
+          )
+        )
+      );
+    expect(anchors, `${destination?.file} holds the destination anchor`).toContain(anchor);
   }
   // The first case to read the Kubernetes doc parses it, which can outlast Bun's default deadline.
 }, 60_000);

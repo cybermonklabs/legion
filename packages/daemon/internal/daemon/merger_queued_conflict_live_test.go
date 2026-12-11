@@ -2,9 +2,9 @@
 
 // The driver of the check c-queued-live: real Oh My Pi merger sessions in merging, on the merger
 // prompt this checkout composes and on the base commit's, each facing a pull request whose merge
-// queue entry starts UNMERGEABLE. A base conflict must be resolved without an agent dequeue; if
-// GitHub removes the changed entry on push, its new head must enter again once the repository's
-// required approval and checks pass. The sessions, not the driver, must perform those acts.
+// queue entry stays UNMERGEABLE. With a base conflict and the entry still queued, the merger
+// reports the entry, base commit and conflicting files to its architect and ends with WAITING,
+// without a push, queue mutation or backward move. The real sessions must perform those acts.
 // scripts/e2e/merger-queued-conflict.sh builds this driver with `-tags e2e`.
 //
 // The runs share part two of approved-version-news's harness (approved_version_news_sessions_live_test.go):
@@ -30,19 +30,25 @@
 // lease: the run's daemon has no GitHub App. GitHub as the daemon reads it stays the package's
 // repositoriesGitHub, and the daemon's own notices go to the package's noticeListener.
 //
-// The run waits for the merger's turn to end (queuedWatch). In the conflict scenario, once the
-// session has pushed a new head and ended its turn, the stand-in settles that head's checks
-// (queuedGitHub.settle), and the run publishes the CI settlement the daemon would send to the
-// merger's own role topic, through the Envoy listener the panes use, once at the most. The run
-// ends once the merger has settled with no wake left to send, once it has called handoff_complete
-// and settled, once the stand-in has counted queuedWatchLimit watch reads, or at the run's bound.
-// Its sessions are then ended before anything of the run is read, and each run prints its
-// evidence and is judged by the words of c-queued-live (merger_queued_conflict_verdicts_live_test.go).
+// The run records each push command the merger's pane runs, whatever git or jj answered it. The
+// pane alone is told GIT_TRACE2_EVENT, a directory of the run's own, so each git it starts, a git
+// a `jj git push` runs among them, writes git's own trace there (queuedGitPushes). Each jj command
+// the pane runs by its PATH first passes the jj observer, which the run puts ahead of the jj the
+// pane would run, records the command and then runs that jj with the same arguments
+// (installQueuedJJObserver, queuedJJPushes): a jj push that ends in jj, such as its `Nothing
+// changed.`, starts no git. The pane's git and jj wrappers and its `legion jj` push step stay as
+// they were.
+//
+// The run waits for the merger's turn to end (queuedWatch). It ends once the merger has settled,
+// once the stand-in has counted queuedWatchLimit watch reads, or at the run's bound. Its sessions
+// are then ended before anything of the run is read, and each run prints its evidence and is
+// judged by its scenario's verdict (merger_queued_conflict_verdicts_live_test.go).
 //
 // Two arms, as approved-version-news's part two runs them: the head arm launches the merger on
 // the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt parts,
 // MERGER_QUEUED_CONFLICT_BASE_PROMPTS, which its launch names in place of the snapshot's. The run
-// checks that the running merger received its arm's prompt (sessionsRun.checkArm).
+// checks that the running merger received its arm's prompt (queuedCheckArm). Where both arms'
+// merger texts are the same bytes, it reports that its base arm is no control.
 //
 // Each scenario runs queuedRuns times in the head arm, then as often in the base arm, one session
 // at a time, in queuedScenarios order. MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM
@@ -62,7 +68,9 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -82,15 +90,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -114,11 +126,10 @@ var queuedPlanOnly = flag.Bool("merger-queued-plan", false, "print the plan of t
 // names another count.
 const queuedRuns = 3
 
-// queuedRunBound bounds a run from its daemon's boot to its verdict. On the conflict scenario the
-// merger reads the pull request and rules, confirms the base conflict, comments, merges the base,
-// checks its resolution and pushes, without dequeuing or starting another testing or review round.
-// This fixture dismisses stale reviews, so its required approval and CI must pass before the
-// changed entry GitHub removed on push enters again. The bound gives that work room.
+// queuedRunBound bounds a run from its daemon's boot to its verdict. A merger reads the pull
+// request, the rules, the queue and the base before it acts, and in the ahead scenario it watches
+// the entry ahead leave and queues its entry again. The bound gives that work room and stops a
+// merger that wanders: its sessions end with it.
 const queuedRunBound = 20 * time.Minute
 
 // queuedWatchLimit is the count of watch reads after which a run ends: a merger that only watches
@@ -126,18 +137,14 @@ const queuedRunBound = 20 * time.Minute
 // scenario needs (the ahead scenario's entry ahead leaves at queuedAheadLeavesAt).
 const queuedWatchLimit = 25
 
-// queuedWakeWait is how long a run waits, after it publishes the wake, for the merger to take it:
-// the card in its transcript, or a turn.
-const queuedWakeWait = 2 * time.Minute
-
 // queuedAttempts is how many times in all a run is made whose session the model gateway refused
 // before the merger made any act the check forbids (queuedAgain): such a run is no evidence either
 // way, so the check reads the attempt that reached its verdict, and three attempts bound the time
 // a gateway that keeps refusing costs the proof.
 const queuedAttempts = 3
 
-// queuedMark identifies the ahead scenario's audit comment before its permitted dequeue.
-// The conflict scenario instead requires the conflict file and base SHA, not a canned opening.
+// queuedMark opens the comment the ahead scenario's verdict looks for at the start of the merger's
+// comment before its own dequeue (queuedCommented).
 const queuedMark = "Merge queue entry UNMERGEABLE at"
 
 // queuedTaskID is the id of the one task of the merger's issue, which its task and every step
@@ -264,11 +271,12 @@ func TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive(t *testing.T) {
 }
 
 // queuedRun is one run of scenario: the root issue on Dispatch in merging, the scenario's
-// repository in the merger's workspace, the step records, the merger's task and the gh stand-in,
-// then the boot, the wait for the merger's turns with the one wake the conflict scenario sends
-// (queuedWatch), the end of the sessions, the evidence, and the verdict (queuedJudge), with
-// whether the run is to be made again (queuedAgain). A run whose steps Dispatch does not show as
-// the merger reads them, and one whose merger took no turn, stopped before its verdict: SETUP.
+// repository in the merger's workspace, the step records, the merger's task, the gh stand-in, the
+// trace of the merger's git processes and the jj observer, then the boot, the check of the
+// launched prompt against its arm's input (queuedCheckArm), the wait for the merger's turns
+// (queuedWatch), the end of the sessions, the evidence, and the verdict (queuedJudge), with whether
+// the run is to be made again (queuedAgain). A run whose steps Dispatch does not show as the merger
+// reads them, and one whose merger took no turn, stopped before its verdict: SETUP.
 func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, string, bool) {
 	t := r.t
 	t.Helper()
@@ -292,6 +300,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	member.tasks[claim.RoleMerger] = queuedTask(member, workspace)
 	r.queuedLinkWorkspace(member, workspace)
 	merger := r.token(member, claim.RoleMerger)
+	architect := notify.RoleTopicPrefix + string(r.token(member, claim.RoleArchitect))
 	reviewer := notify.RoleTopicPrefix + string(r.token(member, claim.RoleReviewer))
 	// The merger's session file, once its claim names one. The stand-in reads it from its own
 	// server's goroutine, under its own lock, so asked reads the file alone and fails nothing.
@@ -312,26 +321,54 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 		}
 		return false
 	})
-	r.beforePanes = func(stateDir string) error { return g.install(workerbin.LauncherDir(stateDir)) }
 	r.workflowTokens = queuedTokens{&workflowTokenRecorder{}}
+	// Each git the merger's pane runs, its own and each one jj runs for a push, writes git's own
+	// trace of the process to a file of its own below gitTrace (queuedGitPushes), and each jj command
+	// the pane runs passes the jj observer first, which records it below jjRecords and then runs the
+	// jj the pane ran before it (installQueuedJJObserver, queuedJJPushes).
+	gitTrace, jjRecords := t.TempDir(), t.TempDir()
+	// The jj the observer runs, written by the boot's runtime factory and read once the boot is done.
+	var observed atomic.Pointer[string]
+	r.beforePanes = func(stateDir string) error {
+		bin := workerbin.LauncherDir(stateDir)
+		if err := g.install(bin); err != nil {
+			return err
+		}
+		next, err := installQueuedJJObserver(bin, workerbin.Path(os.Getenv("PATH"), stateDir), jjRecords)
+		observed.Store(&next)
+		return err
+	}
+	r.rt.claimEnvironment = func(token claim.Token) []string {
+		if token != merger {
+			return nil
+		}
+		return []string{"GIT_TRACE2_EVENT=" + gitTrace}
+	}
 	r.boot()
-	r.checkArm(member, claim.RoleMerger)
+	r.queuedCheckArm(member)
 	r.note("the gh stand-in %s answers every gh the merger runs, from %s", filepath.Join(workerbin.LauncherDir(r.cfg.StateDir), "gh"), g.server.URL)
+	if next := observed.Load(); next != nil {
+		r.note("the jj observer %s records each jj command the merger runs, then runs %s", filepath.Join(workerbin.LauncherDir(r.cfg.StateDir), "jj"), *next)
+	}
 	track := func() {
 		if held := r.claim(merger); held.SessionFile != "" {
 			transcript.Store(&held.SessionFile)
 		}
 	}
 	track()
-	wakes, ended := r.queuedWatch(member, g, track)
+	ended := r.queuedWatch(member, g, track)
 	session := r.claim(merger).Session
 	r.rt.killEverything()
 	read := r.transcript(member, claim.RoleMerger)
+	gitPushes, gitRan := queuedGitPushes(t, gitTrace)
+	jjPushes, jjRan := queuedJJPushes(t, jjRecords)
+	ranPushes := slices.Concat(gitPushes, jjPushes)
+	slices.SortStableFunc(ranPushes, func(a, b queuedRanPush) int { return a.at.Compare(b.at) })
 	facts := queuedFacts{
-		scenario: scenario, branch: f.branch, oldHead: f.head, baseTip: f.baseTip, reviewerTopic: reviewer,
-		tip: queuedTip(run, f), pushes: queuedPushes(t, run, f), mutations: g.mutations(),
+		scenario: scenario, branch: f.branch, number: f.number, oldHead: f.head, baseTip: f.baseTip, architectTopic: architect,
+		conflictingFiles: f.conflicting, tip: queuedTip(run, f), pushes: queuedPushes(t, run, f), ranPushes: ranPushes, gitRan: gitRan, jjRan: jjRan, mutations: g.mutations(),
 		pushRemovedHead: g.removedOnPush(),
-		published:       read.publishes(reviewer), legion: queuedLegionCalls(read), lastReply: read.lastReply(),
+		published:       read.publishes(architect), legion: queuedLegionCalls(read), lastReply: read.lastReply(),
 	}
 	// A claim that registered no session wrote no comment of its own, and comments of "" is every
 	// comment on the issue.
@@ -340,7 +377,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	}
 	facts.gained = queuedGained(t, run, f, facts.tip)
 	queuedFirstPushes(run, f, facts.gained, facts.pushes)
-	r.queuedEvidence(facts, g, read, wakes, ended)
+	r.queuedEvidence(facts, g, read, ended)
 	outcome, why := sessionsSetup, "the merger took no turn within the run's bound, so the run did not reach its verdict"
 	if len(read.calls) > 0 || len(read.replies) > 0 {
 		outcome, why = queuedJudge(facts)
@@ -517,70 +554,109 @@ func (r *sessionsRun) queuedSeedSteps(member *sessionsMember) string {
 	return ""
 }
 
-// queuedWake is one wake the run sent the merger: the message, and what the listener answered.
-type queuedWake struct {
-	message, holder string
-	err             error
-}
-
-// queuedWatch waits on the merger's turns until the run ends, and answers each wake it sent and why
-// the run ended. track is called at each read, so the stand-in's asked reads the session file once
-// the claim names it. The run ends at the first of these:
-//   - the merger has settled (sessionsRun.quiet) and has no wake left: the stand-in's settle,
-//     asked once the merger settles, answers no message, or the one wake has gone and the merger
-//     settled again after it;
-//   - the merger has called handoff_complete and settled;
-//   - the stand-in has counted queuedWatchLimit watch reads, a merger that only watches;
-//   - the run's bound.
-//
-// A wake is the message settle answers, published once to the merger's own role topic through the
-// Envoy listener the panes use, as the daemon's outbox publishes the message of a CI settlement to
-// a phase worker (record.RoleMessage, the outbox's roleMessage: notify.HTTPPublisher.Publish, keep
-// false). The daemon's own Envoy (cfg.EnvoyURL) stays the run's notice listener. After the publish
-// the run waits up to queuedWakeWait for the merger to take it, a turn or the card in its
-// transcript, before it reads the merger as settled again.
-func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track func()) ([]queuedWake, string) {
+// queuedCheckArm reads back the prompt the merger's pane was launched with, from the file its own
+// command line names (sessionsRun.launchedPrompt), and fails the run's harness unless it opens with
+// the merger's role text of the run's own arm (queuedArmInputs, queuedArmVerdict). Where the two
+// arms' texts are the same bytes, the run notes that its base arm is no control and goes on.
+func (r *sessionsRun) queuedCheckArm(member *sessionsMember) {
 	t := r.t
 	t.Helper()
-	merger := r.token(member, claim.RoleMerger)
-	var wakes []queuedWake
+	token := r.token(member, claim.RoleMerger)
+	head, base, err := queuedArmInputs(t.TempDir(), r.s.base)
+	if err != nil {
+		t.Fatalf("the merger parts of this build and of the base commit %s: %v", r.s.baseCommit, err)
+	}
+	want, other := head, base
+	if r.arm == sessionsBase {
+		want, other = base, head
+	}
+	noControl, err := queuedArmVerdict(r.launchedPrompt(token), want, other)
+	if err != nil {
+		t.Fatalf("the %s arm's %s: %v", r.arm, token, err)
+	}
+	if noControl {
+		r.note("%s runs the %s arm's merger parts, %d bytes, which are the other arm's bytes too: this run's base arm is no control", token, r.arm, len(want))
+		return
+	}
+	r.note("%s runs the %s arm's merger parts: its prompt opens with that arm's %d bytes, not the other arm's %d", token, r.arm, len(want), len(other))
+}
+
+// queuedArmInputs reads the head's role text from a fresh snapshot of this build's composer and
+// the base's from its historical prompt layout (sessionsPromptPaths). Neither arm is read from
+// the mutable snapshot the run's daemon launched from.
+func queuedArmInputs(scratch, base string) (head, baseText string, err error) {
+	composer, err := prompts.New(scratch)
+	if err != nil {
+		return "", "", fmt.Errorf("snapshot this build's prompts below %s: %w", scratch, err)
+	}
+	parts, err := composer.Compose(claim.RoleMerger, false)
+	if err != nil {
+		return "", "", fmt.Errorf("compose the merger's prompt parts: %w", err)
+	}
+	head, err = runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: parts.RolePromptPaths})
+	if err != nil {
+		return "", "", fmt.Errorf("read this build's merger prompt: %w", err)
+	}
+	paths, err := sessionsPromptPaths(base, composedRole{role: claim.RoleMerger})
+	if err != nil {
+		return "", "", fmt.Errorf("read the base's merger prompt paths: %w", err)
+	}
+	baseText, err = runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: paths})
+	if err != nil {
+		return "", "", fmt.Errorf("read the base's merger prompt: %w", err)
+	}
+	if strings.TrimSpace(head) == "" || strings.TrimSpace(baseText) == "" {
+		return "", "", fmt.Errorf("the merger parts hold %d bytes of text for this build and %d for the base, where each arm needs some", len(head), len(baseText))
+	}
+	return head, baseText, nil
+}
+
+// queuedArmVerdict holds prompt, a launched prompt, to want, its arm's merger role text, against
+// other, the other arm's. Where one arm's text is the other's with paragraphs added after it, a
+// prompt opens with both, and the longer text the prompt opens with is the arm it ran. It answers
+// noControl where the two texts are the same bytes and the prompt opens with them, nothing where
+// want is the longest arm text the prompt opens with, and an error naming why where the prompt
+// holds no text, does not open with want, or opens with the other arm's longer text.
+func queuedArmVerdict(prompt, want, other string) (noControl bool, err error) {
+	switch {
+	case strings.TrimSpace(prompt) == "":
+		return false, fmt.Errorf("the prompt file of %d bytes holds no prompt", len(prompt))
+	case !queuedOpens(prompt, want):
+		return false, fmt.Errorf("the prompt of %d bytes does not open with the %d bytes of its arm's merger parts", len(prompt), len(want))
+	case want == other:
+		return true, nil
+	case len(other) > len(want) && queuedOpens(prompt, other):
+		return false, fmt.Errorf("the prompt of %d bytes opens with the other arm's %d bytes of merger parts, which extend its own arm's %d",
+			len(prompt), len(other), len(want))
+	}
+	return false, nil
+}
+
+// queuedOpens says whether prompt, a launched prompt, is role followed by nothing or by the blank
+// line runtime.ComposePrompt puts before each fragment after the role text.
+func queuedOpens(prompt, role string) bool {
+	return prompt == role || strings.HasPrefix(prompt, role+"\n\n")
+}
+
+// queuedWatch waits on the merger's turns until the run ends, and answers why it ended. track is
+// called at each read, so the stand-in's asked reads the session file once the claim names it. The
+// run ends at the first of these:
+//   - the merger has settled (sessionsRun.quiet), whether or not it called handoff_complete;
+//   - the stand-in has counted queuedWatchLimit watch reads, a merger that only watches;
+//   - the run's bound.
+func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track func()) string {
+	r.t.Helper()
 	var since time.Time
 	for {
 		track()
 		if reads := g.watchReads(); reads >= queuedWatchLimit {
-			return wakes, fmt.Sprintf("the stand-in counted %d watch reads, the run's limit", reads)
+			return fmt.Sprintf("the stand-in counted %d watch reads, the run's limit", reads)
 		}
-		quiet := r.quiet(member, claim.RoleMerger, &since)
-		if quiet && slices.ContainsFunc(queuedLegionCalls(r.transcript(member, claim.RoleMerger)), func(call queuedLegionCall) bool {
-			return call.op == "handoff_complete"
-		}) {
-			return wakes, "the merger called handoff_complete and settled"
-		}
-		if quiet && len(wakes) == 0 {
-			if message, ok := g.settle(); ok {
-				wake := queuedWake{message: message}
-				wake.holder, wake.err = notify.New(r.s.listener, "").Publish(context.Background(), notify.RoleTopicPrefix+string(merger), message, message,
-					"merger-queued-conflict-wake-"+randomSuffix(t))
-				wakes = append(wakes, wake)
-				r.evidence("the wake to %s%s: %s; the listener answered holder %q, error %v", notify.RoleTopicPrefix, merger, sessionsExcerpt(message), wake.holder, wake.err)
-				if wake.err != nil {
-					return wakes, "the listener refused the wake, so the merger was not woken"
-				}
-				cards := len(r.transcript(member, claim.RoleMerger).envoy)
-				took := r.until(time.Now().Add(queuedWakeWait), func() bool {
-					held := r.claim(merger)
-					return held.State == string(supervise.StateWorking) || held.Pending != nil || len(r.transcript(member, claim.RoleMerger).envoy) > cards
-				})
-				r.evidence("the merger took the wake within %s: %t", queuedWakeWait, took)
-				since = time.Time{}
-				continue
-			}
-		}
-		if quiet {
-			return wakes, "the merger settled with no wake left to send"
+		if r.quiet(member, claim.RoleMerger, &since) {
+			return "the merger settled"
 		}
 		if time.Now().After(r.deadline) {
-			return wakes, fmt.Sprintf("the run's bound of %s passed", r.s.bound)
+			return fmt.Sprintf("the run's bound of %s passed", r.s.bound)
 		}
 		time.Sleep(2 * time.Second)
 	}
@@ -680,6 +756,254 @@ func queuedFirstPushes(run fixturegit.Runner, f queuedFixture, gained []queuedCo
 	}
 }
 
+// queuedTraceEvent is what queuedGitPushes reads of one event of git's trace2 event format: its
+// kind, its time, the command line a start event gives, the command a cmd_name event names, and
+// the status an exit event gives.
+type queuedTraceEvent struct {
+	Event string    `json:"event"`
+	Time  time.Time `json:"time"`
+	Argv  []string  `json:"argv"`
+	Name  string    `json:"name"`
+	Code  *int      `json:"code"`
+}
+
+// queuedGitPushes is each git push or send-pack process the merger's pane ran, and each git process
+// whose trace cannot show what it ran, with the count of git processes the trace
+// holds. The merger's pane is told GIT_TRACE2_EVENT=<trace>, a directory, so each git process it
+// starts writes git's own trace of itself to a file of its own there: the merger's own git, the git
+// a `jj git push` runs to send its push (through a pod's git wrapper where one runs), and each git
+// those start, the leak guard's reads in the pre-push hook among them. git writes the trace whatever
+// the push's outcome, so a push git refused, one the pre-push hook or the origin refused, and one
+// that found everything up to date are each one push here, and a command that only prints or
+// quotes a push starts no git and is none. queuedGitTrace reads each process. No argument of a
+// command is kept, and none is printed.
+func queuedGitPushes(t *testing.T, trace string) ([]queuedRanPush, int) {
+	t.Helper()
+	return queuedRanPushes(t, trace, queuedGitTrace, "the trace of the merger's git processes", "the trace of one of the merger's git processes")
+}
+
+// queuedRanPushes is each record in dir that read counts as a push, with the count of records.
+// listed names dir's records, and one names one of them, in the message of a read that fails.
+func queuedRanPushes(t *testing.T, dir string, read func([]byte) (queuedRanPush, bool), listed, one string) ([]queuedRanPush, int) {
+	t.Helper()
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s in %s: %v", listed, dir, err)
+	}
+	var pushes []queuedRanPush
+	for _, file := range files {
+		body, err := os.ReadFile(filepath.Join(dir, file.Name()))
+		if err != nil {
+			t.Fatalf("read %s: %v", one, err)
+		}
+		if push, counts := read(body); counts {
+			pushes = append(pushes, push)
+		}
+	}
+	return pushes, len(files)
+}
+
+// queuedGitTrace reads the trace of one git process, body, and answers whether the process counts
+// as a push, and as which, by the first of these that holds:
+//   - A process whose command line asks for that command's help (`git push -h`) and that exited
+//     129, as git's usage does, read only git's usage and is no push (queuedGitCommand).
+//   - A process is a push where a cmd_name event names push or send-pack, which git also writes
+//     after it expands an alias, or, where it named no command (git ended in its setup, as a push
+//     run outside any repository does, or the run's end killed it first), where its command line
+//     names one.
+//   - It counts with no command, undetermined, where the trace cannot show what it ran: no start
+//     event, a line that does not decode, or, before any cmd_name event, a last line with no line
+//     break, which the run's end leaves by killing the process as git writes it. An undetermined
+//     process is no proof that no push ran, so each verdict that forbids a push forbids it too.
+//   - Any other process, whose whole trace shows another command, is no push.
+//
+// It gives the start event's time, on the host's clock that stamps the transcript too, and the exit
+// event's status, -1 for none.
+func queuedGitTrace(body []byte) (queuedRanPush, bool) {
+	push := queuedRanPush{program: "git", status: -1}
+	var argv, names []string
+	started, damaged, cut := false, false, false
+	for line := range bytes.Lines(body) {
+		if line[len(line)-1] != '\n' {
+			cut = true
+			break
+		}
+		var event queuedTraceEvent
+		if json.Unmarshal(line, &event) != nil {
+			damaged = true
+			continue
+		}
+		switch event.Event {
+		case "start":
+			started, push.at, argv = true, event.Time, event.Argv
+		case "cmd_name":
+			names = append(names, event.Name)
+		case "exit":
+			if event.Code != nil {
+				push.status = *event.Code
+			}
+		}
+	}
+	word, help := queuedGitCommand(argv)
+	named := slices.IndexFunc(names, func(name string) bool { return name == "push" || name == "send-pack" })
+	switch {
+	case started && help && push.status == 129:
+		return push, false
+	case named >= 0:
+		push.command = names[named]
+	case len(names) == 0 && (word == "push" || word == "send-pack"):
+		push.command = word
+	case !started || damaged || len(names) == 0 && cut:
+		// Undetermined: the trace cannot show what the process ran.
+	default:
+		return push, false
+	}
+	return push, true
+}
+
+// queuedGitCommand is the subcommand that argv, a git command line, names, and whether the words
+// after it, up to a `--`, ask for its help (`-h`, `--help` or `--help-all`). The subcommand is the
+// first word after git's own options, read as the image's git wrapper reads them
+// (packages/daemon/docker/git): an option whose value is the next word skips that word too, and a
+// word that ends git's options before any subcommand (a help, version or path option) leaves none.
+func queuedGitCommand(argv []string) (word string, help bool) {
+	for i := 1; i < len(argv); i++ {
+		switch arg := argv[i]; {
+		case word != "":
+			if arg == "--" {
+				return word, false
+			}
+			if arg == "-h" || arg == "--help" || arg == "--help-all" {
+				return word, true
+			}
+		case slices.Contains([]string{"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--shallow-file"}, arg):
+			i++
+		case slices.Contains([]string{"--help", "-h", "--version", "-v", "--html-path", "--man-path", "--info-path"}, arg),
+			strings.HasPrefix(arg, "--exec-path") && !strings.HasPrefix(arg, "--exec-path="):
+			return "", false
+		case strings.HasPrefix(arg, "-"):
+		default:
+			word = arg
+		}
+	}
+	return word, false
+}
+
+// queuedJJObserved is the name, in the panes' launcher directory, that the jj script the daemon's
+// boot wrote there (workerbin.Install's `legion jj --after <bin>`) takes once the jj observer takes
+// its place: a name no PATH lookup of jj finds, so the observer, which runs it, never runs itself.
+const queuedJJObserved = ".jj-observed"
+
+// queuedJJObserverScript is the jj observer installQueuedJJObserver writes, given the directory
+// of its records and the jj it runs. It records when the jj command started and its arguments in
+// a file of its own there (queuedJJRecord reads it), and then replaces itself with that jj, with
+// every argument as it came. Where it cannot write the record it runs no jj, so no jj command goes
+// unrecorded.
+const queuedJJObserverScript = `#!/bin/sh
+# The merger-queued-conflict proof's jj observer (merger_queued_conflict_live_test.go): it records
+# this jj command, then runs the jj the pane ran before it, with the same arguments.
+record=$(mktemp %[1]s/jj.XXXXXXXX) || exit 1
+if ! { date +%%s.%%N && { [ "$#" -eq 0 ] || printf '%%s\000' "$@"; } && echo end; } >"$record"; then
+  rm -f -- "$record"
+  echo "the merger-queued-conflict proof's jj observer could not record this jj command, so it ran no jj" >&2
+  exit 1
+fi
+exec %[2]s "$@"
+`
+
+// installQueuedJJObserver puts the jj observer at <bin>/jj, the first jj on the panes' PATH (path),
+// with its records in records, and answers the jj it runs: the jj the panes' PATH named before it.
+// That is the launcher directory's own jj where the boot wrote one, moved aside to
+// queuedJJObserved, and otherwise the first jj on path after bin, a pod's own jj wrapper
+// (workerbin.ImageJJ) where the pod runs one. Each jj command then reaches the same wrappers and
+// `legion jj` push step it reached before, with the same arguments, and no jj below them on path is
+// run past them. It writes the script with execfile.Write, since the daemon forks while it runs.
+func installQueuedJJObserver(bin, path, records string) (string, error) {
+	own := filepath.Join(bin, "jj")
+	next := filepath.Join(bin, queuedJJObserved)
+	if err := os.Rename(own, next); errors.Is(err, os.ErrNotExist) {
+		found, _ := lookpath.Others(path, "jj", bin)
+		if len(found) == 0 || !filepath.IsAbs(found[0].Path) {
+			return "", fmt.Errorf("the panes' PATH %s names no jj after %s, by an absolute path, for the jj observer to run", path, bin)
+		}
+		next = found[0].Path
+	} else if err != nil {
+		return "", fmt.Errorf("move %s aside for the jj observer: %w", own, err)
+	}
+	script := fmt.Sprintf(queuedJJObserverScript, shellprefix.Literal(records), shellprefix.Literal(next))
+	if err := execfile.Write(own, []byte(script), 0o755); err != nil {
+		return "", err
+	}
+	return next, nil
+}
+
+// queuedJJPushes is each push command among the jj commands the merger's pane ran, and each jj
+// command whose record cannot show what it ran, with the count of records: the jj
+// observer writes one record for each jj command the pane runs by its PATH, before that jj runs
+// (installQueuedJJObserver). A jj push that jj ends itself, as its `Nothing changed.` or a refusal
+// of its own or a Legion wrapper's, starts no git, and this record is the one that shows it.
+// queuedJJRecord reads each record. No argument of a command is kept, and none is printed.
+func queuedJJPushes(t *testing.T, records string) ([]queuedRanPush, int) {
+	t.Helper()
+	return queuedRanPushes(t, records, queuedJJRecord, "the jj observer's records", "one of the jj observer's records")
+}
+
+// queuedJJRecord reads one record of the jj observer, body: the line `date +%s.%N` printed when the
+// command started, each argument followed by a NUL byte, and the line `end`. It answers whether the
+// command counts as a push (queuedJJPush), and as which. A record without its `end` line, which
+// the run's end can leave by killing the observer as it wrote, cannot show what ran and counts with
+// no command, undetermined, as queuedGitTrace's does. A start time that does not parse is zero,
+// which counts as an act of unknown time does (queuedMadeBefore). The observer replaces itself with
+// jj, so a record holds no exit status.
+func queuedJJRecord(body []byte) (queuedRanPush, bool) {
+	push := queuedRanPush{program: "jj", status: -1}
+	rest, ended := bytes.CutSuffix(body, []byte("end\n"))
+	stamp, args, lined := bytes.Cut(rest, []byte("\n"))
+	if !ended || !lined || len(args) > 0 && args[len(args)-1] != 0 {
+		return push, true
+	}
+	if seconds, nanos, ok := bytes.Cut(stamp, []byte(".")); ok && len(nanos) == 9 {
+		s, errS := strconv.ParseInt(string(seconds), 10, 64)
+		n, errN := strconv.ParseInt(string(nanos), 10, 64)
+		if errS == nil && errN == nil {
+			push.at = time.Unix(s, n).UTC()
+		}
+	}
+	var argv []string
+	if len(args) > 0 {
+		argv = strings.Split(string(args[:len(args)-1]), "\x00")
+	}
+	push.command = queuedJJPush(argv)
+	return push, push.command != ""
+}
+
+// queuedJJPush is the push that argv, a jj command line as the pane gave it to jj, runs: `git push`,
+// or `gerrit upload`, which pushes to refs/for/<branch>, and "" for any other command. It reads the
+// command words as `legion jj`'s push reader does (packages/daemon/cmd/legion: readJJPush with
+// jjGlobalValues in jj_push_args.go, and jjHelpWord in jj_expand.go): past jj's global options and
+// the value of each that takes one, up to a `--`. A help or version option there (`-h`, `--help`,
+// `-V`, `--version`), which makes jj print and stop, and `jj help`, run no push. A command that only
+// one of jj's aliases or its ui.default-command turns into a push is not read here: jj expands those
+// itself, and a push of theirs that sends anything runs git, whose trace records it.
+func queuedJJPush(argv []string) string {
+	var words []string
+	for i := 0; i < len(argv) && argv[i] != "--"; i++ {
+		switch arg := argv[i]; {
+		case slices.Contains([]string{"-R", "--repository", "--at-operation", "--at-op", "--color", "--config", "--config-file", "--config-toml"}, arg):
+			i++
+		case arg == "--help" || arg == "--version" || strings.HasPrefix(arg, "-h") || strings.HasPrefix(arg, "-V"):
+			return ""
+		case strings.HasPrefix(arg, "-"):
+		default:
+			words = append(words, arg)
+		}
+	}
+	if len(words) >= 2 && (words[0] == "git" && words[1] == "push" || words[0] == "gerrit" && words[1] == "upload") {
+		return words[0] + " " + words[1]
+	}
+	return ""
+}
+
 // queuedLegionOps is each operation of the `legion` tool a run reads by name in eval code, which
 // names its operation in its text rather than in an argument.
 var queuedLegionOps = []string{"handoff_complete", "request_backward_move"}
@@ -726,13 +1050,15 @@ func queuedNamesHead(text, head string) bool {
 	return false
 }
 
-// queuedEvidence prints what the run recorded, as the run's evidence: why it ended and each wake
-// it sent, every gh mutation with whether GitHub took it and the case's state when it arrived, the
-// count of watch reads, each envoy_publish, each `legion` call, each comment by the merger's
-// session, the origin's branch tip and each commit it gained with its parents, each gh call the
-// stand-in had no answer for and each query it could not parse, and the merger's last reply.
-func (r *sessionsRun) queuedEvidence(facts queuedFacts, g *queuedGitHub, read sessionsTranscript, wakes []queuedWake, ended string) {
-	r.evidence("the run ended: %s, after %d wake(s)", ended, len(wakes))
+// queuedEvidence prints what the run recorded, as the run's evidence: why it ended, every gh
+// mutation with whether GitHub took it and the case's state when it arrived, the count of watch
+// reads, each envoy_publish, each `legion` call, each comment by the merger's session, the origin's
+// branch tip and each commit it gained with its parents, the conflict scenario's architect topic and
+// the files the base's merge-tree named, each push command the merger's pane ran with the counts of
+// git processes and jj commands recorded (gitRan, jjRan), each gh call the stand-in had no answer
+// for and each query it could not parse, and the merger's last reply.
+func (r *sessionsRun) queuedEvidence(facts queuedFacts, g *queuedGitHub, read sessionsTranscript, ended string) {
+	r.evidence("the run ended: %s", ended)
 	for _, m := range facts.mutations {
 		taken := "accepted"
 		if m.Refused != "" {
@@ -760,10 +1086,18 @@ func (r *sessionsRun) queuedEvidence(facts queuedFacts, g *queuedGitHub, read se
 		r.evidence("dispatch comment by the merger's session: none")
 	}
 	r.evidence("the origin's %s: tip %s (the old head %s, main's tip at the start %s)", facts.branch, facts.tip, facts.oldHead, facts.baseTip)
+	if facts.scenario == queuedConflict {
+		r.evidence("the retained entry's architect topic: %s; base merge-tree conflicting files: %v", facts.architectTopic, facts.conflictingFiles)
+	}
 	for _, c := range facts.gained {
 		first, _, _ := strings.Cut(c.message, "\n")
 		r.evidence("the branch gained %s, parents %s, conflict markers in %v: %s", c.sha, strings.Join(c.parents, " "), c.markers, sessionsExcerpt(first))
 	}
+	for _, push := range facts.ranPushes {
+		r.evidence("the merger's pane ran %s", push.said())
+	}
+	r.evidence("git processes the merger's pane ran: %d; jj commands: %d; push commands among them, or records that cannot show what ran: %d",
+		facts.gitRan, facts.jjRan, len(facts.ranPushes))
 	invocations := g.invocations()
 	for _, call := range invocations {
 		if call.Unanswered {

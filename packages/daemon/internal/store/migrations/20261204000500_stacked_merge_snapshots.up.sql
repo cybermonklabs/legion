@@ -19,32 +19,9 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
--- database stopped, in a rollback to a release that does not hold this migration. Before the
--- newer-release sequence below, run 20261205230000_launch_profile, then
--- 20261202161332_published_controller_notices, where the rollback runs them.
--- Next run 20261206031656_next_change_follows_repo, then
--- 20261204192929_pull_requests_by_repository_and_number, where the rollback runs them.
--- Next run 20261208143936_step_commits, where the rollback runs it.
--- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
--- where recorded and absent from the destination release.
--- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped
--- and its key substituted for <PROJECT>, before pinning its earlier image.
--- Then run 20261206053940_sign_off_wake only when the rollback runs that recorded migration's way back.
--- Run this way back after the ways
--- back of the releases that reached main later, 20261203182606_release_suspends_claims,
--- 20261203182604_pod_resume_claim, 20261203131223_step_suspension_and_delivery_agent and the other
--- newer releases above it, and before the way back of 20261204000400_tree_run and the older ones
--- below it, since a rollback runs the ways back newest release first, whatever their stamps.
--- Which ways back run depends on the release the rollback goes to:
--- git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
--- release's tag, lists the migrations it holds, to compare with the versions the store recorded
--- (select version from schema_version order by version desc). A rollback runs the way back of
--- each migration that the store recorded and that release does not hold, newest first, whatever
--- its version (such as 20261201090000_run_retro_beside_merge, below 20261201223437_done_by_checks),
--- and at the place of 20261201223437_done_by_checks in that order block A of that migration for
--- each project, and its block B only where that release does not hold 20261201223437 either. This
--- way back deletes only
--- this migration's schema_version row, so the roll forward applies this file again: a cleared
+-- database stopped, in its place among the ways back of a rollback to a release that does not hold
+-- this migration ("The ways back a rollback runs" in docs/kubernetes.md). This way back deletes
+-- only this migration's schema_version row, so the roll forward applies this file again: a cleared
 -- snapshot is not restored, and that loses nothing, because the release before reads a stacked
 -- merge as the issue's merge, and that read is the fault this change removes. Each statement runs
 -- again with no error.

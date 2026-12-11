@@ -88,14 +88,13 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack), run with every daemon of the database
--- stopped, before the earlier image is pinned, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1,
--- after the ways back of 20261205230000_launch_profile and then
--- 20261202161332_published_controller_notices, whose release reached main after this one, where
--- the store recorded them, then that of 20261206031656_next_change_follows_repo, which ships with
--- it, and before the way back of any earlier migration. The release before decodes an outbox row
--- strictly and knows neither the kinds pull_request_link_read and pull_request_branch_read, nor
--- the notice kinds pr-closed-others-open, pr-holds-close and pr-link-refused, nor the key repo on
--- the payloads that name a pull request by its number; and it writes pull_requests with
+-- stopped, before the earlier image is pinned, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
+-- ways back of the rollback ("The ways back a rollback runs" in
+-- docs/kubernetes.md). The release before decodes an outbox row strictly
+-- and knows neither the kinds pull_request_link_read and pull_request_branch_read, nor the notice
+-- kinds pr-closed-others-open, pr-holds-close and pr-link-refused, nor the key repo on the
+-- payloads that name a pull request by its number; and it writes pull_requests with
 -- `on conflict (issue, branch)`, which needs the key (issue, branch). So the block deletes each
 -- row of the new kinds and removes them from outbox_kinds, deletes each unsent notice of the three
 -- kinds and each row whose payload names a repo; drops pull_request_links; keeps, of each issue,
@@ -112,12 +111,16 @@
 -- pull_requests_repo_branch, 20261102095707's index of the repository and the number and
 -- 20261029120300's index of the open rows; drops review_decision and merged_as_own; and deletes
 -- its version row, which is owed to the roll-forward, so that it runs this file again.
--- What the way back costs is the row of each linked pull request and of each other pull request on
--- a task's branch, and what each remembered of its settled heads, each review decision, each
--- record that a merge was its task's own and each link: the earlier release reads none of them,
+-- What the way back costs is the row of each pull request that no task's branch holds, each linked
+-- one among them, and of each pull request on a task's branch other than the task's own, and what
+-- each remembered of its settled heads, each review decision, each record that a merge was its
+-- task's own and each link: the earlier release reads none of them,
 -- the roll-forward's daemon reads each linked pull request again from the issue's links, and the
 -- roll-forward's run of this file marks again, as its task's own, each merged row it finds that
 -- did not merge into another issue's branch.
+-- The way back is database-wide and drops a table and keys without if exists, so it runs once,
+-- in the first project's session. A later project's session finds this migration's version row
+-- absent and skips it.
 --
 -- begin;
 -- delete from outbox where kind in ('pull_request_link_read', 'pull_request_branch_read');
