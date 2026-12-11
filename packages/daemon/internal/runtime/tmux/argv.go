@@ -169,9 +169,9 @@ func disableEnvironmentUpdates(session string) []string {
 // paneCommand is what follows new-window's or split-window's own flags: the pane's -e pairs, then
 // its shell command under `sh -c`. Passed as separate words, tmux executes them directly rather
 // than handing one word to the default shell. Every word goes through argToken: a pair's value can
-// end in `;`, as a review clone's error can (workspace.ReviewCloneErrorEnv), and tmux would read
-// that word as the end of new-window and the words after it as a command of their own. The pairs
-// panePairs builds stay plain, since PaneVariables hands them to processes no tmux reads them for.
+// end in `;`, and tmux would read that word as the end of new-window and the words after it as a
+// command of their own. The pairs panePairs builds stay plain, since PaneVariables hands them to
+// processes no tmux reads them for.
 func paneCommand(pairs []string, shellCommand string) []string {
 	words := append(append(make([]string, 0, len(pairs)+3), pairs...), shell, "-c", shellCommand)
 	for i, word := range words {

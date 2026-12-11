@@ -156,9 +156,9 @@ func TestArgvMatchesTheShippedStrings(t *testing.T) {
 			want: []string{"-e", "A=1", "/bin/sh", "-c", "cd /w && exec omp"},
 		},
 		{
-			// tmux takes a word that ends in `;` as the end of new-window, so the value of a pair,
-			// such as a review clone's error, that ends in `;` goes as tmux's literal `\;`, as does a
-			// shell command that ends in `;`. A plain pair goes as it is.
+			// tmux takes a word that ends in `;` as the end of new-window, so the value of a pair
+			// that ends in `;` goes as tmux's literal `\;`, as does a shell command that ends in `;`.
+			// A plain pair goes as it is.
 			name: "the pane's command, a value ending in ;",
 			got:  paneCommand([]string{"-e", "A=1", "-e", "LEGION_REVIEW_CLONE_ERROR=git fetch failed;"}, "exec omp;"),
 			want: []string{"-e", "A=1", "-e", `LEGION_REVIEW_CLONE_ERROR=git fetch failed\;`, "/bin/sh", "-c", `exec omp\;`},
