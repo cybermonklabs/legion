@@ -1579,20 +1579,17 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 
 // A search's request line names the keyed hash of its request as search_key, 16 hex characters,
 // and the statement it chose as search_shape, in each shape a search takes: keywords alone,
-// keywords because no embedder answered, each of the three meaning statements, a broadened run
-// of a keyword and of a meaning search, and none for a query of stop words alone, which runs no
-// statement. A keyword fallback is recorded separately from the original meaning shape.
+// keywords because no embedder answered, each of the three meaning statements, and none for a
+// query of stop words alone, which runs no statement. A keyword fallback is recorded separately
+// from the original meaning shape.
 // The line holds no query text and no hash of it a reader could make without the key
 // (R5b): not the SHA-256 of q, not the SHA-256 of the normalized request, and not its HMAC under
 // the empty key. The fixture is TestEverySearchStatementRunsInsideItsBoundedTransaction's, which
 // reaches each shape.
 func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	const degradedQuery, broadenedQuery = "lighthouse keeper", "lighthouse zzzabsent"
-	embedder := refusingQueryEmbedder{
-		fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{broadenedQuery: queryVector()}},
-		refused:      degradedQuery,
-	}
+	const degradedQuery = "lighthouse keeper"
+	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{}, refused: degradedQuery}
 	// The query's embedding runs under searchEmbedTimeout on the server's clock (embedQuery),
 	// which a held clock never makes due, so a slow machine cannot end it and turn a meaning
 	// shape into a keyword one.
@@ -1619,10 +1616,6 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 			url.Values{"q": {"lighthouse"}, "project": {"SHAPE"}}, "meaning-scoped"},
 		{"meaning joined for a filtered search", "/api/v1/search/results",
 			url.Values{"q": {"lighthouse"}, "author": {"alice"}}, "meaning-joined"},
-		{"keywords only, broadened", "/api/v1/search/results",
-			url.Values{"q": {broadenedQuery}, "keywords_only": {"true"}}, "keyword+broadened"},
-		{"meaning, broadened", "/api/v1/search",
-			url.Values{"q": {broadenedQuery}}, "meaning-every+broadened"},
 		{"stop words alone", "/api/v1/search",
 			url.Values{"q": {"the of"}}, "none"},
 	} {
@@ -1994,10 +1987,9 @@ func TestTwoServersKeyTheSameSearchDifferently(t *testing.T) {
 	}
 }
 
-// The two queries of newV2SearchShapeServer that reach a shape of their own: the one its embedder
-// refuses, whose search is answered by keywords alone, and one holding a word no item holds, which
-// matches nothing as typed and runs again over its rarest words.
-const v2DegradedQuery, v2BroadenedQuery = "lighthouse keeper", "lighthouse zzzabsent"
+// The query of newV2SearchShapeServer that reaches a shape of its own: the one its embedder
+// refuses, whose search is answered by keywords alone.
+const v2DegradedQuery = "lighthouse keeper"
 
 // The two projects of newV2SearchShapeServer.
 const v2ShapeProjectA, v2ShapeProjectB = "SHAPEA", "SHAPEB"
@@ -2008,10 +2000,7 @@ const v2ShapeProjectA, v2ShapeProjectB = "SHAPEA", "SHAPEB"
 // statement the tracer it answers records, beside the server's database.
 func newV2SearchShapeServer(t *testing.T) (http.Handler, *store.Store, *backendStatements) {
 	t.Helper()
-	embedder := refusingQueryEmbedder{
-		fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{v2BroadenedQuery: queryVector()}},
-		refused:      v2DegradedQuery,
-	}
+	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{}, refused: v2DegradedQuery}
 	statements := &backendStatements{}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder, tracer: statements})
 	for _, project := range []string{v2ShapeProjectA, v2ShapeProjectB} {
@@ -2027,8 +2016,8 @@ func newV2SearchShapeServer(t *testing.T) (http.Handler, *store.Store, *backendS
 // A /api/v2 search's request line names the keyed hash of its request as search_key and the
 // statement it chose as search_shape, as a /api/v1 search's does
 // (TestASearchsRequestLineNamesItsKeyAndShape), in each shape the two versions share:
-// keywords alone, keywords because no embedder answered, each of the three meaning statements, a
-// broadened run of a keyword and of a meaning search, and none for a query of stop words alone.
+// keywords alone, keywords because no embedder answered, each of the three meaning statements, and
+// none for a query of stop words alone.
 // The line holds no query text and no hash of it a reader could make without the key
 // (unkeyedHashes).
 func TestAV2SearchsLineNamesItsKeyAndShape(t *testing.T) {
@@ -2046,8 +2035,6 @@ func TestAV2SearchsLineNamesItsKeyAndShape(t *testing.T) {
 		{"meaning over one project once the fill is done",
 			url.Values{"q": {"lighthouse"}, "project": {v2ShapeProjectA}}, "meaning-scoped"},
 		{"meaning joined for a filtered search", url.Values{"q": {"lighthouse"}, "author": {"alice"}}, "meaning-joined"},
-		{"keywords only, broadened", url.Values{"q": {v2BroadenedQuery}, "keywords_only": {"true"}}, "keyword+broadened"},
-		{"meaning, broadened", url.Values{"q": {v2BroadenedQuery}}, "meaning-every+broadened"},
 		{"stop words alone", url.Values{"q": {"the of"}}, "none"},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
@@ -2144,26 +2131,25 @@ func TestEachV2SearchMemberMovesTheKey(t *testing.T) {
 // Each statement only /api/v2's search runs, over several projects or with an end to its window,
 // names a search_shape of its own on the request line. A search of two projects and the same
 // search of one name two shapes, and so do a search with to and the same without it. The shape is
-// the one the search would name without them followed by -several, -until or -several-until,
-// before +broadened, and each of the ten shapes that makes names one statement, which the tracer
-// reads as the one search statement the request ran, the embeddings' project fill done:
-// keyword-several, keyword-until and keyword-several-until for the keyword statements of keywords
-// alone, the same after keyword-degraded for those statements because no embedder answered,
-// meaning-scoped-several (meaningSeveral) and meaning-joined-several (meaningSeveralJoined,
-// narrowed by an author), and meaning-joined-until (meaningJoinedUntil) and
-// meaning-joined-several-until (meaningSeveralJoinedUntil), the meaning statements that bind to,
-// joined ones since to is a filter. A broadened run names its shape followed by +broadened and
-// runs its statement twice, and a query of stop words alone, which runs no statement, names none
-// whatever projects and to it names. The keyword read a meaning statement the server ended falls
-// back to is named on search_fallback as its shape would name it: keyword-several for a search of
-// two projects, whose search_shape keeps the meaning statement's meaning-scoped-several.
+// the one the search would name without them followed by -several, -until or -several-until, and
+// each of the ten shapes that makes names one statement, which the tracer reads as the one search
+// statement the request ran, the embeddings' project fill done: keyword-several, keyword-until and
+// keyword-several-until for the keyword statements of keywords alone, the same after
+// keyword-degraded for those statements because no embedder answered, meaning-scoped-several
+// (meaningSeveral) and meaning-joined-several (meaningSeveralJoined, narrowed by an author), and
+// meaning-joined-until (meaningJoinedUntil) and meaning-joined-several-until
+// (meaningSeveralJoinedUntil), the meaning statements that bind to, joined ones since to is a
+// filter. A query of stop words alone, which runs no statement, names none whatever projects and
+// to it names. The keyword read a meaning statement the server ended falls back to is named on
+// search_fallback as its shape would name it: keyword-several for a search of two projects, whose
+// search_shape keeps the meaning statement's meaning-scoped-several.
 func TestEachV2OnlyStatementLogsAShapeOfItsOwn(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database, statements := newV2SearchShapeServer(t)
 	logged := captureLog(t)
 	const route = "/api/v2/search-results"
 	// to ends the window after every item of the fixture was written, so a search with it matches
-	// what the same search without it matches, and is not broadened for matching nothing.
+	// what the same search without it matches.
 	to := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 	both := []string{v2ShapeProjectA, v2ShapeProjectB}
 
@@ -2239,10 +2225,6 @@ func TestEachV2OnlyStatementLogsAShapeOfItsOwn(t *testing.T) {
 		{"meaning-joined-until", url.Values{"q": {"lighthouse"}, "to": {to}}, own.meaningJoinedUntil, 1},
 		{"meaning-joined-several-until",
 			url.Values{"q": {"lighthouse"}, "project": both, "to": {to}}, own.meaningSeveralJoinedUntil, 1},
-		{"keyword-several+broadened",
-			url.Values{"q": {v2BroadenedQuery}, "keywords_only": {"true"}, "project": both}, own.keywordSeveral, 2},
-		{"meaning-joined-several-until+broadened",
-			url.Values{"q": {v2BroadenedQuery}, "project": both, "to": {to}}, own.meaningSeveralJoinedUntil, 2},
 		{"none", url.Values{"q": {"the of"}, "project": both, "to": {to}}, "", 0},
 	} {
 		t.Run(row.want, func(t *testing.T) {

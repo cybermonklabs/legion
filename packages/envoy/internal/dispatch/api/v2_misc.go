@@ -268,19 +268,23 @@ func referenceTargetsV2ETag(answer page[displaymodel.ReferenceTarget]) string {
 
 // searchResultsV2Description is GET /api/v2/search-results's description.
 var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues, documents, asks, comments and "+
-	"messages: every match ranked on one list across the kinds by one score, the keyword leg's length-normalised "+
-	"rank and the meaning leg's cosine weighted onto one scale and summed, with total, every match, and reachable, "+
-	"how many the pages can reach (each leg's best %d). A comment's, a message's and an ask's hit carries author, "+
+	"messages: every match ranked on one list across the kinds, the keyword list ranked by BM25 and the meaning "+
+	"list by cosine similarity, fused by the reciprocal of each hit's place in each list, with total, how many "+
+	"items match: the items that hold a word q ranks by and meet the conditions it writes, or, where q ranks "+
+	"by no word (the -ferry), the items that meet its conditions, each under every narrowing of the search and "+
+	"the reader's visibility, counted up to %d (a q with neither counts none), and the reachable hits that "+
+	"count leaves out, an issue named by key or a meaning hit, so total may exceed the cap (total_capped says "+
+	"the count stopped at its cap, so more match), and reachable, how many the pages can reach "+
+	"(each list's best %d of each kind). A comment's, a message's and an ask's hit carries author, "+
 	"the actor that wrote it. Only items of the projects the caller's credential may read now match at all: an "+
 	"item of a project it may not read is in no page, no total and no ranking. A q that is one issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
 	"read in, or of every project at once, all of them then heading the list in project order - puts that issue "+
 	"first. The number is read in the project the search is narrowed to where it names one; where it names "+
 	"several, it names that number's issue of each of them; and otherwise it is read in "+
-	"number_project, the project of the page the search was made from, which narrows nothing. A q is searched as "+
-	"typed, websearch_to_tsquery's AND of its words; only a q that matches nothing at all is searched a second time "+
-	"for its %d rarest words ORed, and the answer's query names the forms it read and whether "+
-	"that second search answered. project=<key>, repeatable, narrows every leg to those projects, with no default "+
+	"number_project, the project of the page the search was made from, which narrows nothing. A q of plain words "+
+	"matches an item holding any of them, and BM25 weighs a rare word above a common one; a q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches, which requires its other words too, and "+
+	"the answer's query names the forms it read. project=<key>, repeatable, narrows every leg to those projects, with no default "+
 	"project; status= the status of the issue a row belongs to (a row with no issue matches none); author= the "+
 	"actor id that wrote the item a row names; from and to, RFC3339, from inclusive and to exclusive, when that "+
 	"item was last written. filters echoes project, [] for none. "+
@@ -296,7 +300,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
-	contracts.SearchKindDepth, searchBroadenWords, searchOwnWindowBudgetDescription(), searchMaxLimit,
+	contracts.SearchTotalCap, contracts.SearchKindDepth, searchOwnWindowBudgetDescription(), searchMaxLimit,
 	searchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 // searchResultsV2Query is GET /api/v2/search-results's query.
@@ -329,17 +333,18 @@ type searchFiltersV2 struct {
 }
 
 // searchResultsV2 is GET /api/v2/search-results's answer: GET /api/v1/search/results's, its
-// results the envelope's items, and what describes the page beside them, each hit and the reading
-// of the query as /api/v2 answers them (searchResultV2, searchQueryReadingV2), and the id of the
-// search's record (search_id, optional, as on /api/v1's answer).
+// results the envelope's items, and what describes the page beside them, each hit as /api/v2
+// answers it (searchResultV2), and the id of the search's record (search_id, optional, as on
+// /api/v1's answer).
 type searchResultsV2 struct {
 	page[searchResultV2]
-	Reachable int                  `json:"reachable"`
-	TookMS    int64                `json:"took_ms"`
-	Degraded  string               `json:"degraded,omitempty"`
-	Query     searchQueryReadingV2 `json:"query"`
-	Filters   searchFiltersV2      `json:"filters"`
-	SearchID  string               `json:"search_id,omitempty"`
+	Reachable   int                      `json:"reachable"`
+	TotalCapped bool                     `json:"total_capped,omitempty"`
+	TookMS      int64                    `json:"took_ms"`
+	Degraded    string                   `json:"degraded,omitempty"`
+	Query       model.SearchQueryReading `json:"query"`
+	Filters     searchFiltersV2          `json:"filters"`
+	SearchID    string                   `json:"search_id,omitempty"`
 }
 
 // searchResultsV2 answers GET /api/v2/search-results: the search GET /api/v1/search/results runs
@@ -395,8 +400,8 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	WriteJSON(w, http.StatusOK, searchResultsV2{
 		page:      newPage(newSearchResultsV2(response.Results), response.Total, query.pageQuery),
-		Reachable: response.Reachable, TookMS: response.TookMS, Degraded: response.Degraded,
-		Query: newSearchQueryReadingV2(response.Query), Filters: filters, SearchID: response.SearchID,
+		Reachable: response.Reachable, TotalCapped: response.TotalCapped, TookMS: response.TookMS, Degraded: response.Degraded,
+		Query: response.Query, Filters: filters, SearchID: response.SearchID,
 	})
 }
 

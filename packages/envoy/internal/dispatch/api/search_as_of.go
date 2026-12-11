@@ -59,8 +59,6 @@ import (
 //     (searchAsOfProjects). The ask and message arms test each post once for all its windows
 //     (searchAsOfPostWindows).
 //   - Each hit's snippet comes from the text of its item at the cut (searchAsOfTexts).
-//
-// A search at a cut does not broaden (D2): search_term_stats counts the present text only.
 
 // searchAsOfVersions is the members of a past-time statement's WITH list after q, for a search
 // that ranks each post kind's matches first (ranksFirst: one that narrows by no status, author or
@@ -635,7 +633,7 @@ page as (
     ) shown_comment on true
 )`
 
-// searchAsOfQuery is searchQuery at the cut of versions: the same parameters, the acting
+// searchAsOfQuery is searchQueryBody's keyword statement at the cut of versions: the same parameters, the acting
 // credential at searchSeenParam among them, over the keyword legs at the cut
 // (searchAsOfKeywordLegs), their texts (searchAsOfTexts) and the page that reads what a hit shows
 // (searchAsOfShown). Which nodes the acting person may see is read as it stands now
@@ -651,7 +649,7 @@ func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchK
 		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 
-// searchAsOfMeaningQuery is searchQueryMeaning at the cut of versions: the same seventeen
+// searchAsOfMeaningQuery is searchQueryMeaningBody's meaning statement at the cut of versions: the same seventeen
 // parameters, over searchAsOfMeaningBody. Each meaning arm joins its owner and narrows by the
 // project and the three filters inside its candidate limit, as the joined shape does
 // (meaningOneProjectJoined), which answers for every row whether or not the fill of
@@ -1499,9 +1497,8 @@ func (s *server) searchAsksAtTheCut(ctx context.Context, results []displaymodel.
 // cut, which the fill must have reached (decision 7): a cut it has not reached is refused 409
 // AS_OF_SEARCH_NOT_FILLED (writeSearchNotFilled). The reach is read with no cut on the context:
 // the fill's row and the open transactions decide whether the cut can be answered, and are no
-// content of it. A search at a cut does not broaden, so the answer leaves query.broadened out
-// (D2), the member both versions answer at /query/broadened. It reports whether the search goes
-// on, and writes the refusal itself where it does not.
+// content of it. It reports whether the search goes on, and writes the refusal itself where it
+// does not.
 func (s *server) readSearchCut(w http.ResponseWriter, r *http.Request, parameters *searchParameters) bool {
 	if cut, atCut := asof.CutFrom(r.Context()); atCut {
 		versions, err := s.deps.Store.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time())
@@ -1515,7 +1512,6 @@ func (s *server) readSearchCut(w http.ResponseWriter, r *http.Request, parameter
 			return false
 		}
 		parameters.versions = &versions
-		leaveOut(r.Context(), "/query/broadened")
 	}
 	parameters.logKey = s.searchRequestKey(*parameters)
 	return true

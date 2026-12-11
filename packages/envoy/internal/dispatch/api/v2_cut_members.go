@@ -464,20 +464,6 @@ func newSearchResultsV2(results []displaymodel.SearchResult) []searchResultV2 {
 	return answered
 }
 
-// searchQueryReadingV2 is how a search read its query (model.SearchQueryReading) as GET
-// /api/v2/search-results answers it: whether it broadened is left out at a cut, which never
-// broadens.
-type searchQueryReadingV2 struct {
-	Operators []string `json:"operators"`
-	Broadened *bool    `json:"broadened,omitempty"`
-}
-
-// newSearchQueryReadingV2 is reading as GET /api/v2/search-results answers it.
-func newSearchQueryReadingV2(reading model.SearchQueryReading) searchQueryReadingV2 {
-	broadened := reading.Broadened
-	return searchQueryReadingV2{Operators: reading.Operators, Broadened: &broadened}
-}
-
 // sessionAnswerV2 is one answer a session was delivered (model.SessionAnswer) as GET
 // /api/v2/agents/{session_id}/answers answers it: the question of the ask it answers is left out
 // where a cut does not give the ask's wording.

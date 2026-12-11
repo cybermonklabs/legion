@@ -37,13 +37,7 @@ import (
 // stop word (ranksFirstAtACut); runSearch reads it only for a search at a cut, and it is false
 // wherever runSearch did not read it (a search of the present, a query that names an issue by
 // key, the answerer's own search and the package's tests), and the words alone then choose.
-// broaden is empty for the query as typed, which is what every search runs first and what nearly
-// every search runs alone; it holds the rarest words of a query that matched nothing
-// (searchRarestWords) on the one second run such a query is given, and the statement then
-// searches for those words alone (searchQOpener). excluded is the -word terms the statement ANDs
-// onto that OR (readSearchQuery, excludedWords), set with broaden and empty whenever broaden is:
-// the query as typed needs none of it, because websearch_to_tsquery is already reading each
-// -word in $1 itself. keywordsOnly is the request's own ?keywords_only=true: the search runs the
+// keywordsOnly is the request's own ?keywords_only=true: the search runs the
 // keyword statement and makes no embedding call, whatever embedder the deployment configured
 // (runSearch). trees is whether the caller reads display trees (wantsDisplayTrees), which each
 // hit's snippet is cut and marked into beside its text (scanSearchRows); the answerer's own
@@ -66,7 +60,7 @@ import (
 //
 // versions is the keyword table at the cut of a search at a past time (store.TextVersionsAt), and
 // nil for a search of the present: the search then runs the statements at the cut
-// (searchAsOfQuery, searchAsOfMeaningQuery) and never broadens (runSearch).
+// (searchAsOfQuery, searchAsOfMeaningQuery).
 //
 // logKey is the keyed hash of the request (searchRequestKey), which the search names on its
 // request line beside the shape of each statement it chooses (noteShape). Each search route sets
@@ -93,13 +87,15 @@ type searchParameters struct {
 	trees          bool
 	ownKeys        []string
 	stopWordsOnly  bool
-	broaden        []string
-	excluded       string
 	reading        *searchReading
-	versions       *store.TextVersions
-	who            model.Actor
-	viewer         model.Viewer
-	logKey         string
+	// engine is Postgres's reading of the text (readSearchEngine), which searchAnswer reads before
+	// the search runs and the bm25 read takes rather than reading it again; nil where no request
+	// read it (the package's tests), and the read reads it then.
+	engine   *searchEngine
+	versions *store.TextVersions
+	who      model.Actor
+	viewer   model.Viewer
+	logKey   string
 }
 
 // projectScope is the form of the statements this search runs: several where it names a list of
@@ -176,14 +172,13 @@ func (p searchParameters) ranksFirstAtACut() bool {
 	return !p.filtered() && len(p.queryReading().words) > 0 && !p.stopWordsOnly
 }
 
-// queryReading is this search's text read as words and operators, which the search route reads
-// once for the whole request (the search handler sets reading from the text it has just
+// queryReading is this search's text read as its words (searchReading), which the search route
+// reads once for the whole request (the search handler sets reading from the text it has just
 // validated) and every later reader of it takes from here: the snippet window's first term
-// (searchQueryArguments), the fallback's choice of words (searchRarestWords), the -word terms
-// that fallback ANDs onto its OR (runSearch) and the operators the answer reports. A
-// searchParameters built without one - the answerer's own search (goingSearch), and the
-// package's tests - is read here instead, so the one reading is a saving rather than something
-// every caller must remember to take.
+// (searchQueryArguments) and a search at a cut. The operators are Postgres's own reading
+// (readSearchEngine), not this one. A searchParameters built without one - the answerer's own
+// search (goingSearch), and the package's tests - is read here instead, so the one reading is a
+// saving rather than something every caller must remember to take.
 func (p searchParameters) queryReading() searchReading {
 	if p.reading != nil {
 		return *p.reading
@@ -191,38 +186,27 @@ func (p searchParameters) queryReading() searchReading {
 	return readSearchQuery(p.text)
 }
 
-// searchReading is a query read as the words a person wrote and the operators they wrote around
-// them: words are the plain words websearch_to_tsquery ANDs, excluded the -word terms it negates,
-// phrase whether the text quotes a phrase and or whether it holds the OR operator. A quoted
-// phrase's words are words of their own here, since the fallback searches for the rarest of them;
-// the phrase itself stays in the query text, which the statement reads with websearch_to_tsquery
-// whatever this reading says.
+// searchReading is a query's words as the snippet window and a search at a cut read them: words
+// are its whitespace-separated tokens that hold a letter or a digit, with their quotes trimmed,
+// none led by a dash and none the word or. It is no reading of the query's operators: what a search
+// of the present matches, the words it ranks by and the operators the answer names are Postgres's
+// own reading of the query (searchEngineReadingSQL), so no rule of this package interprets quotes,
+// OR or exclusions.
 type searchReading struct {
-	words    []string
-	excluded []string
-	phrase   bool
-	or       bool
+	words []string
 }
 
-// readSearchQuery reads q as searchReading describes: one pass over its whitespace-separated
-// tokens, and the only pass this package makes over a query's text - the snippet window's own
-// first term reads the words this pass leaves (firstTerm). A token holding no letter or digit
-// is no word of anyone's and is left out of both lists, so a stray dash or ampersand never
-// becomes a word of the fallback's own.
+// readSearchQuery reads q as searchReading describes, in one pass over its whitespace-separated
+// tokens: the snippet window's first term reads the words this pass leaves (firstTerm). A token
+// holding no letter or digit is no word of anyone's, so a stray dash never becomes a word.
 func readSearchQuery(q string) searchReading {
-	reading := searchReading{phrase: strings.Count(q, `"`) >= 2}
+	var reading searchReading
 	for _, token := range strings.Fields(q) {
-		switch {
-		case strings.EqualFold(token, "or"):
-			reading.or = true
-		case strings.HasPrefix(token, "-"):
-			if word := strings.Trim(token[1:], `"`); searchHasWordRune(word) {
-				reading.excluded = append(reading.excluded, word)
-			}
-		default:
-			if word := strings.Trim(token, `"`); searchHasWordRune(word) {
-				reading.words = append(reading.words, word)
-			}
+		if strings.EqualFold(token, "or") || strings.HasPrefix(token, "-") {
+			continue
+		}
+		if word := strings.Trim(token, `"`); searchHasWordRune(word) {
+			reading.words = append(reading.words, word)
 		}
 	}
 	return reading
@@ -232,43 +216,14 @@ func searchHasWordRune(value string) bool {
 	return strings.ContainsFunc(value, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 }
 
-// firstTerm is the word the snippet window opens on ($4, searchQueryArguments): the first plain
-// word of the query, the operators a person wrote around it skipped, which this reading has
-// already set apart from the words it negates and the OR between them. Empty for a query of no
-// plain words at all, which is what a snippet of the whole text takes.
+// firstTerm is the word the snippet window opens on ($4, searchQueryArguments): the first word of
+// the query (searchReading). Empty for a query of no word at all, which is what a snippet of the
+// whole text takes.
 func (r searchReading) firstTerm() string {
 	if len(r.words) == 0 {
 		return ""
 	}
 	return r.words[0]
-}
-
-// excludedWords is the -word terms as the text searchQOpener ANDs onto the fallback's OR of the
-// query's rarest words, since ORing those words back in without them would return the rows a
-// -word left out. Empty when the query excludes nothing. The query as typed needs none of it:
-// websearch_to_tsquery is reading the person's own -word there.
-func (r searchReading) excludedWords() string {
-	if len(r.excluded) == 0 {
-		return ""
-	}
-	return "-" + strings.Join(r.excluded, " -")
-}
-
-// operators names the operator forms this query was read as using, in the order the bar shows
-// them, each the contract's own word for it so the string Dispatch writes and the string the bar
-// compares against cannot drift apart.
-func (r searchReading) operators() []string {
-	operators := []string{}
-	if r.phrase {
-		operators = append(operators, contracts.SearchOperatorPhrase)
-	}
-	if r.or {
-		operators = append(operators, contracts.SearchOperatorOr)
-	}
-	if len(r.excluded) > 0 {
-		operators = append(operators, contracts.SearchOperatorExclude)
-	}
-	return operators
 }
 
 var (
@@ -332,7 +287,7 @@ func (s *server) searchOwnIssueKeys(ctx context.Context, q, scope string) ([]str
 }
 
 // searchQueryBase is the eight parameters both of search's statements open with, in the order
-// searchQuery's own comment names them: the query, the project (projectArgument), the page and
+// searchQueryBody's own comment names them: the query, the project (projectArgument), the page and
 // the two constants. The statements differ in what follows them - the meaning leg's three, then
 // the opener's own (searchQOpenerArguments) - and each caller appends what it binds, so no
 // caller counts this list's length to splice around it.
@@ -342,39 +297,35 @@ func searchQueryBase(parameters searchParameters) []any {
 		contracts.SearchKindDepth, searchFusionK}
 }
 
-// searchQOpenerArguments is searchQOpener's own six, which both statements end with: the
-// fallback's words and the words it excludes, the issues the query names by key, and the three
-// filters every leg is narrowed by, the date filter its start; and a seventh, its end, for a
-// search that names one, which runs a statement that binds it (searchQOpenerIn, searchUntil).
+// searchQOpenerArguments is searchQOpener's own four, which both statements end with: the issues
+// the query names by key, and the three filters every leg is narrowed by, the date filter its
+// start; and a fifth, its end, for a search that names one, which runs a statement that binds it
+// (searchQOpenerIn, searchUntil).
 func searchQOpenerArguments(parameters searchParameters) []any {
 	keys := parameters.ownKeys
 	if keys == nil {
 		keys = []string{}
 	}
-	// Both of the fallback's own values are empty for the query as typed, which is what has the
-	// statement read $1 as the whole of the query (searchQOpener).
-	broaden := ""
-	if len(parameters.broaden) > 0 {
-		broaden = strings.Join(parameters.broaden, " or ")
-	}
-	arguments := []any{broaden, parameters.excluded, keys, parameters.status, parameters.author, parameters.since}
+	arguments := []any{keys, parameters.status, parameters.author, parameters.since}
 	if parameters.until != nil {
 		arguments = append(arguments, parameters.until)
 	}
 	return arguments
 }
 
-// searchQueryArguments binds searchQuery's parameters, in the order its own comment names them:
-// the base eight, then searchQOpener's own from $9, then the acting credential at
-// searchSeenParam and the caller's viewer after it (q.viewer). searchQueryMeaning takes the same
-// values with the meaning leg's three between them (searchMeaningQueryArguments), so this pair is
-// the one place that knows what a search binds.
+// searchQueryArguments binds the keyword statement's parameters (the keyword statement of the
+// present, searchKinds.statements and searchBM25QueryBody, before the bm25 read's answer, and
+// searchAsOfQuery at a cut), in the order searchQueryBody's comment names them: the base eight,
+// then searchQOpener's own from $9, the acting credential at searchSeenParam, and the caller's
+// viewer after it. The meaning statement of the present (searchBM25MeaningPage) takes the same
+// values with the meaning leg's three between them (searchMeaningQueryArguments).
 func searchQueryArguments(parameters searchParameters) []any {
 	arguments := append(searchQueryBase(parameters), searchQOpenerArguments(parameters)...)
 	return append(arguments, refs.VisibilityArg(parameters.who), access.VisibilityArgument(parameters.viewer))
 }
 
-// searchMeaningQueryArguments binds searchQueryMeaning's: the base eight, the meaning leg's
+// searchMeaningQueryArguments binds the meaning statement of the present's (searchBM25MeaningPage)
+// and searchAsOfMeaningQuery's: the base eight, the meaning leg's
 // three at $9-$11, the opener's own from $12, then the acting credential at
 // searchMeaningSeenParam and the caller's viewer after it, each appended to the one before it as
 // relatedSearch appends the check's own, so that a parameter added to the base moves the opener's
@@ -383,83 +334,6 @@ func searchMeaningQueryArguments(parameters searchParameters, vector []float32, 
 	arguments := append(searchQueryBase(parameters), embed.Literal(vector), searchMeaningFloor, identity)
 	arguments = append(arguments, searchQOpenerArguments(parameters)...)
 	return append(arguments, refs.VisibilityArg(parameters.who), access.VisibilityArgument(parameters.viewer))
-}
-
-// searchRarestWordsSQL is the fallback's choice of words: the words of $1 ordered rarest first,
-// the $3 rarest of them answered. Each word is stemmed to its lexeme by the
-// configuration every search column is built with ('english'), so the word a person wrote and
-// the lexeme the statistics count are the same thing; the lexemes of one query are matched once
-// each (distinct on), and the df is summed over the projects in scope - one when the search names
-// a project ($2), every project when it names none, and the several of
-// searchRarestWordsSeveralSQL, the same statement over the list a search of several names ($2) -
-// that the caller may read now ($4, its viewer, access.ProjectClause): a project it may not read
-// counts for no word, so the words it broadens by are the words it would broaden by were that
-// project never written.
-//
-// The statistics are search_term_stats, the per-project document frequencies the related-terms
-// refresh keeps up to date through search_term_queue and the snapshot beside its totals
-// (api/related_terms.go, migrations 0139, 20261101182508, 20261101182515). df is the one rarity
-// measure this database already has, and the one relatedCoordinationRank's idf is computed from
-// (pickRelatedTerms): idf falls as df rises, so ordering by df ascending is ordering by idf
-// descending, and no logarithm is taken here that would not change the order. Ties go to the
-// word's place in the query, which makes the pick total and the fallback repeatable.
-//
-// A word the statistics hold no row for is ordered behind every word they do know: it is a word
-// written since the last pass counted the project, or a word no item holds at all, and the
-// fallback has few enough words that it should spend none of them on a leg matching nothing
-// while a word known to match something is left over. Such a word is still kept once the known
-// ones run out, which is what broadens a query on a database whose statistics have never been
-// built: every word unknown, the order is the query's own and the bound is all that is left of
-// the pick.
-var (
-	searchRarestWordsSQL        = searchRarestWordsIn(searchOneProject)
-	searchRarestWordsSeveralSQL = searchRarestWordsIn(searchSeveralProjects)
-)
-
-// searchRarestWordsIn is searchRarestWordsSQL with its statistics narrowed by projects.
-func searchRarestWordsIn(projects searchProjectScope) string {
-	return `
-with words as (
-  select distinct on (w.lexeme) w.word, w.at, w.lexeme
-    from (select t.word, t.at,
-                 (select l.lexeme from unnest(to_tsvector('english', t.word)) l limit 1) as lexeme
-            from unnest($1::text[]) with ordinality as t(word, at)) w
-   where w.lexeme is not null
-   order by w.lexeme, w.at
-),
-df as (
-  select s.lexeme, sum(s.ndoc) as ndoc
-    from search_term_stats s
-   where s.lexeme in (select lexeme from words) and ` + projects.of("s.project_key") + `
-     and ` + access.ProjectClause("s.project_key", "$4") + `
-   group by s.lexeme
-)
-select w.word from words w left join df on df.lexeme = w.lexeme
- order by df.ndoc nulls last, w.at
- limit $3`
-}
-
-// searchRarestWords is the fallback's own words: the searchBroadenWords rarest words of the
-// query (searchRarestWordsSQL). It is the one extra statement the fallback costs, and it runs for
-// no search whose query as typed matched anything (runSearch).
-//
-// A query of one word is its own rarest word, and the OR of one word is the AND of it, so such a
-// query is not broadened at all and pays for no statement here.
-func (s *server) searchRarestWords(ctx context.Context, parameters searchParameters) ([]string, error) {
-	words := parameters.queryReading().words
-	if len(words) < 2 {
-		return nil, nil
-	}
-	statement := searchRarestWordsSQL
-	if parameters.projectScope() == searchSeveralProjects {
-		statement = searchRarestWordsSeveralSQL
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, statement, words, parameters.projectArgument(), searchBroadenWords,
-		access.VisibilityArgument(parameters.viewer))
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // searchAppliedFilters is the filters this search narrowed every leg by, which a bar shows as its

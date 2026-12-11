@@ -388,13 +388,11 @@
     "/*/token"
   ],
   "GET /api/v1/search": [
-    "/query/broadened",
     "/results/*/href",
     "/results/*/snippet",
     "/results/*/snippet_tree"
   ],
   "GET /api/v1/search/results": [
-    "/query/broadened",
     "/results/*/href",
     "/results/*/snippet",
     "/results/*/snippet_tree"
@@ -733,7 +731,6 @@
   "GET /api/v2/search-results": [
     "/items/*/href",
     "/items/*/snippet",
-    "/items/*/snippet_tree",
-    "/query/broadened"
+    "/items/*/snippet_tree"
   ]
 }
