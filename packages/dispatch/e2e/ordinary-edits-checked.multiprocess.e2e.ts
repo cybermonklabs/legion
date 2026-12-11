@@ -1156,9 +1156,18 @@ test("reconnect after an unstored relay: a page that holds a relayed edit A neve
     await deregisterKilledProcess("a");
     const reconnected = await admittedSocket(receiver.transport, before);
     expect(await lastSocketUpstream(id)).toBe("b");
-    const step2 = receiver.transport
-      .clientFrames()
-      .find((frame) => frame.socket === reconnected && frame.sync === "step2");
+    let step2: DocumentFrame | undefined;
+    await expect
+      .poll(
+        () => {
+          step2 = receiver.transport
+            .clientFrames()
+            .find((frame) => frame.socket === reconnected && frame.sync === "step2");
+          return step2 !== undefined;
+        },
+        { message: "the receiving page sent its reconnect's SyncStep2" }
+      )
+      .toBe(true);
     expect(
       step2 !== undefined && carriesClocks(step2, p) && carriesClocks(step2, u),
       "the receiving page's SyncStep2 carries P and U"
