@@ -18,6 +18,7 @@ import (
 // bounds independently before the identity comparisons. Removing a stored expiry must not invent
 // an eight-second validity, even while the OAuth library still accepts the token.
 func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
+	t.Parallel()
 	d := newHoldDispatch(t, map[string]projectaccesstest.Row{
 		project: {Visibility: "private", Owner: person},
 	}, person, servedBob)
@@ -79,6 +80,7 @@ func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
 // expiry, not the token's configured lifetime. Exact fractional arithmetic is tested with a fixed
 // now in TestALiveAnswerHoldsUntilItsSoonestBoundRoundedDown.
 func TestIntrospectionBoundsValidityByStoredExpiry(t *testing.T) {
+	t.Parallel()
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	token := f.exchanged(t, f.readPodForm(t), newKey(t))
 	_, signature, _ := strings.Cut(token, ".")

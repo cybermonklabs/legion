@@ -155,16 +155,6 @@ func releasedSession(t *testing.T, addr, apiToken, who, host string) (*ecdsa.Pri
 	return key, live.exchanged(t, machineTrade(machine, host, ""))
 }
 
-// stopBroker stops broker and waits for it to exit. A broker started next on the same database
-// asks Dispatch afresh about each person, rather than serving a hold answer this one cached.
-func stopBroker(t *testing.T, broker *brokerProcess) {
-	t.Helper()
-	broker.Terminate(t)
-	if err := broker.AwaitExit(t); err != nil {
-		t.Fatalf("stop the broker: %v", err)
-	}
-}
-
 // scalarObservation is one scalar introspection: the moment the test sent the request, read just
 // before it left, and the status and whole decoded body that came back.
 type scalarObservation struct {
@@ -244,15 +234,6 @@ func (c scalarCaptures) write(t *testing.T, shape string, observed scalarObserva
 	}
 }
 
-// requireBeforeDeadline fails t as late, not wrong, once the clock has reached deadline's whole
-// second: an observation that ended after it no longer shows a deadline still ahead.
-func requireBeforeDeadline(t *testing.T, deadline time.Time, observation string) {
-	t.Helper()
-	if now := time.Now(); !now.Before(time.Unix(deadline.Unix(), 0)) {
-		t.Fatalf("the %s did not happen in time: setup or the request was late; it ended at %s, at or after not_held_until %d", observation, now.Format(time.RFC3339Nano), deadline.Unix())
-	}
-}
-
 // requireFutureDeadline holds the release to its reading of a not-held answer whose deadline is
 // still ahead: verified as who, not held, NotHeldUntil at the deadline's whole second, not lapsed.
 func requireFutureDeadline(t *testing.T, result releasedScalarResult, who string, deadline time.Time) {
@@ -286,7 +267,7 @@ func requireHeld(t *testing.T, result releasedScalarResult, who string) {
 // and the release's own Lapsed judges it lapsed, so no reader of that release takes it for a fresh
 // admission.
 func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the 6 s not_held_until).
 	const heldPerson, deadlinePerson, passedPerson = "ivy@example.com", "dan@example.com", "lee@example.com"
 	client := openReleasedScalarClient(t)
 	databaseURL := storetest.URL(t)
@@ -387,7 +368,7 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 // future deadline not lapsed. --with-broker builds this binary from the same released source as
 // the client.
 func TestThePreviousScalarProducerResponse(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the 6 s not_held_until).
 	const heldPerson, deadlinePerson = "ivy@example.com", "dan@example.com"
 	client := openReleasedScalarClient(t)
 	binary := filepath.Join(client.dir, "envoy-broker")

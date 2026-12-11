@@ -64,7 +64,7 @@ func TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter(t *testing.T) {
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
 	podToken := mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, firstPodUID)
 	answers := unreadablekeysettest.Read(t)
-	introspectionStarted := time.Now()
+	var sent time.Time
 	rows := []struct {
 		name   string
 		client *http.Client
@@ -89,7 +89,7 @@ func TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter(t *testing.T) {
 				if err := json.Unmarshal(body, &answer); err != nil || status != http.StatusOK {
 					t.Fatalf("the introspection = %d %s (%v), want 200 with the token's introspection", status, body, err)
 				}
-				ciphertest.RequireValidFor(t, answer, introspectionStarted, time.Now())
+				ciphertest.RequireValidFor(t, answer, sent, time.Now())
 				want := oauthwire.Introspection{
 					Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: "ci-release", Person: person,
 					ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
@@ -175,6 +175,7 @@ func TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter(t *testing.T) {
 	live.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, firstPodUID), heldSession, registrarToken)
 	for _, row := range rows {
 		t.Run("once the set answers again and Retry-After has passed, "+row.name+" is answered as today", func(t *testing.T) {
+			sent = time.Now()
 			status, body := live.send(t, row.client, row.call(t))
 			row.served(t, status, body)
 		})
