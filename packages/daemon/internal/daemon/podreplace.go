@@ -347,7 +347,8 @@ func (s *supervision) finishReplacement(ctx context.Context, operation, issue, p
 			return nil, fmt.Errorf("encode the issue's architect's notice of what the replacement took: %w", err)
 		}
 		noticed = true
-		return &store.IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload}, nil
+		result := idleReleaseRow(row, false)
+		return &result, nil
 	}
 	var yielded func(onto store.PodReplacement, both []store.PodReplacement) ([]byte, error)
 	if yield {

@@ -574,8 +574,8 @@ func noReaderDecline(issue string, role claim.Role, act store.PodReleaseAct, rea
 	}
 	return store.IdleReleaseDecline{At: readAt, Role: role, Reason: pods.DeclineWorkspaceNoReader, PodUID: noReader.PodUID,
 		NoReader: &store.WorkspaceNoReader{Operation: act, Evidence: evidence,
-			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
-			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}}, nil
+			Architect:  idleReleaseRow(architect, false),
+			Controller: idleReleaseRow(controller, false)}}, nil
 }
 
 // noReaderNotice is the reason of each notice of this read: the architect's copy and the
@@ -863,7 +863,8 @@ func (r *outbox) roleDecline(issue string, payload record.IssueWorkspaceCheck, r
 	if err != nil {
 		return store.IdleReleaseDecline{}, hold, "", fmt.Errorf("encode the message of %s's declined release: %w", issue, err)
 	}
-	decline.Message = &store.IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
+	queued := idleReleaseRow(message, false)
+	decline.Message = &queued
 	return decline, hold, why, nil
 }
 
@@ -899,7 +900,8 @@ func keptNoticeDecline(issue, pod string, readAt time.Time, work runtime.Workspa
 		return store.IdleReleaseDecline{}, fmt.Errorf("encode the notice of %s's kept pod: %w", issue, err)
 	}
 	decline := silentKeptDecline(pod, readAt, work, failed)
-	decline.Message = &store.IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
+	queued := idleReleaseRow(message, false)
+	decline.Message = &queued
 	return decline, nil
 }
 

@@ -90,7 +90,7 @@ func TestAReleaseMarkNotesItsTeardownWith20261124143026(t *testing.T) {
 	fresh := migratedStore(t)
 	openRunningTree(t, fresh)
 	if marked, err := fresh.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
-		return IdleReleaseMark{Generation: view.Generation, SuspendsNoRole: true, Rows: []IdleReleaseRow{{Kind: "issue_release",
+		return IdleReleaseMark{Generation: view.Generation, SuspendsNoRole: true, Rows: []IdleReleaseRow{{Kind: "issue_release", Lane: "lifecycle",
 			Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`), Boundary: true}}}, nil
 	}, nil); err != nil || !marked {
 		t.Fatalf("ReleaseIdleIssue = %t, %v; want the release of the pod no role can use marked", marked, err)

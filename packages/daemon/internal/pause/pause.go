@@ -565,7 +565,7 @@ func pauseRow(issue string, payload record.OutboxPayload, at time.Time) (store.P
 	if err != nil {
 		return store.PauseRow{}, err
 	}
-	return store.PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
+	return store.PauseRow{Issue: row.Issue, Kind: string(row.Kind), Lane: string(record.LaneOf(row.Kind)), Payload: row.Payload}, nil
 }
 
 func actor(a store.PauseActor) record.PauseActor {

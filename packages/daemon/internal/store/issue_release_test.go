@@ -426,9 +426,9 @@ func releaseRoleThroughTheStore(t *testing.T, st *Store, issue string, role clai
 	ctx := context.Background()
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", issue, func(pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: 1, Role: role, Rows: []IdleReleaseRow{
-			{Kind: "issue_bundle", Payload: []byte(fmt.Sprintf(`{"tree":%q,"generation":1,"treeGeneration":1,"role":%q}`, issue, role))},
-			{Kind: "supervise", Payload: []byte(fmt.Sprintf(`{"op":"release","tree":%q,"role":%q,"generation":1}`, issue, role)), Boundary: true},
-			{Kind: "issue_release", Payload: []byte(fmt.Sprintf(`{"tree":%q,"generation":1,"treeGeneration":1}`, issue))},
+			{Kind: "issue_bundle", Lane: "lifecycle", Payload: []byte(fmt.Sprintf(`{"tree":%q,"generation":1,"treeGeneration":1,"role":%q}`, issue, role))},
+			{Kind: "supervise", Lane: "lifecycle", Payload: []byte(fmt.Sprintf(`{"op":"release","tree":%q,"role":%q,"generation":1}`, issue, role)), Boundary: true},
+			{Kind: "issue_release", Lane: "lifecycle", Payload: []byte(fmt.Sprintf(`{"tree":%q,"generation":1,"treeGeneration":1}`, issue))},
 		}}, nil
 	}, nil)
 	if err != nil || !marked {
@@ -686,7 +686,7 @@ func releaseMarked(t *testing.T, st *Store) bool {
 // (record.Issue.GenerationOf), with no task.
 func resumeRow(_ claim.Token, role claim.Role, run IssueRun, _ DroppedWake) (IdleReleaseRow, error) {
 	read := record.Issue{Key: rootIssue, Tree: run.Tree, Generation: run.Generation, TreeGeneration: run.TreeGeneration}
-	return IdleReleaseRow{Kind: "supervise", Payload: []byte(fmt.Sprintf(
+	return IdleReleaseRow{Kind: "supervise", Lane: "lifecycle", Payload: []byte(fmt.Sprintf(
 		`{"op":"start","tree":%q,"role":%q,"generation":%d,"releaseResume":true}`, rootIssue, role, read.GenerationOf("start", role)))}, nil
 }
 
@@ -746,7 +746,7 @@ func TestADeclineWritesItsRowAndItsMessageOnceWithTheCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Now().UTC().Truncate(time.Millisecond)
-	message := IdleReleaseRow{Kind: "role_message", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
+	message := IdleReleaseRow{Kind: "role_message", Lane: "board", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
 	decline := IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineUnpushedWork,
 		Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1, Message: &message}
 	counts := func() (declines, messages int) {
@@ -834,7 +834,7 @@ func TestADeclineOfTheSameWorkKeepsItsMomentAndTellsNobody(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	openRunningTree(t, st)
-	message := IdleReleaseRow{Kind: "role_message", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
+	message := IdleReleaseRow{Kind: "role_message", Lane: "board", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 	decline := IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineUnpushedWork,
 		Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1, PodUID: "pod-a", Message: &message}
@@ -916,7 +916,7 @@ func TestALeftPodCloseDeclineRecordsWithNoMark(t *testing.T) {
 		State: supervise.StateIdle, LastStartRow: 7}); err != nil {
 		t.Fatal(err)
 	}
-	message := IdleReleaseRow{Kind: "role_message", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
+	message := IdleReleaseRow{Kind: "role_message", Lane: "board", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 	decline := IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineUnpushedWork,
 		Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1, PodUID: "pod-a", Message: &message}
@@ -971,7 +971,7 @@ func TestADeclineToAnotherRoleIsToldAndAFailedReadKeepsTheWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	messageTo := func(role claim.Role) *IdleReleaseRow {
-		return &IdleReleaseRow{Kind: "role_message", Payload: []byte(fmt.Sprintf(`{"role":"legion-legion-legion-208-%s","body":"push your work"}`, role))}
+		return &IdleReleaseRow{Kind: "role_message", Lane: "board", Payload: []byte(fmt.Sprintf(`{"role":"legion-legion-legion-208-%s","body":"push your work"}`, role))}
 	}
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 	work := IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineUnpushedWork,
@@ -1071,7 +1071,7 @@ func TestAFailedReadInAnotherPodKeepsNoWork(t *testing.T) {
 				t.Fatal(err)
 			}
 			at := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
-			message := IdleReleaseRow{Kind: "role_message", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
+			message := IdleReleaseRow{Kind: "role_message", Lane: "board", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
 			if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, IdleReleaseDecline{At: at, Role: claim.RoleArchitect,
 				Reason: pods.DeclineUnpushedWork, Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1, PodUID: "pod-a",
 				Message: &message}); err != nil {
@@ -1325,10 +1325,10 @@ func releaseTwoRolesThroughTheStore(t *testing.T, st *Store) (boundary, stop, la
 	ctx := context.Background()
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: 1, Role: claim.RoleImplementer, Rows: []IdleReleaseRow{
-			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
-			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}`), Boundary: true},
-			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"architect","generation":1}`)},
-			{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
+			{Kind: "issue_bundle", Lane: "lifecycle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
+			{Kind: "supervise", Lane: "lifecycle", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}`), Boundary: true},
+			{Kind: "supervise", Lane: "lifecycle", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"architect","generation":1}`)},
+			{Kind: "issue_release", Lane: "lifecycle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
 		}}, nil
 	}, nil)
 	if err != nil || !marked {

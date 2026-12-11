@@ -696,6 +696,15 @@ func TestAnIdleIssuesPodIsReleasedWithItsClaimsKeepingTheirPhaseAndTask(t *testi
 	if want := []string{"issue_bundle", "supervise:release", "issue_release"}; !slices.Equal(queued, want) {
 		t.Fatalf("queued rows = %v, want the workspace check, then the role stop, then the teardown", queued)
 	}
+	var lifecycleRows int
+	if err := rig.pool.QueryRow(ctx, `select count(*) from outbox
+		where issue = $1 and kind in ('issue_bundle', 'supervise', 'issue_release')
+		and lane = 'lifecycle'`, rig.issue.Key).Scan(&lifecycleRows); err != nil {
+		t.Fatalf("read the release rows' lanes: %v", err)
+	}
+	if lifecycleRows != 3 {
+		t.Fatalf("release rows on the lifecycle lane = %d, want all three", lifecycleRows)
+	}
 	if !rig.marked(t) {
 		t.Fatal("the release left no mark")
 	}

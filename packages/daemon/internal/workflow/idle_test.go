@@ -843,9 +843,9 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 			return store.IdleReleaseMark{}, nil
 		}
 		return store.IdleReleaseMark{Generation: view.Generation, Role: decided.Roles()[0], Rows: []store.IdleReleaseRow{
-			{Kind: "issue_bundle", Payload: []byte(`{"tree":"OTHER-8","generation":1,"treeGeneration":1,"role":"architect"}`)},
-			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"OTHER-8","role":"architect","generation":1}`), Boundary: true},
-			{Kind: "issue_release", Payload: []byte(`{"tree":"OTHER-8","generation":1,"treeGeneration":1}`)},
+			{Kind: "issue_bundle", Lane: "lifecycle", Payload: []byte(`{"tree":"OTHER-8","generation":1,"treeGeneration":1,"role":"architect"}`)},
+			{Kind: "supervise", Lane: "lifecycle", Payload: []byte(`{"op":"release","tree":"OTHER-8","role":"architect","generation":1}`), Boundary: true},
+			{Kind: "issue_release", Lane: "lifecycle", Payload: []byte(`{"tree":"OTHER-8","generation":1,"treeGeneration":1}`)},
 		}}, nil
 	}, nil)
 	if err != nil {

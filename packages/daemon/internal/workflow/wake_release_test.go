@@ -44,8 +44,8 @@ func markRelease(t *testing.T, st *store.Store) int64 {
 	project := wakeProjectToken(t)
 	marked, err := st.ReleaseIdleIssue(ctx, project, "LEGION-208", func(pods.IdleView) (store.IdleReleaseMark, error) {
 		return store.IdleReleaseMark{Generation: wakeIssueGeneration, Role: claim.RoleImplementer, Rows: []store.IdleReleaseRow{
-			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":7}`), Boundary: true},
-			{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":7,"treeGeneration":7}`)},
+			{Kind: "supervise", Lane: "lifecycle", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":7}`), Boundary: true},
+			{Kind: "issue_release", Lane: "lifecycle", Payload: []byte(`{"tree":"LEGION-208","generation":7,"treeGeneration":7}`)},
 		}}, nil
 	}, nil)
 	if err != nil || !marked {
@@ -68,9 +68,9 @@ func markTwoRoleRelease(t *testing.T, st *store.Store) (implementer, architect, 
 	project := wakeProjectToken(t)
 	marked, err := st.ReleaseIdleIssue(ctx, project, "LEGION-208", func(pods.IdleView) (store.IdleReleaseMark, error) {
 		return store.IdleReleaseMark{Generation: wakeIssueGeneration, Role: claim.RoleImplementer, Rows: []store.IdleReleaseRow{
-			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":7}`), Boundary: true},
-			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"architect","generation":7}`)},
-			{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":7,"treeGeneration":7}`)},
+			{Kind: "supervise", Lane: "lifecycle", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":7}`), Boundary: true},
+			{Kind: "supervise", Lane: "lifecycle", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"architect","generation":7}`)},
+			{Kind: "issue_release", Lane: "lifecycle", Payload: []byte(`{"tree":"LEGION-208","generation":7,"treeGeneration":7}`)},
 		}}, nil
 	}, nil)
 	if err != nil || !marked {
@@ -248,7 +248,7 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 			if err != nil {
 				return store.IdleReleaseRow{}, err
 			}
-			return store.IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload}, nil
+			return store.IdleReleaseRow{Kind: string(row.Kind), Lane: string(record.LaneOf(row.Kind)), Payload: row.Payload}, nil
 		}
 		cancelled, err := st.CancelIssueRelease(ctx, project, "LEGION-208", resume, record.OutOfWorkflow, store.ReleaseCancelPause{At: time.Now()})
 		if resumed := cancelled.Resumed; err != nil || !slices.Equal(resumed, []claim.Role{claim.RoleImplementer}) {
@@ -347,7 +347,7 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 			if err != nil {
 				return store.IdleReleaseRow{}, err
 			}
-			return store.IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload}, nil
+			return store.IdleReleaseRow{Kind: string(row.Kind), Lane: string(record.LaneOf(row.Kind)), Payload: row.Payload}, nil
 		}
 		declined, err := st.DeclineIssueRelease(ctx, project, "LEGION-208", store.IdleReleaseDecline{At: time.Now(),
 			Role: claim.RoleImplementer, Reason: pods.DeclineUnpushedWork, Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1},
@@ -404,7 +404,7 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 			if err != nil {
 				return store.IdleReleaseRow{}, err
 			}
-			return store.IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload}, nil
+			return store.IdleReleaseRow{Kind: string(row.Kind), Lane: string(record.LaneOf(row.Kind)), Payload: row.Payload}, nil
 		}
 		decline := store.IdleReleaseDecline{At: time.Now(), Role: claim.RoleImplementer, Reason: pods.DeclineUnpushedWork,
 			Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1}

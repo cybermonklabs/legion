@@ -327,7 +327,7 @@ func TestTheControllersKeepNoticeIsToldApartFromTheArchitects(t *testing.T) {
 		decline := IdleReleaseDecline{At: at, Role: step.role, Reason: step.reason, Head: "head", Commits: step.commits,
 			PodUID: "pod-a", Kept: true}
 		if !step.silent {
-			decline.Message = &IdleReleaseRow{Kind: "role_message",
+			decline.Message = &IdleReleaseRow{Kind: "role_message", Lane: "board",
 				Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"` + step.name + `"}`)}
 		}
 		queued, err := st.DeclinePodReplacement(ctx, "legion", rootIssue, decline)

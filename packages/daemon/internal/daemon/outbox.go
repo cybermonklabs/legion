@@ -5663,7 +5663,7 @@ func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 		if err != nil {
 			return store.IdleReleaseRow{}, fmt.Errorf("encode the resume of %s's claim %s: %w", issue, token, err)
 		}
-		return store.IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload}, nil
+		return idleReleaseRow(row, false), nil
 	}
 }
 

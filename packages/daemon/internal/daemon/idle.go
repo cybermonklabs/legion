@@ -1016,8 +1016,12 @@ func (m *markRows) add(payload record.OutboxPayload, boundary bool) error {
 	if err != nil {
 		return fmt.Errorf("encode the %s of %s's %s: %w", payload.OutboxKind(), m.issue, m.act, err)
 	}
-	m.rows = append(m.rows, store.IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload, Boundary: boundary})
+	m.rows = append(m.rows, idleReleaseRow(row, boundary))
 	return nil
+}
+
+func idleReleaseRow(row record.OutboxRow, boundary bool) store.IdleReleaseRow {
+	return store.IdleReleaseRow{Kind: string(row.Kind), Lane: string(record.LaneOf(row.Kind)), Payload: row.Payload, Boundary: boundary}
 }
 
 // leftPodCloseRows is the close of a pod whose issue left the workflow as outbox rows

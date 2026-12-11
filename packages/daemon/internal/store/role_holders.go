@@ -39,6 +39,7 @@ import (
 // whose tests import this package, so the name is written here once, and role_holders_test.go reads
 // every row this package queues back through record's decoder, which holds the two to one.
 const roleHoldersPublishKind = "role_holders_publish"
+const roleHoldersPublishLane = "board"
 
 // queueAgainLeaseSQL is record's queueAgainLeaseSQL, the lease_token an upsert writes over the row
 // it queues again: an unleased row stays unleased, and a leased one keeps its run's token with
@@ -106,11 +107,11 @@ func EnqueueRoleHolders(ctx context.Context, tx pgx.Tx, project, issue string, n
 	if err != nil {
 		return false, fmt.Errorf("enqueue the role-holders publish of %s: %w", issue, err)
 	}
-	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1, $2, $3::jsonb, 0, $4, '')
+	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
+		values ($1, $2, $3::jsonb, 0, $4, '', $5)
 		on conflict (issue) where kind = 'role_holders_publish'
 		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = `+queueAgainLeaseSQL,
-		roleHoldersPublishKind, issue, string(payload), nextAt); err != nil {
+		roleHoldersPublishKind, issue, string(payload), nextAt, roleHoldersPublishLane); err != nil {
 		return false, fmt.Errorf("enqueue %s for %s: %w", roleHoldersPublishKind, issue, err)
 	}
 	return true, nil

@@ -99,6 +99,7 @@ func (e *NotPausedError) Error() string {
 type PauseRow struct {
 	Issue   string
 	Kind    string
+	Lane    string
 	Payload []byte
 }
 
@@ -209,7 +210,7 @@ func queuePauseStopRow(ctx context.Context, tx pgx.Tx, pause Pause, stop PauseSt
 	if row.Issue != stop.Issue && row.Issue != pause.Project {
 		return fmt.Errorf("the stop of %s is keyed by %q, neither its issue %s nor the project %s", stop.Claim, row.Issue, stop.Issue, pause.Project)
 	}
-	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload})
+	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Lane: row.Lane, Payload: row.Payload})
 	return err
 }
 
@@ -415,7 +416,7 @@ func queuePauseNotice(ctx context.Context, tx pgx.Tx, pause Pause, notice func(P
 	if row.Issue != pause.Project {
 		return fmt.Errorf("the controller's notice of pause %d is keyed by %q, not the project %s", pause.ID, row.Issue, pause.Project)
 	}
-	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload})
+	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Lane: row.Lane, Payload: row.Payload})
 	return err
 }
 

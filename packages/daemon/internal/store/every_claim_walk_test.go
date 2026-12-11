@@ -99,7 +99,7 @@ func keyedResumeRow(token claim.Token, role claim.Role, run IssueRun, _ DroppedW
 	if err != nil {
 		return IdleReleaseRow{}, err
 	}
-	return IdleReleaseRow{Kind: "supervise", Payload: payload}, nil
+	return IdleReleaseRow{Kind: "supervise", Lane: "lifecycle", Payload: payload}, nil
 }
 
 // resumeNamesClaim is whether a `start` row queued for the root issue names want, the claim it
