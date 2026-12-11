@@ -71,13 +71,15 @@ case "$1" in
     echo 'target-owned store started'
     : > "$CONTROL/store.ready"
     [ "$MODE" != dead-store ] || exit 7
+    # Each line is weed's own message after glog's severity letter: the readiness script reads
+    # only the message, so the source location glog writes between them is left out.
     if [ "$MODE" = outside-store ]; then
       # Another process holds the S3 port, and answers on it: weed 3.97 ends at the bind.
       sleep 2
-      echo 'F0000 s3.go:302 S3 API Server listener on 127.0.0.1:18333 error: listen tcp 127.0.0.1:18333: bind: address already in use'
+      echo 'F0000 S3 API Server listener on 127.0.0.1:18333 error: listen tcp 127.0.0.1:18333: bind: address already in use'
       exit 1
     fi
-    echo 'I0000 s3.go:391 Start Seaweed S3 API Server 30GB 3.97 at http port 18333'
+    echo 'I0000 Start Seaweed S3 API Server 30GB 3.97 at http port 18333'
     child=
     # A graceful stop that waits, as SeaweedFS 3.97's does on a connection that carries no
     # request: the target must never ask for one.
