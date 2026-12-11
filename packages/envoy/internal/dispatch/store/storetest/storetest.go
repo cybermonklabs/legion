@@ -797,7 +797,7 @@ func makeOpen(end time.Time, bounded bool) (string, error) {
 
 // makeFilled answers filled's template, made where no caller has made it yet (makeTemplate), as a
 // copy of Open's, which it resolves first where no caller has (makeOpen), and again, once, where
-// the copy finds it gone (createFrom, through resolveOpen), as Open's clone does; or, where
+// the copy finds it gone (createFrom, through resolveOpenTiming), as Open's clone does; or, where
 // filled.From is set, as a copy of From's template, which it makes first where no caller has
 // (makeFilled), and which only Run drops, so it is not resolved again. Where the template it
 // copies could not be made it answers that template's error, which is every later caller's too,
@@ -806,7 +806,9 @@ func makeOpen(end time.Time, bounded bool) (string, error) {
 // those pools did not close (fillThroughStore), or where it left a session connected to the
 // template (noSessionLeftOpen).
 func makeFilled(filled Filled, end time.Time, bounded bool) (string, error) {
-	fromKey, again := openKey, func() (string, error) { return resolveOpen(end, bounded) }
+	// makeTemplate's timing includes this retry, so its resolve must not append another line for
+	// the same time. The resolve's human log and creation error are still returned unchanged.
+	fromKey, again := openKey, func() (string, error) { return resolveOpenTiming(end, bounded, false) }
 	var from string
 	var err error
 	if filled.From != nil {
@@ -841,7 +843,7 @@ func makeBuilt(built Built, end time.Time, bounded bool) (string, error) {
 	switch built.From {
 	case nil:
 		from, err = makeOpen(end, bounded)
-		again = func() (string, error) { return resolveOpen(end, bounded) }
+		again = func() (string, error) { return resolveOpenTiming(end, bounded, false) }
 	case Template1:
 		from = emptyTemplate
 	default:
@@ -964,6 +966,7 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 		// Set first, and cleared only once fill returns, so a fill that ends its test
 		// (t.Fatal) leaves a template no later test clones.
 		entry.err = fmt.Errorf("the test that made it ended before its %s returned", step)
+		began := time.Now()
 		suffix, err := randomSuffix()
 		if err != nil {
 			entry.err = err
@@ -998,7 +1001,9 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 			entry.err = fmt.Errorf("close template database to connections: %w", err)
 			return
 		}
-		entry.err = nil
+		// The pilot's timing line of the template, once per template of the binary (timing.go),
+		// under Main as under RunEager; one that cannot be written fails each test that asks.
+		entry.err = writeTemplateTiming(time.Since(began), testdb.Endpoint(shared.server.String()))
 	})
 	return entry.name, entry.err
 }

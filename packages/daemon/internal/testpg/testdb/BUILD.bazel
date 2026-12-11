@@ -10,6 +10,7 @@ go_library(
         "scan_cancel.go",
         "template.go",
         "testdb.go",
+        "timing.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/testpg/testdb",
     visibility = ["//packages/daemon:__subpackages__"],

@@ -8,6 +8,10 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/files/filestest",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
+        "//packages/envoy/testexec",
+        "//packages/envoy/testservicetiming",
         "@com_github_docker_docker//api/types/container",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
         "@com_github_testcontainers_testcontainers_go//exec",
