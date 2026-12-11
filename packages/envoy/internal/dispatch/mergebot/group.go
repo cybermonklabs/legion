@@ -18,8 +18,8 @@ import (
 // pass (Group.PassAt) and Mode the bot's configured mode for the repository. Snapshot and
 // Evaluation are the window's own: the snapshot the pass judged, which carries the base the group
 // is built on, the repository's required checks and each pull request's facts, and the evaluation
-// it gave, which carries the admission list and each head's verdict. Results are the issue check
-// results of each pull request of that list, by pull request number; one the map does not hold
+// it gave, which carries the admission list and each head's verdict. Results are the issue's
+// owner-acceptance and before_merge facts, by pull request number; one the map does not hold
 // was not read, and the bot takes no such pull request. Size is the repository's configured
 // maximum group size N for this pass.
 type Input struct {
@@ -35,8 +35,8 @@ type Input struct {
 }
 
 // Build is the group the bot would build at this pass: the first Size ready pull requests of the
-// window's admission list, in the order the group applies them (Order, R2), each ready by every
-// fact of R1 at its current head (Ready), with Size the configured maximum N (R4). Every other
+// window's admission list, in the order the group applies them (Order), each ready by every
+// required fact at its current head (Ready), with Size the configured maximum N. Every other
 // pull request of the admission list has one row in LeftOut, in judgement order, with its rank
 // and the code of the one fact that keeps it out: Ready's
 // code, LeftOutLeftStaging for an excluded head, LeftOutBeyondSize for a ready one after the first

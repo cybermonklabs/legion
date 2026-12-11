@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// Check c-order. The bot takes ready pull requests in the window's admission order (R2):
+// The bot takes ready pull requests in the window's admission order:
 // delivery rank, then earliest readiness, then number. Readiness does not move a lower rank
 // ahead of a higher one.
 func TestMergeBotOrderTakesThemByDeliveryRank(t *testing.T) {
@@ -85,7 +85,7 @@ func TestMergeBotOrderBreaksEqualRanksByEarliestReadiness(t *testing.T) {
 }
 
 // A pull request the window holds is in no group, whatever its rank, and the group's record says
-// why by its code, beside its rank (R2; R8's words on the issue come later).
+// why by its code, beside its rank.
 func TestMergeBotOrderLeavesOutWhatTheWindowHolds(t *testing.T) {
 	t.Parallel()
 	in := botInput([]mergewindow.PullRequest{readyPull(31, 1), readyPull(32, 2)}, 50)

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -163,8 +164,9 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 		// keeps, and its own loop records the group that evaluation builds and the outcome of each
 		// head that left the merge queue, reading GitHub outside the window's passes. A repository
 		// DISPATCH_MERGE_BOT_MODES leaves off gets nothing recorded.
-		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps())
-		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor)
+		worker := conflicts.NewClient(boot.MergeWindowWorkerURL, nil)
+		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker)
+		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
 			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes, "approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID,
 			"worker", redact.URL(boot.MergeWindowWorkerURL))

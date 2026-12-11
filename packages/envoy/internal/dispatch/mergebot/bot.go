@@ -118,9 +118,10 @@ const GitHubCaller = "merge_bot"
 // of each pull-request head that left the merge queue. A repository whose mode is ModeOff gets
 // nothing kept and nothing recorded.
 //
-// Results answers an issue's acceptance and before_merge results at a head: in Dispatch, the
-// gate's own answer, api.GateResultsAt, which the results route's read makes too. Now is the bot's
-// time, time.Now when nil.
+// Results reads the issue's acceptance:owner steps and before_merge checks at head in repo
+// (api.GateReader.ResultsAt). base is the judged head of that pull request's own base branch,
+// from mergewindow.BaseHeads; acceptance at an earlier head uses the window's approval carry.
+// A failed read is not ready. Now is the bot's time, time.Now when nil.
 type Bot struct {
 	Modes         Modes
 	GroupSizes    GroupSizes
@@ -130,7 +131,7 @@ type Bot struct {
 	StagingGitHub StagingReads
 	TreeChecks    TreeCheckStore
 	TreeGitHub    TreeCheckReads
-	Results       func(ctx context.Context, issueKey, head string) (IssueResults, error)
+	Results       func(ctx context.Context, issueKey, head, repo, base string) (IssueResults, error)
 	Log           *slog.Logger
 	Now           func() time.Time
 	Builder       StagingBuilder
@@ -424,7 +425,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 		}
 	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
-		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, seen), Size: b.GroupSizes[repo], Excluded: excluded})
+		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen), Size: b.GroupSizes[repo], Excluded: excluded})
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
@@ -446,12 +447,13 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 // request that every other fact of Ready admits, since Ready asks the results last and no other
 // pull request's are read. A pull request with no Dispatch issue has nothing to fail. One whose
 // read fails is left out of the map, which Build reads as results not read, and logged.
-func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, seen evaluated) map[int]IssueResults {
+func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) map[int]IssueResults {
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, p := range seen.snapshot.PullRequests {
 		prs[p.Number] = p
 	}
 	results := map[int]IssueResults{}
+	bases := mergewindow.BaseHeads(seen.snapshot)
 	for _, admission := range seen.evaluation.Admissions {
 		pr, held := prs[admission.Number]
 		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.ApprovalCheck).Ready {
@@ -461,7 +463,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, seen evaluated
 			results[pr.Number] = IssueResults{Read: true}
 			continue
 		}
-		read, err := b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, pr.Head)
+		read, err := b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, pr.Head, repo, bases[pr.BaseRef])
 		if err != nil {
 			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 			continue

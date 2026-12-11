@@ -700,12 +700,17 @@ func TestTheShadowReportComparesAnOutcomeFromACumulativePredecessor(t *testing.T
 func TestTheShadowReportDoesNotInventACauseFromAnEndedHead(t *testing.T) {
 	t.Parallel()
 	records := &shadowRecords{
+		reads:    []mergebot.QueueRead{shadowQueueRead(shadowAt(1, 0), "g1", 1)},
 		outcomes: []mergebot.Outcome{shadowOutcome(1, mergebot.OutcomeLeftOther, shadowAt(1, 30), 101, "")},
 	}
 	handler, _ := shadowServer(t, records, []shadowRun{
 		{id: 101, sha: "g1", created: shadowAt(1, 0), conclusion: "failure"},
 	}, nil)
-	cause := shadowRunOf(t, shadowOf(t, handler, "alice"), 101).Cause
+	run := shadowRunOf(t, shadowOf(t, handler, "alice"), 101)
+	if len(run.Members) != 1 || run.Members[0].Outcome == nil || run.Members[0].Outcome.Kind != mergebot.OutcomeLeftOther {
+		t.Fatalf("known ended-head outcome was not attached: %+v", run.Members)
+	}
+	cause := run.Cause
 	if cause == nil || cause.Known {
 		t.Fatalf("unrecorded run cause = %+v, want unknown despite a left_other outcome", cause)
 	}

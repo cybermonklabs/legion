@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -151,7 +152,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	enabled := newMergeBot(enabledBoot, nil, client, api.Deps{})
+	enabled := newMergeBot(enabledBoot, nil, client, api.Deps{}, nil)
 	if enabled.Flaky == nil {
 		t.Fatal("the enabled boot wires no retry policy")
 	}
@@ -166,7 +167,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bot := newMergeBot(boot, nil, client, api.Deps{})
+	bot := newMergeBot(boot, nil, client, api.Deps{}, nil)
 	if bot.Flaky == nil {
 		t.Fatal("the boot wires no retry policy")
 	}
@@ -197,7 +198,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 		boot.MergeBotModes = mergebot.Modes{repo: mergebot.ModeStage}
 		boot.MergeBotGroupSizes = mergebot.GroupSizes{repo: 4}
 		boot.MergeWindowWorkerURL = base
-		bot := newMergeBot(boot, database.Pool, client, api.Deps{Store: database})
+		bot := newMergeBot(boot, database.Pool, client, api.Deps{Store: database}, conflicts.NewClient(boot.MergeWindowWorkerURL, nil))
 		bot.OnPass(t.Context(), repo)
 		bot.Step(t.Context())
 		var verdict string

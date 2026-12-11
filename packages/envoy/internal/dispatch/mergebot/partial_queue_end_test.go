@@ -1,7 +1,6 @@
 package mergebot_test
 
 import (
-	"bytes"
 	"log/slog"
 	"strings"
 	"testing"
@@ -10,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestPartialQueueWaitsForACompleteReadBeforeEndingTheHead(t *testing.T) {
@@ -77,7 +77,7 @@ func TestUnobservedQueueEndExpiresWithoutAnInventedOutcome(t *testing.T) {
 	queueRead(t, pool, botRepo, uncertainAt, mergebot.QueueGroup{GroupSHA: "g", Entries: []mergebot.QueueEntry{{Position: 1}}})
 	gh.pulls[1] = mergebot.PullRequestState{Head: botHead(1)}
 	now := &clock{now: botPassAt}
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: gh, Now: now.Now, Log: slog.New(slog.NewTextHandler(&logs, nil))}
 	evaluate(t, pool, bot)
 	bot.Step(t.Context())

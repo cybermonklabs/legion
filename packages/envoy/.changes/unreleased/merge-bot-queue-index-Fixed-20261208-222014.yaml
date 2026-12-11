@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Queue-entry history lookups use a GIN index on the stored group containment predicate, so
-  checking a head's first entry does not filter every retained read to prove no prior holding.
-time: 2026-12-08T22:20:14Z
-custom:
-  Issue: merge-bot-shadow

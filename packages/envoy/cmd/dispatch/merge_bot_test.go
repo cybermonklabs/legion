@@ -24,7 +24,7 @@ import (
 
 // The boot's merge window evaluator (mergeWindowEvaluator) hands each evaluation of a pass that
 // judges a repository to the boot's merge bot (newMergeBot): an evaluation of acme/widgets, which
-// the modes name print, that frees a pull request every fact of R1 holds for records one group
+// the modes name print, that frees a pull request meeting every readiness fact records one group
 // holding it at the bot's step, and the same evaluation of acme/gadgets, which they name off,
 // records nothing. An evaluator whose hook is not the bot fails, and so does a bot that records in
 // mode off.
@@ -33,8 +33,8 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	database := storetest.Open(t)
 	repos := []string{"acme/widgets", "acme/gadgets"}
 	bot := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{"acme/widgets": mergebot.ModePrint, "acme/gadgets": mergebot.ModeOff},
-		MergeBotGroupSizes: mergebot.GroupSizes{"acme/widgets": 4}}, database.Pool, nil, api.Deps{Store: database})
-	evaluator := mergeWindowEvaluator(bootConfig{MergeWindowWorkerURL: "http://merge-window.example:8780"}, database.Pool, nil, repos, bot, delivery.NewAttributor(refs.Renames{}))
+		MergeBotGroupSizes: mergebot.GroupSizes{"acme/widgets": 4}}, database.Pool, nil, api.Deps{Store: database}, nil)
+	evaluator := mergeWindowEvaluator(bootConfig{}, database.Pool, nil, repos, bot, delivery.NewAttributor(refs.Renames{}), nil)
 	if evaluator.OnEvaluation == nil || evaluator.OnPass == nil || evaluator.WantsJudgement == nil {
 		t.Fatal("the boot's evaluator does not forward evaluations, lease-held passes and mode policy")
 	}

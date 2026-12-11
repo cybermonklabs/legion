@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  `dispatch merge-bot-shadow` prints each membership, order, head and outcome difference with
-  its reason, beside the bot's group and verdict for that run. It prints failed targets
-  separately from the members a recorded cause names, and keeps missing or unexplained causes
-  unknown. Private checks are not printed.
-time: 2026-12-08T02:01:34Z
-custom:
-  Issue: merge-bot-shadow

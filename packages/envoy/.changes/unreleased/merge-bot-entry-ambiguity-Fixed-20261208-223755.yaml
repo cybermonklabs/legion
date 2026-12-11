@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The shadow report compares no proposal when an unnamed read in a member's entry span does
-  not positively name that member at its head. It keeps `not_tested` and reports
-  `fact_not_read` with `queue read unnamed`. A positively named member remains usable beside
-  an unrelated unnamed entry. A partial queue-read index bounds this uncertainty lookup.
-time: 2026-12-08T22:37:55Z
-custom:
-  Issue: merge-bot-shadow

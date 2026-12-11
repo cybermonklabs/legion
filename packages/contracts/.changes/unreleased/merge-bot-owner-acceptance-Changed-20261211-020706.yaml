@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The merge-bot left-out reasons include issue_acceptance_not_passed for a head whose issue requires owner acceptance that does not stand at that head under the window approval carry.'
+time: 2026-12-11T02:07:06Z
+custom:
+  Issue: merge-bot-owner-acceptance

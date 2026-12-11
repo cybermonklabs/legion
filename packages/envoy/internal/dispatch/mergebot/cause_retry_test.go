@@ -1,7 +1,6 @@
 package mergebot_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -12,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestTruncatedChangesPublishUnknownWithoutRetry(t *testing.T) {
@@ -24,7 +24,7 @@ func TestTruncatedChangesPublishUnknownWithoutRetry(t *testing.T) {
 	gh.runs["g"] = []mergebot.GroupRun{{ID: 21, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: botPassAt.Add(-30 * time.Minute)}}
 	gh.files[21] = [][]byte{failedTargets(t, true, aTest)}
 	gh.changes[1] = mergebot.MemberChange{Number: 1, Truncated: true}
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: gh, Now: func() time.Time { return botPassAt }, Log: slog.New(slog.NewTextHandler(&logs, nil))}
 	evaluate(t, pool, bot)
 	bot.Step(t.Context())
@@ -72,7 +72,7 @@ func TestCauseReadsRetryUntilOutcomeReachEnds(t *testing.T) {
 			if artifact {
 				reads = artifactReadFailure{GitHubReads: gh}
 			}
-			var logs bytes.Buffer
+			var logs logtest.Buffer
 			now := &clock{now: botPassAt}
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: reads, Now: now.Now, Log: slog.New(slog.NewTextHandler(&logs, nil))}
 			evaluate(t, pool, bot)

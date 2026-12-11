@@ -2,8 +2,9 @@
 // judges a configured repository it chooses the group of ready pull requests it
 // would build, in the window's admission order, and it records each queue read's entries by merge
 // group, each pull-request head's outcome and each failed run's cause, so the day's groups can be
-// read beside GitHub's merge-group runs. Results are rechecked between judgements too, so a
-// retracted gate pass changes the next group. mergebotstore keeps these records in Postgres.
+// read beside GitHub's merge-group runs. Owner acceptance and before_merge results are rechecked
+// between judgements too, so a superseding acceptance attempt or a retracted gate pass changes
+// the next group. mergebotstore keeps these records in Postgres.
 //
 // The package imports mergewindow and nothing of delivery, and neither of those imports this
 // package: the window reaches the bot through Evaluator.OnEvaluation and OnPass.
@@ -104,9 +105,12 @@ const (
 	LeftOutHeld LeftOutReason = "held"
 	// LeftOutDraft is a pull request its tree turned back to a draft.
 	LeftOutDraft LeftOutReason = "draft"
-	// LeftOutIssueResultsNotPassed is a pull request whose Dispatch issue's acceptance or
-	// before_merge results have not passed at its head.
+	// LeftOutIssueResultsNotPassed is a pull request whose Dispatch issue's before_merge
+	// results have not passed at its head.
 	LeftOutIssueResultsNotPassed LeftOutReason = "issue_results_not_passed"
+	// LeftOutIssueAcceptanceNotPassed is a head without a passing acceptance:owner step
+	// at that head or one whose acceptance the window's approval carry admits there.
+	LeftOutIssueAcceptanceNotPassed LeftOutReason = "issue_acceptance_not_passed"
 	// LeftOutBeyondSize is a ready pull request after the first Size ready ones: the group is full.
 	LeftOutBeyondSize LeftOutReason = "beyond_size"
 	// LeftOutWaitsForLayer is a pull request stacked on a lower one, LeftOut.Behind, that the group
@@ -124,8 +128,8 @@ const (
 )
 
 // The facts a LeftOutFactNotRead names in LeftOut.Fact: each fact of a pull request the merge
-// window can leave unread (its Unread names), its delivery rank, or its issue's acceptance and
-// before_merge results.
+// window can leave unread (its Unread names), its delivery rank, or its issue's planned owner
+// acceptance and before_merge results.
 const (
 	LeftOutFactState         = mergewindow.UnreadState
 	LeftOutFactReviews       = mergewindow.UnreadReviews

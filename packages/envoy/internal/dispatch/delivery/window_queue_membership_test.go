@@ -24,7 +24,8 @@ func botQueueReads(t *testing.T, r *WindowReconcile) []botQueueRead {
 	}
 	reads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (botQueueRead, error) {
 		var read botQueueRead
-		return read, row.Scan(&read.readAt, &read.groups)
+		err := row.Scan(&read.readAt, &read.groups)
+		return read, err
 	})
 	if err != nil {
 		t.Fatal(err)

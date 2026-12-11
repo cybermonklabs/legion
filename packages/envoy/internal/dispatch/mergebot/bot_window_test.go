@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -18,9 +19,9 @@ import (
 
 // botWindow is the merge window end to end (mergewindowtest.Harness) with the merge bot set as its
 // evaluator's hook, counted: #1, of issue ACME-1 at P2, opened on main at head, approved there,
-// its checks settled clean and GitHub answering it MERGEABLE, so the window frees it and every fact
-// of R1 holds at its head. The bot records on the harness's database, reads GitHub through gh,
-// and reads every issue's results from results, which passes until a test fails it.
+// its checks settled clean and GitHub answering it MERGEABLE, so the window frees it and every
+// readiness fact holds at its head. The bot records on the harness's database, reads GitHub
+// through gh, and reads every issue's results from results, which passes until a test fails it.
 type botWindow struct {
 	h       *mergewindowtest.Harness
 	bot     *mergebot.Bot
@@ -47,7 +48,7 @@ func newBotWindow(t *testing.T, mode string) *botWindow {
 	h.Settle(1, w.head)
 	h.Reconcile()
 	w.bot = &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mode}, GroupSizes: mergebot.GroupSizes{mergewindowtest.Repo: 4}, Store: w.store, GitHub: w.gh, Now: h.Clock.Now,
-		Results: func(_ context.Context, issue, head string) (mergebot.IssueResults, error) {
+		Results: func(_ context.Context, issue, head, _, _ string) (mergebot.IssueResults, error) {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			w.asked++
@@ -185,6 +186,7 @@ func TestTheMergeBotsHookHoldsNoPassWhileItsGitHubReadsWait(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	w := newBotWindow(t, mergebot.ModePrint)
+	w.bot.TimeoutClock = clocktest.New(w.h.Clock.Now())
 	now := w.h.Clock.Now()
 	queueRead(t, w.h.Store.Pool, mergewindowtest.Repo, now.Add(-time.Hour), group("g9", 1, 9))
 	queueRead(t, w.h.Store.Pool, mergewindowtest.Repo, now.Add(-59*time.Minute))

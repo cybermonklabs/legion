@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A proposed merge-bot group inherits a shadow run's verdict only when its base commit also
-  matches GitHub's recorded base for that group. Missing bases and queue-reader fallbacks stay
-  `not_tested`. A changed base is a group-wide `head` difference with `head_changed`; an unread
-  base is `unknown` with `fact_not_read`. The actual run's conclusion and cause stay unchanged.
-time: 2026-12-08T11:23:30Z
-custom:
-  Issue: merge-bot-shadow

@@ -59,7 +59,7 @@ func TestMergeBotBuildReadsExclusionsOnlyForStageAndLand(t *testing.T) {
 			s := &modeStepStore{excluded: map[int][]string{1: {botHead(1)}}}
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mode}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s,
 				Stagings: s, TreeChecks: s, GitHub: newFakeReads(t), TreeGitHub: &treeGitHub{}, Writes: &modeWritePaths{},
-				Now: func() time.Time { return botPassAt }, Results: func(context.Context, string, string) (mergebot.IssueResults, error) {
+				Now: func() time.Time { return botPassAt }, Results: func(context.Context, string, string, string, string) (mergebot.IssueResults, error) {
 					return mergebot.IssueResults{Read: true}, nil
 				}}
 			in := botInput([]mergewindow.PullRequest{readyPull(1, 1)}, 4)
