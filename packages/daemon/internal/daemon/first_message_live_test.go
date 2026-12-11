@@ -118,14 +118,14 @@ func seedFirstMessagePlan(t *testing.T, r *rig, issue string, owner claim.Token)
 func assertNoFirstMessageClaim(t *testing.T, r *rig, token claim.Token) {
 	t.Helper()
 	if _, found := firstMessageRecordedClaim(t, r, token); found {
-		t.Fatalf("claim %s before a message: found, want absent", token)
+		t.Fatalf("claim %s exists, want none", token)
 	}
 	holder, _, err := r.roleHolder(token)
 	if err != nil || holder != "" {
-		t.Fatalf("role holder %s before a message: holder=%q error=%v, want none", token, holder, err)
+		t.Fatalf("role holder %s: holder=%q error=%v, want none", token, holder, err)
 	}
 	if pane := r.rt.current(token); pane != nil {
-		t.Fatalf("process for %s before a message: pid %d", token, pane.pid)
+		t.Fatalf("process for %s: pid %d, want none", token, pane.pid)
 	}
 }
 
