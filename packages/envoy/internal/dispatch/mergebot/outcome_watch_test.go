@@ -1,13 +1,14 @@
 package mergebot
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 type failingWatchedGroupReads struct {
@@ -47,7 +48,7 @@ func TestWatchedGroupReadFailuresExpireAtOutcomeReach(t *testing.T) {
 				state.ended = []endedHead{{group: "watched"}}
 			}
 			reads := &failingWatchedGroupReads{}
-			var logs bytes.Buffer
+			var logs logtest.Buffer
 			bot := &Bot{GitHub: reads, Log: slog.New(slog.NewTextHandler(&logs, nil))}
 			bot.watchGroups(t.Context(), "acme/widgets", now, state, map[string]groupRunRead{})
 			if _, held := state.groups["watched"]; held != tc.keep {

@@ -36,7 +36,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"bot_runs lists ci.yaml push and workflow_dispatch runs on automation/merge-bot/ branches created on the day. " +
 			"failures lists only no_group, no_run, memberships_unknown, bot_ran_ci or day_not_over. " +
 			"diagnostics separately lists groups_not_tested or no_known_cause, with fixed codes and explanations. They do not fail the day. " +
-			"A day with no failed run, an unknown failure cause or no tested proposal can stand when the approved recording predicates hold. " +
+			"A completed UTC day stands when it has a recorded group with members, a merge-group run with fully known nonempty membership, and no CI run on the bot's staging branches. " +
 			"Only lands, leaves, splits or runs_again counts as a compared outcome. Unknown facts and a recorded day never imply agreement. " +
 			"A malformed repo or day returns 400 INVALID_REPOSITORY or INVALID_QUERY. " +
 			"Missing merge bot records return 404 FEATURE_OFF. Otherwise a repository outside the configured merge window returns 404 NOT_FOUND. " +

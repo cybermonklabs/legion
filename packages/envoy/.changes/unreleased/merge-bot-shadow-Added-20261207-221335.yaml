@@ -1,17 +1,36 @@
 kind: Added
 body: |-
-  `GET /api/v2/merge-bot/groups?repo=&day=` reads a repository's recorded groups for a UTC day,
-  oldest first, with issue-rank details limited to projects the caller can see.
-  `GET /api/v2/merge-bot/shadow?repo=&day=` answers the merge bot's print-only day of a repository:
-  the groups it recorded (each pull request's issue named only to a caller who sees its project),
-  the day's queue reads and outcomes, and every merge-group run of `.github/workflows/ci.yaml`
-  created on the day, read from GitHub on each call, with its members from the first queue read
-  that holds its merge group (or `null`, unknown), each member's outcome, the proposal in effect
-  at its current queue entry and the cause recorded for a failed run. Outcomes are read through
-  the six hours after the day. `bot_runs` includes push and workflow_dispatch staging runs.
-  Only the approved recording predicates fail the day. Missing comparison coverage is diagnostic, not agreement.
-  Missing records return `404 FEATURE_OFF`. Otherwise an unserved repository returns `404 NOT_FOUND`.
-  An incomplete GitHub listing returns `502 GITHUB_UNREADABLE` (`delivery.ListWorkflowEventRuns`).
+  GET /api/v2/merge-bot/groups?repo=&day= reads recorded groups for one UTC day in
+  judgement order with each pass's fixed maximum N, and issue ranks and private check
+  details limited to projects the caller can see. GET /api/v2/merge-bot/shadow?repo=&day=
+  compares them with that day's ci.yaml merge-group runs, retaining conclusions, attempts and starts.
+  Each run uses the first queue read holding its cumulative group, including preceding
+  entries. A known membership is nonempty and names every pull request and head;
+  otherwise it remains unknown. The proposal is the newest eligible judgement before
+  the members' earliest current queue entry, bounded by the removal ending the previous
+  entry. First entries have no lower bound, and ordinary absent polls are not removals.
+  The database membership-read time bounds entry evidence, not the workflow run's clock.
+  Queue-unread judgements cannot bridge an enqueue gap. An unnamed read that does not
+  positively identify a member leaves the entry ambiguous, while positive evidence
+  beside an unrelated unnamed entry remains valid. GIN and partial queue-read indexes
+  bound the history and uncertainty lookups.
+  A proposal inherits a run verdict only when the base and ordered member numbers and
+  heads match. Missing evidence or an unmatched proposal remains not_tested. Differences
+  explain membership, order, changed or unread heads and outcomes with fixed reason codes
+  without private issue details. A changed base is head_changed; an unread base is fact_not_read.
+  Untested proposals acquire no inferred outcome; actual conclusions and causes stay unchanged.
+  A failed attempt's recorded cause lists its verdict,
+  named members, failed targets and sibling cancellation independently of head outcomes.
+  Unexplained or absent causes remain unknown. An outcome from another group or an
+  earlier groupless queue stay cannot become this run's outcome; cumulative predecessor
+  outcomes remain comparable. Outcomes are read through six hours after the day.
+  A completed day stands when it contains a recorded nonempty group, a merge-group run
+  with fully known nonempty membership and no CI run on the bot's staging branches.
+  bot_runs reads push and workflow_dispatch staging CI. failures lists no_group, no_run,
+  memberships_unknown, bot_ran_ci and day_not_over; diagnostics separately lists
+  groups_not_tested and no_known_cause. Missing coverage never means agreement.
+  Missing records return FEATURE_OFF, an unserved repository returns NOT_FOUND, and an
+  incomplete GitHub listing returns GITHUB_UNREADABLE.
 time: 2026-12-07T22:13:35Z
 custom:
   Issue: merge-bot-shadow

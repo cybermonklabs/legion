@@ -1,15 +1,18 @@
 kind: Added
 body: |-
-  `dispatch merge-bot-shadow --repo <owner/name> --day <YYYY-MM-DD>` prints the merge bot's
-  print-only day of a repository beside GitHub's merge-group runs of it, read from
-  `GET /api/v2/merge-bot/shadow`: each group with its members' ranks and the pass's fixed maximum
-  size N from `DISPATCH_MERGE_BOT_GROUP_SIZES`, and each omitted pull request's reason code.
-  Each merge-group run has its members (or unknown), each member's outcome, the proposal in effect
-  at its current queue entry and the cause recorded for its run, attempt and merge-group commit.
-  A missing outcome is printed as not recorded; it does not establish that the head has not ended.
-  The report lists push and workflow_dispatch staging CI and each reason the day fails.
-  The day stands when no approved failure is recorded. Coverage diagnostics remain explicit and imply no agreement.
-  `--json` prints the wire answer. `DispatchClient.mergeBotShadow` reads the `/api/v2` route.
+  dispatch merge-bot-shadow --repo <owner/name> --day <YYYY-MM-DD> reads the v2
+  print-only comparison of recorded groups and GitHub's merge-group runs. It prints each
+  group's visible member ranks, fixed maximum size N from DISPATCH_MERGE_BOT_GROUP_SIZES
+  and omitted-head reason codes; each run's membership or unknown, its proposal at the
+  current queue entry, verdict, recorded attempt cause and explained membership, order,
+  head and outcome differences.
+  Missing outcomes are not recorded, not evidence that a head remains queued. Failed
+  targets and named members are separate; unexplained causes stay unknown and private
+  checks are not printed. not_tested means that the run did not test the proposed base,
+  ordered members and heads, not that the actual run's conclusion changed.
+  The report lists push/workflow_dispatch staging CI and the day-failure predicates
+  separately from coverage diagnostics, without implying agreement. --json prints the
+  wire answer, and DispatchClient.mergeBotShadow reads GET /api/v2/merge-bot/shadow.
 time: 2026-12-07T22:13:35Z
 custom:
   Issue: merge-bot-shadow

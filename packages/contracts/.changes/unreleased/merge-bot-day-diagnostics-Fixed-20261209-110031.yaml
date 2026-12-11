@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The v2 shadow report has a required `diagnostics` list for `groups_not_tested` and
-  `no_known_cause`. Its `failures` enum contains only the approved comparison-day failures.
-  Diagnostics describe missing facts without changing validity or implying agreement.
-time: 2026-12-09T11:00:31Z
-custom:
-  Issue: merge-bot-shadow

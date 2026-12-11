@@ -1,10 +1,18 @@
 kind: Added
 body: |-
-  `GET /api/v2/merge-bot/groups?repo=&day=` answers a repository's recorded groups for a UTC day,
-  oldest first, with an empty list when none were recorded.
-  The Dispatch spec `dispatch_merge_bot_shadow` (`repo` as owner/name, `day` as a UTC date
-  YYYY-MM-DD, `json`), and the `/api/v2` document's answer of `GET /api/v2/merge-bot/shadow`:
-  `runs`, `bot_runs` and `failures` beside the day's groups, queue reads and outcomes.
+  GET /api/v2/merge-bot/groups?repo=&day= answers one repository's recorded groups for
+  a UTC day, including an empty list when none were recorded. dispatch_merge_bot_shadow
+  accepts repo as owner/name, day as YYYY-MM-DD and json, and reads the v2 shadow answer:
+  groups, queue reads, outcomes, runs, bot_runs, failures and the required diagnostics list.
+  Each run includes attempt start, membership, the newest eligible proposal at its
+  current entry, the proposal verdict and explained differences. Recorded causes expose
+  verdicts, named member numbers, failed targets and sibling cancellation independently
+  of head outcomes. A mismatched base, ordered membership or head list leaves the
+  proposal not_tested without changing the actual GitHub conclusion or recorded cause.
+  The failure enum contains no_group, no_run, memberships_unknown, bot_ran_ci and
+  day_not_over. groups_not_tested and no_known_cause are separate diagnostics, not
+  additional pass gates or claims of agreement. The route declares NOT_FOUND when the
+  repository is outside the served merge window.
 time: 2026-12-07T22:13:35Z
 custom:
   Issue: merge-bot-shadow

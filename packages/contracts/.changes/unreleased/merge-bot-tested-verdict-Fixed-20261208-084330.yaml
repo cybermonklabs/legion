@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The v2 shadow report's `bot_verdict` enum includes `not_tested`: the GitHub run did not
-  test the proposed group's exact ordered members and heads. This code does not change the
-  actual run's conclusion or recorded cause.
-time: 2026-12-08T08:43:30Z
-custom:
-  Issue: merge-bot-shadow

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The shadow report answers `groups_not_tested` and `no_known_cause` in a separate diagnostic
-  list. Its failure enum retains only the approved comparison-day predicates. Diagnostics do
-  not declare agreement or add pass gates.
-time: 2026-12-08T14:00:51Z
-custom:
-  Issue: merge-bot-shadow

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The merge bot retains action_required, stale, startup_failure, missing and unrecognized job
-  conclusions as unexplained work. An explained test failure beside such a job cannot become
-  a known unrelated failure or certain member blame. Only success, neutral and skipped count
-  as passed work. The ci-ok aggregate-failure and fail-fast cancellation rules remain intact.
-time: 2026-12-09T00:08:38Z
-custom:
-  Issue: merge-bot-shadow

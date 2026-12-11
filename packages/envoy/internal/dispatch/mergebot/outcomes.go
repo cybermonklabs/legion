@@ -228,7 +228,7 @@ func (s *outcomeState) walk(next QueueRead) {
 			}
 		}
 	}
-	cumulative := CumulativeMembers(s.read.Groups)
+	var cumulative [][]QueueEntry
 	for i, g := range s.read.Groups {
 		// Unknown entries cannot get their own outcome, but their unread changes
 		// remain part of every named head's tested group and prevent false blame.
@@ -242,6 +242,9 @@ func (s *outcomeState) walk(next QueueRead) {
 				continue
 			}
 			if ahead == nil {
+				if cumulative == nil {
+					cumulative = CumulativeMembers(s.read.Groups)
+				}
 				ahead = slices.Clone(cumulative[i])
 			}
 			s.ended = append(s.ended, endedHead{entry: e, group: g.GroupSHA, members: ahead, gone: next.ReadAt, unobserved: !complete})

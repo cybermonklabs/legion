@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  `dispatch merge-bot-shadow` explains `bot_verdict: not_tested` as a proposal this run did
-  not test. It labels the recorded cause as the run's cause, separately from the proposal's
-  verdict, while preserving the actual GitHub run's conclusion.
-time: 2026-12-08T08:43:30Z
-custom:
-  Issue: merge-bot-shadow

@@ -7,8 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// Check c-ready. Of pull requests that differ in one fact each, only the one where every fact of
-// R1 holds at its current head goes into a group: a success at the current head for ci-ok and for
+// Of pull requests that differ in one fact each, only the one where every required fact
+// holds at its current head goes into a group: a success at the current head for ci-ok and for
 // each required check but the bot's own, GitHub's MERGEABLE answer, an approval at the head, the
 // issue's acceptance and before_merge results passing, and no explicit hold. Each one the group
 // leaves out is recorded with its rank and the code of the one fact that keeps it out, never words
@@ -150,10 +150,9 @@ func TestMergeBotReadyLeavesAQueuedPullRequestToTheQueue(t *testing.T) {
 	}
 }
 
-// The admission path, from the window's own evaluation to the bot (check c-ready's case that
-// correction 1 adds): a head that is ready but for the bot's own check is admitted by the real
-// mergewindow.Evaluate and goes into a group. The bot's check passes on a head only after that
-// head's group passed, so a readiness read that counted it could never free the first group.
+// The window and bot exclude the reserved merge-bot check from readiness to avoid a circular
+// dependency. A head whose other facts hold is admitted by mergewindow.Evaluate and enters the
+// group even when that check has no success.
 func TestMergeBotReadyTakesAHeadTheWindowAdmitsWithItsOwnCheckFailed(t *testing.T) {
 	t.Parallel()
 	pull := readyPull(7, 1)

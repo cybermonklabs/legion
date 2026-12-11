@@ -217,7 +217,8 @@ func TestMergeBotRedGroupAnAddedBuildFileReachesTheTargetsOfThePackageAbove(t *t
 	wantVerdict(t, c, mergebot.CauseLeaves, []int{1})
 }
 
-// A truncated change names no cause, even if its partial list touches a failed target.
+// A truncated partial list leaves the cause unknown even when its known paths touch no input
+// of the failed target. The missing remainder cannot prove that no member reaches it.
 func TestMergeBotRedGroupATruncatedFileListLeavesTheCauseUnknown(t *testing.T) {
 	t.Parallel()
 	c := mergebot.FindCause([][]byte{failedTargets(t, true, aTest)}, []mergebot.MemberChange{change(1, "b/b.go"), {Number: 2, Files: []string{"b/c.go"}, Truncated: true}})

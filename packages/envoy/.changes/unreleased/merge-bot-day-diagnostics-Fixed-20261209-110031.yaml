@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The print-only report keeps the approved comparison-day predicate. No tested match and no
-  known failed-run cause are separate fixed-code diagnostics, not failures. A day with no
-  failed run or an explicitly unknown cause can stand, with its diagnostics printed beside
-  the result. Recording the day does not declare agreement between the bot and GitHub.
-time: 2026-12-09T11:00:31Z
-custom:
-  Issue: merge-bot-shadow

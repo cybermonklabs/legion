@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The shadow report skips a queue-place-unread judgement recorded between an enqueue notice
-  and its queue read. It selects a queue-readable proposal within the same entry and does not
-  cross an observed removal. Matching cancelled, running or unknown runs do not count as
-  outcome comparisons. Staging CI discovery reads only push and workflow_dispatch runs.
-time: 2026-12-08T18:09:12Z
-custom:
-  Issue: merge-bot-shadow

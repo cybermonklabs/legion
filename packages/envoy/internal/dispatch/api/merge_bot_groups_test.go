@@ -23,8 +23,9 @@ import (
 // with no group answers an empty list, a caller with no identity is refused 401 NO_IDENTITY before
 // its query is read, a day that is no date 400 INVALID_QUERY and a repo that is no owner/name 400
 // INVALID_REPOSITORY. A handler that reads the query before the identity, reads no day or another
-// day, changes judgement order, keeps the repository's case, or hands every caller the whole rank
-// fails its step.
+// day, changes this fixture's group order, keeps the repository's case, or exposes the whole rank
+// fails its step. Judgement and pass-time order agree here; the store test
+// TestTemporalGroupReadsOrderByJudgementDespiteReversedClocks covers reversed clocks.
 func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMaySee(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

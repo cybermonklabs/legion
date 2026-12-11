@@ -28,7 +28,7 @@ var botRequired = []string{"pr-title", "legion-verdict", mergewindow.BotCheckRun
 // botPassAt is the time of the window pass these tests judge.
 var botPassAt = time.Date(2026, 12, 7, 18, 0, 0, 0, time.UTC)
 
-// readyPull is #number at head-<number>, ready by every fact of R1: read at its head, approved
+// readyPull is #number at head-<number>, ready by every required fact: read at its head, approved
 // there, a success there for
 // ci-ok and for every required check but the bot's own, GitHub's MERGEABLE answer, no draft, and
 // an issue at the given priority whose board rank orders it among its project's pull requests.

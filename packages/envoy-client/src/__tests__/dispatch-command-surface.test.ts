@@ -161,7 +161,7 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
       return response({ repo: "acme/widgets", deploys: [deployBody()] });
     case "GET /api/v2/merge-bot/staging":
       return response({ stagings: [] });
-    // `dispatch merge-bot-shadow`'s one read, a day with nothing recorded and no run.
+    // An arbitrary rendering response, not a valid empty comparison day from the server.
     case "GET /api/v2/merge-bot/shadow":
       return response({
         groups: [],

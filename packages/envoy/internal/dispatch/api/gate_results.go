@@ -2,42 +2,45 @@ package api
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// GateReader answers the gate's own answer of an issue's checks at one head for a reader outside
-// the API's routes: the merge bot, whose readiness of a pull request reads its issue's
-// acceptance and before_merge results at the pull request's head (mergebot.Ready). It holds one
-// server of its Deps for its life, so the read's read-throughs of GitHub keep their per-process
-// bounds across its calls as the API's own reads keep them across requests (the server's
-// branches and commitPulls).
+// GateReader reads a pull request's Dispatch readiness facts outside the API's routes: the
+// newest plan's acceptance:owner steps and the Verification document's before_merge checks.
+// It keeps the API server's GitHub read-through bounds across calls. Acceptance at an earlier
+// head uses the window's approval carry (conflicts.Client.ForwardMerges), whatever that shared
+// carry admits, not a separate rule.
 type GateReader struct {
-	s *server
+	s      *server
+	worker *conflicts.Client
 }
 
-// NewGateReader is the GateReader of deps, the API's own (routes.AppContext.APIDeps).
-func NewGateReader(deps Deps) *GateReader {
-	return &GateReader{s: &server{deps: deps}}
+// NewGateReader reads through deps and the same conflict worker that the window uses.
+func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
+	return &GateReader{s: &server{deps: deps}, worker: worker}
 }
 
-// ResultsAt is the gate's own answer of issue issueKey's before_merge checks at head, the commit
-// of 40 lowercase hex a pull request of it is at: the read GET /api/v1/issues/{key}/results?at=head
-// makes, the issue's existence (requireIssueExists) and then its checks read at head alone
-// (readIssueChecks), so each check's pass stands as passStandsOf answers it at that one commit (a
-// pass at another head, a retracted pass, a pass whose check's words moved since, and a pass whose
-// commit stands nowhere count for nothing) and a check CI proves holds the result derived from its
-// check run at head (deriveCIResults). It answers Read true and, in Failing, the block id of each
-// before_merge check whose pass does not stand at head, in the document's order; an issue with no
-// Verification document, or none of whose checks is before_merge, has nothing to fail. An
-// after_merge or default_branch check is not read: it cannot pass before the merge. A missing
-// issue, a head that is no commit and a read that fails are an error, which the bot takes as the
-// results not read.
-func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head string) (mergebot.IssueResults, error) {
+// ResultsAt reads issueKey's owner acceptance and before_merge checks at head, a full lowercase
+// commit SHA. The check answer is the results route's readIssueChecks at that exact head: a
+// retracted pass, another head's pass or a pass whose check's words moved does not stand.
+// Acceptance comes from workflowstore's newest plan and latest matching step runs, the records
+// the steps route prints. Every applicable step must have passed with its full EndCommit at head
+// or at an earlier head that the window's approval carry admits at base, the judged head of this
+// pull request's own base branch in repo. An absent end commit proves no head. No plan or no
+// acceptance:owner step requires none; a default plan can require it. Failing contains only
+// before_merge block ids. After-merge checks are not read. A missing issue, invalid head or failed
+// plan, step, carry or check read returns an error, which the bot takes as facts not read.
+func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string) (mergebot.IssueResults, error) {
 	if !resultCommitSHA.MatchString(head) {
 		return mergebot.IssueResults{}, errorf(apicode.InvalidQuery, "the head must be a commit of 40 lowercase hex characters")
 	}
@@ -48,7 +51,56 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head string) (merg
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	return gateResultsOf(body.Checks), nil
+	required, passed, err := g.acceptanceAt(ctx, issueKey, head, repo, base)
+	if err != nil {
+		return mergebot.IssueResults{}, err
+	}
+	results := gateResultsOf(body.Checks)
+	results.AcceptanceRequired, results.AcceptancePassed = required, passed
+	return results, nil
+}
+
+func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, base string) (bool, bool, error) {
+	steps, err := workflowstore.AcceptanceSteps(ctx, g.s.deps.Store.Pool, issueKey)
+	if err != nil || len(steps) == 0 {
+		return false, false, err
+	}
+	var pairs []conflicts.ForwardMergePair
+	for _, step := range steps {
+		if step.Result != workflowstore.ResultPassed || !resultCommitSHA.MatchString(step.EndCommit) {
+			return true, false, nil
+		}
+		if pair := (conflicts.ForwardMergePair{From: step.EndCommit, To: head}); step.EndCommit != head && !slices.Contains(pairs, pair) {
+			pairs = append(pairs, pair)
+		}
+	}
+	if len(pairs) == 0 {
+		return true, true, nil
+	}
+	if g.worker == nil || !resultCommitSHA.MatchString(base) {
+		return true, false, fmt.Errorf("read acceptance carry of %s: worker or base head is not known", issueKey)
+	}
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok {
+		return true, false, fmt.Errorf("read acceptance carry of %s: repository is not known", issueKey)
+	}
+	token, err := g.s.deps.GitHub.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return true, false, err
+	}
+	response, err := g.worker.ForwardMerges(ctx, conflicts.ForwardMergeRequest{Repo: repo, FetchToken: token, Base: base, Pairs: pairs})
+	if err != nil {
+		return true, false, err
+	}
+	for i, answer := range response.Answers {
+		if answer.Pair != pairs[i] || answer.Error != "" || answer.ConflictMerges == nil {
+			return true, false, fmt.Errorf("read acceptance carry of %s: the worker left a pair unread", issueKey)
+		}
+		if !answer.ForwardMergeOnly {
+			return true, false, nil
+		}
+	}
+	return true, true, nil
 }
 
 // gateResultsOf is the merge bot's results of checks, an issue's checks as readIssueChecks

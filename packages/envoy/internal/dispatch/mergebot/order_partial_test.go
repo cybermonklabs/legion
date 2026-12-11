@@ -43,6 +43,9 @@ func TestReauditThreeWayRankOrder(t *testing.T) {
 		if mergewindow.CompareRank(r.Rank, p.Rank) != mergewindow.Above {
 			t.Fatal("fixture does not order #3 above #1")
 		}
+		if at1 < 0 || at3 < 0 {
+			t.Fatalf("Order outputs %v without both expected members #1 and #3", members)
+		}
 		if at3 > at1 {
 			t.Fatalf("Order outputs %v although shared CompareRank places #3 above #1", members)
 		}

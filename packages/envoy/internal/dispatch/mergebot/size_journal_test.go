@@ -34,7 +34,7 @@ func TestMergeBotGroupSizeStaysFourAcrossJournalFailuresAndGitHubCapacity(t *tes
 			now := &clock{now: botPassAt}
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s,
 				GitHub: maximumEntriesReads{fakeReads: newFakeReads(t), maximum: maximum}, Now: now.Now,
-				Results: func(context.Context, string, string) (mergebot.IssueResults, error) {
+				Results: func(context.Context, string, string, string, string) (mergebot.IssueResults, error) {
 					return mergebot.IssueResults{Read: true}, nil
 				}}
 			var prs []mergewindow.PullRequest

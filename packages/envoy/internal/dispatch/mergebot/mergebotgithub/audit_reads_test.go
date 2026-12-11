@@ -2,7 +2,9 @@ package mergebotgithub_test
 
 import (
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,18 +35,22 @@ func TestMemberFilesAreReadBetweenTwoMatchingHeadReads(t *testing.T) {
 	for _, moves := range []bool{false, true} {
 		t.Run(map[bool]string{false: "stable control", true: "push during files read"}[moves], func(t *testing.T) {
 			t.Parallel()
-			headReads := 0
+			var mu sync.Mutex
+			var requests []string
+			currentHead := head
 			reads := auditReads(t, func(w http.ResponseWriter, r *http.Request) bool {
+				mu.Lock()
+				defer mu.Unlock()
 				switch r.URL.Path {
 				case "/repos/" + repo + "/pulls/7":
-					headReads++
-					h := head
-					if moves && headReads > 1 {
-						h = other
-					}
-					_, _ = w.Write([]byte(`{"changed_files":1,"head":{"sha":"` + h + `"}}`))
+					requests = append(requests, "head")
+					_, _ = w.Write([]byte(`{"changed_files":1,"head":{"sha":"` + currentHead + `"}}`))
 					return true
 				case "/repos/" + repo + "/pulls/7/files":
+					requests = append(requests, "files")
+					if moves {
+						currentHead = other
+					}
 					_, _ = w.Write([]byte(`[{"filename":"a/a.go","status":"modified"}]`))
 					return true
 				}
@@ -54,9 +60,15 @@ func TestMemberFilesAreReadBetweenTwoMatchingHeadReads(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			mu.Lock()
+			gotRequests := slices.Clone(requests)
+			mu.Unlock()
+			if !slices.Equal(gotRequests, []string{"head", "files", "head"}) {
+				t.Errorf("member read order = %v, want [head files head]", gotRequests)
+			}
 			if moves {
 				if !change.Truncated {
-					t.Fatalf("concurrent push used unpinned files: %+v (head reads=%d)", change, headReads)
+					t.Fatalf("concurrent push used unpinned files: %+v (requests=%v)", change, gotRequests)
 				}
 			} else if change.Truncated || len(change.Files) != 1 {
 				t.Fatalf("stable head unread: %+v", change)

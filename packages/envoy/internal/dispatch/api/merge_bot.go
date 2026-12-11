@@ -95,7 +95,7 @@ type mergeBotRankV2 struct {
 // for a caller who does not see the pull request's issue.
 type mergeBotLeftOutV2 struct {
 	Number int    `json:"number"`
-	Reason string `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,issue_results_not_passed,beyond_size,waits_for_layer,waits_for_cap,not_judged,fact_not_read,left_staging"`
+	Reason string `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,issue_results_not_passed,issue_acceptance_not_passed,beyond_size,waits_for_layer,waits_for_cap,not_judged,fact_not_read,left_staging"`
 	Check  string `json:"check"`
 	Behind int    `json:"behind"`
 	Fact   string `json:"fact"`

@@ -23,11 +23,11 @@ import (
 // names, posts the merge-window check run through gitHub at each repository's queue cap, and hands
 // each evaluation of a pass that judges a repository to bot (Evaluator.OnEvaluation), which only
 // keeps it.
-func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor) *mergewindow.Evaluator {
+func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client) *mergewindow.Evaluator {
 	return &mergewindow.Evaluator{
 		Pool:      pool,
 		GitHub:    gitHub,
-		Worker:    conflicts.NewClient(boot.MergeWindowWorkerURL, nil),
+		Worker:    worker,
 		Repos:     repos,
 		QueueCaps: boot.MergeWindowQueueCaps,
 		Log:       slog.Default(),
@@ -43,8 +43,8 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 // newMergeBot supplies the boot's modes and retry policy, records, GitHub reads,
 // gate results, staging worker, issue teller and land-mode writes. Its loop runs
 // outside the merge window's evaluation passes.
-func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps api.Deps) *mergebot.Bot {
-	gate := api.NewGateReader(deps)
+func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps api.Deps, worker *conflicts.Client) *mergebot.Bot {
+	gate := api.NewGateReader(deps, worker)
 	records := mergebotstore.New(pool)
 	reads := mergebotgithub.New(gitHub)
 	return &mergebot.Bot{
@@ -58,7 +58,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		TreeGitHub:    &reads,
 		Results:       gate.ResultsAt,
 		Log:           slog.Default(),
-		Builder:       conflicts.NewClient(boot.MergeWindowWorkerURL, nil),
+		Builder:       worker,
 		Tokens:        mergeBotTokens{client: gitHub},
 		Teller:        api.NewMergeBotTeller(deps),
 		Flaky:         mergebotgithub.FlakyRecordFor(boot.MergeBotRetryRecord, gitHub),
