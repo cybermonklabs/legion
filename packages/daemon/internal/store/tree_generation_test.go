@@ -124,7 +124,7 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 	fences := func(when string) {
 		t.Helper()
 		release, err := st.IssueRelease(ctx, "acme", IssueReleased{Issue: runMember, Tree: runRoot, IssueGeneration: 1, TreeGeneration: 1, Row: 10},
-			record.OutOfWorkflow)
+			record.OutOfWorkflowStatuses)
 		if err != nil || release.Act != ReleaseActs {
 			t.Errorf("%s: the idle release of %s = %s (%s), %v; want it to tear the pod down", when, runMember, release.Act, release.Cause, err)
 		}

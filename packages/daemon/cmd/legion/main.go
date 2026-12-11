@@ -753,11 +753,6 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	if slots := state.Admission.Slots; slots != nil {
 		fmt.Fprintln(stdout, slots.Line)
 	}
-	// The P0 issues, which hold their slots outside the cap, and the bound they hold them under
-	// (the P0 start's contract entry); a state served below that entry carries neither, and says nothing of them.
-	if line := p0AdmissionLine(state.Admission); line != "" {
-		fmt.Fprintln(stdout, line)
-	}
 	if state.Admission.Rank != nil {
 		fmt.Fprintln(stdout, admissionRankLine(*state.Admission.Rank))
 	}

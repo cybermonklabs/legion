@@ -246,7 +246,7 @@ func (w *workflowRuntime) releaseIdlePod(ctx context.Context, issue string) {
 	// fact lock only where that decision writes rows (store.ReleaseIdleIssue), so decide can run
 	// twice: it sets every value it reports on each call, and the values after the call are those
 	// of the decision that counts.
-	marked, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+	marked, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, record.OutOfWorkflowStatuses, func(view pods.IdleView) (store.IdleReleaseMark, error) {
 		view.PodUID = podUID
 		decision = workflow.IdleRelease(view, now, w.idlePeriod, image, repositoryDrifted)
 		since, found := view.QuietSince()
@@ -402,7 +402,7 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 	// pass counts the release from what ReleaseIdleIssue answers, never from a hook, so a hook the
 	// watcher runs later changes no count of a pass. decide can run twice, on the snapshot and
 	// again under the lock (store.ReleaseIdleIssue): it sets every value it reports on each call.
-	marked, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+	marked, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, record.OutOfWorkflowStatuses, func(view pods.IdleView) (store.IdleReleaseMark, error) {
 		// The read above, before the release, found the Sandbox, and the rule is asked first on
 		// that answer, as it is on the pod a decline on record is read against.
 		view.PodUID = podUID
@@ -593,7 +593,7 @@ func (w *workflowRuntime) closeLeftPod(ctx context.Context, issue string) {
 	// decide can run twice, on the snapshot and again under the lock (store.ReleaseIdleIssue): it
 	// sets every value it reports on each call, gone included, so a Sandbox gone at the second
 	// read is what the pass reports.
-	closed, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+	closed, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, record.OutOfWorkflowStatuses, func(view pods.IdleView) (store.IdleReleaseMark, error) {
 		view.PodUID = podUID
 		decision = workflow.LeftPodClose(view, now, w.idlePeriod)
 		since, found := view.QuietSince()

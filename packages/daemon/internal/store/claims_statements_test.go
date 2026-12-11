@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
@@ -445,7 +446,7 @@ func fixtureRows(t *testing.T) []planRow {
 				"internal/store Store.IssueReleaseStop 1"},
 			bounds: []pgplan.Bound{mark, byIssue(2), scans(byTokenScan(), release)},
 			call: func(ctx context.Context, f *planFixture) error {
-				_, err := f.st.IssueReleaseStop(ctx, "legion", "LEGION-45", 5)
+				_, err := f.st.IssueReleaseStop(ctx, "legion", "LEGION-45", 5, record.OutOfWorkflowStatuses)
 				return err
 			},
 		},
@@ -535,7 +536,7 @@ func fixtureRows(t *testing.T) []planRow {
 			bounds: []pgplan.Bound{mark, byIssue(2), scans(byTokenScan(), release), byIssue(2), byIssue(2)},
 			call: func(ctx context.Context, f *planFixture) error {
 				_, err := f.st.issueRelease(ctx, "legion", IssueReleased{Issue: "LEGION-45", Tree: planTree, IssueGeneration: 1,
-					TreeGeneration: 1, Row: 5}, outOfWorkflow, false)
+					TreeGeneration: 1, Row: 5}, record.OutOfWorkflowStatuses, false)
 				return err
 			},
 		},
@@ -583,7 +584,7 @@ func fixtureRows(t *testing.T) []planRow {
 				"internal/store readIdleView 4"},
 			bounds: []pgplan.Bound{byIssue(5), byIssue(5), scans(byTokenScan(), byIssueScan(5)), scans(byIssueScan(5), byTokenScan())},
 			call: tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-				_, err := readIdleView(ctx, tx, "legion", planIssue, nil)
+				_, err := readIdleView(ctx, tx, "legion", planIssue, record.OutOfWorkflowStatuses, nil)
 				return err
 			}),
 		},

@@ -121,6 +121,7 @@ func TestAHeldCandidateStopsTheLineForAChildOfAnotherTree(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
+			firstAdmissionProject(t, pool, testProject)
 			heldLine(t, pool)
 			admission := newAdmission(t, 1, nil)
 			tc.hold(t, admission)

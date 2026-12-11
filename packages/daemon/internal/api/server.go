@@ -343,10 +343,6 @@ type Options struct {
 	// project is paused (refusedWhilePaused). Nil is a daemon with no workflow, which has no pause:
 	// it answers every pause and resume PAUSE_UNAVAILABLE and refuses no turn for one.
 	Pause PauseService
-	// P0BoundConfigured is legion.yaml's P0 bound (config.Config.AdmissionP0Bound), nil where the
-	// file gives none: the bound in force while no value set while the daemon runs stands, which
-	// the P0 bound routes answer beside the bound they leave in force (p0_bound.go).
-	P0BoundConfigured *int
 	// PodReleases is the store's record of a person's confirmation that the workspace of an issue
 	// pod no path can read may go (store.Store), which the two confirmation routes record through,
 	// in a transaction on Pool that also reads the issue's records (pod_release.go). Nil, or no
@@ -490,8 +486,6 @@ type server struct {
 	issueLocks *issuelock.Locks
 	// pause is Options.Pause, nil for a daemon with no workflow.
 	pause PauseService
-	// p0BoundConfigured is Options.P0BoundConfigured.
-	p0BoundConfigured *int
 	// podReleases and issuePods are Options.PodReleases and Options.IssuePods.
 	podReleases PodReleaseConfirmer
 	issuePods   runtime.IssuePodReader
@@ -591,7 +585,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		acceptance:          opts.Acceptance,
 		issueLocks:          cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:               opts.Pause,
-		p0BoundConfigured:   opts.P0BoundConfigured,
 		podReleases:         opts.PodReleases,
 		issuePods:           opts.IssuePods,
 		readiness:           opts.Ready,
@@ -716,8 +709,6 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/intake/discard", s.intakeDiscard},
 		{"POST /legion/v1/project/pause", s.projectPause},
 		{"POST /legion/v1/project/resume", s.projectResume},
-		{"POST /legion/v1/project/p0-bound", s.projectP0Bound},
-		{"POST /legion/v1/project/p0-bound/clear", s.projectP0BoundClear},
 		{"POST /legion/v1/issues/pod-release-confirmation", s.issuePodReleaseConfirmation},
 		{"GET /legion/v1/issues/pod-release-records", s.podReleaseRecords},
 
@@ -736,8 +727,6 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/intake/discard", s.operator(s.operatorIntakeDiscard)},
 		{"POST /legion/v1/operator/project/pause", s.operator(s.operatorProjectPause)},
 		{"POST /legion/v1/operator/project/resume", s.operator(s.operatorProjectResume)},
-		{"POST /legion/v1/operator/project/p0-bound", s.operator(s.operatorProjectP0Bound)},
-		{"POST /legion/v1/operator/project/p0-bound/clear", s.operator(s.operatorProjectP0BoundClear)},
 		{"POST /legion/v1/operator/issues/pod-release-confirmation", s.operator(s.operatorIssuePodReleaseConfirmation)},
 		{"GET /legion/v1/operator/issues/pod-release-records", s.operator(s.podReleaseRecords)},
 

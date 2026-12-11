@@ -357,6 +357,7 @@ func applySweep(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID 
 func TestAnAdmissionPassConvergesEveryRoleBehindTheEntryItsPhasesRowNames(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	firstAdmissionProject(t, pool, testProject)
 	cases, slots := seedConvergeRows(t, pool, convergeRows())
 	admission := quiet(t, slots)
 

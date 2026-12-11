@@ -27,7 +27,7 @@ Run the pass at most once a turn, after the wake's work, as the last step before
 3. Match board order exactly to plan line order for this project's keys (`daemon.project` prefix). Use the plan alone for order.
    An issue with no own priority takes the nearest priority above it.
    Make an issue P0 only on the project owner's own words cited on the issue, not from a plan line alone.
-   P0 work starts outside the regular admission cap.
+   A new P0 run waits for the admission ceiling and signals like every other new run.
    Use your own broker credential for every write that makes work P0:
    - Set priority 0.
    - Move an issue under a P0 issue (`--parent`).
@@ -37,7 +37,6 @@ Run the pass at most once a turn, after the wake's work, as the last step before
    On `403 OAUTH_SCOPE_REQUIRED`, tell the owner to set P0 in the browser.
    Give a new issue under a P0 issue a priority from 1 to 3 unless the owner's words make it P0.
    Set any other priority a line states, and leave it where it states none.
-   Change the P0 bound (`set_p0_bound`, `clear_p0_bound`) only on a person's word, cited in its reason.
 
 4. Reconcile the one-owner map. An owner that reads `live` or `unresponsive` in `envoy_sessions` keeps its work: change nothing. Only one that reads `gone`, or that the registry does not know, has no session. Route its work to a session whose `dir` is a checkout of the issue's repository (`dispatch issue-update --issue <KEY> --route session:<session id>`) and `envoy_send` it `You own <KEY>: <title>.`. Never route an issue labelled `legion`, and never change its `Assignee:`. Questions without an explicit recipient follow the assignee, else the project's default.
 5. Edit that line's owner in the artifact with `dispatch doc-edit`, guarded by the current `dispatch doc-read`'s token, replacing superseded text rather than logging changes.

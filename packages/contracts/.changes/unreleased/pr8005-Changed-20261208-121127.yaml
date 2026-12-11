@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Remove the retired P0-bound request schemas and reply alias.
+  Keep the historical P0-bound fields optional in the state reader so clients can read both old and new daemons.
+  Add the daemon contract entry for the retired routes and state fields without changing historical contract records.
+time: 2026-12-08T12:11:27Z
+custom:
+    Issue: pr8005

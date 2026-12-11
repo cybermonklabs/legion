@@ -677,8 +677,6 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/defects/withdraw":             {notRead: "withdraws a reported defect and returns only the defect's id and its state"},
 		"POST /legion/v1/project/pause":                {notRead: "pauses the project and returns only the pause record"},
 		"POST /legion/v1/project/resume":               {notRead: "resumes the paused project and returns only the pause record"},
-		"POST /legion/v1/project/p0-bound":             {notRead: "sets the project's P0 bound and returns only the bound"},
-		"POST /legion/v1/project/p0-bound/clear":       {notRead: "clears the project's P0 bound and returns only the bound"},
 		"POST /legion/v1/operator/claims/{token}/close": {
 			search: func(t *testing.T) {
 				// Refusal on a non-root workflow claim carrying a pending look task.
@@ -687,14 +685,10 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 				})
 			},
 		},
-		"POST /legion/v1/operator/intake/replay":    {notRead: "operator replay of a failed intake event; reads no claim or check"},
-		"POST /legion/v1/operator/intake/discard":   {notRead: "operator discard of a failed intake event; reads no claim or check"},
-		"POST /legion/v1/operator/project/pause":    {notRead: "operator project pause; returns only the pause record"},
-		"POST /legion/v1/operator/project/resume":   {notRead: "operator project resume; returns only the pause record"},
-		"POST /legion/v1/operator/project/p0-bound": {notRead: "operator P0 bound write; returns only the bound"},
-		"POST /legion/v1/operator/project/p0-bound/clear": {
-			notRead: "operator P0 bound clear; returns only the bound",
-		},
+		"POST /legion/v1/operator/intake/replay":  {notRead: "operator replay of a failed intake event; reads no claim or check"},
+		"POST /legion/v1/operator/intake/discard": {notRead: "operator discard of a failed intake event; reads no claim or check"},
+		"POST /legion/v1/operator/project/pause":  {notRead: "operator project pause; returns only the pause record"},
+		"POST /legion/v1/operator/project/resume": {notRead: "operator project resume; returns only the pause record"},
 
 		// The confirmation of the release of an issue pod that no path can read, and the reads of an
 		// issue's records: each answers that issue's records alone.

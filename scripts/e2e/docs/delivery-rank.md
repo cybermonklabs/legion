@@ -30,6 +30,31 @@ If the merge base already contains the reader, the proof uses the newest first-p
 The archived base costs two serial Go builds, one for `legion` and one for Dispatch, plus the disk space for the extracted tree.
 The proof pays that cost once per run that selects steps requiring a base.
 
+For a prepared run, pass `DELIVERY_RANK_DRIVER` (the prebuilt `-tags e2e` daemon test binary).
+The shared helper then builds no driver.
+`DELIVERY_RANK_TIMEOUT` sets its test deadline, 20 minutes by default.
+These optional inputs also avoid builds inside the existing driver:
+
+| Input | Used by |
+| --- | --- |
+| `LEGION_E2E_ADMISSION_DISPATCH_BIN` | Every step that starts the current Dispatch |
+| `LEGION_E2E_ADMISSION_CURRENT_BIN` | Selected steps that run the current `legion` CLI |
+| `DELIVERY_RANK_BASE_DISPATCH` | `c-compat-old-dispatch`, which requires a real server without the rank route |
+| `DELIVERY_RANK_BASE_LEGION` | Selected steps that run an archived daemon |
+| `LEGION_E2E_ADMISSION_OMP_STANDIN` | The worker fixture when a prebuilt archived daemon is supplied |
+
+Only inputs used by the selected steps are read.
+With no relevant prebuilt input, the existing source-build route remains available, including `--base-commit`.
+With prebuilt base inputs, `--base-commit` requires their own `vcs.revision` to match and `vcs.modified` to be `false`.
+Dirty builds and binaries missing either stamp are refused.
+The archived server must still answer the rank route with 404; the current daemon must record `RankReasonNoRoute` and start no new run despite free capacity.
+
+The continuation-aware order cases are `c-order-case-1`, `c-order-case-2`, `c-order-case-3`, `c-order-case-4-priority-first` and `c-order-case-4-board-rank-alone`.
+They first require permitted send-backs to take their next implementing task on their original permit and counted row.
+Their rank and band comparisons then use genuinely unpermitted first tasks, created after that project's cutover.
+`c-chain-p0` requires P0 to wait at the ordinary ceiling.
+`c-unread-return` holds a real completed rank answer while a permitted send-back takes its next task, then refuses the follow-up read to prove that the stale answer starts no new run.
+
 Set `DELIVERY_RANK_STEPS` to a comma-separated list of check IDs or exact step names.
 For example, `DELIVERY_RANK_STEPS=c-order,c-unread-move` selects the return-order cases, both holder comparisons, and the waiting issue moved during a read.
 `DELIVERY_RANK_STEPS=c-unread-link,c-scope-expiry` selects the link added during a read and the timed reread for hidden inputs.

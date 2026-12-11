@@ -604,7 +604,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			return err
 		}),
 		"internal/store readIdleView 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := readIdleView(ctx, tx, "alpha", "ALPHA-7", nil)
+			_, err := readIdleView(ctx, tx, "alpha", "ALPHA-7", record.OutOfWorkflowStatuses, nil)
 			return err
 		}),
 		"internal/record Postgres.RoleHolders 1": tx(func(ctx context.Context, tx pgx.Tx) error {

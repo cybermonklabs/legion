@@ -194,7 +194,7 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 				}
 			}
 			release := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: 10}
-			decision, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflow)
+			decision, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflowStatuses)
 			if tc.wantWait != "" {
 				if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), tc.wantWait) || decision.Act == ReleaseActs {
 					t.Fatalf("release = %s, %v; want the wait %q", decision.Act, err, tc.wantWait)
@@ -237,13 +237,13 @@ func TestTheTeardownIsCancelledByAPhaseStartQueuedAfterTheReleaseAndNotByAStartO
 	release := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: 10}
 
 	queue(30, `{"op":"start","tree":"LEGION-208","role":"architect","generation":1,"news":true}`)
-	if decision, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflow); err != nil || decision.Act != ReleaseActs {
+	if decision, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflowStatuses); err != nil || decision.Act != ReleaseActs {
 		t.Fatalf("the teardown with a start of news alone queued after the release's rows = %s (%s), %v; want %s",
 			decision.Act, decision.Cause, err, ReleaseActs)
 	}
 
 	queue(31, `{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing"}`)
-	decision, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflow)
+	decision, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflowStatuses)
 	if err != nil || decision.Act != ReleaseCancel || decision.Cause != ReleaseCauseOvertaken {
 		t.Fatalf("the teardown with a phase start queued after the release's rows = %s (%s), %v; want %s for %s",
 			decision.Act, decision.Cause, err, ReleaseCancel, ReleaseCauseOvertaken)
@@ -277,7 +277,7 @@ func TestTheTeardownIsNotCancelledByAStartThatWaitsForItsPod(t *testing.T) {
 			suspendedImplementer(t, st, supervise.SuspendedByReleased)
 			queueTriedStart(t, st, 30, "checker", tc.lastError, tc.awaitsPod)
 			release := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: 10}
-			if decision, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflow); err != nil || decision.Act != tc.want {
+			if decision, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflowStatuses); err != nil || decision.Act != tc.want {
 				t.Fatalf("the teardown with %s queued after the release's rows = %s (%s), %v; want %s", tc.name, decision.Act, decision.Cause, err, tc.want)
 			}
 		})
@@ -392,7 +392,7 @@ func TestTheReleasesBoundaryCancelsOnWorkThePodWasGivenAfterTheMark(t *testing.T
 					t.Fatal(err)
 				}
 			}
-			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, tc.row)
+			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, tc.row, record.OutOfWorkflowStatuses)
 			if err != nil {
 				t.Fatalf("IssueReleaseStop: %v", err)
 			}
@@ -424,7 +424,7 @@ func releaseThroughTheStore(t *testing.T, st *Store, issue string) (first, bound
 func releaseRoleThroughTheStore(t *testing.T, st *Store, issue string, role claim.Role) (first, boundary, last int64) {
 	t.Helper()
 	ctx := context.Background()
-	marked, err := st.ReleaseIdleIssue(ctx, "legion", issue, func(pods.IdleView) (IdleReleaseMark, error) {
+	marked, err := st.ReleaseIdleIssue(ctx, "legion", issue, record.OutOfWorkflowStatuses, func(pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: 1, Role: role, Rows: []IdleReleaseRow{
 			{Kind: "issue_bundle", Payload: []byte(fmt.Sprintf(`{"tree":%q,"generation":1,"treeGeneration":1,"role":%q}`, issue, role))},
 			{Kind: "supervise", Payload: []byte(fmt.Sprintf(`{"op":"release","tree":%q,"role":%q,"generation":1}`, issue, role)), Boundary: true},
@@ -489,7 +489,7 @@ func TestWorkThePodIsGivenAfterTheMarkCancelsTheReleaseAtItsBoundary(t *testing.
 				}
 			}
 
-			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 			if err != nil {
 				t.Fatalf("IssueReleaseStop: %v", err)
 			}
@@ -553,7 +553,7 @@ func TestATurnBetweenTheMarkAndAStopCancelsTheRelease(t *testing.T) {
 
 			// The turn is over by the stop: the claim is idle again, as it was at the mark.
 			turnAt(turned.Add(tc.later))
-			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 			if err != nil {
 				t.Fatalf("IssueReleaseStop: %v", err)
 			}
@@ -633,7 +633,7 @@ func TestARowOfACancelledReleaseNeitherActsNorCancelsTheReleaseRunningNow(t *tes
 		values ('notice', $1, '{"kind":"todo","reason":"r"}', 0, now(), '')`, rootIssue); err != nil {
 		t.Fatal(err)
 	}
-	if decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundaryA); err != nil || decision.Act != ReleaseCancel {
+	if decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundaryA, record.OutOfWorkflowStatuses); err != nil || decision.Act != ReleaseCancel {
 		t.Fatalf("the first release's boundary = %s, %v; want it cancelled", decision.Act, err)
 	}
 	if _, err := st.CancelIssueRelease(ctx, "legion", rootIssue, resumeRow, record.OutOfWorkflow, ReleaseCancelPause{At: time.Now()}); err != nil {
@@ -649,11 +649,11 @@ func TestARowOfACancelledReleaseNeitherActsNorCancelsTheReleaseRunningNow(t *tes
 		t.Fatalf("the second release's rows are %d..%d, want them above the first's %d..%d", firstB, lastB, firstA, lastA)
 	}
 
-	if decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundaryA); err != nil || decision.Act != ReleaseOver {
+	if decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundaryA, record.OutOfWorkflowStatuses); err != nil || decision.Act != ReleaseOver {
 		t.Fatalf("the cancelled release's role stop = %s, %v; want %s", decision.Act, err, ReleaseOver)
 	}
 	stale := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: lastA}
-	if decision, err := st.IssueRelease(ctx, "legion", stale, record.OutOfWorkflow); err != nil || decision.Act != ReleaseOver {
+	if decision, err := st.IssueRelease(ctx, "legion", stale, record.OutOfWorkflowStatuses); err != nil || decision.Act != ReleaseOver {
 		t.Fatalf("the cancelled release's teardown = %s, %v; want %s", decision.Act, err, ReleaseOver)
 	}
 	var boundary int64
@@ -664,7 +664,7 @@ func TestARowOfACancelledReleaseNeitherActsNorCancelsTheReleaseRunningNow(t *tes
 		t.Fatalf("the mark names boundary %d, want the running release's %d", boundary, boundaryB)
 	}
 	// The running release's own rows still act.
-	if decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundaryB); err != nil || decision.Act != ReleaseActs {
+	if decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundaryB, record.OutOfWorkflowStatuses); err != nil || decision.Act != ReleaseActs {
 		t.Fatalf("the running release's boundary = %s, %v; want %s", decision.Act, err, ReleaseActs)
 	}
 }
@@ -1128,7 +1128,7 @@ func TestAClaimTheReleaseSuspendedThatSomethingResumedOvertakesIt(t *testing.T) 
 			}
 
 			// A later role stop of the same release, where the resumed claim is all there is to read.
-			stop, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary+1)
+			stop, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary+1, record.OutOfWorkflowStatuses)
 			if err != nil {
 				t.Fatalf("IssueReleaseStop: %v", err)
 			}
@@ -1137,7 +1137,7 @@ func TestAClaimTheReleaseSuspendedThatSomethingResumedOvertakesIt(t *testing.T) 
 			}
 
 			release := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: last}
-			teardown, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflow)
+			teardown, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflowStatuses)
 			if tc.want == ReleaseActs {
 				if err != nil || teardown.Act != ReleaseActs {
 					t.Fatalf("the teardown = %s, %v; want it to act", teardown.Act, err)
@@ -1269,7 +1269,7 @@ func TestAWakeTakenAfterTheMarkCancelsTheRelease(t *testing.T) {
 				recordRelease(t, st, at)
 			}
 
-			stop, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+			stop, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 			if err != nil {
 				t.Fatalf("IssueReleaseStop: %v", err)
 			}
@@ -1283,7 +1283,7 @@ func TestAWakeTakenAfterTheMarkCancelsTheRelease(t *testing.T) {
 				t.Fatalf("finish the release's run rows: %v", err)
 			}
 			release := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: last}
-			teardown, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflow)
+			teardown, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflowStatuses)
 			if err != nil {
 				t.Fatalf("IssueRelease: %v", err)
 			}
@@ -1323,7 +1323,7 @@ func rootClaim(t *testing.T, st *Store, role claim.Role, state supervise.ClaimSt
 func releaseTwoRolesThroughTheStore(t *testing.T, st *Store) (boundary, stop, last int64) {
 	t.Helper()
 	ctx := context.Background()
-	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(pods.IdleView) (IdleReleaseMark, error) {
+	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, record.OutOfWorkflowStatuses, func(pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: 1, Role: claim.RoleImplementer, Rows: []IdleReleaseRow{
 			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}`), Boundary: true},
@@ -1450,7 +1450,7 @@ func TestAWakeOfARoleTheReleaseRecordedCancelsNeitherAStopNorTheTeardown(t *test
 				queueStart(t, st, claim.RoleImplementer, "implementing")
 			}
 
-			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, stop)
+			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, stop, record.OutOfWorkflowStatuses)
 			if err != nil {
 				t.Fatalf("IssueReleaseStop: %v", err)
 			}
@@ -1461,7 +1461,7 @@ func TestAWakeOfARoleTheReleaseRecordedCancelsNeitherAStopNorTheTeardown(t *test
 			stoppedByTheRelease(t, st, claim.RoleArchitect, stop)
 
 			release := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: last}
-			teardown, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflow)
+			teardown, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflowStatuses)
 			if err != nil {
 				t.Fatalf("IssueRelease: %v", err)
 			}

@@ -199,7 +199,7 @@ working copy and no bookmark reaches, such as a side head, is not kept.
 
 | Phase | Worker | What it does | GitHub identity |
 | --- | --- | --- | --- |
-| `awaiting_person` | none | The root keeps its admission slot while its live architect waits for and reads a person's answer to a question on the root. | none |
+| `awaiting_person` | none | The root waits for a person's answer or design approval, reserving no admission slot but keeping its run permission. | none |
 | `awaiting_children` | none | A parent whose phases started waits here while Dispatch shows an open child under it. It holds no admission slot, Dispatch shows it `in_progress`, and no role of it works. It goes back to the phase it held once no child is open, a held test, review or acceptance as the first step of its plan after the implementer's (`testing` on the default steps) unless its pull request merged during the wait. | none |
 | `planning` | planner | Writes the implementation plan into the issue's `plan.md` document. | review App |
 | `implementing` | implementer | Writes the change, proves it works, pushes `legion/<KEY>` and opens the pull request. | implement App |
@@ -316,85 +316,47 @@ it.
 
 Legion works only the issues handed to it with the Dispatch label **`legion`** (in any case), so it
 can share a Dispatch project with people and other agents. A root issue is admitted when it carries
-the label, is in `todo`, and a slot is free. A slot is one issue the daemon has started, a root or a
-child, so a tree of four started issues holds four of them. The number of slots is `admission_cap`
-in the daemon's configuration, four by default; an issue that finds no free slot waits in line, and
-a labelled `todo` root takes its place in that line by its Dispatch priority and then in the
-project board's order.
+the label, is in `todo`, and the ceiling and admission signals allow a new run.
+A slot counts one permitted run with runnable work, whether a root or a child.
+The safety ceiling is `admission_cap` in the daemon's configuration, four by default.
+A labelled `todo` root waits for its first admission in Dispatch's shared delivery-rank order.
 
-A P0 issue, one Dispatch resolves to P0 (its own priority, else the priority of the nearest issue
-above it on its Dispatch parent chain that has one), needs no free slot: it starts at the next
-admission pass outside the cap, and the cap counts only the issues holding a slot that are not P0.
-Every other hold on a start still holds it. `admission_p0_bound` can limit how many P0 issues hold a
-slot at once to a whole number from 1 to 2147483647; it has no value unless the configuration gives
-one, and a person can set or clear it while the daemon runs with `legion project set-p0-bound` and
-`clear-p0-bound`. At the bound, a P0 issue waits first in the line.
+The admission cap is a safety ceiling on new runs, not on continuations.
+Every runnable run counts once, whatever its priority, including accepting, retro and merging.
+No priority level starts outside the ceiling or under a separate bound.
+A file that still sets the retired `admission_p0_bound` key loads with a warning naming the key and ignores its value.
+The set and clear commands, tool operations and HTTP routes for that bound no longer exist.
 
-An issue takes a slot when the daemon starts it — a root at its admission, which starts its
-architect, a child at the start of its first phase. An issue holds one of the cap's slots while it
-stands in a phase that keeps one, from the moment the daemon starts it until it is done or Dispatch
-takes it out of the workflow, except while it waits on another issue there.
-In the default steps, the phases after review are `accepting` and `merging`, and `retro` before `merging` on a run that started before the retro moved beside the merge.
-In those phases an issue keeps its slot while it has a live binding to an effective review approval.
-An approval is effective when it approves the current head and moves the issue past its review.
-The daemon records that approval with the issue's tree, generation, task, pull request and head.
-The binding is live while it belongs to the issue's current tree and generation and has not ended.
-An issue that holds no slot when that approval comes, because it gave its slot back for a wait,
-takes one at the approval, before its next start, and that slot counts against the cap, so no new
-issue starts while the count stands at or above the cap.
-A send-back of the same task after the approval starts at once on the slot the issue kept.
-An issue with no live binding holds no slot in `accepting`, `retro` or `merging`.
-Examples include a task with no review step, an owner's acceptance before review, and work already
-past review when the daemon upgrades to a release that records bindings.
-Such an issue's work sent back from there waits for a slot again, and so does a step after
-`accepting` whose phase keeps a slot.
-A new pull request, a restart or a replacement of the task, the merge that moves the issue out of
-`merging`, and a new generation of the issue end what the approval keeps; a forward merge of the
-base does not.
-So an issue holds its slot through the other waits in a phase that keeps one: on a person, and on a
-review.
-An issue with a live binding in `accepting`, `retro` or `merging` gives no slot back for a link wait.
-A parent that its open children stop moves into `awaiting_children` and gives its slot back, also
-after its approval, and comes back through the line.
-A parent that Legion holds before its retro for the issues beneath it holds no slot while the hold
-stands. When its retro starts, a parent with a live binding takes a slot again before the start
-can be claimed.
+When Legion first admits an issue, it grants a durable permit for that generation.
+It gives the run a slot while the run has runnable work.
+The permit remains until the issue is done, leaves the workflow or starts a new generation.
+Removing a started root's `legion` label does not end its run.
+A phase list alone cannot grant permission to a new generation.
 
-A wait on another issue in a phase that keeps a slot is the exception: a started issue that Dispatch shows
-blocked by an issue that is not `done`, or whose own first phase waits on an open child under
-it, holds no admission slot.
-The daemon takes its slot back and puts the issue in the waiting line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
-When the daemon sees the wait end, the issue can take a free slot again.
-It waits behind earlier bands and ahead of the new starts in its own band.
+A run waiting on an unresolved prerequisite, an open child or a person gives back its slot and reserves no capacity.
+This includes the root design's wait for approval and a parent held before its retro.
+Its permit survives the wait.
+In accepting, retro and merging a `blocked_by` link is not a wait: that work remains runnable and counts once.
+An approval binding no longer decides whether a run holds capacity.
+
+When a permitted run becomes runnable again, it takes its row back in the same admission transaction.
+It does not wait for a free slot, admission signals or a readable delivery-rank decision.
+The count can therefore exceed `admission_cap`; the daemon neither evicts nor suspends existing work to lower it.
+New runs wait until every runnable continuation has its row, the count is below the ceiling and the admission signals allow a start.
+Dispatch's shared delivery-rank decision orders those new runs.
+An unread decision starts no new run; there is no daemon-local or priority fallback.
+
 The daemon sees a blocker in the same project close as a live event.
-It sees a blocker in another project close only at its periodic turn's re-read:
-the first turn comes about a minute after the daemon starts,
-then one every `controller_wake_interval_seconds`, an hour by default.
-Three started issues keep their slot although a wait
-names them: a root in `awaiting_person`; a root at `admitted` whose design gate has never
-opened, whose architect is writing the design; and a root that arrived from another tree
-carrying the row it held there, which the line starts whatever its links say.
-Such a wait is a wait by design, in any project, when nothing in the issue's own tree moves it:
-a `blocked_by` link to an issue that is not `done`, in another project or in this one, run by a
-Legion tree or by none, or an open child the daemon has released into the tree and runs.
-A wait on an open child the architect filed and has not released is not one, because releasing
-that child is the tree's own work.
-A parent whose phases started and that an open child holds is different: its phase stops, and it
-waits in `awaiting_children` with no slot and in no line until no child under it is open, as
-"The children do the work first" above says.
+It sees a blocker in another project close at its periodic turn's re-read: first about a minute after boot, then every `controller_wake_interval_seconds`, an hour by default.
+A parent whose open children stop its work waits in `awaiting_children`, as "The children do the work first" above describes.
 
-An issue holding a slot starts its next phase whatever the cap says.
-A start into `accepting`, `retro` or `merging` for an issue without a live binding need not wait for a slot.
-An issue that holds no slot and is owed a start into a phase that requires one waits in line while the
-project stands at the cap. That includes a newly released child or an issue entering a slot-holding
-phase after an acceptance that held no slot.
 A slot stops
 nothing either way: every worker of a waiting issue stays live in the issue's pod and answers
 questions until the issue closes, and giving a slot back for a wait stops nothing either — no
 claim is suspended, no session ends, no phase moves, and no Dispatch status is written.
-The worker at work goes on, but every start of a phase worker of the issue into a phase that keeps
-a slot, its next phase's or a restart of its current one, waits until the issue holds a slot again;
-a start of `retro` or `merging` for an issue without a live binding does not wait for a slot.
+The worker at work goes on.
+A queued phase start that needs the issue's row waits while the actual wait remains, then the run's permit restores that row before the start is claimable.
+Review bindings grant no exception to this rule.
 `legion state` names such an issue under `admission.waiting` and under `admission.blocked` and
 never under `admission.active`, which is how you tell it from an issue a person parked, which is
 in none of the three.
@@ -406,12 +368,10 @@ An unfinished start prerequisite can inherit a higher band from the rank of an i
 Under board rank alone, the line has one band.
 Within each band, the issues whose work came back stand first, oldest first.
 Dispatch orders the new starts in that band by delivery rank, not by the board rank of their tree roots.
-If the decision is not current, the daemon lists the waiting issues but starts none of them from the line.
-The one exception is a Dispatch that serves no delivery-rank route, a release before the reader release: the daemon then starts the line in the order it used before that release.
-That order puts priority first: the priority Dispatch resolves, else the issue's own, else its tree root's, then no priority.
-Within each priority, the issues whose work came back stand first, oldest first, then the new starts by the board rank of their tree root and then their own.
-The daemon goes on asking Dispatch for a decision, and once Dispatch serves the route, its decision orders the line again.
-A P0 start needs no free regular slot.
+If the decision is not current, the daemon lists the waiting issues but starts no new run.
+This includes a Dispatch release with no delivery-rank route.
+The legacy line order remains available for display only while the daemon asks for a current decision.
+Permitted continuations resume without a rank decision.
 Delivery rank takes no slot back from work that runs.
 The daemon passes over an issue while it waits on another issue.
 An issue that already holds its slot needs no free slot.
@@ -435,10 +395,10 @@ Every issue that is not working now carries
 also stands in `admission.waiting` or `admission.blocked`, a stranded claim names it, or its next
 change's start waits for the head of the merge that change starts from, the newest merge of the run in the issue's own repository: an
 answered root reads `waiting`, a next change whose record names no merged head reads `waiting`
-until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root whose ask a person has
-not answered yet, which `waitingOn` answers for, read nothing. Neither does an issue the record
-does not hold in the workflow. So the daemon says why an issue stands where it does, and nobody has to
-work it out from the order.
+until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or its start at the branch has run.
+An unanswered person or design wait remains in `admission.trees` and `admission.held`, with `why.state: unlisted` and its `waitingOn` detail.
+An issue at work whose worker runs, one `held`, or one outside the workflow carries no `why`.
+The daemon says why each other issue stands where it does, without relying on list order.
 
 An issue gets the label in one of three ways:
 
@@ -456,31 +416,29 @@ root is admitted. An issue under a parent of another project is the top of a tre
 runs only with its own `legion` label, in its own project. Taking the label
 off a waiting root takes it out of line; taking it off a running tree does not stop the tree.
 
-A root whose architect asked you a question and now waits only on your answer keeps its slot while
-it waits: once nothing else of its tree runs and the architect has taken the task it was last
-given, the root moves to `awaiting_person`, holding the row it took at its admission, so the
-project admits its next root only as a slot frees elsewhere. Its architect keeps its pod, reading
-your comments and replies as they arrive.
-Its tree stays live for its children, and `waitingOn` in `legion state` names the question and when the
-wait began. Your act on any ask of the root answers it, whichever ask the wait names: your answer,
-resolution, or reply that hands an open ask back to the agent; so does your approval or changes
-request of the root's spec, and so does the spec's design gate standing open. The wait also ends
-when nothing is asked of you any more: Dispatch retracts the question because its ask block
-left the spec, a session closes it, or a session hands it back to the agent's turn. The answered
-root goes into the waiting line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
-When the daemon promotes the root, it gives the same architect session a task that says what answered it and what is still with you.
-The root needs no further slot, even when the cap is full or the design gate is closed. Until the
-pass that reads your answer resumes it, the root stands in the admission line as well, where
-`waitingLine` on the issue gives its place and the line's length, `kind` `answered`, `holdsSlot` true, and a `reason` describing its wait.
-The daemon sends
-its architect nothing about that wait and resumes the root by itself on that pass,
-so neither the place nor the wait is anything for you to act on. An
-agent's answer or resolution of another ask answers nothing, and an act of yours from before the
-wait began is one the architect already read. Taking the label off, or a person or an outside session
-claiming the root on Dispatch, takes it out of the workflow instead: Legion never resumes work
-another owner took. A root whose architect requested approval of its spec and registered that version waits the same way, on the design gate, until the person reviews the spec or a newer version hands the request back to the architect. A root's
-wait on you is no reason for the controller to label or admit anything: a root you
-handed to Legion takes its place through the waiting line.
+A root whose architect waits on your answer keeps its run permission and gives back its admission row.
+It counts zero while it waits, so other runnable work can use that capacity.
+Its tree stays live for its children.
+`waitingOn` in `legion state` names the question and when the wait began.
+The architect can still receive your comments and replies.
+
+Your act on any ask of the root answers the wait, whichever ask it names.
+This includes your answer, resolution, or reply that returns an open ask to the agent.
+Your approval or changes request on the root's spec also answers it, as does an open design gate.
+The wait also ends when Dispatch retracts the question, a session closes it, or a session returns it to the agent.
+
+The daemon restores the permitted root's row and queues its resume in the pass that reads the answer.
+That return needs no free slot or rank decision, even when the count exceeds the ceiling or the design gate remains closed.
+The same architect session receives what answered the wait and what still needs your decision.
+Neither an admission place nor a capacity wait needs your action.
+
+An agent's answer or resolution of another ask answers nothing.
+Your act before the wait began is one the architect already read.
+Removing the label from a started tree does not end its run permission.
+A person or outside session that claims the root takes its work from Legion, which does not resume work another owner took.
+A root whose architect requests spec approval and registers that version waits the same way.
+A review or a newer version that returns the request to the architect ends that design wait.
+Waiting on you gives the controller no reason to label or admit another issue.
 
 A parked root waits on nobody. When you approve its spec, the daemon sets it to `todo` itself,
 whoever parked it, when the root keeps its `legion` label and has no parent or a parent of another

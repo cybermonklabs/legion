@@ -80,8 +80,9 @@ const PassMovedSlotsLine = "admission: a pass moved slots"
 // releaseReason is the path of releaseSlots that took issue's slot back, by the term of
 // record.LineFacts.NeedsSlot it failed: its tree's root lingers after its close; its tree no
 // longer runs, or the issue has left the workflow; or the issue stands where the pass's rule
-// keeps no slot (record.StandsAt) — in awaiting_children, a started parent that waits on its open
-// children (childrenWaits moves it there before the release), and anywhere else past its review.
+// keeps no slot (record.StandsAt) — a started parent that waits on its open children, in
+// awaiting_children (childrenWaits moves it there before the release) or held before its retro;
+// a run that waits on a person (awaiting_person); and anywhere else past its merge.
 // root is the record of its tree's root, and running whether that tree is live.
 func releaseReason(issue, root record.Issue, running bool) record.SlotTakenReason {
 	switch {
@@ -89,8 +90,10 @@ func releaseReason(issue, root record.Issue, running bool) record.SlotTakenReaso
 		return record.TakenTreeLingers
 	case !running || !record.InWorkflow(issue):
 		return record.TakenOutOfWork
-	case record.StandsAt(issue) == phase.AwaitingChildren:
+	case record.StandsAt(issue) == phase.AwaitingChildren || record.HeldForChildren(issue):
 		return record.TakenChildrenWait
+	case record.StandsAt(issue) == phase.AwaitingPerson:
+		return record.TakenPersonWait
 	}
 	return record.TakenPastReview
 }

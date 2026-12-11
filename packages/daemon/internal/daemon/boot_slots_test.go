@@ -127,6 +127,11 @@ func TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas(t *testing
 	}
 	root, child := bootProject+"-1", bootProject+"-2"
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		// The child owes first admission after upgrade, rather than being a legacy run the
+		// first boot should backfill.
+		if _, _, err := records.CutOverRunPermits(ctx, tx, bootProject, time.Now().UTC()); err != nil {
+			return err
+		}
 		if err := records.PutIssue(ctx, tx, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
 			return err
 		}
@@ -287,14 +292,11 @@ func applyMigrationsByHand(t *testing.T, st *store.Store, set []migrations.Migra
 //
 // What it must not grant is as much of the rule as what it must: an issue of a tree that
 // lingers has left the workflow and is started by nothing but its re-admission. The root that
-// waits in accepting while its children work, and the two in merging, are each granted a row,
-// because that is the rule the migration was written for — a merger merges the pull request
-// itself, so its phase is work — and the boot's own first pass takes those three rows back: an
-// issue holds a row while it stands in a phase that keeps one, except while it waits on another
-// issue (blockers.waitsOf), and accepting, retro and merging keep none (record.KeepsSlot). The
-// cap then does the draining: the surplus is above it, so the root that never ran takes nothing
-// while the count stands at or above the cap, and takes a row at the first pass where the count
-// is under it.
+// waits in accepting while its children work, and the two in merging, are runnable legacy work:
+// the migration grants each a row, and the boot's first pass keeps those rows, since accepting,
+// retro and merging count once under MainRule. The cap then does the draining: the surplus is
+// above it, so the root that never ran takes nothing while the count stands at or above the cap,
+// and takes a row at the first pass where the count is under it.
 func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -351,9 +353,8 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 		t.Fatalf("migrate the pre-release store onto the release: %v", err)
 	}
 	granted := slotHolders(t, pool)
-	// The migration was written for the rule where merging held a slot — the merger merges the
-	// pull request itself, so its phase is work — so it grants the two issues standing in it a
-	// slot like the rest. The boot's first pass below takes those rows back (record.KeepsSlot).
+	// The migration grants every runnable issue of a live tree a row, merging and accepting
+	// included; the boot's first pass below keeps those rows.
 	if want := []string{spec, running, building, testing, heldReady, merging, lingering}; !reflect.DeepEqual(granted, want) {
 		t.Fatalf("the slots the migration left = %v, want %v: every issue of a live tree at work, and the roots that already held one",
 			granted, want)
@@ -364,8 +365,8 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	handlers := bootHandlers(t, records, 2)
 	applyFact(t, pool, "daemon", "boot-1", intake.DaemonBooted{Boot: 1}, handlers...)
 	working := slotHolders(t, pool)
-	if want := []string{spec, building, testing}; !reflect.DeepEqual(working, want) {
-		t.Fatalf("the slots after the first boot = %v, want %v: the spec's root and the two children at work, above the cap of 2, with the root in accepting and the two in merging holding none",
+	if want := []string{spec, running, building, testing, heldReady, merging}; !reflect.DeepEqual(working, want) {
+		t.Fatalf("the slots after the first boot = %v, want %v: every runnable legacy issue remains counted, including acceptance and merges",
 			working, want)
 	}
 	if len(working) <= 2 {
@@ -376,20 +377,21 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	}
 
 	// The count falls as each issue finishes, and nothing new starts while it stands at the cap:
-	// the loop admits while the holders are under the cap, never at it. The two unbound issues
-	// in merging finish first. Neither frees a row because the first pass already took back
-	// the rows the migration gave them.
+	// the loop admits while the holders are under the cap, never at it. Every child finishes
+	// before its root, whose close would otherwise end the whole tree's run and release a row
+	// still in use. The root in accepting remains runnable work beside the spec.
 	finish(t, pool, records, heldReady)
 	finish(t, pool, records, merging)
 	finish(t, pool, records, building)
+	finish(t, pool, records, testing)
 	tick(t, pool, handlers, "tick-at-the-cap")
-	if holders := slotHolders(t, pool); !reflect.DeepEqual(holders, []string{spec, testing}) {
+	if holders := slotHolders(t, pool); !reflect.DeepEqual(holders, []string{spec, running}) {
 		t.Fatalf("the slots at the cap = %v, want the two still at work and nothing new started", holders)
 	}
 
-	// The last child at work finishes, the count falls under the cap, and the root that never
-	// ran takes the row it freed.
-	finish(t, pool, records, testing)
+	// The accepting root finishes after its last child, the count falls under the cap, and the
+	// root that never ran takes the row it freed.
+	finish(t, pool, records, running)
 	tick(t, pool, handlers, "tick-under-the-cap")
 	if holders := slotHolders(t, pool); !reflect.DeepEqual(holders, []string{spec, queued}) {
 		t.Fatalf("the slots under the cap = %v, want the root that never ran admitted into the row the drain freed", holders)
@@ -432,9 +434,8 @@ func finish(t *testing.T, pool *store.Pool, records record.Store, key string) {
 		if err != nil {
 			return err
 		}
-		// Its work is over, which on this release is the phase the merge leaves: merging is the
-		// merger's own phase, which holds no slot (record.SlotRule.PhaseKeepsSlot), and the merge's
-		// close is what ends the issue.
+		// Its work is over: the close leaves the workflow, and the next pass releases any row
+		// its runnable phase still held, merging included.
 		issue.Phase, issue.Status, issue.DispatchStatus = phase.Done, "done", "done"
 		return records.PutIssue(ctx, tx, *issue)
 	}); err != nil {

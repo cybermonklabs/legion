@@ -72,7 +72,6 @@ go_test(
         "//:reads_daemon_textcheck",  # keep
         "//docs/site:src/content/docs/legion/concepts.md",  # keep
         "//docs/site:src/content/docs/legion/running-legion.md",  # keep
-        "//docs/site:src/content/docs/legion/simulator.md",  # keep
         "//docs/site:src/content/docs/legion/troubleshooting.md",  # keep
         "//docs/site:src/content/docs/legion/using-legion.md",  # keep
         "//packages/claude-envoy:.changes/unreleased/pr2989-Changed-20261108-074111.yaml",  # keep
@@ -87,10 +86,7 @@ go_test(
         "//packages/daemon/internal/launcher:testpg_disk_doc_extract.txt",  # keep
         "//packages/daemon/internal/runtime/sandbox:eviction_doc_extract.txt",  # keep
         "//packages/daemon/internal/runtime/sandbox:reclaim_doc_extract.txt",  # keep
-        "//packages/daemon/internal/sim:simulator_page_extract.txt",  # keep
-        "//packages/daemon/internal/workflow:waiting_line_words_extract.txt",  # keep
         "//packages/pi-legion:.changes/unreleased/pr2989-Changed-20261108-074108.yaml",  # keep
-        "//packages/pi-legion:AGENTS.md",  # keep
     ],
     embed = [":textcheck"],
     deps = [

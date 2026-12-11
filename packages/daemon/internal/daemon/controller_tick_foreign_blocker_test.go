@@ -39,6 +39,10 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 	t.Parallel()
 	t.Run("above the fan-out, beside the one project listing", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
+		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			_, _, err := records.CutOverRunPermits(ctx, tx, "CAPTURE", time.Now().UTC())
+			return err
+		})
 		client := &tickDispatch{issues: map[string]dispatch.Issue{
 			foreignBlocker: {Key: foreignBlocker, Project: foreignProject, Status: "in_progress", LastSeq: 5},
 		}}
@@ -78,14 +82,18 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
 
 		// The foreign issue closes. Its close reaches this daemon on the next turn and nowhere
-		// else: that pass sees the issue start to wait for a slot, which the decision read while
-		// it waited on the blocker does not cover, and the issue takes a slot on the read after it.
+		// else. That pass ends the permitted run's wait, so the run takes its row back at once,
+		// without a rank answer, and the decision read while it waited no longer covers the line.
+		// No new run may take a row under that stale decision.
 		client.serve(dispatch.Issue{Key: foreignBlocker, Project: foreignProject, Status: "done", LastSeq: 6})
 
 		w.applyControllerTick(context.Background(), time.Now().Add(time.Second))
 
-		if unread := tickRankUnread(t, pool); unread != record.RankReasonWaitingChanged {
-			t.Fatalf("the closing turn's rank state is unread %q, want %q: it saw the foreign blocker done", unread, record.RankReasonWaitingChanged)
+		if unread := tickRankUnread(t, pool); unread == "" {
+			t.Fatal("the closing turn left the decision read while the issue waited current, want it stale: it saw the foreign blocker done")
+		}
+		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"CAPTURE-50"}) {
+			t.Fatalf("slots under the stale decision = %v, want only the permitted run whose wait ended", slotted)
 		}
 		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
 		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"CAPTURE-50"}) {

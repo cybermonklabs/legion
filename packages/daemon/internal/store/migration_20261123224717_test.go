@@ -40,7 +40,6 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	migrateThrough(t, store, membersOwedVersion-1)
 	// The issues are written as the release before writes them, naming each column it writes: this
 	// release's PutIssue names columns, and reads tables, that migrations above this one add.
-	records := record.NewStore()
 	root := func(key, status string, generation uint64, at phase.Phase, linger *time.Time) record.Issue {
 		return record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: at, Generation: generation, Status: status,
 			DispatchStatus: status, Rank: "A", HandedOver: true, LingerUntil: linger, Repo: "acme/widgets", DefaultBranch: "main",
@@ -65,11 +64,13 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	}
 	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range seed {
-			if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, parent, phase, generation, status, dispatch_status,
-				rank, handed_over, linger_until, last_dispatch_seq, repo, default_branch, github_repo)
-				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 0, $13, $14, $15)`,
-				issue.Key, issue.Tree, issue.Project, issue.Title, issue.Parent, string(issue.Phase), int64(issue.Generation), issue.Status,
-				issue.DispatchStatus, issue.Rank, issue.HandedOver, issue.LingerUntil, issue.Repo, issue.DefaultBranch, issue.GitHubRepo); err != nil {
+			if _, err := tx.Exec(ctx, `insert into issues
+				(key, tree, project, title, parent, phase, generation, status, dispatch_status, rank,
+				 handed_over, linger_until, repo, default_branch, github_repo, last_dispatch_seq)
+				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+				issue.Key, issue.Tree, issue.Project, issue.Title, issue.Parent, string(issue.Phase), int64(issue.Generation),
+				issue.Status, issue.DispatchStatus, issue.Rank, issue.HandedOver, issue.LingerUntil,
+				issue.Repo, issue.DefaultBranch, issue.GitHubRepo, issue.LastDispatchSeq); err != nil {
 				return err
 			}
 		}
@@ -81,12 +82,9 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 		if _, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", "LEGION-4", treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}
-		for _, key := range []string{"LEGION-2", "LEGION-6"} {
-			slots, err := records.Slots(ctx, tx)
-			if err != nil {
-				return err
-			}
-			if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: len(slots), AdmittedAt: lingers}); err != nil {
+		for index, key := range []string{"LEGION-2", "LEGION-6"} {
+			if _, err := tx.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, $2, $3)`,
+				key, index, lingers); err != nil {
 				return err
 			}
 		}

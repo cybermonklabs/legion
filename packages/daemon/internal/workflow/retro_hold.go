@@ -321,11 +321,6 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if err := e.readRunning(ctx, tx, &s.issue); err != nil {
 		return false, err
 	}
-	if binding := s.issue.LiveSlotBinding(); binding != nil && binding.Task == w.Task && e.cfg.SlotRule.KeepsSlotAt(s.issue, into) {
-		if err := e.oweSlot(ctx, tx, &s.issue, *binding); err != nil {
-			return false, err
-		}
-	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return false, err
 	}

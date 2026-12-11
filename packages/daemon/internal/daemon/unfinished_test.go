@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	workershim "github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -297,8 +298,13 @@ func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, err
 	t.Helper()
 	var last error
 	var acked *shim
+	// Every caller passes the canonical stream address captured by the runtime factory.
+	network, socket, err := workershim.ParseAddress(address)
+	if err != nil {
+		return nil, err
+	}
 	if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
-		conn, err := net.Dial("unix", strings.TrimPrefix(address, "unix://"))
+		conn, err := net.Dial(network, socket)
 		if err != nil {
 			last = err
 			return false
