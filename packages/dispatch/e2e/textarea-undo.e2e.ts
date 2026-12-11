@@ -11,7 +11,6 @@
  *  came by the page's clock, and plays again until each key of the run came within 500 ms of the
  *  one before, failing when no play of a bounded few does. Each row writes out the text and caret
  *  after each step and each undo. */
-import type { Message } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
 import { CLEARANCE_PROPERTY, MARK_ATTRIBUTE } from "../web/src/hooks/useFootInset";
 import {
@@ -19,13 +18,13 @@ import {
   agentRow,
   listedSession,
   openAgents,
+  seedUnreadReply,
   setLiveSessions,
   setSessionLive,
   toggleAgentGroup,
 } from "./agents";
 import {
   answerAsk,
-  createAgentMessage,
   createAsk,
   createComment,
   createIssue,
@@ -36,7 +35,6 @@ import {
   patchIssue,
   publishAgentStreamFrame,
   putAgentState,
-  replyToMessageDelivery,
   requestApproval,
 } from "./api";
 import { selectWords, startAskBack } from "./ask-card";
@@ -2271,19 +2269,6 @@ async function expectUnread(threads: readonly string[], issue?: string): Promise
     .toBe(true);
 }
 
-/** One unread reply of the session `sessionID` to the reader, which keeps a row for a session that
- *  has since left the registry, as `seedUnreadReply` seeds it. Answers the reply's time, which a
- *  read of it names (`putAgentState`'s `read_through`). */
-async function seedReadableReply(sessionID: string, body = "Done and gone."): Promise<string> {
-  const asked = await createAgentMessage(sessionID, { body: "How far along?", delivery: "aside" });
-  const reply = (await replyToMessageDelivery(
-    asked.id,
-    { attempt: 1, body },
-    { id: sessionID, kind: "session" }
-  )) as Message;
-  return reply.created_at;
-}
-
 /** What a read row's read takes out of view, and how. */
 interface ReadScene {
   /** The box the keys go to. */
@@ -2437,7 +2422,7 @@ const REPLIER = "01a03326-0c07-7000-8000-000000000012";
 async function endedAgentReply(page: Page): Promise<ReadScene> {
   const holder = listedSession(HOLDER, "Holder");
   await setLiveSessions([holder, listedSession(LEAVER, "Leaver")]);
-  const readThrough = await seedReadableReply(LEAVER);
+  const readThrough = await seedUnreadReply(LEAVER);
   await setSessionLive(LEAVER, false);
   await openAgents(page);
   const target = page
@@ -2595,7 +2580,7 @@ async function seedNeedsYouMove(): Promise<string> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Ledger rollout" });
   await createAsk(issue.key, { question: "Which build ships first?" }, asSession(keeper));
-  const readThrough = await seedReadableReply(REPLIER, "Halfway through the ledger.");
+  const readThrough = await seedUnreadReply(REPLIER, "Halfway through the ledger.");
   await Promise.all(
     workers.map((worker) =>
       createComment(issue.key, { body: `${worker.title} checking in.` }, asSession(worker))
