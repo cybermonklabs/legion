@@ -44,8 +44,7 @@ const (
 	// loadListenerOldMsg is the idle release's refusal for an old listener report (wake.go's
 	// listenerLive).
 	loadListenerOldMsg = "idle release: the Envoy listener's newest report is too old to release a pod on; a released pod would not be woken by a role or agent message"
-	// loadStageMsg is the #7901 stage sample's line on the base arm (main still writes it; the
-	// head removed it and writes none), read so every RESULT names the base's median handler at X.
+	// The base arm's stage sample calibrates handler cost at X; the head supplies no such sample.
 	loadStageMsg = "intake: fact stage timing"
 	// loadRefreshMsg is the line of each timed read of the live records, which only a tree with
 	// temporary instrumentation writes (a base through LOAD_BASE_PATCH); a head without it writes
@@ -274,8 +273,6 @@ func (l loadLine) refresh() (loadRefresh, error) {
 	return r, err
 }
 
-// loadStage is one sampled fact line from the base arm's #7901 stage sample (loadStageMsg): its
-// consumer, fact, outcome and stage durations.
 type loadStage struct {
 	At       time.Time
 	Consumer string

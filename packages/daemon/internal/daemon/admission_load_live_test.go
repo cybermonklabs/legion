@@ -90,9 +90,7 @@ type loadRun struct {
 	SchemaVersion   []int64           `json:"schemaVersions"`
 	LiveReads       loadStatementSum  `json:"liveReads"`
 	RefreshLines    int               `json:"refreshLines"`
-	// StageFacts and MedianHandler are the applied Dispatch issue stage lines of the check's load
-	// window (the base arm's #7901 stage sample; 0 on the head, which removed it) and their median
-	// handler stage in seconds.
+	// These measurements come only from the base arm's retained stage sample.
 	StageFacts    int     `json:"stageFacts"`
 	MedianHandler float64 `json:"medianHandlerSeconds"`
 	// BootFree is the free slots the state route showed at the first boot's settle, which the

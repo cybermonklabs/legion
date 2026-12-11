@@ -13,7 +13,7 @@ import (
 // judgement. Like CatchUpHeldAt, it is no due moment: no clock of this daemon reaches it, so an
 // outbox lane cannot publish the wake before admission judges it. The payload remains a normal
 // ControllerNotice of kind TodoNotice; created_at keeps the first event's time. Admission either
-// makes that row due with Store.ExpediteOutbox or consumes it with Store.DropOutboxRows, in the
+// makes that row due with Store.ExpediteOutbox or consumes it with Store.DropOutboxRow, in the
 // paying pass's transaction. A restart therefore needs no in-memory wake to recover.
 var TodoHeldAt = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 
