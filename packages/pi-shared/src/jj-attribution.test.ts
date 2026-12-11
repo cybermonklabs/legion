@@ -1040,8 +1040,8 @@ describe("userConfigChain", () => {
       };
       void call().then(end, end);
       await turnsUntil(
-        () => done || Date.now() - began >= capMs,
         "the call to settle, or the fake clock to reach its cap",
+        () => done || Date.now() - began >= capMs,
         { each: () => jest.advanceTimersByTime(1) }
       );
       return Date.now() - began;

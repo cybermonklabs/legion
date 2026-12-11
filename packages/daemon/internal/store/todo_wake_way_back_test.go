@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const todoWakeWayBackExtract = "todo_wake_way_back_extract.txt"
+const todoWakeWayBackSQL = "todo_wake_way_back.sql"
 
 // With the project's daemon stopped, the way back releases only that project's held controller
 // todo notices. It keeps each event's issue, payload and original due time; other projects,
@@ -62,7 +62,7 @@ func TestTheTodoWakeWayBackReleasesOnlyItsProjectsHeldTodosAtTheirOriginalDue(t 
 		unchanged[i] = read(row)
 	}
 	first, second = read(first), read(second)
-	statement := wayBackExtractFor(t, todoWakeWayBackExtract, "LEGION")
+	statement := procedureSQL(t, todoWakeWayBackSQL, "LEGION")
 	for run, wantChanges := range []int64{2, 0} {
 		tag, err := st.Pool().Exec(ctx, statement, pgx.QueryExecModeSimpleProtocol)
 		if err != nil {

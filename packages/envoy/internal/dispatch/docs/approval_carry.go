@@ -721,18 +721,9 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 // transaction whose writes are queued runs it in its read phase, and that parse and render hold
 // no transaction id.
 func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string) (bool, error) {
-	var stored *string
-	var stamp *int
-	err := tx.QueryRow(ctx, `
-		select case when octet_length(markdown) = $3 or renderer_version is distinct from $4 then markdown end, renderer_version
-		from artifact_versions
-		where artifact_id = $1 and number = $2 and markdown is not null
-	`, artifactID, earlier, len(markdown), pmdoc.RendererVersion).Scan(&stored, &stamp)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
+	stored, stamp, err := readVersionText(ctx, tx, artifactID, earlier, &markdown)
 	if err != nil {
-		return false, fmt.Errorf("read document version %d: %w", earlier, err)
+		return false, err
 	}
 	return stored != nil && holdsRendering(*stored, stamp, markdown), nil
 }

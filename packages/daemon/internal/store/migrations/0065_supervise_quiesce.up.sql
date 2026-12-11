@@ -7,4 +7,6 @@
 -- lane would stall on a row no retry can finish. This strips the key from every row still queued,
 -- which leaves each row the start it already was; one written without it is untouched, as 0051 did
 -- for an earlier field.
+--
+-- It carries no way back.
 update outbox set payload = payload - 'quiesce' where kind = 'supervise' and payload ? 'quiesce';
