@@ -502,8 +502,11 @@ for (const [before, at, after, caret, items] of [
 // the delimiter, as the editor writes it, and an escaped one, a pair, needs none. One right
 // before the line's end is a hard break, whose line break the new marker line's takes the place
 // of: it goes, where the editor's new item starts with the break, which GFM reads as no words,
-// and where it is the mark's only word before the caret, the new item takes the whole mark. `|`
-// marks the caret, before the key and after it.
+// with the whitespace before it, which strong, emphasis and strikethrough cannot close after and
+// a link's words end without, as in the editor, and where it is the mark's only word before the
+// caret, the new item takes the whole mark; a backslash of the words that ends what is left gets
+// its second one. A backslash that ends a bare web address is the address's, which the closing
+// delimiter ends, and stays one. `|` marks the caret, before the key and after it.
 for (const [before, after, runs] of [
   [
     "- [Bold\\ |\n](https://x.y)",
@@ -582,6 +585,98 @@ for (const [before, after, runs] of [
     "- [Bold\\\\](https://x.y)\n- |",
     [
       [null, [["Bold\\", "link https://x.y"]]],
+      [null, []],
+    ],
+  ],
+  [
+    "- **Bold \\|\nmore**",
+    "- **Bold**\n- |\n  **more**",
+    [
+      [null, [["Bold", "strong"]]],
+      [null, [["more", "strong"]]],
+    ],
+  ],
+  [
+    "- ~~Bold\u00a0\\|\nmore~~",
+    "- ~~Bold~~\n- |\n  ~~more~~",
+    [
+      [null, [["Bold", "delete"]]],
+      [null, [["more", "delete"]]],
+    ],
+  ],
+  [
+    "- [Bold \\|\nmore](https://x.y)",
+    "- [Bold](https://x.y)\n- |\n  [more](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [["more", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- **see https://x.y\\|\nmore**",
+    "- **see https://x.y\\**\n- |\n  **more**",
+    [
+      [
+        null,
+        [
+          ["see ", "strong"],
+          ["https://x.y\\", "link https://x.y\\+strong"],
+        ],
+      ],
+      [null, [["more", "strong"]]],
+    ],
+  ],
+  [
+    "- **see https://x.y\\| more**",
+    "- **see https://x.y\\**\n- | **more**",
+    [
+      [
+        null,
+        [
+          ["see ", "strong"],
+          ["https://x.y\\", "link https://x.y\\+strong"],
+        ],
+      ],
+      [null, [["more", "strong"]]],
+    ],
+  ],
+  [
+    "- **Bold\\ \\|\nmore**",
+    "- **Bold\\\\**\n- |\n  **more**",
+    [
+      [null, [["Bold\\", "strong"]]],
+      [null, [["more", "strong"]]],
+    ],
+  ],
+  [
+    "- ~~Bold\\\u00a0\\|\nmore~~",
+    "- ~~Bold\\\\~~\n- |\n  ~~more~~",
+    [
+      [null, [["Bold\\", "delete"]]],
+      [null, [["more", "delete"]]],
+    ],
+  ],
+  [
+    "- [Bold\\ \\|\nmore](https://x.y)",
+    "- [Bold\\\\](https://x.y)\n- |\n  [more](https://x.y)",
+    [
+      [null, [["Bold\\", "link https://x.y"]]],
+      [null, [["more", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [Bold\\ \\|\n](https://x.y)",
+    "- [Bold\\\\](https://x.y)\n- |",
+    [
+      [null, [["Bold\\", "link https://x.y"]]],
+      [null, []],
+    ],
+  ],
+  [
+    "- [Bold\\ \\|\n][r]\n\n[r]: https://x.y",
+    "- [Bold\\\\][r]\n- |\n\n[r]: https://x.y",
+    [
+      [null, [["Bold\\", "linkReference"]]],
       [null, []],
     ],
   ],

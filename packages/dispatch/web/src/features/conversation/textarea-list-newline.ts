@@ -5,6 +5,7 @@ import {
   contentIndent,
   followsParagraph,
   holdsWords,
+  type Inline,
   type Item,
   indentation,
   interruptsParagraph,
@@ -141,36 +142,34 @@ function wordsAfterLine(text: string, lineEnd: number, quotes: number, blanks: R
   return text.length;
 }
 
-/** Where the closing delimiters of the marks split at `cut`, the end of the innermost one's words
- *  before the caret, which start at `wordsStart`, go on the line that ends at `lineEnd`: in place
- *  of the text from `start` to `cut`, after `backslash`. An unescaped backslash that ends those
- *  words would escape the first delimiter, and GFM would read the marks' delimiters as words.
- *  Right before the line's end that backslash is a hard break, whose line break the new marker
- *  line's takes the place of: it goes, and the delimiters stand where it was, as the editor's new
- *  item starts with the break. Anywhere else it is a backslash of the words, which a second
- *  backslash keeps, as the editor writes it. */
-function closingPlace(
+/** Whether an unescaped backslash ends the words of the marks split at `cut`, the end of the
+ *  innermost one's words before the caret, which start at `wordsStart` among the inline `nodes`.
+ *  Such a backslash would escape the first closing delimiter put right after it, and GFM would
+ *  read the marks' delimiters as words: right before the line's end it is a hard break, which
+ *  goes, and anywhere else a backslash of the words, which a second backslash keeps, as the
+ *  editor writes it. A backslash that ends a bare web address belongs to the address, which a
+ *  delimiter right after it ends, so it ends no words here and stays as it is. */
+function loneBackslashEnds(
   text: string,
+  nodes: readonly Inline[],
   wordsStart: number,
-  cut: number,
-  lineEnd: number
-): { readonly backslash: string; readonly start: number } {
+  cut: number
+): boolean {
   let backslashes = 0;
   while (cut - backslashes > wordsStart && text[cut - 1 - backslashes] === "\\") backslashes++;
-  if (backslashes % 2 === 0) return { backslash: "", start: cut };
-  return cut === lineEnd ? { backslash: "", start: cut - 1 } : { backslash: "\\", start: cut };
+  return backslashes % 2 === 1 && unitEdge(text, nodes, cut - 1) === cut - 1;
 }
 
 /** The newline key at the end of a mark's words on the marker line, where the mark goes on past
- *  the line with nothing but blanks: from `from`, where its words before the caret end
- *  (`closingPlace`), to `closer`, where its closing delimiter starts. Only a link or a full
- *  reference link holds such words, which a flanking mark cannot end with. The editor's Enter
- *  there leaves the new item those blanks alone, which Markdown holds as no words, so the mark's
- *  words end at `from`, with `backslash` and its closing delimiter right after them, and the key
- *  splits after the mark, on the line it now closes on (`listNewlineEdit`): the new item starts
- *  after the mark and takes what follows it there. A browser's newline at the caret would leave a
- *  blank line inside the mark, and with it the mark's delimiters as words. Undefined where the
- *  split after the mark is the browser's own. */
+ *  the line with nothing but blanks: from `from`, where its words before the caret end, before
+ *  any hard break that goes (`listNewlineEdit`), to `closer`, where its closing delimiter starts.
+ *  Only a link or a full reference link holds such words, which a flanking mark cannot end with.
+ *  The editor's Enter there leaves the new item those blanks alone, which Markdown holds as no
+ *  words, so the mark's words end at `from`, with `backslash` and its closing delimiter right
+ *  after them, and the key splits after the mark, on the line it now closes on
+ *  (`listNewlineEdit`): the new item starts after the mark and takes what follows it there. A
+ *  browser's newline at the caret would leave a blank line inside the mark, and with it the
+ *  mark's delimiters as words. Undefined where the split after the mark is the browser's own. */
 function endWordsAt(
   text: string,
   from: number,
@@ -349,7 +348,7 @@ function otherBullet(text: string, start: number, head: ListMarker): string | un
  *  the marker stands in code.
  *  Where marks close before the caret, an unescaped backslash that ends their words gets a second
  *  one, so it escapes no closing delimiter, but one right before the line's end, a hard break,
- *  goes (`closingPlace`).
+ *  goes, with the whitespace before it (`loneBackslashEnds`).
  *  An empty item, one that holds nothing beyond its marker line, is `emptyItemEdit`'s. Undefined
  *  after item 999999999, the largest number CommonMark reads, and where the split of a mark, with
  *  more than spaces and tabs after the caret on its line, would leave the mark nothing but blanks
@@ -418,21 +417,33 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       // Strong, emphasis and strikethrough close after no Unicode whitespace, so they close before
       // what of it ends their words on the line. A link keeps it, but for the spaces and tabs
       // CommonMark drops at the line's end.
-      const before = text.slice(inner.wordsStart, place);
-      const kept = inner.flanking ? before.trimEnd() : before.replace(/[ \t]+$/, "");
-      const cut = inner.wordsStart + kept.length;
-      const closing = closingPlace(text, inner.wordsStart, cut, lineEnd);
+      const trimWords = (words: string) =>
+        inner.flanking ? words.trimEnd() : words.replace(/[ \t]+$/, "");
+      const cut = inner.wordsStart + trimWords(text.slice(inner.wordsStart, place)).length;
+      // A backslash that ends those words right before the line's end is a hard break, whose line
+      // break the new marker line's takes the place of: it goes, with the whitespace before it,
+      // which the mark's words end without, and the delimiters stand where it was, as the editor's
+      // new item starts with the break. Any other backslash that ends the words left before the
+      // delimiters is a backslash of the words (`loneBackslashEnds`).
+      const lone = loneBackslashEnds(text, nodes, inner.wordsStart, cut);
+      const hardBreak = lone && cut === lineEnd;
+      const start = hardBreak
+        ? inner.wordsStart + trimWords(text.slice(inner.wordsStart, cut - 1)).length
+        : cut;
+      const backslash = (hardBreak ? loneBackslashEnds(text, nodes, inner.wordsStart, start) : lone)
+        ? "\\"
+        : "";
       // With no words of the mark before the caret but a hard break, the editor's caret stands
       // before the mark.
-      if (closing.start === inner.wordsStart) return listNewlineEdit(text, inner.start);
+      if (start === inner.wordsStart) return listNewlineEdit(text, inner.start);
       // The mark opens again at its next words, after each line's quotes and indent, and after
       // the Unicode whitespace a flanking mark cannot open before. A link whose words after the
       // line hold nothing else ends its words at the caret (`endWordsAt`).
       const next = wordsAfterLine(text, lineEnd, found.quotes, inner.flanking ? /^\s*/ : /^\r?/);
-      if (next >= inner.wordsEnd) return endWordsAt(text, closing.start, closing.backslash, next);
+      if (next >= inner.wordsEnd) return endWordsAt(text, start, backslash, next);
       reopen = next;
-      edits.push({ end: cut, start: closing.start, text: `${closing.backslash}${closers}` });
-      closed = closing.backslash.length + closers.length - (cut - closing.start);
+      edits.push({ end: cut, start, text: `${backslash}${closers}` });
+      closed = backslash.length + closers.length - (cut - start);
     }
     // A blank marker line's own box, if any, goes on to the new item's line, after its marker.
     const { place: split, sublist } = head.empty
@@ -519,7 +530,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     // here lies on the split's line, so none holds a line break.
     let cut = place;
     // A backslash that ends the marks' words before the caret, which mid-line is one of the words
-    // and no hard break, keeps a second one before the closing delimiters (`closingPlace`).
+    // and no hard break, keeps a second one before the closing delimiters (`loneBackslashEnds`).
     let backslash = "";
     const blanks = inner?.code
       ? ""
@@ -529,7 +540,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       const before = text.slice(inner.wordsStart, place);
       cut = inner.wordsStart + before.trimEnd().length;
       if (cut === inner.wordsStart || resume === inner.wordsEnd) return undefined;
-      backslash = closingPlace(text, inner.wordsStart, cut, lineEnd).backslash;
+      if (loneBackslashEnds(text, nodes, inner.wordsStart, cut)) backslash = "\\";
     }
     const paddingEnd = /^[ \t]*/.exec(blanks)?.[0].length ?? 0;
     const widened = `${padding}${blanks.slice(0, paddingEnd)}`;
