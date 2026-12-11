@@ -102,6 +102,7 @@ daemon_dir=packages/daemon/internal/daemon
 # The driver's files, which the base's tree takes from this checkout as they are, and the
 # adapter file, the one place the two sides differ.
 driver_files=(
+  broker_boot_recovery_diagnostics_test.go
   broker_boot_recovery_live_test.go
   broker_boot_recovery_infra_live_test.go
   broker_boot_recovery_observe_live_test.go

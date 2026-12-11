@@ -272,6 +272,7 @@ go_test(
         "branch_unknown_start_test.go",
         "broken_connection_test.go",
         "broker_boot_recovery_adapter_live_test.go",
+        "broker_boot_recovery_diagnostics_test.go",
         "broker_boot_recovery_infra_live_test.go",
         "broker_boot_recovery_live_test.go",
         "broker_boot_recovery_observe_live_test.go",

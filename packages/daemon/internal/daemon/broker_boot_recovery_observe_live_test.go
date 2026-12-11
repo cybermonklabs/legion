@@ -796,10 +796,13 @@ func (r *bootRun) evaluate(end time.Time) {
 // the fixture's load held and the hop held introspections that reached their deadline.
 func (r *bootRun) stallControl() {
 	r.at(30 * time.Second)
+	r.diagnostics.setPhase("stall-active")
 	r.infra.hop.stalling(true)
 	r.at(90 * time.Second)
 	end := time.Now()
+	r.diagnostics.setPhase("load-stop")
 	r.stopLoad()
+	r.diagnostics.setPhase("evaluation")
 	r.complete = true
 	r.condition("timeline-complete", len(r.late) == 0, map[string]any{"case": r.scenario, "seconds": end.Sub(r.start).Seconds(), "late_steps": r.late})
 	r.loadCondition(end, r.start.Add(30*time.Second))
@@ -856,6 +859,7 @@ func (r *bootRun) cancelControl() {
 			t.Fatalf("setup: the hop held %d of the control's 40 retries", len(held))
 		}
 	}
+	r.diagnostics.setPhase("cancel-stop")
 	var stops sync.WaitGroup
 	for _, role := range append(append([]*bootRole(nil), queuedStops...), stopRoles...) {
 		stops.Add(1)
@@ -872,6 +876,7 @@ func (r *bootRun) cancelControl() {
 		role.mu.Unlock()
 	}
 	stops.Wait()
+	r.diagnostics.setPhase("cancel-release")
 	close(release)
 	for _, role := range r.originals[:40] {
 		r.infra.hop.fault(role.session, bootFault{})
@@ -881,7 +886,9 @@ func (r *bootRun) cancelControl() {
 		wave.Wait()
 	}
 	end := time.Now()
+	r.diagnostics.setPhase("load-stop")
 	r.stopLoad()
+	r.diagnostics.setPhase("evaluation")
 	r.complete = true
 	r.condition("timeline-complete", len(r.late) == 0, map[string]any{"case": r.scenario, "seconds": end.Sub(r.start).Seconds(), "late_steps": r.late})
 	r.loadCondition(end, r.start.Add(30*time.Second))

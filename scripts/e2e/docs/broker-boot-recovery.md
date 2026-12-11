@@ -46,7 +46,7 @@ The script builds `cipherd`, Dispatch and `dev-oidc-issuer` once from the checko
 A run whose binaries are not the ones built is a harness failure.
 
 The base's tree is a `git archive` of the merge base.
-The script copies the checkout's four driver files into it and writes the base's adapter, `scripts/e2e/lib/broker-boot-recovery-base.go.txt`, in place of the candidate's adapter, `broker_boot_recovery_adapter_live_test.go`.
+The script copies the checkout's driver files into it and writes the base's adapter, `scripts/e2e/lib/broker-boot-recovery-base.go.txt`, in place of the candidate's adapter, `broker_boot_recovery_adapter_live_test.go`.
 The candidate's adapter marks each registration a binding write or not with `supervise.BindingWrite` and sets `Binding`, `Now` and `Taken`, as `Machine.ensureRegistered` does.
 The base's adapter writes every registration in the call, as the base does.
 The adapters hold only that difference, and no candidate production code goes into the base's tree.
@@ -154,6 +154,32 @@ Each run has a directory of its own, holding:
 - `go-test.log`, the driver's output with its condition lines.
 
 - `requests.csv`, one row for each broker call as each observer saw it, offered and received, and for each client-facing Dispatch read of the load: operation, caller class, start, duration, deadline and status.
+
+- `transport-errors.jsonl`, one JSON line for each instrumented broker-path event: a caller's failed round trip (`transport`), the pass-through's 502 to Dispatch (`dispatch-proxy`), and the forwarder's failed accept, unix dial, copy or half-close, or EOF before any byte from the sidecar (`forwarder`).
+  It also records process-start failures where observed (`issuer`, `cipherd-<n>`), component exits and liveness observations, and cleanup (`issuer`, `cipherd-<n>`, `dispatch`, `sidecar`).
+  Each line names its UTC `time`, its `arm` (`base` or `candidate`), its `case`, its `phase`, its `seconds` since timeline zero once the timeline has started, its `component`, its `operation`, the `side` that failed where the observer can tell it (else `unknown`), and its `direction`.
+  `request_id` is the `id` of the call's `requests.csv` row: a caller's line carries it, and so does the pass-through's 502 line, which reads it from a holder the pass-through puts in its own request's context, never from a header.
+  The forwarder carries TLS it does not decrypt and so has no request ID: its connection records carry `sidecar`, the zero-based index of the sidecar it chose, and `connection_id`, which joins only the forwarder's own records of one forwarded connection.
+  Caller records in `requests.csv` and `transport` lines have no sidecar index.
+  Arm, case and time allow comparison with those caller records, but do not alone establish an unambiguous per-call correspondence.
+  `caller` and `process` name the fixture caller, and `context` says whether the failed request's own context was `active`, `canceled` or at its `deadline` when the failure returned.
+  A caller's or the pass-through's failure is charged to the caller, or to Dispatch, only where the error is that ended context's own error.
+  `error` holds only a class, every errno found through wrapped and joined errors, each `net.OpError`'s operation and network and each `os.SyscallError`'s call from a fixed list (anything else reads `unknown`), whether a deadline, a cancellation, a timeout or TLS is in it, and a process's exit code and signal.
+  It holds no error's text, address, URL, query, token, header or body.
+  The class is the first that holds of `deadline`, `canceled`, `timeout`, `refused`, `would-block`, `reset`, `aborted`, `broken-pipe`, `closed`, `tls`, `unexpected-eof`, `eof`, `process-exit` and `errno`, and an error that matches none stays `unknown`.
+  A unix dial's `EAGAIN` (a full listen queue) or `ECONNREFUSED` is `refused` on the sidecar's side: the sidecar refused the connection, which is neither a fixture fault nor a timeout.
+  A copy's side is the end its read or write names: a read or write on the unix socket is the sidecar's, one on the TCP connection the client's.
+  An outer `readfrom` or `writeto` wraps whichever end failed, so it names no side, and a bare `splice` error names neither end and stays `unknown`.
+  `copy-eof` is a sidecar that ended its side of the connection without sending a byte; it alone proves no overload.
+  Once the sidecar's side ends, the forwarder closes the client connection, which ends the copy toward the sidecar with this process's own `closed` error: on a connection with another line that copy is written with `side: forwarder` and `intentional: true`, never charged to the client or Dispatch, and a connection with no other line writes none for it.
+  A process `exit` line holds its exit code, and its signal where one ended it, with `cleanup_requested` where the run had signalled it; `exit-observed` is a liveness check that found a component gone, and `inspect` a liveness check whose `docker inspect` failed, which proves no exit.
+  Dispatch's `exit` line records what its existing teardown wait observed, not when the process exited; `cleanup_requested` does not prove cleanup caused that exit.
+  If Dispatch startup fails before returning, its existing fatal output is retained, but this recorder has no saved process for a structured exit line.
+  `intentional` marks the run's own close or stop.
+  `phase` is `setup` before timeline zero, `t+<offset>` from each step of the timeline or control, `stall-active`, `cancel-stop` and `cancel-release` at those controls' transitions, then `load-stop` while the run stops its load and roles, `evaluation` while it reads its conditions, and `cleanup` from the test's deferred stops on.
+  A refusal or reset supports the measured overload only beside the same sidecar's `nr_throttled` growth in that minute and no Dispatch-side, component-exit, setup or cleanup line that explains it; an unknown cause proves no overload.
+  No line changes a condition or a `requests.csv` row, and a line the evidence file no longer takes goes to `go-test.log` after `K9_TRANSPORT_ERROR_UNWRITTEN`.
+  The recorder is `broker_boot_recovery_diagnostics_test.go`, which has no build tag, so its tests also run in the daemon's ordinary tests.
 
 - `fixture.json` and `final-fixture.json`, each role's pod, session, key thumbprint, generation, source address and claim record.
 

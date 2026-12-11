@@ -35,6 +35,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -175,6 +176,7 @@ type bootRun struct {
 	infra            *bootInfrastructure
 	cpu              *bootCPUWatch
 	traffic          *bootTraffic
+	diagnostics      *bootDiagnostics
 	dispatch         *scratchDispatch
 	reader           http.RoundTripper
 	roleLog          *slog.Logger
@@ -216,6 +218,9 @@ func TestBrokerBootRecoveryLive(t *testing.T) {
 		t.Fatal("setup: BROKER_BOOT_RECOVERY_DIR names no evidence directory")
 	}
 	defer func() {
+		if r.diagnostics != nil {
+			r.diagnostics.setPhase("cleanup")
+		}
 		if !r.setup {
 			r.condition("setup", false, map[string]any{"reason": "the fixture was not prepared"})
 		}
@@ -224,7 +229,9 @@ func TestBrokerBootRecoveryLive(t *testing.T) {
 		}
 		r.traffic.save(t, filepath.Join(r.dir, "requests.csv"))
 	}()
-	r.infra = newBootInfrastructure(t, r.dir, r.traffic)
+	// Created before every component, so its file closes after their cleanups have written.
+	r.diagnostics = newBootDiagnostics(bootEvidenceFile(t, r.dir, "transport-errors.jsonl"), os.Getenv("BROKER_BOOT_RECOVERY_ARM"), r.scenario)
+	r.infra = newBootInfrastructure(t, r.dir, r.traffic, r.diagnostics)
 	r.roleLog = slog.New(slog.NewJSONHandler(bootEvidenceFile(t, r.dir, "roles.log"), nil))
 	r.startDispatch()
 	r.prepare()
@@ -236,6 +243,7 @@ func TestBrokerBootRecoveryLive(t *testing.T) {
 	r.condition("setup", true, map[string]any{"pods": pods, "sessions": bootSessions, "load_role_tokens": len(r.loadRoles),
 		"broker_processes": len(r.infra.brokers), "broker_pool_max_conns": 10, "sidecars": len(r.infra.containers)})
 	r.start = time.Now()
+	r.diagnostics.begin(r.start)
 	// The timeline takes the sidecars' end CPU read at its end; every other case, and a run that
 	// ends early, takes it with this deferred stop, before the sidecars' cleanup removes them.
 	r.cpu = r.infra.watchCPU(t, r.dir, r.start)
@@ -245,6 +253,7 @@ func TestBrokerBootRecoveryLive(t *testing.T) {
 	defer r.endRoles()
 	r.startLoad()
 	defer r.stopLoad()
+	defer r.diagnostics.setPhase("cleanup")
 	switch r.scenario {
 	case "stall":
 		r.stallControl()
@@ -253,6 +262,7 @@ func TestBrokerBootRecoveryLive(t *testing.T) {
 	default:
 		r.timeline()
 	}
+	r.diagnostics.setPhase("cleanup")
 	r.endRoles()
 	r.roleRuns.Wait()
 }
@@ -290,14 +300,41 @@ func (r *bootRun) startDispatch() {
 		t.Fatal(err)
 	}
 	front := httptest.NewServer(&httputil.ReverseProxy{
-		Rewrite:      func(p *httputil.ProxyRequest) { p.SetURL(target) },
-		Transport:    r.transport(bootTransport{caller: "dispatch", source: bootDispatchSource, limit: bootDispatchDeadline}),
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { w.WriteHeader(http.StatusBadGateway) },
+		Rewrite: func(p *httputil.ProxyRequest) {
+			p.SetURL(target)
+			p.Out = p.Out.WithContext(context.WithValue(p.Out.Context(), bootDiagnosticRequestIDKey{}, &atomic.Int64{}))
+		},
+		Transport: r.transport(bootTransport{caller: "dispatch", source: bootDispatchSource, limit: bootDispatchDeadline}),
+		ErrorHandler: func(w http.ResponseWriter, request *http.Request, err error) {
+			w.WriteHeader(http.StatusBadGateway)
+			var id int64
+			if requestID, ok := request.Context().Value(bootDiagnosticRequestIDKey{}).(*atomic.Int64); ok {
+				id = requestID.Load()
+			}
+			side := "unknown"
+			if request.Context().Err() != nil && errors.Is(err, request.Context().Err()) {
+				side = "dispatch"
+			}
+			r.diagnostics.record(bootDiagnostic{Component: "dispatch-proxy", Operation: "upstream", Side: side,
+				Direction: "dispatch-to-broker", RequestID: id, Context: bootDiagnosticContext(request.Context())}, err)
+		},
 	})
 	t.Cleanup(front.Close)
+	var command *exec.Cmd
+	t.Cleanup(func() {
+		if command != nil {
+			r.diagnostics.record(bootDiagnostic{Component: "dispatch", Operation: "exit", Side: "component",
+				Direction: "process", CleanupRequested: true, Error: bootDiagnosticProcessState(command.ProcessState)}, nil)
+		}
+	})
 	r.dispatch, _, _, _ = startBrokerDispatch(t, brokerDispatchSetup{
 		root: root, binary: r.infra.binaries["dispatch"], brokerURL: front.URL, accountTokenFile: r.infra.dispatchToken,
 		ownOrigin: true, log: bootEvidenceFile(t, r.dir, "dispatch.log"), extra: []string{"DISPATCH_TRUSTED_PROXY_RANGES=127.0.0.2/32"},
+	})
+	command = r.dispatch.command
+	t.Cleanup(func() {
+		r.diagnostics.record(bootDiagnostic{Component: "dispatch", Operation: "cleanup", Side: "harness",
+			Direction: "process", Intentional: true, CleanupRequested: true}, nil)
 	})
 	dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 2)}, Timeout: 5 * time.Second}
 	r.reader = &http.Transport{Proxy: nil, DialContext: dialer.DialContext, MaxIdleConns: 512, MaxIdleConnsPerHost: 512}
@@ -347,6 +384,7 @@ func (r *bootRun) transport(out bootTransport) http.RoundTripper {
 	out.base = &http.Transport{Proxy: nil, TLSClientConfig: r.infra.tls, DisableKeepAlives: true, ForceAttemptHTTP2: false,
 		TLSHandshakeTimeout: 30 * time.Second}
 	out.traffic = r.traffic
+	out.diagnostics = r.diagnostics
 	return out
 }
 
@@ -689,6 +727,7 @@ func (r *bootRun) at(d time.Duration) {
 	if wait := time.Until(r.start.Add(d)); wait > 0 {
 		time.Sleep(wait)
 	}
+	r.diagnostics.setPhase("t+" + d.String())
 	if late := time.Since(r.start.Add(d)); late > bootLate {
 		r.late = append(r.late, fmt.Sprintf("%s by %s", d, late.Round(time.Millisecond)))
 	}
@@ -705,6 +744,7 @@ func (r *bootRun) alive() {
 		}
 	}
 	if err := r.dispatch.command.Process.Signal(syscall.Signal(0)); err != nil {
+		r.diagnostics.record(bootDiagnostic{Component: "dispatch", Operation: "exit-observed", Side: "component", Direction: "process"}, err)
 		r.t.Fatalf("setup: Dispatch ended during the timeline: %v", err)
 	}
 	if err := r.infra.running(); err != nil {
@@ -793,9 +833,11 @@ func (r *bootRun) timeline() {
 	r.keepRuns.Wait()
 	end := time.Now()
 	r.cpu.stop()
+	r.diagnostics.setPhase("load-stop")
 	r.stopLoad()
 	r.endRoles()
 	r.roleRuns.Wait()
+	r.diagnostics.setPhase("evaluation")
 	r.complete = true
 	r.condition("timeline-complete", len(r.late) == 0,
 		map[string]any{"case": r.scenario, "seconds": end.Sub(r.start).Seconds(), "observed_from_minute": 2, "observed_to_minute": 32,
