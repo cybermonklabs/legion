@@ -131,6 +131,9 @@ for (const command of commands) {
     expect(writes[0]?.body.needs).toEqual(["DSP-2", "OTHER-3"]);
     expect(writes[0]?.body.blocked_by).toEqual(writes[0]?.body.needs);
     if (command[0] === "issue-update") expect(result.stdout).toContain("blocked by DSP-2, OTHER-3");
+    // The key is the answer's alone: the create's request names none, so the line shows the
+    // command read an answer that carries blocked_by and no needs.
+    if (command[0] === "issue") expect(result.stdout).toContain("DSP-1: A waiting issue");
   });
 }
 

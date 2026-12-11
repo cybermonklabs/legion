@@ -6,7 +6,11 @@ import (
 	"testing"
 )
 
-func TestIssueLinksShadowReadsBothDependencySpellings(t *testing.T) {
+// TestAnEventsNeedsKeyLeavesTheIssueLinksShadowToBlockedBy holds that the needs key an issue
+// event carries beside blocked_by, with the same list since the spelling bridge, does no harm to
+// the issue_links shadow: at each cut it answers the list blocked_by names, for an event with
+// blocked_by alone as for one with both keys.
+func TestAnEventsNeedsKeyLeavesTheIssueLinksShadowToBlockedBy(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	made := when(t, "2026-12-01T00:00:00Z")

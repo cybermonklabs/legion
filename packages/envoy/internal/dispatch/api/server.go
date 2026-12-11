@@ -2527,20 +2527,22 @@ func refuseUndeclaredMembers(value any, body []byte) error {
 
 // readJSONBody decodes r's body, at most limit bytes of it, into value and returns the bytes it
 // read, for the caller to judge the members value does not declare by. A body past limit is
-// tooLarge, the 413 the route answers one with. A string the body holds anywhere that carries
-// U+0000 is refused (unstorableJSON).
+// tooLarge, the 413 the route answers one with. A body that checks what it decoded
+// (validateJSONBody: an issue write's dependency list, which the decode once checked itself) is
+// checked next, and then a string the body holds anywhere that carries U+0000 is refused
+// (unstorableJSON).
 func readJSONBody(r *http.Request, value any, limit int64, tooLarge *apiError) ([]byte, error) {
 	body, err := readJSONBodyAllowingNUL(r, value, limit, tooLarge)
 	if err != nil {
 		return nil, err
 	}
-	if refusal := unstorableJSON("", body); refusal != nil {
-		return nil, refusal
-	}
 	if checked, ok := value.(interface{ validateJSONBody() error }); ok {
 		if err := checked.validateJSONBody(); err != nil {
 			return nil, err
 		}
+	}
+	if refusal := unstorableJSON("", body); refusal != nil {
+		return nil, refusal
 	}
 	return body, nil
 }
@@ -2563,6 +2565,9 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 		var maxBytes *http.MaxBytesError
 		if errors.As(err, &maxBytes) {
 			return nil, tooLarge
+		}
+		if refusal := dependencyFaultFirst(value, read.Bytes(), err); refusal != nil {
+			return nil, refusal
 		}
 		return nil, errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
 	}

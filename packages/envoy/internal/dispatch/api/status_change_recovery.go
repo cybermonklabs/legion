@@ -67,6 +67,26 @@ type statusChangeRecovery struct {
 	Issue *model.Issue `json:"issue,omitempty"`
 }
 
+// UnmarshalJSON reads a recovery point as every reader of one does (resumedStatusChange,
+// refuseStatusChangeKey, replayRecovered). An issue the point holds without needs, as a build
+// before needs wrote it, takes needs equal to its blocked_by, so an answer from the point carries
+// both members as the step's own write would answer them now.
+func (point *statusChangeRecovery) UnmarshalJSON(data []byte) error {
+	type stored statusChangeRecovery
+	if err := json.Unmarshal(data, (*stored)(point)); err != nil {
+		return err
+	}
+	if point.Issue != nil && point.Issue.Needs == nil {
+		point.Issue.Needs = point.Issue.BlockedBy
+	}
+	for _, entry := range point.Changed {
+		if entry.Issue != nil && entry.Issue.Needs == nil {
+			entry.Issue.Needs = entry.Issue.BlockedBy
+		}
+	}
+	return nil
+}
+
 // holds reports whether the point holds the entry of key's step, which counts that step as made.
 // A nil point holds none.
 func (point *statusChangeRecovery) holds(key string) bool {

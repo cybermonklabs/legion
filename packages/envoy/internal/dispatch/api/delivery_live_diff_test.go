@@ -326,20 +326,23 @@ func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 		legion.ColumnImplementing: {{
 			Key: "ACME-2", Title: "The implementer's child", Priority: new(1), ResolvedPriority: new(1),
 			Phase: legion.PhaseImplementing, PhaseSince: new(liveLegionAt.Add(-3 * time.Hour)), Slot: new(0),
-			Roles: []string{"implementer"}, BlockedBy: []string{}, SlotUse: new(legion.SlotUseWorking), Tree: "ACME-1",
+			Roles: []string{"implementer"}, BlockedBy: []string{}, Needs: []string{}, SlotUse: new(legion.SlotUseWorking), Tree: "ACME-1",
 		}},
 		legion.ColumnAwaitingChildren: {{
 			Key: "ACME-1", Title: "The parent waiting on its child", Priority: new(1), ResolvedPriority: new(1),
 			Phase: legion.PhaseAwaitingChildren, PhaseSince: new(liveLegionAt.Add(-4 * time.Hour)), Roles: []string{},
-			BlockedBy: []string{"ACME-2"},
-			Waiting:   &legionBoardWaiting{Reason: legion.WaitingBlocked, Since: new(liveLegionAt.Add(-4 * time.Hour)), BlockedBy: []string{"ACME-2"}},
-			Tree:      "ACME-1",
+			BlockedBy: []string{"ACME-2"}, Needs: []string{"ACME-2"},
+			Waiting: &legionBoardWaiting{
+				Reason: legion.WaitingBlocked, Since: new(liveLegionAt.Add(-4 * time.Hour)),
+				BlockedBy: []string{"ACME-2"}, Needs: []string{"ACME-2"},
+			},
+			Tree: "ACME-1",
 		}},
 	}
 	queued := legionBoardCard{
 		Key: "ACME-3", Title: "The queued root", Priority: new(2), ResolvedPriority: new(2),
 		Phase: legion.PhaseAdmitted, PhaseSince: new(liveLegionAt.Add(-3 * time.Hour)), Roles: []string{},
-		BlockedBy: []string{}, Tree: "ACME-3",
+		BlockedBy: []string{}, Needs: []string{}, Tree: "ACME-3",
 	}
 	slots, cursorAge := 1, 12
 	if started {
@@ -354,7 +357,7 @@ func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 		slots, cursorAge = 2, 7
 	} else {
 		queued.WaitingPlace = new(1)
-		queued.Waiting = &legionBoardWaiting{Reason: legion.WaitingReady, Since: new(liveLegionAt.Add(-3 * time.Hour)), BlockedBy: []string{}}
+		queued.Waiting = &legionBoardWaiting{Reason: legion.WaitingReady, Since: new(liveLegionAt.Add(-3 * time.Hour)), BlockedBy: []string{}, Needs: []string{}}
 		cards[legion.ColumnQueue] = []legionBoardCard{queued}
 	}
 	columns := make([]legionBoardColumn, 0, len(legion.Columns))

@@ -199,20 +199,65 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		}
 	}
 
-	// JSON syntax, trailing bytes, and NUL validation run before the opt-in postdecode hook.
-	for _, row := range []struct {
-		name, raw, wantCode string
-	}{
-		{"trailing bytes", `{"project":"SPELL","title":"Refused","needs":"bad"}{}`, "INVALID_JSON"},
-		{"embedded NUL", `{"project":"SPELL","title":"Refused\u0000","needs":"bad"}`, "NUL_CHARACTER"},
+	// A null needs leaves blocked_by to decide, so a malformed blocked_by beside it keeps its
+	// legacy refusal and stores nothing.
+	for _, row := range []struct{ method, path, owner string }{
+		{http.MethodPost, "/api/v1/issues", "createIssueInput"},
+		{http.MethodPatch, "/api/v1/issues/" + keys[0], "updateIssueInput"},
+		{http.MethodPost, "/api/v2/issues", "createIssueInput"},
+		{http.MethodPatch, "/api/v2/issues/" + keys[0], "patchIssueV2Input"},
 	} {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/issues", strings.NewReader(row.raw))
+		before := readTestIssue(t, handler, keys[0])
+		body := map[string]any{"project": "SPELL", "title": "Refused relation write", "force": true, "needs": nil, "blocked_by": "not an array"}
+		response := dispatchRequest(t, handler, row.method, row.path, body, "alice")
+		want := "Go struct field " + row.owner + ".blocked_by of type []string"
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "INVALID_JSON") || !strings.Contains(response.Body.String(), want) {
+			t.Fatalf("%s %s needs:null beside a malformed blocked_by: %d %s", row.method, row.path, response.Code, response.Body.String())
+		}
+		after := readTestIssue(t, handler, keys[0])
+		if after.Title != before.Title || after.LastSeq != before.LastSeq {
+			t.Fatalf("%s %s refused patch changed the issue: before %+v, after %+v", row.method, row.path, before, after)
+		}
+	}
+
+	// A body's faults are refused in the order blocked_by's decode as []string refused them: JSON
+	// syntax and trailing bytes first, then whichever of blocked_by and another member of the wrong
+	// type comes first in the body, each with the decoder's text (an element's path included), and
+	// a malformed blocked_by before a U+0000. A U+0000 beside a sound list is refused as before.
+	sendRaw := func(method, path, raw string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(raw))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Dispatch-User", "alice")
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), row.wantCode) {
-			t.Fatalf("%s: %d %s, want 400 %s", row.name, rec.Code, rec.Body.String(), row.wantCode)
+		return rec
+	}
+	for _, route := range []struct{ method, path, owner string }{
+		{http.MethodPost, "/api/v1/issues", "createIssueInput"},
+		{http.MethodPatch, "/api/v1/issues/" + keys[0], "updateIssueInput"},
+		{http.MethodPost, "/api/v2/issues", "createIssueInput"},
+		{http.MethodPatch, "/api/v2/issues/" + keys[0], "patchIssueV2Input"},
+	} {
+		const head = `{"project":"SPELL","title":"Refused relation write`
+		for _, row := range []struct {
+			name, raw, code, text string
+		}{
+			{"trailing bytes", head + `","needs":"bad"}{}`, "INVALID_JSON", "request body must contain one JSON value"},
+			{"blocked_by before labels", head + `","blocked_by":"bad","labels":42}`, "INVALID_JSON", "Go struct field " + route.owner + ".blocked_by of type []string"},
+			{"labels before blocked_by", head + `","labels":42,"blocked_by":"bad"}`, "INVALID_JSON", "Go struct field " + route.owner + ".labels of type []string"},
+			{"an element of blocked_by", head + `","blocked_by":["SPELL-2",7]}`, "INVALID_JSON", "cannot unmarshal number into " + route.owner + ".blocked_by.1 of type string"},
+			{"blocked_by beside a NUL", head + `\u0000","blocked_by":"bad"}`, "INVALID_JSON", "Go struct field " + route.owner + ".blocked_by of type []string"},
+			{"a NUL beside a sound needs", head + `\u0000","needs":["SPELL-2"]}`, "NUL_CHARACTER", "NUL character"},
+		} {
+			before := readTestIssue(t, handler, keys[0])
+			rec := sendRaw(route.method, route.path, row.raw)
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), row.code) || !strings.Contains(rec.Body.String(), row.text) {
+				t.Fatalf("%s %s %s: %d %s, want 400 %s naming %q", route.method, route.path, row.name, rec.Code, rec.Body.String(), row.code, row.text)
+			}
+			after := readTestIssue(t, handler, keys[0])
+			if after.Title != before.Title || after.LastSeq != before.LastSeq {
+				t.Fatalf("%s %s %s changed the issue: before %+v, after %+v", route.method, route.path, row.name, before, after)
+			}
 		}
 	}
 
@@ -251,44 +296,66 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		t.Fatalf("resolveIssueWaits reparsed instead of using cached waits: %+v, err %v", resolved, err)
 	}
 
-	// Legacy blocked_by:null leaves dependencies unchanged on patch and remains allowed beside v2
-	// status-change options; non-null blocked_by and explicit needs:null are refused beside options.
+	// A null under either name means that name was not sent. Alone or together, blocked_by:null
+	// and needs:null leave the dependencies unchanged on a patch, append no event, and are allowed
+	// beside v2 status-change options; a non-null blocked_by is refused beside options.
 	set := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{"blocked_by": []string{keys[1]}}, "alice")
 	if set.Code != http.StatusOK {
 		t.Fatalf("seed blocker: %d %s", set.Code, set.Body.String())
 	}
-	for _, path := range []string{"/api/v1/issues/" + keys[0], "/api/v2/issues/" + keys[0]} {
-		keep := dispatchRequest(t, handler, http.MethodPatch, path, map[string]any{"blocked_by": nil}, "alice")
-		if keep.Code != http.StatusOK {
-			t.Fatalf("%s blocked_by:null: %d %s", path, keep.Code, keep.Body.String())
-		}
-		requireIssueWaits(t, path+" blocked_by:null", decodeBody[map[string]json.RawMessage](t, keep), []string{keys[1]})
-	}
-	v2NullOpt := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+keys[0], map[string]any{
-		"status": "todo", "blocked_by": nil, "dry_run": true,
-	}, "alice")
-	if v2NullOpt.Code != http.StatusOK {
-		t.Fatalf("v2 status-change with blocked_by:null = %d %s, want 200", v2NullOpt.Code, v2NullOpt.Body.String())
-	}
-	for _, row := range []struct {
+	nulls := []struct {
 		name string
 		body map[string]any
 	}{
-		{"blocked_by array", map[string]any{"status": "todo", "blocked_by": []string{}, "dry_run": true}},
-		{"needs null", map[string]any{"status": "todo", "needs": nil, "dry_run": true}},
-	} {
-		refused := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+keys[0], row.body, "alice")
-		if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "STATUS_CHANGE_INPUT") {
-			t.Fatalf("v2 status-change with %s = %d %s, want 400 STATUS_CHANGE_INPUT", row.name, refused.Code, refused.Body.String())
+		{"blocked_by:null", map[string]any{"blocked_by": nil}},
+		{"needs:null", map[string]any{"needs": nil}},
+		{"needs:null and blocked_by:null", map[string]any{"needs": nil, "blocked_by": nil}},
+	}
+	for _, path := range []string{"/api/v1/issues/" + keys[0], "/api/v2/issues/" + keys[0]} {
+		for _, row := range nulls {
+			before := readTestIssue(t, handler, keys[0])
+			keep := dispatchRequest(t, handler, http.MethodPatch, path, row.body, "alice")
+			if keep.Code != http.StatusOK {
+				t.Fatalf("%s %s: %d %s", path, row.name, keep.Code, keep.Body.String())
+			}
+			requireIssueWaits(t, path+" "+row.name, decodeBody[map[string]json.RawMessage](t, keep), []string{keys[1]})
+			if after := readTestIssue(t, handler, keys[0]); after.LastSeq != before.LastSeq {
+				t.Fatalf("%s %s appended an event: last_seq %d, want %d", path, row.name, after.LastSeq, before.LastSeq)
+			}
 		}
 	}
-	clearViaNeedsNull := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+keys[0], map[string]any{
-		"needs": nil, "blocked_by": []string{keys[1]},
-	}, "alice")
-	if clearViaNeedsNull.Code != http.StatusOK {
-		t.Fatalf("needs:null clear: %d %s", clearViaNeedsNull.Code, clearViaNeedsNull.Body.String())
+	for _, row := range nulls {
+		body := map[string]any{"status": "todo", "dry_run": true}
+		for field, value := range row.body {
+			body[field] = value
+		}
+		allowed := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+keys[0], body, "alice")
+		if allowed.Code != http.StatusOK {
+			t.Fatalf("v2 status-change with %s = %d %s, want 200", row.name, allowed.Code, allowed.Body.String())
+		}
 	}
-	requireIssueWaits(t, "needs:null clear", decodeBody[map[string]json.RawMessage](t, clearViaNeedsNull), []string{})
+	arrayOpt := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+keys[0], map[string]any{
+		"status": "todo", "blocked_by": []string{}, "dry_run": true,
+	}, "alice")
+	if arrayOpt.Code != http.StatusBadRequest || !strings.Contains(arrayOpt.Body.String(), "STATUS_CHANGE_INPUT") {
+		t.Fatalf("v2 status-change with a blocked_by array = %d %s, want 400 STATUS_CHANGE_INPUT", arrayOpt.Code, arrayOpt.Body.String())
+	}
+	// A null needs leaves blocked_by to decide, so needs:null beside blocked_by [X] sets X. A
+	// non-null needs takes precedence, so needs [] beside blocked_by [X] clears the list.
+	for _, row := range []struct {
+		name, path string
+		body       map[string]any
+		want       []string
+	}{
+		{"needs:null beside blocked_by [X]", "/api/v2/issues/" + keys[0], map[string]any{"needs": nil, "blocked_by": []string{keys[2]}}, []string{keys[2]}},
+		{"needs [] beside blocked_by [X]", "/api/v1/issues/" + keys[0], map[string]any{"needs": []string{}, "blocked_by": []string{keys[1]}}, []string{}},
+	} {
+		written := dispatchRequest(t, handler, http.MethodPatch, row.path, row.body, "alice")
+		if written.Code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", row.path, row.name, written.Code, written.Body.String())
+		}
+		requireIssueWaits(t, row.path+" "+row.name, decodeBody[map[string]json.RawMessage](t, written), row.want)
+	}
 
 	// Exact legacy self, unknown-target, count-cap, and cycle refusals.
 	selfLegacy := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{"blocked_by": []string{keys[0]}}, "alice")
@@ -323,6 +390,42 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		if over.Code != http.StatusBadRequest || !strings.Contains(over.Body.String(), row.code) {
 			t.Fatalf("%s cap exceeded = %d %s", row.field, over.Code, over.Body.String())
 		}
+	}
+	// One list sent under both names, as the dispatch command sends it, is read as blocked_by: a
+	// create or a patch takes its targets and is refused as a write of blocked_by alone was, with
+	// its code and its text, the decoder's for a list that is no array of keys.
+	for _, row := range []struct {
+		name, method, path string
+		list               any
+		code, text         string
+	}{
+		{"unknown target", http.MethodPost, "/api/v1/issues", []string{"SPELL-999"}, "BLOCKED_BY_INPUT", "blocked_by issue SPELL-999 not found"},
+		{"unknown target", http.MethodPost, "/api/v2/issues", []string{"SPELL-999"}, "BLOCKED_BY_INPUT", "blocked_by issue SPELL-999 not found"},
+		{"unknown target", http.MethodPatch, "/api/v1/issues/" + keys[0], []string{"SPELL-999"}, "BLOCKED_BY_INPUT", "blocked_by issue SPELL-999 not found"},
+		{"self", http.MethodPatch, "/api/v1/issues/" + keys[0], []string{keys[0]}, "BLOCKED_BY_INPUT", keys[0] + " cannot be blocked by itself"},
+		{"self", http.MethodPatch, "/api/v2/issues/" + keys[0], []string{keys[0]}, "BLOCKED_BY_INPUT", keys[0] + " cannot be blocked by itself"},
+		{"over the cap", http.MethodPost, "/api/v1/issues", tooMany, "BLOCKED_BY_INPUT", "blocked_by is 1 over the"},
+		{"over the cap", http.MethodPatch, "/api/v2/issues/" + keys[0], tooMany, "BLOCKED_BY_INPUT", "blocked_by is 1 over the"},
+		{"no array", http.MethodPost, "/api/v2/issues", "bad", "INVALID_JSON", "Go struct field createIssueInput.blocked_by of type []string"},
+		{"no array", http.MethodPatch, "/api/v1/issues/" + keys[0], "bad", "INVALID_JSON", "Go struct field updateIssueInput.blocked_by of type []string"},
+	} {
+		before := readTestIssue(t, handler, keys[0])
+		body := map[string]any{"project": "SPELL", "title": "Refused relation write", "force": true, "needs": row.list, "blocked_by": row.list}
+		refusal := dispatchRequest(t, handler, row.method, row.path, body, "alice")
+		if refusal.Code != http.StatusBadRequest || !strings.Contains(refusal.Body.String(), row.code) || !strings.Contains(refusal.Body.String(), row.text) {
+			t.Fatalf("%s %s one list under both names, %s: %d %s, want 400 %s naming %q", row.method, row.path, row.name, refusal.Code, refusal.Body.String(), row.code, row.text)
+		}
+		after := readTestIssue(t, handler, keys[0])
+		if after.Title != before.Title || after.LastSeq != before.LastSeq {
+			t.Fatalf("%s %s refused patch changed the issue: before %+v, after %+v", row.method, row.path, before, after)
+		}
+	}
+	for _, path := range []string{"/api/v1/issues/" + keys[0], "/api/v2/issues/" + keys[0]} {
+		both := dispatchRequest(t, handler, http.MethodPatch, path, map[string]any{"needs": []string{keys[2]}, "blocked_by": []string{keys[2]}}, "alice")
+		if both.Code != http.StatusOK {
+			t.Fatalf("%s one list under both names: %d %s", path, both.Code, both.Body.String())
+		}
+		requireIssueWaits(t, path+" one list under both names", decodeBody[map[string]json.RawMessage](t, both), []string{keys[2]})
 	}
 	if link := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[1], map[string]any{"blocked_by": []string{keys[0]}}, "alice"); link.Code != http.StatusOK {
 		t.Fatalf("link for cycle: %d %s", link.Code, link.Body.String())
@@ -502,4 +605,84 @@ func TestPredecessorShapedDependencySQLStaysConsistentWithStaleTuple(t *testing.
 		t.Fatalf("dependency patch: %d %s", currentPatch.Code, currentPatch.Body.String())
 	}
 	assertViews("current-patch", []string{targets[1]})
+}
+
+// TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy replays a finished keyed status
+// change from a recovery point a build before needs wrote, whose issues carry blocked_by alone, as
+// the route's replay reads it (replayRecovered): the answer's issue and each changed entry's issue
+// carry needs equal to blocked_by.
+func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing.T) {
+	t.Parallel()
+	earlier := func(key string, blockedBy []string) map[string]any {
+		return map[string]any{"key": key, "project": "OLD", "title": "Written by an earlier build", "status": "done", "blocked_by": blockedBy}
+	}
+	point, err := json.Marshal(map[string]any{
+		"changed": []map[string]any{
+			{"key": "OLD-2", "status": "done", "parent": "OLD-1", "previous_last_seq": 3, "issue": earlier("OLD-2", []string{"OLD-9"})},
+			{"key": "OLD-1", "status": "done", "parent": nil, "previous_last_seq": 4, "issue": earlier("OLD-1", []string{"OLD-8", "OLD-9"})},
+		},
+		"events": []int64{}, "withdrawn": []string{}, "moved": []any{}, "finished": true,
+		"issue": earlier("OLD-1", []string{"OLD-8", "OLD-9"}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &server{}
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/OLD-1/status-change", nil)
+	replayRecovered(s, s.replayStatusChange)(response, request, heldRequestKey{recovery: point}, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("replay = %d %s, want 200", response.Code, response.Body.String())
+	}
+	var answer struct {
+		Issue   map[string]json.RawMessage `json:"issue"`
+		Changed []struct {
+			Issue map[string]json.RawMessage `json:"issue"`
+		} `json:"changed"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+		t.Fatal(err)
+	}
+	requireIssueWaits(t, "the replayed answer's issue", answer.Issue, []string{"OLD-8", "OLD-9"})
+	if len(answer.Changed) != 2 {
+		t.Fatalf("the replay answers %d changed entries, want 2: %s", len(answer.Changed), response.Body.String())
+	}
+	requireIssueWaits(t, "the replayed OLD-2 entry", answer.Changed[0].Issue, []string{"OLD-9"})
+	requireIssueWaits(t, "the replayed OLD-1 entry", answer.Changed[1].Issue, []string{"OLD-8", "OLD-9"})
+}
+
+// TestIssueBlockedByDecodeKeepsTheMainDecoderText compares the bridge's refusal with the decoder
+// reading the same member through each route's shape before the spelling bridge. The local
+// types keep those names and the v2 embedding, so the toolchain supplies the exact field path.
+func TestIssueBlockedByDecodeKeepsTheMainDecoderText(t *testing.T) {
+	t.Parallel()
+	type createIssueInput struct {
+		BlockedBy []string `json:"blocked_by"`
+	}
+	type updateIssueInput struct {
+		BlockedBy *[]string `json:"blocked_by"`
+	}
+	type patchIssueV2Input struct {
+		updateIssueInput
+	}
+	for _, route := range []struct {
+		owner string
+		input func() any
+	}{
+		{"createIssueInput", func() any { return &createIssueInput{} }},
+		{"updateIssueInput", func() any { return &updateIssueInput{} }},
+		{"patchIssueV2Input", func() any { return &patchIssueV2Input{} }},
+	} {
+		for _, raw := range []string{`"bad"`, `42`, `{}`, `true`, `["SPELL-2",7]`, `[["SPELL-2"]]`, `[null,{}]`} {
+			legacy := json.NewDecoder(strings.NewReader(`{"blocked_by":` + raw + `}`)).Decode(route.input())
+			if legacy == nil {
+				t.Fatalf("%s accepted malformed blocked_by %s", route.owner, raw)
+			}
+			_, got := decodeIssueWaits(nil, json.RawMessage(raw), route.owner)
+			want := "invalid JSON body: " + legacy.Error()
+			if got == nil || got.Error() != want {
+				t.Fatalf("%s blocked_by %s: bridge error %v, main-shaped decoder error %q", route.owner, raw, got, want)
+			}
+		}
+	}
 }
