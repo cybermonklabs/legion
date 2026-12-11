@@ -36,6 +36,7 @@ package daemon
 import (
 	"bufio"
 	"bytes"
+	"debug/buildinfo"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -46,6 +47,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -57,11 +59,47 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+// rigHeadListener builds the checkout's listener and verifies its embedded revision and dirty bit.
+// Only the retry proof uses it, until the production listener pin carries the conditional route.
+func rigHeadListener(t *testing.T) (string, string) {
+	t.Helper()
+	root := proofCheckoutRoot(t)
+	revisionCmd := exec.Command("git", "-C", root, "rev-parse", "--verify", "HEAD")
+	revisionBytes, err := revisionCmd.Output()
+	if err != nil {
+		t.Fatalf("read checkout revision: %v", err)
+	}
+	revision := strings.TrimSpace(string(revisionBytes))
+	if len(revision) != 40 {
+		t.Fatalf("checkout revision %q is not a full commit", revision)
+	}
+	binary := filepath.Join(t.TempDir(), "listener")
+	build := exec.Command("go", "build", "-buildvcs=true", "-o", binary, "./cmd/listener")
+	build.Dir = filepath.Join(root, "packages", "envoy")
+	build.Env = append(os.Environ(), "GOFLAGS=")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build listener from %s: %v\n%s", build.Dir, err, out)
+	}
+	info, err := buildinfo.ReadFile(binary)
+	if err != nil || info.Path != "github.com/sjawhar/envoy/cmd/listener" {
+		t.Fatalf("read listener build information from %s: %v", binary, err)
+	}
+	settings := make(map[string]string, len(info.Settings))
+	for _, setting := range info.Settings {
+		settings[setting.Key] = setting.Value
+	}
+	if settings["vcs.revision"] != revision || settings["vcs.modified"] != "false" {
+		t.Fatalf("listener build names revision %q and modified %q, want %s and false", settings["vcs.revision"], settings["vcs.modified"], revision)
+	}
+	return binary, revision
+}
 
 // rigRoleStateHome is the state home a claim's panes keep, every generation the same one, as the
 // sandbox runtime keeps a role's under its scratch volume.
@@ -384,9 +422,10 @@ type rigFront struct {
 	url   string
 	proxy *httputil.ReverseProxy
 
-	mu      sync.Mutex
-	blocked map[string]bool
-	refused []rigFrontRefusal
+	mu        sync.Mutex
+	blocked   map[string]bool
+	refused   []rigFrontRefusal
+	roleReset *rigRoleReset
 }
 
 // rigFrontRefusal is one request the front ended for a blocked session.
@@ -394,6 +433,42 @@ type rigFrontRefusal struct {
 	at      time.Time
 	session string
 	path    string
+}
+
+// rigRoleReset holds the first selected claim until the test records the worker's identity, then
+// resets two attempts of that call. A single reset is not enough: main retries once in the client.
+type rigRoleReset struct {
+	role         string
+	remaining    int
+	closed       int
+	conditionals []rigFrontRefusal
+	first        chan rigFrontRefusal
+	release      chan struct{}
+	once         sync.Once
+}
+
+func (f *rigFront) resetRoleClaim(t *testing.T, role string) *rigRoleReset {
+	t.Helper()
+	reset := &rigRoleReset{role: role, remaining: 2, first: make(chan rigFrontRefusal, 1), release: make(chan struct{})}
+	t.Cleanup(reset.resume)
+	f.mu.Lock()
+	f.roleReset = reset
+	f.mu.Unlock()
+	return reset
+}
+
+func (r *rigRoleReset) resume() { r.once.Do(func() { close(r.release) }) }
+
+func (f *rigFront) resetCount(r *rigRoleReset) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return r.closed
+}
+
+func (f *rigFront) conditionalClaims(r *rigRoleReset) []rigFrontRefusal {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(r.conditionals)
 }
 
 // newRigFront serves the front at a loopback address of its own (testnats.ListenLoopback,
@@ -430,25 +505,60 @@ func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		var named struct {
 			SessionID string `json:"session_id"`
+			Role      string `json:"role"`
 		}
 		_ = json.Unmarshal(body, &named)
 		req.Body = io.NopCloser(bytes.NewReader(body))
 		req.ContentLength = int64(len(body))
 		f.mu.Lock()
 		blocked := f.blocked[named.SessionID]
+		var first *rigRoleReset
+		var injected *rigRoleReset
+		if reset := f.roleReset; !blocked && reset != nil && (req.URL.Path == "/v1/roles/set" || req.URL.Path == "/v1/roles/set-if-holder") && named.Role == reset.role && reset.remaining > 0 {
+			blocked = true
+			injected = reset
+			if reset.remaining == 2 {
+				first = reset
+			}
+			reset.remaining--
+		}
+		if reset := f.roleReset; !blocked && reset != nil && req.URL.Path == "/v1/roles/set-if-holder" && named.Role == reset.role {
+			reset.conditionals = append(reset.conditionals, rigFrontRefusal{at: time.Now(), session: named.SessionID, path: req.URL.Path})
+		}
 		if blocked {
-			f.refused = append(f.refused, rigFrontRefusal{at: time.Now(), session: named.SessionID, path: req.URL.Path})
+			refusal := rigFrontRefusal{at: time.Now(), session: named.SessionID, path: req.URL.Path}
+			f.refused = append(f.refused, refusal)
+			if first != nil {
+				first.first <- refusal
+			}
 		}
 		f.mu.Unlock()
+		if first != nil {
+			select {
+			case <-first.release:
+			case <-req.Context().Done():
+				return
+			}
+		}
 		if blocked {
 			// The connection is closed with nothing written on it, as an unreachable listener
 			// leaves the request. A writer that cannot be hijacked is aborted instead, which the
 			// server ends the same way.
 			if hijacker, ok := w.(http.Hijacker); ok {
 				if conn, _, err := hijacker.Hijack(); err == nil {
+					if injected != nil {
+						f.mu.Lock()
+						injected.closed++
+						f.mu.Unlock()
+					}
 					_ = conn.Close()
 					return
 				}
+			}
+			if injected != nil {
+				f.mu.Lock()
+				injected.closed++
+				f.mu.Unlock()
 			}
 			panic(http.ErrAbortHandler)
 		}
@@ -481,4 +591,83 @@ func (f *rigFront) refusals(session string) []rigFrontRefusal {
 		}
 	}
 	return out
+}
+
+// TestRoleClaimSurvivesLostAnswers runs the real daemon, listener, worker shim and Oh My Pi.
+// The front resets both transport attempts of the first role-set call: main retries once inside
+// that call, so resetting only one connection would not exercise the failure.
+func TestRoleClaimSurvivesLostAnswers(t *testing.T) {
+	// Not parallel: startRig restores the process environment for the live proof.
+	r := startRig(t, rigOptions{script: "scripts/e2e/lib/live-rig.sh", model: rigModelStandin, headListener: true})
+	key := r.cfg.Project + "-1"
+	token := r.token(key, claim.RoleImplementer)
+	r.seed(rigSeed{issue: key, phase: phase.Implementing, role: claim.RoleImplementer, task: rigSmokeTask})
+	reset := r.front.resetRoleClaim(t, string(token))
+	r.boot()
+
+	var first rigFrontRefusal
+	select {
+	case first = <-reset.first:
+	case <-time.After(paneReady):
+		t.Fatal("the worker did not send its first role claim")
+	}
+	if first.session == "" {
+		t.Fatal("the first role claim named no session")
+	}
+	pane := r.rt.current(token)
+	if pane == nil || !pane.running() {
+		t.Fatal("the worker's first process was not running when its role claim arrived")
+	}
+	ompPID := rigChildRunning(pane.pid, r.omp)
+	if ompPID == 0 {
+		t.Fatalf("the worker shim %d had no live Oh My Pi child", pane.pid)
+	}
+	shimStart, shimRunning, shimErr := startTicks(pane.pid)
+	ompStart, ompRunning, ompErr := startTicks(ompPID)
+	if shimErr != nil || ompErr != nil || !shimRunning || !ompRunning {
+		t.Fatalf("read the worker processes: shim=%d running=%v err=%v, omp=%d running=%v err=%v", pane.pid, shimRunning, shimErr, ompPID, ompRunning, ompErr)
+	}
+	reset.resume()
+
+	var holder, state string
+	var roleErr error
+	observed := testwait.Holds(time.Minute, 250*time.Millisecond, func() bool {
+		if !pane.running() {
+			return true
+		}
+		holder, state, roleErr = r.roleHolder(token)
+		return roleErr == nil && holder == first.session
+	})
+	if !observed || !pane.running() {
+		out, _ := os.ReadFile(pane.log)
+		t.Fatalf("the original worker did not keep its process and claim its role: observed=%v running=%v resets=%d holder=%q state=%q err=%v\n%s",
+			observed, pane.running(), r.front.resetCount(reset), holder, state, roleErr, out)
+	}
+	held := r.claim(token)
+	if held.Session != first.session {
+		t.Fatalf("registered claim session %q differs from role request session %q", held.Session, first.session)
+	}
+	if _, found, err := r.sessionRow(first.session); err != nil || !found {
+		t.Fatalf("session %s was not registered with the listener: found=%v err=%v", first.session, found, err)
+	}
+	if current := r.rt.current(token); current != pane || current.pid != pane.pid {
+		t.Fatalf("the daemon replaced the original worker after the lost answers")
+	}
+	newShimStart, shimRunning, shimErr := startTicks(pane.pid)
+	newOmpStart, ompRunning, ompErr := startTicks(ompPID)
+	if shimErr != nil || ompErr != nil || !shimRunning || !ompRunning || newShimStart != shimStart || newOmpStart != ompStart || rigChildRunning(pane.pid, r.omp) != ompPID {
+		t.Fatalf("the worker process changed: shim %d running=%v err=%v, omp %d running=%v err=%v", pane.pid, shimRunning, shimErr, ompPID, ompRunning, ompErr)
+	}
+	refusals := r.front.refusals(first.session)
+	if len(refusals) != 2 || refusals[0].path != "/v1/roles/set" || (refusals[1].path != "/v1/roles/set" && refusals[1].path != "/v1/roles/set-if-holder") {
+		t.Fatalf("the front reset %v for %s, want the first two role-set attempts", refusals, first.session)
+	}
+	if got := r.front.resetCount(reset); got != 2 {
+		t.Fatalf("the front closed %d role-set connections, want two", got)
+	}
+	conditionals := r.front.conditionalClaims(reset)
+	if len(conditionals) == 0 || conditionals[0].session != first.session {
+		t.Fatalf("conditional claims %v did not include the original session %s", conditionals, first.session)
+	}
+	t.Logf("session %s held %s after two lost answers; shim %d and Oh My Pi %d remained running", first.session, token, pane.pid, ompPID)
 }
