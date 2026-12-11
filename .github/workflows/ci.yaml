@@ -164,6 +164,7 @@ jobs:
       selector_failed: ${{ steps.select.outputs.selector_failed }}
       held_back: ${{ steps.select.outputs.held_back }}
       pull_request_legs: ${{ steps.select.outputs.pull_request_legs }}
+      held_names: ${{ steps.select.outputs.held_names }}
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       ref_is_main: ${{ steps.ref.outputs.is_main }}
       # why: .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request

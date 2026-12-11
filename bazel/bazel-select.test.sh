@@ -144,6 +144,7 @@ jobs:
       selector_failed: ${{ steps.select.outputs.selector_failed }}
       held_back: ${{ steps.select.outputs.held_back }}
       pull_request_legs: ${{ steps.select.outputs.pull_request_legs }}
+      held_names: ${{ steps.select.outputs.held_names }}
     steps:
       - run: "true"
   lint:
@@ -430,7 +431,8 @@ check "dispatch_two_builds and its Go gate are false" "$(is "$(value dispatch_tw
 check "the build unit runs the binary the tool reached among its patterns" \
   "$(file_is "$reached/envoy-go-build/services.1.txt" //packages/daemon/cmd/legion:legion)"
 check "selector_failed is false" "$(is "$(value selector_failed)" false)"
-check "non-PR placement emits no holds or leg projection" "$(is "$(value held_back)/$(value pull_request_legs)" '{}/{}')"
+check "non-PR placement emits no holds, leg projection or names" \
+  "$(is "$(value held_back)/$(value pull_request_legs)/$(value held_names)" '{}/{}/{}')"
 # The legs unit's reached tests: the leaf's readers under //packages/daemon/, but the two
 # subtracted packages.
 expected=$(grep '^//packages/daemon[/:]' "$testdata/go-leaf.reached.txt" | grep -v '^//packages/daemon/internal/daemon:\|^//packages/daemon/cmd/legion:' | LC_ALL=C sort)
@@ -533,6 +535,7 @@ check "exits 0" "$(is "$status" 0)"
 check "plans no query" "$(is "$(plan_value mode)/$(plan_value query)" workflow/)"
 check "every output but the held caller's is true" "$(every_output_true false)"
 check "daemon-go is held in the whole-job mode" "$(is "$(value daemon_go_tests)/$(value held_back)" 'false/{"daemon-go":null}')"
+check "daemon-go has its whole-caller name" "$(is "$(value held_names)" '{"daemon-go":["daemon-go"]}')"
 check "every unit runs whole" "$(is "$(units)" "$WHOLE_UNITS")"
 check "no query ran" "$(is "$queries" 0)"
 check "and no selector_failed" "$(is "$(value selector_failed)" false)"
@@ -856,6 +859,7 @@ change "$root" packages/daemon/internal/lookpath/lookpath.go
 run_select "$root" pull_request "$PULL_REQUEST" go-leaf
 check "daemon_go_tests is held" "$(is "$(value daemon_go_tests)" false)"
 check "the policy names its reached held caller" "$(is "$(value held_back)" '{"daemon-go":null}')"
+check "the answer renders its reached held caller" "$(is "$(value held_names)" '{"daemon-go":["daemon-go"]}')"
 check "raw reach still contains the caller's unit" "$(contains "$(units)" '"daemon-go":{"daemon":\[1\],"legs":\[1,2,3\]}')"
 check "text_checks remains the graph's answer" "$(is "$(value text_checks)" true)"
 check "event-fields writes only the PR gate" "$(is "$event_out" 'pull_request=true')"

@@ -151,7 +151,7 @@ ci="$repo/.github/workflows/ci.yaml"
 # selecting <outputs>: the outputs that select a job or gate a step, as `name=value`, one per line:
 # every output but the select step's machinery, ref_is_main,
 # and pull_request and base, which say how the run selects and against what.
-selecting() { grep -E '^[a-z0-9_]+=' <<<"$1" | grep -Ev '^(bazel_units|selector_failed|held_back|pull_request_legs|ref_is_main|pull_request|base)=' || true; }
+selecting() { grep -E '^[a-z0-9_]+=' <<<"$1" | grep -Ev '^(bazel_units|selector_failed|held_back|pull_request_legs|held_names|ref_is_main|pull_request|base)=' || true; }
 # on_of / off_of <outputs>: the selecting outputs that are 'true' / not 'true', space-separated.
 on_of() { selecting "$1" | sed -n 's/=true$//p' | tr '\n' ' '; }
 off_of() { selecting "$1" | grep -v '=true$' | cut -d= -f1 | tr '\n' ' ' || true; }
@@ -162,7 +162,7 @@ outputs = yaml.safe_load(open(sys.argv[1]))["jobs"]["changes"]["outputs"]
 seen = []
 for expression in outputs.values():
     for name in re.findall(r"\bsteps\.select\.outputs\.([A-Za-z0-9_-]+)", str(expression)):
-        if name not in seen and name not in ("bazel_units", "selector_failed", "held_back", "pull_request_legs"):
+        if name not in seen and name not in ("bazel_units", "selector_failed", "held_back", "pull_request_legs", "held_names"):
             seen.append(name)
 print("\n".join(seen))' "$ci")
 # With no graph reach, native outputs still follow event policy. Comparisons below keep that

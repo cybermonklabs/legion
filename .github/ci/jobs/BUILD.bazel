@@ -62,20 +62,15 @@ filegroup(
 filegroup(
     name = "action_ci_ok_report",
     srcs = [
-        "//:.github/ci/pull-request-held-back.json",
         "//.github/actions/ci-ok-report:all_files",
         "//.github/scripts:ci-ok.jq",
         "//.github/scripts:ci-ok.sh",
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci-ok-classes.sh",
         "//.github/scripts:ci-ok-report.sh",
-        "//.github/scripts:ci_ok_classes.py",
-        "//.github/scripts:ci_router_outputs.py",
         "//.github/scripts:gh-read.sh",
         "//.github/scripts:post-check-run.sh",
         "//.github/scripts:runner-shutdown.sh",
-        "//.github/scripts:workflow_conditions.py",
-        "//:github_workflows",
     ],
 )
 

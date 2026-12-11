@@ -900,7 +900,8 @@ def main():
         for name in sorted(select_reads(str(expression))):
             if name not in answered:
                 answered.append(name)
-    machinery = {"bazel_units": "{}", "selector_failed": "false", "held_back": "{}", "pull_request_legs": "{}"}
+    machinery = {"bazel_units": "{}", "selector_failed": "false", "held_back": "{}", "pull_request_legs": "{}",
+                 "held_names": "{}"}
     answer = {name: machinery.get(name, args.verdicts) for name in answered}
     for pair in args.verdict:
         name, _, value = pair.partition("=")

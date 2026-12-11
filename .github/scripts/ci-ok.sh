@@ -58,7 +58,8 @@
 #   NEEDS              `changes`' result and outputs, as `toJSON(needs.changes)` gives them, and
 #                      every other job's result, in the shape `toJSON(needs)` would give it.
 #                      `held_back` names the reached callers, jobs and matrix legs the validated
-#                      policy holds on a pull request; `bazel_units` keeps the raw graph reach.
+#                      policy holds on a pull request; `.changes.outputs.held_names` supplies
+#                      their rendered workflow names. `bazel_units` keeps the raw graph reach.
 #                      `selector_failed` is true when the selector could not answer, and fails
 #                      this verdict even when all admitted jobs succeeded.
 #   EVENT              `pull_request` on a pull-request run, else `github.event_name`.
@@ -95,9 +96,10 @@
 #
 # After the verdict, pass or fail, each caller, job and leg in `held_back` gets a line of its own:
 # `not run at this head: <job> (reached by the tool, held back on a pull request; <queue_runs>)`.
-# Names come from the called workflow's actual job names and matrix values, also inside a mixed
-# caller that succeeded. The job summary lists those lines apart from the callers that ran and
-# passed, and one notice annotation carries the same lines onto the pull request's checks.
+# Names come from `changes.outputs.held_names`, rendered from the called workflow's job names
+# and matrix values, also inside a mixed caller that succeeded. The job summary lists those lines
+# apart from the callers that ran and passed, and one notice annotation carries the same lines
+# onto the pull request's checks.
 # A run that held nothing back writes no summary and no notice.
 #
 # Run from anywhere:
@@ -153,59 +155,11 @@ if [ "${#failed[@]}" -gt 0 ] && killed_jobs=$(runner_shutdown_kills "${failed[@]
   shutdown=$(jq -R -s 'split("\n") | map(select(. != ""))' <<<"$killed_jobs")
 fi
 
-# Render only the answer's validated held projection, never a second classification of jobs.
-# Reuse the expression library for the workflow's actual names and matrices. Non-PR verdicts
-# have no held work, including report calls from a merge group.
+# Read the answer's rendered names without loading the workflows again. Non-PR verdicts have
+# no held work, including report calls from a merge group.
 held_names='{}'
-if [ "$EVENT" = pull_request ] && jq -e '(.changes.outputs.held_back // "{}") | fromjson | length > 0' \
-  <<<"$NEEDS" >/dev/null; then
-  held_names=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
-import json, os, sys
-from pathlib import Path
-
-scripts = Path(sys.argv[1])
-sys.path.insert(0, str(scripts))
-from ci_router_outputs import Evaluator, Refused, interpolate, known, resolved_matrix, workflow_inputs
-import yaml
-
-needs = json.loads(os.environ["NEEDS"])
-held = json.loads(needs["changes"]["outputs"]["held_back"])
-names = {}
-ci = None
-root = scripts.parent.parent
-context = {"github": {"event_name": os.environ["EVENT"]}, "needs": needs, "inputs": {}}
-for caller, jobs in held.items():
-    if jobs is None:
-        names[caller] = [caller]
-        continue
-    if ci is None:
-        ci = yaml.safe_load((root / ".github/workflows/ci.yaml").read_text())
-    call = ci["jobs"][caller]
-    workflow = yaml.safe_load((root / call["uses"].removeprefix("./")).read_text())
-    inputs = workflow_inputs(workflow, call.get("with") or {}, context)
-    matrix_context = dict(context, github={"event_name": "merge_group"}, inputs=inputs)
-    rendered = []
-    for job_id, legs in jobs.items():
-        job = workflow["jobs"][job_id]
-        matrix = (job.get("strategy") or {}).get("matrix")
-        if matrix is None:
-            rows = [{}]
-        else:
-            if legs is not None:
-                axes = [key for key in matrix if key not in ("include", "exclude")]
-                if len(axes) != 1:
-                    raise Refused(f"{caller}/{job_id}: held legs need one matrix axis")
-                matrix = dict(matrix, **{axes[0]: legs})
-            rows, unresolved = resolved_matrix(matrix, Evaluator(matrix_context))
-            if unresolved:
-                raise Refused(f"{caller}/{job_id}: cannot resolve held matrix: {unresolved}")
-        for row in rows:
-            name = known(interpolate(job.get("name", job_id), Evaluator(dict(context, inputs=inputs, matrix=row))))
-            rendered.append(f"{caller} / {name}")
-    names[caller] = rendered
-print(json.dumps(names))
-PY
-  )
+if [ "$EVENT" = pull_request ]; then
+  held_names=$(jq -c '(.changes.outputs.held_names // "") | if . == "" then {} else fromjson end' <<<"$NEEDS")
 fi
 
 # One row per line, tab-separated: `info` and the line to print, `error` and the ::error:: text,

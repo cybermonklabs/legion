@@ -71,8 +71,9 @@
 #       selected_by of ci-ok-classes.jq. Step gates answer for the unit named after them,
 #       with `_` as `-`. `bazel_units` keeps raw reached units and their physical legs.
 #       On pull requests ci_ok_classes.pull_request_held_back then applies the checked
-#       producer policy, leaving fast siblings admitted, and writes `held_back` and
-#       `pull_request_legs`. Other events receive empty projections and no hold.
+#       producer policy, leaving fast siblings admitted, and writes `held_back`,
+#       `pull_request_legs` and rendered `held_names`. Other events receive empty projections
+#       and names, with no hold.
 #       A failed graph answer still uses a valid policy. A refused policy emits no
 #       projections: permanent guards and checked fast-only matrix fallbacks remain safe.
 #       In the query mode a unit runs on the tests bazel-diff reached among
@@ -179,6 +180,7 @@ import yaml
 
 import bazel_patterns
 from bazel_patterns import Graph, expression
+from ci_ok_classes import PRODUCER_UNIT, PRODUCER_UNIT_KEY
 
 SELECT_DIR = Path(os.environ["BAZEL_SELECT_DIR"])
 REACHED_DIR = Path(os.environ["BAZEL_REACHED_DIR"])
@@ -186,9 +188,7 @@ AFFECTED_DIR = Path(os.environ["BAZEL_AFFECTED_DIR"])
 CI = Path(".github/workflows/ci.yaml")
 WORKFLOWS = ".github/workflows/"
 BAZEL_VERSION = ".bazelversion"
-UNIT = re.compile(r"([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)(?:\[([1-9][0-9]*)\])?")
-UNIT_KEY = re.compile(r"BAZEL_UNIT(_[2-9])?")
-MACHINERY = {"bazel_units", "selector_failed", "held_back", "pull_request_legs"}
+MACHINERY = {"bazel_units", "selector_failed", "held_back", "pull_request_legs", "held_names"}
 STEPS_PREFIX = "//.github/ci/jobs:"
 STEPS_SUFFIX = "_steps"
 RUN_SHAPE_FIELDS = {
@@ -344,11 +344,11 @@ def read_units(runs=None):
             env = (sub or {}).get("env") or {}
             declared = set()
             for key, value in env.items():
-                own = UNIT_KEY.fullmatch(str(key))
+                own = PRODUCER_UNIT_KEY.fullmatch(str(key))
                 if not own:
                     continue
                 where = f"{path} job {sub_id} {key}"
-                match = UNIT.fullmatch(str(value).strip())
+                match = PRODUCER_UNIT.fullmatch(str(value).strip())
                 if not match:
                     problems.append(f"{where} is {value!r}, which is no <ci.yaml job>/<unit>[<legs>]")
                     continue
@@ -456,8 +456,8 @@ def selections(answered):
     (`selected_by` of .github/scripts/ci-ok-classes.jq, through ci_ok_classes.py), so this answer
     and ci-ok's verdict never read a job's output two ways. An answered output that selects no job
     is a step gate."""
-    # Imported here and not above: the answer alone reads the classes, and the leg and units verbs,
-    # which .github/actions/bazel-test runs in every job, read no file of .github/scripts.
+    # Only the answer reads the classes; the leg and units verbs need the shared unit grammar,
+    # but do not classify the router's jobs.
     from ci_ok_classes import Unreadable, classes
 
     try:
@@ -733,7 +733,7 @@ def answer():
         print(f"::error::bazel-select: {failure}; every job runs whole, and selector_failed=true fails ci-ok")
     else:
         values = placement["outputs"]
-        for name in ("held_back", "pull_request_legs"):
+        for name in ("held_back", "pull_request_legs", "held_names"):
             values[name] = json.dumps(placement[name], separators=(",", ":"), sort_keys=True)
     output(values.items())
 

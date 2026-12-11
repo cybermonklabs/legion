@@ -60,7 +60,7 @@ HELD_BACK_POLICY = ".github/ci/pull-request-held-back.json"
 ROUTER = ".github/workflows/ci.yaml"
 LOCAL_WORKFLOW = "./.github/workflows/"
 PRODUCER_UNIT = re.compile(r"([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)(?:\[([1-9][0-9]*)\])?")
-PRODUCER_UNIT_KEY = re.compile(r"BAZEL_UNIT(?:_[2-9])?")
+PRODUCER_UNIT_KEY = re.compile(r"BAZEL_UNIT(_[2-9])?")
 PR_GUARD = "github.event_name != 'pull_request'"
 STATUS_CALL = re.compile(r"\b(?:always|success|failure|cancelled)\s*\(", re.I)
 
@@ -83,7 +83,7 @@ def _needs(job):
 
 
 def pull_request_held_back(checkout, event_fields, raw_outputs):
-    """Validate placement and return policy, outputs, held_back and pull_request_legs.
+    """Validate placement and return policy, outputs, held projections and rendered names.
 
     Receipt placement comes from actual producer edges, not receipt names or independent
     policy entries. Each receipt must admit successful producers and their planned outputs
@@ -94,7 +94,7 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
     # These readers import classes themselves. Import lazily so the expression library can
     # keep using this module without a circular module-initialization dependency.
     import yaml
-    from ci_router_outputs import Evaluator, Refused, interpolate, runs, tokens, workflow_inputs
+    from ci_router_outputs import Evaluator, Refused, interpolate, known, resolved_matrix, runs, tokens, workflow_inputs
     from workflow_conditions import ConditionError, condition_text, top_level_conjuncts
 
     root = Path(checkout)
@@ -433,9 +433,10 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
                             refuse(where, f"explicit receipt status gate suppresses evaluation after {producer} failed")
 
     adjusted = dict(raw_outputs)
-    held_back, pr_legs = {}, {}
+    held_back, pr_legs, held_names = {}, {}, {}
     if event_fields.get("event_name") != "pull_request":
-        return {"policy": policy, "outputs": adjusted, "held_back": held_back, "pull_request_legs": pr_legs}
+        return {"policy": policy, "outputs": adjusted, "held_back": held_back,
+                "pull_request_legs": pr_legs, "held_names": held_names}
     try:
         reached = json.loads(raw_outputs.get("bazel_units", "{}"))
     except (TypeError, ValueError) as error:
@@ -495,4 +496,39 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
                 elif not _needs(job):
                     fast_work |= bool(reached.get(caller))
             adjusted[output] = "true" if raw_outputs.get(output) == "true" and fast_work else "false"
-    return {"policy": policy, "outputs": adjusted, "held_back": held_back, "pull_request_legs": pr_legs}
+    # Render each held item's GitHub name from the workflows read above, so ci-ok reads none.
+    # Jobs follow the sorted held_back output. A matrix resolves as a merge group would run it
+    # over this answer's raw reach, with held legs in place of the one axis a partial hold names.
+    for caller, jobs in sorted(held_back.items()):
+        if jobs is None:
+            held_names[caller] = [caller]
+            continue
+        path = callers[caller]["uses"].removeprefix("./")
+        workflow = document(path)
+        inputs = inputs_for(caller, path)
+        name_context = context(inputs, units=reached)
+        matrix_context = context(inputs, event="merge_group", units=reached)
+        rendered = []
+        try:
+            for job_id, legs in sorted(jobs.items()):
+                job = workflow["jobs"][job_id]
+                matrix = (job.get("strategy") or {}).get("matrix")
+                if matrix is None:
+                    rows = [{}]
+                else:
+                    if legs is not None:
+                        axes = [key for key in matrix if key not in ("include", "exclude")]
+                        if len(axes) != 1:
+                            raise Refused(f"{caller}/{job_id}: held legs need one matrix axis")
+                        matrix = dict(matrix, **{axes[0]: legs})
+                    rows, unresolved = resolved_matrix(matrix, Evaluator(matrix_context))
+                    if unresolved:
+                        raise Refused(f"{caller}/{job_id}: cannot resolve held matrix: {unresolved}")
+                for row in rows:
+                    name = known(interpolate(job.get("name", job_id), Evaluator(dict(name_context, matrix=row))))
+                    rendered.append(f"{caller} / {name}")
+        except (Refused, IndexError, TypeError, ValueError) as error:
+            refuse(caller, f"cannot render held names: {error}")
+        held_names[caller] = rendered
+    return {"policy": policy, "outputs": adjusted, "held_back": held_back,
+            "pull_request_legs": pr_legs, "held_names": held_names}

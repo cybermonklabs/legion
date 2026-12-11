@@ -126,12 +126,13 @@ push_selects='{"typecheck": "true", "envoy_client": "false", "worker_image": "fa
 browser_pr_selects='{"typecheck": "true", "envoy_client": "false", "worker_image": "false", "docs": "false", "dispatch_browser_pr": "true"}'
 
 # The answer publishes reached held callers, jobs and legs as JSON in held_back.
-# These verdict fixtures use whole callers; real workflow names and matrices are read below.
+# These verdict fixtures use whole callers, with matching rendered names in held_names.
 with_held() { # with_held <outputs> <held caller>...
   local outputs=$1
   shift
   jq -nc --argjson outputs "$outputs" \
-    '$outputs + {held_back: ($ARGS.positional | map({key: ., value: null}) | from_entries | tojson)}' \
+    '$outputs + {held_back: ($ARGS.positional | map({key: ., value: null}) | from_entries | tojson),
+                 held_names: ($ARGS.positional | map({key: ., value: [.]}) | from_entries | tojson)}' \
     --args "$@"
 }
 gated_selects=$(with_held "$selects" docs)
