@@ -11,10 +11,23 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 	t.Parallel()
+	t.Run("earlierNoticeFor", func(t *testing.T) {
+		tree := treeSnapshot{earlier: []record.OutboxRow{{
+			ID: 1, Issue: "LEGION-208", Kind: record.OutboxKindNotice,
+			Payload: []byte(`{"kind":"phase-finished","crit":["probeKey"],"probeKey":1}`),
+		}}}
+		id, due, held := earlierNoticeFor(tree, claim.Token("legion-LEGION-208-architect"), func(claim.Token) bool { return false })
+		if id != 0 || !due.IsZero() || held {
+			t.Fatalf("unreadable earlier notice held a later notice: id=%d due=%v held=%v", id, due, held)
+		}
+	})
 	// An added reader needs an explicit choice rather than inheriting another reader's behavior.
 	choices := map[string]string{
 		"daemon/daemon.go:pacedCatchUps":               "skip",
