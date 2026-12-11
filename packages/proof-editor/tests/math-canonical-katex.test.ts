@@ -244,27 +244,28 @@ test("a dollar pair across a Markdown-held text group keeps its KaTeX math body"
 // The token a `\char` takes after its backtick is data (KaTeX's src/macros.ts): an escaped pipe
 // there in a cell, and whitespace or a control space there that ends the source. Each canonical
 // form keeps that character, so it draws exactly as its source and is its own canonical form. The
-// last two rows are controls: a control space after the character is a command, and the whitespace
-// after a control word `\char` takes is no part of the character. The forms these sources took
-// before draw another character, or nothing.
+// control-space and control-word rows are controls: a control space after the character is a
+// command, and the whitespace after a control word `\char` takes is no part of the character. Go's
+// shared rows hold the canonical forms. The forms these sources took before draw another
+// character, or nothing.
 test("KaTeX draws the character a char takes alike where a cell or the end trim respells its token", async () => {
-  const rows: [string, boolean, string][] = [
-    ["\\char`\\|", true, "\\char`|"],
-    ["\\char`\\|\\|b", true, "\\char`|\\Vert b"],
-    ["\\char` ", false, "\\char32"],
-    ["\\char`\\ ", false, "\\char32"],
-    ["\\char`\t", false, "\\char32"],
-    ["\\char`\n", false, "\\char32"],
-    ["\\char`\\\n", false, "\\char32"],
-    ["\\char` ", true, "\\char32"],
-    ["\\char`\\ ", true, "\\char32"],
-    ["\\char` \\ ", false, "\\char` \\space"],
-    ["\\char`\\alpha ", false, "\\char`\\alpha"],
+  const sources = [
+    "\\char`\\|",
+    "\\char`\\|\\|b",
+    "\\char` ",
+    "\\char`\\ ",
+    "\\char`\t",
+    "\\char`\n",
+    "\\char`\\\n",
+    "\\char` \\ ",
+    "\\char`\\alpha ",
   ];
+  const rows = mathCanonicalData.canonical.filter(({ source }) => sources.includes(source));
+  expect(rows.length).toBe(sources.length * 2);
   await withDomWindow((window) => {
     const target = window.document.createElement("span") as unknown as HTMLElement;
     const draw = (source: string) => drawn(target, source);
-    for (const [source, cell, canonical] of rows) {
+    for (const { source, cell, canonical } of rows) {
       const forms = [canonicalInlineSource(source, cell), canonicalInlineSource(canonical, cell)];
       expect([source, cell, ...forms]).toEqual([source, cell, canonical, canonical]);
       const before = draw(source);

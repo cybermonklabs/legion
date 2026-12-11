@@ -345,10 +345,10 @@ func TestMathCanonicalDollarPairsAcrossHeldGroupsReadBack(t *testing.T) {
 // would otherwise respell as another character, each outside a cell and in one. An escaped pipe
 // stays as it is outside a cell, where its dollar spelling reads back, and is the pipe alone in a
 // cell, where only an escaped pipe that is a command is written `\Vert`. Whitespace or a control
-// space that ends the source is written as the character's number, 32. The next two rows are
-// controls: a control space after the character `\char` takes is a command, written `\space`, and
-// whitespace after a control word `\char` takes is trimmed, since the character is that word's
-// first letter.
+// space that ends the source is written as the character's number, 32, and a no-break space as
+// 160. The next two rows are controls: a control space after the character `\char` takes is a
+// command, written `\space`, and whitespace after a control word `\char` takes is trimmed, since
+// the character is that word's first letter.
 //
 // The rows after them hold a verb, or the control word `\verb` whose delimiter closes nothing on
 // its line, that a `\char` takes: it is written `v`, the character `\char` reads from it, and the
@@ -369,6 +369,7 @@ func mathCharCharacterRows() []mathCanonicalRow {
 		{"\\char`\t", "\\char32", "\\char32"},
 		{"\\char`\n", "\\char32", "\\char32"},
 		{"\\char`\\\n", "\\char32", "\\char32"},
+		{"\\char`\u00a0", "\\char160", "\\char160"},
 		{"\\char` \\ ", "\\char` \\space", "\\char` \\space"},
 		{"\\char`\\alpha ", "\\char`\\alpha", "\\char`\\alpha"},
 		{"\\char`\\verb!a\\|b!", "\\char`\\verb!a\\|b!", "\\char`v"},
@@ -1073,22 +1074,23 @@ func mathFootnoteGrammarRows() []mathFootnoteGrammarRow {
 // mathCanonicalSourceFile is testdata/math-canonical-source.json: the rows of
 // TestMathCanonicalInlineSource and of TestMathEscapedDollarBeforeAFormulaReadsAsPandocReadsIt.
 type mathCanonicalSourceFile struct {
-	Canonical             []mathCanonicalRow        `json:"canonical"`
-	DollarMacros          []mathCanonicalRow        `json:"dollar_macros"`
-	Edges                 []mathEdgeRow             `json:"edges"`
-	DollarsBeforeAFormula []mathDollarReading       `json:"dollars_before_a_formula"`
-	Boundaries            []mathBoundaryReading     `json:"boundaries"`
-	LargeCanonical        []mathLargeCanonicalRow   `json:"large_canonical"`
-	TakenDelimiters       []mathTakenDelimiterRow   `json:"taken_delimiters"`
-	LineEndings           []mathFormulaReading      `json:"line_endings"`
-	NulFormulas           []mathWrittenTree         `json:"nul_formulas"`
-	TrailingBackslashes   []mathWrittenTree         `json:"trailing_backslashes"`
-	NamedTexts            []mathNamedTextRow        `json:"named_texts"`
-	CellVerbArguments     []mathCellVerbArgumentRow `json:"cell_verb_arguments"`
-	FenceEndings          []mathFenceEndingRow      `json:"fence_endings"`
-	KeptFormulaTexts      []mathKeptFormulaText     `json:"kept_formula_texts"`
-	KeptFormulaSources    []mathFormulaReading      `json:"kept_formula_sources"`
-	FootnoteGrammars      []mathFootnoteGrammarRow  `json:"footnote_grammars"`
+	Canonical                   []mathCanonicalRow               `json:"canonical"`
+	DollarMacros                []mathCanonicalRow               `json:"dollar_macros"`
+	Edges                       []mathEdgeRow                    `json:"edges"`
+	DollarsBeforeAFormula       []mathDollarReading              `json:"dollars_before_a_formula"`
+	Boundaries                  []mathBoundaryReading            `json:"boundaries"`
+	LargeCanonical              []mathLargeCanonicalRow          `json:"large_canonical"`
+	TakenDelimiters             []mathTakenDelimiterRow          `json:"taken_delimiters"`
+	LineEndings                 []mathFormulaReading             `json:"line_endings"`
+	NulFormulas                 []mathWrittenTree                `json:"nul_formulas"`
+	TrailingBackslashes         []mathWrittenTree                `json:"trailing_backslashes"`
+	NamedTexts                  []mathNamedTextRow               `json:"named_texts"`
+	CellVerbArguments           []mathCellVerbArgumentRow        `json:"cell_verb_arguments"`
+	FenceEndings                []mathFenceEndingRow             `json:"fence_endings"`
+	KeptFormulaTexts            []mathKeptFormulaText            `json:"kept_formula_texts"`
+	KeptFormulaSources          []mathFormulaReading             `json:"kept_formula_sources"`
+	FootnoteGrammars            []mathFootnoteGrammarRow         `json:"footnote_grammars"`
+	DisplayLineEndingContainers []mathDisplayLineEndingContainer `json:"display_line_ending_containers"`
 }
 
 // mathLargeCanonicalRow is a mathLargeCanonicalRows row as the shared file holds it: its source and
@@ -1109,8 +1111,9 @@ func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
 		TakenDelimiters: mathTakenDelimiterRows(), LineEndings: mathLineEndingRows(),
 		NamedTexts: mathNamedTextRows(), CellVerbArguments: mathCellVerbArgumentRows(),
 		FenceEndings: mathFenceEndingRows(), KeptFormulaTexts: mathKeptFormulaTexts(),
-		KeptFormulaSources: mathKeptFormulaSources(),
-		FootnoteGrammars:   mathFootnoteGrammarRows(),
+		KeptFormulaSources:          mathKeptFormulaSources(),
+		FootnoteGrammars:            mathFootnoteGrammarRows(),
+		DisplayLineEndingContainers: mathDisplayLineEndingContainers,
 	}
 	file.NulFormulas = sharedWrittenTrees(mathNulFormulaRows())
 	file.TrailingBackslashes = sharedWrittenTrees(mathTrailingBackslashRows())
@@ -1871,15 +1874,20 @@ func TestMathFenceFormulaHoldsNoneOfItsLastLineEnding(t *testing.T) {
 	}
 }
 
+// mathDisplayLineEndingContainer is a display formula's container template and the types of the
+// blocks around its formula, outermost first, shared with the browser's source tests.
+type mathDisplayLineEndingContainer struct {
+	Name     string   `json:"name"`
+	Markdown string   `json:"markdown"`
+	Around   []string `json:"around"`
+}
+
 // mathDisplayLineEndingContainers are the containers a display formula's lone CR or CR LF stands in
 // that the boundary rows leave out, each with the types of the blocks around its formula, outermost
 // first: a typed block, a spread list item, and a quote in a footnote definition, whose formula
 // lines take the definition's indentation and the quote's marker after each line ending, since a
 // quote stands inside the definition (inFootnoteBelowQuotes).
-var mathDisplayLineEndingContainers = []struct {
-	name, markdown string
-	around         []string
-}{
+var mathDisplayLineEndingContainers = []mathDisplayLineEndingContainer{
 	{"typed block", ":::callout{kind=\"note\"}\n$$\nX\n$$\n:::\n", []string{"callout"}},
 	{"spread list item", "- Item\n\n  $$\n  X\n  $$\n", []string{"bullet_list", "list_item"}},
 	{"quote in a footnote", "Text[^a].\n\n[^a]: Note.\n\n    > $$\n    > X\n    > $$\n\nBelow.\n", []string{"footnote_definition", "blockquote"}},
@@ -1907,16 +1915,16 @@ func typesAround(node *Node, nodeType string) ([]string, bool) {
 func TestMathDisplayCarriageReturnsReadBackInATypedBlockASpreadItemAndAFootnoteQuote(t *testing.T) {
 	defer CreateStagedForTest()()
 	for _, container := range mathDisplayLineEndingContainers {
-		template, err := ParseRendered(container.markdown, true)
+		template, err := ParseRendered(container.Markdown, true)
 		if err != nil {
-			t.Fatalf("%s: %v", container.name, err)
+			t.Fatalf("%s: %v", container.Name, err)
 		}
-		if around, _ := typesAround(template, "math_block"); !slices.Equal(around, container.around) {
-			t.Fatalf("%s: %q reads its formula inside %q, want %q", container.name, container.markdown, around, container.around)
+		if around, _ := typesAround(template, "math_block"); !slices.Equal(around, container.Around) {
+			t.Fatalf("%s: %q reads its formula inside %q, want %q", container.Name, container.Markdown, around, container.Around)
 		}
 		Walk(template, func(node *Node) bool {
 			if node.Type == "list_item" && !listSpread(node).Value() {
-				t.Fatalf("%s: %q reads a tight list item, want a spread one", container.name, container.markdown)
+				t.Fatalf("%s: %q reads a tight list item, want a spread one", container.Name, container.Markdown)
 			}
 			return true
 		})
@@ -1926,23 +1934,23 @@ func TestMathDisplayCarriageReturnsReadBackInATypedBlockASpreadItemAndAFootnoteQ
 			for save := 1; save <= 2; save++ {
 				written, err := Render(current)
 				if err != nil {
-					t.Fatalf("%s %q: save %d: %v", container.name, source, save, err)
+					t.Fatalf("%s %q: save %d: %v", container.Name, source, save, err)
 				}
 				if save == 1 {
 					first = written
 				} else if written != first {
-					t.Errorf("%s %q: save 2 writes %q, the first wrote %q", container.name, source, written, first)
+					t.Errorf("%s %q: save 2 writes %q, the first wrote %q", container.Name, source, written, first)
 				}
 				back, err := ParseRendering(written)
 				if err != nil {
-					t.Fatalf("%s %q: save %d reads %q: %v", container.name, source, save, written, err)
+					t.Fatalf("%s %q: save %d reads %q: %v", container.Name, source, save, written, err)
 				}
 				if got := formulaSources(back, "math_block"); !slices.Equal(got, []string{source}) {
-					t.Errorf("%s %q: save %d reads %q back with the display sources %q", container.name, source, save, written, got)
+					t.Errorf("%s %q: save %d reads %q back with the display sources %q", container.Name, source, save, written, got)
 					break
 				}
 				if !back.Equal(tree) {
-					t.Errorf("%s %q: save %d reads %q back as %s, want %s", container.name, source, save, written, inlineJSON(back.Children), inlineJSON(tree.Children))
+					t.Errorf("%s %q: save %d reads %q back as %s, want %s", container.Name, source, save, written, inlineJSON(back.Children), inlineJSON(tree.Children))
 					break
 				}
 				current = back

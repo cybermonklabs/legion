@@ -1526,6 +1526,16 @@
       "canonical": "\\char32"
     },
     {
+      "source": "\\char` ",
+      "cell": false,
+      "canonical": "\\char160"
+    },
+    {
+      "source": "\\char` ",
+      "cell": true,
+      "canonical": "\\char160"
+    },
+    {
       "source": "\\char` \\ ",
       "cell": false,
       "canonical": "\\char` \\space"
@@ -9003,6 +9013,31 @@
       "math": true,
       "markdown": "See $ [^a}].\n\n[^a}]: Note.\n",
       "written": "See \\$ [^a\\}].\n\n[^a\\}]: Note.\n"
+    }
+  ],
+  "display_line_ending_containers": [
+    {
+      "name": "typed block",
+      "markdown": ":::callout{kind=\"note\"}\n$$\nX\n$$\n:::\n",
+      "around": [
+        "callout"
+      ]
+    },
+    {
+      "name": "spread list item",
+      "markdown": "- Item\n\n  $$\n  X\n  $$\n",
+      "around": [
+        "bullet_list",
+        "list_item"
+      ]
+    },
+    {
+      "name": "quote in a footnote",
+      "markdown": "Text[^a].\n\n[^a]: Note.\n\n    > $$\n    > X\n    > $$\n\nBelow.\n",
+      "around": [
+        "footnote_definition",
+        "blockquote"
+      ]
     }
   ]
 }

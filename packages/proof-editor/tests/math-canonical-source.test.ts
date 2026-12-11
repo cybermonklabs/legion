@@ -256,19 +256,18 @@ test("macro and accent verb arguments agree with Go, are fixed and read back as 
 // source.
 test("the character a char takes is written as its canonical form and reads back as one formula", async () => {
   const engine = await creatingEngine();
-  const rows: [string, boolean, string][] = [
-    ["\\char`\\|", false, "\\char`\\|"],
-    ["\\char`\\|", true, "\\char`|"],
-    ["\\char`\\|\\|b", true, "\\char`|\\Vert b"],
-    ["\\char` ", false, "\\char32"],
-    ["\\char`\\ ", false, "\\char32"],
-    ["\\char`\t", false, "\\char32"],
-    ["\\char`\n", false, "\\char32"],
-    ["\\char`\\ ", true, "\\char32"],
-    ["\\char`\u00a0", false, "\\char160"],
-    ["\\char`\u00a0", true, "\\char160"],
+  const sources = [
+    "\\char`\\|",
+    "\\char`\\|\\|b",
+    "\\char` ",
+    "\\char`\\ ",
+    "\\char`\t",
+    "\\char`\n",
+    "\\char`\u00a0",
   ];
-  for (const [source, cell, canonical] of rows) {
+  const rows = mathCanonicalData.canonical.filter(({ source }) => sources.includes(source));
+  expect(rows.length).toBe(sources.length * 2);
+  for (const { source, cell, canonical } of rows) {
     const forms = [canonicalInlineSource(source, cell), canonicalInlineSource(canonical, cell)];
     expect([source, cell, ...forms]).toEqual([source, cell, canonical, canonical]);
     expectCanonicalReadBack(engine, canonical, cell);
@@ -444,20 +443,6 @@ test("named sources read as Go reads them and write the exact paragraph and brow
   }
 });
 
-// Go's TestMathDisplayCarriageReturnsReadBackInATypedBlockASpreadItemAndAFootnoteQuote's
-// containers, each with the types of the blocks around its formula, outermost first: a typed
-// block, a spread list item, and a quote in a footnote definition, whose formula lines take the
-// definition's indentation and the quote's marker after each line ending.
-const displayLineEndingContainers: [string, string, string[]][] = [
-  ["typed block", ':::callout{kind="note"}\n$$\nX\n$$\n:::\n', ["callout"]],
-  ["spread list item", "- Item\n\n  $$\n  X\n  $$\n", ["bullet_list", "list_item"]],
-  [
-    "quote in a footnote",
-    "Text[^a].\n\n[^a]: Note.\n\n    > $$\n    > X\n    > $$\n\nBelow.\n",
-    ["footnote_definition", "blockquote"],
-  ],
-];
-
 /** The type names of the blocks around the first node of `type` in `doc`, outermost first. */
 function typesAround(doc: ProseMirrorNode, type: string): string[] {
   const around: string[] = [];
@@ -473,13 +458,14 @@ function typesAround(doc: ProseMirrorNode, type: string): string[] {
   return around;
 }
 
-// A display formula whose source holds a lone CR or a CR LF keeps it in a typed block, in a spread
-// list item and in a quote in a footnote definition: the creating engine writes the containers'
-// prefix after a lone CR as after a line feed, and the writing reads back as the same tree, the
-// formula's source CR for CR. A second save writes the same bytes.
+// Go's shared containers hold a display formula whose source has a lone CR or a CR LF: a typed
+// block, a spread list item and a quote in a footnote definition. The creating engine writes the
+// containers' prefix after a lone CR as after a line feed, and the writing reads back as the same
+// tree, the formula's source CR for CR. A second save writes the same bytes.
 test("a display formula's carriage returns read back in a typed block, a spread list item and a quote in a footnote", async () => {
   const engine = await creatingEngine();
-  for (const [place, markdown, around] of displayLineEndingContainers) {
+  expect(mathCanonicalData.display_line_ending_containers.length).toBeGreaterThan(0);
+  for (const { name: place, markdown, around } of mathCanonicalData.display_line_ending_containers) {
     const template = engine.parseMarkdown(markdown);
     expect([place, typesAround(template, "math_block")]).toEqual([place, around]);
     template.descendants((node) => {
