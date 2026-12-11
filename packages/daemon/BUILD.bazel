@@ -62,6 +62,10 @@ step_test(
         "//packages/pi-envoy:tree",
         "//packages/pi-legion:context_tree",
         "//packages/pi-shared:tree",
+        # The apt installer and its parser, which each apt RUN binds beside its locks
+        # (docker/apt/, in :context_tree above).
+        "//scripts:apt-install-locked.sh",
+        "//scripts:apt-lock-lib.sh",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:daemon-contract.sh",
         "//scripts:go-licenses/go.mod",
@@ -84,6 +88,10 @@ step_test(
         "//tools/moves/internal/transform:context_files",
         "//tools/moves/internal/tsbridge:context_files",
         "//tools/moves/internal/vcs:context_files",
+        # tools/proxyreplay and its proxy-replay command, which the proxy-replay stage copies
+        # and builds for the webkit-check stage.
+        "//tools/proxyreplay:context_files",
+        "//tools/proxyreplay/cmd/proxy-replay:context_files",
     ],
     tags = [
         "no-sandbox",

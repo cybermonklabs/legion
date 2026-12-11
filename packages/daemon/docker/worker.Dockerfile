@@ -7,11 +7,19 @@
 # `docker compose build`; the CI runner is not a workstation.
 #
 # --retry alone can miss a connection reset. --retry-all-errors includes resets.
-# --retry 1 gives each curl fetch or HEAD probe one more attempt before failing.
+# --retry 1 gives each curl fetch one more attempt before failing.
 # Use retry-fetch.sh for required downloads when the tool does not retry a dropped connection.
-# APT, Bun, uv and Playwright already retry.
+# APT, Bun and uv already retry.
 # Go can fail on a checksum database lookup even for a pinned install.
 # npm keeps its default fetch retries, which can miss a drop while reading a tarball.
+#
+# Acquisition RUNs keep network; all other RUNs use --network=none, including publishing builds.
+# Fetches verify their bytes against the declared SHA-256, commit, module sum or committed lock
+# before use. Two bindings remain incomplete: the tar stage's `apk add` and the go-modules
+# download's .info files. Mixed RUNs separate acquisition from offline configuration and assertions.
+# Corepack's pnpm/yarn calls are the one fetch-assertion, bound to ARG COREPACK_PNPM and
+# ARG COREPACK_YARN. The runtime-base offline RUN probes snapshot.debian.org with
+# packages/envoy/docker/netprobe.sh, so a build also checks that its network mode holds.
 #
 # Contents: pinned Bun; the Go `legion` (packages/daemon) compiled from this checkout at go.work's
 # Go version, static, at /opt/legion/bin/legion (one binary: worker-shim, launcher, workspace-init,
@@ -82,9 +90,9 @@
 # and the license of every third-party piece of
 # all that at /usr/share/doc/legion/THIRD_PARTY_NOTICES (the notices stage; its Debian list comes from
 # the image's own dpkg database).
-# Seven RUNs of the runtime stage gate the publish, each as the runtime user. The first, right after
-# GNU tar's COPY and before the probe layer, holds /usr/bin/tar: it and the `tar` on PATH are the
-# tar stage's binary, by path and by SHA-256, and dpkg-divert names the diversion; then
+# The runtime stage gates the publish with these checks, each as the runtime user. The first,
+# right after GNU tar's COPY and before the probe layer, holds /usr/bin/tar: it and the `tar` on
+# PATH are the tar stage's binary, by path and by SHA-256, and dpkg-divert names the diversion; then
 # tar-check.sh's tar commands and its two jail cases pass with openat2 answering and with it
 # answering ENOSYS (openat2-enosys, a seccomp filter the tar stage compiles), and tar-options.sh's
 # fixed option-compatibility cases pass under ENOSYS. It prints the marker of the
@@ -95,16 +103,16 @@
 # The second checks every binary runs on the base, proves jj accepts the image's git with a
 # network-free `jj git clone` of a scratch repository, and links the CodeGraph plugin into the
 # profile, which extracts Oh My Pi's natives from its binary; the third runs every toolchain
-# command, the language servers', Python's and the browser's included; the fourth prints and
-# checks the marker of the webkit-check stage, which, as the runtime user, downloads the WebKit
-# build of the Playwright packages/dispatch locks into a scratch directory and launches it once,
-# headless, through Playwright's own host validation, so a Playwright whose WebKit needs a library
-# the image lacks fails the build. That download is checked against no hash, so it runs in a stage
-# of its own and only its one-line marker reaches the runtime stage, whose bind mount of it is what
-# makes BuildKit build that stage. The fifth prints and checks the marker of the build-only
-# codegraph-text-check stage, which tests the installed plugin's text against the CodeGraph CLI the
-# image ships. A plugin bump that drops the patch or a CLI bump that adds or changes advice fails
-# the build. Only its marker reaches the runtime stage, whose bind mount makes BuildKit build it.
+# command, the language servers', Python's and the browser's included. It uses three RUNs to keep
+# the original command order: offline checks, Corepack's default pnpm/yarn fetch-assertion, then
+# the remaining offline checks. All four Corepack calls share one fresh cache. The fourth checks the
+# marker of the webkit-check stage, which installs the verified WebKit archives with no network
+# and launches WebKit headless through Playwright's own host validation. A Playwright whose
+# WebKit needs a library the image lacks fails the build. Only that stage's one-line marker
+# reaches the runtime stage, whose bind mount makes BuildKit build the check.
+# The fifth checks the build-only codegraph-text-check marker against the CodeGraph CLI the
+# image ships. A plugin bump that drops the patch or a CLI bump that changes advice fails the
+# build. Only its marker reaches the runtime stage through a bind mount.
 # The sixth carries a branch's edits across a file split and a rename with the image's own
 # `legion-carry` from PATH, checking its merge parents and every path's bytes. The last
 # runs `legion version` and `legion probe-image`, which makes five launch probes: the pi.agents
@@ -242,6 +250,13 @@ ARG UV_SHA256=f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f
 # Node 24 LTS.
 ARG NODE_VERSION=24.22.1
 ARG NODE_SHA256=6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6
+# The pnpm and yarn that Node's Corepack ships as its defaults, which the runtime stage's Corepack
+# RUN fetches and Corepack checks against the hash each one names: the `default` of the pnpm and
+# yarn definitions in /opt/node/lib/node_modules/corepack/dist/lib/corepack.cjs, the config.json of
+# Corepack 0.36.0, which Node 24.22.1 bundles. That RUN refuses a Node whose Corepack names other
+# defaults before it fetches anything, so a Node bump moves these two lines, read there again.
+ARG COREPACK_PNPM=pnpm@11.24.0+sha1.a042a648b5e519c43c5b2c3ff99901448190cd66
+ARG COREPACK_YARN=yarn@1.22.22+sha1.ac34549e6aa8e7ead463a7407e1c7390f61a6610
 # Chromium for Testing is pinned separately from Debian's chromium package because it carries the
 # Chrome Root Store revision that distrusts the compromised emSign root. Its SHA-256 is for
 # chrome-linux64.zip from Chrome for Testing's public release archive.
@@ -296,6 +311,13 @@ ARG YQ_SHA256=8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f
 # it takes a hash.
 ARG GCLOUD_VERSION=594.0.0
 ARG GCLOUD_SHA256=1f7233537c26bba94a3ea3f9085a60396745eaf44b21b8454fc6fdd15bb6fcde
+# The SHA-256 of the component listing of that version,
+# https://dl.google.com/dl/cloudsdk/channels/rapid/components-v${GCLOUD_VERSION}.json, which
+# install.sh reads: the gcloud-listing stage fetches it and checks it against this pin, and the
+# toolchain stage's install.sh RUN, which has no network, reads only that copy. The listing's address
+# names its version, so this pin moves with every GCLOUD_VERSION bump, read by streaming the new
+# version's listing through sha256sum.
+ARG GCLOUD_COMPONENTS_SHA256=b7e357c5cafb6e4849724418dd70925f78b0d30a7b07d0e32b3bb126d184137e
 # The CPython uv installs for azure-cli in the toolchain stage: the newest 3.13 release that uv
 # 0.13.5 (ARG UV_VERSION) offers, read with `uv python list --all-versions --only-downloads` on
 # 2026-11-18. uv checks the CPython it downloads against the SHA-256 it carries for that release.
@@ -308,21 +330,25 @@ ARG AZURE_CLI_PYTHON_VERSION=3.13.17
 # pin to keep in step with it. The pin rule itself — TypeScript is the repository's own major
 # because typescript-language-server wraps tsserver, which TypeScript 7 no longer ships (its npm
 # package's bin is tsc alone) — lives in that package.json's description.
-# apt packages carry no version pin (hadolint DL3008, ignored at each `apt-get install`): Debian's
-# archive serves only a suite's current version of a package, so a pinned version stops resolving at
-# the suite's next update. The base image's suite is the pin.
+# Each apt transaction installs a committed lock: packages/daemon/docker/apt/<stem>.amd64.lock,
+# which scripts/apt-lock.sh writes from the <stem>.request beside it, names a snapshot.debian.org
+# time and the exact name=version, file and SHA-256 of every .deb the transaction downloads, and
+# scripts/apt-install-locked.sh installs those bytes and no others: it refuses an extra, missing or
+# changed package before it installs one. Debian's own archive serves only a suite's current
+# version of a package, which is why the snapshot, and no version pin against that archive, holds
+# the set.
 # The PostgreSQL server and pgvector come from apt.postgresql.org, not trixie: trixie's own archive
 # stops at PostgreSQL 17, and the pod's cluster has to be the major the deployment's databases and CI
-# run, 18 (packages/daemon/internal/testpg/testdb/testdb.go). That suite is no pin either, and a version pin
-# is no answer there: read on 2026-10-30, the trixie-pgdg index carries the last three point releases
-# of a major and no more (postgresql-18 at 18.6, 18.4 and 18.3; postgresql-17 at 17.11, 17.10 and
-# 17.9, with 17.0 through 17.8 gone), so `postgresql-18=18.6-1.pgdg13+2` would stop resolving at the
-# next point release. What is pinned is the repository's signing key: the runtime-base and
-# textsearch-build stages fetch its armored export from
-# https://www.postgresql.org/media/keys/ACCC4CF8.asc — RSA-4096 key
+# run, 18 (packages/daemon/internal/testpg/testdb/testdb.go). Its live trixie-pgdg index carries
+# only the last three point releases of a major (read on 2026-10-30: postgresql-18 at 18.6, 18.4 and
+# 18.3), so the PGDG locks pin exact versions, each with its SHA-256, from
+# apt-archive.postgresql.org's trixie-pgdg-archive, which keeps every version, under the
+# repository's signing key: the runtime-base and textsearch-build stages fetch its armored export
+# from https://www.postgresql.org/media/keys/ACCC4CF8.asc — RSA-4096 key
 # B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8, uid "PostgreSQL Debian Repository" — and check
 # it against this SHA-256 before apt reads one index signed by it, so a rotated or re-exported key
-# fails the build and gets read by a person instead of being trusted.
+# fails the build and gets read by a person instead of being trusted. scripts/apt-lock.sh records
+# this pin in each PGDG lock, and the installer checks the key against it again.
 ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
 # GNU tar, which the tar stage builds for the image's /usr/bin/tar: Ubuntu's tar source package at
 # the version that Ubuntu 26.04's security pocket, resolute-security, holds, and the SHA-256 of each
@@ -381,6 +407,21 @@ ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 # ARG would be a second place to name the version, since the committed lockfile already names
 # it. The notices stage reads the CLI's version out of that package.json, the way
 # it reads the language servers' versions out of theirs.
+# The WebKit and FFmpeg builds the webkit-check stage installs: the webkit and ffmpeg revisions the
+# browsers.json of the playwright-core packages/dispatch locks (1.64.1) names, and the SHA-256 of
+# each archive Playwright downloads for this image's platform,
+# builds/webkit/<revision>/webkit-debian-13.zip and builds/ffmpeg/<revision>/ffmpeg-linux.zip.
+# Playwright keeps each revision at its fixed path on its CDN mirrors,
+# https://cdn.playwright.dev/dbazure/download/playwright and
+# https://playwright.download.prss.microsoft.com/dbazure/download/playwright, and both served the
+# bytes these pins name, read on 2026-12-11 by streaming each archive through sha256sum. A Playwright
+# bump whose browsers.json names another revision makes the webkit-check stage's install ask for a
+# path the playwright-archives stage did not record, which fails the build; it moves these four
+# lines, read the same way.
+ARG PLAYWRIGHT_WEBKIT_REVISION=2370
+ARG PLAYWRIGHT_WEBKIT_SHA256=0e96b4bd92ea267910ae91f7c4840f0c7701dddbfd6bc3edb34607a2b7157fba
+ARG PLAYWRIGHT_FFMPEG_REVISION=1013
+ARG PLAYWRIGHT_FFMPEG_SHA256=ee986434d158f74fb5d9c5ff1092026ceedb63f324fe90b5be89460926b7b679
 
 # ------------------------------------------------------------------------------------------------
 # bun: the pinned Bun image alone. The two plugin stages build on it, and the runtime stage copies
@@ -403,9 +444,10 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:1846adf22496bd711036aae8be147e57bdeb
 FROM bun AS plugin-deps
 WORKDIR /repo
 # jq: the same version, contract number and omp.extensions rewrites release.yaml's pi_envoy_build and pi_legion_build jobs run.
-# hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends jq \
-    && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-install-locked.sh \
+    --mount=type=bind,source=scripts/apt-lock-lib.sh,target=/tmp/apt-lock-lib.sh \
+    --mount=type=bind,source=packages/daemon/docker/apt/plugin-deps.amd64.lock,target=/tmp/apt-locks/plugin-deps.amd64.lock \
+    sh /tmp/apt-install-locked.sh /tmp/apt-locks plugin-deps
 COPY package.json bun.lock ./
 COPY patches patches
 COPY packages/contracts/package.json packages/contracts/package.json
@@ -442,7 +484,7 @@ RUN bun install --frozen-lockfile --ignore-scripts
 # packages/daemon/docker/resolve-playwright-core.mjs finds it from packages/dispatch with Node's
 # module resolution (its header says how), so the check follows the version that package locks.
 # The RUN prints that version and the directory it found.
-RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,target=/tmp/resolve-playwright-core.mjs \
+RUN --network=none --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,target=/tmp/resolve-playwright-core.mjs \
     set -eu; \
     core="$(bun /tmp/resolve-playwright-core.mjs /repo/packages/dispatch/package.json)"; \
     mkdir -p /out; cp -a "$core" /out/playwright-core; \
@@ -479,8 +521,8 @@ WORKDIR /opt/codegraph-cli
 COPY packages/daemon/docker/codegraph/package.json packages/daemon/docker/codegraph/bun.lock ./
 RUN mkdir -p /out \
     && bun install --frozen-lockfile --ignore-scripts \
-    && cp -a node_modules/@colbymchenry/codegraph-linux-x64 /out/codegraph \
-    && /out/codegraph/bin/codegraph --version \
+    && cp -a node_modules/@colbymchenry/codegraph-linux-x64 /out/codegraph
+RUN --network=none /out/codegraph/bin/codegraph --version \
     && /out/codegraph/node --version > /out/codegraph-node-version
 
 # ------------------------------------------------------------------------------------------------
@@ -512,14 +554,14 @@ COPY scripts/daemon-contract.sh scripts/daemon-contract.sh
 # a directory: `omp plugin install` links a directory and rejects a tarball path (ENOTDIR).
 ARG PI_ENVOY_VERSION
 WORKDIR /repo/packages/pi-envoy
-RUN jq --arg v "$PI_ENVOY_VERSION" '(if $v != "" then .version = $v else . end) | .omp.extensions = ["dist/envoy.js"]' package.json > tmp.json \
+RUN --network=none jq --arg v "$PI_ENVOY_VERSION" '(if $v != "" then .version = $v else . end) | .omp.extensions = ["dist/envoy.js"]' package.json > tmp.json \
     && mv tmp.json package.json \
     && rm -f ./*.tgz && bun pm pack \
     && mkdir -p /out/pi-envoy \
     && tar xzf ./*.tgz -C /out/pi-envoy --strip-components=1
 WORKDIR /repo/packages/pi-legion
 ARG PI_LEGION_VERSION
-RUN contract="$(bash /repo/scripts/daemon-contract.sh)" \
+RUN --network=none contract="$(bash /repo/scripts/daemon-contract.sh)" \
     && jq --arg v "$PI_LEGION_VERSION" --argjson c "$contract" '(if $v != "" then .version = $v else . end) | .legion.daemonApiVersion = $c | .omp.extensions = ["dist/legion.js"]' package.json > tmp.json \
     && mv tmp.json package.json \
     && rm -f ./*.tgz && bun pm pack \
@@ -542,7 +584,7 @@ RUN contract="$(bash /repo/scripts/daemon-contract.sh)" \
 COPY .bun-version /repo/.bun-version
 COPY packages/claude-envoy /repo/packages/claude-envoy
 WORKDIR /repo/packages/claude-envoy
-RUN set -eu; \
+RUN --network=none set -eu; \
     bun scripts/build.ts --out /out/claude-envoy; \
     chmod -R go-w /out/claude-envoy; \
     test -f /out/claude-envoy/dist/envoy-channel.js; \
@@ -561,9 +603,10 @@ ARG MISE_SHA256
 ARG JJ_TOOL
 ARG GH_TOOL
 ARG GH_STACK_TOOL
-# hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
-    && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-install-locked.sh \
+    --mount=type=bind,source=scripts/apt-lock-lib.sh,target=/tmp/apt-lock-lib.sh \
+    --mount=type=bind,source=packages/daemon/docker/apt/tools.amd64.lock,target=/tmp/apt-locks/tools.amd64.lock \
+    sh /tmp/apt-install-locked.sh /tmp/apt-locks tools
 RUN set -eu; \
     t=/tmp/mise; mkdir -p "$t"; \
     curl --retry 1 --retry-all-errors -fsSLo "$t/mise.tar.gz" \
@@ -572,8 +615,8 @@ RUN set -eu; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     tar -xzf "$t/mise.tar.gz" -C "$t" --no-same-owner; \
     install -m 0755 "$t/mise/bin/mise" /usr/local/bin/mise; \
-    mise --version; \
     rm -rf "$t"
+RUN --network=none mise --version
 COPY .omp-pin /omp-pin
 # The Oh My Pi build, jj and gh are each one archive of the release its pin names, and gh-stack one
 # binary of its release, fetched from the address GitHub serves a release asset at,
@@ -595,9 +638,10 @@ COPY .omp-pin /omp-pin
 # no 64-hex sha256, a download curl did not complete (a 404, a truncated body), or an archive
 # whose sha256 is not the pinned one, so the log says which of the four failed and why, though
 # BuildKit marks every line of this RUN. The four digests are declared here, after the layers
-# above, so a bump of one rebuilds this layer alone. gh-stack is installed as gh lays out an
-# extension it installs, a directory gh-stack holding the executable gh-stack, and must print the
-# version its pin names.
+# above, so a bump of one rebuilds this layer and the version checks after it alone. gh-stack is
+# installed as gh lays out an extension it installs, a directory gh-stack holding the executable
+# gh-stack, and must print the version its pin names, which the RUN after the fetches checks with
+# no network, beside each tool's --version.
 ARG OMP_SHA256
 ARG JJ_SHA256
 ARG GH_SHA256
@@ -639,8 +683,10 @@ RUN set -eu; \
     install -m 0755 "$t/jj" /opt/tools/jj; \
     install -m 0755 "$t/gh_${gh_version}_linux_amd64/bin/gh" /opt/tools/gh; \
     install -D -m 0755 "$t/gh-stack" /opt/tools/gh-extensions/gh-stack/gh-stack; \
-    rm -rf "$t"; \
+    rm -rf "$t"
+RUN --network=none set -eu; \
     /opt/omp/bin/omp --version; /opt/tools/jj --version; /opt/tools/gh --version; \
+    stack_version="${GH_STACK_TOOL##*@}"; \
     stack="$(/opt/tools/gh-extensions/gh-stack/gh-stack --version)"; echo "tools: gh-stack: $stack"; \
     [ "$stack" = "gh stack version ${stack_version}" ] || { echo "tools: gh-stack: the binary says '$stack', and ARG GH_STACK_TOOL pins ${stack_version}" >&2; exit 1; }
 
@@ -678,50 +724,116 @@ RUN set -eu; \
     rm -rf "$t"
 
 # ------------------------------------------------------------------------------------------------
-# go-base: what the Go stages below share, the golang image, its GOPROXY and git.
+# gcloud-listing: the component listing of the Google Cloud SDK version ARG GCLOUD_VERSION names,
+# which install.sh reads in the toolchain stage. The RUN checks it against ARG
+# GCLOUD_COMPONENTS_SHA256 before anything reads it, and the toolchain stage's install.sh RUN, which
+# has no network, binds this /out and reads that copy alone. A stage of its own, on the tools
+# stage's curl, so a gcloud bump rebuilds no layer of the tools stage.
+FROM tools AS gcloud-listing
+ARG GCLOUD_VERSION
+ARG GCLOUD_COMPONENTS_SHA256
+RUN set -eu; \
+    mkdir -p /out; \
+    curl --retry 1 --retry-all-errors -fsSLo /out/components.json \
+      "https://dl.google.com/dl/cloudsdk/channels/rapid/components-v${GCLOUD_VERSION}.json"; \
+    printf '%s  %s\n' "$GCLOUD_COMPONENTS_SHA256" /out/components.json > /tmp/components.sha256; \
+    sha256sum --check --strict /tmp/components.sha256; \
+    rm -f /tmp/components.sha256
+
+# ------------------------------------------------------------------------------------------------
+# playwright-archives: the WebKit and FFmpeg builds the webkit-check stage installs, at the
+# revisions ARG PLAYWRIGHT_WEBKIT_REVISION and ARG PLAYWRIGHT_FFMPEG_REVISION name, each fetched
+# from Playwright's first CDN mirror, or its second when the first fails, and checked against its
+# ARG *_SHA256 before anything reads it. /out is the tree proxy-replay serves
+# (tools/proxyreplay/record.go reads it): record.json has one row for each archive, the path
+# Playwright asks its download host for and the archive's SHA-256, and bodies/<sha256> holds the
+# archive. A stage of its own, on the tools stage's curl, so a Playwright bump rebuilds no layer of
+# the tools stage.
+FROM tools AS playwright-archives
+ARG PLAYWRIGHT_WEBKIT_REVISION
+ARG PLAYWRIGHT_WEBKIT_SHA256
+ARG PLAYWRIGHT_FFMPEG_REVISION
+ARG PLAYWRIGHT_FFMPEG_SHA256
+RUN set -eu; \
+    first=https://cdn.playwright.dev/dbazure/download/playwright; \
+    second=https://playwright.download.prss.microsoft.com/dbazure/download/playwright; \
+    mkdir -p /out/bodies; \
+    fetch() { \
+      name=$1; revision=$2; want=$3; path=$4; \
+      case "$revision" in "" | *[!0-9]*) echo "playwright-archives: ARG PLAYWRIGHT_${name}_REVISION is '$revision', which is no revision of digits, so no address is fetched" >&2; exit 1 ;; esac; \
+      printf '%s\n' "$want" | grep -Eqx '[0-9a-f]{64}' || { echo "playwright-archives: ARG PLAYWRIGHT_${name}_SHA256 is '$want', which is no 64-hex sha256, so $path is not fetched" >&2; exit 1; }; \
+      body="/out/bodies/$want"; \
+      for base in "$first" "$second"; do \
+        rc=0; curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$body" "$base$path" || rc=$?; \
+        if [ "$rc" -eq 0 ]; then echo "playwright-archives: $path from $base"; break; fi; \
+        rm -f "$body"; echo "playwright-archives: $path did not download from $base (curl exit $rc)" >&2; \
+      done; \
+      [ -f "$body" ] || { echo "playwright-archives: $path did not download from either mirror" >&2; exit 1; }; \
+      printf '%s  %s\n' "$want" "$body" > /tmp/archive.sha256; \
+      sha256sum --check --strict /tmp/archive.sha256; \
+    }; \
+    webkit="/builds/webkit/${PLAYWRIGHT_WEBKIT_REVISION}/webkit-debian-13.zip"; \
+    ffmpeg="/builds/ffmpeg/${PLAYWRIGHT_FFMPEG_REVISION}/ffmpeg-linux.zip"; \
+    fetch WEBKIT "$PLAYWRIGHT_WEBKIT_REVISION" "$PLAYWRIGHT_WEBKIT_SHA256" "$webkit"; \
+    fetch FFMPEG "$PLAYWRIGHT_FFMPEG_REVISION" "$PLAYWRIGHT_FFMPEG_SHA256" "$ffmpeg"; \
+    rm -f /tmp/archive.sha256; \
+    printf '{"responses":[{"content_type":"","path":"%s","sha256":"%s","status":200},{"content_type":"","path":"%s","sha256":"%s","status":200}],"upstream":"%s"}\n' \
+      "$ffmpeg" "$PLAYWRIGHT_FFMPEG_SHA256" "$webkit" "$PLAYWRIGHT_WEBKIT_SHA256" "$first" > /out/record.json; \
+    cat /out/record.json
+
+# ------------------------------------------------------------------------------------------------
+# go-base: what the Go stages below share, the golang image and its GOPROXY.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-base
 WORKDIR /src
 
-# A `|` between proxy entries makes a go command fall through to the next source after any error,
-# where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-# go.sum holds each module's hash either way, so this is a second path, not a weaker check
-# (sjawhar/legion#2512).
-ENV GOPROXY=https://proxy.golang.org|direct
-# `direct` is git: Go clones the module's own repository, so a stage without git has a fallback
-# that cannot run. This base is golang's alpine image, which carries none, and the fallback had
-# never been taken here until the gopls stage's install met a proxy error on 2026-11-11 and failed the
-# whole image build with `unable to resolve git version: failed to execute git version: exec:
-# "git": executable file not found in $PATH` (cybermonklabs/legion#3536, run 43047193527), where
-# the same layer had built from the proxy an hour earlier. git is installed here rather than at
-# the layer that met it, because every `go` command of this stage reads that same GOPROXY.
-# Workers use the runtime base's own git (/usr/bin/git, above); no runtime layer copies this git.
-# The package carries no version pin, for the reason the apt packages above carry none (DL3008,
-# the ARG block): Alpine's repository serves only its branch's current version of a package, so a
-# pinned version stops resolving at the next update. The base image's digest is the pin.
-# hadolint ignore=DL3018
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh apk add --no-cache git
+# proxy.golang.org alone, with no `direct` fallback: go.sum, or a tool module's own go.sum, binds
+# every module a stage below downloads, and `direct` would clone a module's own repository with
+# git, which this base does not carry. Each download is an acquisition RUN that runs its command
+# through retry-fetch.sh, which gives a proxy error one more attempt.
+ENV GOPROXY=https://proxy.golang.org
 
 # ------------------------------------------------------------------------------------------------
 # go-licenses (locked in scripts/go-licenses), for the go-notices stage, and gopls, for the
 # runtime stage, each in a stage of its own. Neither reads application sources, so a source
-# change rebuilds neither tool, and the two build beside each other and beside go-modules.
+# change rebuilds neither tool, and the two build beside each other and beside go-modules. For
+# each, the download of its tool module is the acquisition, which that module's go.sum checks, and
+# the RUN after it builds the tool from that download with no network.
 FROM go-base AS go-licenses
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
 COPY scripts/go-licenses/go.mod scripts/go-licenses/go.sum /usr/local/bin/go-licenses/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh go-third-party-notices.sh --install
+    sh /tmp/retry-fetch.sh go-third-party-notices.sh --download
+RUN --network=none go-third-party-notices.sh --build
 
-# `go install pkg@version` builds the module at that tag with its own go.mod, whatever this
-# checkout's go.work says, so the binary changes only with GOPLS_VERSION (or GO_VERSION), never
-# with a commit.
+# gopls builds from its own tool module, packages/daemon/docker/gopls, whose go.mod names gopls in
+# a `tool` line and which no go.work uses, so the binary changes only with that module (or
+# GO_VERSION), never with a commit. The RUN that builds it first refuses a module that requires
+# another gopls than ARG GOPLS_VERSION, the version the notices stage reads.
 FROM go-base AS gopls
-ARG GOPLS_VERSION
+COPY packages/daemon/docker/gopls/go.mod packages/daemon/docker/gopls/go.sum /src/gopls/
+WORKDIR /src/gopls
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    set -eu; \
+    GOWORK=off GOFLAGS=-mod=readonly sh /tmp/retry-fetch.sh go mod download
+ARG GOPLS_VERSION
+RUN --network=none set -eu; \
+    export GOWORK=off GOFLAGS=-mod=readonly GOPROXY=off; \
+    pinned="$(go list -m -f '{{.Version}}' golang.org/x/tools/gopls)"; \
+    [ "$pinned" = "v${GOPLS_VERSION}" ] || { echo "gopls: packages/daemon/docker/gopls/go.mod requires golang.org/x/tools/gopls $pinned, and ARG GOPLS_VERSION pins v${GOPLS_VERSION}" >&2; exit 1; }; \
     mkdir -p /out; \
-    CGO_ENABLED=0 GOBIN=/out sh /tmp/retry-fetch.sh go install "golang.org/x/tools/gopls@v${GOPLS_VERSION}"
+    CGO_ENABLED=0 go build -o /out/gopls golang.org/x/tools/gopls
+
+# proxy-replay (tools/proxyreplay/cmd/proxy-replay), for the webkit-check stage: it checks every
+# body of the playwright-archives tree against its row, serves only the tree's recorded paths on
+# 127.0.0.1 to the one command it runs, and exits 1 when that command asked for any other path.
+# The command and its library import the standard library alone, so the build reads tools/go.mod
+# and those sources, and no module, with no network and no workspace.
+FROM go-base AS proxy-replay
+WORKDIR /src/tools
+COPY tools/go.mod ./
+COPY tools/proxyreplay/*.go proxyreplay/
+COPY tools/proxyreplay/cmd/proxy-replay proxyreplay/cmd/proxy-replay
+RUN --network=none CGO_ENABLED=0 GOWORK=off go build -trimpath -o /out/proxy-replay ./proxyreplay/cmd/proxy-replay
 
 # ------------------------------------------------------------------------------------------------
 # go-modules: the module files and their download, in a stage that copies no source, so a commit
@@ -745,7 +857,7 @@ COPY tools/go.mod tools/go.sum tools/
 # build with the versions the four-module workspace resolves: the test job's
 # .github/scripts/check-go-work-sum.sh fails when go work sync would change any module's go.mod,
 # so each go.mod holds that resolution.
-RUN go work edit -dropuse=./packages/envoy/infra
+RUN --network=none go work edit -dropuse=./packages/envoy/infra
 # The download writes an `@v/list` file for each module. That file names the versions this cache
 # holds, and no other. A file proxy answers a list request from it with no error, and a `|` in
 # GOPROXY falls through to the next source on an error alone, so proxy.golang.org would never be
@@ -799,7 +911,7 @@ FROM go-source AS go-notices
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
 COPY scripts/go-licenses/go.mod scripts/go-licenses/go.sum /usr/local/bin/go-licenses/
 COPY --from=go-licenses /root/.cache/legion /root/.cache/legion
-RUN mkdir -p /out \
+RUN --network=none mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion ./cmd/legion \
     && (cd /src/packages/envoy \
       && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-agent-secrets ./cmd/cipher) \
@@ -825,7 +937,7 @@ ARG LEGION_REVISION
 ARG LEGION_CONTRACT_ORDER
 ARG PI_LEGION_VERSION
 ARG PI_ENVOY_VERSION
-RUN test -n "$LEGION_REVISION" \
+RUN --network=none test -n "$LEGION_REVISION" \
     && test -n "$LEGION_CONTRACT_ORDER" \
     && ldflags="-X main.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
     && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then ldflags="$ldflags -X main.piLegionVersion=${PI_LEGION_VERSION} -X main.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
@@ -842,7 +954,10 @@ RUN test -n "$LEGION_REVISION" \
 # the go stage builds `legion` with, so a worker builds the daemon as CI does), and the TypeScript and
 # Python language servers Oh My Pi's LSP tools start. Every download is checked against its pinned
 # SHA-256 before it is unpacked or installed (azure-cli's wheels against the hashes of their lock, and
-# the CPython they run on against the SHA-256 uv carries for it). uv, uvx, kubectl and yq are single
+# the CPython they run on against the SHA-256 uv carries for it). The downloads, their unpacking
+# and placement and the language servers' `npm ci` are one acquisition RUN; the links, the go.env
+# lines, the AWS installer, the license copies and the cleanup run in the RUN after it, with no
+# network. uv, uvx, kubectl and yq are single
 # binaries, copied to /usr/local/bin as gh and jj are; Node, Go, the AWS CLI, the Google Cloud SDK
 # and azure-cli keep their own trees under /opt, and /out/bin holds the
 # symlinks into them that the runtime stage copies to /usr/local/bin (the AWS installer's `--bin-dir`
@@ -860,10 +975,11 @@ RUN test -n "$LEGION_REVISION" \
 # version that package.json pins unless the repository's own node_modules holds one, which the
 # server prefers. go finds its GOROOT, /opt/go, by resolving the /usr/local/bin/go
 # symlink (cmd/go's findGOROOT tries the executable's own path, then its symlink target), so the image
-# sets no GOROOT; the toolchain step below checks it. Right after unpacking Go, the RUN appends
-# `CGO_ENABLED=0` to /opt/go/go.env, the file Go reads for a distributor's defaults: the runtime-base
-# stage installs gcc for the race detector, and stock Go turns cgo on whenever it finds a C compiler on PATH,
-# so without the line gcc's presence alone would flip the default of every build in a pod. The final
+# sets no GOROOT; the toolchain step below checks it. After the acquisition unpacks Go, the RUN after
+# it appends `CGO_ENABLED=0` to /opt/go/go.env, the file Go reads for a distributor's defaults: the
+# runtime-base stage installs gcc for the race detector, and stock Go turns cgo on whenever it finds
+# a C compiler on PATH, so without the line gcc's presence alone would flip the default of every
+# build in a pod. The final
 # stage's `ENV CGO_ENABLED=0` sets the same value for every process that inherits the image's
 # environment; this line holds where that environment is scrubbed — Oh My Pi's Python eval kernel
 # starts with an allowlisted environment that drops CGO_ENABLED, and a test may build with go under an
@@ -902,9 +1018,10 @@ ARG YQ_VERSION
 ARG YQ_SHA256
 ARG GO_VERSION
 ARG GO_SHA256
-# hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip xz-utils \
-    && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-install-locked.sh \
+    --mount=type=bind,source=scripts/apt-lock-lib.sh,target=/tmp/apt-lock-lib.sh \
+    --mount=type=bind,source=packages/daemon/docker/apt/toolchain.amd64.lock,target=/tmp/apt-locks/toolchain.amd64.lock \
+    sh /tmp/apt-install-locked.sh /tmp/apt-locks toolchain
 COPY packages/daemon/docker/language-servers/package.json packages/daemon/docker/language-servers/package-lock.json /opt/language-servers/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     set -eu; \
@@ -929,34 +1046,44 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     install -m 0755 "$t/kubectl" /out/bin/kubectl; \
     install -m 0755 "$t/yq" /out/bin/yq; \
     tar -xJf "$t/node.tar.xz" -C /opt/node --strip-components=1 --no-same-owner; \
+    (cd /opt/language-servers \
+      && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --no-audit --no-fund); \
+    tar -xzf "$t/go.tar.gz" -C /opt --no-same-owner; \
+    unzip -q "$t/awscli.zip" -d "$t"; \
+    unzip -q "$t/chromium.zip" -d "$t"; \
+    mv "$t/chrome-linux64" /out/chromium; \
+    rm -f "$t/SHA256SUMS" "$t/uv.tar.gz" "$t/node.tar.xz" "$t/awscli.zip" "$t/go.tar.gz" "$t/kubectl" "$t/yq" "$t/chromium.zip"
+RUN --network=none set -eu; \
+    t=/tmp/toolchain; \
     for tool in node npm npx corepack; do ln -s "/opt/node/bin/$tool" "/out/bin/$tool"; done; \
     for shim in pnpm pnpx yarn yarnpkg; do \
       ln -s "/opt/node/lib/node_modules/corepack/dist/$shim.js" "/out/bin/$shim"; \
     done; \
-    (cd /opt/language-servers \
-      && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --no-audit --no-fund); \
     for tool in typescript-language-server tsc tsserver pyright pyright-langserver; do \
       ln -s "/opt/language-servers/node_modules/.bin/$tool" "/out/bin/$tool"; \
     done; \
-    tar -xzf "$t/go.tar.gz" -C /opt --no-same-owner; \
     printf 'CGO_ENABLED=0\n' >> /opt/go/go.env; \
     goproxy='GOPROXY=file:///home/legion/go/pkg/mod/cache/download|https://proxy.golang.org|direct'; \
     sed -i "s#^GOPROXY=.*#$goproxy#" /opt/go/go.env; \
     grep -qxF "$goproxy" /opt/go/go.env; \
     for tool in go gofmt; do ln -s "/opt/go/bin/$tool" "/out/bin/$tool"; done; \
-    unzip -q "$t/awscli.zip" -d "$t"; \
     "$t/aws/install" --install-dir /opt/aws-cli --bin-dir /out/bin; \
     mkdir -p /out/licenses; \
     cp "$t/aws/THIRD_PARTY_LICENSES" /out/licenses/aws-cli-THIRD_PARTY_LICENSES; \
-    unzip -q "$t/chromium.zip" -d "$t"; \
-    mv "$t/chrome-linux64" /out/chromium; \
     rm -rf "$t"
-# The Google Cloud SDK, in a RUN of its own after the one above, which makes /out/bin and
-# /out/licenses, so a bump of its pin rebuilds this layer and azure-cli's two layers below it and no
-# other. The archive is checked against GCLOUD_SHA256 (the ARG block says where that hash comes
-# from) before it is unpacked into /opt/google-cloud-sdk, and CLOUDSDK_CONFIG keeps the build's own
-# gcloud configuration in the scratch directory the RUN removes. install.sh lists the channel's
-# components, which reads the component list from dl.google.com, the archive's host.
+# The Google Cloud SDK, in two RUNs of its own after the ones above, which make /out/bin and
+# /out/licenses, so a bump of its pin rebuilds these layers and azure-cli's layers below them and no
+# other. The first is the acquisition: it checks the archive against GCLOUD_SHA256 (the ARG block
+# says where that hash comes from) before it unpacks it into /opt/google-cloud-sdk. The second has
+# no network, and CLOUDSDK_CONFIG keeps the build's own gcloud configuration in the scratch directory
+# it removes. install.sh lists the channel's components from the listing the installation property
+# component_manager/snapshot_url names, so that RUN points the property at the versioned listing the
+# gcloud-listing stage fetched and checked against GCLOUD_COMPONENTS_SHA256, runs install.sh with its
+# command and arguments unchanged, and then restores the property's state from before (the 594.0.0
+# archive leaves it unset). It fails unless `gcloud config list`, from that empty configuration, then
+# prints the installation properties it printed before install.sh, so the image carries no trace of
+# the listing's address. The RUN reads only that verified file, as the webkit-check stage reads its
+# verified archives, and is no fetch-assertion.
 # `--usage-reporting false` and the
 # installation property component_manager/disable_update_check stop the SDK reporting usage and
 # looking for a newer release. The installation property core/custom_ca_certs_file points gcloud
@@ -989,16 +1116,34 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # LICENSE and its bundled CPython's LICENSE.txt go to the notices stage.
 ARG GCLOUD_VERSION
 ARG GCLOUD_SHA256
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    set -eu; \
-    t=/tmp/gcloud; mkdir -p "$t"; export CLOUDSDK_CONFIG="$t/config"; \
+RUN set -eu; \
+    t=/tmp/gcloud; mkdir -p "$t"; \
     curl --retry 1 --retry-all-errors -fsSLo "$t/sdk.tar.gz" \
       "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-${GCLOUD_VERSION}-linux-x86_64.tar.gz"; \
     printf '%s  %s\n' "$GCLOUD_SHA256" "$t/sdk.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     tar -xzf "$t/sdk.tar.gz" -C /opt --no-same-owner; \
+    rm -rf "$t"
+RUN --network=none --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    --mount=type=bind,from=gcloud-listing,source=/out,target=/tmp/gcloud-listing \
+    set -eu; \
+    t=/tmp/gcloud; mkdir -p "$t"; export CLOUDSDK_CONFIG="$t/config"; \
+    gcloud=/opt/google-cloud-sdk/bin/gcloud; \
+    "$gcloud" config list > "$t/properties.before"; \
+    prior="$("$gcloud" config get-value component_manager/snapshot_url 2> "$t/snapshot-url.stderr")"; \
+    "$gcloud" config set --installation component_manager/snapshot_url file:///tmp/gcloud-listing/components.json; \
     sh /tmp/retry-fetch.sh /opt/google-cloud-sdk/install.sh \
       --quiet --usage-reporting false --path-update false --command-completion false; \
+    if grep -qxF '(unset)' "$t/snapshot-url.stderr"; then \
+      "$gcloud" config unset --installation component_manager/snapshot_url; \
+    else \
+      "$gcloud" config set --installation component_manager/snapshot_url "$prior"; \
+    fi; \
+    "$gcloud" config list > "$t/properties.after"; \
+    echo "gcloud: the installation properties before install.sh:"; cat "$t/properties.before"; \
+    echo "gcloud: the installation properties after install.sh and the restore:"; cat "$t/properties.after"; \
+    cmp -s "$t/properties.before" "$t/properties.after" \
+      || { echo "gcloud: the installation properties after install.sh are not the ones before it" >&2; exit 1; }; \
     /opt/google-cloud-sdk/bin/gcloud config set --installation component_manager/disable_update_check true; \
     /opt/google-cloud-sdk/bin/gcloud config set --installation core/custom_ca_certs_file /etc/ssl/certs/ca-certificates.crt; \
     sdkpython=/opt/google-cloud-sdk/platform/bundledpythonunix/bin/python3; \
@@ -1009,7 +1154,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     ln -s /opt/google-cloud-sdk/bin/gcloud /opt/google-cloud-sdk/bin/bq /out/bin/; \
     cp /opt/google-cloud-sdk/LICENSE /out/licenses/google-cloud-sdk-LICENSE; \
     cp /opt/google-cloud-sdk/platform/bundledpythonunix/lib/python3.*/LICENSE.txt /out/licenses/google-cloud-sdk-python-LICENSE.txt
-# azure-cli, in a RUN of its own after the SDK's. Its tree is self-contained, as /opt/node, /opt/go
+# azure-cli, in two RUNs of its own after the SDK's. Its tree is self-contained, as /opt/node, /opt/go
 # and /opt/aws-cli are: a virtual environment, /opt/azure-cli/env, on the CPython uv installs under
 # /opt/azure-cli/python (ARG AZURE_CLI_PYTHON_VERSION), rather than on Debian's /usr/bin/python3,
 # because LINUX's worker-lean and linux-host images are Ubuntu, and a venv on this stage's python3
@@ -1017,12 +1162,18 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # hashed lock,
 # packages/daemon/docker/azure-cli/requirements.txt, with --require-hashes and --no-deps, so every
 # byte it installs is one the lock names and nothing the lock leaves out comes in (requirements.in
-# beside it holds azure-cli's pin and the command that writes the lock). --compile-bytecode, because
-# /opt is read-only in a pod and Python could not write the bytecode at run time: measured with uv
-# 0.13.5 in an INFRA issue pod on 2026-11-18, it cut an `az rest` call from about 2.0 s of CPU to
-# 1.0 s. The lock is 150 distributions; the environment is 657 MB, 305 MB of it bytecode, and the
-# Python 98 MB. uv writes `.lock` (mode 0666), `.temp` and `.gitignore` into its install directory,
-# which the RUN deletes, and a cpython-3.13-linux-x86_64-gnu link beside the versioned tree, which
+# beside it holds azure-cli's pin and the command that writes the lock). That install, with the
+# CPython uv fetches and checks for it, is the acquisition. The RUN after it has no network, and
+# compiles the environment's bytecode with the environment's own Python's compileall, because /opt
+# is read-only in a pod and Python could not write the bytecode at run time: measured with uv
+# 0.13.5's --compile-bytecode, which compiles the same files the same way, in an INFRA issue pod on
+# 2026-11-18, it cut an `az rest` call from about 2.0 s of CPU to 1.0 s. compileall fails the build
+# on a file it cannot compile, where uv's compile passed one over, and it runs with SyntaxWarning
+# off, as uv's compile ran with every warning off, so the log holds no line for each invalid escape
+# in a generated azure model. The lock is 150 distributions; the environment is 657 MB, 305 MB of it
+# bytecode, and the Python 98 MB. uv writes `.lock` (mode 0666), `.temp` and `.gitignore` into its
+# install directory, which the install RUN deletes, and a cpython-3.13-linux-x86_64-gnu link beside
+# the versioned tree, which
 # stays; the environment's python links to the versioned tree, and the wheel's `az` entry script
 # gets the absolute shebang #!/opt/azure-cli/env/bin/python, so the tree runs at /opt/azure-cli and
 # nowhere else. `chmod -R a+rX,go-w` leaves it readable by the runtime user and writable by root
@@ -1036,12 +1187,14 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 ARG AZURE_CLI_PYTHON_VERSION
 RUN --mount=type=bind,source=packages/daemon/docker/azure-cli/requirements.txt,target=/tmp/azure-cli/requirements.txt \
     set -eu; \
-    py="python${AZURE_CLI_PYTHON_VERSION%.*}"; \
     scratch="$(mktemp -d)"; export HOME="$scratch" UV_CACHE_DIR="$scratch/uv-cache"; \
     UV_PYTHON_INSTALL_DIR=/opt/azure-cli/python /out/bin/uv venv --python "cpython-${AZURE_CLI_PYTHON_VERSION}-linux-x86_64-gnu" /opt/azure-cli/env; \
     /out/bin/uv pip install --python /opt/azure-cli/env/bin/python --require-hashes --only-binary :all: --no-deps \
-      --compile-bytecode --no-cache -r /tmp/azure-cli/requirements.txt; \
-    rm -rf /opt/azure-cli/python/.lock /opt/azure-cli/python/.temp /opt/azure-cli/python/.gitignore "$scratch"; \
+      --no-compile --no-cache -r /tmp/azure-cli/requirements.txt; \
+    rm -rf /opt/azure-cli/python/.lock /opt/azure-cli/python/.temp /opt/azure-cli/python/.gitignore "$scratch"
+RUN --network=none set -eu; \
+    py="python${AZURE_CLI_PYTHON_VERSION%.*}"; \
+    /opt/azure-cli/env/bin/python -W ignore::SyntaxWarning -m compileall -q -j0 /opt/azure-cli/env/lib/"$py"/site-packages; \
     chmod -R a+rX,go-w /opt/azure-cli; \
     ln -s /opt/azure-cli/bin/az /out/bin/az; \
     cp /opt/azure-cli/env/lib/"$py"/site-packages/azure_cli-*.dist-info/licenses/LICENSE.txt /out/licenses/azure-cli-LICENSE.txt; \
@@ -1060,29 +1213,33 @@ ARG PGDG_KEY_SHA256
 # hold this commit as a literal. Update all three together when the version changes.
 ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
 # Check the key and keep non-PostgreSQL packages on Debian, as in runtime-base below.
-# postgresql-server-dev-18 needs libpq-dev >= 18, which only PGDG provides in this stage.
-# hadolint ignore=DL3008
-RUN install -d -m 0755 /etc/apt/keyrings \
-    && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+# postgresql-server-dev-18 needs libpq-dev >= 18, which only PGDG provides in this stage. The RUN
+# installs the textsearch-bootstrap lock (ca-certificates and curl), fetches and checks the key,
+# writes the PGDG source and packages/daemon/docker/apt/textsearch.pgdg-preferences, which the
+# textsearch lock was resolved under, and installs the textsearch lock.
+RUN --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-install-locked.sh \
+    --mount=type=bind,source=scripts/apt-lock-lib.sh,target=/tmp/apt-lock-lib.sh \
+    --mount=type=bind,source=packages/daemon/docker/apt/textsearch-bootstrap.amd64.lock,target=/tmp/apt-locks/textsearch-bootstrap.amd64.lock \
+    --mount=type=bind,source=packages/daemon/docker/apt/textsearch.amd64.lock,target=/tmp/apt-locks/textsearch.amd64.lock \
+    --mount=type=bind,source=packages/daemon/docker/apt/textsearch.pgdg-preferences,target=/tmp/textsearch.pgdg-preferences \
+    install -d -m 0755 /etc/apt/keyrings \
+    && sh /tmp/apt-install-locked.sh /tmp/apt-locks textsearch-bootstrap \
     && curl -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
     && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
     && sha256sum --check --strict /tmp/pgdg-key.sha256 \
     && rm -f /tmp/pgdg-key.sha256 \
     && echo 'deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt trixie-pgdg main' \
       > /etc/apt/sources.list.d/pgdg.list \
-    && printf '%s\n' 'Package: *' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 100' '' \
-      'Package: postgresql* libpq5 libpq-dev' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 600' \
-      > /etc/apt/preferences.d/pgdg \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends build-essential postgresql-server-dev-18 git \
-    && rm -rf /var/lib/apt/lists/*
+    && install -m 0644 /tmp/textsearch.pgdg-preferences /etc/apt/preferences.d/pgdg \
+    && sh /tmp/apt-install-locked.sh /tmp/apt-locks textsearch
 
 WORKDIR /src/pg_textsearch
-# v1.5.1. Fetch the commit, not a movable tag, and skip PGXS's LLVM bitcode.
+# v1.5.1. Fetch the commit, not a movable tag, and skip PGXS's LLVM bitcode. The fetch is the
+# acquisition, which git checks against the commit's id; the build runs with no network.
 RUN git init \
     && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git "$PG_TEXTSEARCH_COMMIT" \
-    && git checkout --detach FETCH_HEAD \
-    && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
+    && git checkout --detach FETCH_HEAD
+RUN --network=none make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no install DESTDIR=/install
 
 # ------------------------------------------------------------------------------------------------
@@ -1105,16 +1262,18 @@ RUN git init \
 # available", and no caller in this repository passes it), message catalogues (--disable-nls;
 # trixie-slim holds no tar catalogue either), and name lookups through an NSS module other than
 # files (the image's nsswitch.conf names files alone for passwd and group). ACLs and xattrs stay.
-# As root, the stage installs Alpine's toolchain. The packages carry no version pin, as the go-base
-# stage's git carries none (DL3018): Alpine's repository serves only its branch's current version,
-# the base image's digest is the pin, and the next RUN prints `apk info -v`, the versions this build
-# ran with. lzip and zstd are there so that the suite's compress tests of those two programs run,
-# and acl and attr (setfacl, setfattr) so that its ACL and user-xattr tests do. The same RUN makes
-# the user 1000, who runs the rest of the stage, since GNU tar's suite refuses root, as debian/rules
-# says, and /out, which that user owns. The next RUN writes to /out/licenses the licence texts of
-# the two libraries the binary links statically, each named with the version apk prints, for the
-# notices stage: libacl's COPYING.LGPL from Alpine's acl-doc, and musl's COPYRIGHT from musl's own
-# release of that version, since Alpine's musl ships none.
+# As root, the stage installs Alpine's toolchain. The packages carry no version pin (DL3018):
+# Alpine's repository serves only its branch's current version, the base image's digest is the
+# pin, and the next RUN prints `apk info -v`, the versions this build ran with. lzip and zstd are
+# there so that the suite's compress tests of those two programs run, and acl and attr (setfacl,
+# setfattr) so that its ACL and user-xattr tests do. The same RUN makes the user 1000, who runs the
+# rest of the stage, since GNU tar's suite refuses root, as debian/rules says, and /out, which that
+# user owns. The next RUN, with no network, also requires musl-dev's upstream version to be ARG
+# MUSL_VERSION. The two after it write to /out/licenses the licence texts of the two libraries the
+# binary links statically, each named with the version apk prints, for the notices stage: the first,
+# the acquisition, musl's COPYRIGHT from musl's own release of that version, since Alpine's musl
+# ships none, checked against ARG MUSL_SHA256; the second, with no network, libacl's COPYING.LGPL
+# from Alpine's acl-doc, and it requires each text to hold something.
 # Every curl attempt gives up after 15 seconds on a host that accepts no connection or finishes no
 # TLS handshake, and after 60 on one that stalls. As every curl fetch of this file does, each makes
 # one more attempt (--retry 1 --retry-all-errors), a second after the first, or after the wait a
@@ -1167,13 +1326,15 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     && install -d -m 0755 -o 1000 -g 1000 /out /out/licenses /src
 ARG MUSL_VERSION
 ARG MUSL_SHA256
-RUN set -eu; \
+RUN --network=none set -eu; \
     apk info -v > /tmp/apk-info; \
     echo "tar: the builder's packages (apk info -v):"; sed 's/^/    /' /tmp/apk-info; \
     musl="$(sed -n 's/^musl-dev-\([0-9][^ ]*\)$/\1/p' /tmp/apk-info)"; \
     acl="$(sed -n 's/^acl-static-\([0-9][^ ]*\)$/\1/p' /tmp/apk-info)"; \
     : "${musl:?apk info -v prints no musl-dev line}"; : "${acl:?apk info -v prints no acl-static line}"; \
-    [ "${musl%-r*}" = "$MUSL_VERSION" ] || { echo "tar: Alpine's musl-dev upstream version is ${musl%-r*}, but ARG MUSL_VERSION pins $MUSL_VERSION" >&2; exit 1; }; \
+    [ "${musl%-r*}" = "$MUSL_VERSION" ] || { echo "tar: Alpine's musl-dev upstream version is ${musl%-r*}, but ARG MUSL_VERSION pins $MUSL_VERSION" >&2; exit 1; }
+RUN set -eu; \
+    musl="$(sed -n 's/^musl-dev-\([0-9][^ ]*\)$/\1/p' /tmp/apk-info)"; \
     branch="$(cut -d. -f1-2 /etc/alpine-release)"; \
     bad() { echo "tar: the first two fields of /etc/alpine-release are '$branch', which is no <digits>.<digits> Alpine branch, so no address is fetched" >&2; exit 1; }; \
     case "$branch" in [0-9]*.[0-9]*) ;; *) bad ;; esac; \
@@ -1197,8 +1358,11 @@ RUN set -eu; \
     sha256sum --check --strict "$scratch/SHA256SUMS"; \
     tar -xzf "$scratch/musl.tar.gz" -C "$scratch" "musl-${MUSL_VERSION}/COPYRIGHT"; \
     cp "$scratch/musl-${MUSL_VERSION}/COPYRIGHT" "/out/licenses/musl-${musl}-COPYRIGHT"; \
+    rm -rf "$scratch"
+RUN --network=none set -eu; \
+    acl="$(sed -n 's/^acl-static-\([0-9][^ ]*\)$/\1/p' /tmp/apk-info)"; \
     cp /usr/share/doc/acl/COPYING.LGPL "/out/licenses/libacl-${acl}-COPYING.LGPL"; \
-    rm -rf "$scratch" /tmp/apk-info; \
+    rm -f /tmp/apk-info; \
     for file in /out/licenses/*; do test -s "$file"; echo "tar: $file, $(wc -c < "$file") bytes"; done
 USER 1000:1000
 ARG TAR_VERSION
@@ -1232,7 +1396,7 @@ RUN set -eu; \
     done; \
     printf '%s  %s\n' "$TAR_ORIG_SHA256" "/src/$orig" "$TAR_DEBIAN_SHA256" "/src/$debian" > /src/SHA256SUMS; \
     sha256sum --check --strict /src/SHA256SUMS
-RUN --mount=type=bind,source=packages/daemon/docker/tar/apply-patches.sh,target=/tmp/tar/apply-patches.sh \
+RUN --network=none --mount=type=bind,source=packages/daemon/docker/tar/apply-patches.sh,target=/tmp/tar/apply-patches.sh \
     --mount=type=bind,source=packages/daemon/docker/tar/patches,target=/tmp/tar/patches \
     set -eu; \
     work=/tmp/tar-build; logs="$work/logs"; mkdir -p "$work/source" "$logs"; \
@@ -1285,9 +1449,9 @@ RUN --mount=type=bind,source=packages/daemon/docker/tar/apply-patches.sh,target=
     echo "tar: /out/tar.sha256: $(cat /out/tar.sha256)"; \
     cp "$src/COPYING" "/out/licenses/tar-${TAR_VERSION}-COPYING"; test -s "/out/licenses/tar-${TAR_VERSION}-COPYING"; \
     rm -rf "$work"
-RUN --mount=type=bind,source=packages/daemon/docker/tar/openat2-enosys.c,target=/tmp/tar/openat2-enosys.c \
+RUN --network=none --mount=type=bind,source=packages/daemon/docker/tar/openat2-enosys.c,target=/tmp/tar/openat2-enosys.c \
     gcc -static -O2 -Wall -Wextra -Werror -o /out/openat2-enosys /tmp/tar/openat2-enosys.c
-RUN --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
+RUN --network=none --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
     --mount=type=bind,source=packages/daemon/docker/tar/tar-stress.sh,target=/tmp/tar/tar-stress.sh \
     set -eu; \
     export OPENAT2_ENOSYS=/out/openat2-enosys; \
@@ -1378,14 +1542,18 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # databases and CI run (packages/daemon/internal/testpg/testdb/testdb.go), so both come from
 # apt.postgresql.org: trixie serves 17 alone, and a cluster of another major is a different planner,
 # a different catalog and a different dump format from the one a test meets everywhere else. The ARG
-# note above says what is pinned there and why a version pin is not. The source list and the key go
-# in the same RUN, since this stage's single apt RUN is the only one the image allows (the paragraph
-# at the top of the stage says why): it installs ca-certificates and curl first, writes the key and
-# the list, updates again and then installs the whole set. The client is postgresql-client-18, named
+# note above says how the PGDG packages are pinned. The source list and the key go in the same RUN,
+# since this stage's single apt RUN is the only one the image allows (the paragraph at the top of
+# the stage says why): it installs the runtime-bootstrap lock (ca-certificates and curl) first,
+# fetches and checks the key, writes the list and packages/daemon/docker/apt/runtime.pgdg-preferences,
+# which the runtime lock was resolved under, and then installs the runtime lock, the whole set. That
+# RUN is the acquisition and prints where snapshot.debian.org resolves; the RUN after it has no
+# network and starts with netprobe.sh, which shows in the build log that it cannot reach that host.
+# The client is postgresql-client-18, named
 # by its major: the unversioned postgresql-client follows apt.postgresql.org's newest major, which
 # became 19 on 2026-11-19, and pulled postgresql-client-19 beside the server's 18.
 # legion-testpg puts vector and pg_textsearch in template1, so every database a test makes
-# from it already has both extensions. The RUN below deletes the cluster
+# from it already has both extensions. The restricted RUN after the apt RUN deletes the cluster
 # `pg_createcluster` makes from the package's postinst (/var/lib/postgresql, /etc/postgresql): no pod
 # runs it, since a pod's cluster is initdb's under LEGION_TESTPG_DIR, under the runtime user. The
 # server programs stay off PATH — postgresql-common wraps the client programs alone — so
@@ -1471,45 +1639,39 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # nothing under the root-owned /var/run, so the image makes them. The controller's pod mounts its
 # volumes over the same paths, as it always has. The final step refuses an image where any is not
 # root's or is not empty.
-# /etc/apt/preferences.d/pgdg holds apt.postgresql.org to the PostgreSQL packages. That suite
+# /etc/apt/preferences.d/pgdg, packages/daemon/docker/apt/runtime.pgdg-preferences, holds
+# apt.postgresql.org to the PostgreSQL packages. That suite
 # rebuilds packages trixie also carries, and without a pin its versions would win on candidate
 # order for anything the two archives share, so a server upgrade could quietly pull a different
 # libssl or ca-certificates into the fleet's image. Everything from that origin is priority 100,
 # below the 500 a Debian suite gets, and `postgresql*` and libpq5 are 600: the server, the client,
 # postgresql-common and the pgvector extension come from pgdg, libpq5 with them because 18's client
 # needs a newer one than trixie ships, and every other package stays Debian's.
-# The RUN also deletes /etc/ssl/private/ssl-cert-snakeoil.key and its certificate. postgresql-common
-# depends on ssl-cert, whose postinst generates that self-signed pair at install time; this image is
-# public, so it must carry no private key, and nothing here serves TLS from one — the pod's cluster
-# listens on loopback with ssl off. The `find … -xtype l -delete` clears the hash link the
-# certificate left behind in the trust directory, which would otherwise dangle.
+# The restricted RUN deletes /etc/ssl/private/ssl-cert-snakeoil.key and its certificate.
+# postgresql-common depends on ssl-cert, whose postinst generates that self-signed pair at install
+# time; this image is public, so it must carry no private key, and nothing here serves TLS from one
+# — the pod's cluster listens on loopback with ssl off. The `find … -xtype l -delete` clears the
+# hash link the certificate left behind in the trust directory, which would otherwise dangle.
 ARG PGDG_KEY_SHA256
-# hadolint ignore=DL3008
-RUN install -d -m 0755 /etc/apt/keyrings \
-    && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+RUN --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-install-locked.sh \
+    --mount=type=bind,source=scripts/apt-lock-lib.sh,target=/tmp/apt-lock-lib.sh \
+    --mount=type=bind,source=packages/daemon/docker/apt/runtime-bootstrap.amd64.lock,target=/tmp/apt-locks/runtime-bootstrap.amd64.lock \
+    --mount=type=bind,source=packages/daemon/docker/apt/runtime.amd64.lock,target=/tmp/apt-locks/runtime.amd64.lock \
+    --mount=type=bind,source=packages/daemon/docker/apt/runtime.pgdg-preferences,target=/tmp/runtime.pgdg-preferences \
+    getent ahosts snapshot.debian.org \
+    && install -d -m 0755 /etc/apt/keyrings \
+    && sh /tmp/apt-install-locked.sh /tmp/apt-locks runtime-bootstrap \
     && curl --retry 1 --retry-all-errors -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
     && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
     && sha256sum --check --strict /tmp/pgdg-key.sha256 \
     && rm -f /tmp/pgdg-key.sha256 \
     && echo 'deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt trixie-pgdg main' \
       > /etc/apt/sources.list.d/pgdg.list \
-    && printf '%s\n' 'Package: *' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 100' '' \
-      'Package: postgresql* libpq5' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 600' \
-      > /etc/apt/preferences.d/pgdg \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends bind9-dnsutils busybox bzip2 ca-certificates chromium curl gcc \
-      git gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good jq \
-      libatk-bridge2.0-0t64 libatk1.0-0t64 libatomic1 libavif16 libc6-dev libcairo2 libdbus-1-3 libdrm2 \
-      libegl1 libenchant-2-2 libepoxy0 libevdev2 libevent-2.1-7t64 libfontconfig1 libfreetype6 libgbm1 \
-      libgdk-pixbuf-2.0-0 libgles2 libglib2.0-0t64 libglx0 libgstreamer-gl1.0-0 \
-      libgstreamer-plugins-base1.0-0 libgstreamer1.0-0 libgtk-4-1 libgudev-1.0-0 libharfbuzz-icu0 \
-      libharfbuzz0b libhyphen0 libicu76 libjpeg62-turbo liblcms2-2 libmanette-0.2-0 libnotify4 libopengl0 \
-      libopenjp2-7 libopus0 libpango-1.0-0 libpng16-16t64 libproxy1v5 libsecret-1-0 libsoup-3.0-0 \
-      libwayland-client0 libwayland-egl1 libwayland-server0 libwebp7 libwebpdemux2 libwoff1 libx11-6 \
-      libxcomposite1 libxdamage1 libxkbcommon0 libxml2 libxslt1.1 netcat-openbsd openssh-client patch pigz \
-      postgresql-18 postgresql-18-pgvector postgresql-client-18 procps python3 python3-yaml redis-tools socat \
-      sqlite3 tmux unzip util-linux wget xz-utils zstd \
-    && rm -rf /var/lib/apt/lists/* /var/lib/postgresql /etc/postgresql \
+    && install -m 0644 /tmp/runtime.pgdg-preferences /etc/apt/preferences.d/pgdg \
+    && sh /tmp/apt-install-locked.sh /tmp/apt-locks runtime
+RUN --network=none --mount=type=bind,source=packages/envoy/docker/netprobe.sh,target=/tmp/netprobe.sh \
+    sh /tmp/netprobe.sh snapshot.debian.org 80 \
+    && rm -rf /var/lib/postgresql /etc/postgresql \
       /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem \
     && find /etc/ssl/certs -xtype l -delete \
     && chmod u-s /usr/lib/openssh/ssh-keysign \
@@ -1528,7 +1690,7 @@ RUN install -d -m 0755 /etc/apt/keyrings \
 # kept, and LC_ALL=C sort -u makes the order locale-independent. An empty list fails the build in
 # the assemble script's own empty-file check.
 FROM runtime-base AS debian-packages
-RUN dpkg-query -W -f '${db:Status-Status} ${Package}\n' > /tmp/dpkg-packages \
+RUN --network=none dpkg-query -W -f '${db:Status-Status} ${Package}\n' > /tmp/dpkg-packages \
     && sed -n 's/^installed //p' /tmp/dpkg-packages | LC_ALL=C sort -u > /debian-packages
 
 # ------------------------------------------------------------------------------------------------
@@ -1542,8 +1704,9 @@ RUN dpkg-query -W -f '${db:Status-Status} ${Package}\n' > /tmp/dpkg-packages \
 # included (the go-notices stage's, the packed plugin's); a prebuilt tool carries the license files
 # its distribution ships (Node's LICENSE, the AWS CLI's THIRD_PARTY_LICENSES, the Google Cloud SDK's
 # LICENSE, the LICENSE.txt of the CPython it bundles, and those of azure-cli's wheel and the CPython
-# uv installs for it) and those its source repository holds at
-# the pinned release, fetched here. jj, uv and mise link Rust crates whose license texts none of
+# uv installs for it) and those its source repository holds at the pinned release, fetched here by
+# the commit packages/daemon/docker/notices.lock names for the release's tag and checked against that
+# lock's SHA-256. jj, uv and mise link Rust crates whose license texts none of
 # their releases ships, so their sections name the Cargo.lock that lists those crates; gopls, which
 # the gopls stage
 # compiles, links Go modules the same way, and its section names the go.mod that lists them rather
@@ -1572,8 +1735,9 @@ RUN dpkg-query -W -f '${db:Status-Status} ${Package}\n' > /tmp/dpkg-packages \
 # libacl's licence; and musl's, which also stands for /usr/local/bin/jj, the jj release's x86_64
 # musl build, whose own sections name no musl. The tar stage's /out/licenses holds the three texts,
 # each named with its version, which the assembly reads back out of the names. A missing or empty
-# file fails the build. The fetches depend only on the pins they read, so they come first, in a
-# layer a source change reuses; the assembly reads the other stages' outputs after them.
+# file fails the build. The fetches depend only on the pins they read and on notices.lock, so they
+# come first, in a layer a source change reuses; the assembly reads the other stages' outputs after
+# them.
 FROM tools AS notices
 ARG BUN_VERSION
 ARG MISE_VERSION
@@ -1591,12 +1755,9 @@ ARG BAZEL_VERSION
 COPY --from=plugin-deps /out/codegraph-node-version /in/codegraph-node-version
 COPY packages/daemon/docker/language-servers/package.json /in/language-servers/package.json
 COPY packages/daemon/docker/codegraph/package.json /in/codegraph/package.json
-# The twenty-nine reads below (nineteen LICENSE/NOTICE fetches, ten HEAD checks) are independent
-# of each other and left sequential rather than backgrounded: this whole RUN is the cached layer
-# the stage comment above describes (a source change, not a pin bump, reuses it, so it rebuilds
-# rarely), and running unauthenticated GitHub raw-content requests in parallel risks tripping its
-# secondary rate limit for a build-time saving that doesn't matter on a layer this cold.
-RUN set -eu; \
+# The tags each read below names come from the pins, in a RUN with no network, which writes them to
+# /in/tags.env for the RUNs after it.
+RUN --network=none set -eu; \
     omp_pin="$(cat /omp-pin)"; omp_repo="${omp_pin#github:}"; omp_repo="${omp_repo%@*}"; \
     omp_tag="v${omp_pin##*@}"; \
     jj_repo="${JJ_TOOL#github:}"; jj_repo="${jj_repo%@*}"; jj_tag="v${JJ_TOOL##*@}"; \
@@ -1609,48 +1770,89 @@ RUN set -eu; \
     : "${typescript_version:?typescript pin not read from /in/language-servers/package.json}"; : "${tsls_version:?typescript-language-server pin not read from /in/language-servers/package.json}"; : "${pyright_version:?pyright pin not read from /in/language-servers/package.json}"; : "${codegraph_version:?@colbymchenry/codegraph pin not read from /in/codegraph/package.json}"; \
     printf 'omp_repo=%s\nomp_tag=%s\njj_repo=%s\njj_tag=%s\ngh_tag=%s\nstack_repo=%s\nstack_tag=%s\ncodegraph_node_tag=%s\ncodegraph_version=%s\ntypescript_version=%s\ntsls_version=%s\npyright_version=%s\n' \
       "$omp_repo" "$omp_tag" "$jj_repo" "$jj_tag" "$gh_tag" "$stack_repo" "$stack_tag" "$codegraph_node_tag" "$codegraph_version" \
-      "$typescript_version" "$tsls_version" "$pyright_version" > /in/tags.env; \
-    gh_raw_url() { printf 'https://raw.githubusercontent.com/%s/%s/%s' "$1" "$2" "$3"; }; \
-    fetch() { curl --retry 1 --retry-all-errors -fsSL "$(gh_raw_url "$1" "$2" "$3")" -o "/in/$4"; }; \
-    fetch oven-sh/bun "bun-v${BUN_VERSION}" LICENSE.md bun-LICENSE.md; \
-    fetch "$omp_repo" "$omp_tag" LICENSE omp-LICENSE; \
-    fetch "$omp_repo" "$omp_tag" packages/coding-agent/THIRD-PARTY-NOTICES.txt omp-coding-agent-THIRD-PARTY-NOTICES.txt; \
-    fetch "$omp_repo" "$omp_tag" packages/natives/THIRD-PARTY-NOTICES.txt omp-natives-THIRD-PARTY-NOTICES.txt; \
-    fetch "$jj_repo" "$jj_tag" LICENSE jj-LICENSE; \
-    fetch cli/cli "$gh_tag" LICENSE gh-LICENSE; \
-    fetch "$stack_repo" "$stack_tag" LICENSE gh-stack-LICENSE; \
-    fetch jdx/mise "${MISE_VERSION}" LICENSE mise-LICENSE; \
-    fetch astral-sh/uv "$UV_VERSION" LICENSE-APACHE uv-LICENSE-APACHE; \
-    fetch astral-sh/uv "$UV_VERSION" LICENSE-MIT uv-LICENSE-MIT; \
-    fetch aws/aws-cli "$AWS_CLI_VERSION" LICENSE.txt aws-cli-LICENSE.txt; \
-    fetch kubernetes/kubernetes "v${KUBECTL_VERSION}" LICENSE kubectl-LICENSE; \
-    fetch mikefarah/yq "v${YQ_VERSION}" LICENSE yq-LICENSE; \
-    fetch colbymchenry/codegraph "v${codegraph_version}" LICENSE codegraph-LICENSE; \
-    fetch nodejs/node "$codegraph_node_tag" LICENSE codegraph-node-LICENSE; \
-    fetch golang/go "go${GO_VERSION}" LICENSE go-LICENSE; \
-    fetch golang/tools "gopls/v${GOPLS_VERSION}" LICENSE gopls-LICENSE; \
-    fetch bazelbuild/bazelisk "v${BAZELISK_VERSION}" LICENSE bazelisk-LICENSE; \
-    fetch bazelbuild/bazel "${BAZEL_VERSION}" LICENSE bazel-LICENSE; \
-    crates() { \
-      curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url "$1" "$2" Cargo.lock)"; \
-      printf '%s links Rust crates whose license texts its release does not ship. They are the packages listed in\nhttps://github.com/%s/blob/%s/Cargo.lock, the lockfile of the release this image installs; the\nlicense of each is published with it on crates.io.\n' "$3" "$1" "$2" > "/in/$4"; \
+      "$typescript_version" "$tsls_version" "$pyright_version" > /in/tags.env
+# The twenty-nine reads below, the acquisition: nineteen license and notice files, and the ten
+# lockfiles and module files the stubs after them link to. Each reads the file at the commit
+# packages/daemon/docker/notices.lock names (tools/notices-lock writes that lock), never at a tag
+# that can move, and checks it against the lock's SHA-256 before anything reads it. Before the first
+# read, the RUN refuses a lock whose tag for a read is not the tag this build derives from its pins,
+# so a pin bump that leaves the lock as it was fails here. The reads are independent of each other
+# and left sequential rather than backgrounded: this whole RUN is the cached layer the stage comment
+# above describes (a source change, not a pin bump, reuses it, so it rebuilds rarely), and running
+# unauthenticated GitHub raw-content requests in parallel risks tripping its secondary rate limit for
+# a build-time saving that doesn't matter on a layer this cold.
+RUN --mount=type=bind,source=packages/daemon/docker/notices.lock,target=/in/notices.lock \
+    set -eu; . /in/tags.env; \
+    scratch="$(mktemp -d)"; \
+    locked() { awk -F '\t' -v repo="$1" -v path="$2" -v field="$3" 'NR > 1 && $1 == repo && $4 == path { print $field; n++ } END { if (n != 1) exit 1 }' /in/notices.lock; }; \
+    check() { \
+      tag="$(locked "$1" "$3" 2)" || { echo "notices: packages/daemon/docker/notices.lock holds no one row for $1 $3; run tools/notices-lock" >&2; exit 1; }; \
+      [ "$tag" = "$2" ] || { echo "notices: packages/daemon/docker/notices.lock reads $1 $3 at the tag $tag, and this build's pins name $2; run tools/notices-lock" >&2; exit 1; }; \
     }; \
-    crates "$jj_repo" "$jj_tag" jj jj-crates; \
-    crates astral-sh/uv "$UV_VERSION" uv uv-crates; \
-    crates jdx/mise "${MISE_VERSION}" mise mise-crates; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url golang/tools "gopls/v${GOPLS_VERSION}" gopls/go.mod)"; \
-    printf 'gopls links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/golang/tools/blob/gopls/v%s/gopls/go.mod, the module file of the release this image builds; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$GOPLS_VERSION" > /in/gopls-modules; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url kubernetes/kubernetes "v${KUBECTL_VERSION}" go.mod)"; \
-    printf 'kubectl links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/kubernetes/kubernetes/blob/v%s/go.mod, the module file of the release this image installs.\nThe k8s.io modules that file replaces with ./staging/src (kubectl itself, client-go, apimachinery, cli-runtime\nand component-base among them) are source of the Kubernetes release itself, each with its license file under\nhttps://github.com/kubernetes/kubernetes/tree/v%s/staging/src/k8s.io; the license of every other module is in\nhttps://github.com/kubernetes/kubernetes/tree/v%s/LICENSES/vendor.\n' "$KUBECTL_VERSION" "$KUBECTL_VERSION" "$KUBECTL_VERSION" > /in/kubectl-modules; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url mikefarah/yq "v${YQ_VERSION}" go.mod)"; \
-    printf 'yq links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/mikefarah/yq/blob/v%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$YQ_VERSION" > /in/yq-modules; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url "$stack_repo" "$stack_tag" go.mod)"; \
-    printf 'gh-stack links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/%s/blob/%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$stack_repo" "$stack_tag" > /in/gh-stack-modules; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url bazelbuild/bazelisk "v${BAZELISK_VERSION}" go.mod)"; \
-    printf 'bazelisk links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/bazelbuild/bazelisk/blob/v%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$BAZELISK_VERSION" > /in/bazelisk-modules; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url bazelbuild/bazel "${BAZEL_VERSION}" maven_install.json)"; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url bazelbuild/bazel "${BAZEL_VERSION}" third_party/BUILD)"; \
-    printf 'Bazel bundles a JDK and libraries whose license texts its binary does not all carry. Those of the JDK are in the\nbinary, under embedded_tools/jdk/legal of the zip archive appended to it. The Java libraries its server links are\nthe artifacts listed in https://github.com/bazelbuild/bazel/blob/%s/maven_install.json, the lockfile of the\nrelease this image installs, each with its license published beside it in its Maven repository; the sources it\nvendors are under https://github.com/bazelbuild/bazel/tree/%s/third_party, with the license files kept there.\n' "$BAZEL_VERSION" "$BAZEL_VERSION" > /in/bazel-libraries
+    get() { \
+      commit="$(locked "$1" "$3" 3)"; sha256="$(locked "$1" "$3" 5)"; \
+      curl --retry 1 --retry-all-errors -fsSL "https://raw.githubusercontent.com/$1/$commit/$3" -o "$4"; \
+      printf '%s  %s\n' "$sha256" "$4" > "$scratch/SHA256SUMS"; \
+      sha256sum --check --strict "$scratch/SHA256SUMS"; \
+    }; \
+    reads() { \
+      "$1" oven-sh/bun "bun-v${BUN_VERSION}" LICENSE.md /in/bun-LICENSE.md; \
+      "$1" "$omp_repo" "$omp_tag" LICENSE /in/omp-LICENSE; \
+      "$1" "$omp_repo" "$omp_tag" packages/coding-agent/THIRD-PARTY-NOTICES.txt /in/omp-coding-agent-THIRD-PARTY-NOTICES.txt; \
+      "$1" "$omp_repo" "$omp_tag" packages/natives/THIRD-PARTY-NOTICES.txt /in/omp-natives-THIRD-PARTY-NOTICES.txt; \
+      "$1" "$jj_repo" "$jj_tag" LICENSE /in/jj-LICENSE; \
+      "$1" cli/cli "$gh_tag" LICENSE /in/gh-LICENSE; \
+      "$1" "$stack_repo" "$stack_tag" LICENSE /in/gh-stack-LICENSE; \
+      "$1" jdx/mise "${MISE_VERSION}" LICENSE /in/mise-LICENSE; \
+      "$1" astral-sh/uv "$UV_VERSION" LICENSE-APACHE /in/uv-LICENSE-APACHE; \
+      "$1" astral-sh/uv "$UV_VERSION" LICENSE-MIT /in/uv-LICENSE-MIT; \
+      "$1" aws/aws-cli "$AWS_CLI_VERSION" LICENSE.txt /in/aws-cli-LICENSE.txt; \
+      "$1" kubernetes/kubernetes "v${KUBECTL_VERSION}" LICENSE /in/kubectl-LICENSE; \
+      "$1" mikefarah/yq "v${YQ_VERSION}" LICENSE /in/yq-LICENSE; \
+      "$1" colbymchenry/codegraph "v${codegraph_version}" LICENSE /in/codegraph-LICENSE; \
+      "$1" nodejs/node "$codegraph_node_tag" LICENSE /in/codegraph-node-LICENSE; \
+      "$1" golang/go "go${GO_VERSION}" LICENSE /in/go-LICENSE; \
+      "$1" golang/tools "gopls/v${GOPLS_VERSION}" LICENSE /in/gopls-LICENSE; \
+      "$1" bazelbuild/bazelisk "v${BAZELISK_VERSION}" LICENSE /in/bazelisk-LICENSE; \
+      "$1" bazelbuild/bazel "${BAZEL_VERSION}" LICENSE /in/bazel-LICENSE; \
+      "$1" "$jj_repo" "$jj_tag" Cargo.lock "$scratch/jj-Cargo.lock"; \
+      "$1" astral-sh/uv "$UV_VERSION" Cargo.lock "$scratch/uv-Cargo.lock"; \
+      "$1" jdx/mise "${MISE_VERSION}" Cargo.lock "$scratch/mise-Cargo.lock"; \
+      "$1" golang/tools "gopls/v${GOPLS_VERSION}" gopls/go.mod "$scratch/gopls-go.mod"; \
+      "$1" kubernetes/kubernetes "v${KUBECTL_VERSION}" go.mod "$scratch/kubectl-go.mod"; \
+      "$1" mikefarah/yq "v${YQ_VERSION}" go.mod "$scratch/yq-go.mod"; \
+      "$1" "$stack_repo" "$stack_tag" go.mod "$scratch/gh-stack-go.mod"; \
+      "$1" bazelbuild/bazelisk "v${BAZELISK_VERSION}" go.mod "$scratch/bazelisk-go.mod"; \
+      "$1" bazelbuild/bazel "${BAZEL_VERSION}" maven_install.json "$scratch/bazel-maven_install.json"; \
+      "$1" bazelbuild/bazel "${BAZEL_VERSION}" third_party/BUILD "$scratch/bazel-third_party-BUILD"; \
+    }; \
+    reads check; \
+    reads get; \
+    rm -rf "$scratch"
+# The stubs for the lockfiles and module files read above, with no network: each links the file at
+# the commit notices.lock names for it, which the RUN above read and checked.
+RUN --network=none --mount=type=bind,source=packages/daemon/docker/notices.lock,target=/in/notices.lock \
+    set -eu; . /in/tags.env; \
+    commit() { awk -F '\t' -v repo="$1" -v path="$2" 'NR > 1 && $1 == repo && $4 == path { print $3; n++ } END { if (n != 1) exit 1 }' /in/notices.lock; }; \
+    crates() { \
+      at="$(commit "$1" Cargo.lock)"; \
+      printf '%s links Rust crates whose license texts its release does not ship. They are the packages listed in\nhttps://github.com/%s/blob/%s/Cargo.lock, the lockfile of the release this image installs; the\nlicense of each is published with it on crates.io.\n' "$2" "$1" "$at" > "/in/$3"; \
+    }; \
+    crates "$jj_repo" jj jj-crates; \
+    crates astral-sh/uv uv uv-crates; \
+    crates jdx/mise mise mise-crates; \
+    at="$(commit golang/tools gopls/go.mod)"; \
+    printf 'gopls links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/golang/tools/blob/%s/gopls/go.mod, the module file of the release this image builds; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$at" > /in/gopls-modules; \
+    at="$(commit kubernetes/kubernetes go.mod)"; \
+    printf 'kubectl links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/kubernetes/kubernetes/blob/%s/go.mod, the module file of the release this image installs.\nThe k8s.io modules that file replaces with ./staging/src (kubectl itself, client-go, apimachinery, cli-runtime\nand component-base among them) are source of the Kubernetes release itself, each with its license file under\nhttps://github.com/kubernetes/kubernetes/tree/%s/staging/src/k8s.io; the license of every other module is in\nhttps://github.com/kubernetes/kubernetes/tree/%s/LICENSES/vendor.\n' "$at" "$at" "$at" > /in/kubectl-modules; \
+    at="$(commit mikefarah/yq go.mod)"; \
+    printf 'yq links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/mikefarah/yq/blob/%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$at" > /in/yq-modules; \
+    at="$(commit "$stack_repo" go.mod)"; \
+    printf 'gh-stack links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/%s/blob/%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$stack_repo" "$at" > /in/gh-stack-modules; \
+    at="$(commit bazelbuild/bazelisk go.mod)"; \
+    printf 'bazelisk links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/bazelbuild/bazelisk/blob/%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$at" > /in/bazelisk-modules; \
+    at="$(commit bazelbuild/bazel maven_install.json)"; \
+    printf 'Bazel bundles a JDK and libraries whose license texts its binary does not all carry. Those of the JDK are in the\nbinary, under embedded_tools/jdk/legal of the zip archive appended to it. The Java libraries its server links are\nthe artifacts listed in https://github.com/bazelbuild/bazel/blob/%s/maven_install.json, the lockfile of the\nrelease this image installs, each with its license published beside it in its Maven repository; the sources it\nvendors are under https://github.com/bazelbuild/bazel/tree/%s/third_party, with the license files kept there.\n' "$at" "$at" > /in/bazel-libraries
 # GCLOUD_VERSION, AZURE_CLI_PYTHON_VERSION, the three tar pins, azure-cli's lock and the tar
 # stage's licences come in after the fetches, which read none of them; the assembly RUN below is
 # what reads them. BuildKit puts every ARG declared before a RUN into that RUN's environment, and
@@ -1683,7 +1885,7 @@ COPY --from=toolchain /opt/language-servers/node_modules/typescript/ThirdPartyNo
 COPY --from=toolchain /opt/language-servers/node_modules/typescript-language-server/LICENSE /in/typescript-language-server-LICENSE
 COPY --from=toolchain /opt/language-servers/node_modules/pyright/LICENSE.txt /in/pyright-LICENSE.txt
 COPY --from=toolchain /opt/language-servers/node_modules/pyright/dist/typeshed-fallback/LICENSE /in/pyright-typeshed-LICENSE
-RUN set -eu; mkdir -p /out; . /in/tags.env; \
+RUN --network=none set -eu; mkdir -p /out; . /in/tags.env; \
     azure_cli_version=$(sed -n 's/^azure-cli==//p' /in/azure-cli/requirements.in); \
     : "${azure_cli_version:?azure-cli pin not read from /in/azure-cli/requirements.in}"; \
     distributions="$(sed -n 's/^\([A-Za-z0-9._-]*==[^ ]*\).*/\1/p' /in/azure-cli/requirements.txt)"; \
@@ -1753,37 +1955,45 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "pyright: the LICENSE of the typeshed stubs it bundles, /opt/language-servers/node_modules/pyright/dist/typeshed-fallback" /in/pyright-typeshed-LICENSE
 
 # ------------------------------------------------------------------------------------------------
-# webkit-check (build only): the check R7 of dispatch://INFRA-3257 asks for. It downloads the
-# WebKit build of the Playwright packages/dispatch locks (about 90 MB, from Playwright's CDN) and
-# launches it once, headless, through Playwright's own host validation
-# (packages/daemon/docker/webkit-launch.mjs), so a change that moves packages/dispatch to a
-# Playwright whose WebKit needs a library the runtime-base apt line lacks fails this build in its
-# merge group: ci.yaml's worker-image job runs on bun.lock and packages/dispatch/package.json, and
-# gates ci-ok.
-# It runs as the runtime user, as a role does. It is a stage of its own because Playwright 1.64.1
-# checks that download against no hash, so nothing it writes may reach the image: in the runtime
-# stage that user owns /home/legion, and a file the download wrote outside the scratch directory
-# would ship. Only the marker crosses: /out/webkit-check, the launch script's one line
-# (`webkit: Playwright <version> launched WebKit <version>`), in a directory root makes for the
-# runtime user before the switch; the RUN prints the line too. It reads Node from the toolchain
-# stage's /opt/node and playwright-core from the plugin-deps stage's /out/playwright-core, both by bind
-# mount, and HOME, TMPDIR and PLAYWRIGHT_BROWSERS_PATH point into a scratch directory the step
-# removes, so the browser is downloaded there. BuildKit reads a bind mount's source by content, so
-# the stage reruns only when runtime-base or its packages, the Node pin, the locked Playwright or
-# webkit-launch.mjs changes — never for a change to the plugins, the skills, the toolchain step or
-# `legion`. BuildKit builds only the stages the target stage reaches, and the runtime stage's bind
-# mount of this /out is what reaches this one: that mount is what makes BuildKit build the stage at
-# all, so the gate stays as long as the mount does.
+# webkit-check (build only): the check R7 of dispatch://INFRA-3257 asks for. It installs the
+# WebKit build of the Playwright packages/dispatch locks and launches it once, headless, through
+# Playwright's own host validation (packages/daemon/docker/webkit-launch.mjs), so a change that
+# moves packages/dispatch to a Playwright whose WebKit needs a library the runtime-base apt line
+# lacks fails this build in its merge group: ci.yaml's worker-image job runs on bun.lock and
+# packages/dispatch/package.json, and gates ci-ok.
+# The RUN has no network. proxy-replay serves the install the WebKit and FFmpeg archives the
+# playwright-archives stage fetched and checked against their SHA-256 pins: it checks each one
+# against its row again before it starts the install, which it points at itself through
+# PLAYWRIGHT_DOWNLOAD_HOST (playwright-core asks that host alone when it is set), and it fails the
+# RUN when the install asks for a path it did not record, as the archive of the revision a
+# Playwright bump moves to would be. The install and the launch are the commands they were.
+# It runs as the runtime user, as a role does, in a stage of its own, so that nothing the install
+# writes reaches the image: in the runtime stage that user owns /home/legion, and a file the install
+# wrote outside the scratch directory would ship. Only the marker crosses: /out/webkit-check, the
+# launch script's one line (`webkit: Playwright <version> launched WebKit <version>`), in a directory
+# root makes for the runtime user before the switch; the RUN prints the line too. It reads Node from
+# the toolchain stage's /opt/node, playwright-core from the plugin-deps stage's /out/playwright-core,
+# the archives from the playwright-archives stage's /out and proxy-replay from its stage, each by
+# bind mount, and HOME, TMPDIR and PLAYWRIGHT_BROWSERS_PATH point into a scratch directory the step
+# removes, so the browser is installed there. BuildKit reads a bind mount's source by content, so
+# the stage reruns only when runtime-base or its packages, the Node pin, the locked Playwright, the
+# archive pins, proxy-replay or webkit-launch.mjs changes — never for a change to the plugins, the
+# skills, the toolchain step or `legion`. BuildKit builds only the stages the target stage reaches,
+# and the runtime stage's bind mount of this /out is what reaches this one: that mount is what makes
+# BuildKit build the stage at all, so the gate stays as long as the mount does.
 FROM runtime-base AS webkit-check
-RUN install -d -m 0755 -o 1000 -g 1000 /out
+RUN --network=none install -d -m 0755 -o 1000 -g 1000 /out
 USER 1000:1000
-RUN --mount=type=bind,from=plugin-deps,source=/out/playwright-core,target=/tmp/playwright-core \
+RUN --network=none --mount=type=bind,from=plugin-deps,source=/out/playwright-core,target=/tmp/playwright-core \
     --mount=type=bind,from=toolchain,source=/opt/node,target=/opt/node \
+    --mount=type=bind,from=playwright-archives,source=/out,target=/tmp/playwright-archives \
+    --mount=type=bind,from=proxy-replay,source=/out/proxy-replay,target=/tmp/proxy-replay \
     --mount=type=bind,source=packages/daemon/docker/webkit-launch.mjs,target=/tmp/webkit-launch.mjs \
     set -eu; \
     scratch="$(mktemp -d)"; \
     export HOME="$scratch" TMPDIR="$scratch" PLAYWRIGHT_BROWSERS_PATH="$scratch/browsers"; \
-    /opt/node/bin/node /tmp/playwright-core/cli.js install webkit; \
+    /tmp/proxy-replay --record /tmp/playwright-archives/record.json --bodies /tmp/playwright-archives/bodies \
+      --env PLAYWRIGHT_DOWNLOAD_HOST -- /opt/node/bin/node /tmp/playwright-core/cli.js install webkit; \
     /opt/node/bin/node /tmp/webkit-launch.mjs /tmp/playwright-core > /out/webkit-check; \
     cat /out/webkit-check; \
     rm -rf "$scratch"
@@ -1799,7 +2009,7 @@ RUN --mount=type=bind,from=plugin-deps,source=/out/playwright-core,target=/tmp/p
 # RUN prints it too. The runtime stage's bind mount of /out makes BuildKit build this stage;
 # neither the tests nor anything they write ships in the image.
 FROM runtime-base AS codegraph-text-check
-RUN --mount=type=bind,from=plugin-deps,source=/opt/omp-plugins,target=/opt/omp-plugins \
+RUN --network=none --mount=type=bind,from=plugin-deps,source=/opt/omp-plugins,target=/opt/omp-plugins \
     --mount=type=bind,from=plugin-deps,source=/out/codegraph,target=/opt/codegraph \
     --mount=type=bind,from=bun,source=/usr/local/bin/bun,target=/usr/local/bin/bun \
     --mount=type=bind,source=packages/daemon/docker/omp-plugins/codegraph-text.test.ts,target=/tmp/codegraph-text/codegraph-text.test.ts \
@@ -1835,9 +2045,9 @@ RUN --mount=type=bind,from=plugin-deps,source=/opt/omp-plugins,target=/opt/omp-p
 # same the gate's layer, which binds this /out by content, stays cached. That bind mount is what
 # makes BuildKit build this stage at all.
 FROM runtime-base AS tar-control
-RUN install -d -m 0755 -o 1000 -g 1000 /out
+RUN --network=none install -d -m 0755 -o 1000 -g 1000 /out
 USER 1000:1000
-RUN --mount=type=bind,from=tar,source=/out/openat2-enosys,target=/tmp/tar/openat2-enosys \
+RUN --network=none --mount=type=bind,from=tar,source=/out/openat2-enosys,target=/tmp/tar/openat2-enosys \
     --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
     set -eu; \
     scratch="$(mktemp -d)"; export TMPDIR="$scratch" OPENAT2_ENOSYS=/tmp/tar/openat2-enosys; \
@@ -1878,7 +2088,7 @@ LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 # (DISPATCH_E2E_PG_BIN). Copy only the installed extension files from the build stage.
 COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/lib/postgresql/18/lib/pg_textsearch.so /usr/lib/postgresql/18/lib/
 COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/share/postgresql/18/extension/pg_textsearch.control /install/usr/share/postgresql/18/extension/pg_textsearch--*.sql /usr/share/postgresql/18/extension/
-RUN set -eu; \
+RUN --network=none set -eu; \
     sharedir=$(/usr/lib/postgresql/18/bin/pg_config --sharedir); \
     printf "\nshared_preload_libraries = 'pg_textsearch'\n" >> "$sharedir/postgresql.conf.sample"
 
@@ -1918,7 +2128,7 @@ COPY --from=gopls /out/gopls /usr/local/bin/gopls
 # too. The COPY takes the binary and nothing else of the tar stage, root's and mode 0755 like every
 # other program on the image's PATH: openat2-enosys and the tar checks reach this stage only through
 # the tar gate's bind mounts below.
-RUN dpkg-divert --local --no-rename --divert /usr/libexec/tar.debian --add /usr/bin/tar
+RUN --network=none dpkg-divert --local --no-rename --divert /usr/libexec/tar.debian --add /usr/bin/tar
 COPY --from=tar --chmod=0755 /out/tar /usr/bin/tar
 # This gate checks `command -v tar` on the base's PATH because the image's ENV PATH is not set
 # here yet. The final step checks the image's own PATH. The diversion keeps a later install of
@@ -1932,7 +2142,7 @@ COPY --from=tar --chmod=0755 /out/tar /usr/bin/tar
 # worker-image.yaml's cache (mode=min, the final image's layers alone) does not hold.
 # In CI that means building the whole tar stage again, its test suite included.
 USER 1000:1000
-RUN --mount=type=bind,from=tar,source=/out,target=/tmp/tar/out \
+RUN --network=none --mount=type=bind,from=tar,source=/out,target=/tmp/tar/out \
     --mount=type=bind,from=tar-control,source=/out,target=/tmp/tar/control \
     --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
     --mount=type=bind,source=packages/daemon/docker/tar/tar-options.sh,target=/tmp/tar/tar-options.sh \
@@ -1952,7 +2162,7 @@ RUN --mount=type=bind,from=tar,source=/out,target=/tmp/tar/out \
     rm -rf "$scratch"
 USER root
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
-RUN ln -s bun /usr/local/bin/bunx
+RUN --network=none ln -s bun /usr/local/bin/bunx
 COPY --from=tools /opt/tools/jj /usr/local/bin/jj
 COPY --from=tools /opt/tools/gh /usr/local/bin/gh
 # gh's extensions, root's like the rest of /opt/legion, so no role changes the copy its siblings
@@ -1973,7 +2183,7 @@ COPY --from=tools /usr/local/bin/mise /usr/local/bin/mise
 # bazelisk cannot download one there, so a role that needs one sets BAZELISK_HOME to a directory
 # of its own under $TMPDIR.
 COPY --from=bazel /out/bin/bazelisk /usr/local/bin/bazelisk
-RUN ln -s bazelisk /usr/local/bin/bazel
+RUN --network=none ln -s bazelisk /usr/local/bin/bazel
 COPY --from=bazel /out/bazelisk /opt/bazelisk
 COPY --from=bazel /out/bazeliskrc /home/legion/.bazeliskrc
 COPY --from=plugin-deps /out/codegraph /opt/codegraph
@@ -1991,7 +2201,7 @@ COPY --chmod=555 packages/daemon/docker/legion-testpg /usr/local/bin/legion-test
 # role mount points beside it. It is empty, root's and mode 0444: a role of a pod that serves no
 # test database reads an empty file there. The final step refuses an image where it is anything
 # else.
-RUN install -m 0444 -o root -g root /dev/null /var/run/legion/testpg.log
+RUN --network=none install -m 0444 -o root -g root /dev/null /var/run/legion/testpg.log
 # /etc/gitconfig holds the four pack settings of every git in an issue pod or a repository cache
 # (packWindowConfig, packages/daemon/internal/workspace/config.go): pack data mapped 32 MiB at a
 # time up to 256 MiB, and 64 MiB each of pack-objects' window memory and of cached delta bases.
@@ -2001,13 +2211,13 @@ RUN install -m 0444 -o root -g root /dev/null /var/run/legion/testpg.log
 # shared clone's own configuration, which provisioning writes them into, does not hold them yet
 # when that git first clones it. A Dockerfile cannot read the Go list, so the values are written
 # out here, and the final step fails the build when the file holds any others.
-RUN /usr/bin/git config --system core.packedGitWindowSize 32m \
+RUN --network=none /usr/bin/git config --system core.packedGitWindowSize 32m \
     && /usr/bin/git config --system core.packedGitLimit 256m \
     && /usr/bin/git config --system pack.windowMemory 64m \
     && /usr/bin/git config --system core.deltaBaseCacheLimit 64m
 # Keep Debian's chromium package for its shared-library dependency closure, but make its vulnerable
 # executable unreachable and expose the pinned Chrome for Testing binary under the usual name.
-RUN rm -f /opt/codegraph/node /usr/bin/chromium /usr/lib/chromium/chromium \
+RUN --network=none rm -f /opt/codegraph/node /usr/bin/chromium /usr/lib/chromium/chromium \
     && ln -s /opt/node/bin/node /opt/codegraph/node \
     && ln -s /opt/chromium/chrome /usr/local/bin/chromium
 # OMP_PROFILE=legion: the isolated profile the CodeGraph plugin is linked into (plugins resolve to
@@ -2089,7 +2299,7 @@ WORKDIR /home/legion
 # on: a pin older than that, such as 18.18.6-sami.20261117-013345, fails here. Nothing of Legion's
 # passes the flag yet; the check is a floor on the pin and does not prove the session leases that
 # OMP_SESSION_EXCLUSIVE relies on, which come with 18.18.6-sami.20261118-101239.
-RUN set -eu; \
+RUN --network=none set -eu; \
     bun --version; omp --version; omp --help | grep -q -e '--session-id'; jj --version; gh --version; git --version; codegraph --version; \
     scratch="$(mktemp -d)"; \
     MISE_CACHE_DIR="$scratch/mise-cache" MISE_DATA_DIR="$scratch/mise-data" mise --version; \
@@ -2129,10 +2339,9 @@ COPY --from=go-modules --chown=1000:1000 /gomodcache/cache/download /home/legion
 # and as image ENV a deployment's runtime.kubernetes.pod.env may not set it (sandbox/operatorpod.go
 # ImageEnv).
 ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=0 CGO_ENABLED=0
-# The toolchain step: every toolchain command runs as the runtime user from the image PATH, the
-# corepack shims fetching their shipped default pnpm and yarn, with TMPDIR, COREPACK_HOME,
-# XDG_CONFIG_HOME, CLOUDSDK_CONFIG and AZURE_CONFIG_DIR in a scratch directory the step removes, so
-# the layer keeps nothing (go, gofmt and
+# The toolchain checks run as the runtime user from the image PATH. Only Corepack's fetch-assertion
+# has network. Each RUN puts TMPDIR, COREPACK_HOME, XDG_CONFIG_HOME, CLOUDSDK_CONFIG and
+# AZURE_CONFIG_DIR in scratch and removes it before the layer ends (go, gofmt and
 # gopls write Go telemetry counters under the user config directory on every run, local mode being
 # Go's default; XDG_CONFIG_HOME is where they look for it). The image's own Python is checked here,
 # python3 --version, and so is the PyYAML the gates import, `python3 -c 'import yaml'`;
@@ -2153,10 +2362,9 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # gofmt takes no --version; formatting a
 # line from stdin is its check. pyright-langserver takes none either (it opens its LSP connection
 # first and refuses without --stdio), so `pyright --version`, the same package's CLI, answers for it.
-# Being its own layer above `legion`, it reruns only when the toolchain or a layer before it changes,
-# so a commit that only rebuilds `legion` fetches nothing from a registry. pnpx is `pnpm dlx`, which
-# takes no --version; its --help, whose first line names the pnpm version, is the check. `kubectl
-# version --client` reports the client alone: it reads no kubeconfig and contacts no API server. socat
+# These layers precede `legion` and rerun only when the toolchain or a layer before them changes,
+# so a commit that only rebuilds `legion` fetches nothing from a registry. `kubectl version --client`
+# reports the client alone: it reads no kubeconfig and contacts no API server. socat
 # answers -V, not --version, with its compiled-in features after the version line; the step prints
 # that line alone. ssh-keygen takes no --version (its -V is the certificate-validity option), so it
 # generates a throwaway ed25519 key in the scratch directory, which -l fingerprints and the step
@@ -2182,12 +2390,15 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # it.
 # tmux answers -V. busybox takes no --version: its --help, whose first line names the version
 # (`BusyBox v1.37.0 (Debian 1:1.37.0-6+b9) multi-call binary.`, measured on trixie's package),
-# exits 0, so the step prints that line alone, as it does pnpx's. `gcloud --version`, `bq version`
-# and `az version` print their versions with their configuration in the scratch directory
-# (CLOUDSDK_CONFIG, AZURE_CONFIG_DIR), so nothing lands in the runtime user's home; `az version`
-# fetches the newest versions to compare on every call (packages/daemon/docker/azure-cli/az says
-# when azure-cli does). The step then reads the SDK's two installation properties back through
-# gcloud, from a configuration directory that sets neither, so each value it requires — Debian's
+# exits 0, so the step prints that line alone, as the Corepack RUN does pnpx's. `gcloud --version`,
+# `bq version` and `az version` print their versions with their configuration in the scratch
+# directory (CLOUDSDK_CONFIG, AZURE_CONFIG_DIR), so nothing lands in the runtime user's home.
+# `az version` asks for the newest versions to compare on every call
+# (packages/daemon/docker/azure-cli/az says when azure-cli does); with no network that request
+# fails, which azure-cli 2.93.0 catches (check_connectivity and handle_version_update in
+# azure/cli/core/util.py), and it prints the versions it reads locally. The step then reads the
+# SDK's two installation properties through gcloud, from a configuration directory that sets
+# neither, so each value it requires — Debian's
 # root bundle for core/custom_ca_certs_file, `true` for component_manager/disable_update_check —
 # answers from the installation the toolchain stage configured. gcloud stores a property as the
 # text `config set` was given and `config get-value` prints that text back, so the step compares
@@ -2213,8 +2424,7 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # database `ensure` creates with that role as its owner. Right after the first `ensure` the step
 # sets session_replication_role to replica as that login: only the SET grant `ensure` gives it
 # lets a non-superuser do that, so a script without the grant fails the build here.
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    set -eu; \
+RUN --network=none set -eu; \
     scratch="$(mktemp -d)"; \
     export TMPDIR="$scratch" COREPACK_HOME="$scratch/corepack" XDG_CONFIG_HOME="$scratch/config" \
       CLOUDSDK_CONFIG="$scratch/gcloud" AZURE_CONFIG_DIR="$scratch/azure"; \
@@ -2223,10 +2433,36 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     gcloud --version; bq version; az version; \
     test "$(gcloud config get-value core/custom_ca_certs_file 2>/dev/null)" = /etc/ssl/certs/ca-certificates.crt; \
     test "$(gcloud config get-value component_manager/disable_update_check 2>/dev/null)" = true; \
+    rm -rf "$scratch"
+# The Corepack RUN is the one fetch-assertion. Its four commands share a fresh COREPACK_HOME,
+# removed in this RUN so no downloaded package manager ships in an image layer. The offline
+# checks before and after it use no state from that cache. Before fetching, require the bundled
+# Corepack's defaults to match the ARG pins.
+# Corepack checks each download against the hash in its default. pnpx is `pnpm dlx`, which takes
+# no --version; its --help, whose first line names the pnpm version, is the check.
+ARG COREPACK_PNPM
+ARG COREPACK_YARN
+RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    set -eu; \
+    corepack=/opt/node/lib/node_modules/corepack/dist/lib/corepack.cjs; \
+    defaults="$(awk '/^var config_default = \{$/ { config = 1; next } config && /^  definitions: \{$/ { defs = 1; next } defs && /^  [^ ]/ { exit } defs && /^    [a-z]+: \{$/ { name = $1; sub(/:$/, "", name); next } defs && name != "" && /^      default: "[^"]*",$/ { split($0, part, "\""); print name "@" part[2]; name = "" }' "$corepack")"; \
+    printf 'corepack defaults in %s:\n%s\n' "$corepack" "$defaults"; \
+    test "$(printf '%s\n' "$defaults" | grep '^pnpm@')" = "$COREPACK_PNPM" \
+      || { echo "corepack: $corepack names another pnpm default than ARG COREPACK_PNPM, $COREPACK_PNPM" >&2; exit 1; }; \
+    test "$(printf '%s\n' "$defaults" | grep '^yarn@')" = "$COREPACK_YARN" \
+      || { echo "corepack: $corepack names another yarn default than ARG COREPACK_YARN, $COREPACK_YARN" >&2; exit 1; }; \
+    scratch="$(mktemp -d)"; \
+    export TMPDIR="$scratch" COREPACK_HOME="$scratch/corepack" XDG_CONFIG_HOME="$scratch/config" \
+      CLOUDSDK_CONFIG="$scratch/gcloud" AZURE_CONFIG_DIR="$scratch/azure"; \
     sh /tmp/retry-fetch.sh pnpm --version; \
     sh /tmp/retry-fetch.sh yarn --version; \
     yarnpkg --version; \
     pnpx --help > "$scratch/pnpx-help"; sed -n 1p "$scratch/pnpx-help"; \
+    rm -rf "$scratch"
+RUN --network=none set -eu; \
+    scratch="$(mktemp -d)"; \
+    export TMPDIR="$scratch" COREPACK_HOME="$scratch/corepack" XDG_CONFIG_HOME="$scratch/config" \
+      CLOUDSDK_CONFIG="$scratch/gcloud" AZURE_CONFIG_DIR="$scratch/azure"; \
     go version; goroot="$(go env GOROOT)"; echo "GOROOT: $goroot"; test "$goroot" = /opt/go; gcc --version; \
     test "$(env -u CGO_ENABLED go env CGO_ENABLED)" = 0; \
     test "$(env -u GOPROXY go env GOPROXY)" = 'file:///home/legion/go/pkg/mod/cache/download|https://proxy.golang.org|direct'; \
@@ -2277,7 +2513,7 @@ COPY packages/daemon/docker/claude-code/package.json packages/daemon/docker/clau
 # follows the toolchain step and the Claude Code pin, whose inputs change less often than the
 # Playwright packages/dispatch locks, and BuildKit reads the mount by content, so a rerun of that
 # stage that prints the same line leaves this layer and every one after it cached.
-RUN --mount=type=bind,from=webkit-check,source=/out,target=/tmp/webkit-check \
+RUN --network=none --mount=type=bind,from=webkit-check,source=/out,target=/tmp/webkit-check \
     set -eu; \
     cat /tmp/webkit-check/webkit-check; \
     case "$(cat /tmp/webkit-check/webkit-check)" in \
@@ -2290,7 +2526,7 @@ RUN --mount=type=bind,from=webkit-check,source=/out,target=/tmp/webkit-check \
 # follows the WebKit marker because its inputs (the plugin and CLI lockfiles, the patch and the
 # two test files) change about as often. BuildKit reads the mount by content, so a rerun that
 # prints the same line leaves this layer and every one after it cached.
-RUN --mount=type=bind,from=codegraph-text-check,source=/out,target=/tmp/codegraph-text-check \
+RUN --network=none --mount=type=bind,from=codegraph-text-check,source=/out,target=/tmp/codegraph-text-check \
     set -eu; \
     cat /tmp/codegraph-text-check/codegraph-text-check; \
     case "$(cat /tmp/codegraph-text-check/codegraph-text-check)" in \
@@ -2389,7 +2625,7 @@ ARG GH_STACK_TOOL
 # Run the image's own carry from PATH across a split and a rename before the final probe.
 # The bind mount ships neither the check script nor its fixture, and the script removes its
 # repository, Go build cache and user caches on every exit.
-RUN --mount=type=bind,source=packages/daemon/docker/legion-carry-check/check.sh,target=/tmp/legion-carry-check.sh \
+RUN --network=none --mount=type=bind,source=packages/daemon/docker/legion-carry-check/check.sh,target=/tmp/legion-carry-check.sh \
     sh /tmp/legion-carry-check.sh
 # The final step runs `bazel --version` as a role would, from no workspace, with USE_BAZEL_VERSION
 # at ARG BAZEL_VERSION and every proxy at a closed port, so it passes only when bazelisk finds that
@@ -2522,13 +2758,13 @@ ARG PI_ENVOY_VERSION
 # by this checkout's commit, so a tag behind the new-form commit shuts it; claude-envoy, which reads
 # a version only from a plugin cache's path, names no build, which the gate reads as unknown.
 USER root
-RUN if printf '%s\n' "$LEGION_REVISION" | grep -Eqx '[0-9a-f]{40}'; then \
+RUN --network=none if printf '%s\n' "$LEGION_REVISION" | grep -Eqx '[0-9a-f]{40}'; then \
       for dir in /opt/legion/pi-envoy/dist /opt/legion/claude-envoy/dist; do \
         printf '%s\n' "$LEGION_REVISION" > "$dir/build-commit" && chmod 0444 "$dir/build-commit"; \
       done; \
     fi
 USER 1000:1000
-RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/pi-envoy.json \
+RUN --network=none --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/pi-envoy.json \
     --mount=type=bind,source=packages/pi-legion/package.json,target=/tmp/source/pi-legion.json \
     --mount=type=bind,source=packages/contracts/fixtures/daemon-api/released-contracts.json,target=/tmp/source/released-contracts.json \
     set -eu; \

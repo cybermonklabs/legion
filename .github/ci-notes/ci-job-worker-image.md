@@ -89,6 +89,7 @@ The image target's data then leave out what the context lacks of those two kinds
 
 The reads below found no image build from the root context that reads either kind of file.
 The worker Dockerfile's go stage builds `./cmd/legion`, Envoy's `./cmd/cipher` and tools' `./moves/cmd/legion-carry`, its go-notices stage runs go-licenses over the same three, and no stage runs `go test` or `go vet`.
+Its separate proxy-replay stage builds `./proxyreplay/cmd/proxy-replay` from tools for the WebKit gate; that command imports only the standard library.
 `go build` compiles no `_test.go` file into a binary.
 On 2026-12-05 `go list -deps` read the closure of each Go binary an image of the root context then built, and listed no package that embeds a testdata path and no `packages/envoy/internal/testnats`, the test-helper package whose `packages/envoy/internal/testnats/grant.go` embeds two testdata files.
 The closures were 1,462 packages for the worker image's `./cmd/legion`, 646 for `./cmd/cipher`, which the worker and Envoy images both build, 1,079 for the Envoy image's `./cmd/listener`, `./cmd/dispatch` and `./cmd/cipherd` together, and 207 for the merge-window image's `./cmd/merge-window`.
@@ -116,9 +117,11 @@ The go-notices stage reads the carry's licenses in `/src/tools` under the same `
 The go-source stage copies only `tools/moves/cmd` and `tools/moves/internal` from tools.
 The context excludes tools' `_test.go` files, every `testdata` directory, and `internal/testrepo` and `internal/splittest`.
 Only tests import those two helper packages.
-The registry, README and other tools commands are not image inputs.
+The moves registry and README are not image inputs.
+The separate proxy-replay stage copies `tools/go.mod`, `tools/proxyreplay/*.go` and `tools/proxyreplay/cmd/proxy-replay`, and builds with no workspace or network.
 The TypeScript bridge, its manifest and its lockfile remain inputs under `internal/tsbridge`.
 The image target holds `//tools:go.mod`, `//tools:go.sum` and the `context_files` of `tools/moves/cmd/legion-carry` and of each of the eight `tools/moves/internal` packages the context keeps.
+The target also holds `//tools/proxyreplay:context_files` and `//tools/proxyreplay/cmd/proxy-replay:context_files`, and the two shared apt installer scripts that its locked package transactions bind.
 It holds no file of `internal/testrepo` or `internal/splittest`, so a change to only those two packages, or only to tools' Go test files or testdata, reaches no target of the job's unit.
 
 On 2026-12-09, `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C tools list -deps ./moves/cmd/legion-carry`, which reads the root `go.work`, listed 178 packages.
@@ -128,8 +131,8 @@ The only package with embed patterns or embedded files was `internal/tsbridge`, 
 No package in that closure embedded a `testdata` path.
 This reading covers the carry's production imports and embeds, not every file in the tools module.
 
-The release caller's push paths and `LEGION_VERSION_ARGS` cover the same tools inputs and exclusions.
-`LEGION_VERSION_ARGS` names them so a tools-only fix releases a legion version whose pin can deliver the image.
+The release caller's push paths and `LEGION_VERSION_ARGS` must cover the same tools inputs and exclusions, including the build-only replay command, and the two shared apt installer scripts.
+`LEGION_VERSION_ARGS` names them so a tools-only or installer-only fix releases a legion version whose pin can deliver the image.
 Its `:(exclude)` pathspecs exclude tools' test files, testdata and both helper packages.
 `release-push.sh` passes those pathspecs to `release-bump.sh`, which gives them to `git rev-list` and `git log` unchanged.
 `.github/scripts/check-image-trigger-paths.sh` reads the Dockerfile and context to check the image target's data and the release push paths.
