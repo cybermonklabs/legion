@@ -3128,21 +3128,32 @@ ROWS
 # Two builds whose .dockerignore patterns give one warning each, [[a] and [[b], from the same line
 # of workflow_paths.py: Python prints it once. The check's first read of the lists must not reset
 # that record between the builds, so the run prints it once as main does, beside both refusals.
-root=$(fixture context-lists-warning-across-builds)
-ci_router "$root"
-copied_file "$root" packages/daemon packages/daemon/newpkg/main.go
-set_source "$root" bazel/go/defs.bzl absent
-printf '**/dist\n[[a]\n' > "$root/.dockerignore"
-cp "$root/docker/Dockerfile" "$root/docker/Secondfile"
-printf '**/dist\n[[b]\n' > "$root/docker/Secondfile.dockerignore"
-declare_also "$root" docker/Secondfile docker/Secondfile.dockerignore
-cat >> "$root/.github/workflows/image.yaml" <<'YAML'
+# Its whole output, stderr included, is that of the same two builds where only the first pattern
+# warns, which prints that warning once whatever the check does.
+# two_builds <fixture> <the second build's .dockerignore>: both builds copy row 1's file, with no
+# bazel/go/defs.bzl; out is the output with the fixture's path in the warning made `<root>`.
+two_builds() {
+  local root
+  root=$(fixture "$1")
+  ci_router "$root"
+  copied_file "$root" packages/daemon packages/daemon/newpkg/main.go
+  set_source "$root" bazel/go/defs.bzl absent
+  printf '**/dist\n[[a]\n' > "$root/.dockerignore"
+  cp "$root/docker/Dockerfile" "$root/docker/Secondfile"
+  printf '%b' "$2" > "$root/docker/Secondfile.dockerignore"
+  declare_also "$root" docker/Secondfile docker/Secondfile.dockerignore
+  cat >> "$root/.github/workflows/image.yaml" <<'YAML'
       - uses: docker/build-push-action@v6
         with:
           context: .
           file: docker/Secondfile
 YAML
-run_check "$root"
+  run_check "$root"
+  out=${out//"$root"/<root>}
+}
+two_builds context-lists-warning-in-one-build '**/dist\n'
+one_warning=$out
+two_builds context-lists-warning-across-builds '**/dist\n[[b]\n'
 check "two builds whose ignore patterns warn alike, with no bazel/go/defs.bzl, fail" "$(is "$status" 1)"
 check "  refusing the first build's file" \
   "$(has_line "$out" "$(refusal packages/daemon 'packages/daemon/newpkg/main.go is' "$data_only_remedy")")"
@@ -3150,6 +3161,7 @@ check "  and the second's" \
   "$(has_line "$out" "$(refusal packages/daemon 'packages/daemon/newpkg/main.go is' "$data_only_remedy" | sed 's|(docker/Dockerfile|(docker/Secondfile|')")"
 check "  printing their shared warning once" \
   "$(is "$(grep -c 'FutureWarning: Possible nested set at position 1' <<<"$out")" 1)"
+check "  with the whole output of the builds where only the first pattern warns" "$(is "$out" "$one_warning")"
 
 root=$(fixture bazel-undeclared-context-tree-nothing-excluded)
 ci_router "$root"
