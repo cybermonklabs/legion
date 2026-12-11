@@ -32,6 +32,7 @@ The step fails where the two contracts are one, since the worker would then be n
 `images.txt` in the evidence directory names the head, its contract and image, the merge base, each commit asked that has no image, and the chosen commit, its contract and its image by digest.
 
 The driver (`TestStalePluginNoInstallKindLive`, `internal/daemon/stale_plugin_no_install_kind_live_test.go`, `-tags e2e`) runs in a container on the kind network, as `shared-clone-kind.sh`'s does, and boots the whole daemon at the head through `run` under `runtime: kubernetes`, its `legion.yaml` read by the daemon's own loader.
+The generated store and session DSNs reach the driver's environment through the run-owned `driver.env`, written with mode `0600` and passed to Docker with `--env-file`, not as Docker argument values.
 The runtime is the Agent Sandbox runtime on the cluster, built as the kind proofs build theirs (`burstableLiveRuntime`) over the daemon's own worker stream and store, with the runtime's own agent command.
 The issue's implementer runs on Claude Code (`worker_backends: {implementer: claude}`): the pod installs the image's pinned Claude Code from the npm registry at its launch and runs it under the image's `legion claude-bridge`, with the image's claude-envoy as its MCP server.
 Its model route is the deployment's own, `ANTHROPIC_API_KEY` through `provider_keys` and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`, pointed at a stand-in of the driver's that answers every turn with one WAITING line.

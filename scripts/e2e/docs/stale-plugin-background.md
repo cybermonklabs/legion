@@ -27,11 +27,13 @@ The build first narrows the tree's target list, `.github/go-release-targets.json
 Each side's two plugins are packed with [`lib/pack-plugin.sh`](./lib/pack-plugin.md#libpack-pluginsh) of that side's tree; the fixed side's are packed from the checkout itself, whose plugins no control patch changes.
 Each pair is installed into an Oh My Pi profile, `old` or `new`, with [`lib/install-plugin-profile.sh`](./lib/install-plugin-profile.md#libinstall-plugin-profilesh)'s three steps: unpacked, `omp plugin install`, and `omp plugin list` showing it enabled at the unpacked directory.
 The script takes those steps itself, since that helper packs this checkout's package and these tarballs come from the old side's tree or from npm.
+The metadata and install probes explicitly execute external binaries inside isolated pipeline children, subshells or command substitutions, so replacing those children leaves the parent script and its cleanup running.
 Both profiles live under one home made by [`lib/omp-home.sh`](./lib/omp-home.md#libomp-homesh)'s `make_omp_home`, and each run of the driver takes a copy of that home, which its driver removes at its end.
 
 `--old-release <tag> --fixed-release <tag>` take both sides from published releases instead, each tag `legion-v<version>`.
 Each side is the release's `legion-linux-<arch>.tar.gz`, held to the release's `SHA256SUMS`, and the `@sjawhar/pi-legion` and `@sjawhar/pi-envoy` versions that binary's `legion version` names on its second line, packed from npm and held to the integrity npm records.
 A published release takes no fault overlay, so those flags make the main run alone and print `read-fault: not run on a published build`.
+The optional failed-read build path starts empty and is set only when that build is made, so main-only and published-release runs probe no inherited failed-read executable.
 
 ## Preflight
 

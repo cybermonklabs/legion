@@ -2006,7 +2006,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   test("every start's settings can be read, but for the words named here", () => {
     const exceptions: { why: string; refused: string[] }[] = [
       {
-        why: "approved-version-news.sh:409-414 reads a sessions news-mark name and its literal text from Go source, then uses the text to find a commit (:420-433). The reader treats a command's output as its input words, so the capture reaches first, sha and base_sha, and the shared base_sha, verdict and passed variables elsewhere; those sites carry revisions, verdict paths and status messages, not secret settings. dispatch-openapi-document.sh's base_sha is the 40-digit merge_base_commit.sha that merge_base_sha takes from GitHub's compare (:103, lib/merge-base.sh:13-18), or BASE_COMMIT as git rev-parse resolves it or as a 40-digit SHA (:107-110); fetch_base_commit's sha (:83) is the commit it is called with (:105, :109). The refused words there give that commit to git cat-file -e (:84), git fetch (:86, :88), the test against HEAD (:104), fetch_base_commit and its fail message (:105), and git archive and its fail message (:131): each is a commit id, not a secret setting.",
+        why: "approved-version-news.sh:409-414 reads a sessions news-mark name and its literal text from Go source, then uses the text to find a commit (:420-433). The reader treats a command's output as its input words, so the capture reaches first, sha and base_sha, and the shared base_sha, verdict and passed variables elsewhere; those sites carry revisions, verdict paths and status messages, not secret settings. dispatch-openapi-document.sh's base_sha is the 40-digit merge_base_commit.sha that merge_base_sha takes from GitHub's compare (:103, lib/merge-base.sh:13-18), or BASE_COMMIT as git rev-parse resolves it or as a 40-digit SHA (:107-110); fetch_base_commit's sha (:83) is the commit it is called with (:105, :109). The refused words there give that commit to git cat-file -e (:84), git fetch (:86, :88), the test against HEAD (:104), fetch_base_commit and its fail message (:105), and git archive and its fail message (:131): each is a commit id, not a secret setting. stale-plugin-background-controls.sh's base_sha is git merge-base's commit (:168), used to find added contract entries (:177), archive the old and unfixed trees (:188, :197), name those inputs in diagnostics and pass --old-commit to the main proof (:294).",
         refused: [
           ...[1026, 1031, 1078, 1097, 1098, 433, 926, 937, 938, 941, 970, 971, 972].map(
             (line) =>
@@ -2089,6 +2089,114 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
               ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
           ),
           'scripts/e2e/plan-pointer-drive.sh:325: "$(git -C \\"$root\\" ls-tree --name-only \\"$base_sha\\" packages/envoy)": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
+          ...[169, 177, 178, 179, 188, 190, 197, 199, 291, 294].map(
+            (line) =>
+              "scripts/e2e/stale-plugin-background-controls.sh:" +
+              line +
+              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
+          ),
+        ],
+      },
+      {
+        why: "The shared path carries the unread news-mark capture through the reader's command-output approximation, not through a runtime setting. cache-remake-kind.sh:143-158 reads changed sandbox source paths from git diff, restores each base file under the run's base-overlay directory, and writes path/replacement pairs for Go's overlay; replacement is that restored file's path or empty when the path was absent at the base. lib/pack-plugin.sh:115-127 instead fills path from checkout globs, using each path or basename to symlink checkout entries and copy the plugin's files into its staging tree. These arguments are file paths, not secret-named settings.",
+        refused: [
+          'scripts/e2e/cache-remake-kind.sh:150: "$(dirname \\"$replacement\\")": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
+          ...[148, 151, 152, 155, 157].map(
+            (line) =>
+              "scripts/e2e/cache-remake-kind.sh:" +
+              line +
+              ': "$path": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
+          ),
+          ...[150, 157].map(
+            (line) =>
+              "scripts/e2e/cache-remake-kind.sh:" +
+              line +
+              ': "$replacement": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
+          ),
+          ...[116, 119, 124, 125].map(
+            (line) =>
+              "scripts/e2e/lib/pack-plugin.sh:" +
+              line +
+              ': "$path": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
+          ),
+          ...[116, 119].map(
+            (line) =>
+              "scripts/e2e/lib/pack-plugin.sh:" +
+              line +
+              ': "${path##*/}": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
+          ),
+        ],
+      },
+      {
+        why: "stale-plugin-background-controls.sh:172-177 reads added contract-entry paths from git diff and matches entry_name (:101) to construct each fixture from its timestamp and slug captures (:174). entries holds only those entry and fixture paths (:176), used by diagnostics and git archive (:179, :198-199); the same global name reaches lib/model-gateway-unserved.sh:190, whose own entries is ls output used to reject a nonempty evidence directory (:186-192). judge_arm's local name is the check-name capture of a checks.txt line (:237-241), compared with the driver's order and the arm's expected check (:242, :253, :262, :270). The reader shares globals and approximates output by input words, so the news-mark capture reaches path and entries too; these sites carry paths, directory-listing diagnostics and check names, not secret settings.",
+        refused: [
+          'scripts/e2e/stale-plugin-background-controls.sh:175: "$fixture": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          ...[242, 253, 262, 270].map(
+            (line) =>
+              "scripts/e2e/stale-plugin-background-controls.sh:" +
+              line +
+              ': "$name": an array whose words come at run time, from "${BASH_REMATCH[1]}"'
+          ),
+          'scripts/e2e/stale-plugin-background-controls.sh:175: "$path": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
+          ...[179, 198, 199].map(
+            (line) =>
+              "scripts/e2e/stale-plugin-background-controls.sh:" +
+              line +
+              ': "${entries[*]}": an array whose words come at run time, from "${BASH_REMATCH[2]}" "${BASH_REMATCH[1]}"'
+          ),
+          'scripts/e2e/stale-plugin-background-controls.sh:198: "${entries[@]}": an array whose words come at run time, from "${BASH_REMATCH[2]}" "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/model-gateway-unserved.sh:190: "$entries": an array whose words come at run time, from "${BASH_REMATCH[2]}" "${BASH_REMATCH[1]}"',
+        ],
+      },
+      {
+        why: "stale-plugin-background.sh's fetch_release reads the two plugin versions from legion version's second line (:284-287), passes them to npm pack/view and checks the tarball's integrity (:289-294). integrity_of's $1 is a tarball path (:299-305). install_tarball receives old/new, the packed plugin's tarball and its unpack directory (:423-426), reads name/version from package.json (:404-405), then installs and checks the profile's enabled name/version and resolved path (:406-417). The old/fixed plugin paths come from pack_from (:338, :367) or the verified release tarballs (:390, :392). The reader combines each function's positional taints and approximates command output by input words, propagating the two version captures into tarballs, digests, listing data and install paths. These complete findings concern package metadata and file/profile operands, not secret-named settings.",
+        refused: [
+          'scripts/e2e/stale-plugin-background.sh:414: "$(realpath -m -- \\"$dest\\")": a substitution whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          'scripts/e2e/stale-plugin-background.sh:414: "$(realpath -m -- \\"$installed\\")": a substitution whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          'scripts/e2e/stale-plugin-background.sh:301: "$1": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          ...[406, 407, 408, 409, 410, 414, 415].map(
+            (line) =>
+              "scripts/e2e/stale-plugin-background.sh:" +
+              line +
+              ': "$dest": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"'
+          ),
+          'scripts/e2e/stale-plugin-background.sh:425: "$fixed_envoy": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          'scripts/e2e/stale-plugin-background.sh:426: "$fixed_plugin": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          'scripts/e2e/stale-plugin-background.sh:294: "$got": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          ...[414, 415].map(
+            (line) =>
+              "scripts/e2e/stale-plugin-background.sh:" +
+              line +
+              ': "$installed": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"'
+          ),
+          'scripts/e2e/stale-plugin-background.sh:412: "$listing": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          ...[411, 412, 413, 415, 417].map(
+            (line) =>
+              "scripts/e2e/stale-plugin-background.sh:" +
+              line +
+              ': "$name": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"'
+          ),
+          'scripts/e2e/stale-plugin-background.sh:423: "$old_envoy": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          'scripts/e2e/stale-plugin-background.sh:424: "$old_plugin": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          ...[409, 410, 412, 415, 417].map(
+            (line) =>
+              "scripts/e2e/stale-plugin-background.sh:" +
+              line +
+              ': "$profile": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"'
+          ),
+          ...[293, 404, 407, 416].map(
+            (line) =>
+              "scripts/e2e/stale-plugin-background.sh:" +
+              line +
+              ': "$tarball": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"'
+          ),
+          ...[291, 292, 294, 411, 412, 417].map(
+            (line) =>
+              "scripts/e2e/stale-plugin-background.sh:" +
+              line +
+              ': "$version": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"'
+          ),
+          'scripts/e2e/stale-plugin-background.sh:294: "$want": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
         ],
       },
       {
@@ -2237,14 +2345,40 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: news-mark names, a jj version, build-input names and paths, an owner/name repository, a port and a DSN variable's name. The messages carry no secret-named setting.",
+        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: news-mark names, a jj version, build-input names and paths, an owner/name repository, a port and a DSN variable's name. judge_arm in stale-plugin-background-controls.sh:237-241 captures a check name in BASH_REMATCH[1] and its detail in BASH_REMATCH[4], then writes both into its global why (:243, :261, :265, :271). The reader propagates that provenance through shared names to other scripts' why and forwarded diagnostic arguments; those scripts do not read judge_arm's runtime value. model_base_url_refusal (lib/model-endpoint.sh:17-25) returns fixed URL-shape messages to claude-backend-tmux.sh:1129-1130, clean-session-stop-tmux.sh:639-640, envoy-session-states.sh:618-619, install-key-file-model-route.sh:127-128 and nats-callout-sessions.sh:261-262, :290-291. The remaining uses of why in nats-callout-sessions.sh test and report the session-channel probe's diagnostics (:908-943); shared-clone-kind.sh:303-312 reports loose-ref counts or a failed listing. forward-count.sh:106-107 reads an operator-dispatch error; the installers read only the key command's preflight stderr (install-key-file-model-route.sh:250-255, install-model-gateway.sh:321-329), not its stdout key. These messages supply no secret-named setting.",
         refused: [
-          'scripts/e2e/forward-count.sh:107: "${reason:-lib/operator-dispatch.ts failed}": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
-          'scripts/e2e/lib/install-key-file-model-route.sh:255: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
-          'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
-          'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
-          'scripts/e2e/nats-callout-sessions.sh:236: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${!2}" "$*"',
-          'scripts/e2e/tar-pin.sh:87: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${!2}" "$*"',
+          'scripts/e2e/forward-count.sh:107: "${reason:-lib/operator-dispatch.ts failed}": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${BASH_REMATCH[4]}" "${!2}"',
+          'scripts/e2e/lib/install-key-file-model-route.sh:255: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${BASH_REMATCH[4]}" "${!2}"',
+          'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${BASH_REMATCH[4]}" "${!2}"',
+          'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${BASH_REMATCH[4]}" "${!2}"',
+          'scripts/e2e/nats-callout-sessions.sh:238: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${BASH_REMATCH[4]}" "${!2}" "$*"',
+          'scripts/e2e/tar-pin.sh:87: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${BASH_REMATCH[4]}" "${!2}" "$*"',
+          ...[1129, 1130].map(
+            (line) =>
+              "scripts/e2e/claude-backend-tmux.sh:" +
+              line +
+              ': "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"'
+          ),
+          ...[639, 640].map(
+            (line) =>
+              "scripts/e2e/clean-session-stop-tmux.sh:" +
+              line +
+              ': "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"'
+          ),
+          ...[618, 619].map(
+            (line) =>
+              "scripts/e2e/envoy-session-states.sh:" +
+              line +
+              ': "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"'
+          ),
+          'scripts/e2e/lib/install-key-file-model-route.sh:128: "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"',
+          ...[261, 262, 290, 291, 925, 926, 929, 937, 939, 940, 943].map(
+            (line) =>
+              "scripts/e2e/nats-callout-sessions.sh:" +
+              line +
+              ': "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"'
+          ),
+          'scripts/e2e/shared-clone-kind.sh:312: "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"',
         ],
       },
       {
