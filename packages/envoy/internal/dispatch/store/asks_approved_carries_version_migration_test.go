@@ -322,10 +322,15 @@ func TestCarriesVersionMigrationMeasuresTheWholeAsksRelationAgainstItsBound(t *t
 	}
 }
 
-// TestCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB fills asks past 1 GiB and applies
-// the migration as it ships, its bound unmoved: it refuses before the backfill writes anything
-// and leaves nothing, and its refusal names the size the test reads. It writes more than a
-// gigabyte of rows and checkpoints after each batch, so it runs only on the server
+// TestCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB applies the migration as it ships,
+// its bound unmoved, to one real asks at two sizes: one 8,192-byte page above 1 GiB, then exactly
+// 1 GiB. It fills asks with questions to below 1 GiB, then adds empty partial indexes of one page
+// each until asks is one page above the bound. There the migration refuses before the backfill
+// writes anything and leaves nothing, and its refusal names the size the test reads and the bound.
+// With one of those indexes dropped, asks is exactly 1 GiB, which the bound admits: the migration
+// applies and fills the carried request. The test reads each size just before the migration reads
+// it, and fails, naming the sizes it read, where asks is not exactly that size. It writes more
+// than a gigabyte of rows and checkpoints after each batch, so it runs only on the server
 // carriesVersionSizeURLEnv names.
 func TestCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB(t *testing.T) {
 	// Not parallel: it fills asks past 1 GiB and checkpoints after each batch, which the package's tests beside it would contend with.
@@ -359,29 +364,75 @@ func TestCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB(t *testing.T) {
 	artifactID := seedCarriesVersionReviews(t, database)
 	carried := insertCarriesVersionRequest(t, database, artifactID, "carried", 2, carriesVersionAt2)
 
-	// Batches of 64 questions of 1 MiB of hex digests each, which pglz cannot shrink by the quarter
-	// it needs to compress, until asks is past the bound. Each batch commits and is checkpointed,
-	// so the server keeps no more than a batch or two of write-ahead log.
-	const maxBatches = 48
-	for batch := 0; readAsksSizes(t, database).total <= asksBackfillLimit; batch++ {
-		if batch == maxBatches {
-			t.Fatalf("asks reads %+v after %d batches, still within the %d-byte bound", readAsksSizes(t, database), batch, asksBackfillLimit)
+	// pg_total_relation_size sums whole pages: each fork of asks, of each of its indexes and of its
+	// TOAST relation holds a whole number of 8,192-byte pages, and an empty btree index is its
+	// metapage alone, one page. So the questions fill asks to padPages pages, or a few more, below
+	// the size refused, one page above the bound, and as many empty indexes as there are pages left
+	// bring it to that size exactly. The room for padPages indexes keeps asks below the bound where
+	// a last batch grows it by more pages than the batches before it measured.
+	const (
+		page       = 8192
+		padPages   = 16
+		maxPads    = 64
+		maxBatches = 48
+	)
+	refused := asksBackfillLimit + page
+
+	// fill writes batches of questions, each of digests md5 digests of 32 hex digits, which pglz
+	// cannot shrink by the quarter it needs to compress. It sizes each batch by the most one
+	// question has grown asks so far, and by no less than a question's width: at most 64 questions,
+	// and no more than would fill half the room left below goal. It answers asks's sizes once that
+	// room is less than two questions' growth. Each batch commits and is checkpointed, so the server
+	// keeps no more than a batch or two of write-ahead log.
+	fill := func(digests int, goal int64) asksSizes {
+		t.Helper()
+		sizes := readAsksSizes(t, database)
+		perQuestion := int64(32 * digests)
+		for batch := 0; ; batch++ {
+			questions := min(64, (goal-sizes.total)/(2*perQuestion))
+			if questions <= 0 {
+				return sizes
+			}
+			if batch == maxBatches {
+				t.Fatalf("asks reads %+v after %d batches of %d-digest questions, still %d bytes below %d", sizes, batch, digests, goal-sizes.total, goal)
+			}
+			if _, err := database.Pool.Exec(ctx, `
+				insert into asks (issue_key, author, question)
+				select 'CVR-1', '{"kind":"session","id":"session-cvr"}', wide.question
+				from generate_series(1, $2::integer),
+				     (select string_agg(md5($1::text || ':' || g), '') as question from generate_series(1, $3::integer) g) wide
+			`, fmt.Sprintf("%d-%d", digests, batch), questions, digests); err != nil {
+				t.Fatalf("write batch %d of %d %d-digest questions: %v", batch, questions, digests, err)
+			}
+			if _, err := database.Pool.Exec(ctx, `checkpoint`); err != nil {
+				t.Fatalf("checkpoint after batch %d of %d-digest questions: %v", batch, digests, err)
+			}
+			grown := readAsksSizes(t, database)
+			perQuestion = max(perQuestion, (grown.total-sizes.total+questions-1)/questions)
+			sizes = grown
 		}
-		if _, err := database.Pool.Exec(ctx, `
-			insert into asks (issue_key, author, question)
-			select 'CVR-1', '{"kind":"session","id":"session-cvr"}', wide.question
-			from generate_series(1, 64),
-			     (select string_agg(md5($1::text || ':' || g), '') as question from generate_series(1, 32768) g) wide
-		`, strconv.Itoa(batch)); err != nil {
-			t.Fatalf("write batch %d of wide questions: %v", batch, err)
-		}
-		if _, err := database.Pool.Exec(ctx, `checkpoint`); err != nil {
-			t.Fatalf("checkpoint after batch %d: %v", batch, err)
+	}
+	// Questions of 1 MiB (32,768 digests) bring asks near the goal. Questions of 7,936 bytes (248
+	// digests), which TOAST stores in four chunks, one page of its relation, bring it within a few
+	// pages of it.
+	sizes := fill(32768, refused-padPages*page)
+	sizes = fill(248, refused-padPages*page)
+	pads := (refused - sizes.total) / page
+	if sizes.total >= asksBackfillLimit || (refused-sizes.total)%page != 0 || pads > maxPads {
+		t.Fatalf("the questions filled asks to %+v: want it below the %d-byte bound by a whole number of %d-byte pages, and no more than %d pages below %d bytes",
+			sizes, asksBackfillLimit, page, maxPads, refused)
+	}
+	for pad := range pads {
+		if _, err := database.Pool.Exec(ctx, fmt.Sprintf(`create index asks_size_pad_%d on asks (id) where false`, pad)); err != nil {
+			t.Fatalf("create empty index %d of %d on asks: %v", pad+1, pads, err)
 		}
 	}
 
 	before := storedApprovals(t, database)
-	sizes := readAsksSizes(t, database)
+	sizes = readAsksSizes(t, database)
+	if sizes.total != refused {
+		t.Fatalf("asks reads %+v with %d empty indexes, want exactly %d bytes, one page above the %d-byte bound", sizes, pads, refused, asksBackfillLimit)
+	}
 	err = database.MigrateSet(ctx, migrationsThrough(t, asksApprovedCarriesVersionVersion))
 	wantBytes := fmt.Sprintf("asks is %d bytes by pg_total_relation_size", sizes.total)
 	wantLimit := fmt.Sprintf("above the %d bytes", asksBackfillLimit)
@@ -393,6 +444,23 @@ func TestCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB(t *testing.T) {
 		t.Errorf("after the refusal the carried request stores carries_version %s, want it absent: the backfill ran", got)
 	}
 	t.Logf("carries-version-size: asks %d bytes (heap %d, indexes %d, toast %d), above the %d-byte bound; refused with SQLSTATE 54000 and left nothing",
+		sizes.total, sizes.heap, sizes.indexes, sizes.toast, asksBackfillLimit)
+
+	// With one empty index fewer, asks is exactly at the bound, which the migration admits.
+	if _, err := database.Pool.Exec(ctx, `drop index asks_size_pad_0`); err != nil {
+		t.Fatalf("drop an empty index of asks: %v", err)
+	}
+	sizes = readAsksSizes(t, database)
+	if sizes.total != asksBackfillLimit {
+		t.Fatalf("asks reads %+v with %d empty indexes, want exactly the %d-byte bound", sizes, pads-1, asksBackfillLimit)
+	}
+	if err := database.MigrateSet(ctx, migrationsThrough(t, asksApprovedCarriesVersionVersion)); err != nil {
+		t.Fatalf("the migration over asks of exactly its %d-byte bound answered %v, want it applied", asksBackfillLimit, err)
+	}
+	if got := carriesVersionStored(t, database, carried); got != "1" {
+		t.Errorf("after the migration at the bound the carried request stores carries_version %s, want 1", got)
+	}
+	t.Logf("carries-version-size: asks %d bytes (heap %d, indexes %d, toast %d), exactly the %d-byte bound; applied and filled the carried request",
 		sizes.total, sizes.heap, sizes.indexes, sizes.toast, asksBackfillLimit)
 }
 

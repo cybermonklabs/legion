@@ -7956,7 +7956,9 @@ It retains the binaries, log and evidence.
 All three pass conditions must hold:
 
 - `go test` exits 0, with `pipefail` preserving failures through `tee`, including a failed teardown.
+
 - The log contains the exact test's own `--- PASS:` line.
+
 - The log contains no `--- SKIP` line.
 
 The test creates every legacy fixture independently through the producer's real HTTP routes on a fresh `storetest.Empty` database.
