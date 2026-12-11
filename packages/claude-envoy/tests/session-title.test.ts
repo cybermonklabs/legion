@@ -14,7 +14,7 @@ import {
   tmuxPaneInput,
   tmuxPaneTitle,
 } from "../src/session-title"
-import { waitFor } from "./channel-session-harness"
+import { shellQuote, waitFor } from "./channel-session-harness"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 restoreEnvironment(["PATH", "FOREGROUND_PANE_ROW", "FOREGROUND_SENT"])
@@ -439,9 +439,11 @@ test.skipIf(withoutTmux)(
 test("queryTmux is bounded even by a tmux that ignores SIGTERM", () => {
   const directory = standInTmuxDirectory()
   const marker = join(directory, "ran")
-  writeFileSync(join(directory, "tmux"), `#!/bin/sh\ntrap "" TERM\ntouch ${marker}\nsleep 5\n`, {
-    mode: 0o755,
-  })
+  writeFileSync(
+    join(directory, "tmux"),
+    `#!/bin/sh\ntrap "" TERM\ntouch ${shellQuote(marker)}\nsleep 5\n`,
+    { mode: 0o755 },
+  )
   // A child of its own, so the stub is first on the PATH it starts with, wherever the spawn looks
   // `tmux` up. The child times its own call and prints the milliseconds beside the answer, because
   // what is bounded is `queryTmux`, not Bun's start-up and this import, which on a loaded machine
