@@ -18,9 +18,9 @@ Git runs with no credential helper, no askpass, no extra header, no hooks and no
 
 |part|what it does|
 |:---|:---|
-|`fixture_identity`|computes `HEAD:tools`, derives the ref, fetches it with depth 2 into a scratch bare repository, and has `validate_manifest` and `validate_index` check it; writes `run.json` and `manifest.json`|
+|`fixture_identity`|computes `HEAD:tools`, derives the ref, fetches it with depth 2 into a scratch bare repository, and has `validate_manifest`, `validate_index_tree` and `validate_index` check it; writes `run.json` and `manifest.json`|
 |`validate_manifest`, `judge_slot`|check the manifest's identity, pins and the 83 slots, and recompute each slot's class from the slot's own control and reference data; a class the manifest states and the data does not give fails|
-|`validate_index`|checks `F`'s first parent, its one-entry tree, the parent set and each case commit's own parents and tree|
+|`validate_index_tree`, `validate_index`|check `F`'s first parent; its root entries against `P′`'s root entries less `.github`, with the same mode, kind and object ID, plus `manifest.json` as a `100644` blob and nothing else; the parent set; and each case commit's own parents and tree|
 |`toolchain`|records the Go and native toolchains and the runner image|
 |`Cases.execute`|loads a case tree into the detached `P′` worktree, runs the commands in each module directory, and keeps the source-state brackets|
 |`compare`, `snapshot`|aggregate exits and diagnostic multisets of one pair, after the module-path and file-path rewrites|
@@ -41,14 +41,14 @@ A failure that stops the run is raised where it is found, so the run writes no r
 |the evidence variable unset, or a directory that already holds a verdict|`missing prerequisite` naming it|
 |the ref or `P′` absent after the fetch|`missing prerequisite: fixture ref <ref>`, with git's exit status|
 |a wrong first parent, an extra, a missing or an unordered parent|`wrong index parent`, or `missing, extra or unordered index parent`|
-|an entry in `F`'s tree besides `manifest.json`|`fixture index tree must contain only manifest.json`|
+|an extra, a missing or a changed root entry in `F`'s tree, a kept `.github`, or a `manifest.json` that is not a `100644` blob|`fixture index tree must be P' tree without .github plus manifest.json`, followed by each difference: `extra entry <name>`, `missing entry <name>`, `changed entry <name>`, `.github kept`, or `manifest.json is <mode> <kind>, not 100644 blob`|
 |a producer `tools/` tree that differs from the checkout's|`producer tools-tree mismatch`|
 |a missing slot, a duplicate slot or a slot of another identity|`missing slot or unexpected slot`, `duplicate slot`, `slot identity differs`|
 |a case tree or parents that differ from the manifest or the arm's rule|`case tree differs from manifest`, `wrong case-commit parents`|
 |an added conflict block, an unexpected refusal, a false R2 condition|the slot's id and the path, for example `added conflict block or path`, `unexpected carry refusal (not-applicable is not a waiver)`, `R2 condition is false`|
 |a missing provenance field in the manifest or in a command record|`missing prerequisite: provenance field <name>`|
 |a missing tool, a failed toolchain or module acquisition|`missing prerequisite: tool <name>`, or the command that failed with its exit status|
-|a change in `HEAD`, the case tree, the status or a selected blob between two brackets|`source-state mutation during <command>`, with the diff in the case record|
+|a change in `HEAD`, the case tree, the status or a selected blob between two brackets|`source-state mutation at bracket <name>`, with the diff in the case record|
 |a command whose policy differs from the pinned one|`execution policy mismatch`|
 |a pair that differs in an exit or a diagnostic|the case, the command kind and `changed diagnostic` or `changed aggregate exit`|
 |a root listing that omits a package of a folded module|the case and the package|

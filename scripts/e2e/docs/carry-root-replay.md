@@ -28,7 +28,10 @@ A run of one cohort costs at most $0.242 at the gross list prices of the two job
 
 The fixture is one published branch, `<the prefix of lib/carry-root-replay.pins.json><first 12 hex of HEAD:tools>`, that the carry's producer pushed.
 Its head is an index commit `F`.
-`F`'s root tree holds `manifest.json` and nothing else, so it holds no `.github/workflows` and its push starts no workflow.
+`F`'s root tree is `P′`'s root tree without its `.github` entry, plus `manifest.json`.
+Every other root entry is `P′`'s own entry, so the manifest is the only new blob `F` adds.
+`F` holds no `.github/workflows`, so its push starts no workflow.
+The rest of `P′`'s tree stays because the public leak check that guards pushes reads the combined diff of a commit against its parents, and a tree of `manifest.json` alone would differ from every parent at every path.
 `F`'s first parent is the pinned base commit `P′`, a merge of the two pinned public commits `P0` and `main`.
 Its other parents are the case commits, one for each slot that runs:
 
@@ -58,7 +61,7 @@ What is fixed here is the format above, which the driver checks, so a fixture th
 
 1. It computes `HEAD:tools`, derives the ref, and fetches it anonymously from the pinned origin with depth 2: that holds `F`, `P′` and every case commit with its tree.
 
-2. It checks the fixture: the first parent and its tree are the pins; `F`'s tree is `manifest.json` alone; the producer's `tools/` tree equals `HEAD:tools`; the manifest has exactly the 83 slots, each once; every run slot's `commit_sha` is a direct parent of `F` with the slot's `tree`; the parents after the first are exactly those commits; and each case commit's own parents are those of the table.
+2. It checks the fixture: the first parent and its tree are the pins; `F`'s root entries are `P′`'s root entries less `.github`, each with `P′`'s mode, kind and object ID, plus `manifest.json` as a `100644` blob, and nothing else; the producer's `tools/` tree equals `HEAD:tools`; the manifest has exactly the 83 slots, each once; every run slot's `commit_sha` is a direct parent of `F` with the slot's `tree`; the parents after the first are exactly those commits; and each case commit's own parents are those of the table.
 
 3. It recomputes each slot's class from the slot's own data, and fails when the manifest's `class` differs.
 
@@ -127,5 +130,5 @@ A verdict is final for its head: the proof refuses an evidence directory that al
 ## The test
 
 `lib/carry-root-replay.test.ts` runs the real driver, from a copy placed under a temporary checkout, against a fixture it builds with plain git: an index commit over small Go modules, with case commits of the layout above.
-It holds a passing cohort, and a fixture that breaks each rule above, one at a time, failing by name: an extra, missing or reordered parent, a stray entry in `F`, a case commit with the wrong parents, a tree that differs from the manifest, a wrong producer tools tree, an absent or unreachable ref, a duplicate or missing slot, an added conflict block, a refusal called not applicable, a false R2 condition, a missing provenance field, a changed diagnostic, an omitted package and a failed module acquisition read as an unchanged failure.
+It holds a passing cohort, and a fixture that breaks each rule above, one at a time, failing by name: an extra, missing or reordered parent, an extra, missing or changed root entry in `F`, a retained `.github` entry, a `manifest.json` that is not a `100644` blob, a case commit with the wrong parents, a tree that differs from the manifest, a wrong producer tools tree, an absent or unreachable ref, a duplicate or missing slot, an added conflict block, a refusal called not applicable, a false R2 condition, a missing provenance field, a changed diagnostic, an omitted package and a failed module acquisition read as an unchanged failure.
 It needs `git`, `go`, a C compiler and the C++ compiler `g++`, which the driver records.

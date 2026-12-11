@@ -462,12 +462,31 @@ def commit_info(runner, repo, commit):
             "parents": [line[7:] for line in headers if line.startswith("parent ")]}
 
 
-def validate_index(parents, root, commits, slots, classes, pins):
-    """Check the manifest-only index and each case's arm-specific Git ancestry."""
+def validate_index_tree(root, pprime_root):
+    """Require P' root entries without .github, plus the manifest as the one new blob."""
+    special = {".github", "manifest.json"}
+    expected = {name: entry for name, entry in pprime_root.items()
+                if name not in special}
+    problems = []
+    if ".github" in root:
+        problems.append(".github kept")
+    manifest = root.get("manifest.json")
+    if manifest is None:
+        problems.append("missing entry manifest.json")
+    elif manifest["mode"] != "100644" or manifest["kind"] != "blob":
+        problems.append(f"manifest.json is {manifest['mode']} {manifest['kind']}, not 100644 blob")
+    problems.extend("missing entry " + name for name in sorted(set(expected) - set(root)))
+    problems.extend("extra entry " + name for name in sorted(set(root) - set(expected) - special))
+    problems.extend("changed entry " + name for name in sorted(set(root) & set(expected))
+                    if root[name] != expected[name])
+    need(not problems, "fixture index tree must be P' tree without .github plus manifest.json: " +
+         "; ".join(problems))
+
+
+def validate_index(parents, commits, slots, classes, pins):
+    """Check the index's parents and each case's arm-specific Git ancestry."""
     need(parents and parents[0] == pins["Pprime"],
          "wrong index parent: parent 1 must be P' " + pins["Pprime"])
-    need(set(root) == {"manifest.json"} and root["manifest.json"]["kind"] == "blob" and
-         root["manifest.json"]["mode"] == "100644", "fixture index tree must contain only manifest.json")
     published = [slots[label]["commit_sha"] for label in sorted(slots) if classes[label] == "run"]
     need(len(published) == len(set(published)) and pins["Pprime"] not in published,
          "duplicate case commit in manifest")
@@ -509,11 +528,13 @@ def fixture_identity(runner, checkout, scratch, pins, evidence):
     manifest = json.loads(raw)
     slots, classes = validate_manifest(manifest, pins, tools_tree)
     root = tree_entries(runner, repo, fixture)
+    pprime_root = tree_entries(runner, repo, tree)
+    validate_index_tree(root, pprime_root)
     commits = {}
     for label, slot in slots.items():
         if classes[label] == "run" and slot["commit_sha"] in parents[1:]:
             commits[slot["commit_sha"]] = commit_info(runner, repo, slot["commit_sha"])
-    validate_index(parents, root, commits, slots, classes, pins)
+    validate_index(parents, commits, slots, classes, pins)
     checked = {label: {"commit_sha": slot["commit_sha"], **commits[slot["commit_sha"]]}
                for label, slot in slots.items() if classes[label] == "run"}
     identity = {"checkout_head": head, "GITHUB_SHA": os.environ.get("GITHUB_SHA"),
