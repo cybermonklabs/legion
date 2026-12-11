@@ -194,7 +194,6 @@ test("Ask back posts the picked session as a mention, and Answer sends a draft t
     await pickPlanner(view, field, "Ask ");
     await user.click(view.getByRole("button", { name: "More actions" }));
     await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
-    await user.click(view.getByRole("button", { name: "Ask back" }));
     await waitFor(() => expect(posted).toHaveLength(1));
     expect(posted[0]).toEqual({ ask_id: "ask-1", body: `Ask ${PLANNER_MENTION}` });
 
@@ -264,7 +263,6 @@ test("a draft whose box closes and opens again still posts its picked mention", 
     expect(reopened.value).toBe(`Ask ${PLANNER_MENTION}`);
     await user.click(second.getByRole("button", { name: "More actions" }));
     await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
-    await user.click(second.getByRole("button", { name: "Ask back" }));
     await waitFor(() =>
       expect(posted).toEqual([{ ask_id: "ask-1", body: `Ask ${PLANNER_MENTION}` }])
     );
@@ -359,28 +357,22 @@ test("an empty answer area refuses Answer and Ask back, sends nothing, and keeps
     expect(shownReason(answer)).toBe(null);
     expect(answer).toHaveAccessibleDescription(ASK_FORM_WORDS.refused.answer);
 
-    // Choosing Ask back from the split button's menu turns the action into Ask back, which
-    // refuses an empty draft the same way and keeps the focus.
+    // The menu's Ask back refuses an empty draft the same way, as its own description, and sends
+    // nothing.
     await user.click(view.getByRole("button", { name: "More actions" }));
-    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
-    const askBack = view.getByRole("button", { name: "Ask back" });
-    expect(askBack.getAttribute("title")).toBe(EMPTY_DRAFT_REFUSAL);
+    const askBack = await within(document.body).findByRole("menuitem", { name: "Ask back" });
+    expect(askBack.getAttribute("aria-disabled")).toBe("true");
     expect(askBack).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
-    expect(view.queryByText(EMPTY_DRAFT_REFUSAL, { ignore: ".sr-only" })).toBe(null);
-    act(() => askBack.focus());
-    // A press on a control the refusal already holds, which user-event will not perform.
     fireEvent.click(askBack);
-    expect(document.activeElement).toBe(askBack);
-    expect(shownReason(askBack)).toBe(EMPTY_DRAFT_REFUSAL);
-    expect(askBack).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
     expect(posted).toEqual([]);
-    // The same change of the draft takes Ask back's line away, as it took Answer's.
+    await user.keyboard("{Escape}");
+    // Answer's own line is still the one the draft's change takes away.
     fireEvent.change(field, { target: { value: "Ship" } });
-    await waitFor(() => expect(askBack.hasAttribute("aria-disabled")).toBe(false));
+    await waitFor(() => expect(answer.hasAttribute("aria-disabled")).toBe(false));
     fireEvent.change(field, { target: { value: "" } });
-    await waitFor(() => expect(askBack.getAttribute("aria-disabled")).toBe("true"));
-    expect(shownReason(askBack)).toBe(null);
-    expect(askBack).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
+    await waitFor(() => expect(answer.getAttribute("aria-disabled")).toBe("true"));
+    expect(shownReason(answer)).toBe(null);
+    expect(answer).toHaveAccessibleDescription(ASK_FORM_WORDS.refused.answer);
   } finally {
     view.unmount();
   }
