@@ -11,6 +11,7 @@
  *  came by the page's clock, and plays again until each key of the run came within 500 ms of the
  *  one before, failing when no play of a bounded few does. Each row writes out the text and caret
  *  after each step and each undo. */
+import { setTimeout as sleep } from "node:timers/promises";
 import { CONTROL } from "../web/src/components/control-names";
 import { CLEARANCE_PROPERTY, MARK_ATTRIBUTE } from "../web/src/hooks/useFootInset";
 import {
@@ -554,6 +555,130 @@ test("comment: Chromium's own Undo command takes back a typed run as Ctrl+Z does
   expect([await browserUndo(), await browserUndo()]).toEqual([at("abc"), at("")]);
   const command = { cancelable: true, type: "historyUndo" };
   expect(await sent.jsonValue()).toEqual([command, command, command]);
+});
+
+/** One key a test types through Chromium's DevTools protocol, and the page's two clocks of it. */
+interface QueuedKey {
+  readonly key: string;
+  /** When the page took the keydown, by `performance.now()`. */
+  readonly taken: number;
+  /** When the key was typed: the keydown's own `timeStamp`, on the same clock. */
+  readonly typed: number;
+}
+
+/** Types keys into what holds the page's focus through Chromium's DevTools protocol, each stamped
+ *  with when it was sent and none waiting for the page, so keys typed while the page is busy queue
+ *  behind it as a person's keys do; and reads each keydown's two clocks off `field`. */
+async function queuedKeys(page: Page, field: Locator) {
+  const seen = await field.evaluateHandle((node) => {
+    const keys: QueuedKey[] = [];
+    node.addEventListener("keydown", (event) => {
+      if (event instanceof KeyboardEvent) {
+        keys.push({ key: event.key, taken: performance.now(), typed: event.timeStamp });
+      }
+    });
+    return keys;
+  });
+  const cdp = await page.context().newCDPSession(page);
+  return {
+    /** The keydown of each of `keys`, in that order. */
+    read: async (keys: readonly string[]): Promise<QueuedKey[]> => {
+      const found = await seen.evaluate(
+        (all, wanted) => wanted.map((key) => all.find((entry) => entry.key === key)),
+        keys
+      );
+      return found.map((entry, index) => {
+        if (entry === undefined) throw new Error(`${keys[index]} made no keydown`);
+        return entry;
+      });
+    },
+    /** Sends `key` now, and answers the sends, which settle once the page has taken it. */
+    type: (key: string): Promise<unknown>[] => {
+      const code = `Key${key.toUpperCase()}`;
+      const windowsVirtualKeyCode = key.toUpperCase().charCodeAt(0);
+      const timestamp = Date.now() / 1000;
+      return [
+        cdp.send("Input.dispatchKeyEvent", { code, key, text: key, timestamp, type: "keyDown", unmodifiedText: key, windowsVirtualKeyCode }),
+        cdp.send("Input.dispatchKeyEvent", { code, key, timestamp, type: "keyUp", windowsVirtualKeyCode }),
+      ];
+    },
+  };
+}
+
+/** Holds the page's main thread for `ms`, as a long render holds it; the row does not wait for it
+ *  before its next keys. */
+function busyPage(page: Page, ms: number): Promise<void> {
+  return page.evaluate((busy) => {
+    const start = performance.now();
+    while (performance.now() - start < busy) {
+      // The page's main thread is held.
+    }
+  }, ms);
+}
+
+// A typed run is timed by when its keys were typed, not by when the page took them (R1). Keys
+// typed within a run's pause of each other stay one run while the page is busy for longer than
+// that between them, as when a live update lands, and keys typed further apart than a run's pause
+// are two runs where the page, busy before the first of them, takes both close together. The
+// keys go in through Chromium's DevTools protocol (`queuedKeys`), which alone takes keys with their
+// own time, and each row reads both clocks of each key, so it fails where the keys or the page did
+// not keep its timing. The pauses between keys are timed on the test side: a wait in the page
+// would wait for the busy page too.
+// SLOW(>=2s): opens the issue's Conversation and keeps the page busy for 800 ms between two keys.
+test("comment: a run typed while the page is busy is one undo step, timed by its keys", async ({ page }) => {
+  const world = await seedWritingBoxes();
+  await page.goto(`/issues/${world.host}/conversation`);
+  const field = commentBox(page);
+  await expect(field).toBeVisible();
+  await expect(field).toHaveValue("");
+  const { undo } = await chords(page);
+  const keys = await queuedKeys(page, field);
+  await field.focus();
+  for (const key of "abc") await Promise.all(keys.type(key));
+  await expect(field).toHaveValue("abc");
+  const busy = busyPage(page, 800);
+  await sleep(100);
+  const d = keys.type("d");
+  await sleep(100);
+  const e = keys.type("e");
+  await Promise.all([busy, ...d, ...e]);
+  await expect(field).toHaveValue("abcde");
+  const [c, dKey, eKey] = await keys.read(["c", "d", "e"]);
+  // The row's scope: the keys came within a run's pause of each other, and the page took `d` more
+  // than a run's pause after `c`.
+  expect([dKey.typed - c.typed, eKey.typed - dKey.typed].map((gap) => gap <= RUN_PAUSE)).toEqual([true, true]);
+  expect(dKey.taken - c.taken).toBeGreaterThan(RUN_PAUSE);
+  expect(await readKeys(page, field, [undo])).toEqual([at("")]);
+});
+
+// SLOW(>=2s): opens the issue's Conversation and keeps the page busy for 1 s across two runs.
+test("comment: a pause typed while the page is busy ends the run, timed by its keys", async ({ page }) => {
+  const world = await seedWritingBoxes();
+  await page.goto(`/issues/${world.host}/conversation`);
+  const field = commentBox(page);
+  await expect(field).toBeVisible();
+  await expect(field).toHaveValue("");
+  const { undo } = await chords(page);
+  const keys = await queuedKeys(page, field);
+  await field.focus();
+  for (const key of "ab") await Promise.all(keys.type(key));
+  await expect(field).toHaveValue("ab");
+  // The page is busy before `c`, so it takes `c`, `d` and `e` together once it is free.
+  const busy = busyPage(page, 1000);
+  await sleep(50);
+  const c = keys.type("c");
+  await sleep(RUN_PAUSE + 100);
+  const d = keys.type("d");
+  await sleep(100);
+  const e = keys.type("e");
+  await Promise.all([busy, ...c, ...d, ...e]);
+  await expect(field).toHaveValue("abcde");
+  const [cKey, dKey, eKey] = await keys.read(["c", "d", "e"]);
+  // The row's scope: a run's pause and more was typed between `c` and `d`, none between `d` and
+  // `e`, and the page took `c` and `d` within a run's pause of each other.
+  expect([dKey.typed - cKey.typed > RUN_PAUSE, eKey.typed - dKey.typed <= RUN_PAUSE]).toEqual([true, true]);
+  expect(dKey.taken - cKey.taken).toBeLessThan(RUN_PAUSE);
+  expect(await readKeys(page, field, [undo])).toEqual([at("abc")]);
 });
 
 for (const detour of ["names", "names no"] as const) {
