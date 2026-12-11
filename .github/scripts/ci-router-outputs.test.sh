@@ -1202,13 +1202,14 @@ gated=$(steps_of "$ci" daemon-go --event merge_group --verdicts false --changes-
 check "  every step its units gate runs" "$(is "$(grep -cv '=true$' <<<"$gated" || true)" 0)"
 check "  and there are some to run" "$(is "$(($(running "$gated" | grep -c . || true) > 0))" 1)"
 check "text-checks: its sub-job runs" \
-  "$(is "$(jobs_of "$ci" text-checks --event merge_group --verdicts false --changes-result failure)" text-checks=true)"
+  "$(is "$(value "$(jobs_of "$ci" text-checks --event merge_group --verdicts false --changes-result failure)" text-checks)" true)"
 check "with changes succeeded and no unit of theirs in bazel_units, no sub-job of either runs" \
   "$(is "$( { sub_jobs "$(jobs_of "$ci" daemon-go --event merge_group --verdicts false)"; jobs_of "$ci" text-checks --event merge_group --verdicts false; } | grep -c '=true$' || true)" 0)"
 broken=$(copy_with "$work/no-fail-open" ci-job-text-checks.yaml \
-  "    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(" "    if: fromJSON(")
+  "    if: inputs.job == 'text-checks' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(" \
+  "    if: inputs.job == 'text-checks' && (fromJSON(")
 check "a sub-job whose term is gone skips when changes failed" \
-  "$(is "$(jobs_of "$broken" text-checks --event merge_group --verdicts false --changes-result failure)" text-checks=false)"
+  "$(is "$(value "$(jobs_of "$broken" text-checks --event merge_group --verdicts false --changes-result failure)" text-checks)" false)"
 broken=$(copy_with "$work/no-fail-open-legs" ci-job-daemon-go.yaml \
   "leg: \${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] }}" \
   "leg: \${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] }}")
@@ -1675,5 +1676,31 @@ for result in skipped failure cancelled absent; do
 done
 image_verdict merge_group "$(outputs_json "$ci" "$(raw_outputs --event merge_group --verdicts false)")" skipped dispatch-browser-pr
 check "ci-ok accepts its non-PR event skip" "$(is "$verdict_status" 0)"
+
+echo "case: the Dispatch API comparison has its own selected job and required verdict"
+for event in pull_request merge_group; do
+  args=(--event "$event" --verdicts false --verdict dispatch_api_base=true)
+  got=$(outputs "${args[@]}" --ci-jobs)
+  check "$event: the comparison runs without selecting text-checks or envoy-go-build" \
+    "$(is "$(value "$got" dispatch-api-base)/$(value "$got" text-checks)/$(value "$got" envoy-go-build)" true/false/false)"
+  got_json=$(outputs_json "$ci" "$(raw_outputs "${args[@]}")")
+  image_verdict "$event" "$got_json" success dispatch-api-base
+  check "$event: ci-ok accepts its success" "$(is "$verdict_status" 0)"
+  for result in skipped failure cancelled absent; do
+    image_verdict "$event" "$got_json" "$result" dispatch-api-base
+    check "$event: ci-ok refuses the selected comparison $result" "$(is "$verdict_status" 1)"
+  done
+  check "$event: no reached target skips the comparison" \
+    "$(is "$(value "$(outputs --event "$event" --verdicts false --ci-jobs)" dispatch-api-base)" false)"
+  image_verdict "$event" "$(outputs_json "$ci" "$(raw_outputs --event "$event" --verdicts false)")" skipped dispatch-api-base
+  check "$event: ci-ok accepts that policy skip" "$(is "$verdict_status" 0)"
+done
+check "a failed changes job still starts the comparison" \
+  "$(is "$(value "$(outputs --event merge_group --changes-result failure --verdicts false --ci-jobs)" dispatch-api-base)" true)"
+comparison_jobs=$(jobs_of "$ci" dispatch-api-base --event merge_group)
+check "the comparison caller runs only its own runner job" \
+  "$(is "$(value "$comparison_jobs" dispatch-api-base)/$(value "$comparison_jobs" text-checks)" true/false)"
+check "the text-checks caller never starts the comparison runner" \
+  "$(is "$(value "$(jobs_of "$ci" text-checks --event merge_group)" dispatch-api-base)" false)"
 
 summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target alone"

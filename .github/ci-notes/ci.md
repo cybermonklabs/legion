@@ -112,11 +112,8 @@ have targets. A unit with no reached target is absent, so a sub-job whose `if:` 
 presence there is skipped and has nothing to fail.
 A unit's own flags (`--config=<x>`, `--test_filter`, `--test_timeout`, `--test_env`) are written
 in the `.github/actions/bazel-test` step that runs it, beside the services its sub-job starts.
-A unit that runs Go tests under a build tag's configuration in packages whose untagged tests
-another unit runs (the memory, multiprocess, natslive, serverchange and twobuild steps) runs only
-the tests that tag adds, not the untagged ones again: its step derives its `--test_filter` at run
-time with `.github/scripts/go-tagged-tests.sh`, which reads the tests' own build constraints off
-the source, not which files a change touched.
+A unit that runs Go tests under a build tag's configuration in packages whose untagged tests another unit runs includes only the tests that tag adds, not the untagged ones again.
+The basebuild, memory, multiprocess, natslive, serverchange and twobuild steps derive their `--test_filter` at run time with `.github/scripts/go-tagged-tests.sh`, which reads the tests' own build constraints off the source, not which files a change touched.
 
 `ci_ok_classes.native_fallbacks` identifies policy-only native callers whose outputs do not read their own `steps.select.outputs.<output>` value.
 A different output can still suppress a native call when a full lane replaces it.
@@ -220,7 +217,7 @@ their comment blocks stood in it.
 
 The first job, `changes`, runs `bazel/affected.sh <base> <head>` (bazel-diff, hashing both commits in the job with no stored result) and `bazel/bazel-select.sh` to select the jobs and unit targets the change reaches; a job with an output runs when that output is true, and the lines below name the jobs that run in other cases too.
 `lint` and `priority-conflicts` run on every change.
-`typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks` also run when `changes` fails.
+`typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script`, `text-checks` and `dispatch-api-base` also run when `changes` fails.
 A pull request runs the fast jobs Bazel reaches, and the merge queue runs each reached job against the queue's base.
 The jobs only a pull request runs (`dispatch-browser-pr`, `changelog-fragments` and `bazel-disk-superseded`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and `worker-image` runs there alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 `ci-ok` fails when `changes` failed or reported `selector_failed=true`, or when a job `changes` selected did not succeed.
@@ -857,15 +854,15 @@ These checkers honour the fact, and each one's header says which of its rules ru
 
 ## The commit main pointed at before the push the bypass check read
 
-The commit main pointed at before the push the bypass check read. It has two readers, and a
-change to the input's name or to what the bypass check passes changes both.
+The commit main pointed at before the push the bypass check read.
+A change to the input's name or to what the bypass check passes changes each consumer below.
 
-- envoy-go-build and text-checks take it as an input ci.yaml passes their jobs, and
-  .github/scripts/edited-migrations-base.sh: envoy-go-build compares every migration it holds,
-  and text-checks the move registry (tools/moves/registry), with this run's tree, the range the
-  push landed. A dispatch on main without it fails envoy-go-build's check, which cannot tell what
-  the run lands. A dispatch on another branch without it compares with the branch's merge base
-  with main.
+- envoy-go-build, text-checks and dispatch-api-base take it as an input ci.yaml passes their jobs and pass it to .github/scripts/edited-migrations-base.sh.
+  envoy-go-build compares every migration it holds with this run's tree, the range the push landed.
+  text-checks uses it for the move registry's TestRegistryMoves (tools/moves/registry).
+  dispatch-api-base passes it as `BASELINE_SHA` for the Dispatch API comparison.
+  A dispatch on main without it fails those jobs' base lookup, which cannot tell what the run lands.
+  A dispatch on another branch without it compares with the branch's merge base with main.
 - The clone gate of dispatch-ui (`packages/dispatch/web/scripts/clone-gate.ts#baseCommit`)
   reads `inputs.migration-base` from the event payload at GITHUB_EVENT_PATH, not as an input
   ci.yaml passes its job, and compares the head's clone baseline with that commit's, so a bypass
@@ -2371,7 +2368,7 @@ scope.
 
 ## The fail-open jobs, and what they buy while changes is broken
 
-`ci-ok` condenses the results of `lint`, `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks`; main's ruleset requires none of their names.
+`ci-ok` condenses the results of `lint`, `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script`, `text-checks` and `dispatch-api-base`; main's ruleset requires none of their names.
 When `changes` fails, those jobs still run; `lint` runs on every change anyway.
 `ci-ok` still fails, so the extra runs tell us whether anything else is broken.
 Each runs every unit whole then: `.github/actions/bazel-test` reads a `changes` result other than
@@ -2414,11 +2411,15 @@ test and tooling-checks call ci-job-test.yaml,
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
 call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
-ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
-Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
-`if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
-ci-ok-report step under its own id. A call runs the one job named for its caller, and the other
-reads `skipped` under it.
+ci-job-envoy-e2e-local.yaml, plugin-pack and step-models-chain call ci-job-plugin-pack.yaml, and
+text-checks and dispatch-api-base call ci-job-text-checks.yaml.
+
+Such a file holds one job per caller and takes a `job` input.
+Each job's `if:` starts with `inputs.job == '<its id>'`, and each caller passes `job: <its own id>`.
+`text-checks` also requires its unit in `bazel_units` unless `changes` did not succeed.
+Each job ends with the ci-ok-report step under its own id.
+A call runs only the job named for its caller, subject to that job's other conditions.
+The other job reads `skipped` under it.
 
 `.github/scripts/ci-bazel-jobs.test.sh` and rule 16 of `.github/scripts/check-workflow-files.sh`
 hold part of that shape: `bazel/bazel-select.sh units`, which ci-bazel-jobs.test.sh runs, holds
@@ -3300,6 +3301,23 @@ units (`.github/scripts/go_name_lists.py` holds the split targets in step). Beca
 depend on the trees they walk, Bazel selects this job whenever a checked text changes, and on
 every change for the whole-tree tests, which is why the job is kept this cheap
 (`.github/workflows/ci-job-text-checks.yaml`'s header).
+
+The same unit also runs `//packages/dispatch:query_census_test`, which executes the complete `e2e/acceptance/query-census.sh` driver in committed fixture repositories.
+The target declares the driver, the fixtures, its shared shell helpers, the Bun pin and the real split-document reader.
+It reads the fixtures' OpenAPI entries, not this checkout's API documents.
+
+## The Dispatch API comparison runs in its own job
+
+`dispatch-api-base` has an independent runner so the comparison's measured ~217 seconds and history fetch do not add to the broadly selected `text-checks` path.
+The two jobs share a reusable-workflow file to stay within the reusable-workflow-file cap; extracting their steps from `ci.yaml` keeps that caller below its 64,000-byte bound.
+
+The base step uses `.github/scripts/edited-migrations-base.sh`, the same base rule as the changes job (#the-commit-a-change-is-measured-against), and passes its fetched commit as `BASELINE_SHA`.
+The comparison renders both versions of this build's route table and reads that commit's OpenAPI documents through git in the checkout, not Bazel's runfiles tree.
+An unset or unreadable named baseline fails the test; no other baseline replaces it.
+The target holds the committed OpenAPI entries in its data so a generated-contract change reaches it, without module-wide or whole-tree data.
+Its checkout and history reads make it an external test: Bazel reuses compiled outputs, never an earlier verdict over history.
+
+An API removal adds an entry for each versioned operation, whole component schema or schema field it removes to `packages/envoy/internal/dispatch/api/api_retirements_test.go` in the same change, with the public requirement authorizing it and its proving check; the comparison accepts only those removals, and an entry may go once the baseline no longer holds its target.
 
 ## The race lane: what it runs, why it is three jobs, and what is not in it
 

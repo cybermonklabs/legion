@@ -881,6 +881,7 @@ go_test(
         "answered_delivery_store_test.go",
         "answers_test.go",
         "api_codes_test.go",
+        "api_retirements_test.go",
         "approval_carry_approved_test.go",
         "approval_carry_newer_test.go",
         "approval_carry_record_test.go",
@@ -2008,6 +2009,17 @@ go_test_part(
         anchored(REPOSITORY_WALKS),
     ],
     data = ["//:tree"],
+)
+
+# This target inherits all api_test tests; dispatch-api-base's derived filter runs only those
+# basebuild adds. They read the named base through git in the checkout. The committed OpenAPI
+# entries make a contract-document change reach the comparison.
+# keep
+go_test_part(
+    name = "api_basebuild_test",
+    of = "api_test",
+    args = [],
+    data = ["//packages/contracts:files_schemas_dispatch_openapiany_all"],
 )
 
 # The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list

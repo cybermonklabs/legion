@@ -1,10 +1,10 @@
 name: CI job text-checks
 
-# The steps of `.github/workflows/ci.yaml#text-checks` job, in a file of its own.
-# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so each sub-job's `if:` reads only its unit's
-# presence in `bazel_units`, and the caller's fail-open term, a `changes` whose result is not
-# success, which runs the unit whole
+# The independent text-checks and dispatch-api-base jobs of ci.yaml share this file to stay
+# within the reusable-workflow cap (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+# The job input picks one runner job; the other is skipped. Each caller keeps needs: changes
+# and its whole selection condition. text-checks also tests its unit's presence in bazel_units,
+# including the caller's fail-open term, which runs the unit whole
 # (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
@@ -34,6 +34,9 @@ name: CI job text-checks
 # jobs; the product lanes leave them out of their own runs, so each test runs once per run of the
 # router.
 #
+# The same unit runs query_census_test: the complete query-census.sh driver against committed
+# fixture repositories and body files.
+#
 # packages/envoy/infra is bound in the root go.work beside packages/daemon, packages/envoy and
 # tools, so all three modules' text checks run from the root workspace.
 #
@@ -56,6 +59,10 @@ name: CI job text-checks
 on:
   workflow_call:
     inputs:
+      job:
+        description: The calling job, text-checks or dispatch-api-base; only that runner job runs.
+        type: string
+        required: true
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
@@ -66,8 +73,8 @@ on:
         description: >-
           On a workflow_dispatch run, the commit main pointed at before the push the run tests
           (ci.yaml's input of the same name, which main-bypass-check.yaml passes): the commit
-          TestRegistryMoves reads as origin/main. A dispatch on main must name it; a dispatch on
-          another branch that names none reads the branch's merge base with main.
+          the move registry and the Dispatch API comparison read. A dispatch on main must name
+          it; another branch without one reads its merge base with main.
         type: string
         required: false
         default: ''
@@ -84,7 +91,7 @@ env:
 jobs:
   text-checks:
     name: text-checks-share
-    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null
+    if: inputs.job == 'text-checks' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null)
     runs-on: ubuntu-24.04-arm
     # The job took 377 s and the repository walks, run apart under --config=race (which this job
     # does not use), 264 s; one runner of both stays well inside 15 minutes.
@@ -106,6 +113,7 @@ jobs:
         //packages/envoy/internal/dispatch/api:api_repository_walk_test
         //packages/daemon/internal/supervise:supervise_table_pins_test
         //packages/daemon/internal/api:api_census_test
+        //packages/dispatch:query_census_test
         //.github/ci/jobs:text-checks_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -179,5 +187,60 @@ jobs:
         uses: ./.github/actions/ci-ok-report
         with:
           job: text-checks
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  # The comparison has its own runner and Bazel unit.
+  # why: .github/ci-notes/ci.md#the-dispatch-api-comparison-runs-in-its-own-job
+  dispatch-api-base:
+    name: dispatch-api-base-share
+    if: inputs.job == 'dispatch-api-base'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait
+      BAZEL_UNIT: dispatch-api-base/api-base
+      BAZEL_TARGETS: >-
+        //packages/envoy/internal/dispatch/api:api_basebuild_test
+        //.github/ci/jobs:dispatch-api-base_steps
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: dispatch-api-base
+      - name: Read the commit this run's tree lands onto
+        id: base
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          base=$(.github/scripts/edited-migrations-base.sh)
+          echo "commit=$base" >> "$GITHUB_OUTPUT"
+      - name: List the basebuild-tagged tests to run
+        id: tagged-tests
+        run: |
+          filter=$(.github/scripts/go-tagged-tests.sh basebuild packages/envoy/internal/dispatch/api)
+          echo "filter=$filter" >> "$GITHUB_OUTPUT"
+      - name: Compare the Dispatch API with the commit this run's tree lands onto
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: dispatch-api-base
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: api-base
+          flags: --config=basebuild --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=900 --test_env=BASELINE_SHA=${{ steps.base.outputs.commit }}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: dispatch-api-base
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}

@@ -13,10 +13,7 @@ on:
       # why: .github/ci-notes/ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read
       migration-base:
         description: >-
-          The commit main pointed at before the push this run tests. A run on main must name it.
-          With none, a run on another branch compares envoy-go-build's migrations and
-          text-checks' move registry with the branch's merge base with main, and the clone gate
-          of dispatch-ui compares the head's clone baseline with the head's own.
+          The pre-push main commit, required on main; see .github/ci-notes/ci.md for defaults.
         type: string
         required: false
       every-job:
@@ -146,6 +143,7 @@ jobs:
       envoy_infra_build: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_infra_build }}
       # why: .github/ci-notes/ci.md#fast-outputs
       text_checks: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.text_checks }}
+      dispatch_api_base: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.dispatch_api_base }}
       envoy_go_race: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race')) && steps.select.outputs.envoy_go_race || 'false' }}
       envoy_go_race_api: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race_api')) && steps.select.outputs.envoy_go_race_api || 'false' }}
       envoy_go_claim_model: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_claim_model')) && steps.select.outputs.envoy_go_claim_model || 'false' }}
@@ -749,16 +747,26 @@ jobs:
       job: envoy-infra-build
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: .github/ci-notes/ci.md#the-checks-whose-subject-is-text-each-modules-internaltextcheck-package-the-dispatch
   text-checks:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.text_checks == 'true') }}
-    permissions:
+    permissions: &text-check-permissions
       contents: read
       actions: read
       checks: write
     uses: ./.github/workflows/ci-job-text-checks.yaml
     with:
+      job: text-checks
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+      migration-base: ${{ inputs.migration-base }}
+
+  dispatch-api-base:
+    needs: changes
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.dispatch_api_base == 'true') }}
+    permissions: *text-check-permissions
+    uses: ./.github/workflows/ci-job-text-checks.yaml
+    with:
+      job: dispatch-api-base
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       migration-base: ${{ inputs.migration-base }}
 
@@ -1163,6 +1171,7 @@ jobs:
       - envoy-infra-go
       - envoy-infra-build
       - text-checks
+      - dispatch-api-base
       - envoy-go-race
       - envoy-go-race-api
       - envoy-go-claim-model
