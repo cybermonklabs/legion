@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The daemon reports advisory-lock waits and holds, pool acquisition time, and database statement time.
+time: 2026-12-11T14:06:14Z
+custom:
+    Issue: INFRA-8377

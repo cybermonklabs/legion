@@ -10,9 +10,9 @@ import (
 func TestLockObserverCountsRefusalsWithoutWait(t *testing.T) {
 	r := New("TEST", BuildInfo{Version: "dev", Commit: "unknown"}, testSets())
 	o := r.LockObserver()
-	o.LockWaited("apply_fact", 2*time.Second, true)
+	o.LockWaited("apply_fact", 0, false, 2*time.Second, true)
 	o.LockHeld("apply_fact", 3*time.Second)
-	o.LockWaited("project", 4*time.Second, false)
+	o.LockWaited("project", 0, false, 4*time.Second, false)
 	w := httptest.NewRecorder()
 	r.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
 	body := w.Body.String()

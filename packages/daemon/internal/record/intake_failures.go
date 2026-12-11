@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // giveUpNoticeDelay is how long the intake-gave-up notice a give-up opens waits for its publish,
@@ -461,7 +462,7 @@ func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, 
 // which Envoy does not deliver twice. So with no row left to join it opens one on the project
 // key, due giveUpNoticeDelay after now, counting and naming giveUp.
 func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project string, giveUp NoticeGiveUp, now time.Time) (int64, error) {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('legion.intake_give_up_notice:' || $1::text))`, project); err != nil {
+	if err := treelifecycle.TakeXactLock(ctx, tx, "give_up_notice", false, `select k, pg_advisory_xact_lock(k) from (select hashtext('legion.intake_give_up_notice:' || $1::text)::bigint as k) keys`, project); err != nil {
 		return 0, fmt.Errorf("lock %s's intake-gave-up notice: %w", project, err)
 	}
 	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox

@@ -510,8 +510,21 @@ func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool
 		unmark()
 	}()
 	ran := false
+	observer := s.pool.lockObserver()
+	var acquired time.Time
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock($1)", migrateLock); err != nil {
+		var finish func(int64, bool, bool)
+		if observer != nil {
+			finish = beginLockWait(observer, "migrate")
+		}
+		_, lockErr := tx.Exec(ctx, "select pg_advisory_xact_lock($1)", migrateLock)
+		if lockErr == nil && observer != nil {
+			acquired = time.Now()
+		}
+		if finish != nil {
+			finish(migrateLock, false, lockErr == nil)
+		}
+		if err := lockErr; err != nil {
 			return fmt.Errorf("lock the schema: %w", err)
 		}
 		recorded, err := versionRecorded(ctx, tx, migration.Version)
@@ -535,6 +548,9 @@ func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool
 		ran = true
 		return nil
 	})
+	if observer != nil && !acquired.IsZero() {
+		observer.LockHeld("migrate", time.Since(acquired))
+	}
 	if err != nil {
 		return false, err
 	}

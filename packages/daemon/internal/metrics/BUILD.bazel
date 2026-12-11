@@ -14,6 +14,7 @@ go_library(
         "github.go",
         "kube.go",
         "labels.go",
+        "lock_wait.go",
         "metrics.go",
         "pod_source.go",
         "pool.go",

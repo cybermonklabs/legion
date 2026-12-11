@@ -91,6 +91,7 @@ go_test(
         "lag_test.go",
         "legacy_subjects_test.go",
         "linked_pull_requests_test.go",
+        "lock_series_test.go",
         "main_test.go",
         "no_transaction_test.go",
         "nul_consume_test.go",

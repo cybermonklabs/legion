@@ -43,7 +43,7 @@ func LockIssueForPause(ctx context.Context, tx pgx.Tx, issue string) error {
 	if !claim.IsIssueKey(issue) {
 		return refusedRow(supervise.RulePauseStop, "lock %q for its pod hold: not an issue key", issue)
 	}
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`, issue); err != nil {
+	if err := TakeXactLock(ctx, tx, "pause_issue", true, `select (a::bigint << 32) | (b::bigint & 4294967295), pg_advisory_xact_lock(a, b) from (select hashtext('legion.pause.issue') as a, hashtext($1::text) as b) keys`, issue); err != nil {
 		return fmt.Errorf("lock %s for its pod hold: %w", issue, err)
 	}
 	return nil

@@ -215,6 +215,8 @@ type commitHooksKey struct{}
 // joins that transaction (join).
 type commitScope struct {
 	hooks             []func()
+	endHooks          []func()
+	heldLocks         []*lockHold
 	tx                pgx.Tx
 	pool              TxPool
 	options           pgx.TxOptions
@@ -262,6 +264,22 @@ func OnCommit(ctx context.Context, fn func()) {
 		panic("store.OnCommit on a transaction whose write has returned (store.Transact): the hook would never run")
 	}
 	scope.hooks = append(scope.hooks, fn)
+}
+
+// OnEnd registers a hook for the outer transaction's commit or rollback return.
+// Like OnCommit, registration is confined to the transaction's write goroutine.
+func OnEnd(ctx context.Context, fn func()) {
+	scope := scopeOf(ctx)
+	if scope == nil || !scope.writing.Load() {
+		panic("store.OnEnd outside an open transaction's write")
+	}
+	scope.endHooks = append(scope.endHooks, fn)
+}
+
+func (s *commitScope) end() {
+	hooks := s.endHooks
+	s.endHooks = nil
+	runHooks(hooks)
 }
 
 // CommitScoped reports whether ctx is within a transaction's commit scope (TransactWith) whose
@@ -371,10 +389,11 @@ func TransactWith(ctx context.Context, pool TxPool, options pgx.TxOptions, write
 	defer stopBound()
 	committing, stop := commitContext(ctx)
 	defer stop()
-	// Once a commit has been tried, the transaction is closed and this does nothing.
-	defer func() { _ = tx.Rollback(committing) }()
-
 	scope := &commitScope{tx: tx, pool: pool, options: options}
+	defer func() {
+		_ = tx.Rollback(committing)
+		scope.end()
+	}()
 	scoped := context.WithValue(ctx, commitHooksKey{}, scope)
 	if err := runWrite(scoped, scope, write); err != nil {
 		return err
@@ -397,6 +416,7 @@ func TransactWith(ctx context.Context, pool TxPool, options pgx.TxOptions, write
 	}
 
 	err = tx.Commit(committing)
+	scope.end()
 	stop()
 	switch {
 	case err == nil:
@@ -443,6 +463,7 @@ func (s *commitScope) join(ctx context.Context, pool TxPool, options pgx.TxOptio
 		return err
 	}
 	registered := len(s.hooks)
+	heldBefore := len(s.heldLocks)
 	written := write(ctx, savepoint)
 	ending, stop := commitContext(ctx)
 	defer stop()
@@ -450,6 +471,12 @@ func (s *commitScope) join(ctx context.Context, pool TxPool, options pgx.TxOptio
 	if written != nil {
 		s.hooks = s.hooks[:registered]
 		ended = savepoint.Rollback(ending)
+		if ended == nil {
+			for _, hold := range s.heldLocks[heldBefore:] {
+				hold.end()
+			}
+			s.heldLocks = s.heldLocks[:heldBefore]
+		}
 	} else {
 		ended = savepoint.Commit(ending)
 	}

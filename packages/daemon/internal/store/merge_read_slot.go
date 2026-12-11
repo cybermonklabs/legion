@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -23,8 +24,10 @@ const mergeReadLock = "select %s(hashtext('legion.merge_read'))"
 // second pooled connection while it holds the slot: a reader reads what it needs before it takes
 // the slot, and writes the answer after it gave the slot back.
 type MergeReadSlot struct {
-	conn    *pgxpool.Conn
-	release func()
+	conn     *pgxpool.Conn
+	release  func()
+	observer LockObserver
+	acquired time.Time
 }
 
 // TakeMergeReadSlot takes the merge read's slot where no other holder has it
@@ -35,18 +38,25 @@ func (p *Pool) TakeMergeReadSlot(ctx context.Context) (*MergeReadSlot, bool, err
 	if err != nil {
 		return nil, false, err
 	}
+	var key int64
 	var taken bool
-	if err := conn.QueryRow(ctx, fmt.Sprintf(mergeReadLock, "pg_try_advisory_lock")).Scan(&taken); err != nil {
+	observer := p.lockObserver()
+	if err := conn.QueryRow(ctx, "select k, pg_try_advisory_lock(k) from (select hashtext('legion.merge_read')::bigint as k) keys").Scan(&key, &taken); err != nil {
 		slot := &MergeReadSlot{conn: conn, release: release}
 		slot.close(ctx)
 		return nil, false, fmt.Errorf("take the merge read's slot: %w", err)
+	}
+	var acquired time.Time
+	if observer != nil {
+		acquired = time.Now()
+		observer.LockWaited("merge_read", key, false, 0, taken)
 	}
 	if !taken {
 		conn.Release()
 		release()
 		return nil, false, nil
 	}
-	return &MergeReadSlot{conn: conn, release: release}, true, nil
+	return &MergeReadSlot{conn: conn, release: release, observer: observer, acquired: acquired}, true, nil
 }
 
 // Transact runs write in one transaction on the slot's connection, through the boundary's own
@@ -69,6 +79,7 @@ func (s *MergeReadSlot) Release(ctx context.Context) {
 	if s.conn == nil {
 		return
 	}
+	defer s.recordHold()
 	if ctx.Err() != nil {
 		s.close(ctx)
 		return
@@ -92,6 +103,13 @@ func (s *MergeReadSlot) close(ctx context.Context) {
 	closeHijacked(ctx, s.conn)
 	s.release()
 	s.conn = nil
+}
+
+func (s *MergeReadSlot) recordHold() {
+	if s.observer != nil {
+		s.observer.LockHeld("merge_read", time.Since(s.acquired))
+		s.observer = nil
+	}
 }
 
 // CheckpointMergeRead writes progress, a merge read's saved progress (the record's

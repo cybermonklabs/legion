@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -30,6 +31,13 @@ func (s *seriesSampler) add(name string, every time.Duration, read func(context.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reads = append(s.reads, seriesRead{name: name, every: every, read: read})
+}
+
+func (s *seriesSampler) addLockWaits(reg *metrics.Registry) {
+	s.add("lock waits", 15*time.Second, func(context.Context) error {
+		reg.SampleLockWaits()
+		return nil
+	})
 }
 
 func (s *seriesSampler) sample(ctx context.Context, read *seriesRead) {

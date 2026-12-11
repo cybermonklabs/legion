@@ -134,6 +134,7 @@ go_test(
         "key_names_test.go",
         "launches_test.go",
         "live_issues_test.go",
+        "lock_series_test.go",
         "main_test.go",
         "many_issues_reads_test.go",
         "mark_test.go",

@@ -3917,6 +3917,5 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, erro
 // transaction returned its connection and Postgres released this lock (internal/daemon's
 // hearRecorded).
 func SerializeFacts(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtext('legion.apply_fact'))")
-	return err
+	return store.TakeXactLock(ctx, tx, "apply_fact", false, "select k, pg_advisory_xact_lock(k) from (select hashtext('legion.apply_fact')::bigint as k) key")
 }

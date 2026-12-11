@@ -497,6 +497,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	samplerCtx, stopSampler := context.WithCancel(ctx)
 	defer stopSampler()
 	sampler := &seriesSampler{log: log}
+	sampler.addLockWaits(reg)
 	go sampler.run(samplerCtx)
 	// The id of this daemon run, minted once at the process's start: every state event the run
 	// writes carries it (record.StateBoot, StateChange, StateAdmission), so a reader of the
@@ -570,10 +571,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		"attempts", openRetry.Attempts, "attemptLimit", storeOpenAttempt.String(), "firstWait", openRetry.Initial.String(),
 		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry).String())
 	var st *store.Store
+	var tracer pgx.QueryTracer = store.NewStatementTracer(reg.StatementObserver())
+	if o.storeTracer != nil {
+		tracer = joinedTracer{first: tracer, second: o.storeTracer}
+	}
 	err = bootprobe.Run(store.WithTransactionTracking(ctx), "Postgres store", openRetry, log,
 		readinessAttempt(func(attempt context.Context) error {
 			var err error
-			st, err = store.OpenTraced(attempt, cfg.PostgresDSN, o.storeTracer)
+			st, err = store.OpenTraced(attempt, cfg.PostgresDSN, tracer)
 			return err
 		}, storeOpenAttempt, store.OpenRetryable))
 	if err != nil {
@@ -587,6 +592,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		return err
 	}
+	st.Pool().SetLockObserver(reg.LockObserver())
+	reg.SetPoolSource(func() (int32, int32, int32) {
+		stat := st.Pool().Stat()
+		return stat.AcquiredConns(), stat.IdleConns(), stat.ConstructingConns()
+	})
 	// The project's hold is the first thing after the open, before the claims check, the
 	// migrations and the boot's record: a live daemon of the project on this database is waited for
 	// and then refused by name (takeProjectHold), before this boot reads or writes the store. A stop

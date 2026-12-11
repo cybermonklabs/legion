@@ -36,6 +36,8 @@ type Registry struct {
 	sets              Sets
 	build             BuildInfo
 	refused           sync.Map
+	waitMu            sync.Mutex
+	waits             map[*pendingLockWait]struct{}
 	installationMu    sync.Mutex
 	installations     map[Installation]struct{}
 	installationLimit int
@@ -281,12 +283,12 @@ func (r *Registry) Handler() http.Handler {
 }
 
 type LockObserver interface {
-	LockWaited(label string, wait time.Duration, took bool)
+	LockWaited(label string, key int64, pair bool, wait time.Duration, took bool)
 	LockHeld(label string, held time.Duration)
 }
 
 func (r *Registry) LockObserver() LockObserver { return r }
-func (r *Registry) LockWaited(label string, wait time.Duration, took bool) {
+func (r *Registry) LockWaited(label string, _ int64, _ bool, wait time.Duration, took bool) {
 	if r == nil || r.registry == nil {
 		return
 	}
