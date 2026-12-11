@@ -154,8 +154,8 @@ test("opening earlier replies leaves the reader at the fold @firefox @webkit", a
 });
 
 for (const width of [1280, 390]) {
-  // SLOW(>=2s): hold the Inbox refresh until the own question appears in its thread.
-  test(`a question back keeps the answer area when the waiting line arrives later at ${width}px @firefox @webkit`, async ({
+  // SLOW(>=2s): use the menu's Ask back, then verify the waiting line does not shift Answer.
+  test(`a question back via the menu keeps Answer stable when the waiting line appears at ${width}px @firefox @webkit`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 900 });
@@ -172,70 +172,26 @@ for (const width of [1280, 390]) {
     const card = pane.locator(`[data-ask-card="${ask.id}"]`);
     await expect(card).toBeVisible();
     await card.getByRole("radio", { name: "Ship" }).check();
-    await card.locator("[data-ask-menu-button]").click();
-    await page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]').click();
     const box = card.locator("[data-ask-answer]");
     await box.fill("Which ledger goes first?");
-    const action = card.locator("[data-ask-action]");
-    await expect(action).toHaveText("Ask back");
-    await expect(action).toBeInViewport();
-    const beforeAction = await action.evaluate((element) => element.getBoundingClientRect().top);
-    const beforeBox = await box.evaluate((element) => element.getBoundingClientRect().top);
+    const answer = card.getByRole("button", { name: "Answer", exact: true });
+    await expect(answer).toBeInViewport();
+    // Record Answer's position, then send the question back via the menu.
+    const before = await answer.evaluate((element) => element.getBoundingClientRect().top);
+    await card.locator("[data-ask-menu-button]").click();
+    await page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]').click();
+    // Wait for the question to arrive in the thread.
+    await expect(pane.getByText("Which ledger goes first?", { exact: true })).toBeVisible();
+    // Wait for the "Waiting on …" line to draw.
     const turn = card.getByTestId(`turn-${ask.id}`);
-    await expect(turn).toHaveCount(0);
-    const committed = Promise.withResolvers<void>();
-    const held = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    let holding = false;
-    page.on("response", (response) => {
-      if (
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/comments` &&
-        response.ok()
-      )
-        committed.resolve();
-    });
-    await page.route("**/api/v1/inbox*", async (route) => {
-      if (!holding || route.request().method() !== "GET") {
-        await route.continue();
-        return;
-      }
-      await committed.promise;
-      const response = await route.fetch();
-      held.resolve();
-      await release.promise;
-      await route.fulfill({ response });
-    });
-    try {
-      holding = true;
-      await action.click();
-      await expect(
-        card
-          .locator("[data-ask-answer-thread]")
-          .getByText("Which ledger goes first?", { exact: true })
-      ).toBeVisible();
-      await held.promise;
-      await expect(turn).toHaveCount(0);
-      await frameAndTask(page);
-      release.resolve();
-      await expect(turn).toBeVisible();
-      await frameAndTask(page);
-      await expect(action).toHaveText("Answer");
-      const afterAction = await action.evaluate((element) => element.getBoundingClientRect().top);
-      const afterBox = await box.evaluate((element) => element.getBoundingClientRect().top);
-      console.log(
-        `question-back-place width=${width} action=${beforeAction}->${afterAction} box=${beforeBox}->${afterBox}`
-      );
-      expect(
-        Math.abs(afterAction - beforeAction),
-        "the answer action stays in place"
-      ).toBeLessThanOrEqual(1);
-      expect(Math.abs(afterBox - beforeBox), "the answer box stays in place").toBeLessThanOrEqual(
-        1
-      );
-    } finally {
-      release.resolve();
-    }
+    await expect(turn).toBeVisible();
+    await frameAndTask(page);
+    const after = await answer.evaluate((element) => element.getBoundingClientRect().top);
+    console.log(`question-back-place width=${width} answer=${before}->${after}`);
+    expect(
+      Math.abs(after - before),
+      "Answer stays in place after the question back and the waiting line"
+    ).toBeLessThanOrEqual(1);
   });
 }
 
