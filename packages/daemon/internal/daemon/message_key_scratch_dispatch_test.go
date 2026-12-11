@@ -141,11 +141,11 @@ func TestALostMessageReplyPostsOnce(t *testing.T) {
 	if got := outboxRows(t, pool); got != 0 {
 		t.Fatalf("after retry: %d rows, want none", got)
 	}
-	transport.check(t, fmt.Sprintf("legion-LEGION-outbox-%d", id))
 	bodies, err = dispatch.New(base, dispatch.BearerTransport(token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-2*time.Hour))
 	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0], record.MessageMarker(id)) {
 		t.Fatalf("direct read after retry: %q, %v; want exactly one marked message", bodies, err)
 	}
+	transport.check(t, fmt.Sprintf("legion-LEGION-outbox-%d", id))
 }
 
 // A real Dispatch has claimed the request key but its first message insert is held by a table
@@ -329,11 +329,11 @@ func TestAMessagePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing
 		err := raw.QueryRow(context.Background(), "select exists(select 1 from outbox where id=$1)", id).Scan(&exists)
 		return err == nil && !exists
 	})
-	proxy.check(t, fmt.Sprintf("legion-LEGION-outbox-%d", id))
 	bodies, err = direct.MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0], record.MessageMarker(id)) {
 		t.Fatalf("after restart: messages=%q, err=%v; want exactly one", bodies, err)
 	}
+	proxy.check(t, fmt.Sprintf("legion-LEGION-outbox-%d", id))
 }
 
 func TestAKeyReusedAnswerIsSettledByTheNextTrysMarkerRead(t *testing.T) {
