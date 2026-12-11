@@ -1527,10 +1527,14 @@ func mathLineEndingRows() []mathFormulaReading {
 	return rows
 }
 
-// Go reads each line-ending row as a stored rendering in the math grammar, which keeps a lone CR
-// as written, and ends a formula's try at it as at an LF, as the browser's reader does.
+// Go reads each line-ending row as a stored rendering in the math grammar and ends a formula's
+// try at every line ending, as the browser's reader does. A lone CR reaches the dollar scan only
+// where the line-feed reading refuses the text and parseMarkdown reads it again as written; there
+// the try ends at the CR (dollarLineOf), so `$a`, a lone CR and the leaf directive `::x$` read no
+// formula. That row is Go's alone: the browser has no second reading, so it stays out of
+// mathLineEndingRows, which the browser's fixture is written from.
 func TestMathInlineFormulaEndsAtEveryLineEnding(t *testing.T) {
-	for _, row := range mathLineEndingRows() {
+	for _, row := range append(mathLineEndingRows(), mathFormulaReading{"$a\r::x$\n", []string{}}) {
 		tree, err := ParseRendered(row.Markdown, true)
 		if err != nil {
 			t.Fatalf("%q: %v", row.Markdown, err)
