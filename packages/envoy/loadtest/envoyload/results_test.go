@@ -246,7 +246,7 @@ func TestTheRunRecordStates(t *testing.T) {
 		t.Error("A1: a second started.json did not fail")
 	}
 
-	// A2: one event part each minute, from events-0.jsonl.
+	// A2: event parts in order, from events-0.jsonl.
 	a2 := startedRecorder(t, attempt("a2", "pod-1"), "a2", "pod-1", now, ExecutorLoad)
 	if _, err := a2.WriteEventPart(ctx, 1, []json.RawMessage{line("consumers")}); err == nil {
 		t.Error("A2: events-1.jsonl before events-0.jsonl did not fail")

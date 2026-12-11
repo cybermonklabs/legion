@@ -250,10 +250,10 @@ func TestTheEvaluatorRendersTheRulesAtTheHarnessCommit(t *testing.T) {
 	})
 }
 
-// TestTheEvaluatorReadsAlertStatesAndScrapeTimesFromTheCapturedAnswers serves t-spike's Prometheus
-// answers (testdata/captured/prometheus/) as the evaluator's Prometheus. It serves them first as
-// Prometheus answers before its first evaluation, a copy of the captured answers changed to that
-// state: each rule unknown, with the zero lastEvaluation, unknown health and no alert. That read
+// TestTheEvaluatorReadsAlertStatesAndScrapeTimesFromTheCapturedAnswers serves the Prometheus
+// answers that spike.sh captured (testdata/captured/prometheus/) as the evaluator's Prometheus.
+// It first serves a copy in the pre-evaluation state: each rule unknown, with the zero
+// lastEvaluation, unknown health and no alert. That read
 // fails nothing and records each rule's unknown state with its read time and no evaluation. Then
 // the unmodified answers: alerts.json gives the two active instances, pending and firing, and
 // nothing for the inactive rule; rules.json the inactive, pending and firing states at each

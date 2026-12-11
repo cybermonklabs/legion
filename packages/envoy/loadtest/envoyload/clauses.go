@@ -171,8 +171,8 @@ func prefixed(prefix string, names ...string) []string {
 	return out
 }
 
-// checkManifests is the Required clause IDs table of the plan and of README "The checks of side
-// A": every clause of every check of the Verification document, side B's among them.
+// checkManifests is the Required clause IDs table of README "The checks of side A":
+// every clause of every check of the Verification document, side B's among them.
 var checkManifests = []CheckManifest{
 	{
 		Check: "h-v-job",
@@ -189,7 +189,7 @@ var checkManifests = []CheckManifest{
 			"recipient-distribution", "topic-distribution", "stress-fanout", "stress-topics", "independent-offer"),
 	},
 	{
-		// h-v-event-faults is side A's events check (Verification v18): the event and fault
+		// h-v-event-faults is side A's events check: the event and fault
 		// clauses of h-v-events, judged with no receipt, move, bind, counter or excess comparator.
 		Check:   "h-v-event-faults",
 		Side:    SideA,

@@ -448,9 +448,9 @@ func webhookLines(lines ...string) []byte {
 	return b.Bytes()
 }
 
-// Each drive that parses a log finds its pass read in lines the programs write in their own
-// formats, and does not find it in its control's lines. A drive's lines captured at its first run
-// at its fix's build (testdata/captured/logs/<drive>.txt) show its pass read too.
+// Each drive's parser finds its pass read in lines written in the programs' own formats,
+// and does not find it in its control's lines. Real-run fixtures under
+// testdata/captured/logs/<drive>.txt are checked separately where present.
 func TestEachDriveParsesItsCapturedLogLines(t *testing.T) {
 	t.Parallel()
 	inactive := slog.String("error", roleLaneInactive)

@@ -2944,8 +2944,8 @@ func connectPinnedAudit(cfg AuditConnectionConfig, sink AuditSink) (AuditConn, e
 }
 
 // startAudit begins the audit run before any program starts: one connection to each server as
-// harness-audit, pinned to that server's own client port, readiness (Q1; knob
-// audit_skip_readiness has the first /varz read go before it) and each server's quiet point (Q3).
+// harness-audit, pinned to that server's own client port, readiness and each server's quiet point.
+// The audit_skip_readiness knob makes the first /varz read precede readiness.
 // It sets w.audit before anything can fail, so its caller closes what it opened.
 func (w *loadWorkload) startAudit(ctx context.Context) error {
 	spec, knobs := w.oc.Run.Run.Audit, w.oc.Run.Run.Knobs
@@ -3051,7 +3051,7 @@ func (a *workloadAudit) close() {
 	}
 }
 
-// finishAudit ends the audit run in the common finalization order (D1): it stops every program,
+// finishAudit ends the audit run in the common finalization order: it stops every program,
 // awaits each one's Wait result, both EOFs and its spool's flush, closes the harness's own
 // connection, whose stream observer sends JetStream API requests, and only then drains each
 // server, reads its system VARZ and takes its marker (DrainAndClose), which also stores

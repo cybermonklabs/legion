@@ -1,6 +1,6 @@
 package envoyload
 
-// auth.go is the harness's NATS authorization (H5, H5a): the static users of each account of the
+// auth.go is the harness's NATS authorization: the static users of each account of the
 // harness's cluster, each holding a grant natsgrant builds, written as one file of users for each
 // account, which RenderServerConfig's AuthIncludePath includes inside that account's block of
 // nats.conf. A reload rewrites the files alone and sends the servers SIGHUP (NodeSupervisor.Reload),

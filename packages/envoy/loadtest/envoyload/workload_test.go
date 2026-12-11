@@ -905,7 +905,7 @@ func noteIndex(notes []string, from int, entry string) int {
 }
 
 // A run with audit reads readiness and each server's quiet point before any program starts, reads
-// /varz again at the end of each step, and only after every program has ended (D1) drains, asks
+// /varz again at the end of each step, and only after every program has ended drains, asks
 // the system account's VARZ and takes the marker; the record holds the audit and marks each step
 // as including the audit advisories.
 func TestLoadWorkloadRunsTheAuditRunAroundItsPrograms(t *testing.T) {

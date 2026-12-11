@@ -1,6 +1,6 @@
 package envoyload
 
-// brokerstandin.go is `loadgen envoy-broker-standin` (H5): the secrets broker as a run's listeners
+// brokerstandin.go is `loadgen envoy-broker-standin`: the secrets broker as a run's listeners
 // meet it. The listener reads a session's broker token back through the broker's introspection
 // (internal/ciphertoken's introspect, POST /v1/oauth/introspect, at ENVOY_AGENT_SECRETS_URL), and
 // the edge listener reads each project's repositories (cmd/listener's edge_repositories.go,

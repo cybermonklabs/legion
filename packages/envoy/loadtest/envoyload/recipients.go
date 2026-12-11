@@ -13,7 +13,7 @@ import (
 
 // The eligible recipients of each stored message, from the harness's own record of its sessions,
 // their topics, the roles they hold and the stream's service durables, and never from a metric or
-// a predicate copied from the listener (the plan's H9 and H10B). A session record lives as long as
+// a predicate copied from the listener. A session record lives as long as
 // the listener keeps it: a stopped session whose record and interest are retained is still a
 // recipient, while a record past its lifetime, an unknown id and a row the harness declared
 // excluded receive nothing. Each recipient counts once by its kind, and the sender of a message is
@@ -62,7 +62,7 @@ type SessionRecord struct {
 	// after it has no recipient in this record.
 	ExpiredAt time.Time
 	// ValidRow is false for a row the harness declared excluded: a corrupt row, or an older stored
-	// row whose full judgment excludes it (H10B). Such a row receives nothing, whatever its topics.
+	// row whose full judgment excludes it. Such a row receives nothing, whatever its topics.
 	ValidRow bool
 	// InvalidReason is why a row is not valid, the reason its exclusion is recorded under.
 	InvalidReason string

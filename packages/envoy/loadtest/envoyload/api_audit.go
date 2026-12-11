@@ -1,6 +1,6 @@
 package envoyload
 
-// api_audit.go is the API audit tally of R10 (H17).
+// api_audit.go is the JetStream API audit tally of R10.
 //
 // One connection to each server, as harness-audit, pinned to that server's own URL (no random
 // order, no discovered servers, no reconnect), records the server's id at connect and makes one
@@ -10,13 +10,12 @@ package envoyload
 // subscribers on every server, so the tally takes from each connection only the advisories that
 // name that connection's server.
 //
-// The run (state table "Audit run"): readiness (Q1, Q2), the quiet point (Q3), each step between
-// two /varz reads of each server (Q4, Q5), drops and disconnects failing the steps they touch
-// (Q6), then the common finalization order (D1): stop the producers and listeners, collect each
-// listener's Wait, EOFs and flush, stop the other observers that send JetStream API requests,
-// and only then the drain (D2, D3), the system account's VARZ answer and the marker, whose arrival
-// alone closes each server's tally (D4 to D6). The whole run's advisories must equal the change of
-// api.total within 1%.
+// The run checks readiness, then the quiet point, then each step between two /varz reads of
+// each server. Drops and disconnects fail the steps they touch. Common finalization stops the
+// producers and listeners, collects each listener's Wait, EOFs and flush, and stops the other
+// observers that send JetStream API requests. Only then does the run drain, read the system
+// account's VARZ answer and send the marker, whose arrival alone closes each server's tally.
+// The whole run's advisories must equal the change of api.total within 1%.
 
 import (
 	"bufio"
@@ -685,8 +684,8 @@ type auditWallClock struct{}
 func (auditWallClock) Now() time.Time                         { return time.Now() }
 func (auditWallClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
-// AuditShutdown is the common finalization order the audit run shares with every run (D1, U13 to
-// U15), before its drain: StopProducers stops the measured programs and the workload's producers,
+// AuditShutdown is the common finalization order the audit run shares with every run before
+// its drain: StopProducers stops the measured programs and the workload's producers,
 // every listener among them, keeping the NATS servers, the audit connections and the shutdown
 // capture; AwaitListeners collects each listener's Wait result, both EOFs and its spool flush;
 // StopObservers stops each other observer that still sends JetStream API requests. The API calls
@@ -1084,7 +1083,7 @@ func auditSubszLists(snap SubszSnapshot, clientID uint64) bool {
 }
 
 // CheckReadiness reads each server's /subsz of each account until every answer lists that
-// server's audit connection (Q1), polling within the readiness bound. The last read of each
+// server's audit connection, polling within the readiness bound. The last read of each
 // server and account is the record's readiness.
 func (e *AuditEngine) CheckReadiness(ctx context.Context) error {
 	states := map[string]AuditConnState{}
@@ -1142,8 +1141,8 @@ func (e *AuditEngine) CheckReadiness(ctx context.Context) error {
 }
 
 // RecordQuietPoint takes each server's first /varz read, before any program that makes JetStream
-// API calls starts (Q3): it polls within the quiet bound until api.inflight is absent or 0. A
-// first read before readiness fails the tally (Q2).
+// API calls starts: it polls within the quiet bound until api.inflight is absent or 0. A
+// first read before readiness fails the tally.
 func (e *AuditEngine) RecordQuietPoint(ctx context.Context) error {
 	e.mu.Lock()
 	if e.quietDone {
@@ -1192,7 +1191,7 @@ func (e *AuditEngine) RecordQuietPoint(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// CloseStep ends a step (Q4): each server's /varz read is the step's second read, and the first
+// CloseStep ends a step: each server's /varz read is the step's second read, and the first
 // read of the next. The step's tally is the advisories between each server's two reads by now.
 func (e *AuditEngine) CloseStep(ctx context.Context, phase string, index int) error {
 	e.mu.Lock()
@@ -1231,12 +1230,11 @@ func (e *AuditEngine) CloseStep(ctx context.Context, phase string, index int) er
 	return errors.Join(errs...)
 }
 
-// DrainAndClose ends the audit run: the common finalization order of shutdown (D1), then for each
-// server the drain until api.inflight is absent or 0 and api.total is equal at two reads 10
-// seconds apart, within the drain bound (D2, D3), the system account's VARZ answer, its last read,
-// the marker through its audit connection (D4), and the wait for that marker alone, which closes
-// its tally (D5, D6). ctx bounds the whole of it. It closes the connections and stores the tally
-// by whole subject.
+// DrainAndClose ends the audit run in the common finalization order of shutdown. It then drains
+// each server until api.inflight is absent or 0 and api.total is equal at two reads 10 seconds
+// apart, within the drain bound. The system account's VARZ answer is its last read. The marker
+// sent through its audit connection, and no other event, closes its tally. ctx bounds the whole
+// operation. It closes the connections and stores the tally by whole subject.
 func (e *AuditEngine) DrainAndClose(ctx context.Context, shutdown AuditShutdown) error {
 	e.mu.Lock()
 	if e.drainStarted || !e.quietDone {
@@ -1402,7 +1400,7 @@ func (e *AuditEngine) systemRead(ctx context.Context, name string) error {
 	return nil
 }
 
-// publishMarker publishes server's marker through its audit connection (D4).
+// publishMarker publishes server's marker through its audit connection.
 func (e *AuditEngine) publishMarker(name string) error {
 	conn := e.connOf(name)
 	if conn == nil {
@@ -1429,7 +1427,7 @@ func (e *AuditEngine) publishMarker(name string) error {
 	return nil
 }
 
-// awaitMarker waits for server's marker alone (D5, D6): silence does not close the tally, unless
+// awaitMarker waits for server's marker alone: silence does not close the tally, unless
 // auditCloseOnSilenceTimeout says so, and then the marker's arrival is still recorded.
 func (e *AuditEngine) awaitMarker(ctx context.Context, name string) error {
 	e.mu.Lock()

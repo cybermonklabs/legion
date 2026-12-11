@@ -515,7 +515,7 @@ type programIndex struct {
 }
 
 // ValidateRunFile applies a run file's defaults and refuses it where it breaks a rule of README
-// "The run file": H6's and H7's among them, each program generation's own identities, each
+// "The run file": each program generation's own identities, each
 // session's listener replica, each phase's profile, events and fault, and the question-map rate
 // that needs Dispatch. observersOverride, where not nil, replaces the file's observers. Each rule
 // registered with RegisterRunRule then judges the run files it applies to. The error names every

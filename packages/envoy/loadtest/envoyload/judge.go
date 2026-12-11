@@ -1610,7 +1610,7 @@ func judgeProduction(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error)
 
 // h-v-event-faults, and side A's clauses of the sibling issue's h-v-events
 
-// storeFaultNames are F-envoy-64's four store faults.
+// storeFaultNames are the four store faults that runs/h-v-events-faults.yaml plants.
 var storeFaultNames = []string{"lost_publish_answer", "paused_former_holder", "role_transfer_unread_mail", "expired_or_restored_stream"}
 
 func judgeEventsSideA(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
@@ -2406,9 +2406,9 @@ func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	return out, nil
 }
 
-// The record made for h-v-api-audit's control (H17): a passing record of the stepped schedule,
-// made from the advisories it states, and two copies that must pass as well. In each copy the
-// tally takes changed advisories; the servers' reads of api.total stay the record's.
+// The record that envoy-judge -make-control-record makes for h-v-api-audit's control passes the
+// stepped schedule, as do its two copies. Each copy changes the advisories the tally takes;
+// the servers' reads of api.total stay the record's.
 
 // APIAuditControlRecordDir is where `loadgen envoy-judge -make-control-record` writes the record
 // and its copies, relative to packages/envoy.

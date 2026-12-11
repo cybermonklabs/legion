@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// auditCaptured is the directory of t-spike's captured audit fixtures.
+// auditCaptured is the directory of the audit fixtures that spike.sh captured.
 var auditCaptured = filepath.Join("testdata", "captured", "audit")
 
 func TestTheAuditTallyParsesEachCapturedAdvisory(t *testing.T) {

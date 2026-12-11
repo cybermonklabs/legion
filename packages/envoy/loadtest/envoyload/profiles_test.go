@@ -44,7 +44,7 @@ func resolveTestProfile(t *testing.T, pf *ProfilesFile, scale string, axes map[s
 func buildTestProfileSchedule(t *testing.T, resolved ResolvedProfile, seed int64) Schedule {
 	t.Helper()
 	// Twenty minutes represent even the 0.0042/s Slack rate with five events;
-	// its doubled rate has ten, avoiding a one-event quantization error in H6.
+	// its doubled rate has ten, avoiding a one-event quantization error when an axis is doubled.
 	schedule, err := BuildSchedule(resolved, seed, 20*time.Minute)
 	if err != nil {
 		t.Fatal(err)

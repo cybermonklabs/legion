@@ -319,7 +319,7 @@ func init() {
 	}
 }
 
-// makeNoJSRequests is the maker of nojs_requests (H17): JetStream API requests from NOJS, an
+// makeNoJSRequests is the maker of nojs_requests: JetStream API requests from NOJS, an
 // account without JetStream, at share of the step's calls. The audit tallies their advisories
 // apart from the comparison with api.total. The run needs audit.nojs: true for the user.
 func makeNoJSRequests(ctx context.Context, e *EventContext, event ScheduledEvent) (record EventRecord, err error) {

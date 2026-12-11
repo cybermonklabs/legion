@@ -1,6 +1,6 @@
 package envoyload
 
-// The ten drive events of side A (README "The event catalogue", R8, H14). Each drive acts on the
+// The ten drive events of side A (README "The event catalogue", R8). Each drive acts on the
 // run's programs through DriveHooks, which the run puts on its context (WithDriveHooks), and writes
 // a drive record of results-v1.schema.json (drive_record): the build it ran at (`build`), each read
 // the catalogue names for it with the time it was made (`reads`), and each read again under its own

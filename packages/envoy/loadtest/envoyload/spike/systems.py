@@ -1,13 +1,13 @@
-# The spike's two system captures that need source inputs beyond the worker image. This is not
-# the later external-test runtime: it captures the Prometheus alert and rule shapes and the
-# approved baseline image's file list and two /metrics endpoints. No default Prometheus pin or
+# The spike's two system captures need source inputs beyond the worker image. This helper captures
+# the Prometheus alert and rule shapes and the approved baseline image's file list and two
+# /metrics endpoints. No default Prometheus pin or
 # baseline image tag lives here. `spike.sh stage -descriptor FILE [-ci-tools FILE]` stages the
 # descriptor and any canonical pin source; the outer archive's generation and SHA-256 identify
 # all those bytes. Invoke only in the external Job: python3 systems.py <descriptor> <source root>.
 #
 # Descriptor schema (all env is public fixture data, never credentials). "prometheus" takes one
 # of two identity sources:
-#   the canonical promtool row, once that row exists:
+#   the canonical promtool row:
 #     {"source_commit":"<full sha>","ci_tools_file":"inputs/ci-tools.yaml",
 #      "ci_tools_sha256":"<sha256 of that exact source file>"}
 #   or, for this spike alone, the archive identity its architect accepted as a staged input:

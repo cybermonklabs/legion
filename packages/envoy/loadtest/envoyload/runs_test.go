@@ -252,7 +252,7 @@ func checkRunEntry(t *testing.T, rf *RunFile, e *runEntry) {
 	}
 }
 
-// sameScheduleIssues names each way the audit run's schedule differs from the memory run's (H17):
+// sameScheduleIssues names each way the audit run's schedule differs from the memory run's:
 // the seed, builds, programs, sessions, and each phase's profile version, steps, ramp and step
 // duration.
 func sameScheduleIssues(memory, audit *RunFile) []string {

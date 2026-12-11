@@ -16,8 +16,8 @@ import (
 // a session's own agent subject in either form, a retained stopped record, a role-marked forward,
 // a kept copy, a service durable's filter) beside each exclusion: the sender, an unknown id, an
 // expired, lapsed, unretained or unknown row, the listener's own lanes, a declared excluded
-// subject, the non-service consumers, and the full-row exclusions of H10B's stored-row case, each
-// with its literal positive control counting 1.
+// subject, the non-service consumers, and older stored rows excluded by their full judgment,
+// each with its literal positive control counting 1.
 func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 	t.Parallel()
 	storedAt := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
@@ -179,7 +179,7 @@ func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 				"service_durable/s-ses_x": exclusionSessionDurable,
 			},
 		},
-		// H10B's stored-row case: each older row the full judgment excludes is declared with its
+		// Each older row the full judgment excludes is declared with its
 		// reason, beside a literal follower of the same subject that receives.
 		{
 			name: "an older row following the team topic by wildcards is excluded beside its literal control",
