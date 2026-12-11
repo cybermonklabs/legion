@@ -106,6 +106,9 @@ const (
 	loadScaleEnv = "ADMISSION_LOAD_SCALE"
 	// loadWindowEnv, a Go duration, replaces the mode's own load window where it is set.
 	loadWindowEnv = "ADMISSION_LOAD_WINDOW"
+	// loadRatesEnv, `dispatch=<n>,github=<n>,wake=<n>`, replaces R3's stated rates (loadStatedRates)
+	// for a measurement at other rates; a check's run leaves it unset.
+	loadRatesEnv = "ADMISSION_LOAD_RATES"
 	// loadNATSPIDEnv is the pid of the arm's nats-server, which the smoke stops at its end to read
 	// the daemon's account of a consumer it cannot read.
 	loadNATSPIDEnv = "ADMISSION_LOAD_NATS_PID"
@@ -145,6 +148,11 @@ const (
 	loadRateFloor    = 0.95
 )
 
+// loadStatedRates is R3's stated rate of each publisher, by its kind.
+func loadStatedRates() map[string]float64 {
+	return map[string]float64{"dispatch": loadDispatchRate, "github": loadGitHubRate, "wake": loadWakeRate}
+}
+
 // loadInputs is one run's inputs (loadInputsOf).
 type loadInputs struct {
 	legion, arm, standin, contract, out string
@@ -155,9 +163,11 @@ type loadInputs struct {
 	sleepPatch, turnPatch, rankPatch, commit     string
 	scale                                        float64
 	window                                       time.Duration
-	natsURL                                      string
-	natsPID                                      int
-	adminDSN                                     string
+	// rates is each publisher's stated rate a second: R3's, or loadRatesEnv's where it is set.
+	rates    map[string]float64
+	natsURL  string
+	natsPID  int
+	adminDSN string
 }
 
 // loadInputsOf reads the run's inputs, skipping where LEGION_E2E_NATS_URL is unset, which is a run
@@ -201,6 +211,17 @@ func loadInputsOf(t *testing.T) loadInputs {
 	if raw := os.Getenv(loadWindowEnv); raw != "" {
 		if in.window, err = time.ParseDuration(raw); err != nil || in.window <= 0 {
 			t.Fatalf("%s is %q, want a positive Go duration", loadWindowEnv, raw)
+		}
+	}
+	in.rates = loadStatedRates()
+	if raw := os.Getenv(loadRatesEnv); raw != "" {
+		for _, pair := range strings.Split(raw, ",") {
+			kind, value, ok := strings.Cut(strings.TrimSpace(pair), "=")
+			rate, err := strconv.ParseFloat(value, 64)
+			if _, known := in.rates[kind]; !ok || !known || err != nil || rate <= 0 {
+				t.Fatalf("%s is %q, want dispatch=<n>,github=<n>,wake=<n> with each rate above 0", loadRatesEnv, raw)
+			}
+			in.rates[kind] = rate
 		}
 	}
 	if raw := os.Getenv(loadNATSPIDEnv); raw != "" {
@@ -1495,13 +1516,13 @@ func (r *loadRig) load(window time.Duration, mix loadMix, completions []*loadIss
 		})
 	}
 	run("Dispatch publisher", func() {
-		pace(ctx, loadDispatchRate, func(int) { r.publishIssue(r.drawIssue(r.drawClass(mix))) })
+		pace(ctx, r.in.rates["dispatch"], func(int) { r.publishIssue(r.drawIssue(r.drawClass(mix))) })
 	})
 	// Only the GitHub publisher takes approvals.
 	approvals := slices.Clone(r.seed.reviewers)
 	run("GitHub publisher", func() {
-		pace(ctx, loadGitHubRate, func(n int) {
-			if len(approvals) > 0 && n%max(1, int(window.Seconds()*loadGitHubRate/10)) == 0 {
+		pace(ctx, r.in.rates["github"], func(n int) {
+			if len(approvals) > 0 && n%max(1, int(window.Seconds()*r.in.rates["github"]/10)) == 0 {
 				reviewer := r.issue(approvals[0])
 				approvals = approvals[1:]
 				r.publishApproval(reviewer)
@@ -1511,7 +1532,7 @@ func (r *loadRig) load(window time.Duration, mix loadMix, completions []*loadIss
 		})
 	})
 	run("wake publisher", func() {
-		pace(ctx, loadWakeRate, func(n int) {
+		pace(ctx, r.in.rates["wake"], func(n int) {
 			var holder *loadIssue
 			if n%2 == 1 {
 				holder = r.drawHolder(func(i *loadIssue) bool { return !i.completion })
@@ -1562,7 +1583,7 @@ func (r *loadRig) load(window time.Duration, mix loadMix, completions []*loadIss
 func (r *loadRig) rates(window time.Duration) []loadRateReading {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	stated := map[string]float64{"dispatch": loadDispatchRate, "github": loadGitHubRate, "wake": loadWakeRate}
+	stated := r.in.rates
 	var readings []loadRateReading
 	for _, kind := range []string{"dispatch", "github", "wake"} {
 		sent := r.published[kind]

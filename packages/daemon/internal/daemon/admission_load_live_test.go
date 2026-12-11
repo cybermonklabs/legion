@@ -21,9 +21,11 @@
 package daemon
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -31,6 +33,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -713,12 +716,14 @@ type loadCoalesceReport struct {
 	SeriesStart time.Time    `json:"seriesStart"`
 	SeriesEnd   time.Time    `json:"seriesEnd"`
 	Passes      []loadPass   `json:"passes"`
+	BusyHold    loadBusyHold `json:"busyHold"`
 }
 
 // TestAdmissionPassLoadCoalesce drives c-coalesce: the burst of 50 events across every branch of
 // the Dispatch path (15 roots of the line, 15 slot holders, 5 unrecorded issues out of todo, 10
 // unrecorded unlabelled issues in todo with a slot free, 5 new labelled roots), the listed facts in
-// their order, and 10 minutes of Dispatch events at 1/s by the mix's class shares.
+// their order, 10 minutes of Dispatch events at 1/s by the mix's class shares, and a boot hold
+// whose Dispatch consumer stays busy below the hold's target (busyHold).
 func TestAdmissionPassLoadCoalesce(t *testing.T) {
 	// Not parallel: it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 1) })
@@ -740,6 +745,7 @@ func TestAdmissionPassLoadCoalesce(t *testing.T) {
 		run.Rates = r.rates(window)[:1]
 		time.Sleep(loadSettle)
 	})
+	r.step("busy-hold", func() { report.BusyHold = r.busyHold(mix) })
 	log := r.readLog()
 	report.Passes = log.Passes
 	if handlers := dispatchStageHandlers(log.Stages, loadConsumers[0], loadDispatchFact, report.SeriesStart, report.SeriesEnd); len(handlers) > 0 {
@@ -748,6 +754,273 @@ func TestAdmissionPassLoadCoalesce(t *testing.T) {
 	r.finish(run)
 	report.loadRun = *run
 	r.writeReport("c-coalesce", report)
+}
+
+// loadBusyHoldEvents is how many Dispatch events the busy hold publishes while the daemon is down,
+// so the boot's hold captures a target the consumer reaches only across several of the daemon's
+// 2 s polls (daemon's defaultHoldPollInterval). loadBusyHoldBound bounds the wait for the hold to
+// release, and loadHoldPoll is the daemon's poll period the judge holds the readings to.
+const (
+	loadBusyHoldEvents = 600
+	loadBusyHoldBound  = 10 * time.Minute
+	loadHoldPoll       = 2 * time.Second
+	// loadHoldMsg is the boot's reconcile line naming the target its hold waits for.
+	loadHoldMsg = "admission reconcile: holding roots for the Dispatch consumer to reach a stream position"
+)
+
+// loadBusyHold is c-coalesce's busy boot hold: the Dispatch events published while the daemon was
+// down, the target the boot's reconcile captured (its loadHoldMsg line) and the ack floor it read
+// then, the Dispatch consumer read from JetStream every 200 ms from the boot until the hold
+// released, each DispatchConsumerPosition fact the boot committed, the pass lines of that fact, and
+// when the first position that reached the target was committed.
+type loadBusyHold struct {
+	Published      int                `json:"published"`
+	Stopped        time.Time          `json:"stopped"`
+	Booted         time.Time          `json:"booted"`
+	Target         int64              `json:"target"`
+	TargetAckFloor int64              `json:"targetAckFloor"`
+	HeldRoots      int                `json:"heldRoots"`
+	Readings       []loadHoldReading  `json:"readings"`
+	Facts          []loadPositionFact `json:"facts"`
+	Passes         []loadPass         `json:"passes"`
+	Released       time.Time          `json:"released"`
+}
+
+// loadHoldReading is one read of the Dispatch consumer during the busy hold: its ack floor, the
+// messages not yet delivered and those delivered and not acknowledged, and whether the daemon's own
+// rule would read it idle (intake's dispatchPosition: nothing pending and nothing unacknowledged).
+type loadHoldReading struct {
+	At            time.Time `json:"at"`
+	AckFloor      int64     `json:"ackFloor"`
+	NumPending    uint64    `json:"numPending"`
+	NumAckPending int       `json:"numAckPending"`
+	Idle          bool      `json:"idle"`
+	Error         string    `json:"error,omitempty"`
+}
+
+// loadPositionFact is one DispatchConsumerPosition fact the busy hold's boot committed, read from
+// its processed_events row: the hold count, target, ack floor and idleness its event id names
+// (daemon's pollHoldReleaseWith), or a closing pass's id, applied once the hold has cleared.
+type loadPositionFact struct {
+	EventID   string    `json:"eventId"`
+	Processed time.Time `json:"processed"`
+	Closing   bool      `json:"closing"`
+	Hold      uint64    `json:"hold"`
+	Target    int64     `json:"target"`
+	AckFloor  int64     `json:"ackFloor"`
+	Idle      bool      `json:"idle"`
+}
+
+// Reached is the daemon's own rule for a position (intake.DispatchConsumerPosition.Reached).
+func (f loadPositionFact) Reached() bool { return !f.Closing && (f.AckFloor >= f.Target || f.Idle) }
+
+// busyHold stops the daemon, publishes loadBusyHoldEvents Dispatch events and a new root while it
+// is down, boots it, and reads the Dispatch consumer from JetStream from the boot until a position
+// that reached the hold's target is committed, or loadBusyHoldBound has passed. The readings start
+// before the boot, since the consumer may drain part of the backlog before /healthz answers.
+func (r *loadRig) busyHold(mix loadMix) loadBusyHold {
+	var hold loadBusyHold
+	held := r.seed.newRoot(false)
+	r.stop()
+	hold.Stopped = time.Now()
+	for range loadBusyHoldEvents {
+		r.publishIssue(r.drawIssue(r.drawClass(mix)))
+	}
+	r.publishIssue(held)
+	hold.Published = loadBusyHoldEvents + 1
+	ctx, cancel := context.WithCancel(r.t.Context())
+	done := make(chan []loadHoldReading, 1)
+	go func() {
+		var readings []loadHoldReading
+		ticker := time.NewTicker(200 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			readings = append(readings, r.holdReading(ctx))
+			select {
+			case <-ctx.Done():
+				done <- readings
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	r.boot()
+	hold.Booted = time.Now()
+	testwait.Holds(loadBusyHoldBound, 250*time.Millisecond, func() bool {
+		return slices.ContainsFunc(r.positionFacts(hold.Stopped), loadPositionFact.Reached)
+	})
+	cancel()
+	hold.Readings = <-done
+	// The release's own pass line follows its commit: give it the time a pass takes.
+	time.Sleep(10 * time.Second)
+	hold.Facts = r.positionFacts(hold.Stopped)
+	if n := slices.IndexFunc(hold.Facts, loadPositionFact.Reached); n >= 0 {
+		hold.Released = hold.Facts[n].Processed
+	}
+	hold.Target, hold.TargetAckFloor, hold.HeldRoots = r.holdTarget(hold.Stopped)
+	for _, p := range passesSince(r.readLog(), hold.Stopped) {
+		if p.Fact == loadPositionFactName {
+			hold.Passes = append(hold.Passes, p)
+		}
+	}
+	for _, reading := range hold.Readings {
+		r.writeSeries("busy-hold-readings.jsonl", map[string]any{"reading": reading, "target": hold.Target})
+	}
+	r.note("busy hold: %d events published while down, target %d (ack floor %d at the reconcile, %d root(s) held), %d readings, %d position fact(s), %d pass line(s) of them, released %s",
+		hold.Published, hold.Target, hold.TargetAckFloor, hold.HeldRoots, len(hold.Readings), len(hold.Facts), len(hold.Passes), hold.Released.Format(time.RFC3339Nano))
+	return hold
+}
+
+// loadPositionFactName is the pass lines' fact name of a Dispatch consumer position.
+var loadPositionFactName = fmt.Sprintf("%T", intake.DispatchConsumerPosition{})
+
+// holdReading reads the Dispatch consumer from JetStream once.
+func (r *loadRig) holdReading(ctx context.Context) loadHoldReading {
+	reading := loadHoldReading{}
+	read, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	consumer, err := r.js.Consumer(read, "ENVOY_NOTIFICATIONS", loadConsumers[0])
+	if err == nil {
+		info, infoErr := consumer.Info(read)
+		if err = infoErr; err == nil {
+			reading.AckFloor, reading.NumPending, reading.NumAckPending = int64(info.AckFloor.Stream), info.NumPending, info.NumAckPending
+			reading.Idle = info.NumPending == 0 && info.NumAckPending == 0
+		}
+	}
+	if err != nil {
+		reading.Error = err.Error()
+	}
+	reading.At = time.Now()
+	return reading
+}
+
+// positionFacts is each DispatchConsumerPosition fact committed since since, in commit order, read
+// from processed_events by its event id (daemon's pollHoldReleaseWith):
+// dispatch-position:<project>:<boot>:<hold>:<target>:<ack floor>:<idle>, or
+// dispatch-position:<project>:<boot>:closing:<ns> for the pass after the hold cleared.
+func (r *loadRig) positionFacts(since time.Time) []loadPositionFact {
+	rows, err := r.pool.Query(r.t.Context(), `select event_id, processed_at from processed_events
+		where source = 'dispatch' and event_id like 'dispatch-position:%' and processed_at >= $1 order by processed_at`, since)
+	if err != nil {
+		r.t.Fatalf("read the position facts: %v", err)
+	}
+	defer rows.Close()
+	var facts []loadPositionFact
+	for rows.Next() {
+		var f loadPositionFact
+		if err := rows.Scan(&f.EventID, &f.Processed); err != nil {
+			r.t.Fatal(err)
+		}
+		parts := strings.Split(f.EventID, ":")
+		switch {
+		case len(parts) >= 2 && parts[len(parts)-2] == "closing":
+			f.Closing = true
+		case len(parts) >= 7:
+			n := len(parts)
+			hold, holdErr := strconv.ParseUint(parts[n-4], 10, 64)
+			target, targetErr := strconv.ParseInt(parts[n-3], 10, 64)
+			floor, floorErr := strconv.ParseInt(parts[n-2], 10, 64)
+			idle, idleErr := strconv.ParseBool(parts[n-1])
+			if err := errors.Join(holdErr, targetErr, floorErr, idleErr); err != nil {
+				r.t.Fatalf("read the position fact %s: %v", f.EventID, err)
+			}
+			f.Hold, f.Target, f.AckFloor, f.Idle = hold, target, floor, idle
+		default:
+			r.t.Fatalf("read the position fact %s: not an id the daemon writes", f.EventID)
+		}
+		facts = append(facts, f)
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatal(err)
+	}
+	return facts
+}
+
+// holdTarget reads the boot's loadHoldMsg line logged since since: the target its hold waits for,
+// the ack floor it read then and the roots it held. Zero where no such line was logged.
+func (r *loadRig) holdTarget(since time.Time) (target, ackFloor int64, count int) {
+	file, err := os.Open(r.logPath)
+	if err != nil {
+		r.t.Fatalf("open the daemon's log: %v", err)
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 1<<20), 16<<20)
+	for scanner.Scan() {
+		line, err := readLoadLine(scanner.Bytes())
+		if err != nil || line.Msg != loadHoldMsg || line.Time.Before(since) {
+			continue
+		}
+		if err := line.fields(map[string]any{"target": &target, "ack_floor": &ackFloor, "count": &count}); err != nil {
+			r.t.Fatalf("read the hold line: %v", err)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		r.t.Fatalf("read the daemon's log: %v", err)
+	}
+	return target, ackFloor, count
+}
+
+// busyHoldVerdict judges the busy boot hold. notRun says why it cannot be judged: the boot held
+// nothing, or the consumer was not read busy (unacknowledged messages, not idle) below the target
+// in at least 3 readings at 3 ack floors across two of the daemon's polls. failed is each way the
+// held poll broke R1: a position fact committed below the target, a pass line of the position fact
+// that began before the position reached the target, no reached position committed within the
+// bound, or, where the arm writes pass lines, the reached position's own pass missing.
+func busyHoldVerdict(h loadBusyHold, passLines bool) (notRun string, failed []string, summary string) {
+	if h.Target == 0 {
+		return "the busy hold's boot logged no hold (no '" + loadHoldMsg + "' line)", nil, ""
+	}
+	var busy []loadHoldReading
+	floors := map[int64]bool{}
+	for _, reading := range h.Readings {
+		if reading.Error == "" && reading.AckFloor < h.Target && reading.NumAckPending > 0 && !reading.Idle {
+			busy = append(busy, reading)
+			floors[reading.AckFloor] = true
+		}
+	}
+	var span time.Duration
+	if len(busy) > 0 {
+		span = busy[len(busy)-1].At.Sub(busy[0].At)
+	}
+	var below []string
+	for _, f := range h.Facts {
+		if !f.Closing && !f.Reached() {
+			below = append(below, fmt.Sprintf("%s (ack floor %d < target %d)", f.EventID, f.AckFloor, f.Target))
+		}
+	}
+	summary = fmt.Sprintf("busy hold: target %d, %d busy readings below it at %d ack floors over %s, %d position fact(s) committed below it",
+		h.Target, len(busy), len(floors), span.Round(time.Millisecond), len(below))
+	if len(below) > 0 {
+		failed = append(failed, fmt.Sprintf("%d DispatchConsumerPosition fact(s) committed below the hold's target while the consumer was busy: %s",
+			len(below), strings.Join(below[:min(len(below), 5)], ", ")))
+	}
+	if passLines {
+		early := 0
+		for _, p := range h.Passes {
+			if h.Released.IsZero() || p.Began.Before(h.Released) {
+				early++
+			}
+		}
+		if early > 0 {
+			failed = append(failed, fmt.Sprintf("%d pass line(s) of %s began before a position reached the hold's target", early, loadPositionFactName))
+		}
+	}
+	if h.Released.IsZero() {
+		failed = append(failed, fmt.Sprintf("no position that reached the target was committed within %s: the hold did not release", loadBusyHoldBound))
+	} else {
+		summary += fmt.Sprintf(", released at %s", h.Released.Format(time.RFC3339Nano))
+		if passLines && !slices.ContainsFunc(h.Passes, func(p loadPass) bool {
+			return !p.Owed && !p.Began.Before(h.Released) && p.Began.Before(h.Released.Add(30*time.Second))
+		}) {
+			failed = append(failed, fmt.Sprintf("the reached position committed at %s ran no pass of its own", h.Released.Format(time.RFC3339Nano)))
+		}
+	}
+	if len(busy) < 3 || len(floors) < 3 || span < 2*loadHoldPoll {
+		notRun = fmt.Sprintf("the consumer was read busy below the hold's target %d in %d reading(s) at %d ack floor(s) over %s, under 3 readings at 3 floors across two of the daemon's %s polls",
+			h.Target, len(busy), len(floors), span.Round(time.Millisecond), loadHoldPoll)
+	}
+	return notRun, failed, summary
 }
 
 // ---- c-same-decisions ---------------------------------------------------------------------------
@@ -1450,6 +1723,12 @@ func judgeCoalesce(t *testing.T, dir string) []loadResult {
 		if ticks := ticksWithin(base.Ticks, base.Burst.FirstPublish, base.Burst.LastApplied); len(ticks) > 0 {
 			outcome, reason = "not-run", "a controller tick fell in the burst: "+strings.Join(ticks, ", ")
 		}
+		// The base's held poll applies each changed reading below the target: read and named here.
+		if holdNotRun, _, holdSummary := busyHoldVerdict(base.BusyHold, false); holdNotRun != "" {
+			reason += "; busy hold not judged: " + holdNotRun
+		} else {
+			reason += "; " + holdSummary
+		}
 		results = append(results, loadResult{"c-coalesce", "base", outcome, reason})
 	}
 	if !haveHead {
@@ -1490,11 +1769,20 @@ func judgeCoalesce(t *testing.T, dir string) []loadResult {
 			failed = append(failed, why)
 		}
 	}
+	holdNotRun, holdFailed, holdSummary := busyHoldVerdict(head.BusyHold, true)
+	failed = append(failed, holdFailed...)
 	outcome := "pass"
-	reason := fmt.Sprintf("no Dispatch issue pass in the burst, %d timed passes before the series, the rest kept over %d owed passes, %d listed facts in their own passes",
-		owedAfter, countOwed(head.Passes, head.SeriesStart, head.SeriesEnd), len(head.Listed))
+	reason := fmt.Sprintf("no Dispatch issue pass in the burst, %d timed passes before the series, the rest kept over %d owed passes, %d listed facts in their own passes; %s",
+		owedAfter, countOwed(head.Passes, head.SeriesStart, head.SeriesEnd), len(head.Listed), holdSummary)
 	if len(failed) > 0 {
 		outcome, reason = "fail", strings.Join(failed, "; ")
+	}
+	if holdNotRun != "" {
+		why := holdNotRun
+		if len(failed) > 0 {
+			why += "; the other clauses read: " + strings.Join(failed, "; ")
+		}
+		outcome, reason = "not-run", why
 	}
 	if why := notRun(head.loadRun); why != "" {
 		outcome, reason = "not-run", why
