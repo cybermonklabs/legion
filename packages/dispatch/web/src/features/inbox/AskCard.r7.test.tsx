@@ -7,7 +7,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type {
   AnswerAskInput,
   Ask,
@@ -201,33 +201,32 @@ test("`b` over an empty box refuses and sends nothing", async () => {
   }
 });
 
-// `b` pressed from Answer with it anyway sends the box as a question back, and the question's
-// landing takes the offered pair away with the button that held the focus: the focus goes on to a
-// control of the card that stays, never to the page body.
-test("`b` on Answer with it anyway hands the focus on once its question back lands", async () => {
-  const user = userEvent.setup();
-  const landing = Promise.withResolvers<Comment>();
-  const posted = answerIssueComments().mockImplementation(() => landing.promise);
-  const sentBack: Comment = {
-    anchor: null,
-    ask_id: "ask-1",
-    author: { id: "alice", kind: "user" },
-    body: "Can we wait for the freeze?",
-    created_at: "2026-10-08T04:00:00Z",
-    edited_at: null,
-    id: "question-back",
-    issue_key: "CORE-1",
-    reply_to: null,
-    resolved: false,
-    resolved_at: null,
-    resolved_by: null,
-    suggestion: null,
-    turn: null,
-    ...commentDeliveryFields(),
-  };
+const QUESTION_BACK_WORDS = "Can we wait for the freeze?";
+
+const sentBack: Comment = {
+  anchor: null,
+  ask_id: "ask-1",
+  author: { id: "alice", kind: "user" },
+  body: QUESTION_BACK_WORDS,
+  created_at: "2026-10-08T04:00:00Z",
+  edited_at: null,
+  id: "question-back",
+  issue_key: "CORE-1",
+  reply_to: null,
+  resolved: false,
+  resolved_at: null,
+  resolved_by: null,
+  suggestion: null,
+  turn: null,
+  ...commentDeliveryFields(),
+};
+
+/** Draws an open ask with no options in the page's main content, as the shell draws it - the
+ *  region a held control hands the focus on in - writes question-shaped words in its box and
+ *  presses Answer, which offers the pair with Ask back instead focused, then Tabs on to Answer with
+ *  it anyway and answers that button. The thread is read again once a question back lands. */
+async function focusAnswerAnyway(user: UserEvent) {
   const asked = openAsk({ options: [] });
-  // The page's main content, as the shell draws it: the region a held control hands the focus on
-  // in. The thread is read again once the question lands.
   const { view } = renderCard(
     <KeymapProvider>
       <main>
@@ -239,26 +238,65 @@ test("`b` on Answer with it anyway hands the focus on once its question back lan
       </main>
     </KeymapProvider>
   );
+  const box = await card().findByLabelText("Your answer");
+  await user.click(box);
+  await user.paste(QUESTION_BACK_WORDS);
+  await user.click(card().getByRole("button", { name: "Answer" }));
+  await waitFor(() =>
+    expect(card().getByRole("button", { name: "Ask back instead" })).toHaveFocus()
+  );
+  await user.tab();
+  const anyway = card().getByRole("button", { name: "Answer with it anyway" });
+  expect(anyway).toHaveFocus();
+  return { anyway, box, view };
+}
+
+// `b` pressed from Answer with it anyway sends the box as a question back, and the question's
+// landing takes the offered pair away with the button that held the focus: the focus goes on to
+// the card's Answer, which stays, never to the page body.
+test("`b` on Answer with it anyway hands the focus on once its question back lands", async () => {
+  const user = userEvent.setup();
+  const landing = Promise.withResolvers<Comment>();
+  const posted = answerIssueComments().mockImplementation(() => landing.promise);
+  const { anyway, view } = await focusAnswerAnyway(user);
   try {
-    const box = await card().findByLabelText("Your answer");
-    await user.click(box);
-    await user.paste("Can we wait for the freeze?");
-    await user.click(card().getByRole("button", { name: "Answer" }));
-    // The question-shaped words offer the pair, with Ask back instead focused; Tab moves on.
-    await waitFor(() =>
-      expect(card().getByRole("button", { name: "Ask back instead" })).toHaveFocus()
-    );
-    await user.tab();
-    const anyway = card().getByRole("button", { name: "Answer with it anyway" });
-    expect(anyway).toHaveFocus();
     await user.keyboard("b");
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
     await act(async () => landing.resolve(sentBack));
     await waitFor(() => expect(anyway).not.toBeInTheDocument());
     await afterFrameAndTasks();
-    const active = document.activeElement;
-    expect(active).not.toBe(document.body);
-    expect(screen.getByTestId("ask-ask-1").contains(active)).toBe(true);
+    expect(card().getByRole("button", { name: "Answer" })).toHaveFocus();
+  } finally {
+    landing.resolve(sentBack);
+    view.unmount();
+  }
+});
+
+// After Dispatch refused a question back, Answer with it anyway stands refused, already held as
+// `b` presses it again, so that hold is no write of the retried question back: the press `b` arms
+// is held through that question back's own answer, and its landing still hands the focus on.
+test("`b` again on Answer with it anyway after a refused question back hands the focus on once it lands", async () => {
+  const user = userEvent.setup();
+  const landing = Promise.withResolvers<Comment>();
+  const posted = answerIssueComments().mockRejectedValueOnce(
+    new ApiError(400, { error: "Dispatch refused this comment." })
+  );
+  const { anyway, box, view } = await focusAnswerAnyway(user);
+  try {
+    await user.keyboard("b");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    await card().findByRole("alert");
+    expect(anyway).toHaveAttribute("aria-disabled", "true");
+    // The reader goes elsewhere, which ends that first press, and comes back.
+    await user.click(box);
+    act(() => anyway.focus());
+    posted.mockImplementation(() => landing.promise);
+    await user.keyboard("b");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+    await act(async () => landing.resolve(sentBack));
+    await waitFor(() => expect(anyway).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(card().getByRole("button", { name: "Answer" })).toHaveFocus();
   } finally {
     landing.resolve(sentBack);
     view.unmount();
