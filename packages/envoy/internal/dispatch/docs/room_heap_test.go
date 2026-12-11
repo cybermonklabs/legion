@@ -20,6 +20,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -67,7 +68,9 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 	}
 
 	database := storetest.Open(t)
-	service := newTestServiceOn(t, database)
+	// Nothing moves the held clock: no bound or timer on the service's clock, the awareness relay's
+	// room-sync send bound among them, ends a call, and each settlement runs because the test calls it.
+	service := newTestServiceOnDatabaseOnClock(t, database, nil, clocktest.Held())
 	holdRoomsResident(t, service)
 	httpServer := newTestServer(t, service)
 
@@ -165,7 +168,9 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 func TestABlocksReadInstallsAndReusesTheResidentEntry(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service := newTestServiceOn(t, database)
+	// Nothing moves the held clock: no bound or timer on the service's clock, the awareness relay's
+	// room-sync send bound among them, ends a call, and each settlement runs because the test calls it.
+	service := newTestServiceOnDatabaseOnClock(t, database, nil, clocktest.Held())
 	holdRoomsResident(t, service)
 	httpServer := newTestServer(t, service)
 	markdown := heapFixtureMarkdown(t)
