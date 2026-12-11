@@ -60,7 +60,7 @@ The committed provisional mix produces 10,301 files: 10,291 bodies, eight derive
   run's payload, up to about its 34th percentile). The padding is words of lower-case
   letters, appended to one text field of each event (`padFields` in `generate.go`: a check run's
   `output.text`, a pull request's `body`, a comment's `body`, a push's `repository.description`,
-  a Slack event's `event_context`, and so on).
+  `workflow_job.name` for a workflow job, a Slack event's `event_context`, and so on).
 - Supplemental bodies stay outside the mixed shares and histograms.
   The manifest's `deliveries` remains 10,000.
   Every supplemental index line has one entry in `large_bodies`, so the index has `deliveries + len(large_bodies)` lines.
@@ -84,8 +84,8 @@ Apply the replay rules above, rather than replay every supplemental entry once a
 The generator provides the inputs and metadata, not a scheduler or a separate corpus mode.
 
 The relay reading that the provisional mix's `about` text cites counts each request with its headers: 3,172 GitHub requests above 512 KiB in its 7 days, the largest 13,976,537 bytes.
-The same reading's largest hour held 59,469,265 bytes of such requests.
-The volume is `floor(59,469,265 * 10 * 61 / 60) = 604,604,194` body bytes.
+The phase uses an hourly request-byte budget of 59,469,265 bytes, including headers.
+Scaling that budget tenfold to 61 minutes gives `floor(59,469,265 * 10 * 61 / 60) = 604,604,194` body bytes.
 It uses 288 bodies of 2 MiB and one remainder of 624,418 bytes, each above 512 KiB.
 These bounded sizes are chunk-packing choices, not a measured traffic distribution.
 The consumer must pack the volume bodies into 128 KiB chunks: 4,612 full chunks and one final partial chunk of 100,130 bytes.
@@ -168,7 +168,7 @@ The provisional mix names it under `excluded_pairs` (The mix file, below).
 
 Slack's published callback (`scripts/fixtures/slack/event_callback.json`) has the inner event `reaction_added`, so it is a `message`.
 A `slack/mention/none` pair takes a body derived from it only in the generated output, and the committed callback and its source hashes stay as they are.
-`loadSlackPayload` in `slack.go` makes the derived body by applying the edits `slackMention` lists with `applyFields`, the code that applies each GitHub derivation's edits:
+`loadSlackPayload` in `slack.go` makes the derived body with inline `setField`, `addField` and `removeField` calls:
 
 | Fields | Change |
 | --- | --- |

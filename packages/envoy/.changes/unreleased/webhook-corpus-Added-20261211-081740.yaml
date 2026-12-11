@@ -16,6 +16,7 @@ body: |-
   normalizing retained shares. Route histograms keep every delivery. GitHub pairs
   with an upstream schema remain in the mix even when generation needs a source
   payload or fixed derivation.
+  Recorded workflow-job actions can be generated and padded in workflow_job.name.
   Routes with 2–99 mixed deliveries pin their nearest-rank p50 and p99 sizes to
   the histogram's quantiles without changing shares, buckets or delivery counts.
   Dense routes sample at evenly spaced quantile midpoints.

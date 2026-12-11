@@ -20,8 +20,7 @@ const octokitCommit = "aa80c24a3f55354465b8b1438d33dd5602956d0d"
 // scrub cannot clean: the scrubbed recorded payload of the nearest action of its event (From),
 // its action changed, and the fields octokit's schema of the event and action requires added
 // (Add), given the value it requires (Set) or, where the schema refuses a field of the nearest
-// action's, taken out (Remove). Each value is a test value of the scrub's form. slackMention
-// derives the Slack mention from Slack's published callback with the same three edits.
+// action's, taken out (Remove). Each value is a test value of the scrub's form.
 type derivation struct {
 	Event, Action, From string
 	Add, Set            []field
@@ -186,26 +185,13 @@ func derivePayload(d derivation, recordedDir string, schemas *schemaSet) ([]byte
 	if err := setField(doc, "action", d.Action); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	if err := applyFields(doc, d); err != nil {
-		return nil, fmt.Errorf("%s: %w", name, err)
-	}
-	body := compact(doc)
-	if err := schemas.validate(d.Event, d.Action, body); err != nil {
-		return nil, fmt.Errorf("%s: %w", name, err)
-	}
-	return body, nil
-}
-
-// applyFields makes d's edits of doc: it adds each field of Add, gives each field of Set its
-// value, then takes out each path of Remove. An error of Add or Set names its field's path.
-func applyFields(doc any, d derivation) error {
 	for _, f := range d.Add {
 		v, err := decodeJSON([]byte(f.Value))
 		if err == nil {
 			err = addField(doc, f.Path, v)
 		}
 		if err != nil {
-			return fmt.Errorf("%s: %w", f.Path, err)
+			return nil, fmt.Errorf("%s: %s: %w", name, f.Path, err)
 		}
 	}
 	for _, f := range d.Set {
@@ -214,13 +200,17 @@ func applyFields(doc any, d derivation) error {
 			err = setField(doc, f.Path, v)
 		}
 		if err != nil {
-			return fmt.Errorf("%s: %w", f.Path, err)
+			return nil, fmt.Errorf("%s: %s: %w", name, f.Path, err)
 		}
 	}
 	for _, p := range d.Remove {
 		if err := removeField(doc, p); err != nil {
-			return err
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 	}
-	return nil
+	body := compact(doc)
+	if err := schemas.validate(d.Event, d.Action, body); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return body, nil
 }

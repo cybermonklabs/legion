@@ -55,8 +55,8 @@ const (
 	ciLanePhaseName = "ci-lane"
 	ciLaneMinutes   = 61
 	ciLaneChunk     = 128 << 10
-	// Ten times the relay reading's largest hour of GitHub requests above 512 KiB (headers
-	// included; README.md, "Replaying the CI-lane phase"), scaled to 61 minutes, rounded down.
+	// Ten times the hourly request-byte budget of 59,469,265 bytes (headers included),
+	// scaled to 61 minutes and rounded down; README.md, "Replaying the CI-lane phase".
 	ciLaneBytes = int64(59_469_265) * 10 * ciLaneMinutes / 60
 	ciLaneBody  = 2 << 20
 )
@@ -66,6 +66,7 @@ var padFields = map[string]string{
 	"check_run":                   "check_run.output.text",
 	"check_suite":                 "check_suite.head_commit.message",
 	"workflow_run":                "workflow_run.head_commit.message",
+	"workflow_job":                "workflow_job.name",
 	"pull_request":                "pull_request.body",
 	"pull_request_review":         "review.body",
 	"pull_request_review_comment": "comment.body",
@@ -446,11 +447,15 @@ func writeCorpus(cfg generateConfig) (string, error) {
 	}
 
 	var payloads []manifestPayload
+	derivedDirReady := false
 	for i, mp := range mix.Pairs {
 		p := loaded[pairKey{mp.Route, mp.Event, mp.Action}]
 		if p.derived != nil {
-			if err := os.MkdirAll(filepath.Join(cfg.out, "payloads", "derived"), 0o755); err != nil {
-				return "", err
+			if !derivedDirReady {
+				if err := os.MkdirAll(filepath.Join(cfg.out, "payloads", "derived"), 0o755); err != nil {
+					return "", err
+				}
+				derivedDirReady = true
 			}
 			if err := w.file(p.file, p.derivedBody); err != nil {
 				return "", err
