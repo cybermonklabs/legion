@@ -13717,6 +13717,38 @@
     "project.updated": {
       "$ref": "#/$defs/project.created"
     },
+    "references.published": {
+      "readOnly": true,
+      "type": "object",
+      "properties": {
+        "artifact_id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "version_event_id": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "artifact_id",
+        "version",
+        "version_event_id"
+      ],
+      "additionalProperties": false
+    },
     "result.recorded": {
       "readOnly": true,
       "type": "object",
