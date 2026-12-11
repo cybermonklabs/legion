@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+    `LegionSignOffRequest` and `LegionPhaseBackwardRequest` take an optional `commit`, the head the
+    caller read (`legionReviewedCommit`: 40 lower-case hexadecimal characters), as the daemon API
+    entry 20261208191539 (`review-commit`) reads it. A commit of another shape is refused.
+    The routes can refuse `OWNER_COMMIT_REQUIRED`, `HANDOFF_HEAD_MERGED_FORWARD`,
+    `OWNER_STEP_WAITS_FOR_MERGE_FORWARD`, or a backward move's `BACKWARD_REFUSED`.
+    An architect above retains its direct acts at the owner's acceptance.
+time: 2026-11-29T21:03:04Z
+custom:
+    Issue: INFRA-4382

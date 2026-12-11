@@ -1,0 +1,55 @@
+kind: Added
+body: |-
+  An owner's plan can define a role of its own in a `plan_role` block: the block's id is the
+  role's name, `type` is its type, `model` is its model and the block's text is its prompt.
+  Dispatch writes the block from its block schema version 16 on and refuses it before that; the
+  daemon reads and runs each role a stored plan's blocks define. A step
+  names the role as it names any other, and the role's agent runs on Oh My Pi with that prompt and
+  model. The prompt stands between two lines that name it as the issue owner's text. A later
+  version of the plan that changes the role's type, model or prompt changes each task whose steps
+  name the role: Legion takes it for a task that has not started or is stopped, refuses it for a
+  running one, and a later start of the role's step uses the new prompt, model and App.
+  `register_plan` refuses a role whose name Legion or the deployment already holds,
+  a model the deployment does not list, and a key whose steps name roles of two models or two
+  harnesses. A step of a role the deployment or the issue's plan defines reports a `pass` or `fail`
+  verdict on completion, and hook `moves` accept every valid move back into or out of `step`,
+  `step-step` included (41 pairs in all; the 16 pairs no line can make stay refused).
+  Each agent's review history stays on its task, even when agents take turns reviewing at the
+  same place or return to an earlier place. A review step receives its own newest reviewed
+  commit, or the distinct sentence naming another agent's review when it has none of its own.
+  Testing steps receive neither sentence and keep the history for a later return to review.
+  The builtin reviewer receives only its own commit, or `none`. A new task inherits no history,
+  and a new generation clears every agent's history.
+  The pod's slot inventory and runtime collision checks use each step's actual claim name,
+  including numbered and legacy names. A shared key does not hide another role's required slot,
+  and acceptance on the owner creates no acceptance slot.
+  Under Kubernetes, physical slot names must also end in a letter or digit, even with no operator
+  volumes. A role ending in a hyphen remains valid under tmux.
+
+  The new top-level `legion.yaml` key `models` lists the models a role of a plan may name; the
+  model of each role of `roles` is listed after them. `legion config check` and `GET /legion/v1/state`
+  report the listed models, redacting token-shaped runs. The loader refuses a value of `models` that
+  is not a list, and an entry that is not one model's name, as a missing comma makes, or that
+  names a model again, withholding token-shaped runs from refusal text. Removing a model from
+  `models` leaves it listed while a role of `roles` still names it. Once the effective list
+  no longer includes it, the next boot stops tasks with remaining plan-role steps on that model
+  where a stop can stand. A root awaiting a person before its first step, a parent awaiting
+  children, or an issue outside the workflow stops when it moves onto such a step instead.
+  A `task-stopped` notice gives the reason.
+
+  A merge forward asks the agent of the task's step of the type implementation, whatever its role
+  is called. While the task stands at that step itself, a step of a role of the plan that runs as
+  `step` included, the merge forward is told as it is in implementing: that agent is asked alone,
+  its ask says its own assignment and its completion stand, the architect gets no `checks-red`
+  notice, the move on out of that step asks again with the hold and the notice, and a move back
+  into it drops the ask. The merge that agent pushes sends it no message that it landed.
+
+  One migration adds the table of the roles a plan defines and `phases.reviewed_heads`, the
+  per-agent review heads at each place. Another marks each ask to merge forward that an earlier
+  release recorded in implementing as made at that step. A rollback runs the way back of each,
+  dropping the review-history column before the earlier release runs, and removes `models`
+  from `legion.yaml` first, since an earlier daemon refuses the key. Roll-forward retains the
+  current owner's legacy reviewed head but cannot recover displaced agents' heads.
+time: 2026-11-23T04:19:36Z
+custom:
+    Issue: pr5160

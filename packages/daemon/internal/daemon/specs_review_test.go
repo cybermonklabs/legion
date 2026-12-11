@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -48,7 +49,9 @@ func TestAHostReviewerWorksInACloneOfItsOwnWithItsOwnGit(t *testing.T) {
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: "release/v7.1"}, nil
 		},
-		identity:       func(context.Context, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error) { return bot, nil },
+		identity: func(context.Context, appauth.AppRole, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error) {
+			return bot, nil
+		},
 		hostWorkspaces: true,
 		ensureWorkspace: func(_ context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error {
 			ensured = append(ensured, "workspace "+issue+" "+repo.String()+"@"+defaultBranch)

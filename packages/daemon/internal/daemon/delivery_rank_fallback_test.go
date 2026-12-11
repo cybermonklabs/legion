@@ -94,7 +94,7 @@ func rankLineWaiting(t *testing.T, w *workflowRuntime) []string {
 		if err != nil {
 			return nil, err
 		}
-		judged, err := blockers.JudgeAdmission(ctx, tx, records, rankLineProject, nil, slots, 1, time.Now())
+		judged, err := blockers.JudgeAdmission(ctx, tx, records, rankLineProject, nil, record.FirstSteps{}, slots, 1, time.Now())
 		return judged.Block.Waiting, err
 	})
 	if err != nil {

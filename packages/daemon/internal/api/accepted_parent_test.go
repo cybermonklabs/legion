@@ -18,12 +18,10 @@ import (
 )
 
 // acceptPhase moves the root of the status harness's tree into at, the phase that makes it an
-// ancestor the daemon has already accepted.
+// ancestor the daemon has already accepted (setIssue, through recordtest.SeedAt).
 func acceptPhase(t *testing.T, h *harness, key string, at phase.Phase) {
 	t.Helper()
-	if _, err := h.store.Pool().Exec(context.Background(), "update issues set phase = $2 where key = $1", key, string(at)); err != nil {
-		t.Fatalf("move %s into %s: %v", key, at, err)
-	}
+	setIssue(t, h, key, func(issue *record.Issue) { issue.Phase = at })
 }
 
 // holdFrom stands key at phase.Held, held from at: where a root whose worker died stands. The
@@ -31,10 +29,7 @@ func acceptPhase(t *testing.T, h *harness, key string, at phase.Phase) {
 // merging is accepted still (record.Accepted).
 func holdFrom(t *testing.T, h *harness, key string, at phase.Phase) {
 	t.Helper()
-	if _, err := h.store.Pool().Exec(context.Background(), "update issues set phase = $2, held_from = $3 where key = $1",
-		key, string(phase.Held), string(at)); err != nil {
-		t.Fatalf("hold %s from %s: %v", key, at, err)
-	}
+	setIssue(t, h, key, func(issue *record.Issue) { issue.Phase, issue.Hold = phase.Held, &record.Hold{From: at} })
 }
 
 // ownersBacklog is the owning architect's own write of backlog on key in Dispatch, as the event

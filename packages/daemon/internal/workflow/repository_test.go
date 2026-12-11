@@ -44,10 +44,11 @@ var testRepositories = fixedRepositories{
 	leftOut: map[string]string{"acme/gadgets": "the review App is not installed on acme/gadgets"},
 }
 
-// openTree seeds a running root with an open gate, under which a todo child is recorded.
+// openTree seeds a running root with an open gate, under which a todo child is recorded: in
+// planning (seedAt).
 func openTree(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
 	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 1, ApprovedVersion: new(1)})
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 }
@@ -133,8 +134,8 @@ func TestARecordedIssuesRepositoryFollowsDispatchToARepositoryLegionServes(t *te
 	pool := migratedPool(t)
 	openTree(t, pool)
 	parent := "LEGION-208"
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-		Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "V", LastDispatchSeq: 2})
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+		Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "V", LastDispatchSeq: 2}, phase.Done)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	apply("child-back-to-todo-elsewhere", readAt(childTodo(3, "acme/widgets"), "acme/widgets", "trunk"))
 	edited := childTodo(4, "acme/widgets")
@@ -178,8 +179,8 @@ func TestARecordedIssueSaysNothingWhenItsResolutionIsItsRenamePartner(t *testing
 			pool := migratedPool(t)
 			openTree(t, pool)
 			parent := "LEGION-208"
-			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-				Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2})
+			seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+				Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2}, phase.Implementing)
 			apply := applyFacts(t, pool, renamedEngine(tc.renames))
 			repointed := childTodo(3, "cybermonklabs/legion")
 			repointed.Status, repointed.Title, repointed.RepositoryRefusal = "in_progress", "child", tc.refusal
@@ -225,8 +226,8 @@ func TestARecordedIssueResolvedToNoRepositoryIsToldAndLeavesNoChangeWaiting(t *t
 	pool := migratedPool(t)
 	openTree(t, pool)
 	parent := "LEGION-208"
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2})
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2}, phase.Implementing)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	leftOut := childTodo(3, "acme/gadgets")
 	leftOut.Status, leftOut.RepositoryRefusal, leftOut.RepositoryRefusalKind = "in_progress", "the review App is not installed on acme/gadgets", intake.RefusedByGitHub
@@ -264,8 +265,8 @@ func TestACorrectionLeavesARecordWithNoRepositoryToTheBackfill(t *testing.T) {
 	pool := migratedPool(t)
 	openTree(t, pool)
 	parent := "LEGION-208"
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2})
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2}, phase.Implementing)
 	// The record store refuses to write a record with no repository, so the row is made the way
 	// the migration that added the columns left every earlier row: empty.
 	if _, err := pool.Exec(t.Context(), "update issues set repo = '', default_branch = '', github_repo = '' where key = 'LEGION-209'"); err != nil {
@@ -327,8 +328,8 @@ func TestARecordedIssueWhoseChangeWaitsIsToldWhatAPersonCanDo(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			openTree(t, pool)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: new("LEGION-208"),
-				Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2})
+			seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: new("LEGION-208"),
+				Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2}, phase.Implementing)
 			changed := childTodo(3, tc.resolved)
 			changed.Status, changed.RepositoryRefusal, changed.RepositoryRefusalKind = "in_progress", tc.refusal, tc.kind
 			applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("changed", changed)
@@ -354,8 +355,8 @@ func TestARepositoryNoteTheRenamePassRewroteIsNotSaidAgain(t *testing.T) {
 	pool := migratedPool(t)
 	openTree(t, pool)
 	parent := "LEGION-208"
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2})
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2}, phase.Implementing)
 	apply := applyFacts(t, pool, renamedEngine(renamedLegion))
 	moved := func(seq int64) intake.DispatchIssue {
 		event := childTodo(seq, "sjawhar/legion")
@@ -403,8 +404,8 @@ func TestAnEventNamingTheOldNameAfterTheRenamePassCorrectsNothing(t *testing.T) 
 			pool := migratedPool(t)
 			openTree(t, pool)
 			parent := "LEGION-208"
-			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-				Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2})
+			seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+				Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2}, phase.Implementing)
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				_, err := record.RenameIssueRepository(context.Background(), tx, "LEGION-209", "sjawhar/legion", "cybermonklabs/legion")
 				return err
@@ -444,8 +445,8 @@ func TestARetainedEventIsAppliedWithTheRecordsRepositoryAndNeverRecordsAnUnreadO
 	pool := migratedPool(t)
 	openTree(t, pool)
 	parent := "LEGION-208"
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-		Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "V", LastDispatchSeq: 2})
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+		Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "V", LastDispatchSeq: 2}, phase.Done)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	retained := childTodo(3, "")
 	retained.ResolvedRepoMissing = true

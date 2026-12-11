@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -39,15 +40,21 @@ func engineAt(now time.Time) *Engine {
 // owner-step reached no turn of.
 func seedIdleOwner(t *testing.T, pool *pgxpool.Pool, key, tree string, reminder time.Time) {
 	t.Helper()
+	seedIdleOwnerAt(t, pool, key, tree, 1, reminder)
+}
+
+// seedIdleOwnerAt is seedIdleOwner at the launch generation.
+func seedIdleOwnerAt(t *testing.T, pool *pgxpool.Pool, key, tree string, generation uint64, reminder time.Time) {
+	t.Helper()
 	var next *time.Time
 	if !reminder.IsZero() {
 		next = &reminder
 	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, step_at, activity_next_reminder_at, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $3, 'architect', 1, 'ses', '/sessions/ses.jsonl', 'idle', $4, $5, 0, 0, 0, 0)`,
-		treeRoleToken(t, key, claim.RoleArchitect), tree, key, owedIdleSince(), next); err != nil {
-		t.Fatalf("seed the idle owner of %s: %v", key, err)
+		values ($1, 'legion', $2, $3, 'architect', $6, 'ses', '/sessions/ses.jsonl', 'idle', $4, $5, 0, 0, 0, 0)`,
+		treeRoleToken(t, key, claim.RoleArchitect), tree, key, owedIdleSince(), next, int64(generation)); err != nil {
+		t.Fatalf("seed the idle owner of %s at launch %d: %v", key, generation, err)
 	}
 }
 
@@ -84,6 +91,7 @@ func ownerSteps(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
 func acceptingRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Reviewing)
+	seedAt(t, pool, root, phase.Reviewing)
 	move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	if told := ownerSteps(t, pool, root.Key); len(told) != 1 {
 		t.Fatalf("the move into accepting told %+v, want one owner-step", told)
@@ -102,6 +110,7 @@ func TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Reviewing)
+	seedAt(t, pool, root, phase.Reviewing)
 	move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 
 	told := ownerSteps(t, pool, root.Key)
@@ -200,7 +209,14 @@ type finishingStore struct {
 
 func (s finishingStore) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step record.NoticeStep) (bool, error) {
 	if err := store.Transact(ctx, s.pool, func(ctx context.Context, finish pgx.Tx) error {
-		return s.Store.MarkOwnerStepEnded(ctx, finish, issue, step, s.end)
+		run, ran, err := s.Store.RunOfNotice(ctx, finish, issue, step)
+		if err != nil {
+			return err
+		}
+		if !ran {
+			return fmt.Errorf("finish the owner-step of %s %+v: no stored run", issue, step)
+		}
+		return s.Store.MarkOwnerStepEnded(ctx, finish, run.Ref, s.end)
 	}); err != nil {
 		return false, err
 	}
@@ -254,6 +270,7 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			root := stepRoot(t, pool, phase.Reviewing)
+			seedAt(t, pool, root, phase.Reviewing)
 			move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 			if !tc.queued {
 				dropNotices(t, pool, root.Key)
@@ -379,12 +396,21 @@ func failOwner(t *testing.T, pool *pgxpool.Pool, engine *Engine, n int) (starts 
 	return starts, died
 }
 
-// failedOwnerChild is LEGION-209 standing at its acceptance under LEGION-208, its own architect's
-// claim failed with session: "" for a claim whose session no store holds.
-func failedOwnerChild(t *testing.T, pool *pgxpool.Pool, session string) {
+// failedOwnerChild is LEGION-209 at generation 3 standing at its acceptance under LEGION-208
+// (seedAt), its own architect's claim failed with session: "" for a claim whose session no store
+// holds. The child walks the plan acceptingChildPlan writes where planned, which needs the child's
+// record first, and today's plan otherwise.
+func failedOwnerChild(t *testing.T, pool *pgxpool.Pool, session string, planned bool) {
 	t.Helper()
-	stepRoot(t, pool, phase.Implementing)
-	stepChild(t, pool, "LEGION-209", phase.Accepting, nil)
+	seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
+	parent := "LEGION-208"
+	child := record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: parent, Project: "LEGION",
+		Title: "LEGION-209", Parent: &parent, Phase: phase.Accepting, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
+	if planned {
+		seedIssue(t, pool, child)
+		acceptingChildPlan(t, pool)
+	}
+	seedAt(t, pool, child, phase.Accepting)
 	seedChildPR(t, pool, record.PullRequestOpen)
 	seedArchitectClaimIn(t, pool, "LEGION-208", "LEGION-209", 1, supervise.StateFailed, "")
 	execSQL(t, pool, `update claims set session = $1 where issue = 'LEGION-209' and role = 'architect'`, session)
@@ -409,7 +435,7 @@ func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			failedOwnerChild(t, pool, tc.session)
+			failedOwnerChild(t, pool, tc.session, false)
 			engine := stepEngine(nil)
 			for n := 1; n <= 4; n++ {
 				starts, died := failOwner(t, pool, engine, n)
@@ -488,17 +514,20 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 // task is held task-stopped, and the next failure of the owner's claim queues no start and no
 // worker-died. For a child whose experiment's group runs the project's default steps, stop_task
 // answers PLAN_NOT_TAKEN; the child's move to backlog, on a person's word, takes it out of the
-// workflow, and the next failure queues no start.
+// workflow, and the next failure queues no start. A child stopped at admitted stands at no step of
+// its owner's, since its own architect works admitted as itself and no step stands there: a
+// failure of its claim starts nothing and tells the architect above that the next phase start
+// starts it again, as at any place the owner does not work.
 //
-// The control: a restart that does not read a stopped task or a child out of the workflow starts
-// the owner again after the stop.
+// The controls: a restart that does not read a stopped task or a child out of the workflow starts
+// the owner again after the stop; and a restart that reads a stop at admitted as one at the
+// owner's step tells the architect above nothing of the failure at admitted.
 func TestTheArchitectAboveStopsAnOwnerThatFailsAtEachStart(t *testing.T) {
 	t.Parallel()
 	t.Run("the stop of the child's task", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		failedOwnerChild(t, pool, "ses")
-		acceptingChildPlan(t, pool)
+		failedOwnerChild(t, pool, "ses", true)
 		engine := stepEngine(nil)
 		for n := 1; n <= 4; n++ {
 			failOwner(t, pool, engine, n)
@@ -519,8 +548,7 @@ func TestTheArchitectAboveStopsAnOwnerThatFailsAtEachStart(t *testing.T) {
 	t.Run("the backlog write where the group runs the default steps", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		failedOwnerChild(t, pool, "ses")
-		acceptingChildPlan(t, pool)
+		failedOwnerChild(t, pool, "ses", true)
 		drawnInto(t, pool, "LEGION-209", "planning", "b", "default")
 		engine := stepEngine(nil)
 		for n := 1; n <= 4; n++ {
@@ -535,6 +563,28 @@ func TestTheArchitectAboveStopsAnOwnerThatFailsAtEachStart(t *testing.T) {
 		seedIssue(t, pool, child)
 		if starts, _ := failOwner(t, pool, engine, 5); len(starts) != 0 {
 			t.Fatalf("the failure after the backlog write queued the starts %+v, want none", starts)
+		}
+	})
+
+	t.Run("a stop at admitted, which the child's own architect works as itself", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		stepRoot(t, pool, phase.Implementing)
+		child := stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
+		seedArchitectClaimIn(t, pool, "LEGION-208", "LEGION-209", 1, supervise.StateFailed, "")
+		seedStepsPlan(t, pool, child.Key, child.Generation, "implementer", "tester")
+		engine := stepEngine(nil)
+		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, child, "a")); result.Refusal != nil {
+			t.Fatalf("the architect above's stop of task a at admitted = %+v, want it taken", result.Refusal)
+		}
+		if held := storedIssue(t, pool, "LEGION-209"); held.Hold == nil || held.Hold.Reason != record.HoldTaskStopped || held.Hold.From != phase.Admitted {
+			t.Fatalf("LEGION-209 after the stop = %+v, want it held task-stopped from admitted", held.Hold)
+		}
+		execSQL(t, pool, `delete from outbox where issue = 'LEGION-209'`)
+		starts, died := failOwner(t, pool, engine, 1)
+		want := "LEGION-209's own architect failed; its notices come to you until it runs again, and the daemon starts it again at LEGION-209's next phase start"
+		if len(starts) != 0 || len(died) != 1 || died[0].Reason != want {
+			t.Fatalf("the failure at the stop at admitted queued the starts %+v and the worker-dieds %+v, want no start and one worker-died %q", starts, died, want)
 		}
 	})
 }

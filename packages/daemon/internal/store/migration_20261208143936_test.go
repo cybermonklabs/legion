@@ -2,11 +2,16 @@ package store
 
 import (
 	"context"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // stepCommitsVersion is the version of the migration this file tests, so the test can migrate
@@ -22,11 +27,26 @@ const stepCommitsRelease = "the release that names the commits of each step's ru
 // and EndCommit).
 var stepCommitsAddedFields = []string{"StartCommit", "EndCommit"}
 
-// 20261208143936 adds step_starts.start_commit and step_starts.end_commit, the commits the latest
-// start of a place named and the end of its run named (record.StepStart.StartCommit and
-// EndCommit), each the empty string for none. A start the release before left reads with no
-// commit, and so does every row that release inserts after the upgrade, since it names no such
-// column.
+// storedCommits is the start and the end commit of LEGION-208's latest run of place as the record
+// reads them (record.Run.StartCommit and EndCommit).
+func storedCommits(t *testing.T, store *Store, place record.StepPlace) (string, string) {
+	t.Helper()
+	var run record.Run
+	if err := Transact(context.Background(), store.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		run, _, err = record.NewStore().LatestRun(ctx, tx, "LEGION-208", place)
+		return err
+	}); err != nil {
+		t.Fatalf("read the latest run of LEGION-208: %v", err)
+	}
+	return run.StartCommit, run.EndCommit
+}
+
+// 20261208143936 adds step_starts.start_commit and step_starts.end_commit, the commits a run's
+// start named and its end named (record.Run.StartCommit and EndCommit), each the empty string for
+// none. On a fresh database it applies after 20261207052831_step_runs, whose stamp is lower, so the
+// rows it finds are runs: a run a release before it wrote reads with no commit, and so does every
+// row such a release inserts after the upgrade, since it names no such column.
 //
 // The way back, the last paragraph of the migration's header (migrations.WayBack), takes the keys
 // startCommit and endCommit, which the release before decodes strictly and knows nothing of, off
@@ -61,8 +81,8 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 	testing3 := record.StepPlace{Task: "default", Kind: "step", Place: 3}
 	// The release before's start names each column it writes, and none of the new ones is among
 	// them.
-	exec(`insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
-		values ('LEGION-208', 'default', 'step', 3, 1, $1, $2, 'open', $3)`, tester, started,
+	exec(`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
+		values ('LEGION-208', 1, 'default', 'step', 3, 1, $1, $2, 'open', $3, 0, 'legion/LEGION-208', 'tester')`, tester, started,
 		`{"id":"`+recordID+`","task":"default","step":3,"kind":"step","role":"tester","type":"testing","agent":"`+tester+`","generation":1}`)
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the commits of each step's run: %v", err)
@@ -72,8 +92,11 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 			t.Fatalf("step_starts.%s after the migration is %q, want %q", column, got, want)
 		}
 	}
-	if got, want := storedStepStart(t, store, testing3), (record.StepStart{Starts: 1, Agent: tester, StartedAt: started, Run: record.RunOpen}); got != want {
-		t.Fatalf("the start of the release before reads as %+v, want %+v, which names no commit", got, want)
+	if got, want := storedStart(t, store, testing3), startWords(1, tester, started, record.RunOpen, false); got != want {
+		t.Fatalf("the start of the release before reads as %s, want %s", got, want)
+	}
+	if start, end := storedCommits(t, store, testing3); start != "" || end != "" {
+		t.Fatalf("the start of the release before names the commits %q and %q, want none", start, end)
 	}
 
 	// The start and the end of the tester's run as this release writes them: the start keeps its
@@ -136,7 +159,146 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
 		t.Fatalf("the roll forward applied %d migrations, %v; want the one the way back re-armed", applied, err)
 	}
-	if got, want := storedStepStart(t, store, testing3), (record.StepStart{Starts: 1, Agent: tester, StartedAt: started, Run: record.RunEnded}); got != want {
-		t.Fatalf("after the roll forward the start reads as %+v, want %+v, which names no commit", got, want)
+	if got, want := storedStart(t, store, testing3), startWords(1, tester, started, record.RunEnded, false); got != want {
+		t.Fatalf("after the roll forward the start reads as %s, want %s", got, want)
+	}
+	if start, end := storedCommits(t, store, testing3); start != "" || end != "" {
+		t.Fatalf("after the roll forward the start names the commits %q and %q, want none", start, end)
+	}
+}
+
+// A database main migrated recorded 20261208143936_step_commits, and every other migration of
+// main's, before 20261207052831_step_runs reached it, so the daemon that merges the two applies the
+// step runs, out of the order of their stamps, over rows that hold their commits, and then
+// 20261210084214_legacy_reviewer_runs, which reads the rows the step runs make and was never on main
+// (notOnMain). The step runs change step_starts in place (they rename agent to claim, add each run's
+// columns and key a row by its run), so each run they find keeps the commits its start and its end
+// named, and the record reads them (record.Run.StartCommit and EndCommit). A rollback to main runs
+// the way back of each migration main does not hold, newest first: the legacy reviewer runs', which
+// deletes its version row alone, then the step runs'. The step-run way back folds step_starts back
+// to one row for each place, the latest run of each, and touches neither commit column, so each row
+// keeps its commits there, and the two run again with no error; the roll forward applies the two
+// again, and each run reads its commits once more. A rollback past the step commits runs the legacy
+// reviewer runs' way back and then the step-commits way back first, each the way back of a
+// migration with a higher version than the step runs' (docs/rollbacks/20261207052831_step_runs.md),
+// the second of which drops the commits, then the step-run way back, and the roll forward of the
+// three applies them in the order of their stamps, as a fresh database applies them, over the rows
+// left, which read with no commit and keep their claims.
+//
+// The faults it catches are a step-run migration or way back that names a commit column, which a
+// database of one order lacks when it runs, and one that drops or rewrites a row's commits as it
+// keys the rows by their runs or folds them back.
+func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
+	if len(mains) != len(all)-2 {
+		t.Fatalf("the embedded migrations hold no %d or no %d", stepRunsVersion, legacyReviewerRunsVersion)
+	}
+	store := emptyStore(t)
+	if _, err := store.migrate(ctx, mains); err != nil {
+		t.Fatalf("migrate as main did, every migration but %d and %d: %v", stepRunsVersion, legacyReviewerRunsVersion, err)
+	}
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := store.Pool().Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	const (
+		tester      = "legion-legion-legion-208-tester"
+		reviewer    = "legion-legion-legion-208-reviewer"
+		testStart   = "1111111111111111111111111111111111111111"
+		testEnd     = "2222222222222222222222222222222222222222"
+		reviewStart = "3333333333333333333333333333333333333333"
+	)
+	started := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)
+	testing3 := record.StepPlace{Task: "default", Kind: "step", Place: 3}
+	reviewing4 := record.StepPlace{Task: "default", Kind: "step", Place: 4}
+	// LEGION-208 reviews as main's release left it, with no plan rows: its tester's run ended,
+	// naming the commits its start and its end named, its reviewer's run open, naming its start's
+	// commit alone, and the issue's own pull request on its branch.
+	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+		('LEGION-208', 'LEGION-208', 'LEGION', 'reviewing', 'reviewing', 1, 'in_progress', 'A', 1)`)
+	exec(`insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record, start_commit, end_commit)
+		select 'LEGION-208', 'default', 'step', place, 1, agent, $1, run,
+			jsonb_build_object('id', md5('LEGION-208' || place)::uuid, 'task', 'default', 'kind', 'step', 'step', place, 'agent', agent,
+				'generation', 1, 'startCommit', start_commit),
+			start_commit, end_commit
+		from (values (3, $2::text, 'ended', $4::text, $5::text), (4, $3::text, 'open', $6::text, '')) s (place, agent, run, start_commit, end_commit)`,
+		started, tester, reviewer, testStart, testEnd, reviewStart)
+	exec(`insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled, fix_attempts, blocked_attempts,
+		check_runs, generation, snapshot, head_counted, planned_red, review_seen, state, checked_head, required_workflows,
+		required_workflows_head, mergeability, merge_state, base)
+		values ('LEGION-208', 'sjawhar/legion', 41, 'legion/LEGION-208', 'h4', now(), '[]', '[]', 0, 0, '[]',
+		1, '', '', false, 0, 'open', '', '[]', '', 'MERGEABLE', 'clean', 'main')`)
+
+	if applied, err := store.migrate(ctx, all); err != nil || applied != 2 {
+		t.Fatalf("the upgrade of main's database applied %d migrations, %v; want the step runs and the legacy reviewer runs", applied, err)
+	}
+	const runs = `select concat_ws(' ', place, starts, generation, claim, run, quote_literal(start_commit), quote_literal(end_commit),
+		coalesce(pr_repo, '-'), coalesce(pr_number::text, '-')) from step_starts where issue = 'LEGION-208' order by place, starts`
+	upgraded := []string{
+		"3 1 1 " + tester + " ended '" + testStart + "' '" + testEnd + "' sjawhar/legion 41",
+		"4 1 1 " + reviewer + " open '" + reviewStart + "' '' sjawhar/legion 41",
+	}
+	if got := rowsAsText(t, store, runs); !reflect.DeepEqual(got, upgraded) {
+		t.Fatalf("the runs after the upgrade = %q, want %q: each run keeps its commits", got, upgraded)
+	}
+	readsCommits := func(when string, place record.StepPlace, start, end string) {
+		t.Helper()
+		if gotStart, gotEnd := storedCommits(t, store, place); gotStart != start || gotEnd != end {
+			t.Fatalf("%s, the run of %+v names the commits %q and %q, want %q and %q", when, place, gotStart, gotEnd, start, end)
+		}
+	}
+	readsCommits("after the upgrade", testing3, testStart, testEnd)
+	readsCommits("after the upgrade", reviewing4, reviewStart, "")
+
+	const folded = `select concat_ws(' ', place, starts, agent, run, quote_literal(start_commit), quote_literal(end_commit))
+		from step_starts where issue = 'LEGION-208' order by place`
+	foldedRows := []string{
+		"3 1 " + tester + " ended '" + testStart + "' '" + testEnd + "'",
+		"4 1 " + reviewer + " open '" + reviewStart + "' ''",
+	}
+	for run := 1; run <= 2; run++ {
+		execAll(t, store, wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease))
+		if got := rowsAsText(t, store, folded); !reflect.DeepEqual(got, foldedRows) {
+			t.Fatalf("the rows after step-run way back run %d = %q, want %q: each row keeps its commits", run, got, foldedRows)
+		}
+		if got := timesRecorded(t, store, stepRunsVersion); got != 0 {
+			t.Fatalf("the version rows of the step runs after way back run %d = %d, want none", run, got)
+		}
+	}
+	if applied, err := store.migrate(ctx, all); err != nil || applied != 2 {
+		t.Fatalf("the roll forward applied %d migrations, %v; want the step runs and the legacy reviewer runs", applied, err)
+	}
+	if got := rowsAsText(t, store, runs); !reflect.DeepEqual(got, upgraded) {
+		t.Fatalf("the runs after the roll forward = %q, want %q", got, upgraded)
+	}
+	readsCommits("after the roll forward", testing3, testStart, testEnd)
+	readsCommits("after the roll forward", reviewing4, reviewStart, "")
+
+	execAll(t, store, wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
+	execAll(t, store, wayBackOf(t, stepCommitsVersion, stepCommitsRelease))
+	execAll(t, store, wayBackOf(t, stepRunsVersion, stepRunsRelease))
+	for _, column := range []string{"start_commit", "end_commit"} {
+		if shape := columnShape(t, store, "step_starts", column); shape != "" {
+			t.Fatalf("step_starts.%s after the three ways back is %q, want it dropped", column, shape)
+		}
+	}
+	if applied, err := store.migrate(ctx, all); err != nil || applied != 3 {
+		t.Fatalf("the roll forward of the three applied %d migrations, %v; want the step runs, the step commits and the legacy reviewer runs", applied, err)
+	}
+	readsCommits("after the roll forward of the three", testing3, "", "")
+	readsCommits("after the roll forward of the three", reviewing4, "", "")
+	if got, want := storedStart(t, store, testing3), startWords(1, tester, started, record.RunEnded, false); got != want {
+		t.Fatalf("after the roll forward of the three the tester's run reads as %s, want %s", got, want)
+	}
+	if got, want := storedStart(t, store, reviewing4), startWords(1, reviewer, started, record.RunOpen, false); got != want {
+		t.Fatalf("after the roll forward of the three the reviewer's run reads as %s, want %s", got, want)
 	}
 }

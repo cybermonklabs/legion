@@ -1,12 +1,14 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -17,14 +19,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The whole daemon draws the group of each new issue of a project that declares an experiment
 // whose arms set `plan`, and the group sets how the issue is done: an issue of the arm `owner`
-// takes its owner's plan as an issue of no experiment does, and one of the arm `default` runs the
-// project's default steps, its owner's register_plan answered PLAN_NOT_TAKEN. The rig is the
+// takes its owner's plan as an issue of no experiment does, one of the arm `default` runs the
+// project's default steps, its owner's register_plan answered PLAN_NOT_TAKEN, and one of the arm
+// `owner-alone` runs the one step its owner does itself (plan.OwnerAloneSteps). The rig is the
 // person's handover proof's (personHandoverRig): the real Dispatch server with its events on a
 // real NATS, a real Postgres, and the daemon in process on the fake runtime, which its admission
 // cap of ten lets take every issue at once. The daemon draws `random` from seeded(11), so the
@@ -48,9 +53,12 @@ import (
 //   - default: mode on at the arm b, so ten rows b/default; both sends of each owner's plan are
 //     answered 409 PLAN_NOT_TAKEN, since the workflow judges every give of a plan whatever its
 //     id's mark (intake's factApplies), and each issue runs the default steps from planning;
-//   - shares: mode random, a and b of weight 1 each, so the ten recorded arms, in the order of
-//     creation, are the ten arms experiment.Draw gives over a fresh seeded(11), both arms are
-//     drawn, and each issue runs as its own arm says; its control swaps one issue's recorded
+//   - owner-alone: mode on at the arm c, so ten rows c/owner-alone; each issue's owner is given its
+//     group's one step at implementing, reports it with complete_step, and is given its retro
+//     beside the merge;
+//   - shares: mode random, a, b and c of weights 2, 1 and 1, so the ten recorded arms, in the order
+//     of creation, are the ten arms experiment.Draw gives over a fresh seeded(11), all three arms
+//     are drawn, and each issue runs as its own arm says; its control swaps one issue's recorded
 //     group, and the check must then fail;
 //   - children: the settings of shares, one root handed to Legion and ten children put to todo
 //     under it one at a time: admission draws the root and the workflow draws each child it
@@ -61,7 +69,7 @@ import (
 func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Parallel()
 	t.Run("owner", func(t *testing.T) {
-		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "a")})
+		_, issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "a")})
 		for _, issue := range issues {
 			if !issue.drawn || issue.variant != "a" || issue.plan != string(config.PlanGroupOwner) {
 				t.Fatalf("%s holds the row %+v of the experiment planning; want the arm a, whose plan is owner", issue.key, issue)
@@ -73,7 +81,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	})
 
 	t.Run("default", func(t *testing.T) {
-		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "b")})
+		_, issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "b")})
 		for _, issue := range issues {
 			if !issue.drawn || issue.variant != "b" || issue.plan != string(config.PlanGroupDefault) {
 				t.Fatalf("%s holds the row %+v of the experiment planning; want the arm b, whose plan is default", issue.key, issue)
@@ -84,9 +92,33 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 		}
 	})
 
+	t.Run("owner-alone", func(t *testing.T) {
+		r, issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "c")})
+		for i, issue := range issues {
+			if !issue.drawn || issue.variant != "c" || issue.plan != string(config.PlanGroupOwnerAlone) {
+				t.Fatalf("%s recorded %+v, want c/owner-alone", issue.key, issue)
+			}
+			owner := r.architectToken(issue.key)
+			step := r.readOwnersWork(issue.key, ownerAloneStep)
+			if err := givenToTheOwner(issue.key, step, owner, phase.Implementing); err != nil {
+				t.Fatal(err)
+			}
+			r.ownerReports(issue.key, i+1, step.run.Entry.Entry)
+			if at := r.record(issue.key).Phase; at != phase.Merging {
+				t.Fatalf("%s after the owner reported stands in %s, want merging with its retro beside it", issue.key, at)
+			}
+			if err := givenToTheOwner(issue.key, r.readOwnersWork(issue.key, ownerAloneRetro), owner, phase.Retro); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := ranAsTheirGroups(issues); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	t.Run("shares", func(t *testing.T) {
 		declared := planningExperiment(config.ExperimentRandom, "")
-		issues := tenIssuesUnder(t, []config.Experiment{declared})
+		_, issues := tenIssuesUnder(t, []config.Experiment{declared})
 		if err := drawnAsTheSeed(issues, declared, 11); err != nil {
 			t.Fatal(err)
 		}
@@ -94,15 +126,15 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 		for _, issue := range issues {
 			arms[issue.variant]++
 		}
-		if arms["a"] == 0 || arms["b"] == 0 {
-			t.Fatalf("the seed drew the arms %v for the ten issues; want both arms drawn, so each group's run is read", arms)
+		if arms["a"] == 0 || arms["b"] == 0 || arms["c"] == 0 {
+			t.Fatalf("the seed drew %v, want all three groups represented", arms)
 		}
 		if err := ranAsTheirGroups(issues); err != nil {
 			t.Fatal(err)
 		}
-		// Control: the same runs, with one issue's recorded group swapped to the other arm's, must
+		// Control: the same runs, with one issue's recorded group swapped to another arm's, must
 		// fail the check, so the check reads each issue's run against its own group. The issue is
-		// the first after the first of the arm a, or else of the arm b.
+		// the first after the first of the arm a, or else of the arm b, or else of the arm c.
 		swapped := slices.Clone(issues)
 		k := swappable(swapped)
 		if k < 0 {
@@ -128,7 +160,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	})
 
 	t.Run("control-no-experiment", func(t *testing.T) {
-		issues := tenIssuesUnder(t, nil)
+		_, issues := tenIssuesUnder(t, nil)
 		err := drawnAsTheSeed(issues, planningExperiment(config.ExperimentRandom, ""), 11)
 		if err == nil {
 			t.Fatal("the comparison of the recorded arms with the seed's draws passed for a project that declares no experiment; want it to fail, since no issue holds a row of planning")
@@ -159,14 +191,16 @@ func seeded(seed uint64) func(uint64) (uint64, error) {
 	}
 }
 
-// planningExperiment is the experiment planning, drawn for each issue at mode: its arm a runs
-// each issue as its owner gives it (plan owner), and its arm b runs the project's default steps
-// (plan default), one weight each. onVariant is the arm mode on gives every issue.
+// planningExperiment is the experiment planning, drawn for each issue at mode: its arm a runs each
+// issue as its owner gives it (plan owner), its arm b runs the project's default steps (plan
+// default), and its arm c runs the one step its owner does itself (plan owner-alone), weighted 2, 1
+// and 1. onVariant is the arm mode on gives every issue.
 func planningExperiment(mode config.ExperimentMode, onVariant string) config.Experiment {
 	return config.Experiment{Name: "planning", Mode: mode, Unit: config.ExperimentIssue, OnVariant: onVariant,
 		Variants: []config.Variant{
-			{Name: "a", Weight: 1, Plan: config.PlanGroupOwner},
+			{Name: "a", Weight: 2, Plan: config.PlanGroupOwner},
 			{Name: "b", Weight: 1, Plan: config.PlanGroupDefault},
+			{Name: "c", Weight: 1, Plan: config.PlanGroupOwnerAlone},
 		}}
 }
 
@@ -204,6 +238,7 @@ type drawnIssue struct {
 	// the source of the plan that run walks (record.PlanSourceOwner or record.PlanSourceDefault).
 	firstStep phase.Phase
 	source    string
+	tasks     []string
 	// records is the variant each record of the issue's steps names in Dispatch, in the order the
 	// read lists them, as `<experiment>/<variant>`, or `none` for a record that names none.
 	records []string
@@ -228,7 +263,7 @@ type planAnswer struct {
 // tenIssuesUnder boots the daemon at a project that declares experiments, drawing `random` from
 // seeded(11), takes ten issues through to the first step of each run, and answers what each came
 // to, in the order of creation.
-func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue {
+func tenIssuesUnder(t *testing.T, experiments []config.Experiment) (*personHandoverRig, []drawnIssue) {
 	t.Helper()
 	r := newPersonHandoverRig(t, len(experimentTitles))
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: experiments}
@@ -253,7 +288,7 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 		r.readRecords(&issues[i])
 	}
 	t.Logf("the ten issues came to %+v", issues)
-	return issues
+	return r, issues
 }
 
 // childrenUnder boots the daemon at a project that declares declared, drawing `random` from
@@ -322,6 +357,30 @@ func (r *personHandoverRig) readDrawn(issue *drawnIssue) {
 		where issue = $1 and generation = (select generation from issues where key = $1)
 		order by version desc limit 1`, issue.key).Scan(&issue.source); err != nil {
 		r.t.Fatalf("read the source of the plan of %s: %v", issue.key, err)
+	}
+	issue.tasks = nil
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		recorded, err := record.NewStore().Issue(ctx, tx, issue.key)
+		if err != nil {
+			return err
+		}
+		stored, err := record.NewStore().Plan(ctx, tx, issue.key, recorded.Generation)
+		if err != nil {
+			return err
+		}
+		if stored == nil {
+			return fmt.Errorf("%s has no stored plan", issue.key)
+		}
+		for _, task := range stored.Tasks {
+			steps := make([]string, 0, len(stored.Steps[task.Task]))
+			for _, step := range stored.Steps[task.Task] {
+				steps = append(steps, (stepplan.Step{Role: step.Role, Key: step.AgentKey}).String())
+			}
+			issue.tasks = append(issue.tasks, task.Task+": "+strings.Join(steps, " "))
+		}
+		return nil
+	}); err != nil {
+		r.t.Fatal(err)
 	}
 }
 
@@ -407,14 +466,22 @@ func ranAsTheirGroups(issues []drawnIssue) error {
 	for _, issue := range issues {
 		wantStep, wantSource := phase.Implementing, record.PlanSourceOwner
 		want := planAnswer{status: http.StatusOK}
+		var wantTasks []string
 		if issue.plan == string(config.PlanGroupDefault) {
 			wantStep, wantSource = phase.Planning, record.PlanSourceDefault
+			refusal := intake.PlanNotTaken(issue.key, record.Assignment{Experiment: "planning", Variant: issue.variant, Plan: issue.plan})
+			want = planAnswer{status: refusal.Status, failure: api.Failure{Code: refusal.Code, Error: refusal.Message}}
+		} else if issue.plan == string(config.PlanGroupOwnerAlone) {
+			wantSource, wantTasks = record.PlanSourceDefault, ownerAloneTasks
 			refusal := intake.PlanNotTaken(issue.key, record.Assignment{Experiment: "planning", Variant: issue.variant, Plan: issue.plan})
 			want = planAnswer{status: refusal.Status, failure: api.Failure{Code: refusal.Code, Error: refusal.Message}}
 		}
 		if issue.firstStep != wantStep || issue.source != wantSource {
 			return fmt.Errorf("%s, of the group %q, started at %s on a plan of the source %s; want %s on a plan of the source %s",
 				issue.key, issue.plan, issue.firstStep, issue.source, wantStep, wantSource)
+		}
+		if wantTasks != nil && !slices.Equal(issue.tasks, wantTasks) {
+			return fmt.Errorf("%s tasks = %q, want %q", issue.key, issue.tasks, wantTasks)
 		}
 		if !slices.Equal(issue.answers, []planAnswer{want, want}) {
 			return fmt.Errorf("the two sends of the owner's plan of %s, of the group %q, were answered %+v; want %+v both times", issue.key, issue.plan, issue.answers, want)
@@ -428,9 +495,9 @@ func ranAsTheirGroups(issues []drawnIssue) error {
 }
 
 // swappable is the index of the first issue after the first whose group is owner, or else of the
-// first after the first whose group is default, or -1 where neither stands.
+// first after the first whose group is default, or else owner-alone, or -1 where none stands.
 func swappable(issues []drawnIssue) int {
-	for _, plan := range []config.PlanGroup{config.PlanGroupOwner, config.PlanGroupDefault} {
+	for _, plan := range []config.PlanGroup{config.PlanGroupOwner, config.PlanGroupDefault, config.PlanGroupOwnerAlone} {
 		for k := 1; k < len(issues); k++ {
 			if issues[k].plan == string(plan) {
 				return k
@@ -442,8 +509,11 @@ func swappable(issues []drawnIssue) int {
 
 // otherArm is the arm and the group of planning that issue was not drawn into.
 func otherArm(issue drawnIssue) (variant, plan string) {
-	if issue.plan == string(config.PlanGroupOwner) {
+	switch config.PlanGroup(issue.plan) {
+	case config.PlanGroupOwner:
 		return "b", string(config.PlanGroupDefault)
+	case config.PlanGroupDefault:
+		return "c", string(config.PlanGroupOwnerAlone)
 	}
 	return "a", string(config.PlanGroupOwner)
 }

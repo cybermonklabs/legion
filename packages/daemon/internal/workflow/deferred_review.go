@@ -13,12 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// technicalReviewReadOwed is the rule both the completion and the read scheduler use.
-func (e *Engine) technicalReviewReadOwed(issue record.Issue, reviewer record.PhaseRow, pr *record.PullRequest) bool {
-	if e.cfg.ReadMergeState == nil || issue.Phase != phase.Reviewing || !record.InWorkflow(issue) || !classify.ReviewedConflictingHead(&reviewer, pr) {
+// technicalReviewReadOwed is the rule both the completion and the read scheduler use, of issue
+// whose reviewer's step stands at at (the task's standing, TaskScope.at).
+func (e *Engine) technicalReviewReadOwed(issue record.Issue, at phase.Phase, reviewer record.PhaseRow, pr *record.PullRequest) bool {
+	if e.cfg.ReadMergeState == nil || at != phase.Reviewing || !record.InWorkflow(issue) || !classify.ReviewedConflictingHead(&reviewer, pr) {
 		return false
 	}
-	_, owed := record.OwedMergeForward(*pr, issue.Phase)
+	_, owed := record.OwedMergeForward(*pr, issue, at)
 	return !owed
 }
 
@@ -53,13 +54,14 @@ func (e *Engine) clearDeferredReview(ctx context.Context, tx pgx.Tx, row record.
 
 // finishDeferredReview consumes the wait in the transaction that sends its notice. An open
 // merge request takes the notice's place. A lingering tree leaves the notice pending. s is the
-// scope of the task whose round the wait is of, the one pr's facts are read on (pullRequestScope).
+// scope of the task whose round the wait is of, the one pr's facts are read on (pullRequestScope),
+// and the phase its reviewer's step stands at is that task's standing (TaskScope.at).
 func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, by string) error {
-	issue := s.issue
+	issue, at := s.issue, s.at()
 	if !record.InWorkflow(issue) {
 		return nil
 	}
-	if _, owed := record.OwedMergeForward(*pr, issue.Phase); owed {
+	if _, owed := record.OwedMergeForward(*pr, issue, at); owed {
 		return e.clearDeferredReview(ctx, tx, row)
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
@@ -72,14 +74,16 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err != nil {
 		return err
 	}
-	return e.tellStuckReview(ctx, tx, issue, e.reviewRound(issue, row, pulls), by)
+	return e.tellStuckReview(ctx, tx, issue, e.reviewRound(at, row, pulls), by)
 }
 
 // tellStuckReview tells the architect a stuck review round, in a notice whose summary is by and
-// whose topic is the topic of the claim of the worker on the reviewer's step (stepWorker).
-// With no reviewer claim, the notice has no topic.
+// whose topic is the topic of the claim of the worker on the reviewer's step, the claim of the
+// reviewer's open run (issueRoleWorker), which the architect asks the decision on. A reviewer whose
+// run has ended, as at a round its review event moved on, works no run, and its topic is its own
+// claim's. With no reviewer claim, an issue whose key names none, the notice has no topic.
 func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, issue record.Issue, r round, by string) error {
-	reviewer, err := e.stepWorker(ctx, tx, issue, claim.RoleReviewer, nil)
+	reviewer, err := issueRoleWorker(ctx, e.store, tx, issue, claim.RoleReviewer)
 	if err != nil {
 		return err
 	}

@@ -70,7 +70,7 @@ func newFreshSessionRig(t *testing.T) *freshSessionRig {
 	// The operator's claim route answers the claim's step record, which the supervisor reads from
 	// the store itself (supervisor.Step), so this rig's supervisor holds the test database's own.
 	sup.store = openOutboxStore(t, pool)
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	rig := &freshSessionRig{t: t, pool: pool, records: records, issue: issue, sup: sup, rt: rt, engine: engine}

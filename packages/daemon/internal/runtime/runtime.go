@@ -2,11 +2,14 @@
 // that actually runs it — a pane on the daemon's private tmux server today, a pod in a cluster
 // at Stage 4.
 //
-// The boundary carries process facts only: a runtime spawns, stops, and observes processes, and
-// says `Alive`, `Gone`, `NotRecordedProcess`, or `Uncertain` about them. What the agent inside
-// the process is doing — that it connected, acknowledged a prompt, started or ended a turn — is
-// the worker stream's to report, a peer source beside this one. Both reach the supervisor, which
-// is the only place the two kinds of fact meet.
+// The boundary carries process facts, and the gh credential of each slot: a runtime spawns, stops,
+// and observes processes, and says `Alive`, `Gone`, `NotRecordedProcess`, or `Uncertain` about
+// them, and it writes a slot's gh credential and says whether the slot holds it (SlotCredentials),
+// which the daemon asks of it for an act of an owner's: a step the owner does, of any role, its
+// retro, and a merge forward asked of it (ActsAs). What the agent inside the process is doing — that
+// it connected, acknowledged a prompt, started or ended a turn — is the worker stream's to report,
+// a peer source beside this one. Both reach the supervisor, which is the only place the two kinds
+// of fact meet.
 //
 // The connection contract (`Conn`, `Conns`) lives here rather than in the stream package so that
 // this package and its fake depend on methods rather than on the stream's structs; the stream's
@@ -270,9 +273,11 @@ var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a s
 // and a pod whose shim and launcher ignore a workspace read's merged heads where the
 // issue's record names one (DriftMergedHeads, which the daemon decides too: internal/daemon's
 // mergedHeadsDrift). The daemon opens an update round over a pod at once for such a kind, and for the
-// one kind a start waits on, a role the pod was built without whose start or claim waits for the
+// two kinds a start waits on: a role the pod was built without whose start or claim waits for the
 // pod, or the task-branch adoption it was built without, for which a start on a task's own branch
-// waits (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
+// waits (DriftRoles); and a slot of an owner whose launcher answers no credential check where an act
+// told to the owner waits for the pod (DriftCredentialCheck; internal/daemon's ownerCheckDrift)
+// (DriftKind.StartWaits). Those kinds drain, so their reasons carry no mark. A round
 // records its reasons as one string at its open (DriftReasons.String, RoundReasons,
 // supervise.Claim.UpdateReasons), with every marked reason
 // first, so the string opens on the mark exactly where one of its reasons does (Breaks). A round
@@ -542,11 +547,12 @@ func (l PodLack) Names(slot claim.Agent, role claim.Role) string {
 // claim's agent (claim.Token.Slot) and the role of its step. An empty slot, a token that names no
 // agent, asks the role alone. It is the one decision of what a pod lacks: the outbox's start waits
 // on it before it creates a claim, and the Sandbox runtime refuses a launch into a kept pod on it,
-// each naming what it answers.
+// each naming what it answers. Each asks it of the role JudgedRole answers, so a role the issue's
+// plan defines is judged by its slot.
 func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Role) PodLack {
 	l := PodLack{Role: lacks(role)}
-	if claim.Role(slot) != role {
-		l.Slot = slot != "" && lacks(claim.Role(slot))
+	if OtherSlot(slot, role) {
+		l.Slot = lacks(claim.Role(slot))
 	}
 	return l
 }
@@ -584,13 +590,38 @@ type IssuePodTaskBranches interface {
 }
 
 // IssuePodMergedHeads answers whether the issue's Sandbox holds a live pod whose shim and launcher
-// ignore the merged heads of a workspace read (WorkspaceWork.MergedHeads), since the pod records a
-// maker below the first contract whose shim and launcher leave them out, or records none, and that
-// pod's uid; the image the pod runs decides nothing. The daemon gives such a pod a reason of
-// DriftMergedHeads where the issue's record names a merged head. A runtime with no pods (tmux)
-// does not implement it.
+// ignore merged heads of a workspace read, and that pod's uid.
+// The daemon gives such a pod DriftMergedHeads when the issue's record names a merged head.
 type IssuePodMergedHeads interface {
 	PodLacksMergedHeads(issue string) (pod string, lacks bool)
+}
+
+// JudgedRole is the role a pod is judged by (PodLacks) for a launch in slot on a step of role.
+// A plan role uses only its effective slot, including its own name or a numbered own-role name:
+// it takes no deployment overlays keyed by the role. A legacy or injected alias also judges
+// only the slot it actually names. Other roles additionally need their role's pod resources.
+// The outbox, pod-update walk and Sandbox launch share this rule.
+func JudgedRole(planned bool, slot claim.Agent, role claim.Role) claim.Role {
+	if planned && OtherSlot(slot, role) {
+		return claim.Role(slot)
+	}
+	return role
+}
+
+// JudgedLack names a plan role's missing numbered or alias slot as the slot, not as the step's role.
+func JudgedLack(lack PodLack, judged, role claim.Role) PodLack {
+	if judged != role {
+		return PodLack{Slot: lack.Role}
+	}
+	return lack
+}
+
+// OtherSlot says whether a claim's slot has another name than its step's role, such as a
+// numbered own-role agent (`implementer-2`) or a legacy/injected cross-role alias.
+// New keyed steps on another role use that role's own claim.
+// A role-named claim or an absent slot returns false.
+func OtherSlot(slot claim.Agent, role claim.Role) bool {
+	return slot != "" && claim.Role(slot) != role
 }
 
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,
@@ -705,7 +736,7 @@ type IssueVolumeReader interface {
 // exception). The idle release and
 // the close of a left pod with a live claim make it before they take the pod, and take it only
 // when the read finds no work: nothing keeps a copy of work a taken pod's workspace held. The claim
-// is named by its token, since two claims of one issue can hold one role (record.WorkerClaim),
+// is named by its token, since two claims of one issue can hold one role (record.Run.Claim),
 // and its process must run in the issue's pod:
 // its shim reads the workspace with the jj it already works with. The reviewer's shim works in a
 // clone of its own, which holds none of that workspace's work, so a read through a reviewer's
@@ -1068,24 +1099,26 @@ func (k Known) Validate() error {
 // which each runtime sets itself): the claim's own issue when the project names its repository in
 // `commit_issue_trailer_repos` (which internal/daemon's specs reads); "" for a repository the
 // project does not name, for a launch with no repository, and for the controller, which works
-// neither. Backend is the harness the process runs (`worker_backends`,
-// Backends); "" is Oh My Pi (Of). ReviewHead is the commit a reviewer's launch is given to review,
-// the head of the issue's pull request the daemon records (internal/daemon's specs reads it): a
-// pod's reviewer is told it as workspace.ReviewHeadEnv, and its role-init refuses to start it
-// where its own clone cannot stand there (workspace.ProvisionReviewClone); "" for every other
-// role and for a reviewer whose issue the daemon records no head for. The tmux runtime ignores
-// it: the daemon makes a tmux reviewer's clone itself, at that head, before the launch. It is the
-// head of this launch alone: a reviewer whose record's head has moved since is started again, on
-// its session, by a launch that reads the head again (supervise's ReviewHeadMoved). Model is the
-// model the harness runs, the `model` the settings give a role of the deployment
-// (`roles.<name>.model`); "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and
-// no model named to Claude Code. MergedHeads are the final heads of the issue's merged pull
-// requests that the issue's record names at the launch (internal/daemon's specs reads them from
-// internal/store's MergedHeads): the read a launch makes before its own replacement of the issue's
-// pod sends them (internal/runtime/sandbox's launchTaken, PodWorkspaceReader), so the
-// workspace-taken notice names no merged head as work the replacement took; nil where the record
-// names none. The daemon reads them only for a runtime that makes that read (PodWorkspaceReader),
-// so under any other, tmux's among them, which replaces no pod, a launch carries none.
+// neither. Backend is the harness the process runs (`worker_backends`, or Oh My Pi for a role
+// the plan of Issue defines; Backends); "" is Oh My Pi (Of). ReviewHead is the commit a
+// reviewer's launch is given to review, the head of the issue's pull request the daemon records
+// (internal/daemon's specs reads it): a pod's reviewer is told it as workspace.ReviewHeadEnv, and
+// its role-init refuses to start it where its own clone cannot stand there
+// (workspace.ProvisionReviewClone); "" for every other role and for a reviewer whose issue the
+// daemon records no head for. The tmux runtime ignores it: the daemon makes a tmux reviewer's
+// clone itself, at that head, before the launch. It is the head of this launch alone: a reviewer
+// whose record's head has moved since is started again, on its session, by a launch that reads the
+// head again (supervise's ReviewHeadMoved). Model is the model the harness runs, the `model` the
+// settings give a role of the deployment (`roles.<name>.model`), or the `model` a role of the plan
+// of Issue names; "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and no model
+// named to Claude Code. PlanRole is whether Role is a role the plan in force of Issue defines,
+// which the plan's definition decides even where the deployment defines a role of that name: such
+// a launch takes none of the settings the deployment keys by the role's name, so a runtime names
+// none of the overlays `role_config_files` names for it.
+// MergedHeads are the final heads of the issue's merged pull requests at launch.
+// A runtime.PodWorkspaceReader receives them before replacing the issue pod, so its
+// workspace-taken notice does not count merged heads as work taken by the replacement.
+// Other runtimes carry none.
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -1110,6 +1143,7 @@ type SpawnSpec struct {
 	ReviewHead        string
 	Model             string
 	MergedHeads       []string
+	PlanRole          bool
 }
 
 // OhMyPiDefaultModel is `@default`, Oh My Pi's own name for its `default` model role: the model an
@@ -1134,6 +1168,17 @@ func (s SpawnSpec) OhMyPiModel() string {
 		return s.Model
 	}
 	return OhMyPiDefaultModel
+}
+
+// OwnConfigFiles is the overlays `role_config_files` names for the launch's role (byRole, a
+// runtime's copy of that setting): none for a role the plan in force of Issue defines (PlanRole),
+// which takes none of the settings the deployment keys by its name. Each runtime takes a launch's
+// own entries of PI_CONFIG_FILES from it.
+func (s SpawnSpec) OwnConfigFiles(byRole map[claim.Role][]string) []string {
+	if s.PlanRole {
+		return nil
+	}
+	return byRole[s.Role]
 }
 
 // Variant is one arm of one declared experiment a launch runs in (SpawnSpec.Variants): the

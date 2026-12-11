@@ -292,7 +292,9 @@ func TestNoReaderConfirmationPreservesPauseAndAllHeadsFences(t *testing.T) {
 			}
 		}
 		rig.tick()
+		rig.awaitPosted(claim.RoleImplementer)
 		rig.tick()
+		rig.awaitPosted(claim.RoleImplementer)
 		if got := reads(); got != 1 {
 			t.Fatalf("the held pod's disk was read %d times after two more sweeps, want once: the controller was told, and no timer reads it again", got)
 		}

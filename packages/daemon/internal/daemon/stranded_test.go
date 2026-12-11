@@ -63,8 +63,9 @@ func putPreviousRun(t *testing.T, cfg config.Config, run previousRun) {
 		for _, slot := range taken {
 			base = max(base, slot.Index+1)
 		}
+		// Each issue stands at its phase on the rows the daemon computes it from (seedIssueAt).
 		for _, issue := range run.issues {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
 			}
 		}

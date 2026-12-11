@@ -17,9 +17,10 @@ import (
 // The phases the daemon reports, written out here rather than taken from another package, so
 // this reading stands on the words and not on another reader's constants. `awaiting_children`
 // came after the words the rules below quote: dispatch://INFRA-3320 added it, "a parent that held
-// a phase start because a Dispatch child of it is still open", which stands "outside RoleFor,
-// since no role works it" (packages/daemon/internal/phase), and each rule that names it says what
-// of that source it follows.
+// a phase start because a Dispatch child of it is still open", which stood "outside RoleFor,
+// since no role works it" in the daemon of that time. The current daemon also names no role there:
+// record.Issue.RunWorkerAt finds no running step, and record.TodaysRole names none
+// (packages/daemon/internal/record). Each rule that names it says what of that source it follows.
 const (
 	phaseAdmitted         = "admitted"
 	phaseAwaitingPerson   = "awaiting_person"
@@ -76,9 +77,9 @@ const noRole = "no_role"
 // `testing`; reviewer, `reviewing`; merger, `merging` and `awaiting_merge`. Retro is on the
 // implementer's bar because the daemon gives retro to the implementer" (R6), and the seventh, "no
 // role: `awaiting_person`, `awaiting_children` and `held`" (legion-phase-time.md), the phases no
-// role works. `awaiting_children` is on it because RoleFor in packages/daemon/internal/phase gives
-// it no role (dispatch://INFRA-3320). Idle time by role reads the same bars for the six roles
-// (idleByRole).
+// role works. `awaiting_children` is on it because no role works it (dispatch://INFRA-3320): the
+// daemon's record.Issue.RunWorkerAt names no role at that phase (packages/daemon/internal/record).
+// Idle time by role reads the same bars for the six roles (idleByRole).
 var bars = []struct {
 	role   string
 	phases []string

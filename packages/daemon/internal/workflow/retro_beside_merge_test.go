@@ -162,12 +162,12 @@ func TestTheLastStepWithNoAcceptanceStartsTheMergerAndTheRetro(t *testing.T) {
 }
 
 // The retro beside the merge is run by the claim of the worker on the implementer's step
-// (retroAgent, record.StepWorkerAt), as the retro after a close is
-// (TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep), so the run's record names the claim
-// retroHoldsRole and stopIssueAfterRetro read of that role: here the implementer's phases row names
-// the planner's claim on its step, an agent that started as the planner, so the sign-off's retro
-// names that claim on its run's record and on its step start. The control is the implementer's row
-// on no step, whose own claim runs the retro.
+// (retroAgent, issueRoleLastWorker: the claim of its latest run, over by the sign-off), as the retro
+// after a close is (TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep), so the run's record names
+// the claim retroHoldsRole and stopIssueAfterRetro read of that role: here the runs of the
+// implementer's step ran under the planner's claim, an agent that started as the planner, so the
+// sign-off's retro names that claim on its run's record and on its step start. The control is the
+// implementer's own claim on those runs, which runs the retro.
 func TestARetroBesideTheMergeIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -186,10 +186,7 @@ func TestARetroBesideTheMergeIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 			agent := treeRoleToken(t, key, claim.RoleImplementer)
 			if tc.one {
 				agent = treeRoleToken(t, key, claim.RolePlanner)
-				if tag, err := r.pool.Exec(t.Context(), `update phases set claim = $1 where issue = $2 and role = 'implementer'`,
-					agent, key); err != nil || tag.RowsAffected() != 1 {
-					t.Fatalf("name the planner's claim on the implementer's step: %d rows, %v; want the implementer's one row", tag.RowsAffected(), err)
-				}
+				nameClaimOnRoleRuns(t, r.pool, key, claim.RoleImplementer, agent)
 			}
 			mark := lastOutboxID(t, r.pool)
 			if result := signsOff(t, r.pool, r.engine, key); result.Refusal != nil {
@@ -693,6 +690,110 @@ func TestTheRetroOfAMergeMadeBeforeTheSignOffNamesNoMerger(t *testing.T) {
 	}
 }
 
+// The owner's retro beside the merge is told again with the text its first telling gave it
+// (handRetroTask, record.RunEntry.Given): on `tester acceptance:owner`, whose retro is the owner's
+// (the task has no step of the type implementation), the pull request merged while the owner's
+// acceptance stood, so the sign-off starts no merger and tells the owner the retro of a merge made
+// before merging (retroMergedTask). Once that telling reached no turn, the periodic pass tells the
+// owner the same retro again, with the same text.
+//
+// The control: the telling again that composed the retro's text by whether the issue is in the
+// workflow (ownerRetroTask) told the owner the retro of a merge the merger makes, or of a closed
+// issue.
+func TestTheOwnersRetroIsToldAgainWithTheTextItWasFirstTold(t *testing.T) {
+	t.Parallel()
+	pool, engine := migratedPool(t), returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "tester", "acceptance:owner")
+	firstStep(t, pool, engine, root.Key)
+	mustTake(t, "tested", featureReport(t, pool, engine, "tested", root.Key, "a", claim.RoleTester, 1, "pass", stepHead))
+	issueStandsIn(t, pool, root.Key, phase.Accepting)
+	applyFacts(t, pool, engine)("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"})
+	issueStandsIn(t, pool, root.Key, phase.Accepting)
+	dropNotices(t, pool, root.Key)
+	if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
+		t.Fatalf("the owner's sign-off was refused: %+v", result.Refusal)
+	}
+	told := ownerSteps(t, pool, root.Key)
+	if len(told) != 1 || told[0].Phase != phase.Retro || !strings.Contains(told[0].Reason, "so no merger runs") {
+		t.Fatalf("the sign-off told the owner %+v, want one owner-step of the retro of a merge made before merging", told)
+	}
+	dropNotices(t, pool, root.Key)
+	seedIdleOwner(t, pool, root.Key, root.Key, time.Time{})
+	applyOwned(t, pool, engineAt(stepClock.Add(time.Hour)), "owner-silent:1", ownerSilence(root.Key, root.Generation))
+	if again := ownerSteps(t, pool, root.Key); len(again) != 1 || again[0].Reason != told[0].Reason {
+		t.Fatalf("the periodic pass told the owner %+v, want its retro again with the text it was first told, %q", again, told[0].Reason)
+	}
+
+	// Older runs can keep no first telling. Their fallback uses the common task builders;
+	// the ordinary open paths need no root topic, even when that topic cannot be constructed.
+	pr := recordedPR(t, pool, root.Key)
+	for _, tc := range []struct {
+		name    string
+		at      phase.Phase
+		own     record.IssueState
+		merged  bool
+		stacked bool
+		topic   bool
+		want    string
+	}{
+		{name: "open", at: phase.Merging, want: "the merger merges its pull request beside this retro"},
+		{name: "merged but the close still holds the merger", at: phase.Merging, merged: true,
+			want: "the merger merges its pull request beside this retro"},
+		{name: "merged and verifying", at: phase.Verifying, own: record.IssueVerifying, merged: true,
+			want: "so no merger runs"},
+		{name: "stacked", at: phase.Merging, merged: true, stacked: true, topic: true,
+			want: "it stays in merging until a person writes done"},
+		{name: "closed", at: phase.Done, own: record.IssueDone, merged: true, topic: true,
+			want: "This issue is closed"},
+	} {
+		t.Run("without kept text: "+tc.name, func(t *testing.T) {
+			var text string
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				ctx := t.Context()
+				current := pr
+				current.State, current.MergedIntoIssueBase = record.PullRequestOpen, tc.stacked
+				if tc.merged {
+					current.State = record.PullRequestMerged
+				}
+				if err := engine.store.PutPullRequest(ctx, tx, current); err != nil {
+					return err
+				}
+				issue, err := engine.store.Issue(ctx, tx, root.Key)
+				if err != nil {
+					return err
+				}
+				work, err := engine.ownerWork(ctx, tx, *issue)
+				if err != nil {
+					return err
+				}
+				if !work.owes || work.retro == nil {
+					return fmt.Errorf("the fixture owes no owner's retro: %+v", work)
+				}
+				work.scope.issue.Phase, work.scope.issue.OwnState = tc.at, tc.own
+				if !tc.topic {
+					work.scope.issue.Project = ""
+					if _, err := rootArchitectTopic(work.scope.issue); err == nil {
+						return fmt.Errorf("the fixture can construct a root topic without a project")
+					}
+				}
+				text, err = engine.ownerRetroTask(ctx, tx, work.scope, work.retro)
+				return err
+			})
+			if !strings.Contains(text, tc.want) || !strings.Contains(text, ownersRetroReport) {
+				t.Fatalf("fallback retro = %q, want %q and the owner's report instructions", text, tc.want)
+			}
+			if tc.topic {
+				if !strings.Contains(text, findingsClause(architectTopic(t, root.Key))) || strings.Contains(text, openMergedFindingsClause) {
+					t.Fatalf("fallback retro = %q, want findings to the root architect and not report_defect", text)
+				}
+			} else if !strings.Contains(text, openMergedFindingsClause) || strings.Contains(text, "publish it to ") {
+				t.Fatalf("fallback retro = %q, want report_defect and no root topic", text)
+			}
+		})
+	}
+}
+
 // After the merger's return stopped the retro beside the merge, a close at done owes no second
 // retro: the run's retro already started and ended stopped, so the close queues no retro start or
 // bound and stops the issue's claims. A close from merging while the retro beside the merge is
@@ -961,7 +1062,7 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 		if err != nil {
 			return err
 		}
-		reached, err := r.engine.workerClaim(ctx, tx, *stored, claim.RoleMerger)
+		reached, err := issueRoleWorker(ctx, r.engine.store, tx, *stored, claim.RoleMerger)
 		if err != nil {
 			return err
 		}

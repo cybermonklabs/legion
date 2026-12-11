@@ -382,7 +382,7 @@ func newLeftRig(t *testing.T) *leftRig {
 	sup.deps.Store = keptClaimStore{Store: st}
 	sup.deps.Specs = specs
 	w := &workflowRuntime{pool: pool, records: records, handlers: handlers, log: quietLogger()}
-	sup.deps.PhaseHolds = w.phaseHolds
+	sup.deps.StepStands = w.stepStands
 	sup.deps.RootHears = w.rootHears
 	sup.deps.RootTask = w.rootTask
 	sup.OnDurableState(w.terminal)

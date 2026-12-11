@@ -130,6 +130,10 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		const approved = "LEGION-200"
 		kept := []record.Slot{slottedRoot(t, pool, approved, phase.Accepting, "needs_review", "B", 0)}
 		seedGate(t, pool, record.DesignGate{Issue: approved, ArtifactID: "spec-200", LatestVersion: 1, ApprovedVersion: new(1)})
+		// The pull request #42 its slot was bound on, open, so its retro ends in merging: the end of
+		// a retro moves by whether the issue had a pull request when its task's last step passed
+		// (workflow's retroDecision), and one with none is done with no merge.
+		seedPullRequest(t, pool, approved, 42, record.PullRequestOpen)
 		competing(t, pool, competitor)
 
 		tick(t, pool, admission, "pass-in-accepting")
@@ -146,7 +150,7 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 
 		runStart(t, pool, approved)
 		accepted(t, pool, "retro-complete", intake.HandoffComplete{Issue: approved, Role: claim.RoleImplementer,
-			Generation: 1, Claim: "claim-" + approved, Commit: "retro-head"}, admission.engine, admission)
+			Generation: 1, Claim: roleToken(t, approved, claim.RoleImplementer), Commit: "retro-head"}, admission.engine, admission)
 		standsIn(t, pool, approved, phase.Merging, "the retro's completion moves it to its merge")
 		assertSlots(t, pool, kept)
 		onItsSlot(t, pool, approved, claim.RoleMerger, "the merger runs on the slot the issue kept")
@@ -218,6 +222,8 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		kept := []record.Slot{slottedRoot(t, pool, holder, phase.Admitted, "in_progress", "A", 0)}
 		slotlessRoot(t, pool, approved, phase.Accepting, "needs_review", "D")
 		seedGate(t, pool, record.DesignGate{Issue: approved, ArtifactID: "spec-210", LatestVersion: 1, ApprovedVersion: new(1)})
+		// Its pull request is open, so its retro ends in merging (workflow's retroDecision).
+		seedPullRequest(t, pool, approved, 210, record.PullRequestOpen)
 		slotlessRoot(t, pool, merging, phase.Merging, "in_progress", "E")
 		competing(t, pool, competitor)
 
@@ -234,7 +240,7 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 
 		runStart(t, pool, approved)
 		accepted(t, pool, "retro-complete", intake.HandoffComplete{Issue: approved, Role: claim.RoleImplementer,
-			Generation: 1, Claim: "claim-" + approved, Commit: "retro-head"}, admission.engine, admission)
+			Generation: 1, Claim: roleToken(t, approved, claim.RoleImplementer), Commit: "retro-head"}, admission.engine, admission)
 		standsIn(t, pool, approved, phase.Merging, "the retro's completion moves it to its merge")
 		claimableFor(t, pool, approved, claim.RoleMerger, "the merge of work accepted before it held a slot is not stopped")
 		heldWithNoSlot(t, pool, competitor)
@@ -338,7 +344,7 @@ func TestASendBackFromRetroOrMergingKeepsItsSlot(t *testing.T) {
 			standsIn(t, pool, approved, from, "the approved task reached the phase it will be sent back from")
 			tick(t, pool, admission, "pass-before-send-back")
 			assertSlots(t, pool, kept)
-			onItsSlot(t, pool, approved, phase.RoleFor(from), "the start before the send-back uses the kept slot")
+			onItsSlot(t, pool, approved, record.TodaysRole(from), "the start before the send-back uses the kept slot")
 			heldWithNoSlot(t, pool, competitor)
 			runStart(t, pool, approved)
 
@@ -361,14 +367,14 @@ func TestASendBackFromRetroOrMergingKeepsItsSlot(t *testing.T) {
 func completeKeptRetro(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
 	t.Helper()
 	accepted(t, pool, "retro-complete-"+key, intake.HandoffComplete{Issue: key, Role: claim.RoleImplementer,
-		Generation: 1, Claim: claim.Token("claim-" + key), Commit: "head-42"}, admission.engine, admission)
+		Generation: 1, Claim: roleToken(t, key, claim.RoleImplementer), Commit: "head-42"}, admission.engine, admission)
 }
 
 // sendBackKeptWork applies the current worker's move to implementing with no admission pass.
 func sendBackKeptWork(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string, from phase.Phase) {
 	t.Helper()
-	role := phase.RoleFor(from)
-	entry := spPhaseRow(t, pool, key, role).Entry
+	role := record.TodaysRole(from)
+	entry := roleEntry(t, pool, key, role)
 	accepted(t, pool, "sent-back-"+key, intake.BackwardMove{Issue: key, Requester: role,
 		To: phase.Implementing, Reason: "the change needs another implementation pass", PhaseEntry: entry}, admission.engine)
 	standsIn(t, pool, key, phase.Implementing, "the worker sent the task back to implementing")

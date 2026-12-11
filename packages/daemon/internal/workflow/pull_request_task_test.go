@@ -31,9 +31,10 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 	pool := migratedPool(t)
 	openTree(t, pool)
 	parent := "LEGION-208"
+	// Each child stands at admitted, where its rows put it: no task of it has left its wait.
 	for _, key := range []string{"LEGION-209", "LEGION-210", "LEGION-211"} {
 		seedIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parent,
-			Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
+			Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
 	}
 	records := record.NewStore()
 	given := time.Date(2026, 10, 16, 11, 0, 0, 0, time.UTC)
@@ -85,7 +86,11 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 		var pr *record.PullRequest
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			var err error
-			pr, err = records.PullRequestOfTask(ctx, tx, want.issue, want.task)
+			if want.task == "" {
+				pr, err = records.PullRequestOnBranch(ctx, tx, want.issue, claim.IssueBranch(want.issue))
+			} else {
+				pr, err = records.PullRequestOfTask(ctx, tx, storedTaskID(t, tx, records, want.issue, 1, want.task))
+			}
 			return err
 		})
 		if pr == nil || pr.Number != want.number || pr.HeadSHA != want.head {

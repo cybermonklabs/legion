@@ -6,6 +6,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // keptPodProject is the token of the project whose pods start in these tests, and keptPodStore is
@@ -16,11 +20,16 @@ const keptPodProject = "infra"
 func keptPodStore(t *testing.T) *Store {
 	t.Helper()
 	s := migratedStore(t)
-	if _, err := s.Pool().Exec(context.Background(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('INFRA-945', 'INFRA-945', 'INFRA', 'root', 'implementing', 1, 'in_progress', 'A', 1)`); err != nil {
-		t.Fatalf("record INFRA-945: %v", err)
-	}
+	putKeptPodIssue(t, s, "INFRA-945", "A")
 	return s
+}
+
+// putKeptPodIssue records key, a root of the project its key names, at work in implementing as its
+// walk leaves it there (putRunIssue).
+func putKeptPodIssue(t *testing.T, s *Store, key, rank string) {
+	t.Helper()
+	putRunIssue(t, s, record.Issue{Key: key, Tree: key, Project: claim.ProjectOfKey(key), Title: "root", Phase: phase.Implementing, Generation: 1,
+		Status: "in_progress", Rank: rank, LastDispatchSeq: 1})
 }
 
 // podDisks is the disk of every pod of issue that the store records (issue_pod_disks), in the
@@ -75,10 +84,7 @@ func TestEachPodOfAKeptVolumeIsMarkedWhereAnEarlierPodOfTheIssueMountedIt(t *tes
 	t.Parallel()
 	ctx := context.Background()
 	s := keptPodStore(t)
-	if _, err := s.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('INFRA-946', 'INFRA-946', 'INFRA', 'root', 'implementing', 1, 'in_progress', 'B', 1)`); err != nil {
-		t.Fatalf("record INFRA-946 as INFRA's issue: %v", err)
-	}
+	putKeptPodIssue(t, s, "INFRA-946", "B")
 	first := time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC)
 	second := first.Add(3 * time.Hour)
 	starts := func(issue, pod string, kept time.Time) {
@@ -123,10 +129,7 @@ func TestAKeptPodIsRecordedOnlyForAnIssueItsProjectRecords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := keptPodStore(t)
-	if _, err := s.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('OTHER-8', 'OTHER-8', 'OTHER', 'root', 'implementing', 1, 'in_progress', 'A', 1)`); err != nil {
-		t.Fatalf("record OTHER-8 as OTHER's issue: %v", err)
-	}
+	putKeptPodIssue(t, s, "OTHER-8", "A")
 	kept := time.Date(2026, 11, 23, 9, 30, 0, 0, time.UTC)
 	if err := s.StartKeptPod(ctx, "legion", "INFRA-945", "pod-of-legions-spawn", kept); err != nil {
 		t.Fatalf("legion's start in a pod of INFRA-945: %v", err)

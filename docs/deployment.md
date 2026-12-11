@@ -163,7 +163,7 @@ Both Apps are public GitHub Apps, so any GitHub account can install them.
 What such an install gives depends on where the daemon gets its tokens.
 A daemon that gets its tokens from the secrets broker through `token_command`, as this runbook configures it, is bounded by the broker: the broker releases a token only for the accounts the profile names, each an account of the secret's `github-owners` tag, so an install by any other account gives nothing.
 A daemon that mints with its own App key counts every installation and keeps no list of owners.
-There, an account that installs the implement App gets a directory with that App's write token in the gh bundle of every implementer and merger, and an install of the review App gives every other role that App's token the same way and the controller its read-only one.
+There, an account that installs the implement App gets a directory with that App's write token in the gh bundle of every role that works as that App (each implementer and merger, a role a plan or the deployment gives that App, and the architect while it acts as a role of that App), and an install of the review App gives every role that works as the review App its token the same way and the controller its read-only one.
 The daemon reads the installations at every bundle it builds, so a running pane holds the new directory within a minute, and loses it within a minute of an uninstall.
 The one exception is the account that holds the pane's own issue repository: that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
 Until then every bundle built for the pane succeeds and the refresh keeps writing all of its directories, that one holding a token GitHub would no longer mint.
@@ -203,8 +203,16 @@ empty so nothing outranks the files, and rewrites each directory's `hosts.yml` i
 minute from its cached leases (the log lines `tmux runtime: github credential written` and `github
 credential refreshed`, with the claim, role, App, `expiresAt` and the directories written); a pane
 it adopted after a restart is refreshed for the repository its claim's issue works, read from the
-daemon's own state, never one read from the pane's directory. Each of those tokens reaches every
-repository its own installation holds, which the account chose when it installed the App, and the
+daemon's own state, never one read from the pane's directory.
+While the architect acts as another role, its pane's directories hold that role's App instead: at a step of its own plan (one whose key is `owner`), the step's role; at its retro where the task's last implementation step is its own, that step's role, including the retro after its issue's close; and while a merge forward asked of it runs, the App of the role the ask names, whatever step it works then.
+The daemon tells the architect such a step or retro, or a merge-forward message that asks it to act (each but the hold, which only tells it to stop writing the workspace), only once the `hosts.yml` of the directory its pane's `GH_CONFIG_DIR` names holds that App's token.
+It waits while the files hold another token or no pane of the architect is tracked.
+For an adopted pane it reads the default owner directory from the recorded live process's environment, not a newer bundle's default; that directory selects no repository or App minting authority.
+Where the App is not the architect's own, the daemon first has the runtime write the pane's directories for the App the runtime judges it works as.
+Minting does not hold the launch lock; the write and its pane-identity check do, and a pane replaced during the mint is read again rather than written with its predecessor's credential.
+Each refresh writes the App the pane acts as then by the same rules.
+The end of each such act queues the architect's own App back, unless its next act of another App has already begun, and a notice to the architect queued after that write waits for it.
+Each of those tokens reaches every repository its own installation holds, which the account chose when it installed the App, and the
 daemon asks GitHub to narrow none of them to a repository. The bundle's root also holds one file
 of its own, `renames.txt`, the configured renames the project's pairs resolve to, which both
 wrappers route a repository a rename moved by and read from there and from nowhere else
@@ -1005,14 +1013,17 @@ Restart the daemon to change which files `legion.yaml` names.
 ## Roles the deployment defines
 
 `roles` defines roles of the deployment's own, and `role_types` the types such a role may have beside Legion's five.
+A step of an owner's plan names such a role as it names Legion's planner, implementer, tester, reviewer and acceptance.
 The loader and `legion config check` judge both keys, and the state's `settings` show both keys.
 `worker_backends`, `worker_stall_backstop_hours` and `role_config_files` take such a role.
-Under `runtime: kubernetes` each issue pod is built with a launcher and a role Secret for each such role, but no claim of a role of the deployment is launched yet: the operator's spawn and `register_plan` take Legion's roles alone.
+Under `runtime: kubernetes` each issue pod has a launcher and role Secret for each deployment role.
+`register_plan` accepts deployment roles and roles the issue's plan defines.
+`default_steps` and the operator's `legion claims spawn` accept Legion's roles alone.
 Each key of `roles` is the role's name: a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits, none of Legion's own names (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance`), and none of the names an issue pod uses for itself in its log and its roles directory (`launcher`, `legion-testpg`, `panic`, `runtime`, `testpg`, `workload-identity`, `session-writer`).
 Nor is the name one Legion gives a second or later agent of another role, that role's name with a dash and a number from 2, the role cut so that the name holds at most 32 characters, such as `planner-2`, or `checker-2` where `checker` is a role of `roles`.
 The loader refuses such a name, naming it and the role whose agent it names, since an agent of each role would hold one claim token, and so one slot and one session: the daemon does not boot, and `legion config check` exits 1.
 Each value holds the role's `type` and `prompt_file`, and may hold its `model` and `github_app`.
-The `type` is one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types` adds.
+The `type` of its steps is one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types` adds.
 The `prompt_file` is the deployment's own words for the role, resolved against the directory of the file that names it.
 The role part of the agent's prompt is `mechanics/headless.md`, the role's `prompt_file` and the daemon's `worker-common.md`, in that order.
 The rest of the prompt follows as for Legion's roles: `claude-mechanics.md` on Claude Code, the sentence that says which claim it is, the deployment's `instructions` and each drawn arm's (below, "A role's system prompt is a file").
@@ -1031,9 +1042,12 @@ Each launch reads the file again into the copy first, as it reads `instructions`
 Where the model holds a token's run, that line and the state's `settings` show the key `roles.<name>.model` in its place, never the model.
 A dated model id, such as `claude-sonnet-4-5-20250929`, holds such a run (its eight digits), so it is shown by its key too.
 
+A step of such a role runs at the phase `step`, at the place the task's steps give it.
+It writes no handoff record: it reports its step with `handoff_complete`, the verdict `pass` or `fail` and the commit its workspace stands on, and a fail may name `return_to`, the place of an earlier step of its task.
+Such a role is a phase worker, and a hook's `roles` takes it as it takes Legion's.
 An issue pod built before such a role was defined runs it once the pod's update round or its release replaces the pod.
-Until then a start of the role waits on its row, and a launch the supervisor makes itself, such as a resume or a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
-Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it; where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes.
+Until then a start of the role waits on its row, and a launch the supervisor makes itself, such as an operator's spawn, a resume or a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
+Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it; where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes, and the project's controller is told once.
 Where no claim records the pod, no round opens, and the project's controller is told once when the idle release is off, when the decline of the pod on record holds it against the idle release, or when a suspension the operator or the controller holds keeps the pod ([Kubernetes](kubernetes.md)).
 
 ## Phase workers on Claude Code
@@ -1045,8 +1059,9 @@ worker_backends:
   implementer: claude
 ```
 
-Each key is an issue role (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`) or a role of `roles`
-and each value `omp` or `claude`; a role left out runs on Oh My Pi. What each harness may run is
+Each key is an issue role: one of Legion's (`architect`, `planner`, `implementer`, `tester`,
+`reviewer`, `merger`) or a role `roles` defines. Each value is `omp` or `claude`, and a role left
+out runs on Oh My Pi. What each harness may run is
 one table, `runtime.Backends` (`packages/daemon/internal/runtime/backend.go`): Claude Code runs the
 phase workers alone, since the architect's loop and the controller's are proven only on Oh My Pi,
 and it runs them under either runtime — a tmux
@@ -1213,13 +1228,15 @@ provider_keys:
   value. One such member costs the pane every attribute of the variable, the operator's own among
   them, because the detector's caller catches the throw with an empty hand.
 - **`pi_config_files`** paths resolve against `legion.yaml`'s directory and may not hold `:`.
-  Legion adds no overlay of its own to the list: it writes none, so the operator's are the whole of
-  it, with a role's own (`role_config_files`) after them. The
+  Legion adds no overlay of its own to the list, since it writes none. The operator's come first,
+  then a role's own (`role_config_files`), then those of each experiment arm the pane's unit was
+  drawn into. The
   boot plugin gate probes Oh My Pi under the same overlays and variables.
 - **`role_config_files`**, a top-level key beside the block, gives one role's panes overlays no
   other role's get (`role_config_files: {implementer: [/etc/legion-operator/fallback.yml]}`, the
-  controller's pane under `controller: daemon` too): such a pane's `PI_CONFIG_FILES` is
-  `pi_config_files`, then the role's own in order, and nothing after them. Each
+  controller's pane under `controller: daemon` too). Such a pane's `PI_CONFIG_FILES` is
+  `pi_config_files`, then the role's own in order, then those of each experiment arm its unit was
+  drawn into. Each
   path must be absolute; boot and `legion config check` refuse one the host does not hold
   as a file the daemon's user can read, naming the role and the path, and a pane of a role the key
   leaves out is told what it was told without it. After the plugin gate passes, the boot gate runs
@@ -1312,10 +1329,9 @@ provider_keys:
   `unit` is `tree`, the default, which draws once for a whole tree and gives every issue of it the
   same arm, or `issue`, which draws for each issue on its own.
   `roles` lists the issue roles whose launches load the experiment's arms, each once, and it may
-  name only Legion's six.
-  Where the block names none, every issue role loads them.
-  A pane of a role the list leaves out loads none of this experiment's overlays or instructions
-  while its unit keeps the arm it drew.
+  name only Legion's six. Where the block names none, every issue role loads them, each role of
+  `roles` included. A pane of a role the list leaves out loads none of this experiment's overlays
+  or instructions while its unit keeps the arm it drew.
   `variants` are the arms it compares, and a mode other than `off` needs at least two of them,
   since a draw among one arm measures nothing.
   Each arm takes a `name` (the same characters, named once in its experiment), a `weight` (a whole
@@ -1353,11 +1369,18 @@ provider_keys:
   does.
   `docs/kubernetes.md` ("Operator configuration") has what the block does under `runtime:
   kubernetes`, where an arm's newly declared overlay file replaces every live issue pod.
-- **An arm's `plan`** says how the issues drawn into it are done, `owner` or `default`.
+- **An arm's `plan`** says how the issues drawn into it are done, `owner`, `default` or
+  `owner-alone`.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
   An issue of `default` runs the project's `default_steps`.
-  Legion takes from its owner only a version that changes nothing but the text of its running
-  task `default`.
+  An issue of `owner-alone` runs one task, `default`, of one step, `implementer:owner`: the
+  architect that owns the issue does the whole issue itself in that step, in its own session, and
+  does the issue's retro.
+  Legion starts no planner, implementer, tester or reviewer for its task; Legion's merger merges
+  its pull request, with its retro beside the merge on this release's line, and the production
+  check after the merge runs as for every issue.
+  From the owner of an issue of `default` or `owner-alone`, Legion takes only a version that
+  changes nothing but the text of its running task `default`.
   Once the daemon records such an issue, every other `register_plan` and every `stop_task` of its
   owner are answered `409 PLAN_NOT_TAKEN`.
   A plan its owner gave before is passed over at its first step and told in a `plan-not-taken`
@@ -1366,10 +1389,14 @@ provider_keys:
   whatever the file says later.
   An experiment that names `plan` in one arm names it in every arm and is `unit: issue`, and at
   most one experiment of a project sets it.
-  The loader refuses a `plan` that is neither `owner` nor `default` (`owner-alone`, which this
-  release does not carry out, among them), an arm that names no `plan` beside one that does, an
-  experiment that sets `plan` at `unit: tree`, and a second experiment of one project that sets
-  `plan`; `legion config check` makes each of these refusals.
+  The loader refuses a `plan` that is none of the three words
+  (`projects.<KEY>.experiments.<NAME>.variants.<ARM>.plan must be owner, default or owner-alone (got "…")`),
+  an arm that names no `plan` beside one that does, an experiment that sets `plan` at `unit: tree`,
+  and a second experiment of one project that sets `plan`; `legion config check` makes each
+  refusal and starts nothing.
+  Before pinning a release that refuses `owner-alone`, follow the
+  [owner-step rollback procedure](rollbacks/sections/rolling-back-the-release-whose-owner-does-a-step-of-any-role.md),
+  which says how to change such an arm and keep each issue's assignment.
 - **`projects.<KEY>.commit_issue_trailer_repos`**, the project's own list, names the repositories
   whose commits carry their issue key
   (`commit_issue_trailer_repos: [acme/widgets]`).

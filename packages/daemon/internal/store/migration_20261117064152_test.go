@@ -180,14 +180,17 @@ var (
 )
 
 // row is key's step_starts row at kind and place, at the count 2, whose record names a uuid of its
-// own, as StepID's does: md5 of the issue, the kind and the place (recordID).
+// own, as StepID's does: md5 of the issue, the kind and the place (recordID). It is the place's one
+// run, of generation 1, so the way back of the release that stores one row for each run of a step
+// keeps it whole.
 func (s rollBackStore) row(key, kind string, place int, run string) {
 	s.t.Helper()
 	at := fmt.Sprintf("%s %d", kind, place)
-	s.exec(fmt.Sprintf(`insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
-		values ('%[1]s', 'default', '%[2]s', %[3]d, 2, 'agent of %[1]s', '2026-11-17T01:00:00Z', '%[4]s',
+	s.exec(fmt.Sprintf(`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
+		values ('%[1]s', 1, 'default', '%[2]s', %[3]d, 2, 'agent of %[1]s', '2026-11-17T01:00:00Z', '%[4]s',
 		jsonb_strip_nulls(jsonb_build_object('id', md5('%[1]s %[2]s %[3]d')::uuid, 'task', 'default', 'step', %[3]d, 'kind', '%[2]s',
-			'role', '%[5]s', 'type', nullif('%[6]s', ''), 'agent', 'agent of %[1]s', 'generation', 1, 'started_at', '2026-11-17T01:00:00Z')))`,
+			'role', '%[5]s', 'type', nullif('%[6]s', ''), 'agent', 'agent of %[1]s', 'generation', 1, 'started_at', '2026-11-17T01:00:00Z')),
+		0, 'legion/%[1]s', case when '%[2]s' = 'step' and %[3]d = 5 then 'architect' else '%[5]s' end)`,
 		key, kind, place, run, stepRole[at], stepType[at]))
 }
 
@@ -202,30 +205,29 @@ func (s rollBackStore) recordID(place string) string {
 }
 
 // wayBack runs the way back an operator runs with the daemon stopped. A rollback past the release
-// that keys a phases row by its step runs that migration's way back before this one
-// (the last paragraph of its header), and after the way back of each migration
-// above it that the store recorded, since a rollback undoes the newest migration first. It writes
-// the key (issue, role) again: the earlier release's upsert of a phases row names it, and no
-// unique index of the newer key answers it. Each migration above the key by step is recorded here
-// too, and wayBack leaves its way back out, since the two ways back here, the roll forward and
-// each test of rollBackStore read only issues, phases, step_starts, step_starts_rollback and the
-// outbox's step records, and the roll forward applies only the two migrations these ways back
-// re-arm (rollForward). Of the ways back left out, the tree run's (20261204000400_tree_run) writes
-// back a function the two here read, step_run_witness, as 20261117004117_step_starts wrote it:
-// left out, the witness the step records' way back keeps and the one the roll forward reads are
-// both the tree run's step_run_witness.
+// that records each step first runs the ways back of the legacy reviewer runs, the step runs and
+// the key of a phases row by its step. The legacy reviewer runs' re-arms its backfill, the step
+// runs' restores one row per place and the earlier claim agent, and the phase key's restores the
+// key (issue, role). The roll forward applies the five migrations these four ways back re-arm,
+// including the owner's steps. Other migrations' ways back are omitted: this fixture reads only
+// issues, phases, step_starts, step_starts_rollback and step records, and seeds none of their
+// additional state. The omitted tree run's way back restores step_run_witness, so both the witness
+// kept here and the one the roll forward reads remain the tree run's function.
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
+	s.exec(wayBackOf(s.t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
+	s.exec(wayBackOf(s.t, stepRunsVersion, stepRunsRelease))
 	s.exec(wayBackOf(s.t, phaseStepKeyVersion, phaseStepKeyRelease))
 	s.exec(wayBackOf(s.t, migrations.StepRecordsRollForward, stepRecordsRelease))
 }
 
-// rollForward is the newer image's Migrate, which applies the two migrations the way back
-// re-armed: the roll forward and the key of a phases row by its step.
+// rollForward is the newer image's Migrate, which applies the five migrations the way back
+// re-armed: the roll forward, the key of a phases row by its step, one row for each run of a step,
+// the owner's steps and the ended run of an earlier reviewer's decision.
 func (s rollBackStore) rollForward() {
 	s.t.Helper()
-	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 2 {
-		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the two the way back re-armed", applied, err)
+	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 5 {
+		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the five the way back re-armed", applied, err)
 	}
 }
 
@@ -675,9 +677,9 @@ func TestTheWayBackOfTheStepRecordsKeepsEveryOtherRow(t *testing.T) {
 	for _, seed := range []string{
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'testing', 1, 'testing', 'A', 1)`,
-		`insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
-			values ('LEGION-208', 'default', 'step', 3, 4, 'legion-legion-legion-208-tester', '2026-11-17T01:00:00Z', 'open', '{"id": "kept"}'),
-			('LEGION-208', 'default', 'step', 2, 2, 'legion-legion-legion-208-implementer', '2026-11-17T00:00:00Z', 'ended', null)`,
+		`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
+			values ('LEGION-208', 1, 'default', 'step', 3, 4, 'legion-legion-legion-208-tester', '2026-11-17T01:00:00Z', 'open', '{"id": "kept"}', 3, 'legion/LEGION-208', 'tester'),
+			('LEGION-208', 1, 'default', 'step', 2, 2, 'legion-legion-legion-208-implementer', '2026-11-17T00:00:00Z', 'ended', null, 2, 'legion/LEGION-208', 'implementer')`,
 		`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 			('step_record', 'LEGION-208', '{"id": "a start not yet written"}', 3, now() + interval '1 minute', 'Dispatch answered 503'),
 			('supervise', 'LEGION-208', '{"op": "start"}', 0, now(), ''),

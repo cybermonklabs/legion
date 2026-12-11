@@ -268,11 +268,13 @@ bun_install() {
 # <work>/maps/runs/<name>, which links the run's own directory: a run's directory is named by random
 # hex digits, so that no path an agent sees names its scenario or its label (rig.sh, launch).
 rig_error_tails() {
-  local row dir log
+  local row dir log run_dir run_logs
   for row in "$SKILL_SCENARIOS_WORK/maps/runs/$1"-*/row.json; do
     [ -f "$row" ] && [ "$(jq -r .outcome "$row")" = rig-error ] || continue
     dir=$(dirname -- "$row")
-    for log in "$dir"/logs/*.log "$dir"/daemon.log "$dir"/fixture.log "$dir"/texts/label-texts.log "$dir"/omp-stderr.txt \
+    run_dir=$(readlink -f -- "$dir")
+    run_logs=$SKILL_SCENARIOS_WORK/run-logs/${run_dir##*/}
+    for log in "$run_logs"/logs/*.log "$run_logs"/daemon.log "$dir"/fixture.log "$dir"/texts/label-texts.log "$dir"/omp-stderr.txt \
       "$SKILL_SCENARIOS_WORK/scored-logs/${dir##*/}.err"; do
       [ -s "$log" ] || continue
       say "rig error ${dir##*/}: the last lines of ${log#"$SKILL_SCENARIOS_WORK"/}"

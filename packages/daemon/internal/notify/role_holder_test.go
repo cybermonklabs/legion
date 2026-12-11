@@ -81,7 +81,7 @@ func TestRoleHolderNamesEveryHolderTheListenerNames(t *testing.T) {
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer server.Close()
-			holder, state, err := New(server.URL, "envoy-bearer").RoleHolder(context.Background(), "legion-legion-legion-942-implementer")
+			holder, state, err := New(server.URL, "envoy-bearer", testDaemonSession).RoleHolder(context.Background(), "legion-legion-legion-942-implementer")
 			if path != "/v1/roles/legion-legion-legion-942-implementer" || bearer != "Bearer envoy-bearer" {
 				t.Errorf("the lookup asked %q with %q, want the role's path with the listener's bearer", path, bearer)
 			}
@@ -116,7 +116,7 @@ func TestRoleHolderNamesEveryHolderTheListenerNames(t *testing.T) {
 		// A port the test holds and nothing listens on: a closed server's port is any process's
 		// to take, and one that takes it answers the lookup.
 		refused := "http://" + testport.Refused(t)
-		_, _, err := New(refused, "").RoleHolder(context.Background(), "legion-x")
+		_, _, err := New(refused, "", testDaemonSession).RoleHolder(context.Background(), "legion-x")
 		var lookup *RoleLookupRefused
 		if err == nil || errors.As(err, &lookup) {
 			t.Fatalf("RoleHolder of a listener that refuses every dial = %v, want a plain error that asking again can clear", err)

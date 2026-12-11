@@ -1,0 +1,19 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/phase/backward",
+      "addFieldPaths": [
+        "commit"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/signoff",
+      "addFieldPaths": [
+        "commit"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

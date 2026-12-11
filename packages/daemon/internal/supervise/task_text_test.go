@@ -119,7 +119,7 @@ func TestATaskTakenBackFromATurnIsSentAgainWithTheTextOfItsTaskThen(t *testing.T
 // The task the implementer's claim holds of plan task t-pr-b, its owner having stopped t-pr-b: the
 // resume task a ready gave the worker of t-pr-b's step, of no entry, composed with t-pr-b's text.
 // And the start of the step of t-mechanism, the task a later version gave in t-pr-b's place, at the
-// entry the restart of the task raised on the implementer's phases row.
+// entry the restart of the task raised on the implementer's stored run.
 const (
 	removedTask   = "Continue the widget. Issue: LEGION-209. Phase: implementing. Task: t-pr-b.\n```\nOpen pull request B.\n```\n"
 	replacingTask = "Continue the widget. Issue: LEGION-209. Phase: implementing. Task: t-mechanism. " +
@@ -144,8 +144,8 @@ func replacingStart() RequestDeliver {
 // which drops the stop's suspension held for the agent's ready, then its task. The start takes the
 // held task's place, so the relaunch of the claim sends the agent t-mechanism's task, its Task line
 // and its text, and nothing of t-pr-b's. The held task carries no entry, as the resume task a ready
-// gives a worker does, so the phase test the daemon answers (Deps.PhaseHolds, here with the
-// implementer's row at entry 2) keeps it. Each row is one way the claim comes to hold that task
+// gives a worker does, so the standing gate (Deps.StepStands, here answering for the claim's open
+// implementing run at entry 2) keeps it. Each row is one way the claim comes to hold that task
 // and one relaunch: the process died in the turn of the task, which took the task back, and the
 // relaunch of that process comes up; and the task was queued while the claim's launch ran, the
 // controller suspended the claim at its agent's ready, and the controller's resume brings it up.
@@ -184,7 +184,7 @@ func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)
-			h.deps.PhaseHolds = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+			h.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
 				return d.Phase == phase.Implementing && d.Generation == 7 && (d.Entry == 0 || d.Entry >= 2), nil
 			}
 			c := queuedClaim()

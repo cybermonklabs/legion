@@ -92,6 +92,7 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
     "//packages/contracts:reads_pi_legion",
     # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
     "//packages/daemon:docker/worker.Dockerfile",
+    "//packages/daemon/internal/notify:reads_pi_legion",
     "//packages/envoy:.gitignore",
     # The phase-stall rows run the Dispatch CLI (bin/dispatch.ts), and rig.sh's pack of
     # pi-envoy bundles it.

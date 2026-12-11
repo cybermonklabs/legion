@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -115,7 +116,7 @@ func TestConflictNeedsMergeAnswersTheFirstReasonThatHolds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			contexts := GreenContexts(tc.pr)
-			got := ConflictNeedsMerge(tc.issue, tc.line, &tc.pr, nil, tc.rules, contexts)
+			got := ConflictNeedsMerge(tc.issue.Phase, tc.issue.Hold, tc.line, &tc.pr, nil, tc.rules, contexts)
 			if got != tc.want {
 				t.Fatalf("ConflictNeedsMerge = %q, want %q", got, tc.want)
 			}
@@ -123,7 +124,11 @@ func TestConflictNeedsMergeAnswersTheFirstReasonThatHolds(t *testing.T) {
 				return
 			}
 			at := record.StandsAt(tc.issue)
-			ask := record.MergeForwardMessage{Role: record.MergeForwardAsker(at), Step: record.MergeForwardAsk, Head: head, Base: "main",
+			asker := claim.RoleImplementer
+			if at == phase.Merging {
+				asker = claim.RoleMerger
+			}
+			ask := record.MergeForwardMessage{Role: asker, Step: record.MergeForwardAsk, Head: head, Base: "main",
 				Phase: at, PullRequest: 42, Why: got}
 			if got == record.ConflictCheckNotGreen {
 				if ask.Checks = RequiredWithNoPass(tc.rules, contexts); len(ask.Checks) == 0 {
@@ -161,7 +166,7 @@ func TestConflictNeedsMergeAfterTechnicalReviewDependsOnMissingChecks(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head,
 				HeadChecks: tc.checks, CheckRuns: tc.runs}
-			if got := ConflictNeedsMerge(issue, phase.Order, &pr, &reviewer, tc.rules, GreenContexts(pr)); got != tc.want {
+			if got := ConflictNeedsMerge(issue.Phase, issue.Hold, phase.Order, &pr, &reviewer, tc.rules, GreenContexts(pr)); got != tc.want {
 				t.Errorf("ConflictNeedsMerge = %q, want %q", got, tc.want)
 			}
 		})
@@ -170,7 +175,7 @@ func TestConflictNeedsMergeAfterTechnicalReviewDependsOnMissingChecks(t *testing
 	t.Run("held from reviewing", func(t *testing.T) {
 		held := record.Issue{Phase: phase.Held, Hold: &record.Hold{From: phase.Reviewing}}
 		pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head}
-		if got := ConflictNeedsMerge(held, phase.Order, &pr, &reviewer, nil, nil); got != "" {
+		if got := ConflictNeedsMerge(held.Phase, held.Hold, phase.Order, &pr, &reviewer, nil, nil); got != "" {
 			t.Errorf("ConflictNeedsMerge = %q, want none", got)
 		}
 	})
@@ -244,7 +249,7 @@ func TestConflictNeedsMergeWaitsWhileTheHeadsChecksRun(t *testing.T) {
 			pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head, CheckedHead: head, Failing: []string{},
 				HeadChecks: tc.checks, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1, Head: head, Conclusion: record.RunSucceeded}}}
 			green := GreenContexts(pr)
-			got := ConflictNeedsMerge(tc.issue, tc.line, &pr, nil, tc.rules, green)
+			got := ConflictNeedsMerge(tc.issue.Phase, tc.issue.Hold, tc.line, &pr, nil, tc.rules, green)
 			if got != tc.want {
 				t.Fatalf("ConflictNeedsMerge = %q, want %q", got, tc.want)
 			}
@@ -310,7 +315,7 @@ func TestAConfirmedConflictReadsTheHeadsChecks(t *testing.T) {
 				{"the read that confirms it", record.PullRequest{State: record.PullRequestOpen, HeadSHA: head,
 					ConflictRead: &record.ConflictRead{Head: head, Base: "main"}}},
 			} {
-				if got := ConflictReadsHeadChecks(tc.issue, tc.line, tc.reviewer, read.pr); got != tc.want {
+				if got := ConflictReadsHeadChecks(tc.issue.Phase, tc.issue.Hold, tc.line, tc.reviewer, read.pr); got != tc.want {
 					t.Errorf("at %s, ConflictReadsHeadChecks = %t, want %t", read.name, got, tc.want)
 				}
 			}

@@ -91,7 +91,7 @@ async function call(): Promise<unknown> {
         {
           daemon: client,
           claim,
-          handoffReport: async () => request.report ?? {},
+          handoffReport: async () => async () => request.report ?? {},
           branchHead: async () => "",
         },
         { op: "handoff_complete", ...args }

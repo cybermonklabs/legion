@@ -22,7 +22,7 @@ import (
 
 // completionHeldSource pauses once after the real source reads the record (StateSource.Record).
 // A second transaction commits while that read transaction is still open. The route
-// must read its claim, issue, phase rows, plan and retro from the original snapshot afterwards.
+// must read its claim, issue, phase rows, plan, stored run and retro from the original snapshot afterwards.
 type completionHeldSource struct {
 	api.StateSource
 	once    sync.Once
@@ -56,7 +56,7 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-300", Issue: key,
 		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateRetired, ServingGeneration: 1, ServedEntry: 2}
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, observedIssue(key, "LEGION-300", "LEGION-300", "testing", phase.Testing)); err != nil {
+		if err := records.PutStanding(ctx, tx, observedIssue(key, "LEGION-300", "LEGION-300", "testing", phase.Testing), record.PhaseCopy{Phase: phase.Testing}); err != nil {
 			return err
 		}
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-completion-snapshot",
@@ -96,26 +96,27 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 	go func() { answered <- request() }()
 	testwait.Receive(t, "the real state source to read its claims and issue", held.read)
 
-	// The issue, stored role, latest claim row and task places change atomically, and a retro opens
-	// for the claim's retained entry. Mixed phase inputs yield merging, implementing, admitted or
-	// done, not testing. A retro read outside the retained snapshot also changes false to true.
+	// The issue, stored role, phase rows and task places change atomically, and a retro opens for
+	// the claim's retained entry. With no stored run, the architect describes waiting sink b as
+	// admitted even while the issue's visible phase is testing. After the commit the implementer
+	// selects no completion phase; the open retro independently changes its descriptor to true.
 	r.commit(t, r.scoped, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		issue, err := records.Issue(ctx, tx, key)
 		if err != nil {
 			return err
 		}
 		issue.Phase = phase.Merging
-		if err := records.PutIssue(ctx, tx, *issue); err != nil {
+		if err := records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Merging}); err != nil {
 			return err
 		}
 		c.Role = claim.RoleImplementer
 		if err := r.claims.PutClaimTx(ctx, tx, c); err != nil {
 			return err
 		}
-		if err := records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskDone); err != nil {
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskDone); err != nil {
 			return err
 		}
-		if err := records.MoveTask(ctx, tx, key, 1, "b", record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "b"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
 			return err
 		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: token,
@@ -149,8 +150,8 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 			t.Fatalf("claimed record = %+v, want phase %s, completionPhase %s and completionRetroReport %t", body, standing, completion, retroReport)
 		}
 	}
-	assertRecord(testwait.Receive(t, "the claimed record from the retained snapshot", answered), "testing", "testing", false)
-	assertRecord(request(), "merging", "retro", true)
+	assertRecord(testwait.Receive(t, "the claimed record from the retained snapshot", answered), "testing", "admitted", false)
+	assertRecord(request(), "merging", "", true)
 	// No ServingRetro marker backs this retained phase turn. Its generation/entry fallback
 	// identifies only an open retro, so closing the row changes the descriptor back to false.
 	r.commit(t, r.scoped, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
@@ -158,5 +159,5 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 			record.RetroOutcomePassed, record.RetroEndReport)
 		return err
 	})
-	assertRecord(request(), "merging", "retro", false)
+	assertRecord(request(), "merging", "", false)
 }

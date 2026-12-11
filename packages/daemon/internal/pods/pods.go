@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -87,8 +89,8 @@ func RetroWakeHoldsSQL(root, now string) string {
 // read again.
 type IdleClaim struct {
 	// Token is the claim's token, which names its agent. The rule reads it to tell the worker of a
-	// role's step, the claim record.WorkerClaim gives the role over IdleView.Phases, from another
-	// claim of that role.
+	// role's step, the claim of the open run the role works (IdleView.Runs), from another claim of
+	// that role.
 	Token          claim.Token
 	Role           claim.Role
 	State          supervise.ClaimState
@@ -220,17 +222,23 @@ type IdleRoot struct {
 	Answered       bool
 }
 
-// IdlePhase is one role's phases row as the idle view reads it: the claim the row names and the
-// task of the plan's step the row runs, "" for none (record.PhaseRow.Claim and StepTask).
-type IdlePhase struct {
-	Claim    claim.Token
-	StepTask string
+// PodWaitingStart is one start that waits for the issue's pod (StartWaitsForPodSQL), as the idle
+// view reads it: Role is the role of its step, Slot the slot its claim runs in (claim.Token.Slot),
+// the role's own where its row names no claim, and Branch the task branch it runs on, "" for the
+// issue's own. Two agents of one role (`implementer-2`, `implementer-3`) are two starts, and so are
+// two starts of one role on two task branches.
+type PodWaitingStart struct {
+	Role   claim.Role
+	Slot   claim.Agent
+	Branch string
 }
 
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
 // because the issue's pod was built before the deployment defined its role (the outbox's
 // roleWaitsForItsPod), or because it is a start on a task's own branch and a daemon whose shim
 // cannot adopt that branch made the pod (taskBranchWaitsForItsPod), and operators read it there.
+// Every daemon reader of the wait tests the row's awaits_pod_since column (StartWaitsForPodSQL),
+// never this text.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
 // StartWaitsForPodSQL is the predicate of a start that waits for the issue's pod, built before the
@@ -242,7 +250,7 @@ const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 // says the row waits so, from when.
 //
 // It is the one statement of that rule, and every reader of it embeds this text: the store's idle
-// view, for its Waiting and its StartsWaitingForPod, and the release's boundary and teardown
+// view, for its Waiting and its WaitingStarts, and the release's boundary and teardown
 // (store's idleWaitingRow), and the record's read the served state's startWaitsForPod takes
 // (record.Postgres.StartsWaitingForPodSince). It lives here because store and record import neither
 // each other, and both import this package.
@@ -250,29 +258,153 @@ func StartWaitsForPodSQL(row string) string {
 	return `(` + row + `.kind = 'supervise' and ` + row + `.payload->>'op' = 'start' and ` + row + `.awaits_pod_since is not null)`
 }
 
-// StepRoleSQL is the role of the step an issue's task stands at, over key and generation, SQL
-// expressions of the issue's key and of its run's generation: the role of the plan_steps row at
-// the place of a task of the run whose place is a step (plan_tasks.running_kind 'step'), the first
-// in task id order that runs or is held there (a held task stands at its place as the running task
-// of a held issue does) and whose start was delivered, else the first that is stopped there, since
-// a stopped task keeps its place; and the empty string where the run has no plan rows or no such
-// task stands at a step: no act yet (a task that has not started, or that stopped before its first
-// step), its retro or its merge. A step that waits for its agent (plan_tasks.step_wait) is left
-// out, as the issue's running steps leave it out (RunningColumn): nothing of it has started, and
-// the role the state route serves is the role of the first running step at step, so a role read
-// from a step that waits would be one the route never served. The subquery finds one row at most
-// whatever the plan's count of tasks.
+// StepRoleSQL is the role of the step an issue stands at, over key and generation, SQL expressions
+// of the issue's key and of its run's generation, read from the issue's step-run rows
+// (step_starts): the role the run's step runs as (RunRoleSQL), which the run stores, of the open
+// run of a step (kind 'step') of that generation, the first in task id order, since a held task's
+// run stays open while its hold stands; else the latest run of the step a stopped task stands at
+// (plan_tasks.state 'stopped', at its place), whose run its stop ended, since a stopped task keeps
+// its place; and the empty string where the generation holds no such run: no act yet, a step that
+// waits for its agent, whose run its delivered start opens (nothing of it has started, as the
+// issue's running steps leave it out, RunningColumn), its retro or its merge. The subquery finds
+// one row at most whatever the plan's count of tasks. A later version of the plan that puts
+// another role at the run's place, or takes its step off the line, leaves the run's role as it is.
 //
-// It is the one statement of that rule, and its one reader embeds this text: the value each write
-// of an issue records in issues.observed_step_role (record.Postgres.PutIssue). The issue's own
-// record reads that stored value back (record.Issue.ObservedStepRole), the step role the state
-// route serves and the state events compare, and computes none; its running steps and the idle
-// view read each running step of the issue (RunningColumn).
+// It is the one function of that role over the stored runs. ObservedStepRoleSQL reads the same
+// runs with Legion's own roles left out, and both its readers embed that text: the issue's own read,
+// which computes the role the state route serves (record's observedStepRoleColumn,
+// record.Issue.ObservedStepRole), and each write of an issue, which records the same function's
+// answer in issues.observed_step_role (record.Postgres.PutIssue), the copy the state events
+// compare before and after a write, since a move writes the rows before the issue. No statement
+// judges a queued start by either: whether a start is the work of the step its task stands at is
+// whether its claim runs that step's open run (StepStandsSQL, QueuedStartStandsSQL).
 func StepRoleSQL(key, generation string) string {
-	return `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation
-		and s.task = t.task and s.position = t.position
-		where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.running_kind = 'step'
-		and (t.state in ('running', 'held') and t.step_wait = '' or t.state = 'stopped') order by t.state = 'stopped', t.task limit 1), '')`
+	return stepRoleSQL(key, generation, "")
+}
+
+// ObservedStepRoleSQL reads the role of the issue's custom step from stored runs.
+// It excludes built-in roles, whose steps run at other phases.
+// The issue's read and standing write use it only at step or held from step.
+func ObservedStepRoleSQL(key, generation string) string {
+	return stepRoleSQL(key, generation, ` and `+RunRoleSQL("r")+` not in (`+string(legionStepRoles)+`)`)
+}
+
+// legionStepRoles is Legion's own roles (claim.Roles) as an SQL list of literals: the roles whose
+// steps run as a phase of their own (plan.RunsAs, and the issue's own architect at the owner's
+// acceptance), which ObservedStepRoleSQL leaves out. Each name matches the role grammar, so none
+// needs an escape. Like the other init-time SQL fragments, its defined string type prevents a
+// linker -X flag from replacing it.
+var legionStepRoles = builtSQL(func() string {
+	quoted := make([]string, len(claim.Roles))
+	for i, role := range claim.Roles {
+		quoted[i] = "'" + string(role) + "'"
+	}
+	return strings.Join(quoted, ", ")
+}())
+
+func stepRoleSQL(key, generation, roleFilter string) string {
+	return `coalesce((select ` + RunRoleSQL("r") + ` from step_starts r
+		where r.issue = ` + key + ` and r.generation = ` + generation + ` and r.kind = 'step'
+		and ` + RunRoleSQL("r") + ` <> ''` + roleFilter + `
+		and (r.run = 'open' or exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation
+			and t.task = r.task and t.state = 'stopped' and t.running_kind = 'step' and t.position = r.place))
+		order by r.run = 'open' desc, r.task, r.starts desc limit 1), '')`
+}
+
+// RunRoleSQL is the role a run's step runs as, over row, the SQL name of its step_starts row: the
+// role the run stores (step_starts.role), which the statement that inserts the run writes from the
+// plan rows in force at its start and no write changes after (record.Postgres.StartRun, by the
+// database function step_run_role of store migration 20261207052831, as migration 20261208192307
+// restates it, the one statement of the rule record.PlaceRole states): the merger for a merge; for
+// a retro the role of the task's last step of the type implementation, the issue's own architect
+// where that step is the key owner's, the implementer on a generation with no plan and the
+// architect on a plan with no implementation step; the issue's own architect for a step of the key
+// owner (record.OwnerClaim); the role of the plan step at the run's place otherwise; and on the
+// task default of a generation with no plan rows the role of its place on today's line. A later
+// version of the plan that puts another role at the run's place, or takes its step off the line,
+// so leaves the run the role it ran as: the claim cannot give it, since the agent of a key on a
+// step of one role can run a step of another. It is the empty string for a run no plan step named
+// when migration 20261207052831 filled it.
+//
+// Readers of that stored role embed this text: the record's run reads (record.Run.Role), the step
+// role of an issue (StepRoleSQL and ObservedStepRoleSQL), and the store's idle view of its open-run
+// workers (store's runWorkers, IdleView.Runs). WorkRoleSQL reads the role of the work instead;
+// record's rowRunEntry matches both roles, as Run.WorksRole does. These expressions live here
+// because store and record cannot import each other, and both import this package.
+func RunRoleSQL(row string) string {
+	return row + `.role`
+}
+
+// WorkRoleSQL is the run's immutable work role (record.Run.WorkRole): an architect-stored run's
+// nonempty kept role, else its stored role. It is not Run.WorksRole's match of both roles.
+func WorkRoleSQL(row string) string {
+	role := RunRoleSQL(row)
+	return `case when ` + role + ` = 'architect' then coalesce(nullif(` + row + `.record->>'role', ''), ` + role + `) else ` + role + ` end`
+}
+
+// RunPhase is the phase of a run's stored kind and role, independent of later plan changes.
+// A run no plan step named has no phase. Both the record's Run.Phase and the shared SQL fence
+// below use this mapping.
+func RunPhase(kind string, role claim.Role) (phase.Phase, bool) {
+	switch kind {
+	case "retro":
+		return phase.Retro, true
+	case "merge":
+		return phase.Merging, true
+	case "step":
+		switch role {
+		case "":
+			return "", false
+		case claim.RoleArchitect:
+			return phase.Accepting, true
+		}
+		return plan.RunsAs(string(role)), true
+	}
+	return "", false
+}
+
+// stepRolePhasesSQL projects RunPhase's step-role mapping into SQL once, from the same built-in
+// role definitions. An unknown, nonempty role runs as step.
+var stepRolePhasesSQL = builtSQL(func() string {
+	cases := " when '' then null when '" + string(claim.RoleArchitect) + "' then '" + string(phase.Accepting) + "'"
+	for _, name := range plan.BuiltinRoleNames() {
+		at, _ := RunPhase("step", claim.Role(name))
+		cases += " when '" + name + "' then '" + string(at) + "'"
+	}
+	return cases + " else '" + string(phase.Step) + "' end"
+}())
+
+// StepStandsSQL is the shared fence of a start or delivery: the actual claim token runs an open
+// run of issue at generation in current, and its task is neither held nor stopped. issue,
+// generation, token and current are SQL expressions; taskMatches is the condition on the run's
+// task that follows them, empty for a reader with no selected task (QueuedStartStandsSQL writes
+// the queued plan task's, where an empty name keeps legacy starts claim-scoped).
+func StepStandsSQL(issue, generation, token, current, taskMatches string) string {
+	runPhase := `case r.kind when 'retro' then 'retro' when 'merge' then 'merging'
+		when 'step' then case ` + WorkRoleSQL("r") + string(stepRolePhasesSQL) + ` else null end`
+	return `exists (select 1 from step_starts r where r.issue = ` + issue + ` and r.generation = ` + generation + `
+		and r.claim = ` + token + ` and r.run = 'open' and (` + runPhase + `) = ` + current + taskMatches + `
+		and not exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation
+			and t.task = r.task and t.state in ('held', 'stopped')))`
+}
+
+// QueuedStartClaimSQL is the claim the queued supervise row starts: its explicit claim, else the
+// role's own token under the issue key's project, as record.SuperviseRequest.ClaimOf resolves it.
+func QueuedStartClaimSQL(row string) string {
+	return `coalesce(nullif(` + row + `.payload->>'claim', ''),
+		'legion-' || lower(split_part(` + row + `.issue, '-', 1)) || '-' || lower(` + row + `.issue) || '-' || coalesce(` + row + `.payload->>'role', ''))`
+}
+
+// QueuedStartStandsSQL is StepStandsSQL for the queued row's selected task and actual claim, with
+// its issue's current generation fence. Admission projects the answer beside each owed row;
+// the slot-wait/backstop reader asks the same predicate rather than comparing aggregate phases.
+func QueuedStartStandsSQL(row string) string {
+	generation := `coalesce((` + row + `.payload->>'generation')::bigint, 0)`
+	task := `coalesce(` + row + `.payload->>'planTask', '')`
+	return `exists (select 1 from issues current_issue where current_issue.key = ` + row + `.issue
+		and current_issue.generation = ` + generation + ` and ` +
+		StepStandsSQL(row+".issue", generation, QueuedStartClaimSQL(row), row+".payload->>'phase'",
+			` and (`+task+` = '' or r.task = `+task+`)`) + `)`
 }
 
 // RunningRow is one task of an issue's plan rows as the read of its steps gives it (RunningColumn,
@@ -390,13 +522,14 @@ type IdleView struct {
 	LingerUntil *time.Time
 	Root        IdleRoot
 	Claims      []IdleClaim
-	// Phases is each role's phases row of the issue as the record holds it, keyed by the row's
-	// role: the claim the row names and the task of the plan's step it runs, nil where the issue
-	// has none. The worker of a role's step is read from it as every reader of a role's worker
-	// reads it, through record.WorkerClaim with Project: two claims of one issue can hold one role
-	// (record.WorkerClaim), and only one of them works the role's step. This package sits below
-	// record, so the view carries the row's fields rather than the rule.
-	Phases map[claim.Role]IdlePhase
+	// Runs is the claim of each open run of the issue (record.Run.Claim), keyed by the role that
+	// works it (RunRoleSQL), the first in task, kind and place order where a role works two, the
+	// order record.Store.OpenRuns reads them in; nil where the issue has none open. The worker of a
+	// role's step is read from it as every reader of a role's worker reads it, the claim of the open
+	// run the role works, where it is a claim of Project, else the role's own token: two claims of
+	// one issue can hold one role (the agent of a key on a step of another role, beside that role's
+	// own claim of an earlier version of the plan), and only one of them runs the role's step.
+	Runs map[claim.Role]claim.Token
 	// Waiting is whether a task, notice, message or start of the issue waits for delivery to a
 	// role of its pod. A start queued for news of the approved design alone is not counted, and
 	// neither is a worker start that waits for an admission slot its issue does not hold: each
@@ -408,14 +541,18 @@ type IdleView struct {
 	// Such a claim comes back only by a start or a resume, the operator's or the controller's,
 	// which brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built
 	// before its role or unable to adopt its task's branch (StartWaitsForPodSQL), is no such delivery
-	// either: the pod cannot run it, so it is counted in StartsWaitingForPod instead. The rule
-	// reads only whether there is one, so the store reads only that.
+	// either: the pod cannot run it, so it is counted in WaitingStarts instead. The rule reads only
+	// whether there is one, so the store reads only that.
 	Waiting bool
-	// StartsWaitingForPod are the roles, distinct and in the order their rows were queued, whose
-	// start waits for the issue's pod, built before the deployment defined them or, for a start on
-	// a task's own branch, by a daemon whose shim cannot adopt that branch (an outbox start row
-	// StartWaitsForPodSQL holds): only the pod's update round or its release lets them start.
-	StartsWaitingForPod []claim.Role
+	// WaitingStarts are the starts that wait for the issue's pod, each role, slot and task branch
+	// once, in the order their rows were queued (PodWaitingStart): built before the deployment
+	// defined their role or without their claim's slot, or, for a start on a task's own branch, by a
+	// daemon whose shim cannot adopt that branch (an outbox start row StartWaitsForPodSQL holds).
+	// Only the pod's update round or its release lets them start. The release of a pod no claim owns
+	// reads them for its notice of a held wait, which names what the pod lacks of each start, its
+	// role, its slot or its task branch, as the runtime reads the pod, and names no one cause of a
+	// start the runtime reads no lack of (internal/daemon's unownedPodWaiters).
+	WaitingStarts []PodWaitingStart
 	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
 	HeldFor string
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
@@ -496,6 +633,15 @@ type IdleView struct {
 	// (Standing.RetroHolds), and the idle release, not a close, stops the architect once its turn
 	// ends. The store's idle view fills it.
 	RetroHolds bool
+}
+
+// WorkerOf is the claim of role's open run where it belongs to Project, else the role's own token.
+func (v IdleView) WorkerOf(role claim.Role) (claim.Token, error) {
+	worker, works := v.Runs[role]
+	if of, named := worker.Project(); works && named && of == v.Project {
+		return worker, nil
+	}
+	return claim.NewToken(v.Project, v.Issue, role)
 }
 
 // IsRoot is whether the issue is its tree's root, the one issue a root's own wait on a person

@@ -31,6 +31,7 @@ go_test(
         "merge_state_test.go",
         "merge_wait_test.go",
         "move_fuzz_test.go",
+        "owner_merge_wait_test.go",
         "repeat_test.go",
         "run_fuzz_test.go",
         "run_test.go",

@@ -248,7 +248,7 @@ func secretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile {
 	for _, name := range sortedKeys(spec.Secrets) {
 		files = append(files, runtime.SecretFile{
 			Variable: name,
-			Path:     filepath.Join(dir, string(spec.Claim)+"-"+strings.ToLower(name)),
+			Path:     filepath.Join(dir, runtime.ClaimFile(spec.Claim, strings.ToLower(name))),
 			Value:    spec.Secrets[name],
 		})
 	}
@@ -658,11 +658,25 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	}
 	// The credential is minted before the launch lock, since a mint is a network call every other
 	// launch would wait out; only the writes into the claim's directories wait for the refusal.
-	credential, err := r.mintGitHubCredential(ctx, spec)
-	if err != nil {
-		return runtime.Locator{}, err
+	var credential launchGitHubCredential
+	for {
+		credential, err = r.mintGitHubCredential(ctx, spec)
+		if err != nil {
+			return runtime.Locator{}, err
+		}
+		r.launchMu.Lock()
+		current, err := r.mintedForSlotRole(ctx, spec, credential)
+		if err == nil && current {
+			break
+		}
+		r.launchMu.Unlock()
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			return runtime.Locator{}, err
+		}
 	}
-	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
 	if err := r.refuseLiveIncarnation(ctx, spec.Claim); err != nil {
 		return runtime.Locator{}, err
@@ -711,10 +725,13 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 				"claim", spec.Claim, "why", err)
 		}
 	}
+	// A role the plan of the claim's issue defines takes none of the settings the deployment keys
+	// by its name (runtime.SpawnSpec.OwnConfigFiles), so its pane names none of the overlays
+	// role_config_files names for a deployment role of that name.
 	pairs := panePairs(spec, PaneInputs{
 		StateDir: r.stateDir, Workspace: workDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchToken, GHOwnersDir: credential.root, GHDefault: ghDefault, GH: r.gh,
-		OperatorEnv: r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: r.roleConfigFiles[spec.Role],
+		OperatorEnv: r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: spec.OwnConfigFiles(r.roleConfigFiles),
 		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
 		GitHubSessionRESTBudget: r.gitHubSessionRESTBudget,
 	}, files)
@@ -729,6 +746,7 @@ type launchGitHubCredential struct {
 	// (Options.GitHubBundles nil: a daemon with no GitHub Apps).
 	root   string
 	bundle ghconfig.Bundle
+	role   claim.Role
 	// noOwner is set for a controller whose project has no GitHub owner to mint for
 	// (runtime.ErrNoGitHubOwner): its gh acts as nobody, and bundle goes unwritten.
 	noOwner bool
@@ -736,13 +754,15 @@ type launchGitHubCredential struct {
 
 // mintGitHubCredential mints spec's role its GitHub credential for the repository spec names,
 // through a memo of its own from the daemon's source (Options.GitHubBundles), the one the
-// refresher's walks take theirs from. The controller's is asked for by owner instead
+// refresher's walks take theirs from, asked on the claim's issue, whose plan can define the role
+// and then decides its App (appauth.RoleApps.Of). The controller's is asked for by owner instead
 // (Options.ControllerCredential), the one function a controller's bundle is made from here, by
 // this launch and by the refresh of the pane it opens (refreshGitHubCredentials): it works no
 // repository, and the launch asks for no owner, which takes the first owner the project serves,
 // sorted, and is the default the tracked pane then records. A tree pane whose claim the daemon
 // records no repository for names none either, and gets the bundle appauth.GitHubCredential
-// builds for a call that names no repository.
+// builds for a call that names no repository. A set Options.ActsAs names the App role a tree
+// pane's credential is minted for in place of spec's (runtime.SlotRole).
 //
 // It writes nothing: a mint is a network call, made before the launch lock, and the claim's
 // directories are written only after the refusal (writeGitHubCredential).
@@ -752,16 +772,36 @@ func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSp
 	}
 	var bundle ghconfig.Bundle
 	var err error
+	role := spec.Role
 	if spec.Role == claim.RoleController {
 		bundle, err = r.controllerCredential(ctx, "")
 	} else {
-		bundle, err = r.newGitHubBundles().Bundle(ctx, spec.Role, spec.Repository)
+		var roleErr error
+		role, roleErr = runtime.SlotRole(ctx, r.actsAs, spec.Claim, spec.Role)
+		if roleErr != nil {
+			return launchGitHubCredential{}, roleErr
+		}
+		bundle, err = r.newGitHubBundles().Bundle(ctx, spec.Issue, role, spec.Repository)
 	}
 	noOwner := spec.Role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner)
 	if err != nil && !noOwner {
 		return launchGitHubCredential{}, fmt.Errorf("spawn %s: write the github credential: %w", spec.Claim, err)
 	}
-	return launchGitHubCredential{root: runtime.GHConfigDir(r.stateDir, spec.Claim), bundle: bundle, noOwner: noOwner}, nil
+	return launchGitHubCredential{root: runtime.GHConfigDir(r.stateDir, spec.Claim), bundle: bundle, role: role, noOwner: noOwner}, nil
+}
+
+// mintedForSlotRole is whether credential, which mintGitHubCredential minted for spec before the
+// launch lock, is still of the App role spec's slot works as (runtime.SlotRole), its caller
+// holding that lock. An owner whose step started or ended during the mint works as another role
+// now, and the launch mints again rather than write over a credential a step was already told its
+// slot holds. A runtime that mints nothing, and the controller, whose App no step decides, keep
+// what was minted.
+func (r *Runtime) mintedForSlotRole(ctx context.Context, spec runtime.SpawnSpec, credential launchGitHubCredential) (bool, error) {
+	if credential.root == "" || spec.Role == claim.RoleController {
+		return true, nil
+	}
+	role, err := runtime.SlotRole(ctx, r.actsAs, spec.Claim, spec.Role)
+	return err == nil && role == credential.role, err
 }
 
 // writeGitHubCredential writes credential, which mintGitHubCredential minted for spec, into the
@@ -788,9 +828,12 @@ func (r *Runtime) writeGitHubCredential(spec runtime.SpawnSpec, credential launc
 	if _, err := ghconfig.WriteBundle(credential.root, bundle); err != nil {
 		return "", fmt.Errorf("spawn %s: write the github credential: %w", spec.Claim, err)
 	}
+	// The line names the role whose App the pane holds (credential.role, runtime.SlotRole): the
+	// step's while the architect does a step of its own or the retro of one. The claim's own role
+	// stands beside it, so the App it names reads as that role's.
 	written := bundle.Dirs[bundle.Default]
-	r.log.Info("tmux runtime: github credential written", "claim", spec.Claim, "role", spec.Role, "app", written.App,
-		"expiresAt", written.ExpiresAt, "dirs", bundle.DirNames())
+	r.log.Info("tmux runtime: github credential written", "claim", spec.Claim, "role", credential.role, "claimRole", spec.Role,
+		"app", written.App, "expiresAt", written.ExpiresAt, "dirs", bundle.DirNames())
 	return bundle.Default, nil
 }
 

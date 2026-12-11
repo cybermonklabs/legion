@@ -15,8 +15,8 @@ import (
 )
 
 // taskKept is what a fact addressed to another task must leave of a task: its state, its place,
-// its counts (record.ReturnCounts) and the entry of the phases row of its step's role
-// (record.PhaseRow.Entry), which each entry into a step of that role raises.
+// its counts (record.ReturnCounts) and the entry its step's role stands on, its run's
+// (entryOf, record.RunEntry.Entry), which each entry into a step of that role raises.
 type taskKept struct {
 	state  record.TaskState
 	place  record.TaskPlace
@@ -32,7 +32,7 @@ func keptOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, task string, role 
 	if !ok {
 		t.Fatalf("the plan of LEGION-208 holds no task %s", task)
 	}
-	return taskKept{state: row.State, place: row.Place, counts: row.Counts, entry: phaseRowOf(t, pool, role).Entry}
+	return taskKept{state: row.State, place: row.Place, counts: row.Counts, entry: entryOf(t, pool, "LEGION-208", role).Entry.Entry}
 }
 
 // roleAtPlace is the role of task's step at its place: the role its step names, without the step's
@@ -120,7 +120,7 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
 			},
-			// b's reviewer step runs on the claim of its agent, reviewer-2 (record.PlanStep.RunsAsAgent),
+			// b's reviewer step runs on the claim of its agent, reviewer-2 (record.StepRunClaim),
 			// and only the failure of the claim that runs the step holds it (Engine.claimFailed's
 			// claimWorks), so the failure names that claim.
 			fact: func(t *testing.T, _ *pgxpool.Pool, _ *Engine) intake.Fact {
@@ -215,5 +215,29 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			}
 			assertTask(t, tasksOf(t, pool, engine, root.Key), "b", row.state, row.place)
 		})
+	}
+}
+
+// An owner's retry that names a task of an issue whose run has no plan rows, an issue at
+// admitted, is refused 409 TASK_NOT_AT_PHASE (intake.TaskOfNoPlan) and changes nothing: such a run
+// holds no task (heldScope).
+func TestARetryNamingATaskOfARunWithNoPlanRowsIsRefused(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedAt(t, pool, root, phase.Admitted)
+	if stood := planStandingOf(t, pool, engine, root.Key, root.Generation); stood.plan != nil || stood.issue == nil || stood.issue.Phase != phase.Admitted {
+		t.Fatalf("%s stands %+v with the plan %+v at generation %d, want it at admitted with no plan rows: the case's own premise",
+			root.Key, stood.issue, stood.plan, root.Generation)
+	}
+	before := standingOf(t, pool, engine, root.Key, false)
+
+	result := applyFacts(t, pool, engine)("retry-a", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Task: "a", Reason: "try a again"})
+	if want := intake.TaskOfNoPlan(root.Key, "a"); !reflect.DeepEqual(result.Refusal, want) {
+		t.Fatalf("the retry naming a = %+v, want %+v", result.Refusal, want)
+	}
+	if after := standingOf(t, pool, engine, root.Key, false); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the refused retry changed %s:\n before %+v\n after  %+v", root.Key, before, after)
 	}
 }

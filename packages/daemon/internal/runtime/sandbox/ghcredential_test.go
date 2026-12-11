@@ -200,9 +200,9 @@ func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 	logs := &lockedLog{}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
-		credential := func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		credential := func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 			if refuse.Load() {
-				app, err := appauth.AppRoleFor(role, nil)
+				app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
 				if err != nil {
 					return ghconfig.Bundle{}, err
 				}
@@ -210,14 +210,14 @@ func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 					return ghconfig.Bundle{}, errors.New("no installation token: GitHub is down")
 				}
 			}
-			return namedAppBundle(*lease.Load())(ctx, role, repo)
+			return namedAppBundle(*lease.Load())(ctx, issue, role, repo)
 		}
 		o.GitHubBundles = appauth.BundlesOf(credential)
 		// The controller's bundle comes from the one function that answers by owner, over the same
 		// lease: its launch asks for no owner and its refresh for the one its Secret records.
 		// Once refuse holds, its bundle holds no directory for the owner the pod was fixed at.
 		o.ControllerCredential = func(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
-			bundle, err := credential(ctx, claim.RoleController, ghrepo.MustParse("sjawhar/legion"))
+			bundle, err := credential(ctx, "", claim.RoleController, ghrepo.MustParse("sjawhar/legion"))
 			if err != nil || defaultOwner == "" {
 				return bundle, err
 			}
@@ -295,8 +295,8 @@ func TestATickBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 	}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
-		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-			app, err := appauth.AppRoleFor(role, nil)
+		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
 			if err != nil {
 				return ghconfig.Bundle{}, err
 			}
@@ -305,7 +305,7 @@ func TestATickBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 			if fail.Load() && app == appauth.Implement {
 				return ghconfig.Bundle{}, errors.New("no installation token: GitHub is down")
 			}
-			return staticCredential(ctx, role, repo)
+			return staticCredential(ctx, issue, role, repo)
 		})
 	}))
 	g.spawn(rootSpec(t))
@@ -373,7 +373,7 @@ func TestAControllerIsRefreshedForTheOwnerItsSecretRecords(t *testing.T) {
 	}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
-		o.GitHubBundles = appauth.BundlesOf(func(_ context.Context, _ claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		o.GitHubBundles = appauth.BundlesOf(func(_ context.Context, _ string, _ claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 			owner := strings.ToLower(repo.Owner())
 			if owner == "" {
 				owner = first()
@@ -394,7 +394,7 @@ func TestAControllerIsRefreshedForTheOwnerItsSecretRecords(t *testing.T) {
 		t.Fatalf("the controller's Secret records the default %q, want the one owner its launch served, sjawhar", recorded)
 	}
 	gained.Store(true)
-	if asked, _ := g.r.newGitHubBundles().Bundle(g.ctx, claim.RoleController, ghrepo.Repository{}); asked.Default != "acme" {
+	if asked, _ := g.r.newGitHubBundles().Bundle(g.ctx, "", claim.RoleController, ghrepo.Repository{}); asked.Default != "acme" {
 		t.Fatalf("a bundle asked for by repository defaults to %q, want the project's new first owner acme, which the Secret does not record", asked.Default)
 	}
 	g.clearActions()
@@ -416,6 +416,51 @@ func TestAControllerIsRefreshedForTheOwnerItsSecretRecords(t *testing.T) {
 	}
 	if logged := logs.String(); strings.Contains(logged, "github credential refresh failed") {
 		t.Errorf("the runtime logged %q, want the controller refreshed rather than refused", logged)
+	}
+}
+
+// A tick that cannot read the stored claims still refreshes the controller's slot: no claim
+// decides its App (effectiveSlotApp), and its bundle is asked for by the owner its Secret records
+// (slotBundle), so a store that stays down past the hour a lease lasts does not leave the
+// controller's gh files on an expired token. Every other slot's App can follow a stored claim, so
+// an issue pod's slots keep their files until a tick that reads the claims.
+func TestATickThatCannotReadTheClaimsStillRefreshesTheController(t *testing.T) {
+	t.Parallel()
+	logs := &lockedLog{}
+	store := &claimsForReap{fakeStore: newFakeStore()}
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.Store = store
+		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	}))
+	g.spawn(rootSpec(t))
+	g.spawn(controllerSpec(t))
+	controller := roleSecretName(SandboxName(controllerToken), claim.RoleController)
+	architect := roleSecretName(SandboxName(rootToken), claim.RoleArchitect)
+	for _, name := range []string{controller, architect} {
+		editSecret(g, name, func(s *corev1.Secret) { s.Data[GitHubHostsKey("sjawhar")] = []byte(ghconfig.Hosts("ghs_stale_lease")) })
+	}
+	// Each read of the claims the two launches made has returned with its launch, so the tick's
+	// read is the first to fail.
+	store.err = errors.New("the claims table is unreachable")
+	g.clearActions()
+
+	g.r.refreshGitHubCredentials(g.ctx)
+
+	if updated := secretUpdates(g.writes()); !slices.Equal(updated, []string{controller}) {
+		t.Fatalf("the refresher updated %v while the claims were unreadable, want the controller's Secret %s alone", updated, controller)
+	}
+	if token, err := ghconfig.TokenFromHosts(g.secret(controller).Data[GitHubHostsKey("sjawhar")]); err != nil || token != staticCredentialToken(claim.RoleController) {
+		t.Errorf("the controller's sjawhar hosts.yml holds %q (%v), want the current lease %q", token, err, staticCredentialToken(claim.RoleController))
+	}
+	if token, err := ghconfig.TokenFromHosts(g.secret(architect).Data[GitHubHostsKey("sjawhar")]); err != nil || token != "ghs_stale_lease" {
+		t.Errorf("the architect's sjawhar hosts.yml holds %q (%v), want its last token kept until a tick reads the claims", token, err)
+	}
+	logged := logs.String()
+	if read := linesHolding(logged, "github credential refresh cannot read the stored claims"); len(read) != 1 || !strings.Contains(read[0], "the claims table is unreachable") {
+		t.Errorf("the runtime logged %q, want one line naming the failed read of the claims", read)
+	}
+	if failed := linesHolding(logged, "github credential refresh failed"); len(failed) != 0 {
+		t.Errorf("the runtime logged failed refreshes %q, want none", failed)
 	}
 }
 
@@ -1428,7 +1473,7 @@ func TestTheRefresherKeepsARenamedIssuesWriteLeaseInItsOwnDirectory(t *testing.T
 	installed, left := appauth.NewInstalled(), appauth.NewLeftOut()
 	installs := installedOnServed{repos: listed}
 	g := newRig(t, nil, withOptions(func(o *Options) {
-		o.GitHubBundles = appauth.GitHubBundles(sourceOf(leases, installs), served, renames, installed, left, nil, nil)
+		o.GitHubBundles = appauth.GitHubBundles(sourceOf(leases, installs), served, renames, installed, left, appauth.RoleApps{}, nil)
 		o.ControllerCredential = appauth.ControllerCredential(sourceOf(leases, installs), served, renames, installed, left, nil)
 		o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 			return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
@@ -1737,7 +1782,7 @@ func TestACredentialRefreshGoesOnAfterTheServedNamesMovedTheRoutedDefault(t *tes
 				o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 				o.CacheRepositories = listed
 				o.Tokens = servingTokens{served: served, renames: renames}
-				o.GitHubBundles = appauth.GitHubBundles(sourceOf(leases, installs), served, renames, installed, left, nil, nil)
+				o.GitHubBundles = appauth.GitHubBundles(sourceOf(leases, installs), served, renames, installed, left, appauth.RoleApps{}, nil)
 				o.ControllerCredential = appauth.ControllerCredential(sourceOf(leases, installs), served, renames, installed, left, nil)
 				o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 					return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
@@ -1767,7 +1812,7 @@ func TestACredentialRefreshGoesOnAfterTheServedNamesMovedTheRoutedDefault(t *tes
 			refreshed := func(when string, next state) {
 				t.Helper()
 				held.Store(&next.repos)
-				if bundle, err := g.r.newGitHubBundles().Bundle(g.ctx, claim.RoleArchitect, recordedSmoke); err != nil || bundle.Default != next.routed {
+				if bundle, err := g.r.newGitHubBundles().Bundle(g.ctx, testTree, claim.RoleArchitect, recordedSmoke); err != nil || bundle.Default != next.routed {
 					t.Fatalf("%s: a bundle built for %s defaults to %q (%v), want %s", when, recordedSmoke, bundle.Default, err, next.routed)
 				}
 				if next.pairs == pairs {

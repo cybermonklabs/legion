@@ -82,9 +82,9 @@ func TestMigrationStepWaitLeavesEveryTaskWaitingForNothing(t *testing.T) {
 	}
 	standsBefore := rowsAsText(t, st, stepWaitStands)
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the step wait: %v", err)
-	}
+	// The migrate stops before 20261207052831_step_runs, which drops the columns of the task tree
+	// the release before's write of a task names (releaseBeforesTask).
+	migrateThrough(t, st, stepRunsVersion-1)
 	if got := rowsAsText(t, st, stepWaitStands); !slices.Equal(got, standsBefore) {
 		t.Fatalf("the tasks after the migration stand %v, want %v, where they stood", got, standsBefore)
 	}
@@ -136,9 +136,7 @@ func TestMigrationStepWaitLeavesEveryTaskWaitingForNothing(t *testing.T) {
 		t.Fatalf("the tasks after the way back stand %v, want %v, where they stood", got, standsAfter)
 	}
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate again after the way back: %v", err)
-	}
+	migrateThrough(t, st, stepRunsVersion-1)
 	if got, want := rowsAsText(t, st, stepWaitWaits), append(slices.Clone(noWait), "e waits for '' since no moment, started for ''"); !slices.Equal(got, want) {
 		t.Fatalf("the steps after the roll forward = %v, want %v", got, want)
 	}

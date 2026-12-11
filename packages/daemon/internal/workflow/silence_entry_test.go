@@ -2,24 +2,22 @@ package workflow
 
 import (
 	"fmt"
+	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A silent phase worker whose claim stands behind the phase entry its row names is sent the
+// A silent phase worker whose claim stands behind the phase entry its run holds is sent the
 // work of that entry at that entry (repairSilence, OwedEntry, sendOwedEntry), as the ready of
 // such a claim is (TestTheReadyOfAWorkerBehindItsEntrySendsThatEntrysWork, readyWorkerTask) and
 // the boot's resume of one is (TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork):
 // the phase's resume task says to carry the existing phase work on, and the work of an entry
 // this claim was never given is work it does not have, so the resume would spend the turn on the
 // wrong prompt and the completion it answered with would be refused as behind that entry. A
-// silent claim level with its row is sent the phase's resume task at no entry, marked as the
-// resume, since it is on the entry its row names already. Neither start moves the row.
+// silent claim level with its run's entry is sent the phase's resume task at no entry, marked as
+// the resume, since it is on that entry already. Neither start raises an entry.
 func TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -33,16 +31,15 @@ func TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind(t *testing.T) {
 		want   string
 		entry  int64
 		resume bool
-		// did is what the architect's notice must say the daemon wrote.
-		did string
+		// namesGiven is whether the architect's notice names the entry the claim was last given,
+		// beside the entry its run stands on, which every notice names: a claim behind that entry
+		// is reported with the entry it was given, and a claim level with it is not.
+		namesGiven bool
 	}{
 		{name: "behind the entry its row names", given: silenceEntry - 1,
-			want: silenceEntryTask, entry: silenceEntry,
-			did: fmt.Sprintf("sends the work of phase entry %d its phase row names, which its claim, last given entry %d, never had",
-				silenceEntry, silenceEntry-1)},
+			want: silenceEntryTask, entry: silenceEntry, namesGiven: true},
 		{name: "level with the entry its row names", given: silenceEntry,
-			entry: 0, resume: true,
-			did: fmt.Sprintf("sends the phase's task again, on phase entry %d its phase row names", silenceEntry)},
+			entry: 0, resume: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -73,16 +70,19 @@ func TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind(t *testing.T) {
 			if len(notices) != 1 {
 				t.Fatalf("the %s notices of %s = %d, want the one its architect is owed", workerSilentNotice, silenceIssue, len(notices))
 			}
-			namesTheSilence(t, notices[0].Reason, tc.did, "")
-			var row record.PhaseRow
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				rows, err := record.NewStore().Phases(t.Context(), tx, silenceIssue)
-				row = record.PhaseRowOf(rows, claim.RoleTester)
-				return err
-			})
-			if row.Entry != silenceEntry || row.EntryTask != silenceEntryTask {
-				t.Fatalf("after the silence the tester's row is at entry %d carrying %q, want the entry %d and work %q it stood at: the repair hands no new entry",
-					row.Entry, row.EntryTask, silenceEntry, silenceEntryTask)
+			namesTheSilence(t, notices[0].Reason, fmt.Sprintf("phase entry %d", silenceEntry), "")
+			given := fmt.Sprintf("given entry %d", tc.given)
+			switch named := strings.Contains(notices[0].Reason, given); {
+			case tc.namesGiven && !named:
+				t.Errorf("the notice's reason %q names no %q, the entry the claim was last given", notices[0].Reason, given)
+			case !tc.namesGiven && named:
+				t.Errorf("the notice's reason %q names %q, which reports the claim behind the entry its run stands on, and the claim is level with it", notices[0].Reason, given)
+			}
+			// The tester's entry is its run's (seedSilence seeds it there): the repair raises none,
+			// so the run of its highest entry is the one it stood at, with that entry's work.
+			if run := entryOf(t, pool, silenceIssue, claim.RoleTester); run.Entry.Entry != silenceEntry || run.Entry.Task != silenceEntryTask {
+				t.Fatalf("after the silence the tester's run is at entry %d carrying %q, want the entry %d and work %q it stood at: the repair hands no new entry",
+					run.Entry.Entry, run.Entry.Task, silenceEntry, silenceEntryTask)
 			}
 		})
 	}

@@ -230,15 +230,17 @@ type BlockChange struct {
 
 // NewsFacts is what one tree's owed news is read from (OwedNews): the deployment's steps (Steps,
 // as `gates.design` names them), the tree root's gate rows by step (Gates), every member of the
-// tree with the root among them (Members), the tree's told rows (Told), and the members whose
-// pull request has merged (Merged), which the caller reads from each pull request's own state
-// (PullRequestMerged) whatever phase the member stands in.
+// tree with the root among them (Members), the tree's told rows (Told), the members whose pull
+// request has merged (Merged), which the caller reads from each pull request's own state
+// (PullRequestMerged) whatever phase the member stands in, and the open runs of the members
+// (Runs, Store.OpenRuns), which say whether a worker works a member's phase (Issue.RunWorkerAt).
 type NewsFacts struct {
 	Steps   []DesignStep
 	Gates   map[DesignStep]DesignGate
 	Members []Issue
 	Told    []DesignTold
 	Merged  map[string]bool
+	Runs    []Run
 }
 
 // TreeNews is what one tree owes of its approved design: one entry for each agent of a member owed
@@ -390,12 +392,12 @@ func stepConcerns(step DesignStep, issue, tree string) bool {
 //     tree root alone, since its checks are the root's to prove;
 //   - the member is in the workflow (InWorkflow), its tree does not linger (Issue.Lingers on the
 //     tree's root, as TreeLingers reads it), and its phase has a holder, a phase whose work a role
-//     is named for: the role phase.RoleFor names, or at step a running step there (Issue.WorkerAt:
-//     the role the plan names): not awaiting_person, verifying, done, held or awaiting_children,
-//     which a restart or the return from the children moves back into its phase, and not
-//     admitted, which RoleFor names the tree's architect for and which comes before any working
-//     phase of the member, so its first phase's holder takes its baseline at that phase's start
-//     (workflow's Engine.enter);
+//     is named for: the role of Legion's own step there (TodaysRole), or at step the role of the
+//     open run of a running step there (Issue.RunWorkerAt: the role the plan names): not
+//     awaiting_person, verifying, done, held or awaiting_children, which a restart or the return
+//     from the children moves back into its phase, and not admitted, the tree's architect's, which
+//     comes before any working phase of the member, so its first phase's holder takes its baseline
+//     at that phase's start (workflow's Engine.enter);
 //   - its pull request has not merged, in whatever phase it stands: merging is the usual case,
 //     but a pull request can merge while its issue still stands in reviewing, and merged work
 //     never moves back.
@@ -457,7 +459,7 @@ func OwedNews(facts NewsFacts) TreeNews {
 			})
 			other := len(items) < owedAll
 			owes := len(items) > 0 || (!heldBack && told.OpeningOwed)
-			if why := untold(member, facts.Merged[member.Key], heldBack, owes, other); why != "" {
+			if why := untold(member, facts.Runs, facts.Merged[member.Key], heldBack, owes, other); why != "" {
 				if reason == "" {
 					reason = why
 				}
@@ -545,9 +547,10 @@ func foldedTold(told []DesignTold, issue string) DesignTold {
 // concerns it, or its row owes the opening while the gate stands open, and other that it has not
 // taken one that does not concern it. Every phase no holder works is named before the last case
 // (done, admitted, awaiting_person, held, awaiting_children; admitted is the tree architect's,
-// which holds no member's phase), so the role check there only keeps a phase the record never
-// holds from being owed.
-func untold(member Issue, merged, heldBack, owes, other bool) UntoldReason {
+// which holds no member's phase), so the role check there, of the role that works the member's
+// phase (Issue.RunWorkerAt: the role of its open run there, else of the step its plan names), only
+// keeps a phase the record never holds, and a step no role works, from being owed.
+func untold(member Issue, runs []Run, merged, heldBack, owes, other bool) UntoldReason {
 	switch {
 	case !owes && other:
 		return UntoldNotConcerned
@@ -567,7 +570,7 @@ func untold(member Issue, merged, heldBack, owes, other bool) UntoldReason {
 		return UntoldHeld
 	case member.Phase == phase.AwaitingChildren:
 		return UntoldAwaitingChildren
-	case heldBack || member.WorkerAt(member.Phase) == "":
+	case heldBack || member.RunWorkerAt(runs, "", member.Phase) == "":
 		return UntoldHeldBack
 	}
 	return ""

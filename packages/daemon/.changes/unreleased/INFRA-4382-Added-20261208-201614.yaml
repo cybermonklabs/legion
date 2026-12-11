@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+    Launchers advertise `credentialCheck` and answer `launcher_credential_check`.
+    The launcher reads a slot's `hosts.yml` once as a bounded regular file.
+    It compares the token's SHA-256 digest with the supplied digest.
+
+    Sandbox and tmux runtimes gain serialized slot-credential writes and checks using their launch and refresh bundle writers.
+    Tmux checks use each pane's launch directory, including the actual process directory after adoption.
+    Adopted tmux credential checks and controller writes report exited or replaced processes as pending, even with unreadable environments.
+
+    For older launchers, sandbox's `SlotHoldsCredential` returns `ErrAwaitsPodUpdate` without sending the new frame.
+    A capable launcher's lost or replaced connection returns `ErrSlotCredentialPending`, not `ErrAwaitsPodUpdate`.
+    Earlier daemons ignore the hello member and send no checks.
+    Earlier launchers advertise no `credentialCheck` capability.
+time: 2026-12-08T20:16:14Z
+custom:
+    Issue: INFRA-4382

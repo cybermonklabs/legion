@@ -162,12 +162,16 @@ type renderedNews struct {
 // news it encoded again under the narrowed text (narrowedNews, through designNews), so news it
 // keeps as it was is answered as those bytes, under that text.
 //
-// A reviewer's task that ends with the daemon's two sentences of its review round says so by a
-// fact (roundNamed: record.SuperviseRequest.RoundNamed at a start, supervise.Delivery.RoundNamed at
-// a send), and those two stay the last two of the text the reviewer is sent, which is where its
-// prompt reads them: the text is carried's Task cut before them (reviewround.Split), a blank line,
-// the news, and then the two sentences. A task that does not end with them as Sentences writes
-// them is rendered whole, as any other.
+// A task that ends with the daemon's sentences of a review round (workflow's namingTheReviewRound)
+// says so by a fact (roundNamed: record.SuperviseRequest.RoundNamed at a start,
+// supervise.Delivery.RoundNamed at a send): a reviewer's task its two, the commit its newest
+// deciding review read and the entry of its round, and a task of a review step of a role of the
+// deployment its one, the commit that step's newest run read. Those sentences stay the last of the
+// text the worker is sent, which is where its prompt reads them: the text is carried's Task cut
+// before them (reviewround.Split), a blank line and the news after the cut text where it leaves
+// any, the news alone where it leaves none (a start queued for news alone), and then the
+// sentences. A task that does not end with either form as reviewround writes it is rendered whole,
+// as any other.
 func renderNews(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, reader claim.Token,
 	carried record.DeliveryNews, encoded []byte, roundNamed bool, now func() time.Time) (renderedNews, error) {
 	sent, err := readNewsAtSend(ctx, tx, records, steps, reader, carried, now)
@@ -592,7 +596,7 @@ type memberDraft struct {
 // with its items and how its agent is told. An owed item the record cannot tell yet
 // (newsRecorded.change) is named by none.
 func (m memberDraft) told(recorded newsRecorded) workflow.NewsMember {
-	member := workflow.NewsMember{Issue: m.issue.Key, Phase: m.issue.Phase, State: m.state, Architect: m.architect, Back: m.back}
+	member := workflow.NewsMember{Issue: m.issue.Key, Phase: m.issue.Phase, Role: m.issue.RunWorkerAt(nil, "", m.issue.Phase), State: m.state, Architect: m.architect, Back: m.back}
 	if len(m.owed) > 0 && settlementOf(m.owed, recorded, m.openingOwed) == settleRaise {
 		member.State = workflow.NewsWorkUnchanged
 		return member
@@ -682,11 +686,11 @@ func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, steps
 }
 
 // moveBackOf is the phases a move back of issue, standing in accepting, reaches, read from the
-// line of its task (workflow.MoveBackTargets over workflow.LineOf), which the answer of its news
-// names. It is the one reader of them for both forms that name that answer, the holder form and
-// the root architect's line for a member it answers itself. A line that holds no accepting, or no
-// phase before it that a move back reaches, is an error, so no news goes out with an answer that
-// names no move back.
+// steps of its task before the acceptance (workflow.MoveBackTargets over workflow.LineOf),
+// which the answer of its news names. It is the one reader of them for both forms that name that
+// answer, the holder form and the root architect's line for a member it answers itself. A task
+// whose line holds no step before an acceptance is an error, so no news goes out with an answer
+// that names no move back.
 func moveBackOf(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) ([]phase.Phase, error) {
 	line, err := workflow.LineOf(ctx, records, tx, issue)
 	if err != nil {

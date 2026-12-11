@@ -225,7 +225,7 @@ func lingeringRoot(status string) record.Issue {
 func TestAPersonsApprovalOfARecordedParkedRootsSpecQueuesItAndRecordsItQuietly(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, lingeringRoot("backlog"))
+	seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
 	gate := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2}
 	seedGate(t, pool, gate)
 	var logged bytes.Buffer
@@ -278,7 +278,7 @@ func TestAHandoverApprovalTheGateWouldNotTakeLeavesItAsItWas(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, lingeringRoot("backlog"))
+			seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
 			seedGate(t, pool, tc.gate)
 			apply := applyFacts(t, pool, testEngine(tc.policy, nil))
 
@@ -313,7 +313,7 @@ func TestAnApprovalOfALiveOrClosedRootsSpecIsAppliedToItsGateAsToday(t *testing.
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 		}, parkedRootView("backlog")},
 		{"a lingering root closed as done", func(t *testing.T, pool *pgxpool.Pool) {
-			seedIssue(t, pool, lingeringRoot("done"))
+			seedAt(t, pool, lingeringRoot("done"), phase.Done)
 		}, parkedRootView("done")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -344,10 +344,10 @@ func TestAnApprovalOfALiveOrClosedRootsSpecIsAppliedToItsGateAsToday(t *testing.
 func TestACarriedCopyOfAParkedRootsGateTakesTheApprovalWhileTheOwnerIsQueued(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, lingeringRoot("backlog"))
+	seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
 	parent := "LEGION-208"
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-209", Project: "LEGION",
-		Title: "carried child", Parent: &parent, Phase: phase.Merging, Generation: 2, Status: "retro", Rank: "V", HandedOver: true})
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-209", Project: "LEGION",
+		Title: "carried child", Parent: &parent, Phase: phase.Merging, Generation: 2, Status: "retro", Rank: "V", HandedOver: true}, phase.Merging)
 	owner := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2, ApprovedVersion: new(1)}
 	seedGate(t, pool, owner)
 	seedGate(t, pool, record.DesignGate{Issue: "LEGION-209", ArtifactID: "artifact-208", LatestVersion: 2, ApprovedVersion: new(1)})
@@ -501,7 +501,7 @@ func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			if tc.recorded != nil {
-				seedIssue(t, pool, *tc.recorded)
+				seedAt(t, pool, *tc.recorded, tc.recorded.Phase)
 			}
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			for _, fact := range tc.events {
@@ -560,7 +560,7 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			if tc.recorded {
-				seedIssue(t, pool, lingeringRoot("icebox"))
+				seedAt(t, pool, lingeringRoot("icebox"), phase.Done)
 				// Closed at the version approved, so applyArtifact would open it and write the
 				// design-approved notice.
 				seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
@@ -605,6 +605,51 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 			}
 			if !sameNotices(told, tc.told) {
 				t.Fatalf("the notices the approval left = %#v, want %#v", told, tc.told)
+			}
+		})
+	}
+}
+
+// A person's approval of a parked root's spec hands nothing back to Legion where the root carries
+// no label legion. A rollback of the release whose owner does a step of any role takes that label
+// off each issue it parks (docs/rollbacks/sections/rolling-back-the-release-whose-owner-does-a-step-of-any-role.md,
+// "Park each issue whose plan the release before refuses, before its image is pinned"), so that an
+// approval processed after the label came off does not admit the root again
+// under the release before, which runs this same path: it hands a parked root over on a person's
+// approval only while the root carries the label. A root closed as done keeps its label, since
+// Dispatch refuses a label edit on a closed issue, and its approval hands nothing over either,
+// since done is no parked status. Each row is the root recorded as the rollback leaves it, its tree
+// lingering: the approval queues no todo write and leaves the root's record at its generation,
+// phase and status.
+func TestAnApprovalOfAParkedRootWithoutItsLabelHandsNothingOver(t *testing.T) {
+	t.Parallel()
+	unlabelledRoot := lingeringRoot("backlog")
+	unlabelledRoot.HandedOver = false
+	unlabelled := parkedRootView("backlog")
+	unlabelled.Labels, unlabelled.HandedOver = nil, false
+	for _, tc := range []struct {
+		name string
+		root record.Issue
+		view *dispatch.Issue
+	}{
+		{"a root at backlog whose label was taken off", unlabelledRoot, unlabelled},
+		{"a root closed as done that keeps its label", lingeringRoot("done"), parkedRootView("done")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			// The root stands where a root's leave left it, done, as its rows put it (seedAt).
+			seedAt(t, pool, tc.root, phase.Done)
+			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+
+			apply("approval", approvalOf(askPerson, tc.view))
+
+			if writes := statusWrites(t, pool, "LEGION-208"); len(writes) != 0 {
+				t.Fatalf("status writes = %#v, want none: the approval hands the root over", writes)
+			}
+			if got := storedIssue(t, pool, "LEGION-208"); got.Generation != tc.root.Generation || got.Phase != tc.root.Phase || got.Status != tc.root.Status {
+				t.Fatalf("the root stands at generation %d, %s, %s after the approval, want it as it stood: generation %d, %s, %s",
+					got.Generation, got.Phase, got.Status, tc.root.Generation, tc.root.Phase, tc.root.Status)
 			}
 		})
 	}

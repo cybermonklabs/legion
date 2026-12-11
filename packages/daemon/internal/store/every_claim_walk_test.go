@@ -17,7 +17,7 @@ import (
 
 // TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole checks that a walk this package owns over
 // an issue's claims reaches a second claim of one role, not the role's own token alone: two claims
-// of one issue can hold one role (record.WorkerClaim), a numbered agent `…-implementer-2` beside the
+// of one issue can hold one role, a numbered agent `…-implementer-2` beside the
 // role's own claim. Each row stores an issue's role's own claim and a second agent's and asserts the
 // walk acts on the second claim.
 //
@@ -49,7 +49,7 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 
 // secondAgentClaimToken is the token of a numbered agent of role on the root issue, the role's
 // numbered name `<role>-<n>` (claim.NumberedAgentName): a second claim of the role beside its own
-// token (record.WorkerClaim).
+// token.
 func secondAgentClaimToken(t *testing.T, role claim.Role) claim.Token {
 	t.Helper()
 	token, err := claim.AgentToken("legion", rootIssue, claim.NumberedAgentName(role, claim.FirstAgentNumber))

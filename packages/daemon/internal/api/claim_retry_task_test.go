@@ -69,8 +69,8 @@ func heldTasks(t *testing.T, seed heldTaskSeed) (*harness, *factRecorder, claim.
 	}
 	h.launchAs(root, key, claim.RoleReviewer, token)
 	h.ready(token, "ses_"+string(seed.retried), 1)
-	h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
-		Title: key, Parent: &parent, Phase: seed.phase, Hold: seed.hold, Generation: 1, Status: "in_progress"})
+	issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+		Title: key, Parent: &parent, Phase: seed.phase, Hold: seed.hold, Generation: 1, Status: "in_progress"}
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
 	tasks := []record.PlanTask{
@@ -86,14 +86,33 @@ func heldTasks(t *testing.T, seed heldTaskSeed) (*harness, *factRecorder, claim.
 		if err := records.PutPlan(ctx, tx, v, tasks, seed.steps); err != nil {
 			return err
 		}
+		stored, err := records.Plan(ctx, tx, key, 1)
+		if err != nil {
+			return err
+		}
 		for _, at := range seed.at {
-			if err := records.MoveTask(ctx, tx, key, 1, at.task, record.TaskPlace{Kind: record.PlaceStep, Position: at.place}, record.TaskRunning); err != nil {
+			row, _ := stored.TaskOf(at.task)
+			task := row.ID
+			place := record.TaskPlace{Kind: record.PlaceStep, Position: at.place}
+			if err := records.MoveTask(ctx, tx, task, place, record.TaskRunning); err != nil {
+				return err
+			}
+			step, _ := record.StepAt(stored.Steps[at.task], place)
+			worker, err := record.StepRunClaim(testProject, key, claim.Role(step.Role), step, true)
+			if err != nil {
+				return err
+			}
+			if _, err := records.StartRun(ctx, tx, task, place, record.RunStart{Claim: worker, StartedAt: v.GivenAt,
+				Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{ID: workflow.StepID(key, 1, ref.Place(), ref.Starts()), Task: at.task, Step: at.place,
+						Kind: record.PlaceStep, Role: step.Role, Agent: string(worker), Generation: 1, StartedAt: &v.GivenAt}
+				}}); err != nil {
 				return err
 			}
 			if !at.held {
 				continue
 			}
-			if err := records.HoldTask(ctx, tx, key, 1, at.task, ""); err != nil {
+			if err := records.HoldTask(ctx, tx, task, ""); err != nil {
 				return err
 			}
 		}
@@ -101,6 +120,8 @@ func heldTasks(t *testing.T, seed heldTaskSeed) (*harness, *factRecorder, claim.
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
+	// The issue is seeded over the plan's rows, which say where it stands (recordtest.SeedAt).
+	h.recordIssue(issue)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}

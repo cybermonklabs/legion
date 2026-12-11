@@ -219,8 +219,8 @@ func TestAMergeEndsTheMergeStepAtTheMergedHead(t *testing.T) {
 			engine := stepEngine(nil)
 			var head string
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				var err error
-				head, err = engine.taskHead(t.Context(), tx, "LEGION-208")
+				own, err := engine.store.PullRequestRowOnBranch(t.Context(), tx, "LEGION-208", claim.IssueBranch("LEGION-208"))
+				head = headOf(own)
 				return err
 			})
 			if head != "" {

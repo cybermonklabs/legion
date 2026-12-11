@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -327,7 +328,7 @@ func (r *rig) smokeRoleMessage(token claim.Token) {
 	}
 	topic := notify.RoleTopicPrefix + string(token)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	holder, err := notify.New(r.front.url, strings.TrimSpace(string(daemonToken))).Publish(ctx, topic, "rig smoke "+marker,
+	holder, err := notify.New(r.front.url, strings.TrimSpace(string(daemonToken)), dispatch.DaemonSession(r.cfg.Project)).Publish(ctx, topic, "rig smoke "+marker,
 		map[string]string{"kind": "rig-smoke", "claim": string(token), "reason": marker}, "rig-smoke-"+marker)
 	cancel()
 	if err != nil {

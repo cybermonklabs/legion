@@ -15,26 +15,29 @@ import (
 )
 
 // ownerStepStaleLine is the line of an owner-step that finished undelivered (deliverNotice).
-const ownerStepStaleLine = "outbox owner-step finished undelivered: its acceptance no longer runs"
+const ownerStepStaleLine = "outbox owner-step finished undelivered: its step no longer runs"
 
-// ownerStepRuns says whether the run of issue's acceptance an owner-step names still runs: the
-// issue stands unheld, and the place's latest run is open at the count of starts the notice names.
-// A run that ended, one a later start replaced, and a hold of the issue make the notice stale.
-func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.NoticeStep) (bool, error) {
+// ownerStepRuns reads the run step names (record.Store.RunOfNotice), which an open owner retro can
+// hold at an earlier generation than the issue's, and says whether that run is open and the issue
+// stands unheld; deliverNotice reads that run's task text (withTextInForce). An ended run or a held
+// issue makes the notice stale.
+func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.NoticeStep) (record.Run, bool, error) {
+	var run record.Run
 	var runs bool
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := r.records.Issue(ctx, tx, issue)
 		if err != nil || stored == nil || stored.Hold != nil {
 			return err
 		}
-		start, err := r.records.StepStarts(ctx, tx, issue, step.StepPlace())
-		runs = err == nil && start.Run == record.RunOpen && start.Starts == step.Starts
+		var ran bool
+		run, ran, err = r.records.RunOfNotice(ctx, tx, issue, step)
+		runs = err == nil && ran && run.Mark == record.RunOpen
 		return err
 	})
 	if err != nil {
-		return false, fmt.Errorf("read whether the run of %s's owner-step still runs: %w", issue, err)
+		return record.Run{}, false, fmt.Errorf("read whether the run of %s's owner-step still runs: %w", issue, err)
 	}
-	return runs, nil
+	return run, runs, nil
 }
 
 // ownerStepTold records on the run step names whom its owner-step reached
@@ -50,7 +53,11 @@ func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.No
 		return nil
 	}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.MarkOwnerStepTold(ctx, tx, issue, step, mark)
+		run, ok, err := r.records.RunOfNotice(ctx, tx, issue, step)
+		if err != nil || !ok {
+			return err
+		}
+		return r.records.MarkOwnerStepTold(ctx, tx, run.Ref, mark)
 	}); err != nil {
 		return fmt.Errorf("record whom the owner-step of %s reached: %w", issue, err)
 	}
@@ -107,7 +114,11 @@ func (r *outbox) finishOwnerStep(ctx context.Context, tx pgx.Tx, row record.Outb
 		}
 		return err
 	}
-	return r.records.MarkOwnerStepEnded(ctx, tx, row.Issue, step, r.now())
+	run, ok, err := r.records.RunOfNotice(ctx, tx, row.Issue, step)
+	if err != nil || !ok {
+		return err
+	}
+	return r.records.MarkOwnerStepEnded(ctx, tx, run.Ref, r.now())
 }
 
 // ownerToldMark is the one rule of whom an owner-step reached (record.OwnerTold): recipient, the

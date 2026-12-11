@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "agentpreload.go",
         "chunks.go",
+        "credential_check.go",
         "dedupe.go",
         "env.go",
         "frames.go",

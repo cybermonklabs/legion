@@ -14,8 +14,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"a bearer naming its session in actor: the Legion daemon writes it under the " +
 			"uuid it derives for the run's plan, when the run's work starts and again at each later version of " +
 			"the owner's plan that Legion takes. source is owner, with the document artifact_id and the version " +
-			"of it Legion took, or default, the default steps of an issue whose owner gave no plan or whose " +
-			"experiment's group takes none from its owner, with neither; each task's id is unique in the plan and " +
+			"of it Legion took, or default, the plan Legion chose with neither document nor version: project " +
+			"defaults when the owner gave none or the group is default, and one task default on implementer:owner " +
+			"for the group owner-alone; each task's id is unique in the plan and " +
 			"its steps are each a role or role:key, the role one a step record's role takes, since each run of the " +
 			"step is a record of that role; its needs are the ids of the tasks of the plan it needs, [] for none, and " +
 			"a task written without needs answers them null, as not recorded. source, artifact_id, version and tasks are one fact: a write whose " +

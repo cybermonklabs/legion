@@ -121,7 +121,7 @@ func TestArchitectSweepReachReadsTheRecordAlone(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			seedIssue(t, pool, tc.issue)
+			seedAt(t, pool, tc.issue, tc.issue.Phase)
 			if tc.gateOpen {
 				version := 1
 				seedGate(t, pool, record.DesignGate{Issue: tc.issue.Key, ArtifactID: "artifact-" + tc.issue.Key,

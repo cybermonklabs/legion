@@ -102,12 +102,12 @@ func (s laterFinish) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64
 	return s.Store.FinishLeasedOutbox(ctx, tx, id, leaseToken)
 }
 
-// noticeEndedOf is owner_notice_ended_at of run starts of key's step 5, zero for none.
-func noticeEndedOf(t *testing.T, pool *store.Pool, key string, starts int64) time.Time {
+// noticeEndedOf is owner_notice_ended_at of run starts of key's step at place, zero for none.
+func noticeEndedOf(t *testing.T, pool *store.Pool, key string, place int, starts int64) time.Time {
 	t.Helper()
 	var at *time.Time
-	if err := pool.QueryRow(context.Background(), `select owner_notice_ended_at from step_starts where issue = $1 and kind = 'step' and place = 5 and starts = $2`,
-		key, starts).Scan(&at); err != nil {
+	if err := pool.QueryRow(context.Background(), `select owner_notice_ended_at from step_starts where issue = $1 and kind = 'step' and place = $2 and starts = $3`,
+		key, place, starts).Scan(&at); err != nil {
 		t.Fatalf("read the end of the owner-step of %s run %d: %v", key, starts, err)
 	}
 	if at == nil {
@@ -144,10 +144,32 @@ func ownerStepOf(task string, starts int64, resends int) record.Notice {
 // the end holds T2 and the first pass after T1 plus the bound tells nothing.
 func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 	t.Parallel()
+	unheardTellingIsToldOnceMore(t, ownersAcceptance)
+}
+
+// ownerPlace is the place of the owner's own work the told-again tests run at: the rig whose owner
+// stands idle there, the owner-step a start of that place queues, and the place's step.
+type ownerPlace struct {
+	rig    func(*testing.T, ownerAt) *acceptanceRig
+	queued func(*acceptanceRig) record.Notice
+	place  int
+	// ownersStep marks the owner's own `implementer:owner` step, where the silence test also checks
+	// when the queued notice ended and reads only the owner's silences of what the sweep minted.
+	ownersStep bool
+}
+
+// ownersAcceptance is the owner's acceptance:owner, step 5 of newOwnerRig.
+var ownersAcceptance = ownerPlace{rig: newOwnerRig, place: 5,
+	queued: func(r *acceptanceRig) record.Notice { return ownerStepOf(r.task, 1, 0) }}
+
+// unheardTellingIsToldOnceMore is the body of TestAnUnheardTellingIsToldOnceMoreAfterTheBound at
+// the owner's place owner.
+func unheardTellingIsToldOnceMore(t *testing.T, owner ownerPlace) {
+	t.Helper()
 	base := time.Now().UTC().Truncate(time.Second)
 	stepped := base.Add(-3 * time.Hour)
 	start := func(t *testing.T) *acceptanceRig {
-		r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: stepped, started: base.Add(-2 * time.Hour)})
+		r := owner.rig(t, ownerAt{state: supervise.StateIdle, stepped: stepped, started: base.Add(-2 * time.Hour)})
 		r.sweep(base, stepped)
 		if told, _ := r.told(); told != 1 {
 			t.Fatalf("the pass past the bound queued %d owner-steps, want one", told)
@@ -158,7 +180,7 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 	// past it, with no start, and none more while that one is queued.
 	toldOnceAfter := func(t *testing.T, r *acceptanceRig, ended time.Time) {
 		t.Helper()
-		if got := noticeEndedOf(t, r.pool, r.issue.Key, 1); !got.Equal(ended) {
+		if got := noticeEndedOf(t, r.pool, r.issue.Key, owner.place, 1); !got.Equal(ended) {
 			t.Fatalf("the run's notice ended at %s, want %s", got, ended)
 		}
 		r.sweep(ended.Add(ownerBound-time.Minute), stepped)
@@ -236,16 +258,28 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 // transaction tells at the delayed fact, before T plus the bound.
 func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing.T) {
 	t.Parallel()
+	silenceSweptWhileItsNoticeWaitsIsToldOnce(t, ownersAcceptance)
+}
+
+// silenceSweptWhileItsNoticeWaitsIsToldOnce is the body of
+// TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves at the owner's place owner.
+func silenceSweptWhileItsNoticeWaitsIsToldOnce(t *testing.T, owner ownerPlace) {
+	t.Helper()
 	base := time.Now().UTC().Truncate(time.Second)
 	stepped := base.Add(-3 * time.Hour)
 	queued := func(t *testing.T) *acceptanceRig {
-		r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: stepped, started: base.Add(-2 * time.Hour)})
-		enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, ownerStepOf(r.task, 1, 0), base.Add(-2*time.Hour)))
+		r := owner.rig(t, ownerAt{state: supervise.StateIdle, stepped: stepped, started: base.Add(-2 * time.Hour)})
+		enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, owner.queued(r), base.Add(-2*time.Hour)))
 		return r
 	}
 	left := base.Add(time.Minute)
 	toldOnceAfterTheEnd := func(t *testing.T, r *acceptanceRig) {
 		t.Helper()
+		if owner.ownersStep {
+			if ended := noticeEndedOf(t, r.pool, r.issue.Key, owner.place, 1); !ended.Equal(left) {
+				t.Fatalf("the run's notice ended at %s, want %s", ended, left)
+			}
+		}
 		r.sweep(left.Add(ownerBound-time.Minute), stepped)
 		if told, _ := r.told(); told != 0 {
 			t.Fatalf("the pass within the bound of the notice's end queued %d owner-steps, want none", told)
@@ -273,6 +307,9 @@ func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing
 		t.Parallel()
 		r := queued(t)
 		minted := r.minted(base, stepped)
+		if owner.ownersStep {
+			minted = ownerSilences(minted)
+		}
 		if len(minted) != 1 {
 			t.Fatalf("the sweep while the notice waits minted %+v, want the owner's silence", minted)
 		}
@@ -298,6 +335,13 @@ func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing
 // later pass queues a notice, since the owner's silence keeps the event id of the first telling.
 func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 	t.Parallel()
+	refusedNoticeIsToldOnceMore(t, ownersAcceptance)
+}
+
+// refusedNoticeIsToldOnceMore is the body of TestARefusedNoticeIsToldOnceMoreAfterTheBound at the
+// owner's place owner.
+func refusedNoticeIsToldOnceMore(t *testing.T, owner ownerPlace) {
+	t.Helper()
 	for _, tc := range []struct {
 		name    string
 		refusal error
@@ -312,7 +356,7 @@ func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 			t.Parallel()
 			base := time.Now().UTC().Truncate(time.Second)
 			stepped := base.Add(-3 * time.Hour)
-			r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: stepped, started: base.Add(-2 * time.Hour)})
+			r := owner.rig(t, ownerAt{state: supervise.StateIdle, stepped: stepped, started: base.Add(-2 * time.Hour)})
 			r.sweep(base, stepped)
 			publisher := &outboxPublisher{err: tc.refusal}
 			at := base.Add(time.Minute)
@@ -326,7 +370,7 @@ func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 				r.deliver(at, publisher)
 				at = at.Add(time.Hour)
 			}
-			ended := noticeEndedOf(t, r.pool, r.issue.Key, 1)
+			ended := noticeEndedOf(t, r.pool, r.issue.Key, owner.place, 1)
 			if ended.IsZero() {
 				t.Fatal("the refused owner-step finished and marked no end of the run's notice")
 			}
@@ -379,9 +423,8 @@ type endCase struct {
 	clock     *heldClock
 }
 
-// newEndCase records the issues of shape, the open run 1 of the acceptance of the issue whose
-// owner-step ends (or runs 1 and 2 for starts 2), and, where state is set, that issue's own
-// architect's claim supervised in state.
+// newEndCase records the issues of shape, the first acceptance run from the issue's seed (or runs 1 and
+// 2 for starts 2), and, where state is set, that issue's own architect's claim supervised in state.
 func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts int64) *endCase {
 	t.Helper()
 	root, child := ownerRoot(phase.Accepting, "needs_review"), ownerChild()
@@ -391,7 +434,9 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	case endAtOwn:
 		issues = []record.Issue{root}
 	case endAtHeld:
-		root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Accepting, Reason: record.HoldTaskStopped}
+		// An escalated hold retains the open run, so this control exercises the held-phase
+		// refusal rather than passing at the earlier refusal of an ended run.
+		root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Accepting, Reason: record.HoldEscalated}
 		issues = []record.Issue{root}
 	case endAtLingering:
 		linger := time.Now().UTC().Add(time.Hour)
@@ -523,7 +568,7 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 			t.Parallel()
 			c := newEndCase(t, tc.shape, tc.state, tc.starts)
 			want := tc.end(c)
-			if got := noticeEndedOf(t, c.pool, c.key, tc.starts); !got.Equal(want) {
+			if got := noticeEndedOf(t, c.pool, c.key, 5, tc.starts); !got.Equal(want) {
 				t.Fatalf("owner_notice_ended_at of run %d of %s is %s after the end, want %s", tc.starts, c.key, got, want)
 			}
 		})
@@ -632,15 +677,28 @@ const upgradeChild = "LEGION-209"
 func newUpgradeRig(t *testing.T, state supervise.ClaimState, agentIsAbove bool) *upgradeRig {
 	t.Helper()
 	root, child := ownerRoot(phase.Implementing, "in_progress"), ownerChild()
-	base := newOwnerBase(t, root, child)
-	r := &upgradeRig{ownerBase: base, st: outboxTreeStore(t, base.pool, root.Key), own: mustClaimToken(t, upgradeChild, claim.RoleArchitect),
+	base, old := ownerBaseBeforeRuns(t, root, child)
+	r := &upgradeRig{ownerBase: base, own: mustClaimToken(t, upgradeChild, claim.RoleArchitect),
 		above: mustClaimToken(t, root.Key, claim.RoleArchitect)}
-	putOwnerClaim(t, r.st, r.own, root.Key, upgradeChild, state, "", "ses-child")
 	agent := r.own
 	if agentIsAbove {
 		agent = r.above
 	}
-	seedAcceptanceRun(t, r.pool, upgradeChild, "default", 1, agent, record.RunOpen, r.at.Add(-time.Hour))
+	place := record.StepPlace{Task: "default", Kind: record.PlaceStep, Place: 5}
+	// The earlier writer named the architect on agent, not claim, and kept only the latest run.
+	// Keep its start record too: the repair must end that record, not rewrite its actor in place.
+	if _, err := r.pool.Exec(r.ctx, `insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
+		values ($1, 'default', 'step', 5, 1, $2, 'open', $3, jsonb_build_object(
+			'id', $4::text, 'task', 'default', 'step', 5, 'kind', 'step', 'role', 'architect',
+			'agent', $2::text, 'generation', 1, 'started_at', $3::timestamptz))`,
+		upgradeChild, string(agent), r.at.Add(-time.Hour), workflow.StepID(upgradeChild, 1, place, 1)); err != nil {
+		t.Fatalf("seed the earlier writer's acceptance: %v", err)
+	}
+	if _, err := old.Migrate(r.ctx); err != nil {
+		t.Fatalf("upgrade the earlier writer's acceptance: %v", err)
+	}
+	r.st = outboxTreeStore(t, r.pool, root.Key)
+	putOwnerClaim(t, r.st, r.own, root.Key, upgradeChild, state, "", "ses-child")
 	return r
 }
 
@@ -716,17 +774,17 @@ func TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTh
 	t.Parallel()
 	r := newUpgradeRig(t, supervise.StateIdle, true)
 	r.boot(r.at, 1)
-	start, err := func() (record.StepStart, error) {
-		var start record.StepStart
+	latest, err := func() (record.Run, error) {
+		var latest record.Run
 		err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			start, err = r.records.StepStarts(ctx, tx, upgradeChild, record.StepPlace{Task: "default", Kind: "step", Place: 5})
+			latest, _, err = r.records.LatestRun(ctx, tx, upgradeChild, record.StepPlace{Task: "default", Kind: "step", Place: 5})
 			return err
 		})
-		return start, err
+		return latest, err
 	}()
-	if err != nil || start.Starts != 2 || start.Run != record.RunOpen || start.Agent != string(r.own) {
-		t.Fatalf("after the boot the acceptance's row is %+v (%v), want run 2 open under %s", start, err, r.own)
+	if err != nil || latest.Ref.Starts() != 2 || latest.Mark != record.RunOpen || latest.Claim != r.own {
+		t.Fatalf("after the boot the acceptance's latest run is %+v (%v), want run 2 open under %s", latest, err, r.own)
 	}
 	engine := ownerEngine(t, r.st, r.records, r.at)
 	if told := r.ownerSteps(); len(told) != 1 || told[0].OwnerStep == nil || told[0].OwnerStep.Starts != 2 ||

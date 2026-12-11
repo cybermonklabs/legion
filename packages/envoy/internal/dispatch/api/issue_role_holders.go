@@ -108,7 +108,7 @@ func sameRoleHolders(a, b []issueRoleHolderRecord) bool {
 
 // issueRoleHolder is one pair of a /api/v1 publication: a role of the issue and the session that
 // holds it. The v1 shape names no claim and no works_step; those live on the /api/v2 set alone
-// (issueRoleHolderSetEntry).
+// (issueRoleHolderSetEntry). A role is one of Legion's six, a deployment role or an issue-plan role.
 type issueRoleHolder struct {
 	Role    string `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
 	Session string `json:"session" required:"true"`
@@ -126,7 +126,7 @@ type issueRoleHolderRecord struct {
 
 // issueRoleHolders is the stored set the /api/v1 and role-holder-set routes answer: the issue and its holders, one
 // session per role, Legion's six in the order of legionclaim.Roles, the order of the default steps,
-// then every role the deployment defines by name. An issue where no session holds a role answers [].
+// then every other role by name, including deployment and issue-plan roles. No holder answers [].
 type issueRoleHolders struct {
 	Issue   string                  `json:"issue"`
 	Holders []issueRoleHolderRecord `json:"holders"`
@@ -539,7 +539,7 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 // daemon's own, written on the fold's rows; the answer does not carry the mark.
 //
 // The body is checked whole before the transaction opens: each role is a role of an issue
-// (legionclaim.IsRole: one of Legion's six or a role the deployment defines); where the shape folds
+// (legionclaim.IsRole: Legion's six, deployment roles and issue-plan roles); where the shape folds
 // to one session per role (shape.oneSessionPerRole, the /api/v1 and role-holder-set routes), each
 // role once; each session is a session id (text.IsSessionID) of at most maxRoleHolderSessionBytes,
 // once; each claim a body names is a claim token of the issue, once; and works_step needs a claim.
@@ -598,7 +598,7 @@ func putIssueRoleHoldersFrom[A any](
 	for index, holder := range entries {
 		if !legionclaim.IsRole(holder.Role) {
 			writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
-				"%s is no role of an issue. A role is a name of %s other than controller: one of %s, or a role the deployment defines.",
+				"%s is no role of an issue. A role is a name of %s other than controller: one of %s, a role the deployment defines, or a role the issue's plan defines.",
 				holder.Role, legionclaim.RolePattern, strings.Join(legionclaim.Roles, ", ")))
 			return
 		}

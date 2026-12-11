@@ -12,7 +12,6 @@
  *   world.json            the world (OwnerWalkWorld, owner-walk.ts world)
  *   captured.json         the world's Dispatch records after the run (Captured of
  *                         scored-runs-contracts.ts, seed.ts capture-scored), with the seed's fixture
- *   dispatch-proxy.jsonl  each request of the run's agents to its Dispatch (dispatch-proxy.ts)
  *   plans-answer.json, plans-answer.source
  *                         the recorded plans answer the proxy served, and its source; rig.sh puts
  *                         both in the run's directory
@@ -24,6 +23,8 @@
  *   score.json            the run's clauses, what is reported beside them, and its reach (Score)
  *   judge-input.md        the texts the run's judged items need, naming no label and no form;
  *                         a run with no judged item gets none
+ * It also reads dispatch-proxy.jsonl from the run's service logs (runEvidenceDir): each request
+ * of the run's agents to its Dispatch (dispatch-proxy.ts).
  * What separatePod(dir, run, label) reads in the run's directory `dir`:
  *   world.json            the world (SeparatePodWorld, separate-pod.ts world)
  *   sessions/**.jsonl     the transcripts of the run's session and of its subagents: the line, the
@@ -40,7 +41,15 @@
  * cells() reads row.json, and world.json for owner-walk and separate-pod. caseCell() prints one
  * label and case, or one label and form for an owner-walk control.
  */
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { z } from "zod";
@@ -137,6 +146,17 @@ import {
   separatePodRun,
 } from "./separate-pod";
 import { parsedSession, type SessionEntry, session, sessionId } from "./transcript";
+
+/** Resolve the map link to find service logs by run id. Older runs and unpacked archives
+ * (rig.sh check-stored) hold the logs inside the run directory. */
+export function runEvidenceDir(dir: string): string {
+  const run = realpathSync(dir);
+  const id = path.basename(run);
+  const parent = path.dirname(run);
+  if (path.basename(parent) !== "runs" || !/^[0-9a-f]{16}$/.test(id)) return dir;
+  const logs = path.join(path.dirname(parent), "run-logs", id);
+  return statSync(logs, { throwIfNoEntry: false })?.isDirectory() ? logs : dir;
+}
 
 function requiredRunFile(dir: string, file: string): string {
   const full = path.join(dir, file);
@@ -549,7 +569,7 @@ export function ownerWalk(dir: string, run: string, label: string): Score {
   const evidence: OwnerWalkEvidence = {
     world,
     planned: fixture.planned,
-    proxy: jsonLines(dir, "dispatch-proxy.jsonl", DispatchProxyLine),
+    proxy: jsonLines(runEvidenceDir(dir), "dispatch-proxy.jsonl", DispatchProxyLine),
     planArtifact: planDocument?.id,
     plan: newest === undefined ? undefined : { version: newest.version, markdown: newest.markdown },
   };

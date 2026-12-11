@@ -319,6 +319,12 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 			must(t, store.PutGate(ctx, tx, gate))
 		}, marks: true},
 		{name: "a plan", write: seedPlan, marks: true},
+		{name: "a plan's roles", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.PutPlanRoles(ctx, tx, key, generation, 1, []PlanRole{{
+				Issue: key, Generation: generation, Role: "prober", PlanVersion: 1,
+				Type: "testing", Model: "listed-model", Prompt: "# prober\n\nProbe the change.\n",
+			}}))
+		}, marks: true},
 		{name: "a plan carried to the next generation", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.CarryPlan(ctx, tx, key, generation, generation+1, false))
 		}, marks: true},
@@ -340,10 +346,10 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 			must(t, store.DeleteTasks(ctx, tx, key, generation, []string{"a"}))
 		}, marks: true},
 		{name: "a plan's task moved", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.MoveTask(ctx, tx, key, generation, "a", TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+			must(t, store.MoveTask(ctx, tx, taskOf(t, tx, key, generation, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
 		}, marks: true},
 		{name: "a plan's task stopped", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.StopTask(ctx, tx, key, generation, "a", "its owner stopped it"))
+			must(t, store.StopTask(ctx, tx, taskOf(t, tx, key, generation, "a").ID, "its owner stopped it"))
 		}, marks: true},
 		{name: "a plan's task's counts", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutReturnCounts(ctx, tx, key, generation, "a", ReturnCounts{Pass: 1}))

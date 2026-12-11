@@ -458,7 +458,7 @@ test("a state from a daemon a release ahead parses without its unknown top-level
         daemon: client,
         claim,
         build: { name: "@sjawhar/pi-shared", version: "0.0.0", pluginContract: CONTRACT },
-        handoffReport: async () => ({ commit: "a".repeat(40) }),
+        handoffReport: async () => async () => ({ commit: "a".repeat(40) }),
         branchHead: async () => {
           throw new Error("no branch-head lookup expected");
         },
@@ -1681,6 +1681,27 @@ test("every request states this build's contract, a GET included", async () => {
     { method: "GET", contract: String(CONTRACT) },
     { method: "GET", contract: String(CONTRACT) },
     { method: "POST", contract: String(CONTRACT) },
+  ]);
+});
+
+test("a record read encodes the claim query and omits it when no claim is given", async () => {
+  const requests: string[] = [];
+  const recording = (async (input) => {
+    requests.push(input.toString());
+    return Response.json({ phase: "implementing" });
+  }) as typeof fetch;
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: recording,
+  });
+  const claim = "claim/208 +?&=";
+
+  await client.record("LEGION/208", { claim });
+  await client.record("LEGION/208");
+
+  expect(requests).toEqual([
+    `http://daemon.test/legion/v1/issues/LEGION%2F208/record?claim=${encodeURIComponent(claim)}`,
+    "http://daemon.test/legion/v1/issues/LEGION%2F208/record",
   ]);
 });
 

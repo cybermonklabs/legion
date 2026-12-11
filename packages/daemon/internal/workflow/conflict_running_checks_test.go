@@ -100,11 +100,17 @@ func TestAConflictPutOffForRunningChecksIsAskedOnceTheyEnd(t *testing.T) {
 					}
 					return
 				}
-				want := withChecks(implementerAsked(place.at, record.ConflictCheckNotGreen), ended.checks...)
-				if !reflect.DeepEqual(messages, []record.MergeForwardMessage{want}) {
-					t.Fatalf("the merge-forward messages are %+v, want the one ask %+v", messages, want)
+				ask := withChecks(implementerAsked(place.at, record.ConflictCheckNotGreen), ended.checks...)
+				want := []record.MergeForwardMessage{ask}
+				if place.at == phase.Accepting {
+					// The owner works this acceptance and waits while the implementer merges.
+					// An acceptance that a step follows asks at once.
+					want = append(want, ownerHeldInAccepting(t, record.ConflictCheckNotGreen))
 				}
-				if said := messages[0].Message("LEGION-208", "sjawhar/legion"); !strings.Contains(said, strconv.Quote("ci")) || strings.Contains(said, strconv.Quote("lint")) {
+				if !reflect.DeepEqual(messages, want) {
+					t.Fatalf("the merge-forward messages are %+v, want %+v", messages, want)
+				}
+				if said := messages[0].Message("LEGION-208", pr); !strings.Contains(said, strconv.Quote("ci")) || strings.Contains(said, strconv.Quote("lint")) {
 					t.Fatalf("the ask reads %q, want it to name the required check ci, which failed, and not lint, which passed", said)
 				}
 				if asked := pr.MergeForward; asked == nil || asked.Head != conflictHead || asked.Asked() != claim.RoleImplementer || asked.Phase != place.at ||

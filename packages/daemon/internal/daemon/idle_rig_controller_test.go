@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -243,7 +244,7 @@ func (r *idleWakeRig) awaitControllerNoticeTried(issue idleRigIssue) {
 // role claim reaper freed the claim of a session the listener no longer hears from.
 func (r *idleWakeRig) awaitControllerRoleFree() {
 	r.t.Helper()
-	lookup := notify.New(r.listener.url, "")
+	lookup := notify.New(r.listener.url, "", dispatch.DaemonSession("LEGION"))
 	var last string
 	idleRigEventually(r.t, "the listener freeing the controller role's claim", func() bool {
 		holder, state, err := lookup.RoleHolder(context.Background(), r.controllerRole())

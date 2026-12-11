@@ -227,13 +227,20 @@ func Stopped(issue Issue) bool { return !InWorkflow(issue) || issue.Lingers() }
 // It is the one reading of where an issue stands, which every rule that must never read a held
 // issue differently takes: the phase half of the slot rule (SlotRule.KeepsSlotAt, through
 // KeepsSlot) and the acceptance rules (StandsIn, and Accepted, which reads AcceptedPhase of it)
-// among them. A hold the record names no phase for answers phase.Held itself, which is all the
-// daemon knows of it.
+// among them. A hold the record names no phase for (Hold.From "", or no Hold) answers phase.Held
+// itself, which is all the daemon knows of it: never the admitted its task's place at no act
+// derives (PlanTask.HoldOriginUnknown).
 func StandsAt(issue Issue) phase.Phase {
-	if HeldForChildren(issue) {
+	return StandsAtOf(issue.Phase, issue.Hold)
+}
+
+// StandsAtOf is StandsAt over a standing, at with hold, read for no issue: the workflow's
+// standing of one task (workflow's TaskScope.standsAt), which no copy of the issue carries.
+func StandsAtOf(at phase.Phase, hold *Hold) phase.Phase {
+	if HeldForOf(at, hold, HoldForChildren) {
 		return phase.Retro
 	}
-	return PlacedAt(issue)
+	return PlacedAtOf(at, hold)
 }
 
 // PlacedAt is the phase of the place issue's task stands at on its walk (PhaseAt): the issue's own
@@ -250,10 +257,16 @@ func StandsAt(issue Issue) phase.Phase {
 // line of the retro beside the merge, and moves no task. Every reader that decides from where the
 // issue stands reads StandsAt.
 func PlacedAt(issue Issue) phase.Phase {
-	if issue.Phase == phase.Held && issue.Hold != nil {
-		return issue.Hold.From
+	return PlacedAtOf(issue.Phase, issue.Hold)
+}
+
+// PlacedAtOf is PlacedAt over a standing, at with hold, read for no issue (StandsAtOf). A hold
+// that names no phase (Hold.From "") reads at held, as no hold does.
+func PlacedAtOf(at phase.Phase, hold *Hold) phase.Phase {
+	if at == phase.Held && hold != nil && hold.From != "" {
+		return hold.From
 	}
-	return issue.Phase
+	return at
 }
 
 // StandsIn says whether the phase issue stands at (StandsAt) is one of phases. It is the one shape
@@ -492,7 +505,13 @@ func recordAcceptance(ancestor string, recorded *Issue, dispatchStatus bool) str
 
 // HeldFor says whether issue stands in held for reason.
 func HeldFor(issue Issue, reason HoldReason) bool {
-	return issue.Phase == phase.Held && issue.Hold != nil && issue.Hold.Reason == reason
+	return HeldForOf(issue.Phase, issue.Hold, reason)
+}
+
+// HeldForOf is HeldFor over a standing, at with hold, read for no issue (StandsAtOf, RunningOf,
+// workflow's TaskScope.heldFor).
+func HeldForOf(at phase.Phase, hold *Hold, reason HoldReason) bool {
+	return at == phase.Held && hold != nil && hold.Reason == reason
 }
 
 // HeldForChildren says whether issue is a parent held before its retro for the issues beneath it
@@ -838,6 +857,14 @@ type LineFacts struct {
 	// leaves out (Roots) — so that classification reads a gate for every tree a member of it
 	// stands in, whichever of the two readers built the facts (ReadLineFacts, HeldReasonOf).
 	Gates map[string]TreeGate
+	// FirstPhases is the phase the first step of each admitted issue whose promotion starts it will
+	// start in (ReadFirstPhases), by issue key, which KeepsSlot judges such an issue at in place of
+	// admitted: the step its plan or its group's steps start with, as the first step's settlement
+	// takes them. ReadLineFactsUnder fills it for a reader that judges the line, from the FirstSteps
+	// it is handed, so the admission pass, the state route, the controller tick and the engine
+	// judge one first phase of each issue; facts read with no FirstSteps hold none, and KeepsSlot
+	// then judges the issue where it stands.
+	FirstPhases map[string]phase.Phase
 	// Owed is the oldest pending start each issue owes its worker, by issue; an issue owing none
 	// has no entry. OwedRows is every one of those rows, oldest first, which the repair of a row
 	// that has outlived its fences walks (admit's finishFencedStarts).
@@ -940,6 +967,9 @@ type LineFacts struct {
 // (admit's slotFor), the wait judgement (blockers.waitsOf) and the held ladder (HeldReasonOf) ask,
 // so the three read one rule.
 func (f LineFacts) KeepsSlot(issue Issue) bool {
+	if at, starts := f.FirstPhases[issue.Key]; starts {
+		return InWorkflow(issue) && f.Rule.KeepsSlotAt(issue, at)
+	}
 	return f.Rule.KeepsSlot(issue)
 }
 
@@ -947,7 +977,11 @@ func (f LineFacts) KeepsSlot(issue Issue) bool {
 // and it keeps a slot where it stands (KeepsSlot). The release (admit's releaseSlots) and the
 // line (Waiting) both ask it, so no pass offers a slot to an issue the release would free.
 func (f LineFacts) NeedsSlot(issue, root Issue, live bool) bool {
-	return f.Rule.NeedsSlot(issue, root, live)
+	at, starts := f.FirstPhases[issue.Key]
+	if !starts {
+		at = StandsAt(issue)
+	}
+	return f.Rule.NeedsSlotAt(issue, root, live, at)
 }
 
 // InSlotlessPhase is the complement of KeepsSlot over the working phases
@@ -1209,18 +1243,25 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 // ReadLineFactsUnder is ReadLineFacts for a reader that judges under rule: the facts with the
 // rule set on them (LineFacts.Rule, rule.OrMain()), so every judgement made over them — the
 // release, the line, the waits, the held words — reads the one rule its reader was given rather
-// than one of its own choosing. It is how each reader of the slot rule that reads its own facts
-// sets the rule: the admission pass with its engine's (workflow.Engine.SlotRule), the engine with
-// its own (workflow's suspendedPhaseOwners), and the state projection with the one it was handed
-// (projection.Inputs.SlotRule), which for the daemon is its own.
+// than one of its own choosing, and with the phase each admitted issue's first step will start in
+// (LineFacts.FirstPhases), read here alone (ReadFirstPhases) from first, the prediction its reader
+// runs. It is how each reader of the slot rule that reads its own facts sets the rule: the
+// admission pass with its engine's (workflow.Engine.SlotRule), the engine with its own (workflow's
+// suspendedPhaseOwners), the state projection with the one it was handed
+// (projection.Inputs.SlotRule), which for the daemon is its own, and the controller tick with the
+// daemon's own (blockers.WaitedOn). A reader that builds no line and grants no slot passes the zero
+// FirstSteps, and its facts hold no FirstPhases.
 func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep,
-	rule SlotRule,
+	rule SlotRule, first FirstSteps,
 ) (LineFacts, error) {
 	facts, err := ReadLineFacts(ctx, tx, store, project, issues, steps)
 	if err != nil {
 		return LineFacts{}, err
 	}
 	facts.Rule = rule.OrMain()
+	if facts.FirstPhases, err = ReadFirstPhases(ctx, tx, store, issues, facts.Gates, first); err != nil {
+		return LineFacts{}, fmt.Errorf("read the phase the first step of each issue starts in: %w", err)
+	}
 	return facts, nil
 }
 
@@ -1465,17 +1506,24 @@ func later(a, b time.Time) time.Time {
 // row.
 //
 // Planning, implementing, testing, reviewing, step and retro each have a worker with work: step's
-// is the role of the deployment the plan names for the step the issue's task stands at.
-// Merging has one too, and keeps it: its merger's own merge is what ends the phase, so there is
-// no armed READY waiting on a person here any more. Admitted is work only for
+// is the role of the deployment or of the issue's plan that the plan names for the step the
+// issue's task stands at. Merging has one too, and keeps it: its merger's own merge is what ends
+// the phase, so there is no armed READY waiting on a person here any more. Admitted is work only for
 // a root whose design gate has never opened at every step the deployment gates, where its
 // architect is writing the design; after that opening the root's own turns start no phase
-// worker, and its children do the work. Every other phase is a wait: a child at admitted,
-// accepting, held, awaiting_person, awaiting_children, done.
+// worker, and its children do the work. Acceptance is work only when a fresh agent does it;
+// the owner's acceptance remains its own turn. Held issues and the other waits take no work.
 func AtWork(issue Issue, gate TreeGate) bool {
 	switch issue.Phase {
 	case phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Step, phase.Retro:
 		return true
+	case phase.Accepting:
+		for _, step := range issue.Running {
+			if step.Phase == phase.Accepting && issue.TakesWork(step) {
+				return true
+			}
+		}
+		return false
 	case phase.Merging:
 		// The merger works this phase, so an issue in it is at work. Its own merge is what ends
 		// it: there is no armed READY to wait for here any more.

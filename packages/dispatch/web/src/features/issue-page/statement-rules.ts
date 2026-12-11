@@ -332,12 +332,14 @@ export function newestFirst(results: readonly CheckResult[]): readonly CheckResu
 
 /**
  * The one commit the page names for the issue's results (root R17): the commit of the newest
- * result recorded against any check of the issue that still stands, against the words its check
- * has now, and names one. A result that stands is the evidence the page reads, so a withdrawn
- * result, and one that counts for nothing, names no commit here; nor does one recorded against
- * words its check no longer has (`check_words_moved`), which the server's `standingCommit`
- * (`results_pass_stands.go`) gives no standing; and a result recorded with no commit at all names
- * none either. It is `undefined` where no result names one.
+ * result recorded against any check of the issue that still stands, speaks for its check now, and
+ * names one. A result that counts for something and nobody withdrew stands as evidence
+ * (`standsAsEvidence`), so a withdrawn result or one that counts for nothing names no commit here;
+ * nor does one that does not speak for its check now (`speaksForTheCheckNow`), whether recorded
+ * against words its check no longer has (`check_words_moved`) or counted for nothing by the server
+ * (`not_counted`), since the server's `standingCommit` (`results_pass_stands.go`) gives neither
+ * any standing; and a result recorded with no commit at all names none either. It is `undefined`
+ * where no result names one.
  *
  * The Verification view's body names it, and every statement's state is read at it (R6): each
  * check of a statement is read there by `stateAtCommit`, which Dashboard's two tiles read too, so
@@ -348,7 +350,7 @@ export function newestFirst(results: readonly CheckResult[]): readonly CheckResu
 export function namedCommit(checks: readonly CheckStateReads[]): string | undefined {
   const named = checks.flatMap((check) =>
     standingResults(check).filter(
-      (result) => result.commit_sha !== "" && result.check_words_moved !== true
+      (result) => result.commit_sha !== "" && speaksForTheCheckNow(result)
     )
   );
   return newestFirst(named)[0]?.commit_sha;

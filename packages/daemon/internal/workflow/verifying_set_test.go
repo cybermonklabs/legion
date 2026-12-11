@@ -96,6 +96,7 @@ func TestAPullRequestLinkedInVerifyingHoldsTheClose(t *testing.T) {
 			clock := &checkClock{now: stepClock}
 			engine.cfg.Clock = clock.Now
 			root := stepRoot(t, pool, phase.Merging)
+			seedAt(t, pool, root, phase.Merging)
 			apply := applyFacts(t, pool, engine)
 			own := ownMergedFact()
 			own.MergedAt = nine
@@ -140,6 +141,7 @@ func TestAMergeOfTheSetInVerifyingIsTheMergeItsChecksRead(t *testing.T) {
 	clock := &checkClock{now: stepClock}
 	engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
 	root := stepRoot(t, pool, phase.Merging)
+	seedAt(t, pool, root, phase.Merging)
 	apply := applyFacts(t, pool, engine)
 	own := ownMergedFact()
 	own.MergedAt = nine
@@ -193,6 +195,7 @@ func TestTheCloseWaitsNoticeNamesTheMergeItsChecksRead(t *testing.T) {
 	clock := &checkClock{now: stepClock}
 	engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
 	root := stepRoot(t, pool, phase.Merging)
+	seedAt(t, pool, root, phase.Merging)
 	apply := applyFacts(t, pool, engine)
 	mustSpend(t, "the link of "+linkedPR, apply("linked-6990", linkEvent(t, pool, root.Key, "", 2, deployLink)))
 	mustSpend(t, "the read of "+linkedPR+", merged at 10:00", apply("read-6990", mergedDeployRead(root.Key, ten, ten.Add(30*time.Minute))))

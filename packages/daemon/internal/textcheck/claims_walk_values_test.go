@@ -84,9 +84,10 @@ func plantedAt(t *testing.T, source, path, marker string) string {
 // text is fully read: finiteTables, renamed, carried and clearHolders drop their texts of other
 // tables, and clearIssue, clearChange, carriedPlan and clearRows read their finite inputs. The
 // clearRows shape includes declared-string parameters, typed methods, receiver binding and string
-// conversions, matching clearIssueBy.relatedRows. renamed and fieldRead read struct-literal
-// fields. byType and byIssueType each resolve read from the receiver's declared type,
-// tokenReader's and issueReader's.
+// conversions. Its rows method converts its receiver in the tree branch.
+// record's clearIssueBy.relatedRows instead names the constant clearedTree there.
+// renamed and fieldRead read struct-literal fields. byType and byIssueType each resolve read from
+// the receiver's declared type, tokenReader's and issueReader's.
 //
 // Known numeric and boolean values are formatted as Go formats them (rangeIndex); unknown ones
 // remain placeholders (limited, present). Every readable clause function is expanded, even when
@@ -103,7 +104,7 @@ func plantedAt(t *testing.T, source, path, marker string) string {
 // every value cannot read it (built): heldClause ranges over a package-level list of struct
 // literals and appends under a condition, as record's pauseFreeClause does. heldFree and
 // standsAtStep state their defined string type; standsAtStep fills a slice by index from an
-// append of two package-level lists, as record's issueStandsAtStepSQL does. Their text is listed.
+// append of two package-level lists. Their text is listed.
 // A fragment function that calls itself is run, where its count is a literal, to the text that
 // count gives (nestedThrice); TestTheClaimsWalkFailsWhereItCannotRead holds the count the walk
 // does not know. A value-receiver method of a declared string type called on one of its constants

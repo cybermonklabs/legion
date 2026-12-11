@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -65,7 +66,7 @@ func TestAFailedForwardBeforeThePublishAnswerCannotBecomeADelivery(t *testing.T)
 				_, _ = w.Write([]byte(`{"event_id":"tester-publish","holder":"ses_arch","holder_state":"live"}`))
 			}))
 			defer listener.Close()
-			rig = newNoReaderReholdRig(t, false, notify.New(listener.URL, ""))
+			rig = newNoReaderReholdRig(t, false, notify.New(listener.URL, "", dispatch.DaemonSession("LEGION")))
 			failure = rig.report(t, "evt-before-http-answer", target)
 			if final {
 				enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, "LEGION-1", rig.copyOf(target), rig.clock))

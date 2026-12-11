@@ -97,8 +97,15 @@ type launcherSession struct {
 	// own connection (shimwire.LauncherHello.ReadsWorkspace). A launcher built before it closes
 	// its connection on that frame, so the daemon asks only one that said so (podLaunchers).
 	readsWorkspace bool
-	// credentialWait is whether the hello said this launcher can wait for projected gh files.
+	// credentialWait is whether this launcher's hello said it starts a child only once its slot's
+	// gh files hold the credential the start names (shimwire.LauncherHello.CredentialWait). A
+	// launcher of an image before that wait says nothing: relaunch names it no credential, and
+	// refuses a start of another App into its slot (slotAppChanges).
 	credentialWait bool
+	// credentialCheck is whether the hello said this launcher answers a credential check
+	// (shimwire.LauncherHello.CredentialCheck). A launcher built before it closes its connection
+	// on that frame, so the daemon asks only one that said so (SlotHoldsCredential).
+	credentialCheck bool
 
 	mu      sync.Mutex
 	conn    net.Conn
@@ -129,7 +136,7 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
+		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait, credentialCheck: hello.CredentialCheck}
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s
@@ -183,6 +190,8 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 			s.deliver(value.ID, value)
 		case shimwire.LauncherLeakCheckResult:
 			s.deliver(sliceWaiter(value.ID, value.Index), value)
+		case shimwire.LauncherCredentialCheckResult:
+			s.deliver(value.ID, value)
 		case shimwire.LauncherRestored:
 			s.owner.earlierRestoreReport(s, value)
 		case shimwire.LauncherMemoryKill:
@@ -455,6 +464,35 @@ func (d *launchers) request(ctx context.Context, token claim.Token, podUID strin
 		return nil, nil, fmt.Errorf("launcher %s did not connect: %w", token, err)
 	}
 	return d.requestSession(ctx, session, frame, id)
+}
+
+// credentialChecker is token's connected launcher in podUID, including a legacy launcher.
+// The immutable credentialCheck distinguishes protocols. checksCredential also requires a live
+// connection, so App selection remains fail-closed after a disconnect.
+func (d *launchers) credentialChecker(token claim.Token, podUID string) *launcherSession {
+	d.mu.Lock()
+	session := d.sessions[token]
+	d.mu.Unlock()
+	if session == nil || session.podUID != podUID {
+		return nil
+	}
+	session.mu.Lock()
+	connected := !session.closed && session.write != nil
+	session.mu.Unlock()
+	if !connected {
+		return nil
+	}
+	return session
+}
+
+// checksCredential fails closed for an unknown, disconnected or legacy launcher.
+func (s *launcherSession) checksCredential() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.closed && s.write != nil && s.credentialCheck
 }
 
 // requestSession sends one frame to session itself. A reconnect after the caller decided what that

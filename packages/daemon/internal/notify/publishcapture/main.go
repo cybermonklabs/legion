@@ -30,6 +30,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/notify/publishfixture"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -87,7 +88,7 @@ func main() {
 	}
 	seen := &recorder{next: http.DefaultTransport, host: *host}
 	http.DefaultTransport = seen
-	_, publishErr := notify.New(*listener, token).Publish(context.Background(), topic, message, payload, key)
+	_, publishErr := notify.New(*listener, token, dispatch.DaemonSession(project)).Publish(context.Background(), topic, message, payload, key)
 	exchanged, err := seen.one()
 	if err != nil {
 		fail(fmt.Errorf("%s: %w (Publish answered %v)", *answer, err, publishErr))
@@ -128,7 +129,7 @@ func ownerStep(issue string, row int64, taskBytes int, deliveryMode string) (top
 	}
 	notice, key := record.Notice{
 		Kind:      record.OwnerStepNotice,
-		Role:      claim.RoleArchitect,
+		Role:      claim.RoleAcceptance,
 		Phase:     phase.Accepting,
 		Reason:    task,
 		OwnerStep: &record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1},

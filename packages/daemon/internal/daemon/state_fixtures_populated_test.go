@@ -20,8 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -106,8 +108,8 @@ func populatedPodLocator(token claim.Token, issue string, generation uint64) *ru
 //     first for GitHub's first answer, its architect suspended by the operator; the second held
 //     `behind` its base and told of it, its architect retired by the close of the run before.
 //   - LEGION-240, a root whose task runs the step of checker, a role the deployment defines
-//     (populatedDeployment), at work in a slot, with no claim of the checker yet; and LEGION-241,
-//     a root held from that step with the checker's failed claim nothing will wake.
+//     (populatedDeployment), at work in a slot, whose checker's start waits for its pod; and
+//     LEGION-241, a root held from that step with the checker's failed claim nothing will wake.
 func populatedRecord(s *seeding) {
 	issue := func(key, tree string, ph phase.Phase, status, repo string, generation uint64, seq int64) record.Issue {
 		branch := "main"
@@ -206,9 +208,11 @@ func populatedRecord(s *seeding) {
 	childAtWork.Parent = new("LEGION-208")
 
 	// LEGION-240: a root whose owner's plan `implementer checker` moved on to the checker's step, a
-	// role the deployment defines, which the phase alone does not name (record.Issue.ObservedStepRole, read
-	// from the plan rows below). It holds a slot and is at work, and no claim of the checker exists
-	// yet.
+	// role the deployment defines, which the phase alone does not name
+	// (record.Issue.ObservedStepRole, read from the open run of that step below). It holds a slot
+	// and is at work, but its pod was built before the deployment defined the checker, so the
+	// checker's start waits for that pod's update round or its release (populatedOutbox): no claim
+	// of the checker exists yet.
 	stepAtWork := issue("LEGION-240", "LEGION-240", phase.Step, "in_progress", "acme/widgets", 1, 16)
 	// LEGION-241: the same plan at the same step, held from it when its architect escalated the
 	// checker's failed claim, as LEGION-210 was from implementing (workflow's retryOrEscalate). It
@@ -217,6 +221,20 @@ func populatedRecord(s *seeding) {
 	stepHeld := issue("LEGION-241", "LEGION-241", phase.Held, "in_progress", "acme/widgets", 1, 17)
 	stepHeld.Hold = &record.Hold{From: phase.Step, Reason: record.HoldEscalated}
 
+	// LEGION-240's and LEGION-241's architects gave the owner's plan `implementer checker`, the
+	// checker a step of the type testing (workflow's planGiven, record.Store.PutPlan), before each
+	// issue's record below stands on it: each task moved on to the checker's step 2 when its
+	// implementer completed (workflow's moveTask), which the seed of the record writes
+	// (seedIssueAt), and the workflow's write of the issue after that move records the step role the
+	// state route serves (record.Issue.ObservedStepRole), read from the step's open run.
+	for _, key := range []string{"LEGION-240", "LEGION-241"} {
+		s.in(key+"'s plan", func(ctx context.Context, tx pgx.Tx) error {
+			version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: populatedStepPlans[key], Source: record.PlanSourceOwner,
+				GivenBy: s.token("LEGION", key, claim.RoleArchitect), GivenAt: at(22, 7, 40, 0)}
+			task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget, then check it.", State: record.TaskWaiting}
+			return s.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, populatedStepSteps(key))
+		})
+	}
 	s.putRecorded(
 		recorded{merged, mirror("LEGION-207", "done", 3, ""), at(22, 8, 40, 12)},
 		recorded{root, mirror("LEGION-208", "in_progress", 4, ""), at(22, 8, 58, 14)},
@@ -233,6 +251,25 @@ func populatedRecord(s *seeding) {
 		recorded{stepAtWork, mirror("LEGION-240", "in_progress", 16, ""), at(22, 8, 36, 9)},
 		recorded{stepHeld, mirror("LEGION-241", "in_progress", 17, ""), at(22, 8, 12, 47)},
 	)
+	// The run each working issue's task stands in at its phase, with the entry its start raised:
+	// putRecorded seeded each issue's plan and open run through recordtest.SeedAt, and SeedEntry
+	// gives each open run its entry and started moment.
+	for _, run := range []populatedRun{
+		{key: "LEGION-208", task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 4, started: at(22, 8, 58, 14)},
+		{key: "LEGION-211", task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 2, started: at(21, 9, 18, 0)},
+		{key: "LEGION-218", task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Reviewing, entry: 1, started: at(22, 8, 58, 40)},
+		{key: "LEGION-219", task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Reviewing, entry: 2, started: at(20, 14, 5, 33)},
+		{key: "LEGION-220", task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 1, started: at(22, 8, 20, 5)},
+		{key: "LEGION-240", task: "a", steps: populatedStepSteps("LEGION-240"), stands: phase.Step, entry: 1, started: at(22, 8, 36, 9)},
+	} {
+		run.open(s)
+	}
+	// LEGION-241's checker stands on the entry the move of its task into the checker's step raised,
+	// on the run of that step, which the hold for its failed claim keeps going (recordtest.SeedEntry).
+	s.in("the checker's entry of LEGION-241", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := recordtest.SeedEntry(ctx, tx, s.records, "LEGION-241", populatedChecker, record.RunEntry{Entry: 1}, at(22, 7, 58, 30))
+		return err
+	})
 	// LEGION-217: what Dispatch says of a child of LEGION-208 its architect has not released, which
 	// the daemon keeps no record of (blockers.Mirror writes every issue fact it applies).
 	s.mirrorOnly(mirror("LEGION-217", "backlog", 14, "LEGION-208"))
@@ -393,47 +430,27 @@ func populatedRecord(s *seeding) {
 			LastWakeKind: "issue.deployed", LastWakeDetail: "run 38230245571 completed 2126-09-22T09:10:44Z", LastWakeAt: new(at(22, 9, 10, 51)),
 		})
 	})
-	// LEGION-208's run walks the project's default steps (workflow's defaultRows,
-	// record.Store.PutPlan), and its implementer counts its returns on the plan's one task
-	// (workflow's recordPass, record.Store.PutReturnCounts): three passes, two of them ended by a
-	// review that requested changes, each pair of the moves back that made them.
-	s.in("LEGION-208's plan", func(ctx context.Context, tx pgx.Tx) error {
-		version := record.PlanVersion{Issue: "LEGION-208", Generation: 3, Source: record.PlanSourceDefault, GivenAt: at(21, 18, 42, 11)}
-		task := record.PlanTask{Issue: "LEGION-208", Generation: 3, Task: "default", BlockText: "The project's default steps.",
-			StepsByDefault: true, State: record.TaskWaiting}
-		if err := s.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, nil); err != nil {
-			return err
-		}
-		return s.records.PutReturnCounts(ctx, tx, "LEGION-208", 3, "default", record.ReturnCounts{
-			Pass: 3, Rounds: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1, "testing-implementing": 1},
-		})
-	})
-	// LEGION-240's and LEGION-241's architects gave the owner's plan `implementer checker`, the
-	// checker a step of the type testing (workflow's planGiven, record.Store.PutPlan), and each task
-	// moved on to the checker's step 2 when its implementer completed (workflow's moveTask,
-	// record.Store.MoveTask). The workflow writes the issue after the move in the same transaction,
-	// and that write records the step role the state route serves (record.Issue.ObservedStepRole),
-	// so the seed writes each issue again after its move.
-	for _, key := range []string{"LEGION-240", "LEGION-241"} {
-		s.in(key+"'s plan", func(ctx context.Context, tx pgx.Tx) error {
-			version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: populatedStepPlans[key], Source: record.PlanSourceOwner,
-				GivenBy: s.token("LEGION", key, claim.RoleArchitect), GivenAt: at(22, 7, 40, 0)}
-			task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget, then check it.", State: record.TaskWaiting}
-			steps := []record.PlanStep{
-				{Issue: key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"},
-				{Issue: key, Generation: 1, Task: "a", Position: 2, Role: string(populatedChecker), Type: "testing"},
-			}
-			if err := s.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
-				return err
-			}
-			if err := s.records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
-				return err
-			}
-			issue, err := s.records.Issue(ctx, tx, key)
-			if err != nil {
-				return err
-			}
-			return s.records.PutIssue(ctx, tx, *issue)
+	// Each run with plan rows counts its implementer's returns on the plan's one task (workflow's
+	// recordPass, record.Store.PutReturnCounts), which the state serves as the implementer's counts
+	// (projection's Project): the runs of the default steps the seed of each record wrote
+	// (workflow's defaultRows, recordtest.SeedAt). LEGION-208 made three passes, two of them ended by
+	// a review that requested changes, each pair of the moves back that made them; LEGION-210's one
+	// pass ended in its round; LEGION-211's work was sent back once in LEGION-200's tree;
+	// LEGION-218's implementer passed once; and LEGION-219's twice, the first sent back by its
+	// review.
+	for _, counted := range []struct {
+		key        string
+		generation uint64
+		counts     record.ReturnCounts
+	}{
+		{"LEGION-208", 3, record.ReturnCounts{Pass: 3, Rounds: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1, "testing-implementing": 1}}},
+		{"LEGION-210", 1, record.ReturnCounts{Pass: 1, Rounds: 1}},
+		{"LEGION-211", 2, record.ReturnCounts{Rounds: 1}},
+		{"LEGION-218", 1, record.ReturnCounts{Pass: 1}},
+		{"LEGION-219", 3, record.ReturnCounts{Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}}},
+	} {
+		s.in(counted.key+"'s implementer counts", func(ctx context.Context, tx pgx.Tx) error {
+			return s.records.PutReturnCounts(ctx, tx, counted.key, counted.generation, planwords.DefaultTask, counted.counts)
 		})
 	}
 }
@@ -448,6 +465,43 @@ var populatedStepPlans = map[string]string{
 	"LEGION-241": "b3d5f7a9-1c2e-4d46-8f80-6a2c4e6b8d03",
 }
 
+// populatedStepSteps is the steps of the owner's plan of key, one of LEGION-240 and LEGION-241,
+// `implementer checker`, the checker a step of the type testing.
+func populatedStepSteps(key string) []record.PlanStep {
+	return []record.PlanStep{
+		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"},
+		{Issue: key, Generation: 1, Task: "a", Position: 2, Role: string(populatedChecker), Type: "testing"},
+	}
+}
+
+// populatedRun is the open run of the task task of key, standing at the place its
+// line (steps, and the retro and the merge of a task that merges) holds for stands, as the start
+// that raised entry opened it at started (populatedRecord).
+type populatedRun struct {
+	key     string
+	task    string
+	steps   []record.PlanStep
+	stands  phase.Phase
+	entry   int64
+	started time.Time
+}
+
+// open gives the open run of run's standing place its entry and started moment through
+// recordtest.SeedEntry, replacing the entry-0 open run recordtest.SeedAt opened.
+func (run populatedRun) open(s *seeding) {
+	s.t.Helper()
+	place, ok := record.PlaceOn(record.Line(run.steps, true), run.stands)
+	if !ok {
+		s.t.Fatalf("seed the run of %s: the line of its task %s holds no place of %s", run.key, run.task, run.stands)
+	}
+	step, _ := record.StepAt(run.steps, place)
+	role := record.PlaceRole(place.Kind, step)
+	s.in("the open run of "+run.key+" in "+string(run.stands), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := recordtest.SeedEntry(ctx, tx, s.records, run.key, role, record.RunEntry{Entry: run.entry}, run.started)
+		return err
+	})
+}
+
 // populatedClaims writes the populated record's phases rows and claims, and the capability report
 // of the one live session that has reported.
 func populatedClaims(s *seeding, rows populatedRows) {
@@ -457,7 +511,8 @@ func populatedClaims(s *seeding, rows populatedRows) {
 	implementer208 := token("LEGION-208", claim.RoleImplementer)
 
 	// The phases rows each role's work writes (workflow's start, enter and completion,
-	// record.Store.PutPhase).
+	// record.Store.PutPhase): the architect's entry on its row, each phase worker's on its run
+	// (populatedRecord's runs).
 	for _, row := range []record.PhaseRow{
 		{Issue: "LEGION-207", Role: claim.RoleImplementer, Claim: token("LEGION-207", claim.RoleImplementer),
 			HandoffCommit: "7d1e4f2a9c3b5e8d0a6f2c4b8e1d3a5f7c9b2e40", Pass: 1, Rounds: 1},
@@ -469,39 +524,40 @@ func populatedClaims(s *seeding, rows populatedRows) {
 		// The planner's completion named its Dispatch handoff record.
 		{Issue: "LEGION-208", Role: claim.RolePlanner, Claim: planner208,
 			HandoffRecord: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", HandoffVersion: 1},
-		// The implementer holds the work its row names: the entry its claim was given.
-		{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer208, Entry: 4, EntryRaisedAt: at(22, 8, 58, 14)},
+		// The implementer holds the work of its entry 4, raised on its run: the entry its claim was given.
+		{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer208},
 		// The reviewer's round asked for changes; its claim is gone, so it is no worker.
 		{Issue: "LEGION-208", Role: claim.RoleReviewer, Decision: &record.ReviewDecision{State: "changes_requested"}},
 		// LEGION-210's architect was started on entry 1 at its promotion; no architect claim of it
 		// stands now, and nothing queued a start of one, so the stall reading's second arm holds
 		// (admit/architect_stall.go's architectClaimUnreachable).
 		{Issue: "LEGION-210", Role: claim.RoleArchitect, Entry: 1, EntryRaisedAt: at(21, 19, 5, 26)},
-		{Issue: "LEGION-210", Role: claim.RoleImplementer, Claim: token("LEGION-210", claim.RoleImplementer), Pass: 1, Rounds: 1},
-		// The transition that sent LEGION-211's work back raised its implementer's row to entry 2;
-		// its claim was given entry 1.
-		{Issue: "LEGION-211", Role: claim.RoleImplementer, Claim: token("LEGION-211", claim.RoleImplementer), Rounds: 1, Entry: 2},
+		// LEGION-210's, LEGION-211's, LEGION-218's and LEGION-219's implementers count their returns
+		// on their runs' tasks (populatedRecord), as LEGION-208's does, so their rows hold none.
+		{Issue: "LEGION-210", Role: claim.RoleImplementer, Claim: token("LEGION-210", claim.RoleImplementer)},
+		// The transition that sent LEGION-211's work back raised its implementer's entry 2 on its
+		// run; its claim was given entry 1.
+		{Issue: "LEGION-211", Role: claim.RoleImplementer, Claim: token("LEGION-211", claim.RoleImplementer)},
 		// LEGION-220's own architect was started on its entry when the child's first phase began,
-		// and its implementer holds the work of implementing's entry.
+		// and its implementer holds the work of implementing's entry, on its run.
 		{Issue: "LEGION-220", Role: claim.RoleArchitect, Claim: token("LEGION-220", claim.RoleArchitect), Entry: 1, EntryRaisedAt: at(22, 7, 52, 18)},
-		{Issue: "LEGION-220", Role: claim.RoleImplementer, Claim: token("LEGION-220", claim.RoleImplementer), Entry: 1, EntryRaisedAt: at(22, 8, 20, 5)},
+		{Issue: "LEGION-220", Role: claim.RoleImplementer, Claim: token("LEGION-220", claim.RoleImplementer)},
 		{Issue: "LEGION-218", Role: claim.RoleImplementer, Claim: token("LEGION-218", claim.RoleImplementer),
-			HandoffCommit: "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063", Pass: 1},
-		{Issue: "LEGION-218", Role: claim.RoleReviewer, Claim: token("LEGION-218", claim.RoleReviewer), Pass: 1, Entry: 1,
+			HandoffCommit: "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063"},
+		{Issue: "LEGION-218", Role: claim.RoleReviewer, Claim: token("LEGION-218", claim.RoleReviewer), Pass: 1,
 			Decision: &record.ReviewDecision{State: "approved", Head: "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063"}},
 		{Issue: "LEGION-219", Role: claim.RoleImplementer, Claim: token("LEGION-219", claim.RoleImplementer),
-			HandoffCommit: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284", Pass: 2, Rounds: 1,
-			BackwardMoves: map[string]int{"reviewing-implementing": 1}},
+			HandoffCommit: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284"},
 		// The architect and the reviewer were told of the stuck round (workflow's
 		// tellStuckMergeState), which the decision's two marks record.
-		{Issue: "LEGION-219", Role: claim.RoleReviewer, Claim: token("LEGION-219", claim.RoleReviewer), Pass: 2, Rounds: 1, Entry: 2,
+		{Issue: "LEGION-219", Role: claim.RoleReviewer, Claim: token("LEGION-219", claim.RoleReviewer), Pass: 2, Rounds: 1,
 			Decision: &record.ReviewDecision{State: "approved", Head: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
 				ToldStuckHead: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284", ToldStuckState: record.MergeStateBehind}},
 		// The move of LEGION-240's and LEGION-241's tasks into the checker's step raised the
-		// checker's entry, which LEGION-241's failed claim was given; LEGION-240 holds no claim of
-		// the checker yet.
-		{Issue: "LEGION-240", Role: populatedChecker, Entry: 1, EntryRaisedAt: at(22, 8, 36, 9)},
-		{Issue: "LEGION-241", Role: populatedChecker, Claim: token("LEGION-241", populatedChecker), Entry: 1, EntryRaisedAt: at(22, 7, 58, 30)},
+		// checker's entry, which LEGION-240's waiting start carries and LEGION-241's failed claim was
+		// given; each worker's entry belongs to its stored run (populatedRecord).
+		{Issue: "LEGION-240", Role: populatedChecker},
+		{Issue: "LEGION-241", Role: populatedChecker, Claim: token("LEGION-241", populatedChecker)},
 	} {
 		s.in("the phases row of "+row.Issue+" "+string(row.Role), func(ctx context.Context, tx pgx.Tx) error { return s.records.PutPhase(ctx, tx, row) })
 	}
@@ -670,9 +726,10 @@ type populatedRows struct {
 // implementer entry 4's task, and the sweep's start of its architect behind its entry came due two
 // and a half minutes ago and waits behind it (record.Store.HeldRows); LEGION-208's architect's
 // catch-up waits on its row for the moment the wake pacing reserved (the outbox's start writes it
-// in place of a launch, workflow.Config.Reserve); and a start of checker, a role the deployment
-// defined after LEGION-220's pod was built, tried once and waits on its backoff for that pod
-// (the outbox's roleWaitsForItsPod), which the state names on the issue (`startWaitsForPod`).
+// in place of a launch, workflow.Config.Reserve); a start of checker on LEGION-240 and a start of
+// checker on LEGION-220, a role the deployment defined after each issue's pod was built, each
+// tried once and waiting on its backoff for that pod (the outbox's roleWaitsForItsPod,
+// record.Store.RetryOutbox), which the state names on both issues (`startWaitsForPod`).
 func populatedOutbox(s *seeding) populatedRows {
 	started := s.enqueue("LEGION-211", record.SuperviseRequest{Op: "start", Tree: "LEGION-200", Role: claim.RoleImplementer,
 		Generation: 2, Phase: phase.Implementing, Entry: 1, Task: populatedTask}, at(22, 8, 54, 0))
@@ -687,15 +744,31 @@ func populatedOutbox(s *seeding) populatedRows {
 	s.enqueue("LEGION-208", record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, PacedAt: at(22, 9, 18, 3), PacedFrom: at(22, 9, 16, 58),
 		Reason:  "the tree of LEGION-208 at generation 3 as the daemon records it now; start or resume it as your role says",
 		CatchUp: &record.CatchUp{Generation: 3, Launch: 4, Gates: []record.CatchUpGate{}, Issues: []record.CatchUpIssue{}}}, at(22, 9, 18, 3))
-	checker := s.enqueue("LEGION-220", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: "checker", Generation: 1}, at(22, 9, 17, 40))
-	tried := s.lease(checker, at(22, 9, 17, 41), time.Minute)
-	waits := fmt.Errorf("%s%s of %s, in the pod %s: %w", pods.StartWaitsForPodPrefix, "checker", "LEGION-220",
+	checker240 := s.enqueue("LEGION-240", record.SuperviseRequest{Op: "start", Tree: "LEGION-240", Role: populatedChecker,
+		Generation: 1, Phase: phase.Step, Entry: 1, Task: "Check the widget. Issue: LEGION-240. Phase: step."}, at(22, 8, 36, 9))
+	// The store dates a row's queue (created_at) by its own clock, and the slots reading dates a
+	// holder whose start is on its way by that queue (record.HolderClaim.StartQueuedAt): LEGION-240
+	// holds no claim, so its slot is working from this row, which is dated at its seeded queue.
+	s.in("the queue of LEGION-240's checker start", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update outbox set created_at = $1 where id = $2`, at(22, 8, 36, 9), checker240)
+		return err
+	})
+	tried240 := s.lease(checker240, at(22, 8, 36, 10), time.Minute)
+	waits240 := fmt.Errorf("%s%s of %s: the pod %s was built before the deployment defined %s; its update round or its release replaces it: %w",
+		pods.StartWaitsForPodPrefix, populatedChecker, "LEGION-240", "legion-legion-legion-240", populatedChecker, runtime.ErrAwaitsPodUpdate)
+	waited240 := at(22, 8, 36, 10)
+	s.in("the wait of LEGION-240's checker for its pod", func(ctx context.Context, tx pgx.Tx) error {
+		return s.records.RetryOutbox(ctx, tx, tried240.ID, tried240.LeaseToken, at(22, 9, 36, 10), waits240.Error(), &waited240)
+	})
+	checker220 := s.enqueue("LEGION-220", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: "checker", Generation: 1}, at(22, 9, 17, 40))
+	tried220 := s.lease(checker220, at(22, 9, 17, 41), time.Minute)
+	waits220 := fmt.Errorf("%s%s of %s, in the pod %s: %w", pods.StartWaitsForPodPrefix, "checker", "LEGION-220",
 		"legion-legion-legion-220", runtime.ErrAwaitsPodUpdate)
 	// The try ended in the wait at the moment the lease was taken, by the outbox's clock, which is
 	// what the row keeps as the start of its wait (record.Store.RetryOutbox's awaitsPodAt).
-	waited := at(22, 9, 17, 41)
+	waited220 := at(22, 9, 17, 41)
 	s.in("the wait of LEGION-220's checker for its pod", func(ctx context.Context, tx pgx.Tx) error {
-		return s.records.RetryOutbox(ctx, tx, tried.ID, tried.LeaseToken, at(22, 9, 18, 41), waits.Error(), &waited)
+		return s.records.RetryOutbox(ctx, tx, tried220.ID, tried220.LeaseToken, at(22, 9, 18, 41), waits220.Error(), &waited220)
 	})
 	return populatedRows{started211: started, running208: running, runningLease: lease.LeaseToken}
 }

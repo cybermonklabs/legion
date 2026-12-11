@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -35,6 +36,7 @@ import (
 type listenerRequest struct {
 	method, path string
 	header       http.Header
+	body         []byte
 }
 
 // credentialListener stands in for the Envoy listener: every route the daemon calls answers as
@@ -50,9 +52,13 @@ func newCredentialListener(t *testing.T) *credentialListener {
 	t.Helper()
 	l := &credentialListener{}
 	l.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		l.mu.Lock()
-		l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone()})
+		l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone(), body: body})
 		l.mu.Unlock()
 		written := strconv.FormatInt(time.Now().Add(-time.Second).UnixMilli(), 10)
 		switch {
@@ -107,6 +113,23 @@ func callListener(t *testing.T, cfg config.Config, credential listenerCredential
 	inFlight.wait()
 	if got := controllerProber(cfg, plan{project: "example", listener: credential}, quietLogger()).Probe(ctx, "ses-controller"); got != controller.Live {
 		t.Fatalf("the controller sweep's probe = %s, want live", got)
+	}
+}
+
+func requirePublisherIdentity(t *testing.T, request listenerRequest, project string) {
+	t.Helper()
+	if request.method != http.MethodPost || request.path != "/v1/messages/publish" {
+		return
+	}
+	var body struct {
+		Source        string `json:"source"`
+		SourceSession string `json:"source_session"`
+	}
+	if err := json.Unmarshal(request.body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Source != "agent" || body.SourceSession != dispatch.DaemonSession(project) {
+		t.Fatalf("configured daemon publishes as %+v, want agent/%s", body, dispatch.DaemonSession(project))
 	}
 }
 
@@ -186,6 +209,7 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 		for _, request := range requests {
 			seen = append(seen, request.method+" "+request.path)
 			requireDPoP(t, listener.URL, request, daemonBrokerToken)
+			requirePublisherIdentity(t, request, cfg.Project)
 		}
 		if !slices.Equal(seen, listenerCalls) {
 			t.Fatalf("the listener received %v, want %v", seen, listenerCalls)
@@ -210,6 +234,7 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 		}
 		callListener(t, cfg, credentials.listener)
 		for _, request := range listener.received() {
+			requirePublisherIdentity(t, request, cfg.Project)
 			if got, proof := request.header.Get("Authorization"), request.header.Get("DPoP"); got != "Bearer envoy-bearer" || proof != "" {
 				t.Fatalf("%s %s carried Authorization %q and DPoP %q, want the file's bearer and no proof", request.method, request.path, got, proof)
 			}

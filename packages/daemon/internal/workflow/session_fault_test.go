@@ -16,10 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// seedTestingIssue seeds key, a root, standing at testing (seedAt).
 func seedTestingIssue(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: key, Project: "LEGION", Title: key, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+	seedAt(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: key, Project: "LEGION", Title: key, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 }
 
 // A forgotten session is posted on the issue and told to its architect, and the controller is told

@@ -31,37 +31,40 @@ type AdmissionJudgement struct {
 
 // JudgeAdmission is project's admission block, judged from one read of tx: the project's live
 // records (record.Store.LiveIssues), its own slots among slots, every project's as the caller read
-// them in tx (record.Store.Slots, record.OwnSlots), the pass's facts (record.ReadLineFacts) under
-// the design-gate steps the deployment gates, and the line those leave (JudgeLine), from which
-// AdmissionOf builds the block under cap. now is the caller's clock, the one thing the judgement
-// reads beside the records (JudgeLine).
+// them in tx (record.Store.Slots, record.OwnSlots), the pass's facts (record.ReadLineFactsUnder)
+// under the design-gate steps the deployment gates, with the phase each admitted issue's first step
+// will start in as first predicts it (record.LineFacts.FirstPhases), and the line those leave
+// (JudgeLine), from which AdmissionOf builds the block under cap. now is the caller's clock, the
+// one thing the judgement reads beside the records (JudgeLine).
 //
 // It is the state route's judgement of the block, for the whole state (projection.Project) and for
 // the observed view (projection.Observe) alike; AdmissionOf says which judgement each reader of
 // the block builds it over. The admission pass reads the live records too (admit's reread), which
-// leave out a done record holding no slot, so the route judges the block from that read as well,
-// and the two cannot differ for any record of the project. The records a live read leaves out
-// still reach the judgement where it needs them: a done parent on a chain (LineFacts.Parents) and
-// a done or parked root (LineFacts.Roots), each read by ReadLineFacts.
+// leave out a done record holding no slot, and reads its facts through the same read, with the
+// first phases its engine predicts (workflow.Engine.FirstSteps; the daemon builds the state's
+// first from the same default steps, workflow.FirstStepsOf), so the route judges the block from
+// that read as well, and the two cannot differ for any record of the project. The records a live
+// read leaves out still reach the judgement where it needs them: a done parent on a chain
+// (LineFacts.Parents) and a done or parked root (LineFacts.Roots), each read by ReadLineFacts.
 func JudgeAdmission(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
-	slots []record.Slot, cap int, now time.Time,
+	first record.FirstSteps, slots []record.Slot, cap int, now time.Time,
 ) (AdmissionJudgement, error) {
-	return JudgeAdmissionUnder(ctx, tx, store, project, steps, record.SlotRule{}, slots, cap, now)
+	return JudgeAdmissionUnder(ctx, tx, store, project, steps, record.SlotRule{}, first, slots, cap, now)
 }
 
 // JudgeAdmissionUnder is JudgeAdmission for a reader that judges under rule, as
-// record.ReadLineFactsUnder is record.ReadLineFacts for one: the facts are read with rule set on
-// them, so the line, the waits and the held words of the block are rule's. The state projection
-// judges under the rule it was handed (projection.Inputs.SlotRule), which for the daemon is its
-// own, and JudgeAdmission judges under the daemon's own.
+// record.ReadLineFactsUnder reads the facts for one: the facts are read with rule set on them, so
+// the line, the waits and the held words of the block are rule's. The state projection judges
+// under the rule it was handed (projection.Inputs.SlotRule), which for the daemon is its own, and
+// JudgeAdmission judges under the daemon's own.
 func JudgeAdmissionUnder(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
-	rule record.SlotRule, slots []record.Slot, cap int, now time.Time,
+	rule record.SlotRule, first record.FirstSteps, slots []record.Slot, cap int, now time.Time,
 ) (AdmissionJudgement, error) {
 	issues, err := store.LiveIssues(ctx, tx, project)
 	if err != nil {
 		return AdmissionJudgement{}, fmt.Errorf("judge the admission of %s: %w", project, err)
 	}
-	facts, err := record.ReadLineFactsUnder(ctx, tx, store, project, issues, steps, rule)
+	facts, err := record.ReadLineFactsUnder(ctx, tx, store, project, issues, steps, rule, first)
 	if err != nil {
 		return AdmissionJudgement{}, fmt.Errorf("judge the admission of %s: %w", project, err)
 	}

@@ -12,7 +12,7 @@
 --   - plan_tasks.step_wait_from, the phase the start moved the issue from, which its entry names
 --     (phases.entry_from, record.PhaseRow.EntryFrom): so an entry a move back out of retro or
 --     merging raised names that phase whether or not its step waited, and the admission pass leaves
---     its start alone (workflow's acceptedEntry);
+--     its start alone (the entry exemption read by record.Run.AcceptedEntry);
 --   - plan_tasks.start_report, what the start tells between where the work stands and its reason:
 --     the report of the step before it (its handoff, its commit, its verdict) and the task's pull
 --     request, as the move read them (workflow's startReport), so the tester after a wait still reads

@@ -105,9 +105,9 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		t.Helper()
 		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
-			if err := records.PutIssue(context.Background(), tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, records, record.Issue{
 				Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: issue, Project: cfg.Project, Title: "held", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U",
-			}); err != nil {
+			}, phase.Planning); err != nil {
 				return err
 			}
 			taken, err := records.Slots(context.Background(), tx)
@@ -164,7 +164,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	}
 	limit := supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit,
 		PromptFailures: cfg.PromptFailureLimit, PromptRetires: cfg.PromptRetireLimit}
-	want := record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Failure: &record.NoticeFailure{
+	want := record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Summary: "task default, step 1", Failure: &record.NoticeFailure{
 		Cause:          string(supervise.CauseLaunchRefused),
 		Detail:         "launch failures ran out: pane launch failed",
 		LaunchFailures: record.FailureBudget{Count: limit.LaunchFailures, Limit: limit.LaunchFailures},

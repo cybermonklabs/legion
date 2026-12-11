@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // A root's wait round-trips whole, and leaving awaiting_person takes it with the phase. The two
@@ -41,10 +42,9 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 		}
 
 		waiting := *stored
-		waiting.Phase = phase.AwaitingPerson
 		waiting.Awaiting = &Awaiting{Ask: "ask-q", AnsweredAt: &at, AnsweredBy: AnsweredByAsk, AnsweredDetail: "ask-q",
 			Since: EventMark{Seq: 11, At: at}}
-		must(t, records.PutIssue(ctx, tx, waiting))
+		waiting = seedAt(t, tx, waiting, phase.AwaitingPerson)
 		read, err := records.Issue(ctx, tx, "LEGION-1")
 		must(t, err)
 		if read.Awaiting == nil || read.Awaiting.Ask != "ask-q" || read.Awaiting.AnsweredBy != AnsweredByAsk ||
@@ -59,7 +59,8 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 		}
 
 		// The handout takes the highest sequence the record holds of the issue, every fence of its
-		// asks included, and clears what the architect handed back; a stale copy written over it
+		// asks included, and clears what the architect handed back; a stale copy written over it,
+		// as the daemon writes an issue (PutStanding, at the awaiting_person its wait stands it in),
 		// moves neither.
 		must(t, records.StartHandout(ctx, tx, "LEGION-1"))
 		after, err := records.Issue(ctx, tx, "LEGION-1")
@@ -67,7 +68,7 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 		if after.HandoutSeq != 12 || after.DeclaredSeq != 0 {
 			t.Fatalf("handout_seq = %d, declared_seq = %d, want 12 and nothing declared", after.HandoutSeq, after.DeclaredSeq)
 		}
-		must(t, records.PutIssue(ctx, tx, waiting))
+		must(t, records.PutStanding(ctx, tx, waiting, PhaseCopy{Phase: phase.AwaitingPerson}))
 		kept, err := records.Issue(ctx, tx, "LEGION-1")
 		must(t, err)
 		if kept.HandoutSeq != 12 || kept.DeclaredSeq != 0 {
@@ -112,8 +113,8 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 
 		// Leaving the phase takes the wait with it.
 		admitted := *cleared
-		admitted.Phase, admitted.Awaiting = phase.Admitted, nil
-		must(t, records.PutIssue(ctx, tx, admitted))
+		admitted.Awaiting = nil
+		seedAt(t, tx, admitted, phase.Admitted)
 		gone, err := records.Issue(ctx, tx, "LEGION-1")
 		must(t, err)
 		if gone.Awaiting != nil || gone.AwaitingPerson() {
@@ -138,11 +139,10 @@ func TestAnAnswersReviewedVersionIsReadOnlyBesideTheAnswerItWasWrittenWith(t *te
 		stored, err := records.Issue(ctx, tx, "LEGION-1")
 		must(t, err)
 		waiting := *stored
-		waiting.Phase = phase.AwaitingPerson
 		reviewed := AnsweredDocument{Version: 3, Artifact: "artifact-1", Step: DesignStepCriteria}
 		waiting.Awaiting = &Awaiting{Ask: "ask-q", AnsweredAt: &at, AnsweredBy: AnsweredByChanges, AnsweredDetail: `version 3: "say more"`,
 			AnsweredDocument: &reviewed, Since: EventMark{Seq: 11, At: at}}
-		must(t, records.PutIssue(ctx, tx, waiting))
+		waiting = seedAt(t, tx, waiting, phase.AwaitingPerson)
 		read, err := records.Issue(ctx, tx, "LEGION-1")
 		must(t, err)
 		if read.Awaiting == nil || read.Awaiting.AnsweredDocument == nil || *read.Awaiting.AnsweredDocument != reviewed {
@@ -161,7 +161,7 @@ func TestAnAnswersReviewedVersionIsReadOnlyBesideTheAnswerItWasWrittenWith(t *te
 		}
 
 		waiting.Awaiting = &Awaiting{Ask: "ask-q", AnsweredAt: &at, AnsweredBy: AnsweredByAsk, AnsweredDetail: "ask-q", Since: EventMark{Seq: 11, At: at}}
-		must(t, records.PutIssue(ctx, tx, waiting))
+		must(t, records.PutStanding(ctx, tx, waiting, PhaseCopy{Phase: phase.AwaitingPerson}))
 		read, err = records.Issue(ctx, tx, "LEGION-1")
 		must(t, err)
 		if read.Awaiting == nil || read.Awaiting.AnsweredDocument != nil {

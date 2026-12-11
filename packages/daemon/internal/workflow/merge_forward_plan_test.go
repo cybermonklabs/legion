@@ -23,20 +23,19 @@ import (
 
 // plannedConflictIssue is seedConflictIssue on a run with plan rows: the owner's plan whose steps
 // are steps, with task a running at the place of at (the step whose role runs as at, its retro or
-// its merge), the Dispatch status of at, and pr as the record holds the pull request.
+// its merge), the Dispatch status of at, and pr as the record holds the pull request. The plan is
+// written once the issue is recorded and before the copy of where its rows put it
+// (seedConflictIssueOn), so its one task is a, never today's default beside it.
 func plannedConflictIssue(t *testing.T, at phase.Phase, pr record.PullRequest, steps ...string) *pgxpool.Pool {
 	t.Helper()
-	pool := seedConflictIssue(t, at, PhaseStatus(at), pr)
-	seedStepsPlan(t, pool, "LEGION-208", 1, steps...)
 	place := record.TaskPlace{Kind: record.PlaceRetro}
 	switch at {
 	case phase.Merging:
 		place = record.TaskPlace{Kind: record.PlaceMerge}
 	case phase.Retro:
 	default:
-		roles := plan.BuiltinRoles()
 		for i, word := range steps {
-			if role, _, _ := strings.Cut(word, ":"); roles[role].Phase == at {
+			if role, _, _ := strings.Cut(word, ":"); plan.RunsAs(role) == at {
 				place = record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}
 			}
 		}
@@ -44,10 +43,13 @@ func plannedConflictIssue(t *testing.T, at phase.Phase, pr record.PullRequest, s
 			t.Fatalf("the steps %v hold no step that runs as %s", steps, at)
 		}
 	}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "a", place, record.TaskRunning)
+	return seedConflictIssueOn(t, at, PhaseStatus(at), pr, func(pool *pgxpool.Pool) {
+		seedStepsPlan(t, pool, "LEGION-208", 1, steps...)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), place, record.TaskRunning)
+		})
 	})
-	return pool
 }
 
 // A confirmed conflict with main is still recorded during testing, even if required CI has no
@@ -130,6 +132,9 @@ func toldWho(messages []record.MergeForwardMessage) []string {
 // steps: on a plan with a reviewer step as on one with none, the landing in merging tells the
 // merger alone, and a merger that enters merging at the head a merge forward left is started at
 // that head (mergedForwardHead) and told how to merge it (record.MergedHeadApproval).
+// On `implementer reviewer:owner`, no owner's step waits in merging, so the landing tells the
+// owner no owner-step again. That plan asks no merge forward before merging: the owner's review
+// defers the conflict, and entering reviewing withdraws an ask of the implementation step.
 func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -137,9 +142,13 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 		name  string
 		steps []string
 		last  phase.Phase // the phase of the plan's last step
+		// askedBefore is whether a step of the plan can leave an ask of the implementer that the
+		// landing in retro finds.
+		askedBefore bool
 	}{
-		{name: "a plan with no reviewer step", steps: []string{"implementer", "tester"}, last: phase.Testing},
-		{name: "a plan with a reviewer step", steps: []string{"implementer", "reviewer"}, last: phase.Reviewing},
+		{name: "a plan with no reviewer step", steps: []string{"implementer", "tester"}, last: phase.Testing, askedBefore: true},
+		{name: "a plan with a reviewer step", steps: []string{"implementer", "reviewer"}, last: phase.Reviewing, askedBefore: true},
+		{name: "a plan whose owner reviews", steps: []string{"implementer", "reviewer:owner"}, last: phase.Reviewing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Run("the merger in merging", func(t *testing.T) {
@@ -153,14 +162,23 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 					t.Fatalf("the landing queued %v, want %v", toldWho(got), want)
 				}
 				recorded := recordedPR(t, pool, "LEGION-208")
+				if told := got[0].Message("LEGION-208", recorded); !strings.Contains(told, record.MergedHeadApproval("head "+forwardHead)) || strings.Contains(told, "approval") {
+					t.Fatalf("the merger was told %q, want the merged-head rule with no wait for an approval", told)
+				}
 				if mf := recorded.MergeForward; mf == nil || mf.Landed != forwardHead {
 					t.Fatalf("the record's merge forward = %+v, want it landed at %s", mf, forwardHead)
 				}
 				if got := issuePhase(t, pool); got != phase.Merging {
 					t.Fatalf("after the merge landed the issue is in %s, want merging", got)
 				}
+				if told := ownerSteps(t, pool, "LEGION-208"); len(told) != 0 {
+					t.Fatalf("the landing in merging told the owner %+v, want no owner-step: no step of the owner's waits there", told)
+				}
 			})
 
+			if !tc.askedBefore {
+				return
+			}
 			// Where every step of the task has run a conflict waits for the merger
 			// (cybermonklabs/legion#4979), so a merge forward lands in retro only where the implementer
 			// was asked at an earlier step, here the plan's last step, while a required check had no
@@ -175,6 +193,9 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 				landsMergeForward(t, pool)
 				if got := toldWho(mergeForwardMessages(t, pool)[asked:]); len(got) != 0 {
 					t.Fatalf("the landing in retro queued %v, want nothing", got)
+				}
+				if told := ownerSteps(t, pool, "LEGION-208"); len(told) != 0 {
+					t.Fatalf("the landing in retro told the owner %+v, want no owner-step: no step of the owner's waits there", told)
 				}
 
 				applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
@@ -199,7 +220,9 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 // acceptance:owner` and `implementer acceptance:owner reviewer` a landing in accepting or retro
 // asks nobody. Where every step of the task has run - accepting as the last step, or the retro - a
 // conflict waits for the merger, so a merge that lands there is one the implementer was asked for
-// at an earlier step (askedInReviewing).
+// at an earlier step (askedInReviewing). The owner at its own acceptance (`acceptance:owner`) is
+// the worker of the step the issue stands at, so a landing in accepting tells it on its own claim,
+// as a fresh agent of acceptance is told.
 func TestAMergeForwardAsksNoReviewWhereverTheReviewerStepStands(t *testing.T) {
 	t.Parallel()
 	rules := requiresCurrent
@@ -213,9 +236,9 @@ func TestAMergeForwardAsksNoReviewWhereverTheReviewerStepStands(t *testing.T) {
 		want  []string
 	}{
 		{name: "accepting before the reviewer step", at: phase.Accepting,
-			steps: []string{"implementer", "acceptance:owner", "reviewer"}, pr: settledGreen("lint"), want: []string{}},
+			steps: []string{"implementer", "acceptance:owner", "reviewer"}, pr: settledGreen("lint"), want: []string{"acceptance landed"}},
 		{name: "accepting after the reviewer step", at: phase.Accepting,
-			steps: []string{"implementer", "reviewer", "acceptance:owner"}, pr: askedInReviewing(), want: []string{}},
+			steps: []string{"implementer", "reviewer", "acceptance:owner"}, pr: askedInReviewing(), want: []string{"acceptance landed"}},
 		{name: "testing after the reviewer step", at: phase.Testing,
 			steps: []string{"implementer", "reviewer", "tester"}, pr: legacyTestingAsk, want: []string{"tester landed"}},
 		{name: "testing before the reviewer step", at: phase.Testing,
@@ -250,21 +273,25 @@ func TestAMergeForwardAsksNoReviewWhereverTheReviewerStepStands(t *testing.T) {
 // nobody, whatever the base's rules, and waits for merging, where the merger merges the base
 // forward (cybermonklabs/legion#4979). In accepting that a step follows, the step still to run
 // needs a head the base's checks run on, so a required check that is not green asks the
-// implementer at once, naming that check. Merging asks the merger whatever the task's steps.
+// implementer at once, naming that check, and holds the worker of the step the issue stands at:
+// the owner at its own acceptance (`acceptance:owner`), on its own claim, as a fresh agent of
+// acceptance is held. Merging asks the merger whatever the task's steps.
 func TestAConflictInAcceptingAsksTheImplementerOnlyWhereAStepFollows(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
+	owner := architectOf(t)
 	for _, tc := range []struct {
 		name   string
 		at     phase.Phase
 		steps  []string
 		why    record.ConflictWhy
 		checks []string
+		hold   claim.Role // the role the owner is held as, "" for no hold
 	}{
 		{name: "accepting before a reviewer step", at: phase.Accepting,
-			steps: []string{"implementer", "acceptance:owner", "reviewer"}, why: record.ConflictCheckNotGreen, checks: []string{"ci"}},
+			steps: []string{"implementer", "acceptance:owner", "reviewer"}, why: record.ConflictCheckNotGreen, checks: []string{"ci"}, hold: claim.RoleAcceptance},
 		{name: "accepting before a tester step", at: phase.Accepting,
-			steps: []string{"implementer", "reviewer", "acceptance:owner", "tester"}, why: record.ConflictCheckNotGreen, checks: []string{"ci"}},
+			steps: []string{"implementer", "reviewer", "acceptance:owner", "tester"}, why: record.ConflictCheckNotGreen, checks: []string{"ci"}, hold: claim.RoleAcceptance},
 		{name: "control: accepting as the last step", at: phase.Accepting,
 			steps: []string{"implementer", "reviewer", "acceptance:owner"}},
 		{name: "control: the retro of a task whose acceptance a step follows", at: phase.Retro,
@@ -282,7 +309,7 @@ func TestAConflictInAcceptingAsksTheImplementerOnlyWhereAStepFollows(t *testing.
 				assertNothingActed(t, pool, tc.at)
 				return
 			}
-			askedOnce(t, pool, tc.at, PhaseStatus(tc.at), tc.why, "", tc.checks...)
+			askedOnceHolding(t, pool, tc.at, PhaseStatus(tc.at), tc.why, tc.hold, owner, tc.checks...)
 		})
 	}
 }
@@ -409,7 +436,7 @@ func TestAHeldParentReleasedIntoItsRetroLeavesTheMergeToTheMerger(t *testing.T) 
 			// The release starts the retro only in a tree that runs (StartHeldRetro, record.TreeRunning).
 			seedTreeLifecycle(t, pool, "LEGION-208")
 			if tc.child {
-				stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+				seedAt(t, pool, stepChild(t, pool, heldParentChild, phase.Implementing, nil), phase.Implementing)
 			}
 			confirmsConflict(t, pool, unread)
 			completesImplementingAt(t, pool)

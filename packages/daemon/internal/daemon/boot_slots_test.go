@@ -130,7 +130,7 @@ func TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas(t *testing
 		if err := records.PutIssue(ctx, tx, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, bootIssue(child, root, "in_progress", phase.Implementing)); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, bootIssue(child, root, "in_progress", phase.Implementing), phase.Implementing); err != nil {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
@@ -325,7 +325,7 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 		}
 		seeded = append(seeded, bootIssue(heldReady, running, "retro", phase.Merging))
 		for _, issue := range seeded {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
 			}
 		}
@@ -435,8 +435,9 @@ func finish(t *testing.T, pool *store.Pool, records record.Store, key string) {
 		// Its work is over, which on this release is the phase the merge leaves: merging is the
 		// merger's own phase, which holds no slot (record.SlotRule.PhaseKeepsSlot), and the merge's
 		// close is what ends the issue.
-		issue.Phase, issue.Status, issue.DispatchStatus = phase.Done, "done", "done"
-		return records.PutIssue(ctx, tx, *issue)
+		issue.Status, issue.DispatchStatus = "done", "done"
+		_, err = seedIssueAt(ctx, tx, records, *issue, phase.Done)
+		return err
 	}); err != nil {
 		t.Fatalf("finish %s: %v", key, err)
 	}

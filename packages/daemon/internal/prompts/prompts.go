@@ -238,11 +238,12 @@ func (c *Composer) parts(shared, daemonParts []string) Parts {
 	return Parts{RolePromptPaths: paths}
 }
 
-// ComposeStep is the prompt of a step of a role the deployment defines: the headless mechanics
-// every phase worker is told (shared's mechanics/headless.md), then promptFile, the daemon's copy
-// of the role's own prompt (`roles.<name>.prompt_file`), then this daemon's part every phase worker
-// ends with (worker-common.md, Legion's own words, the SEPARATE-POD line among them). The runtime
-// appends addressing and deployment instructions after these paths, as it does to Compose's.
+// ComposeStep is the prompt of a step of a role the deployment or the issue's plan defines: the
+// headless mechanics every phase worker is told (shared's mechanics/headless.md), then promptFile,
+// the daemon's copy of the role's own prompt (`roles.<name>.prompt_file`, or for a role of the plan
+// the plan's prompt), then this daemon's part every phase worker ends with (worker-common.md,
+// Legion's own words, the SEPARATE-POD line among them). The runtime appends addressing and
+// deployment instructions after these paths, as it does to Compose's.
 func (c *Composer) ComposeStep(promptFile string) Parts {
 	return c.composeStep(promptFile, []string{workerCommon})
 }

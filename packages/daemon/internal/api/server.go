@@ -112,9 +112,10 @@ type Options struct {
 	// named them: what register_gate resolves a registration's step against, and what the
 	// controller secret route answers `legion controller start`. The empty list gates no step.
 	Steps []record.DesignStep
-	// Deployment is the roles a step of this deployment names, each with its type: Legion's own
-	// and each role the deployment defines. register_plan judges a plan against it. A server given
-	// none takes Legion's own (plan.BuiltinRoles).
+	// Deployment is what this deployment gives a plan (config.Config.Deployment): the roles a step
+	// names, Legion's own and each role the deployment defines, each with its type, its model and
+	// its harness, and the models the deployment lists. register_plan judges a plan against it. A
+	// server given none takes Legion's own (plan.BuiltinRoles).
 	Deployment plan.Deployment
 	// WatchedWorkflows are the project's `watched_workflows` (config.Project.WatchedWorkflows), in
 	// the order the file names them: what the controller's registration answers both launch forms
@@ -134,19 +135,23 @@ type Options struct {
 	PluginRelaunchable bool
 	// NoPluginInstall is supervise.Deps.NoPluginInstall as the API sees it: whether this claim's
 	// launch installs no plugin at all, which only the daemon knows, since a role's backend and
-	// the runtime it launches into are its configuration (internal/daemon's noPluginInstall — a
-	// Claude Code role's plugin in a pod is its image's own claude-envoy). Nothing of this
+	// the runtime it launches into are its own (internal/daemon's noPluginInstall: the plan of the
+	// claim's issue decides the backend of a role it defines, Oh My Pi, and `worker_backends` every
+	// other role's — a Claude Code role's plugin in a pod is its image's own claude-envoy). Nothing of this
 	// daemon relaunches such a claim for its contract and its registration stands, so the routes
 	// serve it on the contract it speaks (staleClaim). Nil is a daemon whose every claim a
-	// relaunch can carry.
-	NoPluginInstall func(c supervise.Claim) bool
-	// Backend is the harness one role's claims run on (config.Config.BackendFor, the daemon's
-	// own reading of `worker_backends` against runtime.Backends). A role's harness is the
-	// daemon's configuration and nothing the claim itself records, so the one route that has to
-	// know is handed it here: a compaction is an Oh My Pi command, and a Claude Code claim has
-	// no Oh My Pi session to compact (compact). Nil answers Oh My Pi for every role, which is
-	// what a deployment that configures no `worker_backends` runs.
-	Backend func(role claim.Role) runtime.Backend
+	// relaunch can carry. ctx is the request's own: under Kubernetes the answer reads the plan of
+	// the claim's issue from the daemon's store, and a read that fails is the error, which says
+	// nothing of the claim (staleClaim logs it and refuses nothing on it).
+	NoPluginInstall func(ctx context.Context, c supervise.Claim) (bool, error)
+	// Backend is the harness a role's claim of an issue runs on (the daemon's roleBackends: a role
+	// the issue's plan defines runs on Oh My Pi, every other role on what `worker_backends` names
+	// against runtime.Backends). A role's harness is the daemon's configuration and the issue's
+	// plan, nothing the claim itself records, so the one route that has to know is handed it here:
+	// a compaction is an Oh My Pi command, and a Claude Code claim has no Oh My Pi session to
+	// compact (compact). Nil answers Oh My Pi for every role, which is what a deployment that
+	// configures no `worker_backends` runs.
+	Backend func(ctx context.Context, issue string, role claim.Role) (runtime.Backend, error)
 	// CallerPod is the runtime's pod at a request's address: the project's pod that holds addr,
 	// with its uid and the issue or the controller whose claims can name it, and false for an
 	// address no pod of the project holds (the Sandbox runtime's PodAt). GET /legion/v1/state
@@ -430,9 +435,9 @@ type server struct {
 	controllerLaunched bool
 	// pluginRelaunchable is Options.PluginRelaunchable, noPluginInstall Options.NoPluginInstall.
 	pluginRelaunchable bool
-	noPluginInstall    func(c supervise.Claim) bool
-	// backend is Options.Backend: the harness one role's claims run on.
-	backend func(role claim.Role) runtime.Backend
+	noPluginInstall    func(ctx context.Context, c supervise.Claim) (bool, error)
+	// backend is Options.Backend: the harness a claim of one role on one issue runs on.
+	backend func(ctx context.Context, issue string, role claim.Role) (runtime.Backend, error)
 	// controllerMu orders a capability mint against a registration and a controller grant, so a
 	// grant the replaced registration authorised is never recorded after the mint revoked them.
 	controllerMu sync.Mutex
@@ -531,7 +536,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		serving = func(recorded ghrepo.Repository) ghrepo.Repository { return recorded }
 	}
 	if opts.Deployment.Roles == nil {
-		opts.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
+		opts.Deployment.Roles = plan.BuiltinRoles()
 	}
 	served := opts.Served
 	if served == nil {
@@ -707,6 +712,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/phase/backward", s.phaseBackward},
 		{"POST /legion/v1/phase/retry", s.phaseRetry},
 		{"POST /legion/v1/signoff", s.signOff},
+		{"POST /legion/v1/steps/complete", s.completeStep},
 		{"POST /legion/v1/roots/close", s.closeRoot},
 		{"POST /legion/v1/defects/report", s.reportDefect},
 		{"POST /legion/v1/defects/withdraw", s.withdrawDefect},
@@ -991,14 +997,21 @@ const recordNotFound = "RECORD_NOT_FOUND"
 // its header and reads none.
 //
 // A request naming a stored claim of this issue in the daemon's project (`?claim=<token>`) receives
-// completion metadata (selectCompletion). completionPhase describes the stored role's completion
-// at its task standing. completionRetroReport says whether servedRetroRun identifies a no-phase
-// retro, including a rated replay after its report while the claim keeps its ServingRetro marker.
-// False is explicit for a valid claim serving none. Neither field authorizes completion. The
-// claim (StateSource.Claim), issue, phase rows, plan and newest after-close retro
-// (completionStanding) share the record's snapshot (recordState). Unknown, foreign and no-issue
-// claims add neither field. The named claim places no caller. An unclaimed record still equals the
-// issue in the whole-project body.
+// completion metadata (selectCompletion). completionPhase is the phase of the stored run that
+// claim runs, or last ran, at the issue's generation, else for an architect claim the phase its
+// task stands in, the phase the completion route reads that claim's completion against; it is
+// absent for any other claim with no such run and for a claim of no task of the plan, since no
+// phase is guessed. completionRetroReport says whether
+// servedRetroRun identifies a no-phase retro, including a rated replay after its report while the
+// claim keeps its ServingRetro marker. False is explicit for a valid claim serving none. Neither
+// field authorizes completion. The claim (StateSource.Claim), issue, phase rows, plan, the claim's
+// run and newest after-close retro (completionStanding) share the record's snapshot (recordState).
+// Unknown, foreign and no-issue claims add neither field. The named claim places no caller. An
+// unclaimed record still equals the issue in the whole-project body. The `legion` tool reads both
+// before a handoff_complete, the claim its own. The claim is named by its token in the query
+// rather than by a grant: the route authenticates nobody, a grant is minted by a write and a pane
+// reads the record before it mints the grant of its completion, and a claim's token is no secret,
+// which the whole-project body names for every claim.
 //
 // An issue the daemon holds no record for is a 404 carrying recordNotFound and the sentence the
 // plugin's own `read_record` answers for an unknown issue today
@@ -1046,12 +1059,12 @@ func (s *server) describeCompletion(ctx context.Context, tx pgx.Tx, issue *Issue
 	if err != nil {
 		return err
 	}
-	of, run := selectCompletion(c.Role, position.issue.Phase, &c, c.Token, position.retro)
+	// of is "" where selectCompletion names no phase, which the key's omitempty leaves off; the
+	// descriptor is served either way.
+	of, run := selectCompletion(position, &c, c.Token)
 	retroReport := run > 0
 	issue.CompletionRetroReport = &retroReport
-	if !position.noStep {
-		issue.CompletionPhase = of
-	}
+	issue.CompletionPhase = of
 	return nil
 }
 

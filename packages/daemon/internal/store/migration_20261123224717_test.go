@@ -63,6 +63,10 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 		{Key: "LEGION-9", Tree: "LEGION-1", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Admitted, Generation: 1,
 			Status: "todo", DispatchStatus: "todo", Rank: "B", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 	}
+	// Each issue is written as the release before wrote it, its phase among its columns: this
+	// release's write of an issue (record.Postgres.PutStanding, recordtest.SeedAt) names the
+	// issue's own state (issues.issue_state) and its seed writes runs of the step-run row
+	// (20261207052831), neither of which this schema holds.
 	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range seed {
 			if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, parent, phase, generation, status, dispatch_status,

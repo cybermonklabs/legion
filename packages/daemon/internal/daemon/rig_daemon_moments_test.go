@@ -599,9 +599,11 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 	r.t.Helper()
 	switch file.Moment {
 	case "accepting":
-		previous := stepPhase(r.t, file.Steps[slices.Index(file.Steps, "acceptance:owner")-1])
+		preceding := file.Steps[slices.Index(file.Steps, "acceptance:owner")-1]
+		previous := stepPhase(r.t, preceding)
+		role, _, _ := strings.Cut(preceding, ":")
 		r.wantMomentNotice(pane.token, "the preceding step's phase-finished notice", func(n record.Notice) bool {
-			return n.Kind == "phase-finished" && n.Role == phase.RoleFor(previous) && n.Phase == previous
+			return n.Kind == "phase-finished" && n.Role == claim.Role(role) && n.Phase == previous
 		})
 	case "child-status":
 		child := r.issueRow(file.Child.Issue)

@@ -54,7 +54,7 @@ func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) 
 	}))
 	defer server.Close()
 
-	holder, err := New(server.URL, "capture-token").Publish(context.Background(), request.Topic, request.Message,
+	holder, err := New(server.URL, "capture-token", testDaemonSession).Publish(context.Background(), request.Topic, request.Message,
 		json.RawMessage(request.Payload), request.DedupeKey)
 	mu.Lock()
 	defer mu.Unlock()
@@ -66,8 +66,8 @@ func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) 
 
 // For each captured fixture, the request Publish sends with that fixture's topic, message, payload
 // and dedupe key holds every key of the request body saved with the fixture, each with the same
-// bytes, and no other key: the request each fixture saved is the role publish request Publish
-// sends for those four, "handoff": false among its keys (testdata/publish/README.md).
+// bytes, plus the explicit source and configured daemon session now written by ordinary Publish.
+// Those are the only additions to a historical capture. handoff:false stays byte-for-byte.
 //
 // The control: publish with a request that leaves "handoff" out sends a body without that key,
 // which the saved request holds.
@@ -84,6 +84,14 @@ func TestPublishSendsTheCapturedRequest(t *testing.T) {
 			var want, got map[string]json.RawMessage
 			if err := json.Unmarshal(saved, &want); err != nil {
 				t.Fatalf("decode the request %s saved: %v", id, err)
+			}
+			// Ordinary Publish now identifies the configured daemon on each notice.
+			// Historical listener captures predate those two existing envelope fields. Preserve
+			// every original assertion and require exactly the two newly produced sender fields.
+			want["source"] = json.RawMessage(`"agent"`)
+			want["source_session"], err = json.Marshal(testDaemonSession)
+			if err != nil {
+				t.Fatal(err)
 			}
 			if err := json.Unmarshal(sent, &got); err != nil {
 				t.Fatalf("decode the request Publish sent: %v", err)

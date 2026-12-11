@@ -39,23 +39,27 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 	seedStepsAt(t, pool, root.Key, root.Generation, 3, map[string]string{"linter": "testing", "checker": "testing"}, "implementer", "linter", "checker")
 	checker := seedPhaseWorker(t, pool, root.Key, "checker", "")
 	linter := seedPhaseWorker(t, pool, root.Key, "linter", "")
-	// Each of the two steps started in this run: its role's row holds the task of an entry
-	// (record.PhaseRow.EntryTask), which is what makes a report of that run the report of a
-	// started step (ranUnreported), as enter writes it.
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: checker, Entry: 1, EntryTask: "check this change"})
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "linter", Claim: linter, Entry: 1, EntryTask: "lint this change"})
+	// Each of the two steps started in this run: its role's run holds the task of an entry
+	// (record.RunEntry.Task), which is what makes a report of that run the report of a started
+	// step (ranUnreported), as enter writes it. The checker's run of step 3, where the task stands,
+	// is open, the one the stop ends; the linter's of step 2 ended before it (seedStandingEntry).
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: checker})
+	seedStandingEntry(t, pool, root.Key, "checker", record.RunEntry{Entry: 1, Task: "check this change"}, stepClock)
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "linter", Claim: linter})
+	seedStandingEntry(t, pool, root.Key, "linter", record.RunEntry{Entry: 1, Task: "lint this change"}, stepClock)
 	apply := applyFacts(t, pool, engine)
 	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 	}
 	stopped := &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped, Since: new(stepClock)}
-	// The step a stop ended is no running step, so its role is read as the stop's (StoppedStepRole).
+	// The step a stop ended is no running step, so its role is read as the stop's of task a
+	// (StoppedStepRole).
 	stoppedRole := func(held record.Issue) claim.Role {
 		t.Helper()
 		var role claim.Role
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			role, err = StoppedStepRole(ctx, engine.store, tx, held)
+			role, err = StoppedStepRole(ctx, engine.store, tx, held, "a")
 			return err
 		})
 		return role
@@ -105,7 +109,11 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				refusal = engine.lateReport(s, row, intake.HandoffComplete{Issue: root.Key, Role: role, Claim: token, Generation: issue.Generation},
+				entry, err := engine.entryRunOn(ctx, tx, s.issue, s.walk, role)
+				if err != nil {
+					return err
+				}
+				refusal = engine.lateReport(s, row, entry, intake.HandoffComplete{Issue: root.Key, Role: role, Claim: token, Generation: issue.Generation},
 					phase.Step, stoppedStepReported)
 				return nil
 			})

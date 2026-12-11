@@ -36,9 +36,10 @@ func storedEnvelope(t *testing.T, published listenerPublish) []byte {
 }
 
 // seedBootStore seeds by SQL the store cfg's daemon boots over: issue, which the project shipped,
-// and with earlier the state row of its last write, which the run earlierRun wrote and never
-// published. It answers the sequence that row's commit gave it, 0 without it. The store is migrated
-// first, so the boot applies no migration.
+// done with its own state done and no plan rows, as the workflow leaves a done issue
+// (recordtest.SeedAt), and with earlier the state row of its last write, which the run earlierRun
+// wrote and never published. It answers the sequence that row's commit gave it, 0 without it. The
+// store is migrated first, so the boot applies no migration.
 func seedBootStore(t *testing.T, cfg config.Config, issue string, earlier bool, earlierRun string) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -50,8 +51,8 @@ func seedBootStore(t *testing.T, cfg config.Config, issue string, earlier bool, 
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch)
-		values ($1, $1, $2, 'shipped', 'done', 1, 'done', 'A', 1, 'acme/widgets', 'main')`, issue, cfg.Project); err != nil {
+	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch, issue_state)
+		values ($1, $1, $2, 'shipped', 'done', 1, 'done', 'A', 1, 'acme/widgets', 'main', 'done')`, issue, cfg.Project); err != nil {
 		t.Fatalf("seed the issue: %v", err)
 	}
 	if !earlier {

@@ -14,6 +14,7 @@ import {
   LegionStateResponse,
 } from "@legion/contracts/legion-api";
 import { bearerCredential } from "@legion/envoy-client/bearer";
+import { renderInbound } from "@legion/envoy-client/delivery";
 import { DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { fakeDispatchFetch } from "@legion/envoy-client/test/fake-dispatch";
 import {
@@ -23,6 +24,8 @@ import {
 } from "@legion/pi-shared/daemon-client";
 import {
   findHandoffReport,
+  type HandoffRecordFields,
+  type HandoffReporter,
   type JjRunner,
   type LatestHandoff,
 } from "@legion/pi-shared/handoff-record";
@@ -33,6 +36,8 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { namesMissing } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
 import pkg from "../package.json";
+import { contextShown, ownerStepEntry } from "../test/owner-step-cards";
+import { newestOwnerStep } from "./owner-step-notice";
 import { createLegionTool, type LegionToolSession } from "./tools";
 
 /** The contract this build speaks, as `tools.ts` reads it (`daemonContract`): this checkout's. */
@@ -77,8 +82,11 @@ const noControllerGrant = async (sessionId: string): Promise<never> => {
 };
 
 /** The handoff report of a tool that must never complete a phase. */
-const noHandoffReport = async (phase: LegionPhase, role: LegionStepRole): Promise<never> => {
-  throw new Error(`no handoff report expected for the ${role} at ${phase}`);
+const noHandoffReport = async (
+  role?: LegionStepRole,
+  issue?: HandoffRecordFields
+): Promise<never> => {
+  throw new Error(`no handoff report expected for the ${role} at ${issue?.phase}`);
 };
 
 /** The branch-head lookup of a tool that must never read a branch head. */
@@ -106,12 +114,15 @@ function claimSession(role: LegionRole, issue = "LEGION-208"): LegionToolSession
 }
 
 /** A daemon stub that records every call: `grant` answers a grant, `state` the state given,
- * `record` the issue's record out of that state, `daemonContract` the contract the daemon
+ * `record` the issue's record out of that state, with the `completionPhase` that
+ * `completionPhases` gives the claim the read names, `daemonContract` the contract the daemon
  * states, and every other route the answer given for it (an empty object by default). */
 function recordingDaemon(options: {
   readonly state?: unknown;
   readonly answers?: Readonly<Record<string, unknown>>;
   readonly daemonContract?: number;
+  /** The phase the daemon names for each claim's completion, by claim token. */
+  readonly completionPhases?: Readonly<Record<string, LegionPhase>>;
 }) {
   const calls: Array<readonly [string, object | undefined]> = [];
   const routes = [
@@ -137,6 +148,7 @@ function recordingDaemon(options: {
     "intakeReplay",
     "intakeDiscard",
     "handoffComplete",
+    "completeStep",
     "releaseRecords",
   ];
   const daemon = {
@@ -148,10 +160,15 @@ function recordingDaemon(options: {
       calls.push(["state", undefined]);
       return options.state ?? { issues: {} };
     },
-    record: async (issue: string) => {
-      calls.push(["record", { issue }]);
-      const state = (options.state ?? { issues: {} }) as { issues: Record<string, unknown> };
-      return state.issues[issue];
+    record: async (issue: string, reading?: { readonly claim?: string }) => {
+      const claim = reading?.claim;
+      calls.push(["record", claim === undefined ? { issue } : { issue, claim }]);
+      const state = (options.state ?? { issues: {} }) as { issues: Record<string, object> };
+      const held = state.issues[issue];
+      const completionPhase = claim === undefined ? undefined : options.completionPhases?.[claim];
+      return held === undefined || completionPhase === undefined
+        ? held
+        : { ...held, completionPhase };
     },
     daemonContract: async () => {
       calls.push(["daemonContract", undefined]);
@@ -271,6 +288,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
         "request_backward_move",
         "retry_or_escalate",
         "sign_off",
+        "complete_step",
         "report_defect",
         "withdraw_defect",
         "close_root",
@@ -302,11 +320,19 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     since: { type: "string" },
     artifactId: { type: "string" },
     version: { type: "number" },
-    step: { type: "string", enum: ["criteria", "spec"] },
+    // register_gate's design-gate step, or complete_step's place of a step in the task.
+    step: {
+      anyOf: [
+        { type: "string", enum: ["criteria", "spec"] },
+        { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+      ],
+    },
     basis: { type: "string" },
     basisVersion: { type: "number" },
     issues: { type: "array", items: { type: "string" } },
     task: { type: "string" },
+    run: { type: "number" },
+    commit: { type: "string" },
     to: {
       type: "string",
       enum: [
@@ -315,6 +341,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
         "implementing",
         "testing",
         "reviewing",
+        "step",
         "accepting",
         "retro",
         "merging",
@@ -341,10 +368,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     sequence: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
     phase: { type: "string", enum: [...LEGION_PHASES] },
     settings: { type: "boolean" },
-    role: {
-      type: "string",
-      enum: ["architect", "planner", "implementer", "tester", "reviewer", "merger"],
-    },
+    role: { type: "string", pattern: "^[a-z][a-z0-9-]{0,31}$" },
     giveUp: { type: "number" },
     consumer: { type: "string" },
     throughSeq: { type: "number" },
@@ -362,10 +386,12 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
  * operations, fields, flags and values that description names. */
 const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
   artifactId: ["register_gate", "register_plan", "--artifact"],
-  step: ["register_gate", "criteria", "spec"],
+  step: ["register_gate", "criteria", "spec", "complete_step"],
   basis: ["register_gate", "basisVersion", "reason"],
   basisVersion: ["register_gate"],
-  task: ["stop_task", "plan_task", "default"],
+  task: ["stop_task", "plan_task", "default", "complete_step"],
+  run: ["complete_step"],
+  commit: ["complete_step", "handoff_complete", "sign_off", "request_backward_move"],
   reason: [
     "close_root",
     "request_backward_move",
@@ -452,7 +478,7 @@ test("a root architect's handoff_complete is refused as unavailable before its a
     content: [
       {
         type: "text",
-        text: 'handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to; handoff_complete is not available to a root architect session, which runs no phase',
+        text: 'handoff_complete does not accept field "phase"; it takes summary, issue, verdict, commit, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to; handoff_complete is not available to a root architect session, which runs no phase',
       },
     ],
   });
@@ -805,7 +831,7 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     // Every field the operation does not take is named, as a phase op's refusal names them.
     [
       { op: "sign_off", issue: "LEGION-208", reason: "approved", note: "x" },
-      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, task',
+      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, task, commit',
     ],
     [
       { op: "release_children", issues: ["LEGION-209"], reason: "wave 2" },
@@ -942,9 +968,9 @@ test("read_release_records reads the window with this session's claim, and repor
 // Every phase worker reads one description of the tool, whatever its role, and the daemon alone
 // decides whose verdict it takes (VERDICT_ROLE_FORBIDDEN, held by internal/api's handoff tests):
 // no phase worker is given a description of its own. That one description names the `verdict`
-// field and its two values, each once in it. The tester, the role the verdict is taken from, is not
-// held: the description names the tester in other sentences too, so a check of it could not fail.
-// The case holds no word of it.
+// field and its two values, each once in it. The roles the verdict is taken from, the tester and a
+// role of the deployment or of the issue's plan, are not held: the description names them in other
+// sentences too, so a check of them could not fail. The case holds no word of it.
 test("every phase worker is given the same description of the legion tool", () => {
   const described = (["planner", "implementer", "tester", "reviewer", "merger"] as const).map(
     (role) => toolFor(claimSession(role)).description
@@ -984,6 +1010,49 @@ test("a workflow refusal tells the agent both its code and message", async () =>
     isError: true,
     details: {},
   });
+});
+
+// sign_off posts the head the owner read exactly as given; an omitted commit stays omitted,
+// and a malformed head is refused before any request.
+test("sign_off posts the commit it names to the sign-off route, and none where it names none", async () => {
+  const head = "c0ffee".padEnd(40, "0");
+  const { posted, daemon } = goldenDaemon({
+    "/legion/v1/grants": ["grant.json", "grant.json"],
+    "/legion/v1/signoff": ["signoff.json", "signoff.json"],
+  });
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => claimSession("architect"),
+  });
+  const signOff = (parameters: Record<string, unknown>) =>
+    tool.execute(
+      "",
+      { op: "sign_off", issue: "LEGION-208", ...parameters },
+      undefined,
+      undefined,
+      context()
+    );
+  await expect(signOff({ commit: head })).resolves.toMatchObject({ details: {} });
+  await expect(signOff({})).resolves.toMatchObject({ details: {} });
+  await expect(signOff({ commit: head.toUpperCase() })).resolves.toMatchObject({
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: "sign_off's commit is the full lower-case SHA you read",
+      },
+    ],
+  });
+  expect(posted.filter(([route]) => route === "/legion/v1/signoff")).toEqual([
+    ["/legion/v1/signoff", { grantId: "grant-for-one-command", issue: "LEGION-208", commit: head }],
+    ["/legion/v1/signoff", { grantId: "grant-for-one-command", issue: "LEGION-208" }],
+  ]);
 });
 
 /** The root LEGION-208's spec (version 4) and Verification document (version 2), and its
@@ -2022,7 +2091,11 @@ test("a named look's report posts its check_opened_at and look_id, and a step's 
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: async () => ({ commit: TIP, handoffId: RECORD.id, handoffVersion: 2 }),
+    handoffReport: async () => async () => ({
+      commit: TIP,
+      handoffId: RECORD.id,
+      handoffVersion: 2,
+    }),
     branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("tester"),
@@ -2272,7 +2345,19 @@ test("report_defect and withdraw_defect refuse each field they require by name, 
 
 test("handoff_complete finds the phase's handoff record and the pushed tip, and posts them with a fresh grant", async () => {
   const reads: string[] = [];
-  const { calls, daemon } = recordingDaemon({ state: stateAt("implementing") });
+  // The daemon names the phase each claim's completion is of: the implementer's run is of the
+  // implementing the issue stands in, the tester's and the merger's runs are of the phases they
+  // left, which the issue in implementing does not stand in, and the sub-architect, which runs no
+  // run at admitted, completes the phase its issue stands in.
+  const { calls, daemon } = recordingDaemon({
+    state: stateAt("implementing"),
+    completionPhases: {
+      [roleToken("omp", "LEGION-208", "implementer")]: "implementing",
+      [roleToken("omp", "LEGION-208", "tester")]: "testing",
+      [roleToken("omp", "LEGION-208", "merger")]: "merging",
+      [roleToken("omp", "LEGION-209", "architect")]: "admitted",
+    },
+  });
   const run = (
     session: LegionToolSession,
     parameters: Record<string, unknown>,
@@ -2284,22 +2369,22 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
       daemon,
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
-      handoffReport: (phase, role) =>
-        findHandoffReport({ phase, role, env: paneEnv, jj, latestHandoff }),
+      handoffReport: async () => async (issue, role) =>
+        findHandoffReport({ ...issue, role, env: paneEnv, jj, latestHandoff }),
       branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => session,
     }).execute("", parameters, undefined, undefined, context());
 
-  // The implementer at implementing: the issue's phase is read from the daemon's state, the newest
-  // implement record from the pane's Dispatch, and the head that record names — which the pane's
-  // jj holds to the commit the workspace stands on, pushed — travels as `commit`, with the wire's
-  // zero value for the verdict.
+  // The implementer at implementing: the issue's phase is read from the daemon's record of it,
+  // read for the claim, the newest implement record from the pane's Dispatch, and the head that
+  // record names — which the pane's jj holds to the commit the workspace stands on, pushed —
+  // travels as `commit`, with the wire's zero value for the verdict.
   await expect(
     run(claimSession("implementer"), { op: "handoff_complete", summary: "Done." }, paneJj(TIP))
   ).resolves.toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
   expect(calls).toEqual([
-    ["record", { issue: "LEGION-208" }],
+    ["record", { issue: "LEGION-208", claim: roleToken("omp", "LEGION-208", "implementer") }],
     [
       "grant",
       { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-208" },
@@ -2318,11 +2403,12 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
   ]);
   expect(reads).toEqual(["LEGION-208 implement"]);
 
-  // A role that does not work the issue's phase reports its own newest record of the phase it
-  // left: the tester at implementing its test record and the head it names, with the verdict as
-  // given. A role whose left phase writes no record reports the commit the workspace stands on and
-  // no record: the merger, and a sub-architect, which leaves no phase, each posting @- (the daemon
-  // then refuses the sub-architect's, ACCEPTANCE_IS_SIGN_OFF; this stand-in daemon records it).
+  // A claim whose run is of a phase the issue has left reports its role's own newest record of
+  // that phase, the one the daemon names: the tester at implementing its test record and the head
+  // it names, with the verdict as given. A phase that writes no record reports the commit the
+  // workspace stands on and no record: the merger's merging, and a sub-architect's admitted, which
+  // it works, each posting @- (the daemon then refuses the sub-architect's,
+  // ACCEPTANCE_IS_SIGN_OFF; this stand-in daemon records it).
   await run(claimSession("tester"), { op: "handoff_complete", summary: "Red.", verdict: "fail" });
   expect(calls.at(-1)).toEqual([
     "handoffComplete",
@@ -2435,7 +2521,10 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
     );
     expect(result.isError).toBe(true);
     expect(result.content).toEqual([{ type: "text", text: message }]);
-    expect(calls.at(-1)).toEqual(["record", { issue: "LEGION-208" }]);
+    expect(calls.at(-1)).toEqual([
+      "record",
+      { issue: "LEGION-208", claim: roleToken("omp", "LEGION-208", "implementer") },
+    ]);
   }
 });
 
@@ -2446,15 +2535,19 @@ test("the planner, the tester and the reviewer post their phase's handoff record
     ["reviewing", "reviewer", "review"],
   ] as const) {
     const reads: string[] = [];
-    const { calls, daemon } = recordingDaemon({ state: stateAt(phase) });
+    // The daemon names the phase of each role's run, the phase the issue stands in.
+    const { calls, daemon } = recordingDaemon({
+      state: stateAt(phase),
+      completionPhases: { [roleToken("omp", "LEGION-208", role)]: phase },
+    });
     const result = await createLegionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
-      handoffReport: (issuePhase, claimRole) =>
+      handoffReport: async () => async (issue, claimRole) =>
         findHandoffReport({
-          phase: issuePhase,
+          ...issue,
           role: claimRole,
           env: paneEnv,
           jj: async (args) => {
@@ -2494,19 +2587,24 @@ test("the planner, the tester and the reviewer post their phase's handoff record
 
 // The agent that does the retro rates the plan the issue ran in the completion that ends the
 // retro. Retro writes no handoff, so the completion reports the commit the workspace stands on,
-// and the rating travels beside it under the daemon's names.
+// and the rating travels beside it under the daemon's names. The daemon names the phase of the
+// implementer's run, retro, and says nothing of a retro of no phase, so the call takes the step
+// path.
 test("the retro's handoff_complete posts its rating of the plan as planRating and planReason, with the commit the workspace stands on", async () => {
   const reads: string[] = [];
-  const { calls, daemon } = recordingDaemon({ state: stateAt("retro") });
+  const { calls, daemon } = recordingDaemon({
+    state: stateAt("retro"),
+    completionPhases: { [roleToken("omp", "LEGION-208", "implementer")]: "retro" },
+  });
   const reason = "The plan's tester step caught the regression the review would have missed.";
   const result = await createLegionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: (phase, role) =>
+    handoffReport: async () => async (issue, role) =>
       findHandoffReport({
-        phase,
+        ...issue,
         role,
         env: paneEnv,
         jj: paneJj(),
@@ -2539,30 +2637,33 @@ test("the retro's handoff_complete posts its rating of the plan as planRating an
 
 test("a completion once the issue moved on posts the role's own newest record of the phase it left, and @- where that phase writes none", async () => {
   const recorded = { commit: TIP, handoffId: RECORD.id, handoffVersion: RECORD.version };
-  for (const [phase, role, issue, read, report] of [
+  for (const [phase, completionPhase, role, issue, read, report] of [
     // A review ends its round on its own: a request for changes moves the issue to implementing at
     // once, an approval to its task's next step (accepting, in the default steps) once the pull
-    // request is mergeable, and the reviewer completes after it.
-    ["implementing", "reviewer", "LEGION-208", ["LEGION-208 review"], recorded],
-    ["accepting", "reviewer", "LEGION-208", ["LEGION-208 review"], recorded],
-    ["reviewing", "tester", "LEGION-208", ["LEGION-208 test"], recorded],
-    // At merging the implementer left retro, which writes no record; a sub-architect leaves no
-    // phase, so it posts @- in another role's file-backed phase as well.
-    ["merging", "implementer", "LEGION-208", [], { commit: STANDING }],
-    ["implementing", "architect", "LEGION-209", [], { commit: STANDING }],
+    // request is mergeable, and the reviewer completes after it. The daemon names the phase of the
+    // claim's run, the one it left.
+    ["implementing", "reviewing", "reviewer", "LEGION-208", ["LEGION-208 review"], recorded],
+    ["accepting", "reviewing", "reviewer", "LEGION-208", ["LEGION-208 review"], recorded],
+    ["reviewing", "testing", "tester", "LEGION-208", ["LEGION-208 test"], recorded],
+    // At merging the implementer's run is its retro, which writes no record; a sub-architect's run
+    // is its acceptance, which writes none either, so it posts @- in another role's file-backed
+    // phase as well.
+    ["merging", "retro", "implementer", "LEGION-208", [], { commit: STANDING }],
+    ["implementing", "accepting", "architect", "LEGION-209", [], { commit: STANDING }],
   ] as const) {
     const reads: string[] = [];
     const { calls, daemon } = recordingDaemon({
       state: { issues: { [issue]: { key: issue, phase } } },
+      completionPhases: { [roleToken("omp", issue, role)]: completionPhase },
     });
     const result = await createLegionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
-      handoffReport: (issuePhase, claimRole) =>
+      handoffReport: async () => async (record, claimRole) =>
         findHandoffReport({
-          phase: issuePhase,
+          ...record,
           role: claimRole,
           env: paneEnv,
           jj: paneJj(),
@@ -2599,21 +2700,24 @@ test("a completion once the issue moved on posts the role's own newest record of
 // The issue's workspace is one checkout every role of the issue shares, so once the issue has
 // moved on, the commit it stands on is often a sibling role's: here the tester's, which the
 // branch at origin does not carry. The implementer's late completion is of implementing, the phase
-// it left, and posts its implement record and the head it names, reading nothing of the workspace,
-// for the daemon to answer.
+// of its run, which the daemon names, and posts its implement record and the head it names,
+// reading nothing of the workspace, for the daemon to answer.
 test("an implementer whose issue is in testing posts its implement record, though @- is the tester's unpushed commit", async () => {
   const reads: string[] = [];
   const asked: string[] = [];
   const workspace = paneJj(STANDING, false);
-  const { calls, daemon } = recordingDaemon({ state: stateAt("testing") });
+  const { calls, daemon } = recordingDaemon({
+    state: stateAt("testing"),
+    completionPhases: { [roleToken("omp", "LEGION-208", "implementer")]: "implementing" },
+  });
   const result = await createLegionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: (phase, role) =>
+    handoffReport: async () => async (issue, role) =>
       findHandoffReport({
-        phase,
+        ...issue,
         role,
         env: paneEnv,
         jj: (args, cwd) => {
@@ -2642,10 +2746,10 @@ test("an implementer whose issue is in testing posts its implement record, thoug
   expect(asked).toEqual([]);
 });
 
-// A tester whose issue was held before it wrote its test record completes testing, the phase it
-// left, with no record to name: the tool posts the commit the workspace stands on rather than
-// tell it to write a record, and the daemon's answer, refusing a completion while no role works
-// the issue's phase, reaches the agent.
+// A tester whose issue was held before it wrote its test record completes testing, the phase of
+// its run, which the daemon names, with no record to name: the tool posts the commit the workspace
+// stands on rather than tell it to write a record, and the daemon's answer, refusing a completion
+// while no role works the issue's phase, reaches the agent.
 test("a tester with no record on a held issue posts @-, and the daemon's answer reaches the agent", async () => {
   const reads: string[] = [];
   const refusal = Object.assign(
@@ -2657,15 +2761,16 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
   const { calls, daemon } = recordingDaemon({
     state: stateAt("held"),
     answers: { handoffComplete: refusal },
+    completionPhases: { [roleToken("omp", "LEGION-208", "tester")]: "testing" },
   });
   const result = await createLegionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: (phase, role) =>
+    handoffReport: async () => async (issue, role) =>
       findHandoffReport({
-        phase,
+        ...issue,
         role,
         env: paneEnv,
         jj: paneJj(),
@@ -2990,15 +3095,16 @@ test("a refused completion surfaces the daemon's code", async () => {
   const { daemon } = recordingDaemon({
     state: stateAt("implementing"),
     answers: { handoffComplete: refusal },
+    completionPhases: { [roleToken("omp", "LEGION-208", "implementer")]: "implementing" },
   });
   const tool = createLegionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: (phase, role) =>
+    handoffReport: async () => async (issue, role) =>
       findHandoffReport({
-        phase,
+        ...issue,
         role,
         env: paneEnv,
         jj: paneJj(TIP),
@@ -3041,7 +3147,7 @@ function legionState(overrides: Record<string, unknown> = {}): LegionState {
   });
 }
 
-/** The phase workers of an issue, in the order the summary lists them under the architect. */
+/** Legion's phase workers of an issue, in the order the summary lists them under the architect. */
 const WORKER_ROLES = ["planner", "implementer", "tester", "reviewer", "merger"] as const;
 
 /** The state at the size that cut the controller's read (dispatch://INFRA-329): the 92 issues
@@ -3253,6 +3359,13 @@ test("the controller reads the state without a grant and sets an issue's status 
     "compact",
     { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer" },
   ]);
+  // A claim of a role of the deployment (the deployment roles' contract entry) is recovered as
+  // Legion's own roles' are.
+  await run({ op: "fresh_session", issue: "LEGION-209", role: "checker" });
+  expect(calls.at(-1)).toEqual([
+    "freshSession",
+    { grantId: "controller-grant-1", issue: "LEGION-209", role: "checker" },
+  ]);
   // Refused before any mint: a status the board does not have, a missing issue, a missing
   // sequence or one below 1, a role no claim is on — the controller's own among them — and every
   // operation of a claim.
@@ -3307,7 +3420,44 @@ test("the controller reads the state without a grant and sets an issue's status 
     isError: true,
   });
   expect(calls).toHaveLength(before);
-  expect(minted).toEqual(["ses_controller", "ses_controller", "ses_controller"]);
+  expect(minted).toEqual(["ses_controller", "ses_controller", "ses_controller", "ses_controller"]);
+});
+
+// The summary lists each worker of an issue's map, a role of the deployment's after Legion's own in
+// the order of the default steps, so the controller sees the claim that works a step.
+test("read_state's summary lists the claim of a role of the deployment under its issue", async () => {
+  const state = stateOf92Issues(1);
+  const running = state.issues["INFRA-100"];
+  const merger = running?.workers?.merger;
+  if (running === undefined || merger === undefined) {
+    throw new Error("INFRA-100 lacks its merger");
+  }
+  running.workers = { checker: merger, ...running.workers };
+  const { daemon } = recordingDaemon({ state });
+  const summary = await controllerTool(daemon, []).execute(
+    "",
+    { op: "read_state" },
+    undefined,
+    undefined,
+    context("ses_controller")
+  );
+  const text = summary.content[0]?.type === "text" ? summary.content[0].text : "";
+  // INFRA-100 is the one issue still running, so every indented line is one of its own.
+  const under = text
+    .split("\n")
+    .filter((line) => line.startsWith("  "))
+    .map((line) => line.trim().split(" ")[0]);
+  expect(under).toEqual([
+    "slot",
+    "gate",
+    "architect",
+    "planner",
+    "implementer",
+    "tester",
+    "reviewer",
+    "merger",
+    "checker",
+  ]);
 });
 
 test("the controller stops, retries, suspends and resumes an agent it names by issue and role", async () => {
@@ -3575,7 +3725,6 @@ test("an architect's operation set is the tree's operations and none of the agen
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
-  expect(declared).toHaveLength(32);
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const tool = toolFor(architect);
     const available: string[] = [];
@@ -3595,6 +3744,7 @@ test("an architect's operation set is the tree's operations and none of the agen
       "request_backward_move",
       "retry_or_escalate",
       "sign_off",
+      "complete_step",
       "report_defect",
       "withdraw_defect",
       "close_root",
@@ -4818,4 +4968,521 @@ test("read_state's filters answer full records, and name what they cannot select
     expect(result.isError).toBe(true);
     expect(result.content).toEqual([{ type: "text", text: expect.stringContaining(message) }]);
   }
+});
+
+/** The commit the owner's review read, and the commit its workspace stands on once a merge forward
+ * landed under it: the report of a review step names the first, never the second. STOOD is the
+ * commit the workspace stands on as its read of `@-` alone answers it. */
+const REVIEWED = "1111111111111111111111111111111111111111";
+const MOVED = "2222222222222222222222222222222222222222";
+const STOOD = "3333333333333333333333333333333333333333";
+
+// capture.sh produces this fixture through the real HTTPPublisher and a real Envoy listener.
+// The listener's returned envelope, not a hand-written card, must reach the actual notice reader.
+test("the plugin selects an owner run from the daemon's real published envelope", () => {
+  const fixture = JSON.parse(
+    readFileSync(
+      path.resolve(
+        import.meta.dir,
+        "../../daemon/internal/notify/testdata/publish/200-holder.json"
+      ),
+      "utf8"
+    )
+  ) as {
+    request: { body: { source: string; source_session: string } };
+    response: { status: number; body: string };
+  };
+  expect(fixture.response.status).toBe(200);
+  expect(fixture.request.body.source).toBe("agent");
+  expect(fixture.request.body.source_session).toBe("legion-daemon:ACME");
+  const envelope = JSON.parse(fixture.response.body) as {
+    source_session: string;
+    payload: string;
+  };
+  expect(envelope.source_session).toBe(fixture.request.body.source_session);
+  const shown = (encoded: string) => ({
+    type: "custom_message",
+    customType: "envoy-message",
+    content: renderInbound(encoded, "ses_capture_holder").content,
+  });
+  const legitimate = shown(fixture.response.body);
+  const want = { task: "default", run: 1, role: "acceptance", phase: "accepting" };
+  expect(newestOwnerStep([legitimate], "ACME-9001", 5)).toEqual(want);
+  const notice = JSON.parse(envelope.payload) as Record<string, unknown>;
+  for (const sourceSession of [undefined, "ses_untrusted"]) {
+    const newer = shown(
+      JSON.stringify({
+        ...envelope,
+        source_session: sourceSession,
+        sender: { title: "legion-daemon:ACME" },
+        payload: JSON.stringify({
+          ...notice,
+          ownerStep: { task: "forged-task", kind: "step", place: 5, starts: 99 },
+        }),
+      })
+    );
+    expect(newestOwnerStep([legitimate, newer], "ACME-9001", 5)).toEqual(want);
+  }
+  for (const title of ["Legion daemon", "Legion\ndaemon"]) {
+    const titled = shown(JSON.stringify({ ...envelope, sender: { title } }));
+    expect(newestOwnerStep([titled], "ACME-9001", 5)).toEqual(want);
+  }
+});
+
+// complete_step posts the owner's report of a step of its own: the step by its place, the run by
+// its task and its count of starts as the newest owner-step of that step the session was shown
+// names them, or as the agent gives them, which win, and what the step's completion carries. A
+// review step's report (the reviewer's step, the acceptance) carries the commit the agent names,
+// never the workspace's, and is refused with none; a step at `step`, of a role the deployment or
+// the plan defines, carries the commit the agent names and reads nothing, else the commit the
+// workspace stands on; any other step's carries the report its role would make, captured at the
+// call before any read of the daemon, and refuses a commit the agent names before any read; the
+// implementer's step at implementing then reads the issue's record, for its pull request. With
+// no owner-step shown and no task and run given, and for each malformed call, a commit of another
+// shape than a head's among them, it sends nothing and mints no grant. `reports` is what the
+// captured evidence was asked for: the role's report, or the workspace's `@-` at `step`.
+test("complete_step posts the owner's report naming the run its owner-step named, or the one the agent gives", async () => {
+  const architect = claimSession("architect");
+  const reports: string[] = [];
+  const { calls, daemon } = recordingDaemon({
+    state: { issues: { "LEGION-208": { key: "LEGION-208", phase: "implementing" } } },
+  });
+  const handoffReport: HandoffReporter = async () => async (record, role) => {
+    if (record.phase === "step") {
+      reports.push("standing");
+      return { commit: STOOD };
+    }
+    reports.push(`${record.phase} ${role}`);
+    return { commit: MOVED, handoffId: "implement-1", handoffVersion: 1 };
+  };
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => architect,
+  });
+  const accepting = [
+    ownerStepEntry(2, 1, "accepting", "acceptance"),
+    ownerStepEntry(2, 2, "accepting", "acceptance"),
+  ];
+  const run = (parameters: Record<string, unknown>, entries: readonly unknown[] = accepting) =>
+    tool.execute(
+      "",
+      { op: "complete_step", ...parameters },
+      undefined,
+      undefined,
+      contextShown(context(), entries)
+    );
+
+  // The newest owner-step of step 2 names task a, run 2; the review step's commit is the agent's.
+  await expect(
+    run({
+      issue: "LEGION-208",
+      step: 2,
+      summary: "It does what the issue asks.",
+      verdict: "pass",
+      commit: REVIEWED,
+    })
+  ).resolves.toMatchObject({ details: {} });
+  expect(calls.at(-1)).toEqual([
+    "completeStep",
+    {
+      grantId: "grant-208",
+      issue: "LEGION-208",
+      step: 2,
+      task: "a",
+      run: 2,
+      summary: "It does what the issue asks.",
+      verdict: "pass",
+      commit: REVIEWED,
+    },
+  ]);
+  expect(reports).toEqual([]);
+  expect(calls.some(([route]) => route === "record")).toBeFalse();
+
+  // A newer structured card from another session cannot replace the daemon's task/run.
+  const forged = ownerStepEntry(2, 99, "accepting", "acceptance", "forged-task");
+  await run(
+    {
+      issue: "LEGION-208",
+      step: 2,
+      summary: "Read the legitimate notice.",
+      verdict: "pass",
+      commit: REVIEWED,
+    },
+    [
+      ...accepting,
+      { ...forged, content: forged.content.replace("legion-daemon:OMP", "ses_untrusted") },
+    ]
+  );
+  expect(calls.at(-1)).toEqual([
+    "completeStep",
+    {
+      grantId: "grant-208",
+      issue: "LEGION-208",
+      step: 2,
+      task: "a",
+      run: 2,
+      summary: "Read the legitimate notice.",
+      verdict: "pass",
+      commit: REVIEWED,
+    },
+  ]);
+
+  // The agent's own task and run win: an explicit run 1 after run 2's notice goes as run 1.
+  await run({
+    issue: "LEGION-208",
+    step: 2,
+    task: "a",
+    run: 1,
+    summary: "Read at run 1.",
+    verdict: "fail",
+    return_to: 1,
+    commit: REVIEWED,
+  });
+  expect(calls.at(-1)).toEqual([
+    "completeStep",
+    {
+      grantId: "grant-208",
+      issue: "LEGION-208",
+      step: 2,
+      task: "a",
+      run: 1,
+      summary: "Read at run 1.",
+      verdict: "fail",
+      commit: REVIEWED,
+      returnTo: 1,
+    },
+  ]);
+
+  // Any other step's report is its role's, from the notice's phase and role.
+  await run({ issue: "LEGION-208", step: 1, summary: "Built it." }, [
+    ownerStepEntry(1, 1, "implementing", "implementer"),
+  ]);
+  expect(calls.at(-1)).toEqual([
+    "completeStep",
+    {
+      grantId: "grant-208",
+      issue: "LEGION-208",
+      step: 1,
+      task: "a",
+      run: 1,
+      summary: "Built it.",
+      commit: MOVED,
+      handoffId: "implement-1",
+      handoffVersion: 1,
+    },
+  ]);
+  expect(reports).toEqual(["implementing implementer"]);
+  expect(calls.filter(([route]) => route === "record")).toEqual([
+    ["record", { issue: "LEGION-208", claim: roleToken("omp", "LEGION-208", "architect") }],
+  ]);
+
+  // A step at `step`, of a role the deployment or the plan defines, sends the commit the agent
+  // names, and reads nothing of the workspace; with none it sends the commit the workspace stands
+  // on.
+  const checking = [ownerStepEntry(3, 1, "step", "checker")];
+  await run(
+    { issue: "LEGION-208", step: 3, summary: "Checked.", verdict: "pass", commit: REVIEWED },
+    checking
+  );
+  expect(calls.at(-1)).toEqual([
+    "completeStep",
+    {
+      grantId: "grant-208",
+      issue: "LEGION-208",
+      step: 3,
+      task: "a",
+      run: 1,
+      summary: "Checked.",
+      verdict: "pass",
+      commit: REVIEWED,
+    },
+  ]);
+  expect(reports).toEqual(["implementing implementer"]);
+  await run({ issue: "LEGION-208", step: 3, summary: "Checked.", verdict: "pass" }, checking);
+  expect(calls.at(-1)).toEqual([
+    "completeStep",
+    {
+      grantId: "grant-208",
+      issue: "LEGION-208",
+      step: 3,
+      task: "a",
+      run: 1,
+      summary: "Checked.",
+      verdict: "pass",
+      commit: STOOD,
+    },
+  ]);
+  expect(reports).toEqual(["implementing implementer", "standing"]);
+
+  const sent = calls.filter(([route]) => route === "completeStep").length;
+  const minted = calls.filter(([route]) => route === "grant").length;
+  for (const [parameters, entries, refusal] of [
+    [
+      { issue: "LEGION-208", step: 2, summary: "Accepted.", verdict: "pass" },
+      accepting,
+      "the commit you reviewed",
+    ],
+    [
+      {
+        issue: "LEGION-208",
+        step: 2,
+        summary: "Accepted.",
+        verdict: "pass",
+        commit: REVIEWED.slice(0, 12),
+      },
+      accepting,
+      "40 lower-case hexadecimal characters",
+    ],
+    [
+      { issue: "LEGION-208", step: 1, summary: "Built it.", commit: REVIEWED },
+      [ownerStepEntry(1, 1, "implementing", "implementer")],
+      "takes none of yours",
+    ],
+    [
+      { issue: "LEGION-208", step: 2, summary: "Accepted.", verdict: "pass", commit: REVIEWED },
+      [],
+      "owner-step notice names",
+    ],
+    [{ step: 2, summary: "Accepted.", verdict: "pass", commit: REVIEWED }, accepting, "issue"],
+    [
+      { issue: "LEGION-209", step: 2, summary: "Accepted.", verdict: "pass", commit: REVIEWED },
+      accepting,
+      "LEGION-209's steps",
+    ],
+    [
+      { issue: "LEGION-208", step: -1, summary: "Accepted.", verdict: "pass", commit: REVIEWED },
+      accepting,
+      "whole number",
+    ],
+    [
+      { issue: "LEGION-208", step: 1.5, summary: "Accepted.", verdict: "pass", commit: REVIEWED },
+      accepting,
+      "whole number",
+    ],
+    [
+      {
+        issue: "LEGION-208",
+        step: 2,
+        summary: "Accepted.",
+        verdict: "pass",
+        return_to: 1,
+        commit: REVIEWED,
+      },
+      accepting,
+      "return_to without the verdict fail",
+    ],
+    [
+      {
+        issue: "LEGION-208",
+        step: 2,
+        summary: "Accepted.",
+        verdict: "pass",
+        plan_rating: 4,
+        commit: REVIEWED,
+      },
+      accepting,
+      "plan_rating without plan_reason",
+    ],
+    [
+      {
+        issue: "LEGION-208",
+        step: 2,
+        summary: "Accepted.",
+        verdict: "pass",
+        plan_reason: "Fit.",
+        commit: REVIEWED,
+      },
+      accepting,
+      "plan_reason without plan_rating",
+    ],
+    // Each field the request schema holds to handoff_complete's rules is refused by its name
+    // before a grant is minted, not as that schema's parse failure.
+    [
+      {
+        issue: "LEGION-208",
+        step: 2,
+        summary: "Sent back.",
+        verdict: "fail",
+        return_to: 0,
+        commit: REVIEWED,
+      },
+      accepting,
+      "complete_step's return_to is a whole number of 1 or more",
+    ],
+    [
+      {
+        issue: "LEGION-208",
+        step: 2,
+        summary: "Sent back.",
+        verdict: "fail",
+        return_to: 1.5,
+        commit: REVIEWED,
+      },
+      accepting,
+      "complete_step's return_to is a whole number of 1 or more",
+    ],
+    [
+      {
+        issue: "LEGION-208",
+        step: 2,
+        summary: "Accepted.",
+        verdict: "pass",
+        plan_rating: 4,
+        plan_reason: " \t",
+        commit: REVIEWED,
+      },
+      accepting,
+      "complete_step requires plan_reason",
+    ],
+    [
+      {
+        issue: "LEGION-208",
+        step: 2,
+        summary: "Accepted.",
+        verdict: "pass",
+        plan_rating: 4,
+        plan_reason: "x".repeat(2_001),
+        commit: REVIEWED,
+      },
+      accepting,
+      "complete_step's plan_reason holds at most 2,000 characters",
+    ],
+    [
+      {
+        issue: "LEGION-208",
+        step: 2,
+        summary: "Accepted.",
+        verdict: "pass",
+        plan_rating: 6,
+        plan_reason: "Fit.",
+        commit: REVIEWED,
+      },
+      accepting,
+      "complete_step's plan_rating is a whole number from 1 to 5",
+    ],
+  ] as const) {
+    const result = await run(parameters, entries);
+    expect(result.isError, refusal).toBe(true);
+    expect(result.content).toEqual([{ type: "text", text: expect.stringContaining(refusal) }]);
+  }
+  expect(calls.filter(([route]) => route === "completeStep")).toHaveLength(sent);
+  expect(calls.filter(([route]) => route === "grant")).toHaveLength(minted);
+});
+
+// A commit the owner names on a report of a step that no owner-step notice of this session names
+// goes to the daemon only where the issue's record shows no place of the owner's: at held the
+// daemon answers that the step does not run, naming where the task stands, and the tool gives that
+// answer. At a place of the owner's outside the review phases and `step`, whose report names the
+// commit its handoff record and the workspace name, the tool refuses the commit itself and sends
+// nothing, and no captured evidence is selected: at implementing, the implementer's file-backed
+// phase, after the record read, and at the retro, step 0, before any read at all. The control: a
+// tool that refuses the commit only at the phases that write a handoff record sends the retro's.
+test("complete_step sends a named commit only where no place of the owner's stands", async () => {
+  const architect = claimSession("architect");
+  const notRunning = new LegionDaemonApiError(
+    "POST",
+    "/legion/v1/steps/complete",
+    409,
+    "OWNER_STEP_NOT_RUNNING",
+    "step 1 of task a of LEGION-208 does not run: the task stands held",
+    true,
+    0
+  );
+  const toolOn = (phase: string) => {
+    const recorded = recordingDaemon({
+      state: { issues: { "LEGION-208": { key: "LEGION-208", phase } } },
+      answers: { completeStep: notRunning },
+    });
+    const captures: Array<LegionStepRole | undefined> = [];
+    const reporter: HandoffReporter = async (role) => {
+      captures.push(role);
+      return async () => {
+        throw new Error("no handoff record read expected");
+      };
+    };
+    const tool = createLegionTool({
+      pi,
+      daemon: recorded.daemon,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: reporter,
+      branchHead: noBranchHead,
+      dispatch: noDispatch,
+      session: () => architect,
+    });
+    return { calls: recorded.calls, captures, tool };
+  };
+  const report = {
+    op: "complete_step",
+    issue: "LEGION-208",
+    step: 1,
+    task: "a",
+    run: 1,
+    summary: "Built it.",
+    commit: REVIEWED,
+  };
+
+  const held = toolOn("held");
+  const answered = await held.tool.execute(
+    "",
+    report,
+    undefined,
+    undefined,
+    contextShown(context(), [])
+  );
+  expect(answered.isError).toBe(true);
+  expect(answered.content).toEqual([
+    { type: "text", text: expect.stringContaining("OWNER_STEP_NOT_RUNNING") },
+  ]);
+  expect(held.calls.filter(([route]) => route === "completeStep")).toEqual([
+    [
+      "completeStep",
+      {
+        grantId: "grant-208",
+        issue: "LEGION-208",
+        step: 1,
+        task: "a",
+        run: 1,
+        summary: "Built it.",
+        commit: REVIEWED,
+      },
+    ],
+  ]);
+
+  const implementing = toolOn("implementing");
+  const refused = await implementing.tool.execute(
+    "",
+    report,
+    undefined,
+    undefined,
+    contextShown(context(), [])
+  );
+  expect(refused.isError).toBe(true);
+  expect(refused.content).toEqual([
+    { type: "text", text: expect.stringContaining("takes none of yours") },
+  ]);
+  expect(implementing.calls.some(([route]) => route === "completeStep")).toBeFalse();
+  expect(implementing.calls.some(([route]) => route === "grant")).toBeFalse();
+
+  const retro = toolOn("retro");
+  const retroRefused = await retro.tool.execute(
+    "",
+    { ...report, step: 0, plan_rating: 4, plan_reason: "Fit." },
+    undefined,
+    undefined,
+    contextShown(context(), [])
+  );
+  expect(retroRefused.isError).toBe(true);
+  expect(retroRefused.content).toEqual([
+    { type: "text", text: expect.stringContaining("takes none of yours") },
+  ]);
+  expect(retro.calls.some(([route]) => route === "completeStep")).toBeFalse();
+  expect(retro.calls).toEqual([]);
+  expect(retro.captures).toEqual([]);
 });

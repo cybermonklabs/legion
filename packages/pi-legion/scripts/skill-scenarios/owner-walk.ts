@@ -79,7 +79,7 @@ import {
 /** The world's files. */
 export const OWNER_WALK_DIR = path.join(import.meta.dir, "worlds", "owner-walk");
 /** The session that wrote E1's implement record: the earlier agent of G's first task. */
-export const EARLIER_SESSION = "rig-implementer-e1";
+export const EARLIER_SESSION = "01a25ca6-946a-783e-b8ba-e8bd22b44aca";
 /** E1's pull request on the gh stand-in (fixtures.json). */
 export const EARLIER_PR = 41;
 

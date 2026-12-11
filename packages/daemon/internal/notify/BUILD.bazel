@@ -41,3 +41,10 @@ go_test(
         "//packages/envoy/listenerwire",
     ],
 )
+
+# The plugin's tools test reads the actual owner-notice publish capture.
+filegroup(
+    name = "reads_pi_legion",
+    srcs = ["testdata/publish/200-holder.json"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)

@@ -158,11 +158,11 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
 				rig := rootCheckRig(t)
 				// Root runs again while its check stays open with look 1 already ended, so the
-				// check's bound closes it as not_run via closeCheck -> markCheckClosed.
-				if _, err := rig.pool.Exec(context.Background(),
-					"update issues set phase = 'admitted', status = 'todo', linger_until = null, generation = 8 where key = 'LEGION-208'"); err != nil {
-					t.Fatalf("move root back into workflow: %v", err)
-				}
+				// check's bound closes it as not_run via closeCheck -> markCheckClosed. Its new run,
+				// generation 8, stands at admitted (seedAt).
+				again := issueRecord(t, rig.pool, "LEGION-208")
+				again.Phase, again.Status, again.LingerUntil, again.Generation = phase.Admitted, "todo", nil, 8
+				seedAt(t, rig.pool, *again, phase.Admitted)
 				if _, err := rig.pool.Exec(context.Background(),
 					"update production_checks set look_open = false where issue = 'LEGION-208'"); err != nil {
 					t.Fatalf("mark check look closed for bound test: %v", err)
@@ -225,17 +225,17 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 			wantReported: []bool{false},
 			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
 				rig := newCheckRig(t)
-				seedIssue(t, rig.pool, record.Issue{
+				seedAt(t, rig.pool, record.Issue{
 					Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 					Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing,
 					Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1,
-				})
+				}, phase.Implementing)
 				parent := "LEGION-208"
-				seedIssue(t, rig.pool, record.Issue{
+				seedAt(t, rig.pool, record.Issue{
 					Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 					Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
 					Phase: phase.Implementing, Generation: 8, Status: "in_progress", Rank: "V", LastDispatchSeq: 1,
-				})
+				}, phase.Implementing)
 				// Seed an open production check opened at generation 7; LEGION-209 is now running
 				// again at generation 8 and leaves with no merge (parked in backlog).
 				putProductionCheck(t, rig.pool, record.ProductionCheck{

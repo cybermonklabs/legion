@@ -52,7 +52,7 @@ func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 		if err := engine.store.PutPhase(ctx, tx, row); err != nil {
 			return err
 		}
-		pr, err := engine.store.PullRequest(ctx, tx, key)
+		pr, err := engine.store.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
 		if err != nil {
 			return err
 		}
@@ -158,8 +158,8 @@ func TestARootRestingOnAParentHoldsItsRetroUntilTheRootLeaves(t *testing.T) {
 	retryRefusedWith(t, pool, engine, basisAncestor, "LEGION-100 waits before its retro while these roots that rest on its approval are still in the workflow: "+
 		"LEGION-208 (its spec step, in admitted). "+retroHeldStarts+" This retry changed nothing.")
 	const leftWaiting = "LEGION-207"
-	seedIssue(t, pool, record.Issue{Key: leftWaiting, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: leftWaiting, Project: "LEGION", Title: "left", Phase: phase.Done, Generation: 1, Status: "done", Rank: "S", LastDispatchSeq: 1})
+	seedAt(t, pool, record.Issue{Key: leftWaiting, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: leftWaiting, Project: "LEGION", Title: "left", Phase: phase.Done, Generation: 1, Status: "done", Rank: "S", LastDispatchSeq: 1}, phase.Done)
 	waiting := pendingBasis()
 	waiting.RegisteredAt = basisEngineNow
 	seedGate(t, pool, record.PendOnBasis(record.DesignGate{Issue: leftWaiting, ArtifactID: "artifact-207", LatestVersion: 4}, *waiting, "ask-100"))

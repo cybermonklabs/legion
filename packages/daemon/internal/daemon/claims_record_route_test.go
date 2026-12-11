@@ -11,7 +11,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The record route's production reader (source.Record) builds each issue's entry from the live
@@ -101,6 +105,62 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 			}
 		}
 	}
+
+	t.Run("acceptance-first root at its first step", func(t *testing.T) {
+		const key = "LEGION-950"
+		r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			root := observedIssue(key, key, "", "todo", phase.Admitted)
+			if _, err := seedIssueAt(ctx, tx, records, root, phase.Admitted); err != nil {
+				return err
+			}
+			approved := 1
+			if err := records.PutGate(ctx, tx, record.DesignGate{
+				Issue: key, Step: record.DesignStepSpec, ArtifactID: "artifact-" + key,
+				LatestVersion: 1, ApprovedVersion: &approved,
+				ApprovedMark: record.EventMark{Seq: 7, At: observedAt.Add(-time.Hour)}, EverOpened: true,
+			}); err != nil {
+				return err
+			}
+			return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: 1,
+				Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string{})})
+		})
+		// An open, ever-opened design gate satisfies ReadFirstPhases and keeps the root out of
+		// QueuedRoot; without an open tree lifecycle, firstPhaseStartsNow keeps it out of Waiting.
+		// HeldList therefore judges KeepsSlot over the predicted first phase: at_work for the
+		// acceptance-first default, versus unclassified when Record omits FirstSteps.
+		src.firstSteps = workflow.FirstStepsOf([]stepplan.Step{{Role: "acceptance", Key: "owner"}, {Role: "implementer"}})
+		src.admissionCap = 1
+		state := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
+			state, _, err := src.State(ctx, tx)
+			return state, err
+		})
+		one := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
+			state, _, err := src.Record(ctx, tx, key, nil)
+			return state, err
+		})
+		inState, stateFound := state.Issues[key]
+		inRecord, recordFound := one.Issues[key]
+		if !stateFound || !recordFound || inState.Phase != phase.Admitted || inState.Why == nil ||
+			inState.Why.State != api.WhyUnlisted || inState.Slot != nil ||
+			slices.Contains(state.Admission.Waiting, key) ||
+			!slices.ContainsFunc(state.Admission.Held, func(held api.HeldIssue) bool {
+				return held.Issue == key && held.Reason == record.HeldAtWork
+			}) {
+			t.Fatalf("acceptance-first premise is not admitted, slotless and unlisted under at_work: issue %+v, admission %+v",
+				inState, state.Admission)
+		}
+		got, err := json.Marshal(inRecord)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := json.Marshal(inState)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(want) {
+			t.Fatalf("the acceptance-first root's complete record is %s, want its complete state entry %s", got, want)
+		}
+	})
 }
 
 // historyKey is whether arg is an issue key of the history pgplan.HistoryFixture writes, LEGION-1000

@@ -21,11 +21,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The log lines of the merge-forward executor (mergeForwardMessage) these tests read.
+// The log lines of the merge-forward executor (mergeForwardMessage) these tests read. The line of
+// a message whose claim has failed or retired is the code's own (mergeForwardEndedLine).
 const (
 	mergeForwardDelivered = "outbox merge-forward message delivered"
 	mergeForwardLeftLine  = "outbox merge-forward message finished undelivered: the workflow no longer delivers it"
-	mergeForwardEnded     = "outbox merge-forward message finished undelivered: the role's claim has failed or retired"
 )
 
 // mergeForwardRunner is an outbox runner over an isolated database holding LEGION-208 in testing
@@ -106,7 +106,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		publisher.holdBy(func() string { return machine.View().Claim.Session })
 		drainAt(t, runner, 10*time.Minute, "the row's attempt once the session holds the role")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != ask.Message("LEGION-208", "acme/widgets") ||
+		if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != ask.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) ||
 			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, topic)
 		}
@@ -170,7 +170,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != tester || delivered[0].message != told.Message("LEGION-208", "acme/widgets") ||
+		if len(delivered) != 1 || delivered[0].topic != tester || delivered[0].message != told.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) ||
 			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the landed once to %s under its row's key", delivered, tester)
 		}
@@ -196,7 +196,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != review.Message("LEGION-208", "acme/widgets") {
+		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != review.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) {
 			t.Fatalf("delivered %+v, want the review once to %s", delivered, reviewer)
 		}
 		if left := outboxRows(t, pool); left != 0 {
@@ -221,12 +221,12 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != told.Message("LEGION-208", "acme/widgets") {
+		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != told.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) {
 			t.Fatalf("delivered %+v, want the landed once to %s", delivered, merger)
 		}
 	})
 
-	t.Run("a retired implementer is not told", func(t *testing.T) {
+	t.Run("a retired implementer is not told, and the architect is", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		runner, sup, pool, logs := mergeForwardRunner(t, publisher, asked)
 		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer),
@@ -235,10 +235,14 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		}
 		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", ask, time.Now().Add(-time.Minute)))
 		drainAt(t, runner, 0, "the row's attempt")
-		if attempts, _ := publisher.snapshot(); attempts != 0 || outboxRows(t, pool) != 0 {
-			t.Fatalf("the row made %d publishes and %d rows are left, want the row finished with nothing published", attempts, outboxRows(t, pool))
+		// The ask's row is finished; the one row left is the merge-forward-lost notice that tells
+		// the architect the ask did not reach the implementer (mergeForwardLost).
+		notices := noticesOfKind(t, pool, "LEGION-208", "")
+		if attempts, _ := publisher.snapshot(); attempts != 0 || outboxRows(t, pool) != 1 || len(notices) != 1 || notices[0].Kind != record.MergeForwardLostNotice {
+			t.Fatalf("the row made %d publishes, left %d rows and queued the notices %+v; want the row finished with nothing published and one %s notice",
+				attempts, outboxRows(t, pool), notices, record.MergeForwardLostNotice)
 		}
-		if lines := loggedLines(t, logs.String(), mergeForwardEnded); len(lines) != 1 || lines[0]["state"] != string(supervise.StateRetired) {
+		if lines := loggedLines(t, logs.String(), mergeForwardEndedLine); len(lines) != 1 || lines[0]["state"] != string(supervise.StateRetired) {
 			t.Fatalf("the row logged %v, want one line naming the retired claim", lines)
 		}
 	})
@@ -249,12 +253,11 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 // attempt, its released claim not woken: the boot stopped that role's task (the workflow's
 // stopLostRoles), so the message is no work of the issue's, and its wake would resume a claim
 // whose launch then fails for want of the role (specs' rolePromptPaths). The outbox judges the row
-// by the deployment its daemon's running engine holds (attach, workflow.Engine.Deployment), which
-// this release does not yet take from the settings (workflow.Config.Deployment), so the test sets
-// the outbox's deployment by hand to the one the settings after the restart define
-// (config.Config.Deployment); the row is in the store from before the restart. The control is the
-// same row under the deployment the settings before the restart define, which holds the role: its
-// attempt wakes the released claim, as every held message does.
+// by the deployment its daemon's engine holds (attach, workflow.Engine.Deployment), alongside the
+// issue's stored plan; this fixture supplies the deployment from config.Config.Deployment, and the
+// row is in the store from before the restart. The control is the same row under the deployment
+// before the restart, which defines the role: its attempt wakes the released claim, as every held
+// message does.
 func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndelivered(t *testing.T) {
 	t.Parallel()
 	roles := deploymentRoles(t)
@@ -282,7 +285,10 @@ func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndeliver
 			ctx := context.Background()
 			logs := &syncBuffer{}
 			publisher := &holderPublisher{}
-			runner, _, pool := runnerIn(t, phase.Step, "in_progress", publisher, slog.New(slog.NewJSONHandler(logs, nil)))
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			seedCheckerStep(t, pool, records, "LEGION-208", 1)
+			runner, _ := runnerOn(t, pool, records, phase.Step, "in_progress", publisher, slog.New(slog.NewJSONHandler(logs, nil)))
 			runner.deployment = config.Config{Roles: tc.roles}.Deployment()
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				return runner.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208",
@@ -338,7 +344,7 @@ func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != toMerger.Message("LEGION-208", "acme/widgets") ||
+		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != toMerger.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) ||
 			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, merger)
 		}

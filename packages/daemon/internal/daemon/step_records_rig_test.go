@@ -72,6 +72,9 @@ type stepRecordsRig struct {
 	// (overrides.streamWaitBegan) before it answered: what a test reads to tell a request that
 	// waited for its agent's stream from one that applied at once.
 	waited bool
+	// logTo, where a test sets it, is where each later boot writes the daemon's own log, in the
+	// text form liveProof.log writes, in place of the file liveDaemonLogEnv names.
+	logTo io.Writer
 	// logs is the daemon's JSON log across every boot of the rig, which usedReads and emptyReads
 	// read.
 	logs *syncBuffer
@@ -383,7 +386,11 @@ func (r *stepRecordsRig) boot() {
 	if r.tune != nil {
 		r.tune(&o)
 	}
-	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
+	own := r.log()
+	if r.logTo != nil {
+		own = slog.New(slog.NewTextHandler(r.logTo, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
+	logger := slog.New(slog.NewMultiHandler(own.Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
 
@@ -1233,8 +1240,10 @@ type stepClaimant struct {
 	bootToken string
 	prompts   chan shimwire.Prompt
 	mu        sync.Mutex
-	// model is the model the agent's answers name, `<provider>/<model>`: stepRecordsModel until
-	// its test gives the agent another.
+	// model is the model the agent's answers name, `<provider>/<model>`: the model its launch's
+	// spec named (runtime.SpawnSpec.Model: a role of the deployment's own model, or the model a role
+	// of the issue's plan names), and stepRecordsModel for a launch that named none, until its test
+	// gives the agent another.
 	model string
 	// sh is the shim's connection to the daemon now running, which a restart replaces.
 	sh *shim
@@ -1247,8 +1256,8 @@ type stepClaimant struct {
 	// oldest first.
 	alone      []string
 	aloneTurns aloneTurnQueue
-	// setModel is the launch's set model, which each read of its totals reports. It is
-	// stepRecordsModel at creation, and serve reads it under mu.
+	// setModel is the launch's model, or stepRecordsModel where the spec named none.
+	// serve reads it under mu.
 	setModel string
 	// counts, outsideForm and overflowed are the launch's calls, counted by the shim's rule
 	// (count). read numbers the reads answered and the final totals. mu guards all four, and
@@ -1292,8 +1301,12 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	r.built.mu.Lock()
 	address := r.built.address
 	r.built.mu.Unlock()
-	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: stepRecordsModel,
-		setModel: stepRecordsModel, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+	model := launch.Model
+	if model == "" {
+		model = stepRecordsModel
+	}
+	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: model,
+		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.secret = c.register(launch.BootToken)
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
@@ -1477,23 +1490,33 @@ func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame)
 func (c *stepClaimant) turnAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt, beforeEnd func()) {
 	mark := c.r.logs.Len()
 	reply(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	started := func() bool {
+	c.awaitTurnLog(mark, sh, d, turnStartedLine(), "start on delivery "+prompt.DeliveryID)
+	c.reportActivity(d, sh, claim.BackgroundWork{})
+	beforeEnd()
+	endMark := c.r.logs.Len()
+	reply(shimwire.AgentEnd{})
+	reply(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
+	c.awaitTurnLog(endMark, sh, d, "supervise: a turn ended", "end on delivery "+prompt.DeliveryID)
+}
+
+// awaitTurnLog waits for d to log msg for c.token after mark in the rig's log (or for the test to
+// cut sh or d short). Waiting on turnStartedLine() guarantees d dated the turn's start before a
+// following activity report; waiting on "supervise: a turn ended" in turnAlone guarantees a
+// subsequent ownTurn does not race the ending turn's AgentEnd.
+func (c *stepClaimant) awaitTurnLog(mark int, sh *shim, d *daemon, msg, what string) {
+	logged := func() bool {
 		for line := range strings.Lines(c.r.logs.String()[mark:]) {
 			var entry struct{ Msg, Claim string }
-			if strings.Contains(line, turnStartedLine()) && json.Unmarshal([]byte(line), &entry) == nil &&
-				entry.Msg == turnStartedLine() && entry.Claim == string(c.token) {
+			if strings.Contains(line, msg) && json.Unmarshal([]byte(line), &entry) == nil &&
+				entry.Msg == msg && entry.Claim == string(c.token) {
 				return true
 			}
 		}
 		return false
 	}
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return started() || c.cutShort(sh, d) }) {
-		c.r.t.Errorf("the daemon logged no start of %s's turn on delivery %s within %s of its agent_start", c.token, prompt.DeliveryID, stepRecordsWait)
+	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return logged() || c.cutShort(sh, d) }) {
+		c.r.t.Errorf("the daemon logged no %s of %s's turn within %s", what, c.token, stepRecordsWait)
 	}
-	c.reportActivity(d, sh, claim.BackgroundWork{})
-	beforeEnd()
-	reply(shimwire.AgentEnd{})
-	reply(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 }
 
 // reportActivity posts through the plugin's claim-activity route. Turn-end callers report
@@ -1678,12 +1701,28 @@ func (c *stepClaimant) endTurnUnseen() {
 // Pi ends one, its report (settle) before its agent_end.
 func (c *stepClaimant) ownTurn() {
 	c.r.t.Helper()
-	c.send(shimwire.AgentStart{})
+	// Wait out any turnAlone before inspecting state or recording mark: turnAlone waits for its
+	// own turn-ended log before closing aloneTurns, so alreadyWorking is true here only when the
+	// caller legitimately invokes ownTurn inside an already-open turn (such as across a restart).
+	c.mu.Lock()
+	for last := c.aloneTurns.open(); last != nil; last = c.aloneTurns.open() {
+		c.mu.Unlock()
+		<-last
+		c.mu.Lock()
+	}
+	c.inTurn = true
+	sh := c.sh
+	alreadyWorking := c.r.d.claim(c.token).State == string(supervise.StateWorking)
+	mark := c.r.logs.Len()
+	c.mu.Unlock()
+	if err := sh.writer.WriteFrame(shimwire.AgentStart{}); err != nil {
+		c.r.t.Errorf("send %s for %s: %v", (shimwire.AgentStart{}).FrameType(), c.token, err)
+	}
+	if !alreadyWorking {
+		c.awaitTurnLog(mark, sh, c.r.d, turnStartedLine(), "start of its own")
+	}
 	c.waitState(supervise.StateWorking)
 	c.answer()
-	c.mu.Lock()
-	sh := c.sh
-	c.mu.Unlock()
 	c.reportActivity(c.r.d, sh, claim.BackgroundWork{})
 	c.send(shimwire.AgentEnd{})
 	c.waitState(supervise.StateIdle)
@@ -1709,12 +1748,17 @@ func (c *stepClaimant) waitState(state supervise.ClaimState) {
 }
 
 // answer is the agent's model (c.model, `<provider>/<model>`) answering, which Oh My Pi's
-// message_end names as message.provider and message.model. It counts the call first, as the shim
-// counts each frame before the daemon reads it.
+// message_end names as message.provider and message.model. A model that names no provider, as a
+// role's `model` setting may (prober-model, checker-model), is message.model alone, which the
+// daemon records as it is (superviseEvent). It counts the call first, as the shim counts each
+// frame before the daemon reads it.
 func (c *stepClaimant) answer() {
 	t := c.r.t
 	t.Helper()
-	provider, model, _ := strings.Cut(c.model, "/")
+	provider, model, named := strings.Cut(c.model, "/")
+	if !named {
+		provider, model = "", c.model
+	}
 	frame, err := json.Marshal(map[string]any{"type": "message_end", "message": map[string]any{"role": "assistant", "provider": provider, "model": model}})
 	if err != nil {
 		t.Fatal(err)
@@ -1938,7 +1982,9 @@ func countingHello(bootToken string) shimwire.Hello2 {
 // default branch main, the pull request of each issue's branch at stepRecordsHead, clean until it
 // merges, whose list of state open leaves the merged ones out, the person of the reviews with
 // write access, and a GraphQL root that knows no pull request. Every other route is a 404, so
-// nothing reaches github.com.
+// nothing reaches github.com. A review a test submits as one of Legion's Apps
+// (stepRecordsAppTokens) is answered as GitHub answers it: refused where that App opened the pull
+// request (review).
 type stepRecordsGitHub struct {
 	// t is the walk's test, which a merge of a pull request the walk never opened fails (merged).
 	t   *testing.T
@@ -1948,19 +1994,25 @@ type stepRecordsGitHub struct {
 	pulls []stepRecordsPull
 }
 
-// stepRecordsPull is one pull request of the walk: its number, the branch it is open on, whether
-// GitHub has merged it, whether GitHub closed it without a merge, its repository, liveRepo where
-// empty, the base it merges into, main where empty, and when GitHub last updated it,
-// stepRecordsPullUpdated where the walk names no time.
+// stepRecordsPull is one pull request of the walk: its number, the branch it is open on, the
+// account GitHub names as its author ("" for one the walk opens with none, which no read names),
+// whether GitHub has merged it, whether GitHub closed it without a merge, its repository,
+// liveRepo where empty, the base it merges into, main where empty, and when GitHub last updated
+// it, stepRecordsPullUpdated where the walk names no time.
 type stepRecordsPull struct {
 	number  int
 	branch  string
+	author  string
 	merged  bool
 	closed  bool
 	repo    string
 	base    string
 	updated time.Time
 }
+
+// stepRecordsAppTokens is the bearer of each of Legion's two Apps as a test submits a review on
+// the fake GitHub, by the account GitHub names that App's acts by.
+var stepRecordsAppTokens = map[string]string{"implement-app-token": implementerLogin, "review-app-token": reviewAppLogin}
 
 // stepRecordsPullUpdated is when GitHub last updated a pull request the walk opened with no time
 // of its own (open).
@@ -1972,8 +2024,9 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo)
 		pull, reviews := strings.CutSuffix(strings.TrimPrefix(rest, "/pulls/"), "/reviews")
+		number, err := strconv.Atoi(pull)
 		answer, known := "", false
-		if number, err := strconv.Atoi(pull); err == nil && strings.HasPrefix(rest, "/pulls/") {
+		if err == nil && strings.HasPrefix(rest, "/pulls/") {
 			answer, known = g.pullRequest(number)
 		}
 		switch {
@@ -2007,6 +2060,16 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 			_, _ = io.WriteString(w, answer)
 		case r.Method == http.MethodGet && isRepository && known && reviews:
 			_, _ = io.WriteString(w, `[]`)
+		case r.Method == http.MethodPost && isRepository && known && reviews:
+			login, ok := stepRecordsAppTokens[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+			if !ok {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, `{"message":"Bad credentials"}`)
+				return
+			}
+			status, body := g.review(number, login)
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
 		case r.Method == http.MethodGet && isRepository && rest == "/collaborators/"+stepRecordsPerson+"/permission":
 			_, _ = io.WriteString(w, `{"permission":"write","user":{"login":"`+stepRecordsPerson+`"}}`)
 		default:
@@ -2017,7 +2080,7 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	return g
 }
 
-// open is the pull request number of branch, open at stepRecordsHead.
+// open is the pull request number of branch, open at stepRecordsHead, with no author.
 func (g *stepRecordsGitHub) open(branch string, number int) {
 	g.openAt(branch, number, stepRecordsPullUpdated)
 }
@@ -2027,6 +2090,26 @@ func (g *stepRecordsGitHub) openAt(branch string, number int, updated time.Time)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, updated: updated})
+}
+
+// openAs is open of a pull request whose author is the account author, as GitHub names the App
+// whose token opened it.
+func (g *stepRecordsGitHub) openAs(branch string, number int, author string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, author: author, updated: stepRecordsPullUpdated})
+}
+
+// review is GitHub's answer to an approving review of pull request number submitted by the
+// account login, its status and body: 422 where login is the pull request's author, since GitHub
+// lets no account approve a pull request it opened, and else 200 with the review.
+func (g *stepRecordsGitHub) review(number int, login string) (int, string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if pull := g.find(number); pull != nil && pull.author == login {
+		return http.StatusUnprocessableEntity, `{"message":"Unprocessable Entity","errors":["Review Can not approve your own pull request"]}`
+	}
+	return http.StatusOK, fmt.Sprintf(`{"id":%d,"state":"APPROVED","commit_id":%q,"user":{"login":%q}}`, number*100, stepRecordsHead, login)
 }
 
 // openIn is open of a pull request of repo, a repository other than liveRepo.
@@ -2127,8 +2210,8 @@ func (g *stepRecordsGitHub) pullRequest(number int) (string, bool) {
 }
 
 // answer is the pull request as GitHub's REST API answers it: open at stepRecordsHead and clean
-// until it merges, closed and merged from then on, and closed and not merged once GitHub closed it
-// without a merge.
+// until it merges, closed and merged from then on, naming its author where it has one, and
+// closed and not merged once GitHub closed it without a merge.
 func (p stepRecordsPull) answer() string {
 	state, merged, mergeable := "open", false, "clean"
 	switch {
@@ -2144,6 +2227,10 @@ func (p stepRecordsPull) answer() string {
 	if p.base != "" {
 		base = p.base
 	}
-	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"repo":{"full_name":%q}},"updated_at":%q}`,
-		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead, repo, base, repo, p.updated.UTC().Format(time.RFC3339))
+	user := ""
+	if p.author != "" {
+		user = fmt.Sprintf(`,"user":{"login":%q}`, p.author)
+	}
+	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"repo":{"full_name":%q}},"updated_at":%q%s}`,
+		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead, repo, base, repo, p.updated.UTC().Format(time.RFC3339), user)
 }

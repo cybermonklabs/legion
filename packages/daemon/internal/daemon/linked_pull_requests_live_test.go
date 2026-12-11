@@ -43,9 +43,11 @@ const (
 // migrateBeforePullRequestRekey migrates st as main's daemon left it: through every embedded
 // migration but pullRequestRekeyMigration, nextChangeFollowsRepoMigration and
 // dropOutboxKindsMigration, so the store keeps pull_requests keyed by the issue and the branch,
-// has no issues.next_change_follows_repo and still holds outbox_kinds, and the daemon's boot
-// upgrades it by applying the three, in the order of their versions, whose versions schema_version
-// does not record.
+// has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips the step
+// runs, the owner's steps and the legacy reviewer runs, as TestTheOwnersAcceptanceUpgradeGoesOn
+// does: the step runs read pull_requests.merged_as_own, which the rekey adds, and the two later
+// migrations read the step-run schema. The boot applies all six in the order of their versions,
+// whose versions schema_version does not record.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
@@ -60,7 +62,7 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	widened := false
 	for _, migration := range all {
 		switch migration.Version {
-		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration:
+		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration, ownerStepsMigration, legacyReviewerRunsMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -216,11 +218,11 @@ func TestAClosedIssueIsNotReopenedByItsLinks(t *testing.T) {
 		func(r *stepRecordsRig, created createdIssue, _ string) bool {
 			linked := r.linkInDispatch(r.linkedNumber(), map[string]any{"status": "done"})
 			if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				if err := r.records.PutIssue(ctx, tx, record.Issue{
+				if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 					Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 					Title: r.title, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done",
 					Rank: created.Rank, LastDispatchSeq: linked.LastSeq, HandedOver: true,
-				}); err != nil {
+				}, phase.Done); err != nil {
 					return err
 				}
 				pr := stepRecordsPullRequest(r.key, r.number)

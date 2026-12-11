@@ -177,7 +177,7 @@ func (r *reviewRangeLive) controlNoRecordNoCommit() {
 	if got := r.reviewedHead(issue.key); got != issue.first {
 		r.t.Fatalf("phases.reviewed_head of %s's reviewer before the clear = %q, want %s, the head its review of round 1 read", issue.key, got, issue.first)
 	}
-	tag, err := r.st.Pool().Exec(context.Background(), "update phases set reviewed_head = '' where issue = $1 and role = $2", issue.key, string(claim.RoleReviewer))
+	tag, err := r.st.Pool().Exec(context.Background(), "update phases set reviewed_head = '', reviewed_heads = '{}'::jsonb where issue = $1 and role = $2", issue.key, string(claim.RoleReviewer))
 	if err != nil || tag.RowsAffected() != 1 {
 		r.t.Fatalf("clear phases.reviewed_head of %s's reviewer = %v rows, %v; want 1 row and no error", issue.key, tag.RowsAffected(), err)
 	}

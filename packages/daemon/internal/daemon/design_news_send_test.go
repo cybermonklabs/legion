@@ -417,10 +417,11 @@ func TestTheRootArchitectsSummaryNamesAParentAwaitingChildrenAsToldNothing(t *te
 			return err
 		}
 		waited := time.Now().UTC().Add(-time.Minute)
-		tested.Phase, tested.ChildrenWaitedAt = phase.AwaitingChildren, &waited
+		tested.ChildrenWaitedAt = &waited
 		tested.ChildrenWait = &record.ChildrenWait{Start: phase.Testing, Task: "Continue Workflow. Issue: LEGION-502. Phase: testing.",
 			Reason: "LEGION-504 is open under LEGION-502.", Since: waited}
-		return r.records.PutIssue(r.ctx, tx, *tested)
+		_, err = seedIssueAt(r.ctx, tx, r.records, *tested, phase.AwaitingChildren)
+		return err
 	})
 
 	task, _ := r.sendAlone(newsRoot, claim.RoleArchitect, rootSummary())

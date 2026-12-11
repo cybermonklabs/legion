@@ -24,7 +24,7 @@ func TestAStopForChildrenOfAnIssueWhoseKeyNamesNoClaimNamesNone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	const key = "LEGION-LINGER"
-	stepRootOf(t, pool, key, phase.Implementing)
+	seedAt(t, pool, stepRootOf(t, pool, key, phase.Implementing), phase.Implementing)
 	engine := readsAfter(3 * time.Minute)
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := record.NewStore().Issue(ctx, tx, key)

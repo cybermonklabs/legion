@@ -1347,8 +1347,8 @@ func TestRealTmuxSplitsIntoTheIssueWindow(t *testing.T) {
 	// wrote its credential would change the live pane's gh files.
 	var mintMu sync.Mutex
 	mints := 0
-	minting := func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		bundle, err := staticCredential(ctx, role, repo)
+	minting := func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		bundle, err := staticCredential(ctx, issue, role, repo)
 		mintMu.Lock()
 		mints++
 		token := fmt.Sprintf("ghs_mint_%d", mints)
@@ -1696,6 +1696,61 @@ func TestRealTmuxReconcileOrphans(t *testing.T) {
 	}
 	if obs := awaitSweepReport(t, "the restarted daemon's sweep to report", observations); obs.Kind != runtime.Alive || obs.Locator.Incarnation != live.Incarnation {
 		t.Errorf("the restarted daemon's sweep reported %+v, want the known pane alive", obs)
+	}
+}
+
+func TestRealTmuxRestartProvesTheAdoptedPanesActualCredentialDirectory(t *testing.T) {
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	spec := r.spec("LEGION-49", "LEGION-49", claim.RoleArchitect)
+	loc, err := r.rt.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.daemon.awaitReady(t, spec.BootToken)
+	root := runtime.GHConfigDir(r.stateDir, spec.Claim)
+	actual := procEnviron(t, panePid(t, loc))["GH_CONFIG_DIR"]
+	if actual != ghconfig.Dir(root, "acme") {
+		t.Fatalf("the live pane reads GH_CONFIG_DIR %q, want its launch directory", actual)
+	}
+	restarted := r.newRuntime(func(o *Options) {
+		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			bundle, err := staticCredential(ctx, issue, role, repo)
+			bundle.Default = "sjawhar"
+			bundle.Pairs = []ghrepo.Rename{ghrepo.MustRename("acme/widgets", "sjawhar/widgets")}
+			bundle.Dirs["acme"] = ghconfig.Render("ghs_actual_directory_current", string(legionApp(role)), staticCredentialExpiry)
+			bundle.Dirs["sjawhar"] = ghconfig.Render("ghs_new_default_current", string(legionApp(role)), staticCredentialExpiry)
+			return bundle, err
+		})
+	})
+	if err := restarted.ReconcileOrphans(ctx, []runtime.Known{{Claim: loc.Claim, Locator: &loc}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	entry, watched := restarted.trackedClaim(spec.Claim)
+	if !watched || entry.issue != "" || entry.ghDefault != "" {
+		t.Fatalf("the restarted runtime did not adopt a locator-only pane: %+v, %t", entry, watched)
+	}
+	if obs := probe(t, restarted, loc); obs.Kind != runtime.Alive {
+		t.Fatalf("the adopted pane is not its recorded process: %+v", obs)
+	}
+	other := ghconfig.Dir(root, "sjawhar")
+	if _, err := ghconfig.Write(other, ghconfig.Render("ghs_new_default_current", string(legionApp(spec.Role)), staticCredentialExpiry)); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.SlotHoldsCredential(ctx, spec.Claim, spec.Role); !errors.Is(err, runtime.ErrSlotCredentialPending) {
+		t.Fatalf("the new default proved a pane reading another directory: %v", err)
+	}
+	if err := restarted.WriteSlotCredential(ctx, spec.Claim); err != nil {
+		t.Fatal(err)
+	}
+	if got := readHostsToken(t, actual); got != "ghs_actual_directory_current" {
+		t.Fatalf("the live pane's actual directory holds %q", got)
+	}
+	if _, err := ghconfig.Write(other, ghconfig.Render("ghs_wrong_directory", string(legionApp(spec.Role)), staticCredentialExpiry)); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.SlotHoldsCredential(ctx, spec.Claim, spec.Role); err != nil {
+		t.Fatalf("the adopted pane's actual directory did not prove its credential: %v", err)
 	}
 }
 

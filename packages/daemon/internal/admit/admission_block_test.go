@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
@@ -96,10 +97,11 @@ func outboxEvents[E record.OutboxPayload](t *testing.T, pool *pgxpool.Pool, what
 }
 
 // servedBlock is the admission block GET /legion/v1/state serves of the store now, under the
-// admission's cap and gate steps, decoded, but for its slots reading (api.Admission.Slots), which
-// only the full state serves and no state event carries: the state route's own projection
-// (projection.Project, in the repeatable-read snapshot the route reads in), its block encoded as
-// the route encodes it.
+// admission's cap and gate steps and its engine's prediction of each first phase, as the daemon
+// builds the state's from the same default steps (workflow.FirstStepsOf), decoded, but for its
+// slots reading (api.Admission.Slots), which only the full state serves and no state event
+// carries: the state route's own projection (projection.Project, in the repeatable-read snapshot
+// the route reads in), its block encoded as the route encodes it.
 func servedBlock(t *testing.T, pool *pgxpool.Pool, admission *Admission) map[string]any {
 	t.Helper()
 	ctx := context.Background()
@@ -107,7 +109,7 @@ func servedBlock(t *testing.T, pool *pgxpool.Pool, admission *Admission) map[str
 	if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		state, err := projection.Project(ctx, projection.Inputs{
 			Tx: tx, Store: record.NewStore(), Project: testProject, Cap: admission.cap,
-			Steps: admission.engine.GatedSteps(), Now: fixedNow,
+			Steps: admission.engine.GatedSteps(), Now: fixedNow, FirstSteps: admission.engine.FirstSteps(),
 		})
 		if err != nil {
 			return err
@@ -355,4 +357,45 @@ func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 		published(t, pool, admission, []string{}, 2)
 		assertSlots(t, pool, nil)
 	})
+}
+
+// The admission pass and the state route judge an admitted issue whose first step will start in a
+// phase that keeps no slot by one first phase (record.LineFacts.FirstPhases): LEGION-101 waits at
+// admitted under an open gate, its owner's plan `acceptance implementer`, whose first step starts
+// in accepting. The pass's read (reread) predicts accepting, and the block the pass judges over
+// that read is the block GET state serves of the same records, field for field.
+//
+// The control: a state route that read its facts with no prediction judged the issue at admitted,
+// keeping a slot and waiting in the line, where the pass holds it as one at work.
+func TestThePassAndTheStateJudgeAnIssueWhoseFirstStepKeepsNoSlotAlike(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-101"
+	ctx := context.Background()
+	pool := migratedPool(t)
+	admission := publishingAdmission(t, 1)
+	seedWaiting(t, pool, key, "A")
+	seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: "artifact-" + key, LatestVersion: 1, ApprovedVersion: new(1)})
+	seedPlanOf(t, pool, key, 1, key, "acceptance", "implementer")
+	seedMirror(t, pool, key, "todo")
+	var encoded []byte
+	inTx(t, pool, func(tx pgx.Tx) {
+		issues, slots, facts, err := admission.reread(ctx, tx)
+		if err != nil {
+			t.Fatalf("the pass's read: %v", err)
+		}
+		if at := facts.FirstPhases[key]; at != phase.Accepting {
+			t.Fatalf("the pass predicts the first step of %s starts in %q, want accepting", key, at)
+		}
+		own := record.OwnSlots(issues, slots)
+		rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, admission.store, testProject, issues, own, facts, nil, fixedNow)
+		if err != nil {
+			t.Fatalf("judge the line over the pass's read: %v", err)
+		}
+		if encoded, err = json.Marshal(blockers.AdmissionOf(issues, own, rows, facts, line, dropped, admission.cap).Block); err != nil {
+			t.Fatalf("encode the block: %v", err)
+		}
+	})
+	if got, want := decodedBlock(t, encoded), servedBlock(t, pool, admission); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the pass judges the block %s, want the block the state serves of the same records, %v", encoded, want)
+	}
 }

@@ -45,6 +45,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -292,13 +293,13 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 	// plugin's handoff_complete reads the head fails, and the completion never leaves the pane.
 	o.paneLegion = local.legion
 	buildRuntime := o.runtime
-	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
+	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
 		if err := rigPaneGH(proof.cfg.StateDir, req.RunDir); err != nil {
 			return nil, err
 		}
 		local.conns, local.stream = listener, address
-		return buildRuntime(ctx, listener, address, apps, repository, st, cached)
+		return buildRuntime(ctx, listener, address, apps, roleApps, repository, st, cached)
 	}
 	r.start(o, handed.createdIssue, handed.PrimaryArtifactID)
 	return l
@@ -340,7 +341,7 @@ func (l *rigDaemonLive) awaitMomentRole() {
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	envoy := notify.New(l.req.EnvoyURL, strings.TrimSpace(string(token)))
+	envoy := notify.New(l.req.EnvoyURL, strings.TrimSpace(string(token)), dispatch.DaemonSession(l.cfg.Project))
 	testwait.WithinPolling(l.t, stepRecordsWait, 200*time.Millisecond, "Envoy to list the real pane as the live holder of "+string(l.moment), func() bool {
 		holder, state, err := envoy.RoleHolder(l.t.Context(), string(l.moment))
 		return err == nil && holder == l.session && state == notify.StateLive

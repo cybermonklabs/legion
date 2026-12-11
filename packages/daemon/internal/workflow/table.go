@@ -19,7 +19,8 @@ const (
 	TriggerReviewApproved      TriggerKind = "review_approved"
 	TriggerReviewRejected      TriggerKind = "review_rejected"
 	// TriggerStepPassed and TriggerStepFailed are the report of a step that runs as step, a role
-	// the deployment defines: its verdict pass moves the task on, and fail sends the work back.
+	// the deployment or the issue's plan defines: its verdict pass moves the task on, and fail
+	// sends the work back.
 	TriggerStepPassed        TriggerKind = "step_passed"
 	TriggerStepFailed        TriggerKind = "step_failed"
 	TriggerRetroCompleted    TriggerKind = "retro_completed"
@@ -45,14 +46,20 @@ const (
 
 // Snapshot is the record state a row guard reads. Guards are pure and contain no side effects.
 // HasOpenOrMergedPR is whether the issue's pull request record is open or merged. A merged record
-// counts: the work landed, the merge told the architect (pr-merged), and the workflow runs on. A
-// completion never moves an issue on a pull request closed without merging, nor with none recorded.
+// counts: the work landed, the merge told the architect (pr-merged), and the workflow runs on. The
+// implementer's completion never moves an issue on a pull request closed without merging, nor with
+// none recorded (hasOpenOrMergedPR). No other step's completion reads it.
+// HasPullRequest is the retro's merge decision (the engine's retroDecision): whether the task's
+// retro ends in merging, where it has a pull request to merge, or at done. transition fills it for
+// TriggerRetroCompleted at the retro alone, and it picks which of the retro's two rows the end
+// takes (hasPullRequest, noPullRequest).
 // CloseWaits is whether the close of a merged issue waits for anything (record.CloseWaitOf, read
 // by closeWait at the merge): transition fills it for TriggerPullRequestMerged alone, and it picks
 // which of the merge's two rows the merge takes.
 type Snapshot struct {
 	Phase             phase.Phase
 	HasOpenOrMergedPR bool
+	HasPullRequest    bool
 	GateOpen          bool
 	CloseWaits        bool
 }
@@ -83,6 +90,11 @@ func allow(Snapshot) bool { return true }
 // hasOpenOrMergedPR is the guard of the implementer's move on: a completion moves an issue only on
 // a pull request that is open or merged (Snapshot).
 func hasOpenOrMergedPR(s Snapshot) bool { return s.HasOpenOrMergedPR }
+
+// hasPullRequest and noPullRequest are the guards of the retro's two ends: into merging where the
+// retro's merge decision found a pull request (Snapshot.HasPullRequest), at done where it found none.
+func hasPullRequest(s Snapshot) bool { return s.HasPullRequest }
+func noPullRequest(s Snapshot) bool  { return !s.HasPullRequest }
 
 // closeWaits and closeWaitsNot are the guards of the merge's two rows: a merge whose close waits
 // for anything enters verifying, and only a merge whose close waits for nothing closes the issue.
@@ -163,6 +175,15 @@ func TableOf(line []phase.Phase) []Row {
 				}
 			}
 			to := line[next]
+			if from == phase.Retro && step.trigger == TriggerRetroCompleted {
+				here := placeAt(line, at)
+				rows = append(rows,
+					Row{From: from, Trigger: step.trigger, Guard: hasPullRequest, To: to, FromPlace: here,
+						ToPlace: placeAt(line, next), Effects: effectsInto(to)},
+					Row{From: from, Trigger: step.trigger, Guard: noPullRequest, To: phase.Done, FromPlace: here,
+						ToPlace: here, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}})
+				continue
+			}
 			rows = append(rows, Row{From: from, Trigger: step.trigger, Guard: step.guard, To: to, FromPlace: placeAt(line, at),
 				ToPlace: placeAt(line, next), Effects: effectsInto(to)})
 		}
@@ -191,13 +212,27 @@ func TableOf(line []phase.Phase) []Row {
 }
 
 // StoredTableOf is the table of a stored walk's line (Walk.table): TableOf(line), every row with
-// its places, then, for each step of the line whose phase has a return (stepRows: the tester's
-// fail, a review's request for changes, the fail of a step that runs as step), one row of that
-// return to each step before it that TableOf's return to implementing does not reach, in the
-// order of the line. So the work of a failed step goes back to whichever earlier step its report
-// or its plan names (returnTarget, returnStep), the step before an implementer included.
+// its places; then, for each accepting step of the line, the acceptance's request for changes
+// (TriggerReviewRejected) from that step to implementing and to each step before it; then, for
+// each step of the line whose phase has a return (stepRows: the tester's fail, a review's request
+// for changes, the fail of a step that runs as step), one row of that return to each step before
+// it that TableOf's return to implementing does not reach, in the order of the line. So the work
+// of a failed step goes back to whichever earlier step its report or its plan names
+// (returnTarget, returnStep), the step before an implementer included.
 func StoredTableOf(line []phase.Phase) []Row {
 	table := TableOf(line)
+	for at, from := range line {
+		if from != phase.Accepting {
+			continue
+		}
+		here := placeAt(line, at)
+		table = append(table, Row{From: from, Trigger: TriggerReviewRejected, Guard: allow,
+			To: phase.Implementing, FromPlace: here, Effects: effectsInto(phase.Implementing)})
+		for back := range at {
+			table = append(table, Row{From: from, Trigger: TriggerReviewRejected, Guard: allow,
+				To: line[back], FromPlace: here, ToPlace: placeAt(line, back), Effects: effectsInto(line[back])})
+		}
+	}
 	type move struct {
 		from, to record.TaskPlace
 		trigger  TriggerKind

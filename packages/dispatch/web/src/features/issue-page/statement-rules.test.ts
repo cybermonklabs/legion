@@ -529,6 +529,10 @@ test("a result counts unless the server says why it does not, and stands only wh
 
   expect(results.map(countsForSomething)).toEqual([true, true, false, true]);
   expect(results.map(standsAsEvidence)).toEqual([true, true, false, false]);
+  expect(standsAtBasis(empty)).toBe(true);
+  expect(namedCommit([twoHeads({ block_id: empty.check_block_id, results: [empty] })])).toBe(
+    COMMIT
+  );
 });
 
 // Where nothing stands at a check's basis, its state is read from its newest result that stands

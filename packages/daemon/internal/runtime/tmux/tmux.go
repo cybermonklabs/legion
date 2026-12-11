@@ -85,10 +85,11 @@ type Options struct {
 	DispatchURL       string
 	DispatchTokenFile string
 	// GitHubBundles is the daemon's source of a role's gh bundle (appauth.GitHubBundles): each call
-	// is a fresh memo (appauth.Bundles) of the bundles appauth.GitHubCredential builds, whose doc
-	// says what a bundle holds. A launch takes one and asks it for the pane's role and repository,
-	// and writes the bundle under the claim's root (runtime.GHConfigDir), the pane's
-	// LEGION_GH_OWNERS_DIR, whose default owner's directory is the pane's GH_CONFIG_DIR; the
+	// is a fresh memo (appauth.Bundles) over the mint appauth.GitHubCredential wraps, whose doc
+	// says what a bundle holds. A launch takes one and asks it for the pane's role and repository on
+	// the claim's issue, whose plan can define the role and then decides its App
+	// (appauth.RoleApps.Of), and writes the bundle under the claim's root (runtime.GHConfigDir), the
+	// pane's LEGION_GH_OWNERS_DIR, whose default owner's directory is the pane's GH_CONFIG_DIR; the
 	// refresher started by Observe (refreshGitHubCredentials) takes one per walk and asks it again
 	// for every tracked tree pane's own repository, and rewrites each directory's hosts.yml when its
 	// render changed. The controller's pane is no caller of it at all: its launch and its refresh
@@ -96,6 +97,10 @@ type Options struct {
 	// way (appauth.AppRoleFor). Nil is a daemon with no GitHub Apps (Stage 2's, which configures no
 	// workflow): its panes are told no gh variable, hold no gh files, and the refresher does nothing.
 	GitHubBundles func() *appauth.Bundles
+	// ActsAs, when set, names the App role a tree pane's gh files hold in place of its claim's role
+	// (runtime.SlotRole), at its launch, at each refresh and in WriteSlotCredential. Nil keeps each
+	// claim's own role's App.
+	ActsAs runtime.ActsAs
 	// ControllerCredential is the daemon's function for the controller's own gh bundle
 	// (appauth.ControllerCredential). The refresher asks it for the owner the pane's launch
 	// recorded (trackedProcess.ghDefault); a launch asks for none, taking the first owner, which
@@ -205,6 +210,7 @@ type Runtime struct {
 	dispatchURL      string
 	dispatchToken    string
 	newGitHubBundles func() *appauth.Bundles
+	actsAs           runtime.ActsAs
 	// controllerCredential is the controller pane's bundle by default owner
 	// (Options.ControllerCredential), set with newGitHubBundles and nil without it.
 	controllerCredential runtime.ControllerCredential
@@ -258,7 +264,8 @@ type Runtime struct {
 	// to the private server's set of panes the runtime must not race: session creation, a launch's
 	// refusal of a claim whose process still runs and the files it then writes for the claim, window
 	// choice, the pane's opening and recording, orphan reaping, and the scrub.
-	// The credential refresher checks that it still watches the pane and writes under this lock.
+	// The credential refresher checks that it still watches the pane and writes under this lock,
+	// and WriteSlotCredential and SlotHoldsCredential read and write a pane's gh files under it.
 	launchMu sync.Mutex
 
 	trackedMu sync.Mutex
@@ -280,9 +287,9 @@ type Runtime struct {
 // for the controller, whose bundle is asked for by owner; and ghDefault, the default owner its
 // launch wrote, whose directory is the pane's GH_CONFIG_DIR, which is what a controller's refresh
 // asks its bundle for (Options.ControllerCredential). An adopted tree pane's repository is the
-// daemon's record of its claim (Options.ClaimRepository); an adopted controller's default is the
-// first owner, sorted, as its launch took it, since the launch this runtime never saw recorded
-// nothing here.
+// daemon's record of its claim (Options.ClaimRepository). An adopted controller records no owner.
+// The refresher keeps its first-owner selection. Controller slot writes and pane proofs recover
+// the adopted process's actual directory at credential use (withPaneGHDefault).
 // role is the role the live process was launched as, empty if it was adopted.
 type trackedProcess struct {
 	locator   runtime.Locator
@@ -384,6 +391,7 @@ func New(opts Options) (*Runtime, error) {
 		dispatchURL:             opts.DispatchURL,
 		dispatchToken:           opts.DispatchTokenFile,
 		newGitHubBundles:        opts.GitHubBundles,
+		actsAs:                  opts.ActsAs,
 		controllerCredential:    opts.ControllerCredential,
 		gh:                      opts.GH,
 		claimRepository:         opts.ClaimRepository,

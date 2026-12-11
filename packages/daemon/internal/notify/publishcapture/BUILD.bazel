@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/notify/publishfixture",
         "//packages/daemon/internal/phase",

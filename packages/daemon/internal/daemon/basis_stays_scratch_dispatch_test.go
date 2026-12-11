@@ -759,9 +759,9 @@ func (r *personHandoverRig) applyAsTheDaemon(source, id string, fact intake.Fact
 	return result
 }
 
-// moveRecord writes key's record in phase to, as close_scratch_dispatch_test.go writes a record in
-// merging, once every write the daemon queued on key has run: a phase the rig runs no agent to
-// reach. Its task is moved with it (recordTaskAt).
+// moveRecord stands key's record in phase to (seedIssueAt), as close_scratch_dispatch_test.go
+// stands a record in merging, once every write the daemon queued on key has run: a phase the rig
+// runs no agent to reach. Its task and its runs move with it.
 func (r *personHandoverRig) moveRecord(key string, to phase.Phase) {
 	t := r.t
 	t.Helper()
@@ -773,33 +773,32 @@ func (r *personHandoverRig) moveRecord(key string, to phase.Phase) {
 		if err != nil || issue == nil {
 			return fmt.Errorf("read the record of %s: %v", key, err)
 		}
-		issue.Phase = to
-		if err := records.PutIssue(ctx, tx, *issue); err != nil {
-			return err
-		}
-		return recordTaskAt(ctx, tx, records, *issue)
+		_, err = seedIssueAt(ctx, tx, records, *issue, to)
+		return err
 	}); err != nil {
 		t.Fatalf("record %s in %s: %v", key, to, err)
 	}
 }
 
-// recordTaskAt moves the task of issue's run to the place that stands in issue.Phase, as the
+// recordTaskAt moves the task of issue's run that merges (record.StoredPlan.MergingTask), the one
+// task of the plans these proofs give, to the place that stands in issue.Phase, as the
 // workflow's own move does (workflow's moveTask), for a record a test writes in a phase by hand:
 // issues.phase and the task's place are two records of where the issue stands, and every later
 // write of the issue (workflow.Engine.WriteIssue) refuses a record in which they disagree. The task
 // runs at the step that runs as the phase, at its retro or at its merge, and waits at no act at
-// admitted. A run with no plan rows has only its phase. It, seedTransact and
-// versionNewsPluginContract are the three seams of the approved-version-news driver that its
-// negative control gives an older base a version of (scripts/e2e/approved-version-news.sh,
-// control_compat), so they live here, in a file the control does not copy.
+// admitted. A run with no plan rows has only its phase. It, seedTransact,
+// versionNewsPluginContract and seedIssueAt are the four seams of the approved-version-news driver
+// that its control supplies on an older base (scripts/e2e/approved-version-news.sh, control_compat).
+// The first three live here. seedIssueAt lives in seed_at_test.go. The control copies neither file.
 func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) error {
 	stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return err
 	}
-	task, err := stored.Task()
-	if err != nil {
-		return err
+	merging, _ := stored.MergingTask()
+	task, ok := stored.TaskOf(merging)
+	if !ok {
+		return fmt.Errorf("the plan of %s at generation %d holds no one task that merges", issue.Key, issue.Generation)
 	}
 	place, state := record.TaskPlace{}, record.TaskRunning
 	switch issue.Phase {
@@ -810,14 +809,14 @@ func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue re
 	case phase.Merging:
 		place.Kind = record.PlaceMerge
 	default:
-		roles, steps := planwords.BuiltinRoles(), stored.Steps[task.Task]
-		at := slices.IndexFunc(steps, func(step record.PlanStep) bool { return roles[step.Role].Phase == issue.Phase })
+		steps := stored.Steps[task.Task]
+		at := slices.IndexFunc(steps, func(step record.PlanStep) bool { return planwords.RunsAs(step.Role) == issue.Phase })
 		if at < 0 {
 			return fmt.Errorf("the task %s of %s runs no step as %s", task.Task, issue.Key, issue.Phase)
 		}
 		place = record.TaskPlace{Kind: record.PlaceStep, Position: steps[at].Position}
 	}
-	return records.MoveTask(ctx, tx, issue.Key, issue.Generation, task.Task, place, state)
+	return records.MoveTask(ctx, tx, task.ID, place, state)
 }
 
 // seedTransact runs write in one transaction on pool whose commit runs the hooks its writes
@@ -1314,10 +1313,19 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		{"the daemon's move of P into merging", []string{"Fountain pump controller", "Public square renewal"}, "", func(run pendingRun) {
 			implementer := r.roleToken(run.parent.Key, claim.RoleImplementer)
 			r.moveRecord(run.parent.Key, phase.Retro)
+			// P's pull request, which its implementer's step opened: the end of its retro moves it
+			// into merging by the pull request it had when its task's last step passed, and one with
+			// none is done (workflow's retroDecision).
+			parent := r.record(run.parent.Key)
 			if err := store.Transact(t.Context(), r.pool, func(_ context.Context, tx pgx.Tx) error {
-				return record.NewStore().PutPhase(t.Context(), tx, record.PhaseRow{Issue: run.parent.Key, Role: claim.RoleImplementer, Claim: implementer})
+				records := record.NewStore()
+				if err := records.PutPhase(t.Context(), tx, record.PhaseRow{Issue: run.parent.Key, Role: claim.RoleImplementer, Claim: implementer}); err != nil {
+					return err
+				}
+				return records.PutPullRequest(t.Context(), tx, record.PullRequest{Issue: run.parent.Key, Repo: parent.Repo, Number: 42,
+					Branch: "legion/" + run.parent.Key, HeadSHA: "retro", State: record.PullRequestOpen})
 			}); err != nil {
-				t.Fatalf("record the implementer's retro phase of %s: %v", run.parent.Key, err)
+				t.Fatalf("record the implementer's retro phase and the pull request of %s: %v", run.parent.Key, err)
 			}
 			if done := r.applyAsTheDaemon("api", "retro-"+run.parent.Key, intake.HandoffComplete{Issue: run.parent.Key, Role: claim.RoleImplementer,
 				Claim: implementer, Generation: r.record(run.parent.Key).Generation, Summary: "Retro written.", Commit: "retro"}); done.Refusal != nil {

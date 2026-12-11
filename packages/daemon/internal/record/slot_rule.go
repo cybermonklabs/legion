@@ -102,13 +102,14 @@ func (r SlotRule) OrMain() SlotRule {
 // MainRule's list, the daemon's own, starts with admitted, where a root's architect writes its
 // design and a started child waits to be entered again; awaiting_person; the phases a step's
 // worker runs besides the owner's acceptance — planning, implementing, testing, reviewing, and
-// step, where a role of the deployment works; and held, which is reached here only where the
-// record names no earlier phase for the hold (StandsAt). It also lists accepting, retro and
-// merging, which require a live binding (KeepsSlotAt). Every other phase holds none, including
-// verifying, where a merged issue's close waits for its checks and for the issues beneath it;
-// done, which has finished; and awaiting_children, a parent waiting on its open children, which
-// work under slots of their own. A step after accepting whose phase keeps a slot waits for one
-// (workflow.StartOrOwe).
+// step, where a role of the deployment or of the issue's plan works; and held, which is reached
+// here only where the record names no earlier phase for the hold (StandsAt): a hold an earlier
+// release left with no phase, whose origin the step-run upgrade keeps unknown
+// (PlanTask.HoldOriginUnknown), never read as admitted. It also lists accepting, retro and merging,
+// which require a live binding (KeepsSlotAt). Every other phase holds none, including verifying,
+// where a merged issue's close waits for its checks and for the issues beneath it; done, which has
+// finished; and awaiting_children, a parent waiting on its open children, which work under slots of
+// their own. A step after accepting whose phase keeps a slot waits for one (workflow.StartOrOwe).
 //
 // It is written as one list, in the rule value, so that a later change adds or removes one entry
 // and every reader of the rule moves with it. Two read it through KeepsSlotAt, and a difference
@@ -156,7 +157,13 @@ func (r SlotRule) KeepsSlot(issue Issue) bool {
 // NeedsSlot says it under the daemon's own rule: its tree is live, its root does not linger, and
 // it keeps a slot where it stands (KeepsSlot), including any required binding.
 func (r SlotRule) NeedsSlot(issue, root Issue, live bool) bool {
-	return live && !root.Lingers() && r.KeepsSlot(issue)
+	return r.NeedsSlotAt(issue, root, live, StandsAt(issue))
+}
+
+// NeedsSlotAt is NeedsSlot with the phase a first-step prediction supplies instead of the
+// standing copy. It keeps the issue's workflow, binding and held-parent conditions unchanged.
+func (r SlotRule) NeedsSlotAt(issue, root Issue, live bool, at phase.Phase) bool {
+	return live && !root.Lingers() && InWorkflow(issue) && r.KeepsSlotAt(issue, at)
 }
 
 // InSlotlessPhase is r's phase half read the other way round over the working phases: issue

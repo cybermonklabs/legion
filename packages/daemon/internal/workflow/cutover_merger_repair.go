@@ -38,7 +38,7 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 // 20261029120700 moved each such issue back to merging, where the merger now merges, and wrote
 // no task. Nothing else would start that merger again: the boot's resume by rule (booted) passes
 // over a released claim; admission's slot repair and the entry sweep (admit's owedEntryRoles)
-// pass over a released claim level with the entry its phases row names, which is where the
+// pass over a released claim level with the entry its run names, which is where the
 // upgrade to the phase entry puts a merger that took its merging task (migration
 // 20261111225552); the relaunch's ready (readyWorkerTask) and the silence repair read only a live
 // claim; no backstop is armed; and no CI result or message may ever come. Its pull request would
@@ -85,8 +85,8 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 // For each issue it selects, in the fact's transaction, it clears the merger's handoff
 // (clearHandoff): the READY was a completion under the old rule, and kept it would read as a
 // merger that has completed merging, which the silence repair never prompts. Then it reads the
-// merger's phases row and builds the start with the builder of booted's resume by rule
-// (startSuspendedOwner), from the entry that row names: a merger behind that entry (OwedEntry) is
+// merger's entry run and builds the start with the builder of booted's resume by rule
+// (startSuspendedOwner), from the entry that run names: a merger behind that entry (OwedEntry) is
 // sent the work of that entry at that entry (sendOwedEntry), and a merger level with it is sent
 // the merging resume task (ResumeTask) at entry 0. It builds the start that way, and not as
 // one fixed request, for the reason booted gives: the resume task tells a claim to carry on work
@@ -147,7 +147,7 @@ func (e *Engine) cutoverMergerRepair(ctx context.Context, tx pgx.Tx, _ intake.Cu
 // cutoverMergerRepair states.
 func (e *Engine) cutoverStoppedMerger(ctx context.Context, tx pgx.Tx, owner suspendedOwner) (bool, error) {
 	issue, w := owner.scope.issue, owner.scope.walk
-	if issue.Phase != phase.Merging || owner.run.Claim.SuspendedBy != supervise.SuspendedByReleased {
+	if owner.scope.at() != phase.Merging || owner.run.Claim.SuspendedBy != supervise.SuspendedByReleased {
 		return false, nil
 	}
 	pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
@@ -168,19 +168,21 @@ func (e *Engine) cutoverStoppedMerger(ctx context.Context, tx pgx.Tx, owner susp
 // oweCutoverMerger owes the stopped merger owner its merging task (cutoverMergerRepair): it
 // clears the merger's handoff on its phases row where the task of owner's scope stands, owes the
 // start the boot gives a claim the daemon itself suspended (startSuspendedOwner) from the entry
-// the row the clear leaves names, posts the cutover's message on the issue, and logs on commit the
-// slot mark the queued start carries, read back from the merger's queued rows, since the mark is
-// StartOrOwe's to set.
+// the merger's run there names (entryRunOn), posts the cutover's message on the issue, and logs on
+// commit the slot mark the queued start carries, read back from the merger's queued rows, since
+// the mark is StartOrOwe's to set.
 func (e *Engine) oweCutoverMerger(ctx context.Context, tx pgx.Tx, owner suspendedOwner) error {
 	issue, w := owner.scope.issue, owner.scope.walk
-	// The start is built from the row the transaction leaves, the one the clear answers. The clear
-	// moves no entry, and the merger's run is the one the selection read: nothing between the two
-	// writes a queued row or the claim.
-	row, err := e.clearHandoff(ctx, tx, issue, w, claim.RoleMerger)
+	// The clear moves no entry, and the merger's run is the one the selection read: nothing between
+	// the two writes a queued row or the claim.
+	if err := e.clearHandoff(ctx, tx, issue, w, claim.RoleMerger); err != nil {
+		return err
+	}
+	entry, err := e.entryRunOn(ctx, tx, issue, w, claim.RoleMerger)
 	if err != nil {
 		return err
 	}
-	if _, err := e.startSuspendedOwner(ctx, tx, owner, row); err != nil {
+	if _, err := e.startSuspendedOwner(ctx, tx, owner, entry); err != nil {
 		return err
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: cutoverMergerTold}); err != nil {

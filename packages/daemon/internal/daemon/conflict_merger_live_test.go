@@ -89,10 +89,12 @@ import (
 )
 
 // The heads the proof drives: the head the review approved and the architect accepts, which the
-// push onto the base leaves conflicting, and the head the merger's merge of the base pushes.
+// push onto the base leaves conflicting, and the head the merger's merge of the base pushes. Each
+// is spelled as GitHub spells a head, 40 lower-case hexadecimal characters, since the architect's
+// sign-off names the head it accepts and the route refuses any other spelling (400 INVALID_COMMIT).
 const (
-	mergerAcceptedHead = "head-accepted"
-	mergerMergeHead    = "head-merged"
+	mergerAcceptedHead = "acce97ed0123456789abcdef0123456789abcdef"
+	mergerMergeHead    = "0e7ed0123456789abcdef0123456789abcdef012"
 )
 
 // conflictMergerLive is one run of the proof: the booted daemon, its log and the baseline of each
@@ -159,11 +161,11 @@ func (r *conflictMergerLive) seed() {
 	ctx := context.Background()
 	r.board.show(r.key, "needs_review")
 	r.write("the issue in accepting, its pull request and its slot", func(tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.key, Repo: liveRepo, DefaultBranch: conflictBase, GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 			Title: r.title, Phase: phase.Accepting, Generation: 1, Status: "needs_review", DispatchStatus: "needs_review",
 			Rank: "U", LastDispatchSeq: 1, HandedOver: true,
-		}); err != nil {
+		}, phase.Accepting); err != nil {
 			return err
 		}
 		if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -255,10 +257,12 @@ func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 	r.note("read back: %s is still in accepting", r.key)
 }
 
-// Step 2. The architect, in a turn of its own, signs off the issue through its own route, which
-// moves it to retro and starts the implementer there. Still nothing is asked: the daemon logs no
-// merge forward, the record holds none, the architect takes no checks-red notice and the
-// implementer's role topic takes nothing. The implementer takes its retro task, and before it
+// Step 2. The architect, in a turn of its own, signs off the issue through its own route, naming
+// the head it accepts, which the owner's sign-off at the default acceptance records as its reviewed
+// commit; the sign-off moves the issue to retro and starts the implementer there. Still nothing is
+// asked: the daemon logs no merge forward, the record holds none, the architect takes no
+// checks-red notice and the implementer's role topic takes nothing. The implementer takes its
+// retro task, and before it
 // completes it the stand-in names session ses_merger as the holder of the merger's role, though
 // the merger has no claim yet: R2's case (dispatch://INFRA-5792), a session holding a role at the
 // listener before the role's claim has a launch. The implementer completes retro at the accepted
@@ -273,12 +277,13 @@ func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 func (r *conflictMergerLive) mergingAsksTheMerger() {
 	t := r.t
 	r.arch.startTurn("")
-	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": r.arch.grant(), "issue": r.key}, false)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff",
+		map[string]any{"grantId": r.arch.grant(), "issue": r.key, "commit": mergerAcceptedHead}, false)
 	if status != http.StatusOK {
 		t.Fatalf("the architect's sign-off of %s = %d %s, want 200", r.key, status, body)
 	}
 	r.arch.endTurn()
-	r.note("drove POST /legion/v1/signoff for %s from the architect's own turn, then its agent_end: 200", r.key)
+	r.note("drove POST /legion/v1/signoff for %s at %s from the architect's own turn, then its agent_end: 200", r.key, mergerAcceptedHead)
 	retro := r.waitFor("the issue in retro", func(got api.Issue) bool { return got.Phase == phase.Retro })
 	r.note("read back: %s is in %s, status %s", r.key, retro.Phase, retro.Status)
 
@@ -335,8 +340,8 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	ask := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: mergerAcceptedHead,
 		Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
 	told := r.awaitHeard(claim.RoleMerger, 1, bound)
-	if told[0].Message != ask.Message(r.key, liveRepo) || !strings.Contains(told[0].Message, "The merge and its conflict are yours to resolve") {
-		t.Fatalf("the merger was told %q, want the merge forward's ask to the merger %q", told[0].Message, ask.Message(r.key, liveRepo))
+	if told[0].Message != ask.Message(r.key, record.PullRequest{Repo: liveRepo}) || !strings.Contains(told[0].Message, "The merge and its conflict are yours to resolve") {
+		t.Fatalf("the merger was told %q, want the merge forward's ask to the merger %q", told[0].Message, ask.Message(r.key, record.PullRequest{Repo: liveRepo}))
 	}
 	r.note("read back: one message on the merger's role topic — %s", told[0].Message)
 	checksRed := func() ([]record.Notice, []record.Notice) {
@@ -401,8 +406,9 @@ func (r *conflictMergerLive) mergerMergeLands() {
 	landed := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardLanded, Head: mergerAcceptedHead,
 		Landed: mergerMergeHead, Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
 	told := r.awaitHeard(claim.RoleMerger, 2, bound)
-	if told[1].Message != landed.Message(r.key, liveRepo) {
-		t.Fatalf("the merger was told %q, want the landing %q", told[1].Message, landed.Message(r.key, liveRepo))
+	if told[1].Message != landed.Message(r.key, record.PullRequest{Repo: liveRepo}) ||
+		!strings.Contains(told[1].Message, record.MergedHeadApproval("head "+mergerMergeHead)) {
+		t.Fatalf("the merger was told %q, want the landing %q", told[1].Message, landed.Message(r.key, record.PullRequest{Repo: liveRepo}))
 	}
 	r.note("read back: the merger's role topic took the landing — %s", told[1].Message)
 	logged := r.awaitLogged("workflow: the merge forward landed", r.key, bound)

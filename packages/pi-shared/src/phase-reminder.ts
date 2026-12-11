@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { roleToken, roleTopic } from "@legion/contracts";
-import type { LegionOwed } from "@legion/contracts/legion-api";
+import type { LegionIssue, LegionOwed } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   EnvoyApiError,
@@ -196,6 +196,25 @@ export interface PhaseReminder {
  * gives the `Stop` hook that awaits it (`packages/claude-envoy/scripts/build.ts`).
  */
 export const OWED_READ_BOUND_MS = 3_000;
+
+/**
+ * Whether an architect's own issue, as the daemon's record of it reads (`record`, the issue's
+ * `phase` and `placeRole`), stands at a place that architect works itself: a step or a retro of
+ * the owner's, where `placeRole` is `architect` (daemon API entry 20261208191456 (place-role)), or
+ * an acceptance on an issue with no plan rows, which names no `placeRole` and whose acceptance the
+ * architect does (the default steps' `acceptance:owner`). A held issue is at no place: its owner
+ * does no act until the hold's retry. There an architect's session arms the phase reminder after a
+ * `WAITING` answer, as a phase worker's does, so its activity report holds the time of its next
+ * reminder (`nextReminderAt`), which the daemon reads before it tells the owner its step again
+ * (`ownerSilent` and `ownerBackstopFired` in `packages/daemon/internal/workflow/owner_acceptance.go`,
+ * at each place of the owner's open work, its retro among them). A record that names another role,
+ * a phase worker's or a fresh agent's, is no place of the owner's.
+ */
+export function ownerWorksItsPlace(record: Pick<LegionIssue, "phase" | "placeRole">): boolean {
+  if (record.phase === "held") return false;
+  if (record.placeRole !== undefined) return record.placeRole === "architect";
+  return record.phase === "accepting";
+}
 
 /**
  * The listener's "no live session holds that role, and nothing was kept": a 404 whose body names

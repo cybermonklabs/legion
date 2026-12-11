@@ -576,7 +576,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		listener := &storingListener{stored: map[string]bool{}}
 		server := httptest.NewServer(listener)
 		t.Cleanup(server.Close)
-		r.runner.notices = &recordedClosePublisher{outboxNotices: notify.New(server.URL, ""), attempts: r.notices}
+		r.runner.notices = &recordedClosePublisher{outboxNotices: notify.New(server.URL, "", dispatch.DaemonSession("LEGION")), attempts: r.notices}
 		r.run(ofKind(record.OutboxKindRoleMessage))
 		if still, attempts := r.still(rows[0]); !still || attempts != 1 {
 			t.Fatalf("the notice's row after a maybe_stored answer is held %t on %d attempts, want it waiting on its backoff after one", still, attempts)

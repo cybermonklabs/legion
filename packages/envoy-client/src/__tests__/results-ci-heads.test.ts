@@ -141,6 +141,27 @@ test("each head with no pass is named with its own commit, pull request and case
   ]);
 });
 
+test("a head with no pass whose pull request merged is named as merged", () => {
+  const mergedNewer: CheckBasis = { ...newerHead, merged: true };
+  expect(
+    block(
+      render({
+        compared_with: [mergedNewer],
+        pass_stands: {
+          answer: "no",
+          subjects: [{ basis: mergedNewer, answer: "no", reason: "no_result", ci: absentAtNewer }],
+        },
+        results: [],
+      })
+    )
+  ).toEqual([
+    `- gone (before_merge): no result: No CI run named ${run} is on ${newer}, the head of ${repo}#8. The unit tests pass.`,
+    "  A pass stands: no, as 0 of 1 heads read yes.",
+    `  - #8 (merged) at ${newer} ${learned}: no, as it holds no result.`,
+    `    Pull request line: ${line}`,
+  ]);
+});
+
 test("a head that is not known is named apart from a head with no pass, with the read that did not answer", () => {
   const unreadAtOlder: CheckCI = {
     ...absentAtNewer,

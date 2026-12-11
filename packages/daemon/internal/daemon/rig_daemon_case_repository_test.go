@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -48,7 +49,7 @@ func TestRigDaemonCaseRepository(t *testing.T) {
 
 	var seeded string
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		pull, err := r.records.PullRequest(ctx, tx, r.key)
+		pull, err := r.records.PullRequestRowOnBranch(ctx, tx, r.key, claim.IssueBranch(r.key))
 		if err != nil || pull == nil {
 			return err
 		}

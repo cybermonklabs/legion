@@ -260,6 +260,14 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		return RenameWrite{}, fmt.Errorf("write %s over %s on the pull requests of %s: %w", to, from, issue, err)
 	}
 	written.Rows[RenameTablePullRequests] = int(tag.RowsAffected())
+	// Each run names its pull request by its repository and number (Run.PullRequest), so the name a
+	// run keeps follows the row it names onto the new name. A run naming a row the clear above
+	// deleted, whose number another issue holds on the new name, keeps the old name: the new one
+	// names that other issue's pull request.
+	if _, err := tx.Exec(ctx, `update step_starts s set pr_repo = $3 where s.issue = $1 and lower(s.pr_repo) = lower($2)
+		and exists (select 1 from pull_requests p where p.issue = $1 and p.repo = $3 and p.number = s.pr_number)`, issue, from, to); err != nil {
+		return RenameWrite{}, fmt.Errorf("write %s over %s on the pull requests the runs of %s name: %w", to, from, issue, err)
+	}
 	var cleared int
 	if err := tx.QueryRow(ctx, `with moved as (
 			delete from cleared_pull_requests where issue = $1 and lower(repo) = lower($2)

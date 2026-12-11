@@ -1,0 +1,25 @@
+kind: Changed
+body: |-
+    The `owner-step` notice of an architect's `acceptance:owner` is published only once the gh
+    files of the architect's slot hold the App of the step, the review App, the architect's own: the
+    daemon asks the slot's launcher with `launcher_credential_check`, which a launcher of this
+    release answers from one read of its slot's `hosts.yml` and advertises in its hello
+    (`credentialCheck`). While the files hold another App's token the notice waits; a launcher of an
+    earlier image, which answers no check, is sent none, and a notice of the architect's own App is
+    published at once. Under tmux the daemon reads the pane's actual launch credential directory
+    itself, including an adopted pane's recorded live process environment. A launch into a kept pod
+    that writes its slot's credential waits on its start for at least two minutes from that write,
+    the time a default kubelet can take to project the Secret, however little of
+    `worker_boot_timeout_seconds` remains. Rollback follows
+    docs/rollbacks/sections/rolling-back-the-release-whose-owner-does-a-step-of-any-role.md,
+    including project-local removal of queued `slot_credential` rows.
+    Owner notices identify their actual configured daemon in the Envoy envelope as source
+    `agent` and source_session `legion-daemon:<PROJECT>`, for both bearer and broker publishers.
+    Readers check that sender before using a structured owner's task/run notice.
+    Ordinary Publish sends those sender fields with keep:false and handoff:false. PublishKept
+    retains its senderless envelope and existing keep/handoff/dedupe behavior: naming the daemon
+    there would send a kept copy's expiry to an inbox the daemon does not consume, bypassing
+    the bounded hook-prompt report on the issue and to its architect.
+time: 2026-11-29T16:23:21Z
+custom:
+    Issue: INFRA-4382

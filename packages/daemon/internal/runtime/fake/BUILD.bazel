@@ -6,6 +6,7 @@ go_library(
         "conn.go",
         "fake.go",
         "podupdate.go",
+        "slot_credential.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/runtime/fake",
     visibility = ["//packages/daemon:__subpackages__"],

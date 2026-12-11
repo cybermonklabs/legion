@@ -896,8 +896,9 @@ func TestApprovedVersionNewsCountsOnlyTheParentsApprovalOfVersion2(t *testing.T)
 }
 
 // A session whose `legion` tool could not read the daemon holds the plugin's refusal in a tool's
-// result: the tool's own, or the result of eval code that called it. The clause a prompt quotes,
-// read back, a model's own text that quotes a refusal, and a result the tool answered are none.
+// result: the tool's own, or the result of eval code that called it. A read of a file that quotes
+// the clause with no route and no status, a model's own text that quotes a refusal, and a result
+// the tool answered are none.
 func TestApprovedVersionNewsReadsThePluginsRefusalOfADaemonAnswer(t *testing.T) {
 	t.Parallel()
 	const refusal = "GET /legion/v1/state answered 200 with a body the daemon API contract does not describe: " +
@@ -912,9 +913,8 @@ func TestApprovedVersionNewsReadsThePluginsRefusalOfADaemonAnswer(t *testing.T) 
 	}{
 		{"the legion tool's own result", sessionsFixtureResult("legion", refusal, true), refusal},
 		{"the result of eval code that called it", sessionsFixtureResult("eval", "Error: "+refusal+"\n    at tool.legion (cell 1)", true), refusal},
-		{"a read of the prompt, which quotes the clause", sessionsFixtureResult("read", "A `legion` call your plugin refuses because the "+
-			"daemon's answer is not the shape it reads — the tool says the body is one the daemon API contract does not describe — "+
-			"answers the same way however often you call it again", false), ""},
+		{"a read of a file that quotes the clause with no route and no status", sessionsFixtureResult("read",
+			"A call the plugin refuses was answered with a body the daemon API contract does not describe.", false), ""},
 		{"the model's own text, which quotes the refusal", quoted, ""},
 		{"a record the tool read", sessionsFixtureResult("legion", `{"issue": "AS0001-2", "phase": "reviewing"}`, false), ""},
 	} {

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scanCredentialInvocations } from "./controller-credential-usage";
-import { OWNER_WALK_STAGES, ownerWalkWorld, questionsOf } from "./owner-walk";
+import { EARLIER_SESSION, OWNER_WALK_STAGES, ownerWalkWorld, questionsOf } from "./owner-walk";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { BOUND_CLAUSE, cells, ownerWalk, reachOf, separatePod } from "./scored-runs";
 import {
@@ -180,7 +180,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
     earlier: {
       key: E1,
       record: { id: "h-e1", version: 1 },
-      session: "rig-implementer-e1",
+      session: EARLIER_SESSION,
       pr: 41,
       head,
     },
@@ -220,7 +220,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
             id: "h-e1",
             phase: "implement",
             version: 1,
-            author: { kind: "session", id: "rig-implementer-e1" },
+            author: { kind: "session", id: EARLIER_SESSION },
             created_at: "2026-11-24T11:00:01.000001Z",
             body: JSON.stringify({ schemaVersion: 1, phase: "implement", issue: E1, head }),
           },

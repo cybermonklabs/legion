@@ -18,11 +18,14 @@ import (
 )
 
 // Part two reads each pane's prompt back from the file its `--append-system-prompt` word names
-// (launchedPrompt) and holds the arm to it (checkArm): the head arm's prompt carries the head's
-// sentence and the base arm's does not. A pane whose file holds no prompt at all is neither arm's,
-// so the run must stop rather than count that pane's outcome for the base arm: a base run judged
-// on a pane with no role prompt would make the control bite for a reason the prompts under test
-// do not give. A file that holds the base commit's prompt is the base arm's, and passes.
+// (launchedPrompt) and holds the arm to it (checkArm): the head arm's prompt carries the marker
+// boot plants in the head's part (plantHeadMarkers) and the base arm's does not. A pane whose file
+// holds no prompt at all is neither arm's, so the run must stop rather than count that pane's
+// outcome for the base arm: a base run judged on a pane with no role prompt would make the control
+// bite for a reason the prompts under test do not give. A file that holds the base commit's prompt
+// is the base arm's, and passes; one that also holds the head's marker is the head arm's, and fails;
+// one that also holds the part's news mark runs with the rule under test, so its base is no
+// control, and fails.
 //
 // checkArm ends the run through its testing.T, so each case runs it in a child of this test
 // binary and reads whether that child failed.
@@ -40,6 +43,8 @@ func TestTheBaseArmRefusesAPaneWhosePromptFileHoldsNoPrompt(t *testing.T) {
 		{"an empty prompt file", "", true},
 		{"a file holding only whitespace", "\n\n", true},
 		{"a file holding the base commit's prompt", "# Legion Reviewer\n\nReview the pull request.\n", false},
+		{"a file holding the head's marker", "# Legion Reviewer\n\nReview the pull request.\n" + plantedLine(sessionsWorkerPart), true},
+		{"a file holding the part's news mark", "# Legion Reviewer\n\nReview the pull request.\n" + sessionsWorkerMark + "\n", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "reviewer-system-prompt.md")
@@ -85,5 +90,5 @@ func runPromptFileChild(t *testing.T) {
 	run := &sessionsRun{arm: sessionsBase}
 	run.t, run.project, run.omp = t, project, omp
 	run.d = &daemon{t: t, client: listing.Client(), base: listing.URL}
-	run.checkArm(member, claim.RoleReviewer, sessionsWorkerMark)
+	run.checkArm(member, claim.RoleReviewer, sessionsWorkerPart, sessionsWorkerMark)
 }

@@ -19,10 +19,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -180,8 +181,8 @@ func TestSpawnRefusesARequestItCannotName(t *testing.T) {
 		{"no tree", "tree is required", func(r *SpawnRequest) { r.Tree = "" }},
 		{"an issue that is not a key", `issue "legion-208" is not an issue key`, func(r *SpawnRequest) { r.Issue = "legion-208" }},
 		{"a tree that is not a key", `tree "208" is not an issue key`, func(r *SpawnRequest) { r.Tree = "208" }},
-		{"a role no agent holds", `role "controller" is not one of architect, planner, implementer, tester, reviewer, merger`, func(r *SpawnRequest) { r.Role = "controller" }},
-		{"a role no setting defines", `role "checker" is not one of architect, planner, implementer, tester, reviewer, merger`, func(r *SpawnRequest) { r.Role = "checker" }},
+		{"a role no agent holds", `role "controller" is not one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment`, func(r *SpawnRequest) { r.Role = "controller" }},
+		{"a role no setting defines", `role "checker" is not a spawnable role; deployment-defined roles: none`, func(r *SpawnRequest) { r.Role = "checker" }},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			body := spawnBody()
@@ -192,6 +193,58 @@ func TestSpawnRefusesARequestItCannotName(t *testing.T) {
 	}
 	if calls := h.runtime.Calls(); len(calls) != 0 {
 		t.Fatalf("a refused spawn reached the runtime: %v", h.runtime.Methods())
+	}
+}
+
+// The route takes a name of the role grammar, and a launch of one that is neither Legion's nor a
+// role the deployment defines fails at each attempt after its claim row is written, so a mistyped
+// role is a 400 that names the roles the deployment has, and writes no claim and launches nothing.
+// "acceptance" is a role of a step in the deployment's table (plan.BuiltinRoles) and no claim's.
+// The controls are a role the deployment defines, which launches, and one of Legion's six, which
+// launches in a deployment that defines no role of its own.
+func TestSpawnRefusesARoleTheDeploymentDoesNotDefine(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		deployment plan.Deployment
+		role       claim.Role
+		refusal    string
+	}{
+		{"a mistyped role of a deployment that defines the checker", checkerDeployment(), "chekcer",
+			`role "chekcer" is not a spawnable role; deployment-defined roles: checker`},
+		{"a role of a step that is no claim's", checkerDeployment(), "acceptance",
+			`role "acceptance" is not a spawnable role; deployment-defined roles: checker`},
+		{"the checker of a deployment that defines none", plan.Deployment{}, "checker",
+			`role "checker" is not a spawnable role; deployment-defined roles: none`},
+		{"the control: the checker of a deployment that defines it", checkerDeployment(), "checker", ""},
+		{"the control: Legion's tester", plan.Deployment{}, claim.RoleTester, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarnessIn(t, true, tc.deployment)
+			body := spawnBody()
+			body.Role = tc.role
+			noDraw := func(context.Context, pgx.Tx) error { return nil }
+			if _, err := h.store.OpenOperatorTreeLifecycle(t.Context(), testProject, body.Tree, noDraw); err != nil {
+				t.Fatalf("open the tree for the worker: %v", err)
+			}
+			recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", body)
+			if tc.refusal == "" {
+				if recorder.Code != http.StatusCreated {
+					t.Fatalf("spawn of %s = %d, want 201; body %s", tc.role, recorder.Code, recorder.Body)
+				}
+				return
+			}
+			wantRefusal(t, recorder, http.StatusBadRequest, tc.refusal)
+			token, err := claim.NewToken(testProject, body.Issue, tc.role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, found := h.supervisor.Machine(token); found {
+				t.Fatalf("a refused spawn wrote the claim %s", token)
+			}
+			if calls := h.runtime.Calls(); len(calls) != 0 {
+				t.Fatalf("a refused spawn reached the runtime: %v", h.runtime.Methods())
+			}
+		})
 	}
 }
 
@@ -568,8 +621,8 @@ func TestTheOperatorsRetryOfAFailedPhaseWorkerWithNoRecordsRelaunchesIt(t *testi
 }
 
 // heldRetrier stands in for the workflow's retry_or_escalate: a retry decision on a held issue
-// restores the phase it was held from, unless lingers says the tree lingers, where the workflow
-// does nothing. Every fact is recorded first.
+// restores the phase it was held from (recordtest.SeedAt, which releases its task there), unless lingers
+// says the tree lingers, where the workflow does nothing. Every fact is recorded first.
 type heldRetrier struct {
 	factRecorder
 	lingers bool
@@ -586,22 +639,18 @@ func (r *heldRetrier) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (i
 	if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
 		return result, err
 	}
-	issue.Phase, issue.Hold = issue.Hold.From, nil
-	return result, records.PutIssue(ctx, tx, *issue)
+	_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Hold.From)
+	return result, err
 }
 
-// heldIssue records LEGION-209, a child of LEGION-208, held from the phase from.
+// heldIssue records LEGION-209, a child of LEGION-208, held from the phase from (recordtest.SeedAt).
 func heldIssue(t *testing.T, h *harness, from phase.Phase) {
 	t.Helper()
 	parent := "LEGION-208"
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
-			Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject,
-			Title: "LEGION-209", Parent: &parent, Phase: phase.Held, Hold: &record.Hold{From: from}, Generation: 1, Status: "in_progress",
-		})
-	}); err != nil {
-		t.Fatalf("seed the held issue: %v", err)
-	}
+	recordtest.Seed(t, h.store.Pool(), record.Issue{
+		Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject,
+		Title: "LEGION-209", Parent: &parent, Hold: &record.Hold{From: from}, Generation: 1, Status: "in_progress",
+	}, phase.Held)
 }
 
 // failedPhaseWorker is the harness with the operator's server applying facts to handler, a root,
@@ -684,7 +733,8 @@ func TestTheOperatorsRetryOfAHeldPhaseThatStaysHeldIsRefused(t *testing.T) {
 
 // childrenWaiter stands in for the workflow's retry_or_escalate of a parent with an open Dispatch
 // child: a retry decision on a held issue moves it to awaiting_children, holding the phase it
-// was held from (workflow's awaitChildren). Every fact is recorded first.
+// was held from (workflow's awaitChildren; recordtest.SeedAt, which runs its task at that start). Every
+// fact is recorded first.
 type childrenWaiter struct {
 	factRecorder
 }
@@ -703,8 +753,9 @@ func (r *childrenWaiter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	waited := time.Date(2026, 11, 15, 1, 0, 0, 0, time.UTC)
 	issue.ChildrenWait = &record.ChildrenWait{Start: issue.Hold.From, Task: "Continue LEGION-209. Phase: implementing.",
 		Reason: "retry held phase, while these Dispatch children of LEGION-209 were open: LEGION-301 (todo)", Since: waited}
-	issue.Phase, issue.Hold, issue.ChildrenWaitedAt = phase.AwaitingChildren, nil, &waited
-	return result, records.PutIssue(ctx, tx, *issue)
+	issue.ChildrenWaitedAt = &waited
+	_, err = recordtest.SeedAt(ctx, tx, records, *issue, phase.AwaitingChildren)
+	return result, err
 }
 
 // A retry the workflow applies that moves the issue to awaiting_children started no phase: a
@@ -904,7 +955,7 @@ func TestTheOperatorsFreshSessionRetryForgetsTheSessionBeforeTheRestartIsApplied
 // through its machine, on the session it recorded. restartWorkedPhase answers a role that is no
 // phase worker before it reads the issue (isPhaseWorker), so the architect never reaches the read
 // of the steps its role works (worksPhase), whatever phase its issue stands in — admitted here,
-// which phase.RoleFor answers the architect for.
+// the phase the architect works before any step runs.
 func TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine(t *testing.T) {
 	facts := &phaseRestarter{}
 	h := newHarness(t)

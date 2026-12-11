@@ -177,7 +177,7 @@ func issueSandboxOptions(t *testing.T, st sandbox.Store, log *slog.Logger) sandb
 		SessionStore: ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "SESSION_DSN"}, Contracts: sandboxContracts(),
 		Tools:       sandbox.Tools{GH: "/usr/bin/gh", Git: "/usr/bin/git", JJ: "/usr/bin/jj", Legion: "/opt/legion/bin/legion", AgentSecrets: "/opt/legion/bin/agent-secrets"},
 		BootTimeout: time.Second, RegistrationIntervals: 3, BusyBackoff: time.Millisecond, TerminationGrace: time.Second, ProbeInterval: time.Hour, SlowCommandTimeout: time.Second,
-		Tokens: issueProvisionTokens{}, GitHubBundles: appauth.GitHubBundles(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, nil, log),
+		Tokens: issueProvisionTokens{}, GitHubBundles: appauth.GitHubBundles(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, appauth.RoleApps{}, log),
 		ControllerCredential: appauth.ControllerCredential(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, log),
 		GitHubDirs:           legionDirs, Conns: fake.NewConns(), Log: log,
 		RepositoryCache: defaultRepositoryCache(t), CacheRepositories: noRepositories,
@@ -583,9 +583,10 @@ type fenceChild struct {
 type fenceSetup struct {
 	children []fenceChild
 	// rootImplementer gives the root the implementer of the phase it stands in, holding the
-	// delivery it was given: an issue that holds an admission slot has a worker with the task of
-	// its phase, and admission's pass starts one again for a slot whose worker has none (admit's
-	// resumeSlottedWorkers). A reader that must see no launch of the root's own asks for it.
+	// delivery it was given: an issue that holds an admission slot at a phase a worker works has
+	// a worker with the task of its phase, and admission's pass starts one again for a slot whose
+	// worker has none (admit's resumeSlottedWorkers). A reader that must see no launch of the
+	// root's own asks for it.
 	rootImplementer bool
 }
 
@@ -1164,8 +1165,12 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		taskless := map[claim.Role]bool{}
 		var owed *record.SuperviseRequest
 		for _, row := range startRequestsOf(t, pool, member.Key) {
-			if row.Generation != carried.Generation || row.Phase != carried.Phase || row.Tree != root.Tree {
-				t.Fatalf("the re-admission queued %+v for the member, want every start to serve its own run and the phase it stands in", row)
+			wantPhase := phase.Phase("")
+			if row.Role == claim.RoleImplementer {
+				wantPhase = carried.Phase
+			}
+			if row.Generation != carried.Generation || row.Phase != wantPhase || row.Tree != root.Tree {
+				t.Fatalf("the re-admission queued %+v for the member, want its own run, tree and phase %q: only the step's worker starts phase work", row, wantPhase)
 			}
 			if row.Role != claim.RoleImplementer {
 				taskless[row.Role] = row.Task == "" && !row.NeedsSlot && !row.ResumeTask

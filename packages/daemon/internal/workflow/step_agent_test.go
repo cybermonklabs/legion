@@ -44,7 +44,7 @@ func TestStepOfWalkNamesTheStepsAgentAndTheRetrosLastImplementer(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the steps %q: %v", tc.words, err)
 			}
-			rows := record.NameAgents(nil, nil, nil, planSteps(plan.Deployment{Roles: plan.BuiltinRoles()}, "LEGION-208", 1, "a", steps))
+			rows := record.NameAgents(nil, nil, nil, planSteps(plan.BuiltinRoles(), "LEGION-208", 1, "a", steps))
 			w := Walk{Stored: true, Task: "a", Steps: rows}
 			for i, want := range tc.at {
 				if got := agentAt(w, stepPlace(i+1)); got != want {
@@ -126,14 +126,16 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		issue := stepRoot(t, pool, phase.Implementing)
 		seedRunningPlan(t, pool, issue.Key, issue.Generation, 1, "implementer", "reviewer", "tester")
-		row := record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Entry: 4,
-			EntryTask: "Continue root. Issue: " + issue.Key + ". Phase: implementing."}
+		// The open run of the implementer's step holds the entry whose work the send owes.
+		run := seedRunAt(t, pool, issue.Key, issue.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
+			claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer)),
+			record.RunEntry{Entry: 4, Task: "Continue root. Issue: " + issue.Key + ". Phase: implementing."}, stepClock, true)
 		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 			s, err := engine.PromotedScope(ctx, tx, issue, claim.RoleImplementer)
 			if err != nil {
 				return err
 			}
-			return engine.SendOwedEntry(ctx, tx, s, claim.RoleImplementer, row)
+			return engine.SendOwedEntry(ctx, tx, s, claim.RoleImplementer, run)
 		})
 		assertStartAgent(t, pool, issue.Key, claim.RoleImplementer, "step:1:a")
 	})
@@ -183,7 +185,7 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 
 // seedRunningPlan writes the plan key's owner gave for its run generation as seedStepsPlan does,
 // with its one task a running at place, so the issue reads the step at that place as its running
-// step (record.Issue.Running) and a reader of the issue's phase finds that step's worker.
+// step; its open run names that step's worker, and standAsRows writes the issue's standing.
 func seedRunningPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, place int, words ...string) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -200,6 +202,10 @@ func seedRunningPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
 	})
+	role := claim.Role(steps[place-1].Role)
+	seedRunAt(t, pool, key, generation, record.StepPlace{Task: task.Task, Kind: record.PlaceStep, Place: place},
+		claim.Token(treeRoleToken(t, key, role)), record.RunEntry{}, stepClock, true)
+	standAsRows(t, pool, key)
 }
 
 // seedSuspendedClaim records role's claim of key suspended by the daemon, as the idle release or

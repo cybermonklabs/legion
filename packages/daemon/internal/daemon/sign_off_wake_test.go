@@ -144,12 +144,13 @@ func (r *priorityWakeRig) wantPhase(issue string, want phase.Phase, what string)
 }
 
 // signedOffIntoMerging is the rig's next issue, one with no plan rows, moved into merging by the
-// owner's sign-off: it stands at the owner's acceptance with that step's run open, the root
-// architect's sign_off moves it to retro, and the implementer's completion of the retro moves it
-// into merging. It answers the issue, whose outbox then holds the merger's start, not yet run.
+// owner's sign-off: it stands at the owner's acceptance on its pull request with that step's run
+// open, the root architect's sign_off moves it to retro, and the implementer's completion of the
+// retro moves it into merging. It answers the issue, whose outbox holds the merger's start.
 func (r *priorityWakeRig) signedOffIntoMerging() string {
 	r.t.Helper()
 	key := r.rootIn(phase.Accepting)
+	recordPullRequest(r.t, r.pool, r.records, key, claim.IssueBranch(key), 100+r.issue, fmt.Sprintf("%040d", r.issue), record.PullRequestOpen)
 	owner := mustClaimToken(r.t, key, claim.RoleArchitect)
 	seedAcceptanceRun(r.t, r.pool, key, "default", 1, owner, record.RunOpen, r.clock.Now())
 	engine := r.engine()
@@ -722,7 +723,7 @@ func TestTheMergerStartKeepsTheFirstQueueAcrossARestartAndAPause(t *testing.T) {
 // a pause's start that marks the claim whatever work the issue stands on launches the merger first,
 // with the reason "sign-off".
 //
-// The machine judges that work again, from the record as the daemon wires it (phaseHolds), where
+// The machine judges that work again, from the record as the daemon wires it (stepStands), where
 // the launch's park ends. The pause's start runs while the work holds and marks the claim, and its
 // launch waits first in the pacing; then the issue leaves merging, or leaves and enters it again
 // unsigned, which moves the merger's entry on. At the launch's turn the machine finds that work
@@ -774,7 +775,7 @@ func TestAPauseStartOfTheMergerKeepsTheFirstQueueOnlyForTheWorkItCarriesOn(t *te
 			t.Parallel()
 			r := newSignOffWakeRig(t)
 			pauses := r.pausable()
-			r.sup.deps.PhaseHolds = (&workflowRuntime{pool: r.pool, records: r.records}).phaseHolds
+			r.sup.deps.StepStands = (&workflowRuntime{pool: r.pool, records: r.records}).stepStands
 			displaced := r.displacedRelaunches(20)
 			key := r.signedOffIntoMerging()
 			merger := r.runQueuedStart(key, claim.RoleMerger, phase.Merging)

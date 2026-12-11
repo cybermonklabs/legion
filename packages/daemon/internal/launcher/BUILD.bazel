@@ -4,6 +4,7 @@ go_library(
     name = "launcher",
     srcs = [
         "claude.go",
+        "credential_check.go",
         "gitlocks.go",
         "gitpack.go",
         "launcher.go",
@@ -71,6 +72,7 @@ go_test(
     srcs = [
         "childstarts_test.go",
         "claude_test.go",
+        "credential_check_test.go",
         "credential_wait_test.go",
         "daemonend_stray_test.go",
         "daemonend_test.go",

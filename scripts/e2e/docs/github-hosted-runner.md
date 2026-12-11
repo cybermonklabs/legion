@@ -65,6 +65,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `NATS_CALLOUT_SESSIONS_EVIDENCE_DIR`
 
+- `OWNER_DOES_STEP_EVIDENCE_DIR`
+
 - `OWNER_STEPS_CLIENT_EVIDENCE_DIR`
 
 - `OWNER_STEPS_EVIDENCE_DIR`
@@ -77,6 +79,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `PLAN_RATINGS_EVIDENCE_DIR`
 
+- `PLAN_ROLES_EVIDENCE_DIR`
+
 - `PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR`
 
 - `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`
@@ -86,6 +90,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `RETRO_AFTER_CLOSE_EVIDENCE_DIR`
 
 - `REVIEW_RANGE_EVIDENCE_DIR`
+
+- `ROLES_EVIDENCE_DIR`
 
 - `ROLE_PROMPT_RULE_EVIDENCE_DIR`
 

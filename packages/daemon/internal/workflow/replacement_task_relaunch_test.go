@@ -24,8 +24,9 @@ import (
 // delivery names no entry. The owner stops t-pr-b and gives a version with t-mechanism in its
 // place. The controller takes over the held suspension, the process dies, and the controller
 // resumes the claim. The replacing start reaches the launching claim before its ready.
-// PhaseHolds cannot reject the held resume by entry, and SentTask deliberately keeps a removed
-// task's text. The claim must therefore hold the replacing start before the relaunch sends it.
+// StepStands sees the claim's new open run, and the held resume carries no entry to reject.
+// SentTask deliberately keeps a removed task's text, so the claim must hold the replacing start
+// before the relaunch sends it.
 func TestAStoppedTasksReplacingVersionReplacesItsDeliveredStartAtRelaunch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -89,19 +90,33 @@ func TestAStoppedTasksReplacingVersionReplacesItsDeliveredStartAtRelaunch(t *tes
 			Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 1, RefreshGate: supervise.NewRefreshGate(0),
 	}
-	deps.PhaseHolds = func(ctx context.Context, _ supervise.Claim, d supervise.Delivery) (bool, error) {
-		var holds bool
-		err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			issue, err := engine.store.Issue(ctx, tx, root.Key)
+	deps.StepStands = func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+		stands := true
+		err := store.TransactWith(ctx, st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			issue, err := engine.store.Issue(ctx, tx, c.Issue)
+			if err != nil || issue == nil {
+				return err
+			}
+			generation := d.Generation
+			if generation == 0 {
+				generation = issue.Generation
+			} else if generation != issue.Generation {
+				stands = false
+				return nil
+			}
+			stands, err = engine.store.StepStands(ctx, tx, c.Issue, generation, c.Token, d.Phase)
+			if err != nil || !stands || d.Entry == 0 {
+				return err
+			}
+			runs, err := engine.store.EntryRuns(ctx, tx, []string{c.Issue})
 			if err != nil {
 				return err
 			}
-			rows, err := engine.store.Phases(ctx, tx, root.Key)
-			holds = record.PhaseHolds(issue, d.Phase, d.Generation) &&
-				(d.Entry == 0 || d.Entry >= record.PhaseRowOf(rows, claim.RoleImplementer).Entry)
-			return err
+			run, _ := record.RoleEntryRun(runs, c.Issue, c.Role)
+			stands = d.Entry >= run.Entry.Entry
+			return nil
 		})
-		return holds, err
+		return stands, err
 	}
 	deps.TaskText = func(ctx context.Context, _ supervise.Claim, d supervise.Delivery) (string, []byte, error) {
 		text := d.Task

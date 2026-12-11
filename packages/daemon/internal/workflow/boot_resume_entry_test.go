@@ -10,14 +10,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A claim the daemon suspended by rule that stands behind the entry its phases row names is
-// started by the boot on the work of that entry, as the ready of such a claim is
+// A claim the daemon suspended by rule that stands behind the entry its run names is started by
+// the boot on the work of that entry, as the ready of such a claim is
 // (TestTheReadyOfAWorkerBehindItsEntrySendsThatEntrysWork, readyWorkerTask): the phase's resume
 // task says to carry the existing phase work on, and the work of an entry this claim was never
 // given is work it does not have. Sent the resume, the worker spends its first turn after the boot
 // on the wrong prompt, and the completion it answers with is refused as behind that entry, so the
 // entry's own task reaches it only on the next admission pass or entry sweep. A claim level with
-// its row is resumed as before, at no entry, since it is on the entry its row names already.
+// its run is resumed as before, at no entry, since it is on the entry its run names already.
 func TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: entryIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: entryIssue,
@@ -28,13 +28,13 @@ func TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) 
 		// (record.RoleClaim.GivenEntry).
 		given int64
 		// want is the task the boot's start must carry, "" for the phase's resume task
-		// (phaseResumeTask), and entry the entry that start must be of: the row's own for the work it
+		// (phaseResumeTask), and entry the entry that start must be of: the run's own for the work it
 		// names, and none for the resume, which hands the claim no work it was not already on.
 		want  string
 		entry int64
 	}{
-		{name: "behind the entry its row names", given: seededEntry - 1, want: seededEntryTask, entry: seededEntry},
-		{name: "level with the entry its row names", given: seededEntry, entry: 0},
+		{name: "behind the entry its run names", given: seededEntry - 1, want: seededEntryTask, entry: seededEntry},
+		{name: "level with the entry its run names", given: seededEntry, entry: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -43,7 +43,7 @@ func TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			seedIssue(t, pool, issue)
+			seedAt(t, pool, issue, phase.Implementing)
 			seedSlot(t, pool, record.Slot{Issue: entryIssue, Index: 0})
 			token, err := claim.NewToken(project, entryIssue, claim.RoleImplementer)
 			if err != nil {
@@ -72,7 +72,7 @@ func TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) 
 				want = phaseResumeTask(t, pool, engine, entryIssue)
 			}
 			if start.Task != want || start.Entry != tc.entry {
-				t.Fatalf("the boot's start of a claim given entry %d under a row at entry %d sent %q at entry %d; want %q at entry %d",
+				t.Fatalf("the boot's start of a claim given entry %d under a run at entry %d sent %q at entry %d; want %q at entry %d",
 					tc.given, seededEntry, start.Task, start.Entry, want, tc.entry)
 			}
 			assertEntryUntouched(t, pool, claim.RoleImplementer, "the boot")

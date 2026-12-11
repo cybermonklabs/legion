@@ -140,7 +140,7 @@ func TestAControllerPodWhoseGhVolumeLacksAServedOwnerIsReplacedByItsNextLaunch(t
 	g := newRig(t, nil)
 	spec := controllerSpec(t)
 	loc := g.spawn(spec)
-	ghVolumeName := roleVolume(ghVolume, claim.RoleController)
+	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleController)
 	r2 := secondRuntime(t, g, servingAddedOwner)()
 	g.connectRunning(controllerToken, loc.Sandbox.Generation)
 	g.eventually("the controller's launcher to report its child to the restarted daemon", func() bool {
@@ -203,7 +203,7 @@ func TestAnOwnerlessControllerPodIsReplacedOnceItsProjectGainsAnOwner(t *testing
 	}))
 	spec := controllerSpec(t)
 	loc := g.spawn(spec)
-	ghVolumeName := roleVolume(ghVolume, claim.RoleController)
+	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleController)
 	at := slices.IndexFunc(g.pod(loc.Sandbox.Name).Spec.Volumes, func(v corev1.Volume) bool { return v.Name == ghVolumeName })
 	if at < 0 || g.pod(loc.Sandbox.Name).Spec.Volumes[at].EmptyDir == nil {
 		t.Fatalf("the ownerless controller's %s volume is %+v, want the empty directory its launch makes", ghVolumeName, g.pod(loc.Sandbox.Name).Spec.Volumes)
@@ -286,7 +286,7 @@ func TestAnOwnerlessControllerIsKeptWhileItsProjectStaysOwnerless(t *testing.T) 
 func TestMovedGhDirsLeavesAPodItCannotJudgeAndOneAheadOfTheDaemon(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
-	name := roleVolume(ghVolume, claim.RoleTester)
+	name := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
 	for what, spec := range map[string]corev1.PodSpec{
 		"no gh volume of this role at all": {Volumes: []corev1.Volume{{Name: "another-volume"}}},
 		"an owner the daemon no longer serves": {Volumes: []corev1.Volume{{Name: name, VolumeSource: corev1.VolumeSource{

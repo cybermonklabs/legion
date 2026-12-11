@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -268,7 +269,7 @@ func maybeStoredRow(t *testing.T, wrap func(outboxNotices) outboxNotices) string
 	listener := &storingListener{stored: map[string]bool{}}
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
-	runner, _, pool := hookRunner(t, wrap(notify.New(server.URL, "")))
+	runner, _, pool := hookRunner(t, wrap(notify.New(server.URL, "", dispatch.DaemonSession("LEGION"))))
 	hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Minute))
 	id := noticeRowID(t, pool)
 
@@ -418,7 +419,15 @@ func hookRunner(t *testing.T, publisher outboxNotices) (*outbox, *supervisor, *s
 func runnerIn(t *testing.T, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor, *store.Pool) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
+	runner, sup := runnerOn(t, pool, record.NewStore(), at, status, publisher, log)
+	return runner, sup, pool
+}
+
+// runnerOn is runnerIn over pool and records, for a caller that writes LEGION-208's plan at
+// generation 1 first: an issue at a step of a role the deployment defines stands there only on a
+// plan that names that step (seedCheckerStep), which the seed of the issue then places.
+func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor) {
+	t.Helper()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: at, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, issue)
@@ -428,15 +437,22 @@ func runnerIn(t *testing.T, at phase.Phase, status string, publisher outboxNotic
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), notices: publisher,
 		now: time.Now, log: log,
 	}
-	return runner, sup, pool
+	return runner, sup
 }
 
-// releasedClaim creates role's claim on LEGION-208 as an idle release left it: suspended with the
-// source `released`, its session intact, and nothing but a wake to bring its pod back.
+// releasedClaim creates role's claim on LEGION-208 as an idle release left it (releasedClaimOf).
 func releasedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Machine {
 	t.Helper()
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
-		Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: role, Generation: 1, ServingGeneration: 1,
+	return releasedClaimOf(t, sup, "LEGION-208", role)
+}
+
+// releasedClaimOf creates role's claim on issue, a tree root, as an idle release left it:
+// suspended with the source `released`, its session intact, and nothing but a wake to bring its
+// pod back.
+func releasedClaimOf(t *testing.T, sup *supervisor, issue string, role claim.Role) *supervise.Machine {
+	t.Helper()
+	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, issue, role),
+		Project: "legion", Tree: issue, Issue: issue, Role: role, Generation: 1, ServingGeneration: 1,
 		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
 		Session: "ses-" + string(role), SessionFile: t.TempDir() + "/session.jsonl"}, "")
 	if err != nil {

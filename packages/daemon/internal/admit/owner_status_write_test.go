@@ -150,7 +150,7 @@ func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig
 		records, ctx := record.NewStore(), context.Background()
 		keys := slices.Sorted(maps.Keys(issues))
 		for _, key := range keys {
-			if err := records.PutIssue(ctx, tx, *issues[key]); err != nil {
+			if err := seedPut(ctx, tx, records, *issues[key]); err != nil {
 				t.Fatalf("put %s: %v", key, err)
 			}
 		}
@@ -656,7 +656,7 @@ func TestTheOwningArchitectsMoveEndsTheWaitOfAMergedAncestor(t *testing.T) {
 			if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Verifying {
 				t.Fatalf("%s after the last issue under it left = phase %s, want verifying until the read after the leave", ownerChild, got.Phase)
 			}
-			rig.readPasses(ownerChild, 42)
+			readChecksPass(t, rig.pool, rig.engine, rig.admission, ownerChild, 42)
 			if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus {
 				t.Fatalf("%s at the read after the last issue under it left = phase %s, status %s, want it closed at done", ownerChild, got.Phase, got.Status)
 			}
@@ -664,23 +664,23 @@ func TestTheOwningArchitectsMoveEndsTheWaitOfAMergedAncestor(t *testing.T) {
 	}
 }
 
-// readPasses records key's production check of its generation as recorded on its merged pull
+// readChecksPass records key's production check of its generation as recorded on its merged pull
 // request number, as Legion's check in verifying would, and applies the read of key's checks,
 // whose Verification document holds none: the close then waits for nothing the read decides.
-func (r *ownerRig) readPasses(key string, number int) {
-	r.t.Helper()
-	recorded := issue(r.t, r.pool, key)
-	inTx(r.t, r.pool, func(tx pgx.Tx) {
+func readChecksPass(t *testing.T, pool *pgxpool.Pool, engine *workflow.Engine, admission *Admission, key string, number int) {
+	t.Helper()
+	recorded := issue(t, pool, key)
+	inTx(t, pool, func(tx pgx.Tx) {
 		opened := fixedNow.Truncate(time.Microsecond)
 		if err := record.NewStore().PutProductionCheck(context.Background(), tx, record.ProductionCheck{Issue: key, Project: "LEGION", Tree: recorded.Tree,
 			Repo: "acme/widgets", Number: number, MergeSHA: "merge-" + key, OpenedAt: opened, BoundAt: opened.Add(time.Hour), Role: claim.RoleTester, Looks: 1,
 			ClosedAt: &opened, Outcome: record.CheckRecorded, Generation: recorded.Generation}); err != nil {
-			r.t.Fatalf("seed the recorded production check of %s: %v", key, err)
+			t.Fatalf("seed the recorded production check of %s: %v", key, err)
 		}
 	})
-	if result, err := intake.ApplyFact(context.Background(), r.pool, "outbox", "read-"+key, intake.CloseChecksRead{Issue: key, Generation: recorded.Generation,
-		ReadAt: fixedNow.Add(time.Second), Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}, r.engine, r.admission); err != nil || result.Refusal != nil {
-		r.t.Fatalf("read the checks of %s: %+v, %v", key, result.Refusal, err)
+	if result, err := intake.ApplyFact(context.Background(), pool, "outbox", "read-"+key, intake.CloseChecksRead{Issue: key, Generation: recorded.Generation,
+		ReadAt: fixedNow.Add(time.Second), Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}, engine, admission); err != nil || result.Refusal != nil {
+		t.Fatalf("read the checks of %s: %+v, %v", key, result.Refusal, err)
 	}
 }
 

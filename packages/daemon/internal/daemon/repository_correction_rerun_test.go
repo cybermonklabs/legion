@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -78,9 +79,10 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 		if err := r.records.PutGate(ctx, tx, openSpecGate(correctionKey, 1)); err != nil {
 			return err
 		}
-		return r.records.PutIssue(ctx, tx, record.Issue{Key: rerunChildKey, Tree: correctionKey, Parent: &root, Project: correctionProject,
+		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: rerunChildKey, Tree: correctionKey, Parent: &root, Project: correctionProject,
 			Title: rerunChildTitle, Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: rerunChildRank,
-			LastDispatchSeq: 2, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+			LastDispatchSeq: 2, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, phase.Planning)
+		return err
 	}); err != nil {
 		t.Fatalf("record the child of %s: %v", correctionKey, err)
 	}
@@ -123,7 +125,7 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 	launches := specs{
 		stateDir: t.TempDir(), project: project, prompts: composer,
 		repository: w.issueLaunchRepository,
-		appOwners:  func(claim.Role) []string { return []string{"acme"} },
+		appOwners:  func(appauth.AppRole, claim.Role) []string { return []string{"acme"} },
 	}
 	token, err := claim.NewToken(project, rerunChildKey, claim.RolePlanner)
 	if err != nil {

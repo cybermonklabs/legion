@@ -25,7 +25,7 @@ type PodRelease struct {
 	// Roles are the roles of the claims the release suspended, each once, sorted.
 	Roles []string
 	// Claims are the tokens of the claims the release suspended, sorted (pod_releases.claims).
-	// Two claims can hold one role (record.WorkerClaim), so this names what Roles cannot. A record the release before
+	// Two claims can hold one role (record.Run.Claim), so this names what Roles cannot. A record the release before
 	// 20261203182606 wrote names none.
 	Claims []string
 	// At is when the release completed.

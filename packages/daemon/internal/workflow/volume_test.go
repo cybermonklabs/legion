@@ -55,9 +55,9 @@ func newVolumeRig(t *testing.T) *volumeRig {
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
 		Pods: wakePods(t, pool), Linger: time.Hour, Clock: clock.Now},
 		slog.New(slog.NewTextHandler(logged, nil)))
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7,
-		Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+		Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 	return &volumeRig{pool: pool, engine: engine, clock: clock, logged: logged, apply: applyFacts(t, pool, engine)}
 }
 
@@ -424,10 +424,10 @@ func TestAVolumeReportOfAnIssueNobodyRunsWritesNothing(t *testing.T) {
 
 	// The tree's own linger, as the close writes it: the root is done and holds a linger_until,
 	// which is what record.TreeLingers reads.
-	if _, err := rig.pool.Exec(context.Background(), `update issues set phase = 'done', status = 'done',
-		linger_until = $1 where key = 'LEGION-208'`, volumeAt.Add(time.Hour)); err != nil {
-		t.Fatalf("linger the tree: %v", err)
-	}
+	lingering := issueRecord(t, rig.pool, "LEGION-208")
+	until := volumeAt.Add(time.Hour)
+	lingering.Status, lingering.LingerUntil = "done", &until
+	seedAt(t, rig.pool, *lingering, phase.Done)
 	rig.report(t, fullSweep())
 	if rows := outboxRows(t, rig.pool); rows != 0 {
 		t.Fatalf("the outbox holds %d rows for a lingering tree, want none", rows)

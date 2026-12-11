@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -53,7 +54,9 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // refreshGitHubCredentials brings each live pod's slot Secrets to the current render of their
 // GitHub credentials. A valid launch record supplies the role unless the stored claim is
 // newer. Otherwise the slot uses the stored claim's role, or its own name if there is no
-// stored holder (slotAppRole). A slot whose role names no App keeps its last credential.
+// stored holder (slotAppRole). A slot whose role names no App on the issue its Secret records
+// (appauth.RoleApps.Of: a role that neither Legion, the deployment nor that issue's plan
+// defines) keeps its last credential.
 // The kubelet rewrites the gh files each container projects (GHConfigDir) once its Secret changes.
 // The walk covers Pending and Running pods of this project that are not being deleted. It skips
 // repository cache pods (refreshCacheTokens) and Secrets another Sandbox owns.
@@ -276,29 +279,89 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 // It chooses the role again on each Secret read so a conflict cannot hide a launch record.
 // It cannot update the Secret during a launch or if a launch overtakes its read: even a launch
 // using the same App can wait for a different token from the one this tick's bundle holds.
+// The role's App is read on the issue the Secret records (annotationIssue), whose plan can define
+// the role: the slot of an agent named for a role of that plan (`coder`) holds the App of its
+// type there. A role that neither Legion, the deployment nor that issue's plan defines
+// (appauth.ErrRoleNotDefined) is written nothing and logs nothing, so its lease expires without
+// another mint; a read of the plan that fails is logged, and the slot keeps its last tokens until
+// the next tick.
 func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, holders map[slotKey]slotHolder, repo ghrepo.Repository, bundles *appauth.Bundles) {
+	role, _, err := r.refreshSlotCredential(ctx, pod, uid, slot, holders, repo, bundles, false)
+	if err != nil && !errors.Is(err, errSecretNotOwned) && !errors.Is(err, errSlotLaunching) && !errors.Is(err, appauth.ErrRoleNotDefined) {
+		r.log.Warn("sandbox runtime: github credential refresh failed", "sandbox", pod.Name, "slot", slot, "role", role, "err", err)
+	}
+}
+
+// refreshSlotCredential attempts one fenced slot write. A public writer requests a wait channel;
+// the periodic refresher returns at once for an in-flight launch or update. Only a writer that
+// actually waits allocates the launch-ended channel. A launch that overtakes the snapshot makes
+// refreshUpdate refuse the write, so the public writer re-reads the pod, holders and Secret.
+// A writer that waits ignores holders and reads the stored claims of its pod's issue itself.
+func (r *Runtime) refreshSlotCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, holders map[slotKey]slotHolder, repo ghrepo.Repository, bundles *appauth.Bundles, wait bool) (claim.Role, <-chan struct{}, error) {
 	key := slotKey{sandbox: pod.Name, slot: slot}
 	r.launchedMu.Lock()
 	fence := r.slotFences[key]
 	var version uint64
-	inFlight := fence != nil && fence.launches > 0
+	var blocked <-chan struct{}
 	if fence != nil {
-		version = fence.version
+		version, blocked = fence.version, fence.updating
+		if fence.launches > 0 {
+			if wait && fence.ended == nil {
+				fence.ended = make(chan struct{})
+			}
+			blocked = fence.ended
+			if !wait {
+				r.launchedMu.Unlock()
+				return "", nil, errSlotLaunching
+			}
+		}
 	}
 	r.launchedMu.Unlock()
-	if inFlight {
-		return
+	if blocked != nil {
+		return "", blocked, errSlotLaunching
 	}
-	judge := func(secret *corev1.Secret) claim.Role {
-		return r.slotAppRole(holders, pod.Name, slot, secret.Annotations[launchedRoleAnnotation])
+	if wait {
+		var issues []string
+		if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+			issues = []string{issue}
+		}
+		var err error
+		holders, err = r.slotHolders(ctx, issues)
+		if err != nil {
+			return "", nil, err
+		}
 	}
-	commit := func(update func() error) error {
-		return r.refreshUpdate(key, fence, version, update)
+	if bundles == nil {
+		bundles = r.newGitHubBundles()
 	}
-	_, role, err := r.writeSlotCredential(ctx, pod, uid, slot, repo, bundles, slotWrite{role: judge, commit: commit})
-	if err != nil && !errors.Is(err, errSecretNotOwned) && !errors.Is(err, errSlotLaunching) && !errors.Is(err, appauth.ErrRoleNotDefined) {
-		r.log.Warn("sandbox runtime: github credential refresh failed", "sandbox", pod.Name, "slot", slot, "role", role, "err", err)
+	_, role, err := r.writeSlotCredential(ctx, pod, uid, slot, repo, bundles, slotWrite{
+		role: func(secret *corev1.Secret) claim.Role {
+			return r.slotAppRole(holders, pod.Name, slot, secret.Annotations[launchedRoleAnnotation])
+		},
+		commit: func(update func() error) error { return r.refreshUpdate(key, fence, version, update) },
+	})
+	return role, nil, err
+}
+
+// effectiveSlotApp is the App selected for both a pod build and a later slot write. ActsAs
+// cannot change an architect slot's App until that pod's launcher is known to check its files.
+func (r *Runtime) effectiveSlotApp(ctx context.Context, issue string, slot claim.Agent, podUID string, role claim.Role) (claim.Role, error) {
+	if launcherOf(slot) == claim.RoleController || r.actsAs == nil {
+		return role, nil
 	}
+	token, err := r.slotToken(issue, slot)
+	if err != nil {
+		return "", err
+	}
+	role, err = runtime.SlotRole(ctx, r.actsAs, token, role)
+	if err != nil {
+		return "", err
+	}
+	if launcherOf(slot) == claim.RoleArchitect && role != claim.RoleArchitect &&
+		!r.launchers.credentialChecker(token, podUID).checksCredential() {
+		role = claim.RoleArchitect
+	}
+	return role, nil
 }
 
 var (
@@ -306,13 +369,24 @@ var (
 	errSlotLaunching  = errors.New("a launch into the slot is in flight or overtook the refresh")
 )
 
-func (r *Runtime) namesApp(role claim.Role) bool {
-	_, err := appauth.AppRoleFor(role, r.deploymentApps)
-	return err == nil
+// namesApp is whether role acts as an App for a claim of issue (appauth.RoleApps.Of over the
+// runtime's roleApps, the reader the daemon's bundle source reads too): each of Legion's roles,
+// each role the deployment defines, and each role the plan in force of issue defines, as the App
+// of its type there, and no role that none of them defines (appauth.ErrRoleNotDefined). A role
+// of a plan is its issue's alone, so two issues can define one name, and an issue whose plan does
+// not define it gives it no App. A read of the plan that fails is the error, and no answer that
+// the role names none.
+func (r *Runtime) namesApp(ctx context.Context, issue string, role claim.Role) (bool, error) {
+	_, err := r.roleApps.Of(ctx, issue, role)
+	if errors.Is(err, appauth.ErrRoleNotDefined) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 type slotFence struct {
 	launches  int
+	ended     chan struct{}
 	version   uint64
 	updating  chan struct{}
 	forgotten bool
@@ -349,6 +423,10 @@ func (r *Runtime) endSlotLaunch(key slotKey) {
 	defer r.launchedMu.Unlock()
 	fence := r.slotFences[key]
 	fence.launches--
+	if fence.launches == 0 && fence.ended != nil {
+		close(fence.ended)
+		fence.ended = nil
+	}
 	r.dropIdleSlotFence(key, fence)
 }
 
@@ -429,7 +507,9 @@ func readLaunched(record string) (uint64, claim.Role, bool) {
 
 // writeSlotCredential updates the slot's projected gh files and, for a launch, its role record
 // in one Secret update. It keeps the launcher token and any keys the fixed projection still
-// names. A conflict retries once, deciding the role and render again on the fresh Secret.
+// names. A conflict retries once, deciding the role and render again on the fresh Secret. The
+// bundle is asked for on the issue the Secret records (annotationIssue), whose plan can define the
+// role and then decides its App (appauth.RoleApps.Of).
 //
 // A workflow role's credential is rendered for that repository, and not for the Secret's
 // recorded default, which names an owner and so could never name a repository: the repository
@@ -518,30 +598,19 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		} else {
 			role = write.role(secret)
 		}
-		recorded, ok := secret.Data[GitHubDefaultKey]
-		if !ok {
-			return slotCredential{}, role, fmt.Errorf("Secret %s records no %s", name, GitHubDefaultKey)
-		}
-		owner := string(recorded)
-		if owner == "" {
-			return slotCredential{}, role, nil
-		}
-		minting, cancel := call(ctx)
-		var bundle ghconfig.Bundle
-		if launcher == claim.RoleController {
-			bundle, err = r.controllerCredential(minting, owner)
-		} else {
-			bundle, err = bundles.Bundle(minting, role, repo)
-		}
-		cancel()
+		role, err = r.effectiveSlotApp(ctx, secret.Annotations[annotationIssue], slot, string(pod.UID), role)
 		if err != nil {
 			return slotCredential{}, role, err
 		}
-		served := servedLayout(pod, slot, repo, bundle)
-		written, ok := served[owner]
-		if !ok {
-			return slotCredential{}, role, fmt.Errorf("the credential holds no directory for the Secret's default owner %s", owner)
+		bundle, served, err := r.slotBundle(ctx, pod, slot, secret, role, repo, bundles)
+		if err != nil {
+			return slotCredential{}, role, err
 		}
+		owner := string(secret.Data[GitHubDefaultKey])
+		if owner == "" {
+			return slotCredential{}, role, nil
+		}
+		written := served[owner]
 		wrote := slotCredential{owner: owner, app: written.App}
 		if write.launched != nil {
 			wrote.token, err = ghconfig.TokenFromHosts([]byte(written.Hosts))
@@ -602,9 +671,56 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 	}
 }
 
+// slotBundle bounds the mint and selects only directories this pod can read. An empty recorded
+// owner is legitimate only for a controller launched without a GitHub owner, and mints nothing.
+func (r *Runtime) slotBundle(ctx context.Context, pod *corev1.Pod, slot claim.Agent, secret *corev1.Secret, role claim.Role, repo ghrepo.Repository, bundles *appauth.Bundles) (ghconfig.Bundle, map[string]ghconfig.Rendered, error) {
+	recorded, ok := secret.Data[GitHubDefaultKey]
+	if !ok {
+		return ghconfig.Bundle{}, nil, fmt.Errorf("Secret %s records no %s", secret.Name, GitHubDefaultKey)
+	}
+	owner := string(recorded)
+	if owner == "" {
+		if launcherOf(slot) == claim.RoleController {
+			return ghconfig.Bundle{}, nil, nil
+		}
+		return ghconfig.Bundle{}, nil, fmt.Errorf("Secret %s records no default GitHub owner for its tree slot", secret.Name)
+	}
+	minting, cancel := call(ctx)
+	defer cancel()
+	var bundle ghconfig.Bundle
+	var err error
+	if launcherOf(slot) == claim.RoleController {
+		bundle, err = r.controllerCredential(minting, owner)
+	} else {
+		bundle, err = bundles.Bundle(minting, secret.Annotations[annotationIssue], role, repo)
+	}
+	if err != nil {
+		return ghconfig.Bundle{}, nil, err
+	}
+	served := servedLayout(pod, slot, repo, bundle)
+	if _, ok := served[owner]; !ok {
+		return ghconfig.Bundle{}, nil, fmt.Errorf("the credential holds no directory for the Secret's default owner %s", owner)
+	}
+	return bundle, served, nil
+}
+
+// secretProjectionBound is the least a launch into a pod it keeps gives its launcher to see the
+// slot credential the launch wrote (writeLaunchCredential) in the slot's gh files, whatever the
+// launch's start bound has left (relaunch). The kubelet rewrites a Secret volume's files at the
+// pod's next sync, and Kubernetes documents the delay from the Secret's update to the new files as
+// up to the kubelet's sync period plus the propagation of its Secret cache: syncFrequency, one
+// minute by default, and the cache's watch, its default change detection
+// (configMapAndSecretChangeDetectionStrategy). The kubelet's pod workers schedule each periodic
+// sync up to half a sync period late at random (pod_workers.go, workerResyncIntervalJitterFactor),
+// so a default kubelet takes up to 90 s and the watch's delay; two minutes leaves 30 s of that for
+// the watch and the volume's remount. A cluster whose kubelets sync less often, or read Secrets
+// through a cache with a time to live, can take longer than this bound.
+const secretProjectionBound = 2 * time.Minute
+
 // writeLaunchCredential prepares the credential for a kept pod's start. The caller releases
 // the fence after the start is answered, including on errors. Only a launcher that advertised
-// the wait gets a digest, bounded by the time left before the termination grace.
+// the wait gets a digest, bounded by the time left before the termination grace; relaunch
+// lengthens that bound to secretProjectionBound where less is left.
 func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l launch, credentialWait bool, deadline time.Time) (*shimwire.LauncherGitHubCredential, func(), error) {
 	spec, slot := l.spec, l.slot()
 	release, err := r.markSlotLaunch(ctx, slotKey{sandbox: pod.Name, slot: slot})
@@ -635,6 +751,59 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l 
 		TokenDigest: shimwire.GitHubTokenDigest(wrote.token),
 		WaitMs:      int(max(deadline.Sub(r.clock.Now()), time.Millisecond).Milliseconds()),
 	}, release, nil
+}
+
+// slotAppChanges is whether a launch of spec into pod, a pod it keeps, would start its claim's slot
+// as another App than the slot's gh files may hold. It reads the slot's Secret and writes nothing;
+// relaunch asks it only of a launcher that does not wait for a start's credential.
+//
+// It asks the runtime's ActsAs once, for the claim (runtime.Acting, the ask runtime.SlotRole
+// answers from). A claim ActsAs gives a role answers false, with no other read: one rule judges
+// every write of its slot, the launch's among them (effectiveSlotApp), whatever role the claim is
+// launched for and whatever role the slot's Secret records, so no role of the slot names another
+// App for it. For any other claim, the App of the role the launch's process runs as, spec's, is
+// compared with that of the slot's own name, the role a slot of a pod the release before built ran
+// as, and that of the role the slot's last launch recorded on its Secret (launchedRoleAnnotation),
+// where it records one (appauth.RoleApps.Of). A role that acts as no App the deployment or the plan
+// of the claim's issue defines is another App.
+//
+// A failed ask, a failed read of a role's App (the plan of the claim's issue, which
+// appauth.RoleApps.Of reads for a role that is none of Legion's) or a failed read of the Secret is
+// an error the launch retries; only a role that acts as no App (appauth.ErrRoleNotDefined) is read
+// as another App. A failed read is never a slot read as starting another App: that answer ends the
+// launch for the pod's update round (runtime.ErrAwaitsPodUpdate), which a read that failed for a
+// moment must not cost.
+func (r *Runtime) slotAppChanges(ctx context.Context, pod *corev1.Pod, spec runtime.SpawnSpec) (bool, error) {
+	_, acts, err := runtime.Acting(ctx, r.actsAs, spec.Claim)
+	if err != nil || acts {
+		return false, err
+	}
+	app, err := r.roleApps.Of(ctx, spec.Issue, spec.Role)
+	if err != nil {
+		return false, err
+	}
+	slot, _ := spec.Claim.Slot()
+	secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, roleSecretName(pod.Name, launcherOf(slot)), metav1.GetOptions{})
+	if err != nil {
+		return false, err
+	}
+	held := []claim.Role{launcherOf(slot)}
+	if _, launched, ok := readLaunched(secret.Annotations[launchedRoleAnnotation]); ok {
+		held = append(held, launched)
+	}
+	for _, role := range held {
+		was, err := r.roleApps.Of(ctx, spec.Issue, role)
+		if errors.Is(err, appauth.ErrRoleNotDefined) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if was != app {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 type slotKey struct {

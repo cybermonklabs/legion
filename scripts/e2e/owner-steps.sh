@@ -2,8 +2,9 @@
 # The live proof that the plan the owner of an issue gives picks which of today's steps run and in
 # which order: the owner writes plan.md with the real `dispatch` CLI and gives it to Legion with
 # register_plan before the issue's gate opens, and the whole daemon runs the steps that plan names,
-# in its order and no other, then the retro and the merge, while an issue whose owner gives no plan
-# runs the project's default steps. The driver
+# in its order and no other, then the retro and, since each plan here has an implementer that opens
+# a pull request, the merge, while an issue whose owner gives no plan runs the project's default
+# steps (a task with no pull request ends at its retro, which owner-does-step.sh proves). The driver
 # (packages/daemon/internal/daemon/owner_steps_live_test.go, which this script builds with
 # `-tags e2e`) builds and starts the real Dispatch server from this checkout's
 # packages/envoy on a database of its own, boots the whole daemon with dispatch_url at it over five
@@ -29,17 +30,14 @@
 #     merge for verifying or done, and holds issue_plans version 0 of the source default, its task
 #     default done, plan_steps at places 1 to 5, one start of each step, and the seven records of
 #     task default in `dispatch steps`;
-#   - control-default-rows-deleted: the third issue, given no plan, has its plan rows deleted while
-#     its planner works; it walks today's line to its merge, and the check of walk-default-steps'
-#     rows fails on it, naming its issue_plans rows as none;
+#   - control-default-rows-deleted: the third issue, given no plan, finishes the default walk through its merge.
+#     The row check passes before plan_steps, plan_tasks and issue_plans are deleted from that issue.
+#     The same check then fails, naming its issue_plans rows as [].
 #   - control-refused: a plan whose task a names `implementer checker` is refused 409 PLAN_REFUSED
 #     with the reason that no deployment and no plan defines the role checker, naming task a;
 #   - control-no-plan-rows: the fourth issue is given the plan `implementer reviewer`, and its rows
 #     are deleted before its gate opens; it starts a planner, and the check of
 #     walk-implementer-reviewer fails on it;
-#   - control-tester-first: register_plan of `tester implementer` on the fifth issue is refused 409
-#     PLAN_REFUSED with the one reason that step 1 names the tester and no step before it the
-#     implementer whose pull request it reads, naming task a, and records nothing;
 #   - walk-any-order: the fifth issue is given the plan `implementer reviewer tester`; it walks
 #     implementing, reviewing, testing, retro and merging, leaves merging on its merge for
 #     verifying or done, its implementer, its reviewer and its tester first launched in that order,

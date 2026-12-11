@@ -364,7 +364,7 @@ func assertBindingEndsStartHeld(t *testing.T, pool *pgxpool.Pool, key string) {
 // that needs no slot. It finishes the delivery so it cannot be mistaken for a later start.
 func assertBindingEndsStart(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, needsSlot bool) {
 	t.Helper()
-	role := phase.RoleFor(at)
+	role := record.TodaysRole(at)
 	id, marked := keptWorkerStart(t, pool, key, role)
 	if marked != needsSlot || !keptDue(t, pool, key, id) {
 		t.Fatalf("start %d of %s in %s: marked %t, want due with needsSlot=%t", id, key, at, marked, needsSlot)

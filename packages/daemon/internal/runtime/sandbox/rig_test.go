@@ -148,7 +148,7 @@ var staticCredentialExpiry = time.Date(2026, 10, 8, 13, 0, 0, 0, time.UTC)
 // defines no role of its own); a role it does not define fails the test.
 func appOf(t testing.TB, role claim.Role) appauth.AppRole {
 	t.Helper()
-	app, err := appauth.AppRoleFor(role, nil)
+	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func appOf(t testing.TB, role claim.Role) appauth.AppRole {
 // legionApp is appOf for a helper with no test to fail: it panics on a role the deployment does
 // not define, which only a test of a role Legion does not have reaches.
 func legionApp(role claim.Role) appauth.AppRole {
-	app, err := appauth.AppRoleFor(role, nil)
+	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
 	if err != nil {
 		panic(err)
 	}
@@ -183,8 +183,8 @@ func staticOwnerToken(role claim.Role, owner string) string {
 // staticControllerCredential builds the controller's — holding the role's App's token for that
 // owner (appauth.AppRoleFor), and acme holding acme's own, rendered as gh's files with a fixed
 // expiry; repo's owner is the default.
-func staticCredential(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-	app, err := appauth.AppRoleFor(role, nil)
+func staticCredential(_ context.Context, _ string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
 	if err != nil {
 		return ghconfig.Bundle{}, err
 	}
@@ -204,7 +204,7 @@ func staticCredential(_ context.Context, role claim.Role, repo ghrepo.Repository
 // it is asked for none, which is what the controller's launch asks for, as
 // appauth.ControllerCredential answers one.
 func staticControllerCredential(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
-	bundle, err := staticCredential(ctx, claim.RoleController, ghrepo.Repository{})
+	bundle, err := staticCredential(ctx, "", claim.RoleController, ghrepo.Repository{})
 	if err != nil || defaultOwner == "" {
 		return bundle, err
 	}
@@ -245,8 +245,8 @@ var servedDirs = slices.Sorted(slices.Values(append(slices.Clone(staticDirs), ad
 // owner and never will (movedGhDirs).
 func servingAddedOwner(o *Options) {
 	o.GitHubDirs = func(ghrepo.Repository, []appauth.AppRole) []string { return servedDirs }
-	credential := func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		bundle, err := staticCredential(ctx, role, repo)
+	credential := func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		bundle, err := staticCredential(ctx, issue, role, repo)
 		if err != nil {
 			return bundle, err
 		}
@@ -255,7 +255,7 @@ func servingAddedOwner(o *Options) {
 	}
 	o.GitHubBundles = appauth.BundlesOf(credential)
 	o.ControllerCredential = func(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
-		bundle, err := credential(ctx, claim.RoleController, ghrepo.Repository{})
+		bundle, err := credential(ctx, "", claim.RoleController, ghrepo.Repository{})
 		if err != nil || defaultOwner == "" {
 			return bundle, err
 		}
@@ -330,7 +330,7 @@ func servingRenamed(repos ...ghrepo.Repository) func(*Options) {
 		apps := sourceOf(&namedLeases{}, installedOnServed{repos: listed})
 		o.CacheRepositories = listed
 		o.Tokens = servingTokens{served: served, renames: renames}
-		o.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, nil, nil)
+		o.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, appauth.RoleApps{}, nil)
 		o.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, nil)
 		o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 			return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
@@ -680,8 +680,20 @@ type rig struct {
 	wanted     map[claim.Token]bool
 	// holdStart holds every start answer until the channel closes. commandsMu guards it.
 	holdStart <-chan struct{}
-	// legacyCredentialHello omits CredentialWait for a launcher built before the wait.
+	// failStart, when set, is the error every fake launcher answers a start with, once holdStart
+	// lets it answer: a start the launcher refuses. commandsMu guards it.
+	failStart string
+	// legacyCredentialHello omits CredentialWait and CredentialCheck for a launcher built before
+	// the wait.
 	legacyCredentialHello bool
+	// noCredentialCheck has every fake launcher's hello say nothing of answering a credential check
+	// (shimwire.LauncherHello.CredentialCheck, withoutCredentialCheck): a launcher of an image before
+	// the check, which the daemon sends none.
+	noCredentialCheck bool
+	// credentialProof, when set, answers each credential check a fake launcher is sent, so a test
+	// can make the launcher's read of its projection lag the Secret the runtime wrote. Nil answers
+	// from the slot's role Secret, as a launcher whose projection holds that Secret would.
+	credentialProof func(claim.Token, shimwire.LauncherCredentialCheck) shimwire.LauncherCredentialCheckResult
 	// leakCheckTag and leakCheckInstalled are what every fake launcher's hello says of the shared
 	// public leak check: its pin, "" for none, and whether it holds that pin installed
 	// (withLeakCheckHello). refuseLeakCheck, when set, is the cause every fake launcher answers
@@ -714,6 +726,19 @@ type rig struct {
 type rigOption func(*rig, *Options)
 
 func withOptions(edit func(*Options)) rigOption { return func(_ *rig, o *Options) { edit(o) } }
+
+// withoutCredentialWait has every fake launcher's hello say nothing of waiting for a start's
+// credential, nor of answering a credential check (legacyCredentialHello), as a launcher of an
+// image before the wait says neither.
+func withoutCredentialWait() rigOption {
+	return func(g *rig, _ *Options) { g.legacyCredentialHello = true }
+}
+
+// withoutCredentialCheck has every fake launcher's hello say nothing of answering a credential
+// check, as a launcher of an image before the check says nothing.
+func withoutCredentialCheck() rigOption {
+	return func(g *rig, _ *Options) { g.noCredentialCheck = true }
+}
 
 // withTestBootTimeout keeps the named two-second rig bound for a test whose assertion is that a
 // launch gives up at its boot timeout. Other newRig calls take withWaitsToTheDeadline by default.
@@ -1888,7 +1913,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
 		ReadsWorkspace: g.readsWorkspace,
-		CredentialWait: !g.legacyCredentialHello,
+		CredentialWait: !g.legacyCredentialHello, CredentialCheck: !g.legacyCredentialHello && !g.noCredentialCheck,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
@@ -1924,11 +1949,20 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 			g.commandsMu.Unlock()
 			switch command := frame.(type) {
 			case shimwire.LauncherStart, shimwire.LauncherStop:
-				if _, start := frame.(shimwire.LauncherStart); start && holdStart != nil {
-					select {
-					case <-holdStart:
-					case <-g.ctx.Done():
-						return
+				if start, isStart := frame.(shimwire.LauncherStart); isStart {
+					if holdStart != nil {
+						select {
+						case <-holdStart:
+						case <-g.ctx.Done():
+							return
+						}
+					}
+					g.commandsMu.Lock()
+					refusal := g.failStart
+					g.commandsMu.Unlock()
+					if refusal != "" {
+						_ = writer.WriteFrame(shimwire.LauncherStartResult{ID: start.ID, Error: refusal})
+						continue
 					}
 				}
 				if _, stop := frame.(shimwire.LauncherStop); stop && g.heldStops != nil {
@@ -1953,6 +1987,24 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 					installed = installed || len(checks[command.ID]) == command.Count
 					_ = writer.WriteFrame(shimwire.LauncherLeakCheckResult{ID: command.ID, Index: command.Index, OK: true, Installed: installed})
 				}
+			case shimwire.LauncherCredentialCheck:
+				answer := shimwire.LauncherCredentialCheckResult{ID: command.ID}
+				if g.credentialProof != nil {
+					answer = g.credentialProof(token, command)
+				} else {
+					slot, _ := token.Slot()
+					secret := g.secret(roleSecretName(SandboxName(token), launcherOf(slot)))
+					if secret != nil {
+						owner, _, _ := strings.Cut(command.HostsFile, "/")
+						value, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)])
+						if err != nil {
+							answer.Error = err.Error()
+						} else {
+							answer.OK = shimwire.GitHubTokenDigest(value) == command.TokenDigest
+						}
+					}
+				}
+				_ = writer.WriteFrame(answer)
 			case shimwire.WorkspaceWork:
 				answer := g.workspaceAnswer
 				answer.ID = command.ID

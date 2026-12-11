@@ -3,20 +3,21 @@ package api
 import (
 	"fmt"
 	"net/http"
-	"strings"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // ClaimRequest is what every action of the agent door names (agentDoor): the agent on Role of
 // Issue, under the caller's controller grant. Role is a workflow role or `architect`; the
 // project controller is no role here, so the controller's own agent cannot be named at all
-// (claim.IsBuiltin, whose six roles the controller is not one of). The six actions take the same
-// members, so they take one type.
+// (claim.IsRole, which refuses the controller). The six actions take the same members, so they
+// take one type.
 //
 // Claim, from the agent-door-claim contract entry, names the agent by its claim token: two claims
-// of one issue can hold one role (record.WorkerClaim), and the issue and the role reach the one
+// of one issue can hold one role (record.Run.Claim), and the issue and the role reach the one
 // that works the role's step, while a notice of provider errors can name the other
 // (record.Notice.Claim). It
 // must be a claim of Issue that holds Role. Without it the request reaches the worker on the role's
@@ -160,10 +161,10 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		return claimTarget{}, false
 	}
 	role := claim.Role(req.Role)
-	if !claim.IsBuiltin(role) {
+	if !claim.IsRole(role) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ROLE", fmt.Sprintf(
 			"role must be one of %s; the project's controller is none of them, and %s",
-			roleList(), op.invalidRole))
+			claimRoleList(), op.invalidRole))
 		return claimTarget{}, false
 	}
 	// The claim the body names is judged by its form here, with the body's other fields: that form
@@ -222,12 +223,21 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	return claimTarget{machine: m, token: token, issue: req.Issue, role: role, by: by, request: request}, true
 }
 
-// roleList names Legion's six roles, in claim.Roles' order: the roles this door and the operator's
-// spawn route take (claim.IsBuiltin).
-func roleList() string {
-	names := make([]string, 0, len(claim.Roles))
-	for _, role := range claim.Roles {
-		names = append(names, string(role))
-	}
-	return strings.Join(names, ", ")
+// roleList is the roles the operator's spawn route takes as its refusal names them: Legion's six,
+// in claim.Roles' order, then ", or a role of this deployment", which stands for each role the
+// deployment defines, the role a claim of an issue's step is on. The list names none of the
+// deployment's roles.
+func roleList() string { return roleNames() }
+
+// claimRoleList is the roles a claim can be on as the agent door's INVALID_ROLE names them (the
+// roles claim.IsRole takes): Legion's six, in claim.Roles' order, the role acceptance of the fresh
+// agent of a step `acceptance` with no key (claim.RoleAcceptance), then ", or a role of this
+// deployment", which stands for each role the deployment defines. The operator's spawn route
+// starts no claim of acceptance, so its refusal names the six alone (roleList).
+func claimRoleList() string { return roleNames(claim.RoleAcceptance) }
+
+// roleNames is Legion's six roles in claim.Roles' order, then each of extra, joined, then ", or a
+// role of this deployment": the one spelling of the two lists of roles a refusal names.
+func roleNames(extra ...claim.Role) string {
+	return runtime.JoinRoles(append(slices.Clone(claim.Roles), extra...)) + ", or a role of this deployment"
 }

@@ -278,12 +278,21 @@ type Options struct {
 	ControllerWatchedWorkflows []WatchedWorkflow
 	// Pod is the operator's pod configuration, added to every worker pod and to the probe pod.
 	Pod Pod
-	// DeploymentApps is each role the deployment defines in its settings (`roles`) with the
-	// GitHub App it acts as. The runtime reads a pod's Apps over it (podAppRoles) in its drift
-	// check (movedGhDirs), and the daemon builds the runtime's bundle source over the same map
-	// (internal/daemon's sandboxRuntime, appauth.GitHubBundles). Nil is a deployment that
-	// defines no role.
-	DeploymentApps appauth.DeploymentApps
+	// RoleApps is the reader of a role's App (the daemon's roleApps): Deployed is each role the
+	// deployment defines in its settings (`roles`) with the GitHub App it acts as, and Plan reads a
+	// role the plan in force of an issue defines, which acts as the App of its type there. The
+	// runtime reads a pod's Apps over Deployed (podAppRoles) in its drift check (movedGhDirs), and
+	// the App of a slot's role on its issue over both (namesApp), and the daemon builds the
+	// runtime's bundle source over the same reader (internal/daemon's sandboxRuntime,
+	// appauth.GitHubBundles). A nil Deployed is a deployment that defines no role.
+	RoleApps appauth.RoleApps
+	// ActsAs, when set, names the App role a tree slot's gh credential holds in place of the role
+	// its claim runs (runtime.SlotRole): in a pod's build (builtSlotBundle) and in each write of a
+	// slot's Secret by a launch, a refresh or WriteSlotCredential (effectiveSlotApp). An architect
+	// slot keeps the architect's App until its pod's connected launcher advertises credential
+	// checks. A launch into a pod it keeps whose launcher does not wait for its credential asks it
+	// too (slotAppChanges). Nil keeps each claim's own role's App.
+	ActsAs runtime.ActsAs
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
 	// overlays a role alone names in PI_CONFIG_FILES, by role, after the operator's own (Pod.Env's
 	// PI_CONFIG_FILES), so each outranks those (mainEnvironment, roleOperatorEnv), and the shim
@@ -457,7 +466,9 @@ type Options struct {
 	// token. A launch takes one when the pod's role Secrets are written (writeLauncherSecrets) and
 	// asks it for every launcher role, and the refresher (refreshGitHubCredentials) takes one per
 	// walk and asks it again for each, and rewrites the Secret when the render changed: every
-	// workflow role of an issue pod. Required: configure refuses nil as it refuses a nil Tokens.
+	// workflow role of an issue pod. Each ask names the claim's issue, whose plan can define the
+	// role and then decides its App (appauth.RoleApps.Of). Required: configure refuses nil as it
+	// refuses a nil Tokens.
 	GitHubBundles func() *appauth.Bundles
 	// ControllerCredential is the daemon's function for the controller's own gh bundle
 	// (appauth.ControllerCredential). The refresher asks it for the owner the Secret holds

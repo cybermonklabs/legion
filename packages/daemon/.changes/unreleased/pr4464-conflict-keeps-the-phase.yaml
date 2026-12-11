@@ -4,8 +4,8 @@ body: |-
     `implementing`. The daemon reads the pull request's mergeability twice, at least a minute
     apart (a `conflict_confirm` outbox row makes the second read), and acts only on a conflict both
     reads report. It acts only when the next step needs a mergeable head: the issue stands in
-    `accepting`, `retro` or `merging`; a check the base requires has no green result on the head,
-    since GitHub runs no check on a conflicting head; the base requires a pull request to be current
+    `accepting`, `retro` or `merging`; a check the base requires has no green result on the head;
+    the base requires a pull request to be current
     with it; or the daemon could not read the base's rules, which it now reads (rulesets and the
     branch's classic protection) on a conflicting read alone. Otherwise it records the conflict, and
     the tester and the reviewer go on at that head; an approval of that head ends the review round.

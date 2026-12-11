@@ -173,8 +173,8 @@ func queuedRoleHolders(t *testing.T, pool *store.Pool) ([]string, int) {
 }
 
 // heldClaim is the Legion claim token of issue's role, the Claim a publication names for the holder
-// of that role. These tests seed no phase row that names another claim on the role's step, so
-// WorkerClaim yields the role's own token (record.WorkerClaim) and the holder's WorksStep is true.
+// of that role. These tests use the role's own token, not a different claim on its open run, so
+// the holder's WorksStep is true (record.Run.Claim).
 func heldClaim(t *testing.T, issue string, role claim.Role) string {
 	t.Helper()
 	return string(mustClaimToken(t, issue, role))
@@ -205,6 +205,29 @@ func TestTheExecutorPublishesTheHeldSetAtRunTime(t *testing.T) {
 	want = []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{}}}
 	if got := r.published(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the tester failed, published %+v, want %+v", got, want)
+	}
+}
+
+// A live claim of a role the deployment defines is published beside Legion's six: the checker's
+// session is in the set the daemon sends, with the tester's, in the order of the claims' roles.
+// The control is a retired claim of another role of the deployment, the linter's, which leaves the
+// set as a retired claim of one of Legion's roles does: the set is the live claims, whatever their
+// role.
+func TestTheExecutorPublishesTheSessionOfARoleTheDeploymentDefines(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	r := newRoleHoldersRig(t)
+	r.seedClaim(issue, claim.RoleTester, "ses-t", supervise.StateWorking, time.Minute)
+	r.seedClaim(issue, "checker", "ses-c", supervise.StateReady, time.Minute)
+	r.seedClaim(issue, "linter", "ses-l", supervise.StateRetired, time.Minute)
+
+	r.enqueue(issue)
+	want := []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{
+		{Role: "checker", Session: "ses-c", Claim: heldClaim(t, issue, "checker"), WorksStep: true},
+		{Role: "tester", Session: "ses-t", Claim: heldClaim(t, issue, claim.RoleTester), WorksStep: true},
+	}}}
+	if got := r.published(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("published %+v, want %+v", got, want)
 	}
 }
 

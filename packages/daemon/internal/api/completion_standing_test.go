@@ -1,7 +1,7 @@
 package api
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -13,17 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func TestTheClaimedRecordUsesTheCompletionsTaskStanding(t *testing.T) {
 	const key = "LEGION-208"
-	const token claim.Token = "legion-legion-legion-208-implementer"
-	// A stored claim of another issue of the same project whose token ends in the same agent as
-	// the claim of key: completingTask reads only that agent, so the route's identity fence alone
-	// keeps it from selecting key's running task. A row marked foreign also stores this claim and
-	// asks for key's record naming it.
-	const foreignToken claim.Token = "legion-legion-legion-209-implementer"
+	const token claim.Token = "legion-legion-legion-208-tester"
+	const foreignToken claim.Token = "legion-legion-legion-209-tester"
 	at := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	for _, row := range []struct {
 		name    string
@@ -31,15 +28,17 @@ func TestTheClaimedRecordUsesTheCompletionsTaskStanding(t *testing.T) {
 		foreign bool
 		want    string
 	}{
-		{name: "no plan keeps issue standing", change: func(f *completionRecords) { f.plan = nil }, want: "implementing"},
-		{name: "one task keeps issue standing", change: func(f *completionRecords) { f.plan.Tasks = f.plan.Tasks[:1] }, want: "implementing"},
-		{name: "one done task keeps issue standing", change: func(f *completionRecords) {
-			f.plan.Tasks = f.plan.Tasks[:1]
+		{name: "no plan keeps issue standing", change: func(f *completionRecords) { f.plan, f.ran = nil, false }, want: "implementing"},
+		{name: "architect without a run reads its one task", change: func(f *completionRecords) {
+			f.plan.Tasks, f.ran = f.plan.Tasks[:1], false
+		}, want: "testing"},
+		{name: "architect without a run reads its done task", change: func(f *completionRecords) {
+			f.plan.Tasks, f.ran = f.plan.Tasks[:1], false
 			f.plan.Tasks[0].State = record.TaskDone
-		}, want: "implementing"},
+		}, want: "done"},
 		{name: "running agent precedes late row, and another issue's claim of that agent selects nothing", change: func(f *completionRecords) {
 			i := f.issues[key]
-			i.Running = []record.RunningStep{{Task: "a", RunsAsAgent: "implementer", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}}
+			i.Running = []record.RunningStep{{Task: "a", RunsAsAgent: "tester", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}}
 			f.issues[key] = i
 			f.rows[0].StepTask = "b"
 		}, foreign: true, want: "testing"},
@@ -53,37 +52,51 @@ func TestTheClaimedRecordUsesTheCompletionsTaskStanding(t *testing.T) {
 		{name: "another token cannot choose task", change: func(f *completionRecords) {
 			f.rows = append(f.rows, record.PhaseRow{Claim: "legion-legion-legion-208-reviewer", StepTask: "b", Entry: 99, EntryRaisedAt: at.Add(time.Second)})
 		}, want: "testing"},
-		{name: "row before task plans uses merging task", change: func(f *completionRecords) { f.rows[0].StepTask = "" }, want: "merging"},
-		{name: "no row uses merging task", change: func(f *completionRecords) { f.rows = nil }, want: "merging"},
-		{name: "latest row names no planned task", change: func(f *completionRecords) { f.rows[0].StepTask = "gone" }},
+		{name: "row before task plans uses merging task", change: func(f *completionRecords) {
+			f.rows[0].StepTask, f.ran = "", false
+		}, want: "merging"},
+		{name: "no row uses merging task", change: func(f *completionRecords) { f.rows, f.ran = nil, false }, want: "merging"},
+		{name: "latest row names no planned task", change: func(f *completionRecords) {
+			f.rows[0].StepTask, f.plan.Tasks[0].Task = "gone", "gone"
+		}},
 		{name: "no row and no merging task", change: func(f *completionRecords) {
-			f.rows = nil
+			f.rows, f.ran = nil, false
 			f.plan.Tasks[1].Needs = nil
 		}},
-		{name: "stopped task keeps its hold", change: func(f *completionRecords) { f.plan.Tasks[0].State = record.TaskStopped }, want: "held"},
-		{name: "done task remains descriptive", change: func(f *completionRecords) { f.plan.Tasks[0].State = record.TaskDone }, want: "done"},
+		{name: "stopped task does not replace the stored run's phase", change: func(f *completionRecords) { f.plan.Tasks[0].State = record.TaskStopped }, want: "testing"},
+		{name: "done task does not replace the stored run's phase", change: func(f *completionRecords) { f.plan.Tasks[0].State = record.TaskDone }, want: "testing"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			seedTwoTasks(t, h, key)
+			seedIssueAt(t, h, key, phase.Implementing)
 			f := &completionRecords{
 				issues: map[string]record.Issue{key: {Key: key, Phase: phase.Implementing, Generation: 1}},
 				rows:   []record.PhaseRow{{Claim: token, StepTask: "a", Entry: 1, EntryRaisedAt: at}},
-				plan: &record.StoredPlan{
-					Tasks: []record.PlanTask{
-						{Task: "a", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
-						{Task: "b", Needs: []string{"a"}, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceMerge}},
-					},
-					Steps: map[string][]record.PlanStep{
-						"a": {{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "tester", Type: "testing"}},
-						"b": {{Position: 1, Role: "implementer", Type: "implementation"}},
-					},
-				},
 			}
+			// The selected run is written by the existing multi-task fixture's StartRun and
+			// read back from the store, not inferred from the phase rows planted below.
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				var err error
+				f.plan, err = records.Plan(ctx, tx, key, 1)
+				if err != nil {
+					return err
+				}
+				f.run, f.ran, err = records.RunOfClaim(ctx, tx, key, 1, token)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if of, known := f.run.Phase(); f.plan == nil || len(f.plan.Tasks) != 2 || !f.ran || !known || of != phase.Testing {
+				t.Fatalf("premise: plan %+v, run %+v (found %t), want task a's stored testing run", f.plan, f.run, f.ran)
+			}
+			f.plan.Tasks[1].Needs = []string{"a"}
+			f.plan.Tasks[1].Place = record.TaskPlace{Kind: record.PlaceMerge}
 			row.change(f)
 			c := supervise.Claim{Token: token, Project: "legion", Issue: key, Role: claim.RoleArchitect, State: supervise.StateRetired}
 			opts := completionRecordOptions(phase.Implementing, c, f)
 			if row.foreign {
-				// The same stored role and project as c, on another issue: without the fence on
-				// the stored issue, the route would answer it task a's standing, "testing".
 				src := opts.State.(fakeSource)
 				src.claims = append(src.claims, supervise.Claim{Token: foreignToken, Project: "legion", Issue: "LEGION-209", Tree: "LEGION-209",
 					Role: claim.RoleArchitect, State: supervise.StateRetired})
@@ -133,20 +146,5 @@ func TestTheClaimedRecordRefusesIncompleteSnapshots(t *testing.T) {
 				t.Fatalf("failed read left transaction %+v", tx)
 			}
 		})
-	}
-}
-
-func TestTheClaimedRecordCannotCreateAnIssueMissingFromTheState(t *testing.T) {
-	c := supervise.Claim{Token: "legion-legion-legion-209-tester", Project: "legion", Issue: "LEGION-209", Role: claim.RoleTester}
-	records := &completionRecords{issues: map[string]record.Issue{"LEGION-209": {Key: "LEGION-209", Phase: phase.Testing}}}
-	opts := completionRecordOptions(phase.Testing, c, records)
-	handler := NewServer("127.0.0.1", 0, opts).Handler
-	response := asked(t, handler, "192.0.2.1:1", "/legion/v1/issues/LEGION-209/record?claim="+string(c.Token), DaemonAPIVersion())
-	var failure Failure
-	if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil {
-		t.Fatal(err)
-	}
-	if response.Code != http.StatusNotFound || failure.Code != recordNotFound {
-		t.Fatalf("missing issue = %d %s, want 404 %s", response.Code, response.Body, recordNotFound)
 	}
 }

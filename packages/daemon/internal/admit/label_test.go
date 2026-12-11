@@ -416,7 +416,7 @@ func TestALabelAddedToAReopenedChildOfALingeringTreeAdmitsItAsAnOrphan(t *testin
 						t.Fatalf("release root slot: %v", err)
 					}
 				}
-				for _, put := range []error{records.PutIssue(ctx, tx, *rootIssue), records.PutIssue(ctx, tx, childIssue)} {
+				for _, put := range []error{seedPut(ctx, tx, records, *rootIssue), seedPut(ctx, tx, records, childIssue)} {
 					if put != nil {
 						t.Fatalf("seed: %v", put)
 					}

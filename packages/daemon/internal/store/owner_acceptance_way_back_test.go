@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -35,6 +36,31 @@ func ownerDoesAStepWayBack(t *testing.T) string {
 		t.Fatalf("the way back of %s is not block A then block B:\n%s", ownerToldRelease, block)
 	}
 	return blockA
+}
+
+// extractBlock is the block the extract file name carries, with <PROJECT> for the project that
+// rolls back: every byte under the blank line that ends the file's `#` header. A copy with no
+// blank line under its header, or with nothing under it, stops the test by name, since a block this
+// cannot read is a block the test would pass while running nothing.
+func extractBlock(t *testing.T, name string) string {
+	t.Helper()
+	text, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	body := string(text)
+	for strings.HasPrefix(body, "#") {
+		_, body, _ = strings.Cut(body, "\n")
+	}
+	body, ended := strings.CutPrefix(body, "\n")
+	if !ended {
+		t.Fatalf("%s carries no blank line under its `#` header: that line is what ends the header, and every byte under it is the block", name)
+	}
+	if block := strings.TrimRight(body, "\n"); block != "" {
+		return block
+	}
+	t.Fatalf("%s carries nothing under its header: its copy of the guide's block is gone", name)
+	return ""
 }
 
 // refusedBeforeOwnerDoesAStep is why the release before the one whose owner does a step refuses

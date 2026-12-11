@@ -199,7 +199,7 @@ func (r *Runtime) startTicks(pid int) (ticks uint64, alive bool, err error) {
 		}
 		return 0, false, err
 	}
-	ticks, err = parseProcStatStartTicks(string(stat))
+	ticks, _, err = parseProcStatStartTicks(string(stat))
 	if err != nil {
 		return 0, false, err
 	}
@@ -274,24 +274,23 @@ func parseProcStatCommAndParent(stat string) (string, int, error) {
 	return stat[open+1 : end], parent, nil
 }
 
-// parseProcStatStartTicks is field 22 (starttime) of a /proc/<pid>/stat line, counted only after
-// the last `)`, since field 2 is the executable name in parentheses and may itself hold spaces and
-// parentheses (proc-stat.ts:1-28).
-func parseProcStatStartTicks(stat string) (uint64, error) {
+// parseProcStatStartTicks reads field 22 (starttime) and field 3 (state) of a /proc/<pid>/stat line.
+// It counts after the last `)`, since field 2 can contain spaces and parentheses (proc-stat.ts:1-28).
+func parseProcStatStartTicks(stat string) (uint64, string, error) {
 	commEnd := strings.LastIndexByte(stat, ')')
 	if commEnd < 0 {
-		return 0, fmt.Errorf("malformed /proc/<pid>/stat line (no comm terminator): %s", strings.TrimSpace(stat))
+		return 0, "", fmt.Errorf("malformed /proc/<pid>/stat line (no comm terminator): %s", strings.TrimSpace(stat))
 	}
 	fields := strings.Fields(stat[commEnd+1:])
 	const starttime = 22 - 3
 	if len(fields) <= starttime {
-		return 0, fmt.Errorf("malformed /proc/<pid>/stat line (no starttime field): %s", strings.TrimSpace(stat))
+		return 0, "", fmt.Errorf("malformed /proc/<pid>/stat line (no starttime field): %s", strings.TrimSpace(stat))
 	}
 	ticks, err := strconv.ParseUint(fields[starttime], 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("malformed /proc/<pid>/stat line (no starttime field): %s", strings.TrimSpace(stat))
+		return 0, "", fmt.Errorf("malformed /proc/<pid>/stat line (no starttime field): %s", strings.TrimSpace(stat))
 	}
-	return ticks, nil
+	return ticks, fields[0], nil
 }
 
 // Probe is one observation of loc's process, now (runtime-tmux.ts:836-857): Alive when the pane

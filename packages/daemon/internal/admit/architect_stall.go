@@ -86,7 +86,7 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 			continue
 		}
 		root, run := held.issue, read.runs[held.token]
-		row := record.EntryOfRow(held.row)
+		row := read.architects[root.Key]
 		now := a.now()
 		took, err := a.architectTookNothing(ctx, tx, root, row, run, floor, now)
 		if err != nil {
@@ -199,8 +199,9 @@ func (f stallFloor) count(since time.Time) (from time.Time, said string) {
 // ArchitectStallArms is, by root key, every arm of the stall reading that holds for that root's
 // own architect now, in the order a controller is told them, and nothing for a root no arm holds
 // for. It is the reading the admission pass makes before it wakes the controller — the same
-// reads of the project (reread), the same holders (readSlotHolders) and the same arms
-// (architectStalls) — and it reads nothing of the marks, of the controller's registration or of
+// reads of the project but the first phases only the line reads (readProject), the same holders
+// (readSlotHolders) and the same arms (architectStalls) — and it reads nothing of the marks, of
+// the controller's registration or of
 // a wake, so an arm is in the answer whether or not the controller was told of it. It writes
 // nothing, so the state route asks it in its own read-only snapshot (internal/daemon's
 // source.State), which serves the answer as each root's `architectStalls`
@@ -235,9 +236,9 @@ func (a *Admission) ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[stri
 // ArchitectStallArmsOf is ArchitectStallArms of the one root key, in its order, and none for an
 // issue that is no root or holds no arm: what one issue's record serves as its `architectStalls`
 // (internal/daemon's source.Record). Its reading is cut to that root's own architect
-// (readSlotHolders' architectOf): its phases rows and plan and the run of its architect's token
-// alone, so the record reads no claim of another slot holder. A root's arms come from its own
-// architect alone (architectStalls), so the arms equal the root's entry in ArchitectStallArms.
+// (readSlotHolders' architectOf): its architect entry and open runs, and the run of its architect's
+// token alone, so the record reads no claim of another slot holder. A root's arms come from its
+// own architect alone (architectStalls), so the arms equal the root's entry in ArchitectStallArms.
 func (a *Admission) ArchitectStallArmsOf(ctx context.Context, tx pgx.Tx, key string) ([]record.ArchitectStallArm, error) {
 	stalls, err := a.readArchitectStalls(ctx, tx, key)
 	if err != nil {
@@ -263,7 +264,7 @@ func (a *Admission) readArchitectStalls(ctx context.Context, tx pgx.Tx, root str
 	if err != nil || paused {
 		return nil, err
 	}
-	issues, slots, facts, err := a.reread(ctx, tx)
+	issues, slots, facts, err := a.readProject(ctx, tx, record.FirstSteps{})
 	if err != nil {
 		return nil, err
 	}

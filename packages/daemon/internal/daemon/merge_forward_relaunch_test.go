@@ -51,7 +51,7 @@ func newOwedAskRig(t *testing.T) *freshSessionRig {
 	asked := &record.MergeForward{Head: owedAskHead, Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing,
 		Why: record.ConflictCheckNotGreen, AskedAt: time.Now(), SentLaunch: rig.machine.Claim().Generation}
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := rig.records.PutIssue(ctx, tx, rig.issue); err != nil {
+		if _, err := seedIssueAt(ctx, tx, rig.records, rig.issue, phase.Testing); err != nil {
 			return err
 		}
 		return rig.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: rig.issue.Key,
@@ -148,7 +148,7 @@ func relaunched(machine *supervise.Machine) error {
 func askToldOnce(t *testing.T, pool *store.Pool, publisher *holderPublisher, ask record.MergeForwardMessage, launch uint64) {
 	t.Helper()
 	_, delivered := publisher.snapshot()
-	if len(delivered) != 1 || delivered[0].message != ask.Message("LEGION-208", "acme/widgets") {
+	if len(delivered) != 1 || delivered[0].message != ask.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) {
 		t.Errorf("the %s was told %d messages (%+v), want the ask once, at its launch %d", ask.Role, len(delivered), delivered, launch)
 	}
 	if rows := outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward); rows != 0 {
@@ -284,7 +284,7 @@ func TestASecondAskOfTheSameHeadChangesNothingTheDaemonHolds(t *testing.T) {
 		t.Helper()
 		var pr *record.PullRequest
 		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) (err error) {
-			pr, err = runner.records.PullRequest(ctx, tx, "LEGION-208")
+			pr, err = runner.records.PullRequestOnBranch(ctx, tx, "LEGION-208", claim.IssueBranch("LEGION-208"))
 			return err
 		}); err != nil || pr == nil {
 			t.Fatalf("read the pull request of LEGION-208: %+v, %v", pr, err)
@@ -498,7 +498,7 @@ func TestAnAskReachesTheFreshSessionOfTheLaunchWhileTheOldSessionHoldsTheRole(t 
 	publisher.holdBy(func() string { return "ses-implementer" })
 	retriedIntoAFreshSession(t, runner, machine)
 	drainAt(t, runner, 0, "the ask's attempt while launch 2 comes up")
-	want := owedAsk.Message("LEGION-208", "acme/widgets")
+	want := owedAsk.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"})
 	if told := freshSessionTold(t, runner, publisher, machine, "ses-fresh-implementer", want); told != 1 {
 		_, delivered := publisher.snapshot()
 		t.Errorf("the fresh session of launch 2 was told the ask %d times (every delivery: %+v), want once", told, delivered)
@@ -547,8 +547,8 @@ func TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHolds
 // The merger was asked to merge the base forward in merging, and the architect moved the issue
 // back to accepting, where that ask is owed to nobody, before the ask's row ran; the merger's
 // claim has failed. The row's attempt reads that the workflow no longer delivers it. Before the
-// row ends, the issue stands in merging again, where the ask is owed once more: the test writes
-// the issue's record there (PutIssue) rather than moving it through the engine, and a move
+// row ends, the issue stands in merging again, where the ask is owed once more: the test seeds the
+// issue there (seedIssueAt) rather than moving it through the engine, and a move
 // through the engine would send nothing for this claim, since a failed claim reads as launch 0 at
 // the move (askMergerAtEntry). The operator's retry relaunches the merger, whose new launch comes
 // ready while the row is still queued and sends nothing. The end reads the ask's owing again
@@ -565,18 +565,18 @@ func TestAMergersAskOwedAgainBeforeItsRowEndsReachesItsNewLaunch(t *testing.T) {
 			if err != nil || issue == nil {
 				return fmt.Errorf("read LEGION-208 to move it into merging: %+v, %w", issue, err)
 			}
-			issue.Phase, issue.Status = phase.Merging, workflow.PhaseStatus(phase.Merging)
-			return runner.records.PutIssue(ctx, tx, *issue)
+			issue.Status = workflow.PhaseStatus(phase.Merging)
+			_, err = seedIssueAt(ctx, tx, runner.records, *issue, phase.Merging)
+			return err
 		})
 	})
 	askToldOnce(t, pool, publisher, ask, machine.Claim().Generation)
 }
 
 // endHeld is a record.Store that runs before once, inside the transaction that ends an outbox row,
-// after every read that end makes and before it commits: at the first read of an issue in the
-// transaction that finished the row under its lease, which is the last read of a merge-forward
-// ask's end (endMergeForwardAsk, after the claim's, and workflow.MergeForwardAskEnded), or at a
-// plain finish, a row's settle, which reads nothing after it.
+// after the reads that decide sending and before it commits: at the first read of an issue in
+// the transaction that finished the row under its lease (workflow.MergeForwardAskEnded), or at
+// a plain finish. The last claim read still decides whether the architect is told of a lost ask.
 type endHeld struct {
 	record.Store
 	before func()
@@ -620,12 +620,11 @@ func factLockWaitedOn(pool *store.Pool) bool {
 	return err == nil && waiting > 0
 }
 
-// The implementer's claim has failed when the ask's row runs, and is still failed at every read
-// of the executor's, the last of them under the fact lock that holds the row's end. After those
-// reads and before the end commits, the operator's retry relaunches the implementer, and the new
-// launch's ready waits for the lock; applied once the end has committed, the ready finds no row of
-// the ask queued and sends the ask itself, so the new launch is told it once. A ready that read the
-// row before its end landed would leave the ask to a row that never reached the launch.
+// The implementer's claim has failed when the ask's sending is decided. Before the end commits,
+// the operator's retry relaunches it and the new launch's ready waits for the fact lock.
+// Once the end commits, ready finds no queued ask and sends it, so the launch is told once.
+// The end's final claim read sees the relaunch and tells no architect the ask was lost.
+// A ready that read the row before its end would leave the ask to a row that reached no launch.
 func TestAReadyThatComesWhileAnAsksRowEndsAtAFailedClaimSendsTheAsk(t *testing.T) {
 	t.Parallel()
 	runner, pool, publisher, machine := failedWithTheAsk(t, phase.Testing, implementersAsk(), owedAsk)
@@ -697,7 +696,7 @@ func endedAndRetried(machine *supervise.Machine, ready bool) error {
 func toldAtTwoLaunches(t *testing.T, pool *store.Pool, publisher *holderPublisher, first, second uint64) {
 	t.Helper()
 	_, delivered := publisher.snapshot()
-	want := owedAsk.Message("LEGION-208", "acme/widgets")
+	want := owedAsk.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"})
 	if len(delivered) != 2 || delivered[0].message != want || delivered[1].message != want {
 		t.Errorf("the implementer was told %d messages (%+v), want the ask once at its launch %d and once at its launch %d",
 			len(delivered), delivered, first, second)
@@ -864,7 +863,7 @@ func (r *freshSessionRig) recordedAsk() record.MergeForward {
 	r.t.Helper()
 	var pr *record.PullRequest
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
-		pr, err = r.records.PullRequest(ctx, tx, r.issue.Key)
+		pr, err = r.records.PullRequestOnBranch(ctx, tx, r.issue.Key, claim.IssueBranch(r.issue.Key))
 		return err
 	}); err != nil {
 		r.t.Fatalf("read the pull request of %s: %v", r.issue.Key, err)

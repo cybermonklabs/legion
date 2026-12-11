@@ -158,14 +158,17 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 // contract pluginContract with a 409 that plugin reads, and reports true, where the plugin cannot
 // read c's role in the answer and no relaunch can move the process onto a plugin that can. A
 // plugin below deploymentRolesContract's entry reads a registration's `role` with an enumeration
-// of Legion's six (floorRole), so it refuses the whole answer for a role the deployment defines.
+// of Legion's six (floorRole), so it refuses the whole answer for any role outside those six.
 // Such a registration is stale, and its machine refuses it itself and relaunches the process onto
 // the current plugin, which reads the role, unless no relaunch can move the process's plugin: a
 // claim whose launch installs no plugin, whose plugin is its pod image's own, and every claim of a
 // daemon that can relaunch onto no plugin (supervise's staleRegistration, which lets the
 // registration stand there). Those two are refused here, and the Warn line and the sentence name
-// the remedy: a newer pod image, or a plugin source in `runtime.kubernetes.plugins`. The plugin's
-// own declaration is read, not its header: a plugin states the same number in the header from
+// the remedy: a newer pod image, or a plugin source in `runtime.kubernetes.plugins`. A read of
+// whether the claim's launch installs a plugin that fails (it can read the plan of the claim's
+// issue) decides nothing, as at the machine: one Warn line names its error, unless the caller hung
+// up, and the claim is judged as one whose launch installs a plugin. The plugin's own declaration
+// is read, not its header: a plugin states the same number in the header from
 // shapedAnswersContract on, and one below that states none.
 func (s *server) refusedDeploymentRole(w http.ResponseWriter, r *http.Request, c supervise.Claim, launch BootToken,
 	pluginContract int) bool {
@@ -173,20 +176,26 @@ func (s *server) refusedDeploymentRole(w http.ResponseWriter, r *http.Request, c
 	if floorRole(c.Role) || pluginContract >= first {
 		return false
 	}
+	installs, err := supervise.InstallsPlugin(r.Context(), c, s.noPluginInstall)
+	if err != nil && r.Context().Err() == nil {
+		s.log.Warn("api: the read of whether this claim's launch installs a plugin failed, so its registration is not refused as one whose launch installs no plugin",
+			"claim", c.Token, "role", c.Role, "pluginContract", pluginContract, "error", err)
+	}
+	noInstall := err == nil && !installs
 	var remedy string
 	switch {
-	case s.noPluginInstall != nil && s.noPluginInstall(c):
+	case noInstall:
 		remedy = "this claim's launch installs no plugin, so a newer pod image brings one"
 	case !s.pluginRelaunchable:
 		remedy = "this daemon relaunches onto no plugin until runtime.kubernetes.plugins names one"
 	default:
 		return false
 	}
-	s.log.Warn("api: refused the registration of a role of the deployment from a plugin below "+
+	s.log.Warn("api: refused the registration of a role outside Legion's six from a plugin below "+
 		"the contract that reads such a role", "claim", c.Token, "role", c.Role,
 		"generation", launch.Generation, "pluginContract", pluginContract, "contract", first,
 		"remedy", remedy)
-	s.refuse(w, r, http.StatusConflict, fmt.Sprintf("the role %s is one this deployment defines, "+
+	s.refuse(w, r, http.StatusConflict, fmt.Sprintf("the role %s is outside Legion's six, "+
 		"and the plugin speaks daemon API contract %d, which reads a claim's role as one of Legion's "+
 		"six; a plugin of contract %d or later registers it, and %s", c.Role, pluginContract, first, remedy))
 	return true
@@ -847,9 +856,28 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 // supervise's own reader of the shared rule adds no such term, because the one place it is
 // asked has answered it already: a pending delivery is handed to no claim that is not ready or
 // idle (supervise's staleRefusesClaim, sendPending).
-func (s *server) staleClaim(c supervise.Claim) (int, bool) {
-	return c.PluginContract, supervise.StaleRefusesCalls(c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall) &&
-		c.State != supervise.StateWorking
+//
+// The turn term is asked first, and the shared rule asks the daemon whether the claim's launch
+// installs a plugin only of a claim its cheap terms find stale, under ctx, the request's own
+// context: that answer reads the plan of the claim's issue from the daemon's store under
+// Kubernetes, and every `legion` call of a claim reaches this. A read of it that fails refuses
+// nothing: the refusal's sentence says a relaunch is under way, which nothing established, so the
+// call is served, and one Warn line names the claim and the read's error. A read that fails
+// because the caller hung up says nothing of the store, and no line is written for it. The next
+// call is judged again.
+func (s *server) staleClaim(ctx context.Context, c supervise.Claim) (int, bool) {
+	if c.State == supervise.StateWorking {
+		return c.PluginContract, false
+	}
+	stale, err := supervise.StaleRefusesCalls(ctx, c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("api: the read of whether this claim's launch installs a plugin failed, so the call is not refused as one from a stale plugin",
+				"claim", c.Token, "pluginContract", c.PluginContract, "daemonApiVersion", DaemonAPIVersion(), "error", err)
+		}
+		return c.PluginContract, false
+	}
+	return c.PluginContract, stale
 }
 
 // logStaleRefusal is the one log line every stale-caller refusal writes: never the body,
@@ -863,7 +891,7 @@ func (s *server) logStaleRefusal(r *http.Request, identityKey, identityValue str
 // naming both contracts, by way of claim.Refusal, which a claim route already answers with on any
 // other refusal.
 func (s *server) refuseIfStaleClaim(w http.ResponseWriter, r *http.Request, c supervise.Claim) bool {
-	got, stale := s.staleClaim(c)
+	got, stale := s.staleClaim(r.Context(), c)
 	if !stale {
 		return false
 	}
@@ -876,7 +904,7 @@ func (s *server) refuseIfStaleClaim(w http.ResponseWriter, r *http.Request, c su
 // refuseIfStaleClaimFailure is the credential- and workflow-route refusal shape (the grants
 // route's claim form, every grant-bearing route): Failure{Code: "STALE_PLUGIN_CONTRACT"}.
 func (s *server) refuseIfStaleClaimFailure(w http.ResponseWriter, r *http.Request, c supervise.Claim) bool {
-	got, stale := s.staleClaim(c)
+	got, stale := s.staleClaim(r.Context(), c)
 	if !stale {
 		return false
 	}

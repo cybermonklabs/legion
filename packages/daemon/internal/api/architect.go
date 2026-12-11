@@ -116,17 +116,21 @@ type HeldChild = record.BlockedIssue
 // PhaseBackwardRequest asks a phase worker to return its own issue to an earlier phase, or an
 // architect to return an issue it owns from accepting. An architect may own more issues than its
 // own, so it names the issue; a phase worker's grant names its own, so issue may be left out and,
-// when given, must be the grant's. Task names the task of the issue's plan the architect's move is
-// of (intake.BackwardMove.Task), optional: one that names none is of the one task at accepting. A
+// when given, must be the grant's. ReturnTo names the step of the task the move returns to by its
+// place, 1 for its first: the workflow judges it as it judges a failed step's, and to must be the
+// phase that step runs as. Task names the task of the issue's plan the architect's move is of
+// (intake.BackwardMove.Task), optional: one that names none is of the one task at accepting. A
 // phase worker's move is of the task of the step its claim's agent runs, so its task may be left
 // out and, when given, must be that one (TASK_NOT_GRANTS). An issue with no plan rows holds no
 // task, and either move that names one there is refused (TASK_NOT_AT_PHASE).
 type PhaseBackwardRequest struct {
-	GrantID string      `json:"grantId"`
-	To      phase.Phase `json:"to"`
-	Reason  string      `json:"reason"`
-	Issue   string      `json:"issue,omitempty"`
-	Task    string      `json:"task,omitempty"`
+	GrantID  string      `json:"grantId"`
+	To       phase.Phase `json:"to"`
+	Reason   string      `json:"reason"`
+	Issue    string      `json:"issue,omitempty"`
+	ReturnTo *int        `json:"returnTo,omitempty"`
+	Task     string      `json:"task,omitempty"`
+	Commit   *string     `json:"commit,omitempty"`
 }
 
 // PhaseBackwardResponse confirms the phase-backward fact committed.
@@ -156,9 +160,10 @@ type PhaseRetryResponse struct{}
 // the task of the issue's plan it accepts (intake.SignOff.Task), optional: one that names none is
 // of the one task at accepting.
 type SignOffRequest struct {
-	GrantID string `json:"grantId"`
-	Issue   string `json:"issue"`
-	Task    string `json:"task,omitempty"`
+	GrantID string  `json:"grantId"`
+	Issue   string  `json:"issue"`
+	Task    string  `json:"task,omitempty"`
+	Commit  *string `json:"commit,omitempty"`
 }
 
 // SignOffResponse confirms the sign-off fact committed.
@@ -208,13 +213,11 @@ func (s *server) phaseWorkerGrant(w http.ResponseWriter, r *http.Request, id str
 	return grant, true
 }
 
+// isPhaseWorker says whether role works a phase of an issue: every role but the architect, Legion's
+// five workers and each role the deployment defines, which works the issue's step. It reads the
+// role, never the settings.
 func isPhaseWorker(role claim.Role) bool {
-	switch role {
-	case claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger:
-		return true
-	default:
-		return false
-	}
+	return claim.IsRole(role) && role != claim.RoleArchitect
 }
 
 // recordedIssue reads the issue record, whose tree root is the single source of tree membership
@@ -1581,8 +1584,22 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_PHASE", "to is not a phase")
 		return
 	}
+	// returnTo names a step by its place; which step it may name is the workflow's to judge against
+	// the task's steps, as for a failed step's returnTo.
+	returnTo := 0
+	if req.ReturnTo != nil {
+		if returnTo = *req.ReturnTo; returnTo < 1 {
+			s.writeFailure(w, r, http.StatusBadRequest, "INVALID_RETURN_TO", fmt.Sprintf(
+				"returnTo is %d, and it names a step of the task by its place, 1 for its first; nothing was recorded", returnTo))
+			return
+		}
+	}
 	if req.Issue != "" && !claim.IsIssueKey(req.Issue) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
+		return
+	}
+	commit, ok := s.namedCommit(w, r, req.Commit)
+	if !ok {
 		return
 	}
 	grant, ok := s.redeem(w, r, req.GrantID)
@@ -1602,8 +1619,9 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.applyFact(w, r, requestFactID("phase/backward"),
-			intake.BackwardMove{Issue: req.Issue, Requester: claim.RoleArchitect, To: req.To, Reason: req.Reason,
-				By: architect.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task}, PhaseBackwardResponse{})
+			intake.BackwardMove{Issue: req.Issue, Requester: claim.RoleArchitect, To: req.To, Reason: req.Reason, ReturnTo: returnTo,
+				By: architect.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task,
+				Commit: commit, Direct: true, CommitRequired: s.commitRequired(architect.Claim)}, PhaseBackwardResponse{})
 		return
 	}
 	grant, ok = s.phaseWorkerGrant(w, r, req.GrantID)
@@ -1640,14 +1658,16 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		entry = machine.Claim().ServingEntry()
 	}
 	s.applyFact(w, r, requestFactID("phase/backward"),
-		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, By: grant.Claim, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
+		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, ReturnTo: returnTo, By: grant.Claim,
+			PhaseEntry: entry, Task: task, Commit: commit, Direct: true, CommitRequired: s.commitRequired(grant.Claim)}, PhaseBackwardResponse{})
 }
 
-// taskOfAgent is the task of the plan of issue key whose step the claim token runs (by the name of
-// each step's claim, record.Issue.StepOfClaimAgent), read in a snapshot of its own, for a plan of
-// any count of tasks, and whether the issue's run has plan rows: "" and false for an issue with no
-// plan rows and an issue the record does not hold, whose move is the issue's as before, and "" and
-// true for a claim that runs no step, whose move the workflow refuses.
+// taskOfAgent is the task of the plan of issue key whose step the claim token runs: the task of the
+// run of the issue that claim runs (record.Store.RunOfClaim: its open run, else its latest run at
+// the issue's generation), read in a snapshot of its own, for a plan of any count of tasks, and
+// whether the issue's run has plan rows: "" and false for an issue with no plan rows and an issue
+// the record does not hold, whose move is the issue's as before, and "" and true for a claim that
+// runs no run of the issue, whose move the workflow refuses.
 func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token) (string, bool, error) {
 	var task string
 	var planned bool
@@ -1661,9 +1681,12 @@ func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token)
 			return err
 		}
 		planned = true
-		_, agent, _ := token.Cut()
-		if step, ok := issue.StepOfClaimAgent(agent); ok {
-			task = step.Task
+		run, ran, err := s.records.RunOfClaim(ctx, tx, key, issue.Generation, token)
+		if err != nil {
+			return err
+		}
+		if ran {
+			task = run.Ref.Task().String()
 		}
 		return nil
 	})
@@ -1714,6 +1737,10 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
 		return
 	}
+	commit, ok := s.namedCommit(w, r, req.Commit)
+	if !ok {
+		return
+	}
 	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
 	if !ok || !s.architectOwns(w, r, grant, recorded, "sign_off") {
 		return
@@ -1722,15 +1749,25 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	fact := intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task}
+	fact := intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task,
+		Commit: commit, Direct: true, CommitRequired: s.commitRequired(grant.Claim)}
+	s.acceptSignOff(w, r, "sign_off", "signoff", fact, SignOffResponse{})
+}
+
+// acceptSignOff writes the sign-off fact accepts in Dispatch and applies it (acceptStatus), judged
+// as the workflow judges a sign-off (SignOffRefusal) where the server has a workflow: the one
+// carrying-out of a sign-off, whether the architect's route (sign_off) or the owner's pass of its
+// acceptance (complete_step) sends it. act names it in a refusal, route names its fact's id, and
+// response is its answer.
+func (s *server) acceptSignOff(w http.ResponseWriter, r *http.Request, act, route string, fact intake.SignOff, response any) {
 	var judge acceptJudge
 	if s.acceptance != nil {
 		judge = func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, bool, error) {
 			return s.acceptance.SignOffRefusal(ctx, tx, fact)
 		}
 	}
-	s.acceptStatus(w, r, acceptAct{act: "sign_off", issue: req.Issue, status: "retro", judge: judge, written: s.signOffWritten,
-		route: "signoff", fact: fact, response: SignOffResponse{}})
+	s.acceptStatus(w, r, acceptAct{act: act, issue: fact.Issue, status: "retro", judge: judge, written: s.signOffWritten,
+		route: route, fact: fact, response: response})
 }
 
 // closeRoot ends the architect's tree while its root has started no phase — admitted, or waiting

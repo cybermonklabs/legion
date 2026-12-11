@@ -1306,8 +1306,8 @@ func typedAt(row TypedSetting, contract int) bool {
 }
 
 // stateHandlers serves each state fixture and its claims. Only completion-bearing shape states
-// gain durable claim, issue and retro inputs (completionShapeRecords) for the claimed record route.
-// Ordinary fixtures retain their unclaimed requests and identities.
+// gain durable claim, issue, run and retro inputs (completionShapeRecords) for the claimed record
+// route. Ordinary fixtures retain their unclaimed requests and identities.
 func stateHandlers(t *testing.T, states []State, claims []supervise.Claim) []http.Handler {
 	t.Helper()
 	handlers := make([]http.Handler, len(states))

@@ -226,6 +226,7 @@
       "key": "LEGION-211",
       "generation": 2,
       "phase": "implementing",
+      "placeRole": "implementer",
       "status": "todo",
       "tree": "LEGION-211",
       "rank": "00011",

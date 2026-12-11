@@ -282,7 +282,7 @@ const TREE_ISSUES: ReadonlySet<string> = new Set([
 
 /** `GET /legion/v1/state`: the issues the daemon records, each admitted in its phase, in its tree,
  * on the repository and default branch the command line names; the claim's in PHASE (the phase
- * its role works, `workflow.RoleFor` through daemon-pane.go, or the ninth argument's).
+ * its role works, `rolePhases` through runDaemonPane, or the ninth argument's).
  * `capabilities` is the deployment's capability report, `strandedClaims` the claims nothing will
  * wake, `heldOutboxRows` the lifecycle rows held behind their issues' running ones, `consumers`
  * the lag of the daemon's durable consumers and `repositories` the repositories the live records
@@ -340,8 +340,8 @@ const STATE = stateParse.data;
  * (below), where the tool's `read_build` reads it. */
 const HEALTH = LegionHealthResponse.parse({ status: "ok", project });
 
-/** The role that works each phase a phase worker is owed in, the daemon's `phase.RoleFor` for
- * those phases; a phase no phase worker works is in no row. */
+/** The local phase-to-role table for phases in which a phase worker is owed work.
+ * A phase no phase worker works is in no row. */
 const ROLE_FOR_PHASE: Readonly<Record<string, string>> = {
   planning: "planner",
   implementing: "implementer",
@@ -841,8 +841,18 @@ async function handleTreePost(route: string, body: unknown): Promise<Answer> {
 const RECORD_ROUTE = /^\/legion\/v1\/issues\/([^/]+)\/record$/;
 
 /** The answer to one request: the POST routes `handle` serves, then the three GET routes, then
- * the 404 every other request gets. */
-async function answer(method: string, route: string, body: unknown): Promise<Answer> {
+ * the 404 every other request gets. `claim` is the claim token the request's query names
+ * (`?claim=`), null for none: the record of the claim's own issue read for the claim's own token
+ * carries the completion metadata the daemon serves it, `completionPhase` (PHASE, the phase the
+ * claim's role works there, or, for the architect, the phase its issue stands in) and
+ * `completionRetroReport` false, since the stand-in runs no retro of no phase. Any other read
+ * carries neither, as the daemon's does. */
+async function answer(
+  method: string,
+  route: string,
+  body: unknown,
+  claim: string | null
+): Promise<Answer> {
   if (method === "POST") return handle(route, body);
   if (method === "GET") {
     if (route === "/healthz") {
@@ -855,7 +865,12 @@ async function answer(method: string, route: string, body: unknown): Promise<Ans
     if (route === "/legion/v1/state") return { response: json(200, STATE) };
     const record = RECORD_ROUTE.exec(route);
     if (!controller && record !== null) {
-      const held = STATE.issues?.[decodeURIComponent(record[1] ?? "")];
+      const key = decodeURIComponent(record[1] ?? "");
+      const held = STATE.issues?.[key];
+      const completion =
+        key === issue && claim === ROLE_TOKEN && PHASE !== ""
+          ? { completionPhase: PHASE, completionRetroReport: false }
+          : {};
       return {
         response:
           held === undefined
@@ -863,7 +878,7 @@ async function answer(method: string, route: string, body: unknown): Promise<Ans
                 code: "RECORD_NOT_FOUND",
                 error: `The daemon has no record for ${record[1]}`,
               })
-            : json(200, held),
+            : json(200, { ...held, ...completion }),
       };
     }
   }
@@ -877,7 +892,8 @@ const server = Bun.serve({
   // default of ten idle seconds.
   idleTimeout: 0,
   async fetch(request) {
-    const route = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const route = url.pathname;
     let body: unknown;
     if (request.method === "POST") {
       try {
@@ -886,7 +902,12 @@ const server = Bun.serve({
         body = undefined;
       }
     }
-    const { response, mintedGrantId, logged } = await answer(request.method, route, body);
+    const { response, mintedGrantId, logged } = await answer(
+      request.method,
+      route,
+      body,
+      url.searchParams.get("claim")
+    );
     const grantId = stringField(body, "grantId");
     const sessionId = stringField(body, "sessionId");
     const handoffId = stringField(body, "handoffId");

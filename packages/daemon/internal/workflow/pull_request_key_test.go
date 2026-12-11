@@ -73,13 +73,15 @@ func assertPushReached(t *testing.T, pool *pgxpool.Pool, after string, before, t
 	}
 }
 
-// seedTestingRoot seeds LEGION-208 in testing with no plan rows and no pull request.
+// seedTestingRoot seeds LEGION-208 in testing (seedAt) with no pull request: on the default plan,
+// or on the plan of its own its caller wrote first, which the seed places it in (planRoot).
 func seedTestingRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()
 	root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 	seedIssue(t, pool, root)
 	seedTreeLifecycle(t, pool, root.Key)
+	seedAt(t, pool, root, phase.Testing)
 	return root
 }
 

@@ -79,25 +79,25 @@ func holdsText(t *testing.T, who, task, want, other string) {
 }
 
 // heldTaskOf is the task role's agent was given at the start of its step of task, of key's plan,
-// and holds until its send: the stored start task (record.PhaseRow.EntryTask) of role's phases row
-// where task stands, read on task's own scope (onTask, Engine.phaseRowOn). Each step a role runs
-// keeps a row of its own, and the task that stands where the issue stands, whose scope
+// and holds until its send: the stored start task (record.RunEntry.Task) of the run of role's
+// step where task stands, read on task's own scope (onTask, Engine.entryRunOn). Each step a role
+// runs keeps a run of its own, and the task that stands where the issue stands, whose scope
 // Engine.phaseRow reads, need not be task: while a and b run (twoRunning), the issue stands in b's
-// planning, so the implementer's row read there is the row of b's second step, which no start has
+// planning, so the implementer's run read there is the run of b's second step, which no start has
 // raised. A send passes the held task through the send-time read of a held task (SentTask) as
 // every held task does.
 func heldTaskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, role claim.Role) string {
 	t.Helper()
-	var row record.PhaseRow
+	var run record.Run
 	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 		var err error
-		row, err = engine.phaseRowOn(ctx, tx, s.issue, s.walk, role)
+		run, err = engine.entryRunOn(ctx, tx, s.issue, s.walk, role)
 		return err
 	})
-	if row.EntryTask == "" {
-		t.Fatalf("the %s's phases row of task %s of %s holds no start task", role, task, key)
+	if run.Entry.Task == "" {
+		t.Fatalf("the %s's run of task %s of %s holds no start task", role, task, key)
 	}
-	return row.EntryTask
+	return run.Entry.Task
 }
 
 // sentAt is held, the task role's agent was given at its step's start, as its send gives it on the
