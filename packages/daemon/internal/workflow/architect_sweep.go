@@ -235,7 +235,7 @@ func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.
 		if !startActs(queued, stop, "") {
 			continue
 		}
-		if queued.Running {
+		if queued.Unreadable != nil || queued.Running {
 			return RelaunchNext
 		}
 		if queued.ID <= lastStart && queued.Attempts > 0 {
