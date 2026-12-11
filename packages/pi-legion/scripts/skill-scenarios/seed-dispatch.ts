@@ -80,7 +80,7 @@ export async function fileWorldIssue<Part extends string>(
 }
 
 /** `GET route` as the agent bearer, its JSON answer; a refusal names the route and Dispatch's answer. */
-async function agentGet<T>(route: string): Promise<T> {
+export async function agentGet<T>(route: string): Promise<T> {
   const response = await fetch(new URL(route, baseUrl), {
     headers: { Authorization: `Bearer ${e2eAgentToken}` },
   });
@@ -89,9 +89,9 @@ async function agentGet<T>(route: string): Promise<T> {
   return (await response.json()) as T;
 }
 
-/** `POST route` as the agent bearer, with `input` as its JSON body; a refusal names the route and
- * Dispatch's answer. */
-export async function agentPost(route: string, input: unknown): Promise<void> {
+/** `POST route` as the agent bearer, with `input` as its JSON body, and Dispatch's JSON answer; a
+ * refusal names the route and Dispatch's answer. */
+export async function agentPost(route: string, input: unknown): Promise<unknown> {
   const response = await fetch(new URL(route, baseUrl), {
     method: "POST",
     headers: {
@@ -102,6 +102,7 @@ export async function agentPost(route: string, input: unknown): Promise<void> {
   });
   if (!response.ok)
     throw new Error(`POST ${route} failed: ${response.status} ${await response.text()}`);
+  return response.json();
 }
 
 /** Every handoff record of `issue`, newest first as `GET /api/v1/issues/{key}/handoffs` lists

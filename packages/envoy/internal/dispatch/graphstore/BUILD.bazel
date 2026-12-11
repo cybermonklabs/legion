@@ -76,6 +76,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api:all_files",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         "//packages/pi-legion:scripts/skill-scenarios/daemon-pane.go",  # keep
+        "//packages/pi-legion:scripts/skill-scenarios/fix-task.go",  # keep
     ],
     embed = [":graphstore"],
     deps = [

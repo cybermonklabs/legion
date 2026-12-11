@@ -130,7 +130,8 @@ jobs:
       # Docker. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
       # digest, which ci.yaml's ci-images job publishes from .github/ci-images.yaml.
       # scripts/skill-scenarios/daemon-pane.test.ts runs daemon-pane.go with `go run`, and
-      # daemon-pane_test.go with `go test -c`, inside packages/daemon.
+      # daemon-pane_test.go with `go test -c`, inside packages/daemon. rig.test.ts also runs
+      # fix-task.go through rig.sh's fix_task; packages/pi-legion/BUILD.bazel declares its Go inputs.
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:

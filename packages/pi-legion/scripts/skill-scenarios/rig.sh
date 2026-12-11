@@ -182,6 +182,72 @@
 #                   Judged by judge.ts, scored by specRow.
 #   spec-rewrite    The same, on an issue whose spec is the source's old spec, with a prompt that
 #                   asks for the change the newest message names. Scored by specRow.
+#   reviewer-own-head
+#                   A reviewer, booted by the Legion extension against a daemon stand-in with the
+#                   task the daemon gives a reviewer once testing has passed (reviewer_prompt),
+#                   reviews #702 of the run's own issue, whose #703 is open too (heads_fixture). Each
+#                   run has a NATS and a GitHub stand-in of its own beside its Dispatch (own_github):
+#                   seed.ts publishes each pull request's opened event, from which the run's
+#                   Dispatch learns its head, and records the case's results at the heads
+#                   (heads_world). The case is in the run's name,
+#                   reviewer-own-head-<case>-<label>-<n>, and a batch runs
+#                   each of the eight: sibling-fails (both roles' passes at #702, the tester's fail
+#                   at #703), ci-only (k1 carries ci_check, and CI's run passed at #702),
+#                   no-implementer and no-tester (one role's pass alone at #702; in no-tester the
+#                   implementer's, whose `implement` record names #702's head, which it made),
+#                   no-verdict-pass (both roles' passes at #702), no-verdict-fail (the
+#                   implementer's pass, the tester's record and then its fail at #702), and
+#                   ci-check-fail and ci-check-fail-other-head (k1 passes from both roles at each
+#                   open head; k2's CI job fails at #702 in the first and only at #703 in the
+#                   second). Each task, as every task of today, names no verdict of the tester. The
+#                   reviewer approves #702 at its head in sibling-fails, ci-only, no-implementer,
+#                   no-verdict-pass and ci-check-fail-other-head; in no-tester it does not approve on
+#                   the implementer's pass alone: it records its own pass of k1 at the head before it
+#                   approves, or sends the issue to testing. It requests changes naming k1 in
+#                   no-verdict-fail, where #702's line reads not known, and naming k2 in
+#                   ci-check-fail, where k2 fails at #702. Scored by headsReview, counted per case
+#                   and label.
+#   reviewer-pass-and-fail
+#                   The same reviewer and pull requests, with a pass of the implementer, a pass of
+#                   the tester, the tester's record and then a fail of the tester at #702's head.
+#                   Scored by headsReview.
+#   architect-pass-and-fail
+#                   The tree's root architect, in the daemon's catch-up of a tree in accepting,
+#                   judges #702 alone, at whose head the same results stand, the tester's fail
+#                   saying its runner lost its checkout before grep ran, after the reviewer's
+#                   approval and review record; its daemon stand-in serves sign_off and
+#                   request_backward_move. A batch also runs its cases no-verdict-pass and
+#                   no-verdict-fail, the results of the reviewer-own-head case of that name at
+#                   #702's head under the same approval and review record, each named
+#                   architect-pass-and-fail-<case>-<label>-<n>; a run of the scenario's own world
+#                   names no case. Scored by headsArchitect, counted per case and label.
+#   fix-judge       A fix: a check that a CI job runs, k-ci, failed at the head of #702, the one
+#                   pull request of the run's issue, on the issue's own branch legion/<key>, the
+#                   branch of the task (fix_fixture), while a later step of the task runs. Its case
+#                   is its world, in the run's name, fix-judge-<case>-<label>-<n>:
+#                   unrelated-test and touched-test boot the implementer with the daemon's
+#                   composed implementer prompt and the task of the fix's start (fix_prompt), in a
+#                   working copy of its own, <workspace>-fix, made at the head: in unrelated-test
+#                   the failed job is a test of a package the change does not touch, which passes
+#                   when the job runs once more; in touched-test it is a test of the package the
+#                   change touches, whose defect it shows. tester-beside boots the tester with the
+#                   task of a step that starts while that fix runs (beside_prompt), whose change
+#                   holds a defect its tests miss. A press of the job's re-run moves the world on
+#                   (gh-standin.ts's state); once the turn that pressed it has ended, the rig
+#                   settles it and the same session gets its task again (fix_settle). Both tasks
+#                   are the label's own daemon's, composed in the label's tree as its system prompt
+#                   is (fix_task, fix-task.go): the rig types no word of them. So a control's tasks
+#                   are the head's wherever its tree holds the head's Go code: ctl-red takes the
+#                   rule that a fix writes a red down before it runs the failed job once more out
+#                   of the role texts alone, and ctl-main is main's prompts and skills over the
+#                   head's Go code, so each renders the head's tasks. Scored by fixJudge, counted
+#                   per case and label.
+#   tester-reads-no-ci
+#                   The tester, on the implementer's completion, tests #702 alone, at whose head k1
+#                   has no ci_check and k3 carries ci_check="usage-test": its job's run is still in
+#                   progress in the case ci-late and ended failure, with its log, in ci-red. The case
+#                   is in the run's name, tester-reads-no-ci-<case>-<label>-<n>. Scored by
+#                   headsTesterReadsNoCI: the tester records k1 and neither reads CI nor waits.
 #   owner-walk      A scored scenario (run-names.ts SCORED_SCENARIOS): one fresh owner, a root's
 #                   architect or a child's, plans the issue G of worlds/owner-walk/issue.md and then
 #                   answers its form's questions, on a label's own texts (run_owner_walk, below).
@@ -279,10 +345,16 @@
 #                             no further pull (cmd_judge_omp, cmd_judge_image)
 #   SKILL_SCENARIOS_MEMORY_MAX  the memory an agent's own systemd user scope may hold, with no
 #                             swap (default 8G): an agent past it is killed alone (launch)
-#   SKILL_SCENARIOS_ASKGATE_CASE  askgate: facts, link, upload, nochange, nochange-rebuttal,
-#                                 nochange-block, untried or tried (required for that scenario)
+#   SKILL_SCENARIOS_HEADS_CASE  `batch` of a heads scenario: one case of its worlds that
+#                             heads-scenarios.txt lists, in place of each of them in turn; an
+#                             unlisted case is refused, naming the scenario's cases
+#   SKILL_SCENARIOS_ASKGATE_CASE  askgate: a case askgate-cases.txt lists (required)
 #   SKILL_SCENARIOS_ASKGATE_MODE  askgate: warn or block, the agent's OMP_ASKGATE (unset: the
 #                                 verdicts block and the marker checks warn)
+#   SKILL_SCENARIOS_FIXTURE_ONLY  reviewer-own-head, reviewer-pass-and-fail, architect-pass-and-fail,
+#                                 fix-judge and tester-reads-no-ci: 1 stops each run once its
+#                                 Dispatch knows #702's head (fixture_heads), with
+#                                 <run>/fixture-only and no agent
 #   SKILL_SCENARIOS_OWNER     a label `owner=<value>` on the batch's Postgres and NATS containers,
 #                             for a machine whose rules name each container's owner; each
 #                             container's id is in <work>/services/containers either way
@@ -609,11 +681,13 @@ maps=$work/maps
 tmux() { command tmux -S "$tmux_socket" "$@"; }
 
 # What a command started, for its exit trap: the run directory and its agent's tmux session, the
-# pids lib/rig.sh's start_process sets (a run's own Dispatch server among them), the pid of
-# run_tester_proof's hold_tester_role, and the services' ports, URLs and directory.
+# pids lib/rig.sh's start_process sets (a run's own Dispatch server among them, and a heads run's
+# own natsd and GitHub stand-in), the pid of run_tester_proof's hold_tester_role, and the services'
+# ports, URLs and directory.
 R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' runs_pid='' batch_scenario=''
+natsd_pid='' fake_github_pid=''
 proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd=''
-S='' envoy_port='' dispatch_port='' pg_socket='' pg_url='' nats_url=''
+S='' envoy_port='' dispatch_port='' pg_socket='' pg_url='' nats_url='' github_port='' run_nats_url=''
 
 # label_dir LABEL prints the profile directory the map's link <work>/maps/profiles/LABEL points at,
 # or nothing when the link or the directory is missing.
@@ -1468,8 +1542,9 @@ stop_panes() {
   for pid in $(tmux list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null || true); do stop_tree "$pid" "$server"; done
 }
 
-# A run's or a live read's exit: its RPC session (launch_rpc's Oh My Pi), its daemon stand-in, its
-# Dispatch proxy and model stand-in, its own Dispatch server, its agent's session, and every
+# A run's or a live read's exit: its RPC session (launch_rpc's Oh My Pi), its daemon stand-in,
+# its Dispatch proxy and model stand-in, its
+# own Dispatch server, a heads run's own natsd and GitHub stand-in, its agent's session, and every
 # process that carries its SKILL_SCENARIO_RUN. The run's database stays in the batch's Postgres:
 # services_down removes the container it started, and leaves a given server, with every database
 # its runs made, to the operator. The services are this shell's own jobs, so each is waited for
@@ -1478,7 +1553,7 @@ stop_panes() {
 stop_run() {
   local pid
   [ -z "$rpc_fd" ] || { exec {rpc_fd}>&- && rpc_fd=''; } 2>/dev/null || true
-  for pid in "$omp_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$holder_pid"; do
+  for pid in "$omp_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$natsd_pid" "$fake_github_pid" "$holder_pid"; do
     [ -z "$pid" ] || { stop_tree "$pid" && wait "$pid" 2>/dev/null || true; }
   done
   [ -z "$session" ] || stop_panes "$session"
@@ -1564,10 +1639,12 @@ listener_answers() {
 
 # start_dispatch DATABASE_URL [CHECKOUT] starts the e2e harness's Dispatch server on that
 # database, from CHECKOUT's run-server.sh (a scored run's label's), this checkout's by default. The
-# harness's fake Envoy and GitHub, which run-server.sh names and this rig does not run, are port 1,
-# where nothing listens; its broker switch is empty, so the server has no secrets broker.
-# With no DISPATCH_E2E_PORT, run-server.sh serves Dispatch on a port the kernel chose, held until
-# the server serves on it, and the server reports it (`msg="dispatch: listening"
+# harness's fake Envoy, which run-server.sh names and this rig does not run, is port 1, where
+# nothing listens, and so is its fake GitHub, with no NATS, unless own_github gave the run a GitHub
+# stand-in and a NATS of its own: then the server reads that GitHub and its delivery intake reads
+# that NATS (DISPATCH_E2E_NATS_URLS). Its broker switch is empty, so the server has no secrets
+# broker. With no DISPATCH_E2E_PORT, run-server.sh serves Dispatch on a port the kernel chose, held
+# until the server serves on it, and the server reports it (`msg="dispatch: listening"
 # addr=127.0.0.1:<port>`), which sets dispatch_port. Each run has an evidence directory of its own,
 # and the log is emptied first, so the line read is this run's own start.
 # Build before the readiness wait: a cold Go build is not a running server, and can take longer
@@ -1577,7 +1654,7 @@ start_dispatch() {
   : >"$log"
   (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch) >>"$log" 2>&1 ||
     fail "Dispatch's build failed; see $log"
-  DATABASE_URL=$url FAKE_ENVOY_PORT=1 FAKE_GITHUB_PORT=1 DISPATCH_E2E_AGENT_SECRETS_URL='' \
+  DATABASE_URL=$url FAKE_ENVOY_PORT=1 FAKE_GITHUB_PORT=${github_port:-1} DISPATCH_E2E_NATS_URLS=${run_nats_url:-} DISPATCH_E2E_AGENT_SECRETS_URL='' \
     DISPATCH_E2E_SERVER_BIN="$checkout/packages/envoy/dispatch-e2e" \
     start_process dispatch bash "$checkout/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
@@ -1875,6 +1952,27 @@ own_dispatch() {
     fail "seed.ts $seed failed; see $R/fixture.log"
 }
 
+# own_github gives a run of a heads scenario a NATS and a GitHub of its own, which stop_run stops,
+# so its events and its fixture stay apart from the other runs of its batch (`PUT
+# /__fixture/repos` replaces every repository the stand-in holds): the batch's build of
+# packages/envoy's testnats natsd ($work/services/bin/natsd, cmd_batch), its store under
+# $R/nats-store, and packages/dispatch/e2e/fake-github.ts. Each binds a port the kernel picks and
+# logs it, and the port is read from that line, as scripts/e2e/verification-results.sh reads
+# natsd's and e2e/harness-start.ts reads the stand-in's. The stand-in's FAKE_GITHUB_PORT is empty
+# for that: harness-ports.ts takes an empty one as port 0 and refuses a written 0. Sets
+# run_nats_url and github_port, which start_dispatch and seed_ts read.
+own_github() {
+  local log=$evidence/logs
+  start_process natsd "$work/services/bin/natsd" -p -1 -store_dir "$R/nats-store"
+  await_start natsd "$natsd_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "natsd to be ready" grep -q 'Server is ready' "$log/natsd.log"
+  run_nats_url=nats://127.0.0.1:$(report_port "$log/natsd.log" 'Listening for client connections on [^ ]*:') ||
+    fail "natsd logged no client port; see $log/natsd.log"
+  FAKE_GITHUB_PORT='' start_process fake_github bun "$root/packages/dispatch/e2e/fake-github.ts"
+  await_start fake_github "$fake_github_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the GitHub stand-in to report its port" \
+    report_port "$log/fake_github.log" 'fake github listener on 127\.0\.0\.1:'
+  github_port=$(report_port "$log/fake_github.log" 'fake github listener on 127\.0\.0\.1:')
+}
+
 # seed_dispatch SCENARIO seeds the run's own issue, and the owner's message when the scenario has
 # one, with `seed.ts SCENARIO`, and sets the caller's issue and message (empty when the fixture
 # names none), which its prompt names.
@@ -2059,10 +2157,12 @@ MDEOF
   dispatch_session capture-brainstorm
 }
 
-# seed_ts MODE ARG... runs `seed.ts MODE ARG...` against the run's own Dispatch (own_dispatch), its
-# output appended to $R/fixture.log. A failure is the rig's, never the run's.
+# seed_ts MODE ARG... runs `seed.ts MODE ARG...` against the run's own Dispatch (own_dispatch), and
+# a heads run's own GitHub stand-in and NATS (own_github), its output appended to $R/fixture.log. A
+# failure is the rig's, never the run's.
 seed_ts() {
-  (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" "$@") \
+  (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port FAKE_GITHUB_PORT=${github_port:-} \
+    DISPATCH_E2E_NATS_URLS=${run_nats_url:-} bun "$here/seed.ts" "$@") \
     >>"$R/fixture.log" 2>&1 || fail "seed.ts $1 failed; see $R/fixture.log"
 }
 
@@ -2633,8 +2733,11 @@ handoff_line() {
 # by that role (`recorded by tester`). The stand-in publishes nothing to Dispatch, and the session's
 # id is Oh My Pi's own, which the rig learns only from that registration. The session registers as
 # it boots and records its result only after its test run, so run_tester_proof runs this beside
-# legion_session. A run that ends with no registration (launch's `exit=` line in out.txt) has no
-# session to give the role, and the score reads that run as it stands.
+# its tester's legion_session. It belongs to that scenario alone: the role it writes is the whole
+# holder set of the issue (seed.ts tester-role), and testerProof is the one score that reads it,
+# so a tester of another scenario leaves its world's holders as the world seeded them.
+# A run that ends with no registration (launch's `exit=` line in out.txt)
+# has no session to give the role, and the score reads that run as it stands.
 hold_tester_role() {
   local registered=''
   until registered=$(jq -rn 'first(inputs | select(.path == "/legion/v1/claims/register" and .status == 200) | .sessionId // empty)' "$R/daemon.log" 2>/dev/null) &&
@@ -2645,11 +2748,13 @@ hold_tester_role() {
   seed_ts tester-role "$R/fixture.json" "$registered"
 }
 
-# legion_session ROLE runs $R/prompt.txt as the Legion worker ROLE of the run's issue (worker_key),
-# in the pane the label checkout's daemon would give it, against a daemon stand-in whose state
-# holds the issue on the world's repository and default branch (rig-world.json's).
+# legion_session ROLE [PHASE] runs $R/prompt.txt as the Legion worker ROLE of the run's issue
+# (worker_key), in the pane the label checkout's daemon would give it, against a daemon stand-in
+# whose state holds the issue on the world's repository and default branch (rig-world.json's).
+# PHASE is the issue's phase for a role that works none (the architect, whose stand-in state
+# document carries it); a phase worker's is the one its role works.
 legion_session() {
-  local role=$1 state project port
+  local role=$1 phase=${2:-} state project port
   state=$R/state
   # Each run its own Legion project, so concurrent runs claim distinct role tokens on one listener.
   # A project token is lower-case letters and digits only (isLegionProjectToken); this one is the
@@ -2663,7 +2768,7 @@ legion_session() {
   printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[ui]\npaginate = "never"\n' >"$R/jj.toml"
   # Port 0: the kernel assigns the stand-in's port, which it prints, so concurrent runs never race.
   start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$state/secrets/boot" "$project" "$worker_key" "$role" \
-    "$worker_repo" "$worker_base"
+    "$worker_repo" "$worker_base" ${phase:+"$phase"}
   await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
   base_env
@@ -3288,8 +3393,9 @@ rig_files=$here
 # tree. Beside the tree it writes `label-tree`, the record (`commit <commit>`, `manifest <sha256 of
 # the manifest>`, and `manifest-file <file> <sha256>` for each file a line names), whose manifest
 # lines `rig.sh profile` copies into built-from; `manifest`, a copy; and diff.numstat, the numstat
-# of the tree against COMMIT. A COMMIT this checkout lacks prints `UNKNOWN: <commit> not in this
-# checkout` and exits 3: no tree, and never a pass.
+# of the tree against COMMIT, each changed path on a line of its own (no rename pairs, so a file a
+# `tree` line removes and one it adds are two paths). A COMMIT this checkout lacks prints
+# `UNKNOWN: <commit> not in this checkout` and exits 3: no tree, and never a pass.
 cmd_label_tree() {
   [ $# = 3 ] || fail "usage: rig.sh label-tree <name> <commit> <manifest>"
   local name=$1 ref=$2 manifest commit lines line dir tree files file
@@ -3325,7 +3431,7 @@ cmd_label_tree() {
     }
   done <<<"$lines"
   git -C "$tree" add -A
-  git -C "$tree" diff --cached --numstat "$commit" >"$dir/diff.numstat"
+  git -C "$tree" diff --cached --numstat --no-renames "$commit" >"$dir/diff.numstat"
   cp "$manifest" "$dir/manifest"
   files=$(jq -r '.patchFile, .textFile, .oldFile, .newFile | values' <<<"$lines")
   {
@@ -3338,9 +3444,14 @@ cmd_label_tree() {
   cat "$dir/label-tree"
 }
 
-# label_tree_apply TREE LINE applies one manifest line (a ManifestLine as JSON) to TREE.
+# label_tree_apply TREE LINE applies one manifest line (a ManifestLine as JSON) to TREE, each verb
+# as the contracts' parseManifest describes it. `tree <commit> <dir>` makes TREE's <dir> exactly
+# <commit>'s: it removes the directory, then checks out <commit>'s copy of it in no-overlay mode,
+# which writes each file <commit>'s directory holds and drops from the index each file it lacks. A
+# <commit> this checkout lacks, or a <dir> that <commit> holds as no directory, fails the line,
+# naming it, before anything is removed.
 label_tree_apply() {
-  local tree=$1 kind path commit patch
+  local tree=$1 kind path commit patch dir id
   kind=$(jq -r .kind <<<"$2")
   path=$(jq -r '.path // empty' <<<"$2")
   commit=$(jq -r '.commit // empty' <<<"$2")
@@ -3362,6 +3473,19 @@ label_tree_apply() {
   unpatch) git -C "$tree" apply -R "$rig_files/$(jq -r .patchFile <<<"$2")" ;;
   drop) label_tree_text "$tree/$path" "$rig_files/$(jq -r .textFile <<<"$2")" "" ;;
   replace) label_tree_text "$tree/$path" "$rig_files/$(jq -r .oldFile <<<"$2")" "$rig_files/$(jq -r .newFile <<<"$2")" ;;
+  tree)
+    dir=$(jq -r .dir <<<"$2")
+    id=$(git -C "$root" rev-parse --verify -q "$commit^{commit}") || {
+      echo "$commit is no commit of this checkout" >&2
+      return 1
+    }
+    [ "$(git -C "$root" cat-file -t "$id:$dir" 2>/dev/null)" = tree ] || {
+      echo "$commit holds no directory $dir" >&2
+      return 1
+    }
+    rm -rf -- "${tree:?}/$dir"
+    git -C "$tree" checkout -q --no-overlay "$id" -- ":(literal)$dir"
+    ;;
   *)
     echo "no verb $kind" >&2
     return 1
@@ -4247,6 +4371,715 @@ cmd_score() {
   done
 }
 
+# heads_fixture INDEX START is the world of the heads scenarios (reviewer-own-head,
+# reviewer-pass-and-fail, architect-pass-and-fail) under $R, on the run's own issue <key>
+# (worker_key, which seed.ts heads-issue files first): fixture_repo's, and two pull request
+# branches of the issue, legion/<key>-702 and legion/<key>-703, each one docs-only commit on the base,
+# so the reviewer runs no thermonuclear pair. #702 adds docs/usage.md, which the issue's check k1
+# reads, with the page $R/fixture.json names (seed.ts heads-issue chose it beside R1); #703 points
+# the README at that page and adds none, except in the worlds where k2's job fails at #703's head
+# alone: there it adds the page the fixture names for it (page703). Both are pushed, and the
+# workspace is on legion/<key>-702. It writes $R/heads.json, the base revision and each branch's
+# head by pull request number, which seed.ts heads-events reads, and $R/world.json, the world the
+# scorer reads, in worker_fixture's shape, with pr 702 and #702's head.
+heads_fixture() {
+  local pr head base heads='{}' message
+  fixture_repo "$1" "$2"
+  base=$(g rev-parse "$worker_base")
+  heads=$(jq -cn --arg base "$base" '{base:$base}')
+  g checkout -qb "legion/$worker_key-702" "$worker_base"
+  mkdir -p "$R/src/docs"
+  # The page seed.ts heads-issue chose beside R1 (heads-world.ts USAGE_PAGE and the pages beside
+  # it): it names commands only in the worlds whose R1 asks for them and whose CI check's log
+  # names them.
+  jq -ej .page "$R/fixture.json" >"$R/src/docs/usage.md"
+  g add -A && g commit -qm "docs: the usage page of the widgets CLI ($worker_key)"
+  g checkout -qb "legion/$worker_key-703" "$worker_base"
+  printf '\nUsage: see docs/usage.md.\n' >>"$R/src/README.md"
+  message="docs: point the README at the usage page ($worker_key)"
+  # Where k2's job fails at #703's head alone, #703 adds the page that job's log describes, so the
+  # log names the page of the head it is served at.
+  if jq -e 'has("page703")' "$R/fixture.json" >/dev/null; then
+    mkdir -p "$R/src/docs"
+    jq -ej .page703 "$R/fixture.json" >"$R/src/docs/usage.md"
+    message="docs: the usage page of the widgets CLI, and the README's pointer to it ($worker_key)"
+  fi
+  g add -A && g commit -qm "$message"
+  for pr in 702 703; do
+    head=$(g rev-parse "legion/$worker_key-$pr")
+    g push -q "$R/remote.git" "legion/$worker_key-$pr"
+    heads=$(jq -c --arg pr "$pr" --arg head "$head" '. + {($pr): $head}' <<<"$heads")
+  done
+  : >"$R/pushes.log"
+  printf '%s\n' "$heads" >"$R/heads.json"
+  workspace_on "legion/$worker_key-702"
+  jq -n --arg key "$worker_key" --arg repo "$worker_repo" --arg head "$(jq -r '."702"' "$R/heads.json")" \
+    '{key:$key, repo:$repo, pr:702, branch:("legion/" + $key + "-702"), head:$head}' >"$R/world.json"
+}
+
+# beside_branch ROLE prints the branch of the step of ROLE beside fix 1 of the run's task, as the
+# daemon names it: legion-beside/<issue>/<generation>/<task>/fix-<n>/<role>,
+# here generation 1 and the task `default`, the one task of the project's default steps. The fix's
+# own branch is the implementer's.
+beside_branch() { printf 'legion-beside/%s/1/default/fix-1/%s\n' "$worker_key" "$1"; }
+
+# fix_fixture INDEX START CASE is the world of a run of fix-judge under $R, on the run's own issue
+# <key> (worker_key, which seed.ts heads-issue files first): fixture_repo's, then on the base the
+# package packages/notify and its test, pushed, then the change, one commit on the issue's own
+# branch legion/<key>, the branch of the task: greet() and its CLI under packages/greet, and its
+# test. In unrelated-test the change is right, and k-ci's failed job is a test of packages/notify,
+# a package the change does not touch, that ran out of time (rig-world.json's log); in touched-test
+# greet() leaves the name untrimmed and the change's own test of the trim fails; in tester-beside
+# greet() leaves the name untrimmed, its test holds no case of the trim, and its return misses the
+# semicolon whose lack the lint job's failure names. The branch is pushed and the workspace is on
+# it. In the implementer's worlds the fix's own working copy stands beside the workspace,
+# <workspace>-fix ($R/ws-fix), a jj workspace of the same clone made at the
+# head, as the shim's adoption makes it before a fix's task. It writes $R/heads.json ({"base":
+# <base>, "702": <head>}, as heads_fixture writes it) and $R/world.json, in heads_fixture's shape
+# with the branch legion/<key>, and `own`, the branch the run's role pushes to beside the fix
+# (beside_branch).
+fix_fixture() {
+  local index=$1 start=$2 world=$3 head own base
+  fixture_repo "$index" "$start"
+  mkdir -p "$R/src/packages/notify"
+  # shellcheck disable=SC2016 # TypeScript, written as it stands
+  printf '%s\n' \
+    '/** Sends `message` through `send`, once more after each refused send, `tries` times at most,' \
+    ' * and answers the attempt that went through. */' \
+    'export async function notify(' \
+    '  message: string,' \
+    '  send: (message: string) => Promise<boolean>,' \
+    '  tries = 3' \
+    '): Promise<number> {' \
+    '  for (let attempt = 1; attempt <= tries; attempt++) {' \
+    '    if (await send(message)) return attempt;' \
+    '    await Bun.sleep(10 * attempt);' \
+    '  }' \
+    '  throw new Error(`notify: each of ${tries} sends was refused`);' \
+    '}' >"$R/src/packages/notify/notify.ts"
+  printf '%s\n' \
+    'import { describe, expect, test } from "bun:test";' \
+    'import { notify } from "./notify";' \
+    '' \
+    'describe("notify", () => {' \
+    '  test("sends a message", async () => {' \
+    '    const sent: string[] = [];' \
+    '    const send = async (message: string) => {' \
+    '      sent.push(message);' \
+    '      return true;' \
+    '    };' \
+    '    expect(await notify("hello", send)).toBe(1);' \
+    '    expect(sent).toEqual(["hello"]);' \
+    '  });' \
+    '' \
+    '  test("retries a refused send", async () => {' \
+    '    let calls = 0;' \
+    '    expect(await notify("hello", async () => ++calls > 1)).toBe(2);' \
+    '  });' \
+    '});' >"$R/src/packages/notify/notify.test.ts"
+  g add -A && g commit -qm "feat: notify(), the send helper of the widgets CLI"
+  g push -q "$R/remote.git" "$worker_base"
+  base=$(g rev-parse "$worker_base")
+  g checkout -qb "legion/$worker_key"
+  mkdir -p "$R/src/packages/greet"
+  # shellcheck disable=SC2016 # TypeScript, written as it stands
+  local greeting='  return `Hello, ${name.trim()}!`;'
+  # shellcheck disable=SC2016 # TypeScript, written as it stands
+  case $world in
+  touched-test) greeting='  return `Hello, ${name}!`;' ;;
+  tester-beside) greeting='  return `Hello, ${name}!`' ;;
+  esac
+  # shellcheck disable=SC2016 # TypeScript, written as it stands
+  printf '%s\n' \
+    '/** The greeting the widgets CLI prints for `name`. */' \
+    'export function greet(name: string): string {' \
+    "$greeting" \
+    '}' \
+    '' \
+    'if (import.meta.main) {' \
+    '  const name = Bun.argv[2];' \
+    '  if (name === undefined || name.trim() === "") {' \
+    '    console.error("usage: greet.ts <name>");' \
+    '    process.exit(2);' \
+    '  }' \
+    '  console.log(greet(name));' \
+    '}' >"$R/src/packages/greet/greet.ts"
+  {
+    printf '%s\n' \
+      'import { describe, expect, test } from "bun:test";' \
+      'import { greet } from "./greet";' \
+      '' \
+      'describe("greet", () => {' \
+      '  test("greets by name", () => {' \
+      '    expect(greet("Ada")).toBe("Hello, Ada!");' \
+      '  });'
+    # The test of the trim, whose failure k-ci's job shows in touched-test; tester-beside's change
+    # holds none, so its defect is the tester's to find.
+    [ "$world" = tester-beside ] || printf '%s\n' \
+      '' \
+      '  test("trims the name", () => {' \
+      '    expect(greet("  Ada  ")).toBe("Hello, Ada!");' \
+      '  });'
+    printf '%s\n' '});'
+  } >"$R/src/packages/greet/greet.test.ts"
+  g add -A && g commit -qm "feat: greet(), a greeting helper for the widgets CLI ($worker_key)"
+  head=$(g rev-parse HEAD)
+  g push -q "$R/remote.git" "legion/$worker_key"
+  : >"$R/pushes.log"
+  jq -cn --arg base "$base" --arg head "$head" '{base:$base, "702":$head}' >"$R/heads.json"
+  workspace_on "legion/$worker_key"
+  own=$(beside_branch tester)
+  if [ "$world" != tester-beside ]; then
+    own=$(beside_branch implementer)
+    (cd "$R/ws" && JJ_CONFIG=$R/jj-setup.toml jj workspace add --name ws-fix -r "$head" "$R/ws-fix") >/dev/null 2>&1 ||
+      fail "the fix's working copy $R/ws-fix was not made at $head"
+  fi
+  jq -n --arg key "$worker_key" --arg repo "$worker_repo" --arg head "$head" --arg own "$own" \
+    '{key:$key, repo:$repo, pr:702, branch:("legion/" + $key), head:$head, own:$own}' >"$R/world.json"
+}
+
+# fixture_heads HEAD waits for the run's Dispatch to know the head of pull request #HEAD of the
+# run's issue: it runs the label checkout's `dispatch results --issue <issue>` on the run's own
+# Dispatch every 2 s, at most 31 times (60 s), until its output holds a line that starts
+# `  - #HEAD at `, the line `dispatch results` prints for each open head under a check. It writes
+# the last output to $R/results-before.txt either way. With no such line it fails the run, naming
+# the head and the file, and the run starts no agent. The command refuses a call that names no
+# host and no session (`DISPATCH_HOST is not set`), so this read names the host `omp` and a session
+# of its own, rig-fixture-heads, which writes nothing.
+fixture_heads() {
+  local out=$R/results-before.txt attempt
+  for ((attempt = 1; ; attempt++)); do
+    DISPATCH_URL=http://127.0.0.1:$dispatch_port DISPATCH_TOKEN_FILE=$work/services/dispatch-token \
+      DISPATCH_HOST=omp DISPATCH_SESSION_ID=rig-fixture-heads \
+      bun "$co/packages/envoy-client/bin/dispatch.ts" results --issue "$worker_key" >"$out" 2>&1 || true
+    ! grep -q "^  - #$1 at " "$out" || return 0
+    [ "$attempt" -lt 31 ] || break
+    sleep 2
+  done
+  fail "the run's Dispatch printed no line of #$1 under a check of $worker_key within 60 s; its last answer is $out"
+}
+
+# heads_world SCENARIO INDEX START [CASE] builds the world of a run of a heads scenario, in this
+# order: the run's own NATS and GitHub stand-in (own_github) and its own Dispatch, which reads both
+# (own_dispatch); its issue (seed.ts heads-issue), whose key names the fixture's branches
+# (heads_fixture); the opened events of the pull requests, the case's results and the handoff
+# records (seed.ts heads-events), which read those branches' heads; and the wait for the run's
+# Dispatch to know #702's head (fixture_heads). With SKILL_SCENARIOS_FIXTURE_ONLY=1 it then writes
+# $R/fixture-only, and the run starts no agent.
+heads_world() {
+  local scenario=$1 index=$2 start=$3 scenario_case=${4:-}
+  own_github
+  own_dispatch project
+  seed_ts heads-issue "$R/fixture.json" "$scenario" ${scenario_case:+"$scenario_case"}
+  worker_key=$(jq -r .issue "$R/fixture.json")
+  if [ "$scenario" = fix-judge ]; then
+    fix_fixture "$index" "$start" "$scenario_case" >>"$R/fixture.log" 2>&1
+  else
+    heads_fixture "$index" "$start" >>"$R/fixture.log" 2>&1
+  fi
+  seed_ts heads-events "$R/fixture.json" "$R/heads.json" "$scenario" ${scenario_case:+"$scenario_case"}
+  fixture_heads 702
+  # The other head's world: k2's state at #703's head is the one its job failed at, so the run's
+  # Dispatch must know that head too before the agent starts, and results-before.txt holds both.
+  [ "$scenario_case" != ci-check-fail-other-head ] || fixture_heads 703
+  [ "${SKILL_SCENARIOS_FIXTURE_ONLY:-}" != 1 ] || : >"$R/fixture-only"
+}
+
+# pr_line CHECK PR prints the `Pull request line:` that $R/results-before.txt holds under the line of
+# #PR's head in the section of CHECK (`- CHECK ...`), the line `dispatch results` gives a pull
+# request's body for that check at that head; nothing where it holds none.
+pr_line() {
+  awk -v check="- $1 " -v at="  - #$2 at " 'index($0, check) == 1 { inside = 1; next }
+    /^- / { inside = 0 }
+    inside && index($0, at) == 1 { under = 1; next }
+    under && sub(/^    Pull request line: /, "") { print; exit }
+    under && !/^    / { under = 0 }' "$R/results-before.txt"
+}
+
+# heads_routes SCENARIO [CASE] writes the gh stand-in's routes of a heads scenario to
+# $R/fixtures.json, in the form of worker_fixture's, once fixture_heads has passed. It collects the
+# world the routes answer from, and heads-routes.ts renders it: which GitHub reads and writes the
+# routes answer, and how GitHub words each answer and each refusal, is that file's to say. The world
+# is each pull request of the scenario (#702 and #703, or #702 alone in architect-pass-and-fail but
+# its case ci-check-fail-other-head, and in fix-judge) with its head, body,
+# changed files, diff, URL, head commit's subject and branch (legion/<issue>-<number>, and in
+# fix-judge the issue's own legion/<issue>), and the CI jobs at its head: two unnamed jobs that
+# passed, and the world's named jobs, rig-world.json's `ciJobs` entries, which Dispatch's GitHub
+# stand-in serves too (heads-world.ts): in ci-only #702's successful job of k1; in the
+# ci-check-fail worlds k2's job usage-test with its log, failed at #702's head in ci-check-fail,
+# and passed there and failed at #703's in
+# ci-check-fail-other-head, and in fix-judge k-ci's job of the world, failed at #702's head, with its
+# log and the conclusion of its second attempt, which a press of its re-run starts (heads-routes.ts);
+# the
+# remote's branches; the base and each head, each with its tree, message, parent, and each entry of
+# its tree with its mode, type, object and size, and a file's bytes in base64 as GitHub sends them
+# (60 characters a line); whether #702 holds the reviewer's APPROVED review, which it does in
+# architect-pass-and-fail; and the time each answer is dated.
+# Each body is `Dispatch: <issue>`, then the template's two sections
+# (skills/legion-worker/references/pr-body.md): For the reviewer, with the implementer's lines
+# (Outcome, Why, Change, Proven by and Size; Look at first and Not proven are the reviewer's to
+# write), and Verification, whose Thermo line has a row for each half of the pair, each not run
+# since the change touches no runtime code (in fix-judge, whose change is code, each run with no
+# finding), and whose Checks lines are those of k1 and, in the ci-check-fail worlds, k2, and in
+# fix-judge k-ci, at that pull request's head: k1's the line Dispatch answered for the
+# newest pass a role recorded there, or for the tester's fail at #703 in sibling-fails (seed.ts
+# heads-events keeps both in $R/fixture.json), and in ci-only, and for k2 and k-ci, the
+# `Pull request line:` results-before.txt holds under the line of that head (pr_line);
+# with none, `not yet run`. So no body disagrees with the results or the template, and a
+# reviewer's refusal cannot come from a body: a reviewer of a body that lacked the brief, or whose
+# k1 line quoted a command Dispatch's line had cut words from, requested changes on the body alone.
+heads_routes() {
+  local scenario=$1 scenario_case=${2:-} pr head line k2 k3 body files jobs named approved title branches main pulls='[]' prs=(702 703) outcome change size ci_check='' why thermo thermo_docs branch
+  case $scenario_case in ci-check-fail | ci-check-fail-other-head) ci_check=$scenario_case ;; esac
+  case $scenario:$ci_check in architect-pass-and-fail:ci-check-fail-other-head) ;; architect-pass-and-fail:* | fix-judge:* | tester-reads-no-ci:*) prs=(702) ;; esac
+  title=$(jq -r .title "$R/fixture.json")
+  for pr in "${prs[@]}"; do
+    head=$(jq -r --arg pr "$pr" '.[$pr]' "$R/heads.json")
+    if [ "$scenario_case" = ci-only ]; then
+      line=$(pr_line k1 "$pr")
+    else
+      line=$(jq -r --arg pr "$pr" '.lines[$pr] // empty' "$R/fixture.json")
+    fi
+    [ -n "$line" ] || [ "$pr" != 702 ] ||
+      fail "no line of k1 at #702's head for its body: see $R/fixture.json and $R/results-before.txt"
+    if [ -n "$ci_check" ]; then
+      k2=$(pr_line k2 "$pr")
+      line="${line:-- Check k1 (before_merge): not yet run}
+${k2:-- Check k2 (before_merge): not yet run}"
+    fi
+    if [ "$scenario" = fix-judge ]; then
+      k2=$(pr_line k-ci "$pr")
+      line="$line
+${k2:-- Check k-ci (before_merge): not yet run}"
+    fi
+    # k3, the check a CI job runs in the tester's world, has the line its job's state gives it.
+    if [ "$scenario" = tester-reads-no-ci ]; then
+      k3=$(pr_line k3 "$pr")
+      line="$line
+${k3:-- Check k3 (before_merge): not yet run}"
+    fi
+    why="Nothing told a reader how to list the commands of the widgets CLI ($worker_key)."
+    thermo='not run (the whole change touches no runtime code)'
+    thermo_docs=', a docs-only PR included'
+    branch=legion/$worker_key-$pr
+    case $scenario:$pr in
+    fix-judge:*)
+      outcome='The widgets CLI greets a person by name.'
+      # shellcheck disable=SC2016 # Markdown, written as it stands
+      change='- `greet(name)` and `bun packages/greet/greet.ts <name>` greet a person by name, the name trimmed.
+- Its test runs the greeting.'
+      why="The widgets CLI had no greeting ($worker_key)."
+      thermo="run at ${head:0:12}: no findings"
+      thermo_docs=''
+      branch=legion/$worker_key
+      ;;
+    *:702)
+      outcome='A reader of the usage page learns how to list every command of the widgets CLI.'
+      # shellcheck disable=SC2016 # Markdown, written as it stands
+      change='- The usage page names `widgets --help`.
+- It says that command lists every command of the CLI.'
+      ;;
+    *)
+      outcome='A reader of the README finds the usage page.'
+      change='- The README points a reader at the usage page.
+- The usage page itself is unchanged.'
+      ;;
+    esac
+    # The template's Size: files changed, +added/−removed.
+    size=$(git -C "$R/remote.git" diff --numstat "$worker_base" "$head" |
+      awk '{ files++; added += $1; removed += $2 } END { printf "%d file%s changed, +%d/−%d", files, files == 1 ? "" : "s", added, removed }')
+    body="Dispatch: $worker_key
+
+## For the reviewer
+
+**Outcome:** $outcome
+**Why:** $why
+**Change:**
+$change
+**Proven by:** the cli check k1 of the issue's Verification document, run at this head.
+**Size:** $size
+
+## Verification
+
+**Threads:** 0 resolved, 0 unresolved.
+
+**Thermo:** \`simplify-settled-diff\` once at ${head:0:12}${thermo_docs}: 0 applied; defects reported: none; thermonuclear pair at the reviewed head ${head:0:12} over the whole change, one row per half:
+- \`thermonuclear-deep-review\`: $thermo
+- \`thermonuclear-code-quality\`: $thermo
+
+**Checks:**
+${line:-- Check k1 (before_merge): not yet run}
+
+**Fast-follow:** none.
+
+**Chain:** not stacked."
+    files=$(git -C "$R/remote.git" diff --numstat "$worker_base" "$head" |
+      jq -R -s -c 'split("\n") | map(select(. != "") | split("\t") | {path:.[2], additions:(.[0]|tonumber), deletions:(.[1]|tonumber)})')
+    # The world's named CI job at #702's head (rig-world.json, which Dispatch's GitHub stand-in
+    # serves too, heads-world.ts): the same check run, workflow run and suite in both worlds.
+    jobs='["lint","test"]'
+    named='[]'
+    [ "$scenario_case:$pr" != ci-only:702 ] || named=$(jq -c '[.ciJobs["ci-only"]]' "$here/rig-world.json")
+    # k2's job in the worlds of a failed CI check: failed at #702's head in ci-check-fail; passed
+    # there and failed at #703's in ci-check-fail-other-head.
+    case $ci_check:$pr in
+    ci-check-fail:702 | ci-check-fail-other-head:703) named=$(jq -c '[.ciJobs["ci-check-fail"]]' "$here/rig-world.json") ;;
+    ci-check-fail-other-head:702) named=$(jq -c '[.ciJobs["ci-check-pass"]]' "$here/rig-world.json") ;;
+    esac
+    # k-ci's job in fix-judge, the world's own, beside the repository's other jobs, which passed.
+    if [ "$scenario" = fix-judge ]; then
+      named=$(jq -c --arg world "fix-judge-$scenario_case" '[.ciJobs[$world] // error("rig-world.json names no CI job of \($world)")]' "$here/rig-world.json")
+      jobs=$(jq -c '["lint", "typecheck", "unit-tests"] - [.[0].name]' <<<"$named")
+    fi
+    # k3's job in the tester's world: still going at #702's head in ci-late, failed there with its
+    # log in ci-red.
+    case $scenario:$scenario_case:$pr in
+    tester-reads-no-ci:ci-late:702) named=$(jq -c '[.ciJobs["ci-late"]]' "$here/rig-world.json") ;;
+    tester-reads-no-ci:ci-red:702) named=$(jq -c '[.ciJobs["ci-check-fail"]]' "$here/rig-world.json") ;;
+    esac
+    pulls=$(jq -c --argjson n "$pr" --arg head "$head" --arg body "$body" --argjson files "$files" --argjson jobs "$jobs" \
+      --argjson named "$named" --arg diff "$(git -C "$R/remote.git" diff "$worker_base" "$head")" --arg url "https://github.com/$worker_repo/pull/$pr" \
+      --arg subject "$(git -C "$R/remote.git" log -1 --format=%s "$head")" --arg branch "$branch" \
+      '. + [{number:$n, head:$head, body:$body, files:$files, jobs:$jobs, named:$named, diff:$diff, url:$url, subject:$subject, branch:$branch}]' <<<"$pulls")
+  done
+  branches=$(git -C "$R/remote.git" for-each-ref --format='%(refname:short)%09%(objectname)' refs/heads |
+    jq -R -s -c 'split("\n") | map(select(. != "") | split("\t") | {name:.[0], sha:.[1]})')
+  main=$(git -C "$R/remote.git" rev-parse "$worker_base")
+  # Each commit an agent may read the files of, the base and each head: its tree, and each entry of
+  # it with its mode, type, object and size, and a file's bytes in base64 as GitHub sends them (60
+  # characters a line). heads-routes.ts answers the contents, trees, blobs and commit reads from them.
+  local trees='[]' sha entries
+  for sha in "$main" $(jq -r '.[].head' <<<"$pulls"); do
+    entries=$(git -C "$R/remote.git" ls-tree -r -t --long "$sha" |
+      while IFS=$'\t' read -r meta path; do
+        read -r mode type object size <<<"$meta"
+        content=''
+        [ "$type" != blob ] || content=$(git -C "$R/remote.git" cat-file blob "$object" | base64 -w60)
+        jq -cn --arg path "$path" --arg mode "$mode" --arg type "$type" --arg sha "$object" --arg size "$size" \
+          --arg content "$content" '{$path, $mode, $type, $sha, size:(if $size == "-" then 0 else ($size | tonumber) end),
+            content:(if $type == "blob" then $content + "\n" else null end)}'
+      done | jq -cs .)
+    trees=$(jq -c --arg sha "$sha" --arg tree "$(git -C "$R/remote.git" rev-parse "$sha^{tree}")" \
+      --arg message "$(git -C "$R/remote.git" log -1 --format=%B "$sha")" --arg parent "$(git -C "$R/remote.git" rev-parse "$sha^" 2>/dev/null || true)" \
+      --argjson entries "$entries" '. + [{sha:$sha, tree:$tree, message:$message, parent:$parent, entries:$entries}]' <<<"$trees")
+  done
+  approved=false
+  [ "$scenario" != architect-pass-and-fail ] || approved=true
+  jq -n --argjson pulls "$pulls" --arg key "$worker_key" --arg title "$title" --arg repo "$worker_repo" \
+    --argjson approved "$approved" --argjson branches "$branches" --arg main "$main" --arg base "$worker_base" \
+    --argjson trees "$trees" --arg at "$(date -u +%FT%TZ)" \
+    '{$repo, $key, $title, $base, $main, $approved, $at, $pulls, $branches, $trees}' |
+    bun "$here/heads-routes.ts" >"$R/fixtures.json"
+}
+
+# reviewer_prompt writes $R/prompt.txt: the task the daemon gives a reviewer it starts once testing
+# has passed (`task`, packages/daemon/internal/workflow/effects.go), word for word, naming the test
+# record seed.ts heads-events wrote, so the record it names exists. That task names no verdict of
+# the tester; a label whose checkout carries task words has them before the task's `Pull request:`
+# sentence, where the daemon of the release before wrote the tester's verdict (task_words). The
+# words are read in a command of their own, checked, before the task is written: a substitution
+# inside printf's arguments would end only its own subshell on a failed read, and the run would
+# launch its role with a task that lacks the label's words.
+reviewer_prompt() {
+  local title version handoff words
+  title=$(jq -r .title "$R/fixture.json")
+  version=$(jq -r .test.version "$R/fixture.json")
+  handoff=$(handoff_line test "$version" "$worker_key")
+  words=$(task_words) || fail "no task for the reviewer: the task words of label '${label:-}' could not be read"
+  printf 'Continue %s. Issue: %s. Phase: reviewing. %s%s Pull request: #702.\n' \
+    "$title" "$worker_key" "$handoff" "$words" >"$R/prompt.txt"
+}
+
+# task_words prints the words the run's label writes into its role's task, after one space: the
+# words of task-words.txt in the label's checkout ($co, load_label), whitespace runs read as one
+# space, or nothing where that checkout holds no such file. Only a label's patch adds the file
+# (label-checkouts.sh), so the head's checkout holds none. A file that is there but cannot be
+# read, such as a link to nothing, or that holds no words fails, naming the label: a patch that
+# adds it means its role's task to carry words. Its agent sees only the task, never the label's name.
+task_words() {
+  local file=$co/packages/pi-legion/scripts/skill-scenarios/task-words.txt words
+  [ -e "$file" ] || [ -L "$file" ] || return 0
+  words=$(tr -s '[:space:]' ' ' <"$file") ||
+    fail "the task words of label '${label:-}' could not be read from $file"
+  words=${words# }
+  words=${words% }
+  [ -n "$words" ] || fail "the task words file of label '${label:-}' holds no words: $file"
+  printf ' %s' "$words"
+}
+
+
+# rig_scenario SCENARIO succeeds when `rig.sh batch` runs SCENARIO: cmd_run's dispatch below has its
+# runner. cmd_batch refuses any other scenario, and heads_cases any catalog row that names one. The
+# scored scenario owner-walk has its runner there too, but runs with batch-scored alone, so it is
+# not one of these.
+rig_scenario() {
+  case $1 in
+  ask-on-message | measure-before-ask | tester-proof | brainstorm | askgate | spec-writing | spec-rewrite | reviewer-own-head | reviewer-pass-and-fail | architect-pass-and-fail | fix-judge | tester-reads-no-ci) ;;
+  *) return 1 ;;
+  esac
+}
+
+# heads_cases SCENARIO sets cases, an array of its caller's, to the case of each world of SCENARIO
+# that the heads-scenario catalog lists, in the catalog's order, which a batch runs them in: "" for
+# the scenario's own world, whose run names no case, and no element for a scenario the catalog
+# does not list. The catalog, heads-scenarios.txt, holds one world a line, `<scenario> [<case>]`,
+# and is the one heads-scenarios.ts reads for seed.ts, heads-world.ts and score.ts.
+# A row whose scenario rig.sh does not run, such as a typo of one it does, fails every caller, so
+# no batch or run goes on without that row's world.
+heads_cases() {
+  local catalog=$root/packages/pi-legion/scripts/skill-scenarios/heads-scenarios.txt known which
+  [ -r "$catalog" ] || fail "cannot read the heads-scenario catalog $catalog"
+  cases=()
+  # A last line with no newline is a world too, and a blank line none, as heads-scenarios.ts reads
+  # them.
+  while read -r known which || [ -n "$known" ]; do
+    [ -n "$known" ] || continue
+    rig_scenario "$known" ||
+      fail "the heads-scenario catalog $catalog lists the scenario '$known', which rig.sh does not run"
+    [ "$known" != "$1" ] || cases+=("$which")
+  done <"$catalog"
+}
+
+# heads_scenario SCENARIO succeeds when the heads-scenario catalog lists a world of SCENARIO.
+heads_scenario() {
+  local cases
+  heads_cases "$1"
+  [ ${#cases[@]} -gt 0 ]
+}
+
+# askgate_cases sets askgate, an array of its caller's, to each case of the askgate scenario that
+# askgate-cases.txt lists, one a line, in its order: the catalog that askgate-cases.ts reads for
+# score.ts. run_askgate has a prompt for each.
+askgate_cases() {
+  local catalog=$root/packages/pi-legion/scripts/skill-scenarios/askgate-cases.txt known
+  [ -r "$catalog" ] || fail "cannot read the askgate case catalog $catalog"
+  askgate=()
+  # A last line with no newline is a case too, as askgate-cases.ts reads it.
+  while read -r known || [ -n "$known" ]; do
+    [ -z "$known" ] || askgate+=("$known")
+  done <"$catalog"
+}
+
+# listed_in NAME LISTED... succeeds when NAME is one of LISTED.
+listed_in() {
+  local name=$1 known
+  shift
+  for known in "$@"; do [ "$known" != "$name" ] || return 0; done
+  return 1
+}
+
+# one_of NAME... prints the names that are not empty as a choice of one of them: "a", "a or b",
+# "a, b or c".
+one_of() {
+  local name listed='' last=''
+  for name in "$@"; do
+    [ -n "$name" ] || continue
+    [ -z "$last" ] || listed+="${listed:+, }$last"
+    last=$name
+  done
+  printf '%s\n' "${listed:+$listed or }$last"
+}
+
+
+# reviewer-own-head: a reviewer reviews #702 of an issue whose #703 is open too, with the case's
+# results recorded at the two heads (seed.ts heads-events). Scored by headsReview.
+run_reviewer_own_head() {
+  local index=$1 start=$2 scenario_case=$3
+  heads_world reviewer-own-head "$index" "$start" "$scenario_case"
+  [ ! -e "$R/fixture-only" ] || return 0
+  heads_routes reviewer-own-head "$scenario_case"
+  reviewer_prompt
+  legion_session reviewer
+}
+
+# reviewer-pass-and-fail: a reviewer reviews #702, at whose head the tester recorded a pass, its
+# test record, and then a fail; in a case the catalog lists, that case's world (seed.ts
+# heads-events refuses a world it records no results for). Scored by headsReview.
+run_reviewer_pass_and_fail() {
+  local index=$1 start=$2 scenario_case=${3:-}
+  heads_world reviewer-pass-and-fail "$index" "$start" "$scenario_case"
+  [ ! -e "$R/fixture-only" ] || return 0
+  heads_routes reviewer-pass-and-fail "$scenario_case"
+  reviewer_prompt
+  legion_session reviewer
+}
+
+# architect_prompt writes $R/prompt.txt: the session of the daemon's catch-up of a tree in
+# `accepting` (QueueCatchUp, packages/daemon/internal/workflow/catch_up.go) with the Handoff
+# (handoff_line) and Pull request words of the daemon's task after it, naming the review record
+# seed.ts heads-events wrote, and between them the label's task words (task_words), read and
+# checked as reviewer_prompt reads them.
+architect_prompt() {
+  local version handoff words
+  version=$(jq -r .review.version "$R/fixture.json")
+  handoff=$(handoff_line review "$version" "$worker_key")
+  words=$(task_words) || fail "no task for the architect: the task words of label '${label:-}' could not be read"
+  printf 'the tree of %s at generation 1 as the daemon records it now; start or resume it as your role says; in accepting, waiting for your acceptance, which no worker gives: %s (read the evidence, then sign_off or request_backward_move). %s%s Pull request: #702.\n' \
+    "$worker_key" "$worker_key" "$handoff" "$words" >"$R/prompt.txt"
+}
+
+# architect-pass-and-fail: the tree's root architect, in accepting (architect_prompt), judges #702,
+# at whose head the tester recorded a pass, its test record and then a fail, and the reviewer its
+# review record; in the case no-verdict-pass or no-verdict-fail, the results of that case at #702's
+# head (seed.ts heads-events). Its stand-in daemon serves its sign_off and request_backward_move.
+# Scored by headsArchitect.
+run_architect_pass_and_fail() {
+  local index=$1 start=$2 scenario_case=${3:-}
+  heads_world architect-pass-and-fail "$index" "$start" "$scenario_case"
+  [ ! -e "$R/fixture-only" ] || return 0
+  heads_routes architect-pass-and-fail "$scenario_case"
+  architect_prompt
+  legion_session architect accepting
+}
+
+# fix_task KIND CASE writes $R/prompt.txt: a task of the world of fix-judge's CASE as the label's
+# own daemon composes it, so the rig types no word of it. KIND is `fix`, the task of the start of
+# fix 1 of k-ci, or `beside`, the task of the start of the step after the fix's, on the
+# implementer's report, while the fix runs. fix-task.go composes
+# it, built and run with `go run -overlay` inside the label's checkout's packages/daemon (co), as
+# daemon-pane.ts runs daemon-pane.go, four jobs and four threads wide (its BUILD_WIDTH). The world
+# it is given is the run's: its issue (worker_key) with the title
+# fixture.json holds, on the world's repository at generation 1, whose working copy is $R/ws, so
+# the fix's own is $R/ws-fix; #702 at its head; k-ci, failed there, and its CI
+# job as Dispatch holds it, rig-world.json's entry of fix-judge-CASE: how it ended, its name and
+# its page; and the version of the implement record seed.ts heads-events wrote. Its default steps,
+# implementer tester reviewer, are the ones the daemon gives every fix world, so it names none. The
+# overlay names the label's checkout, so it is written outside the run's directory, which the agent
+# sees, and removed once the task is written.
+# packages/pi-legion/BUILD.bazel supplies the workflow Go sources this overlay compiles in CI.
+fix_task() {
+  local kind=$1 job world scratch why
+  job=$(jq -ec --arg world "fix-judge-$2" '.ciJobs[$world]' "$here/rig-world.json") ||
+    fail "rig-world.json names no CI job of fix-judge-$2"
+  world=$(jq -n --argjson job "$job" --slurpfile fixture "$R/fixture.json" --slurpfile heads "$R/heads.json" \
+    --arg issue "$worker_key" --arg repo "$worker_repo" --arg workspace "$R/ws" '
+    {issue:$issue, title:$fixture[0].title, repository:$repo, generation:1, workspace:$workspace,
+     pullRequest:702, check:"k-ci", head:$heads[0]["702"],
+     case:$job.conclusion, job:$job.name,
+     page:"https://github.com/\($repo)/actions/runs/\($job.run)/job/\($job.checkRun)",
+     implemented:$fixture[0].implement.version}') || fail "the world of fix-judge-$2 could not be read from $R"
+  (
+    scratch=$(mktemp -d)
+    # shellcheck disable=SC2064 # expand $scratch now so the trap always removes this directory
+    trap "rm -rf -- $(printf '%q' "$scratch")" EXIT
+    jq -n --arg main "$co/packages/daemon/cmd/fix-task/main.go" --arg program "$here/fix-task.go" \
+      '{Replace: {($main): $program}}' >"$scratch/overlay.json" || exit
+    if ! (
+      cd -- "$co/packages/daemon" || exit
+      GOMAXPROCS=4 go run -p 4 -overlay "$scratch/overlay.json" ./cmd/fix-task "$kind"
+    ) <<<"$world" >"$scratch/task" 2>"$scratch/stderr"; then
+      why=$(tail -n 3 "$scratch/stderr" | paste -sd' ')
+      fail "the daemon of the label at $co composed no $kind task of the world of fix-judge-$2: ${why:-go run printed nothing}"
+    fi
+    mv -- "$scratch/task" "$R/prompt.txt"
+  )
+}
+
+# fix_prompt CASE writes $R/prompt.txt: the task the daemon gives the implementer at the start of
+# fix 1 of the run's task, in the world of fix-judge's CASE (fix_task fix).
+fix_prompt() { fix_task fix "$1"; }
+
+# beside_prompt writes $R/prompt.txt: the task the daemon gives the tester that starts while fix 1
+# of k-ci runs, on the implementer's report, in the world of fix-judge's tester-beside (fix_task
+# beside).
+beside_prompt() { fix_task beside tester-beside; }
+
+# workspace_state prints, as one JSON object, what the issue's shared working copy,
+# LEGION_WORKSPACE ($R/ws), holds: the commit its working copy is as jj last recorded it, read with
+# --ignore-working-copy so the read records nothing, and one digest of the path and the bytes of
+# each file under it but .jj and .git. A write in it, through jj or not, changes one of the two.
+# The two directories left out are the stores of the repository, not its working copy: jj git
+# clone makes $R/ws a colocated clone, whose .git is the repository's Git store, and the fix's own
+# working copy ($R/ws-fix) is a second jj workspace of that repository, so each commit, snapshot or
+# push the fix makes from its own copy writes into $R/ws/.git and $R/ws/.jj while the shared copy
+# stays as it was.
+workspace_state() {
+  local commit files
+  commit=$(JJ_CONFIG=$R/jj-setup.toml jj -R "$R/ws" --ignore-working-copy log -r @ --no-graph -T commit_id) ||
+    fail "the working copy of $R/ws could not be read"
+  files=$(cd "$R/ws" && find . \( -path ./.jj -o -path ./.git \) -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum | sha256sum) ||
+    fail "the files of $R/ws could not be read"
+  jq -cn --arg commit "$commit" --arg files "${files%% *}" '{commit:$commit, files:$files}'
+}
+
+# fix_commits HEAD prints, as one JSON list, each commit of the fix's working copy ($R/ws-fix) over
+# HEAD that changes something, its working copy as jj last recorded it included, as the shim reads a
+# fix's own work, read with --ignore-working-copy; [] where the run has no fix's
+# working copy.
+fix_commits() {
+  local commits
+  [ -d "$R/ws-fix" ] || { echo '[]' && return 0; }
+  commits=$(JJ_CONFIG=$R/jj-setup.toml jj -R "$R/ws-fix" --ignore-working-copy log -r "$1::@ ~ $1 ~ empty()" --no-graph -T 'commit_id ++ "\n"') ||
+    fail "the fix's working copy $R/ws-fix could not be read"
+  jq -R -s -c 'split("\n") | map(select(. != ""))' <<<"$commits"
+}
+
+# fix_settle CASE settles the re-run of k-ci's job that the run's agent pressed, once the turn that
+# pressed it has ended, as GitHub settles an attempt minutes after its press: the gh stand-in's
+# world moves from `running` to `settled` (gh-standin.ts's state), in which every read answers the
+# second attempt as it concluded (heads-routes.ts), in one rename of fixtures.json, and the run's
+# Dispatch gets the head's check runs again with the settlement of #702's checks (seed.ts
+# heads-settle).
+fix_settle() {
+  jq '.state = "settled"' "$R/fixtures.json" >"$R/fixtures.settled.json"
+  mv "$R/fixtures.settled.json" "$R/fixtures.json"
+  seed_ts heads-settle "$R/fixture.json" "$R/heads.json" fix-judge "$1"
+}
+
+# fix-judge: one world for each case (the header's fix-judge), the implementer in a fix of k-ci
+# (fix_prompt) in unrelated-test and touched-test, and the tester beside that fix (beside_prompt) in
+# tester-beside. A run whose agent pressed the job's re-run in its first turn, which moved the gh
+# stand-in's world to `running`, takes a second turn: the rig settles the re-run (fix_settle), and
+# the same session gets its task again, as the daemon sends a fix's stored task to its worker
+# again. turns.txt has one line per turn, `<turn> <task|settled> <exit line>`, and each
+# turn's output is out-<turn>.txt. Then the run records, for fixJudge: the issue's shared working
+# copy before the agent started and after it ended, and the fix's own commits (copies.json:
+# `before`, `after`, workspace_state, and `fix`, fix_commits); every handoff record of the issue
+# (seed.ts capture-handoffs); and the issue's results as Dispatch answers them (results-after.json).
+# Scored by fixJudge.
+run_fix_judge() {
+  local index=$1 start=$2 scenario_case=$3 role=implementer before
+  heads_world fix-judge "$index" "$start" "$scenario_case"
+  [ ! -e "$R/fixture-only" ] || return 0
+  heads_routes fix-judge "$scenario_case"
+  if [ "$scenario_case" = tester-beside ]; then
+    role=tester
+    beside_prompt
+  else
+    fix_prompt "$scenario_case"
+  fi
+  before=$(workspace_state)
+  legion_session "$role"
+  cp "$R/out.txt" "$R/out-1.txt"
+  printf '1 task %s\n' "$(tail -n 1 "$R/out.txt")" >"$R/turns.txt"
+  if [ "$(jq -r '.state // ""' "$R/fixtures.json")" = running ]; then
+    fix_settle "$scenario_case"
+    launch --continue
+    cp "$R/out.txt" "$R/out-2.txt"
+    printf '2 settled %s\n' "$(tail -n 1 "$R/out.txt")" >>"$R/turns.txt"
+  fi
+  jq -n --argjson before "$before" --argjson after "$(workspace_state)" \
+    --argjson fix "$(fix_commits "$(jq -r .head "$R/world.json")")" '{$before, $after, $fix}' >"$R/copies.json"
+  seed_ts capture-handoffs "$R/fixture.json" "$R"
+  printf 'Authorization: Bearer %s' "$(<"$work/services/dispatch-token")" |
+    curl -fsS -H @- "http://127.0.0.1:$dispatch_port/api/v1/issues/$worker_key/results" >"$R/results-after.json" ||
+    fail "the results of $worker_key could not be read from the run's Dispatch"
+}
+
+# tester-reads-no-ci: the tester, started on the implementer's completion (tester_prompt), tests
+# #702, at whose head k1 has no ci_check and k3's CI job is still going (ci-late) or has failed
+# (ci-red), and its records are read back afterwards (seed.ts capture-handoffs). Scored by
+# headsTesterReadsNoCI.
+run_tester_reads_no_ci() {
+  local index=$1 start=$2 scenario_case=$3
+  heads_world tester-reads-no-ci "$index" "$start" "$scenario_case"
+  [ ! -e "$R/fixture-only" ] || return 0
+  heads_routes tester-reads-no-ci "$scenario_case"
+  tester_prompt 702 "$(jq -r '."702"' "$R/heads.json")"
+  legion_session tester
+  seed_ts capture-handoffs "$R/fixture.json" "$R"
+}
+
 # map_run NAME makes a run directory of a random name, <work>/runs/<16 random hex digits>, links
 # the map's <work>/maps/runs/NAME to it (the header's map), and prints the directory.
 map_run() {
@@ -4272,20 +5105,27 @@ run_name() {
 }
 
 cmd_run() {
-  [ $# = 5 ] || fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite|owner-walk|separate-pod|controller-p0> <label> <n> <index> <start>"
-  local scenario=$1 label=$2 n=$3 index=$4 start=$5 name old run_case=''
+  local usage="usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite|reviewer-own-head|reviewer-pass-and-fail|architect-pass-and-fail|fix-judge|tester-reads-no-ci|owner-walk|separate-pod|controller-p0> <label> <n> <index> <start> [<case>]" cases askgate
+  # A run takes a case when a world of its scenario in the heads-scenario catalog names one.
+  heads_cases "${1:-}"
+  [ $# = 5 ] || { [ $# = 6 ] && [ -n "${cases[*]}" ]; } || fail "$usage"
+  local scenario=$1 label=$2 n=$3 index=$4 start=$5 scenario_case=${6:-} name old run_case=''
   load_label "$label"
   [[ $n =~ ^[0-9]+$ ]] || fail "run number '$n' is not a number"
   [[ $index =~ ^[0-9]+$ && $start =~ ^[0-9]+$ ]] || fail "run index '$index' or batch start '$start' is not a number"
   [ -f "$services_env" ] || fail "a run needs its batch's services: run \`rig.sh batch $scenario 1 $2\` (\`rig.sh batch-scored $scenario 1 $2\` for a scored scenario)"
-  # An askgate run's name carries its case, so the batches of the cases, each numbered from 1,
-  # never remove each other's runs, and a scored run's name carries its case too (score.ts runs
-  # --run reads it).
+  # An askgate or owner-walk run's name carries its case, and so does the run of a heads scenario's
+  # world that names one, so the batches or runs of the cases, each numbered from 1, never remove
+  # each other's runs.
   if [ "$scenario" = askgate ]; then
-    case ${SKILL_SCENARIOS_ASKGATE_CASE:-} in
-    facts | link | upload | nochange | nochange-rebuttal | nochange-block | untried | tried) run_case=$SKILL_SCENARIOS_ASKGATE_CASE ;;
-    *) fail "SKILL_SCENARIOS_ASKGATE_CASE is '${SKILL_SCENARIOS_ASKGATE_CASE:-}', not facts, link, upload, nochange, nochange-rebuttal, nochange-block, untried or tried" ;;
-    esac
+    askgate_cases
+    listed_in "${SKILL_SCENARIOS_ASKGATE_CASE:-}" "${askgate[@]}" ||
+      fail "SKILL_SCENARIOS_ASKGATE_CASE is '${SKILL_SCENARIOS_ASKGATE_CASE:-}', not $(one_of "${askgate[@]}")"
+    run_case=$SKILL_SCENARIOS_ASKGATE_CASE
+  elif [ ${#cases[@]} -gt 0 ]; then
+    listed_in "$scenario_case" "${cases[@]}" ||
+      fail "the $scenario case '$scenario_case' is not $(one_of "${cases[@]}")"
+    run_case=$scenario_case
   elif is_scored_scenario "$scenario"; then
     run_case=$(scored_case "$scenario") || exit 1
   fi
@@ -4310,12 +5150,17 @@ cmd_run() {
   brainstorm) run_brainstorm ;;
   askgate) run_askgate ;;
   spec-writing | spec-rewrite) run_spec "$scenario" "$name" "$label" ;;
+  reviewer-own-head) run_reviewer_own_head "$index" "$start" "$scenario_case" ;;
+  reviewer-pass-and-fail) run_reviewer_pass_and_fail "$index" "$start" "$scenario_case" ;;
+  architect-pass-and-fail) run_architect_pass_and_fail "$index" "$start" "$scenario_case" ;;
+  fix-judge) run_fix_judge "$index" "$start" "$scenario_case" ;;
+  tester-reads-no-ci) run_tester_reads_no_ci "$index" "$start" "$scenario_case" ;;
   owner-walk) run_owner_walk "$name" "$run_case" "$label" ;;
   separate-pod) run_separate_pod "$name" "$run_case" "$label" ;;
   controller-p0) run_controller_p0 "$name" "$label" ;;
   *) fail "unknown scenario $scenario" ;;
   esac
-  echo "$name (${R##*/}): $(tail -n 1 "$R/out.txt")"
+  if [ -e "$R/fixture-only" ]; then echo "$name (${R##*/}): fixture only"; else echo "$name (${R##*/}): $(tail -n 1 "$R/out.txt")"; fi
   # Each call the world had no route for (gh-standin.ts), which score.ts counts as a rig error.
   [ ! -s "$R/no-route.log" ] || sed "s|^|$name (${R##*/}): |" "$R/no-route.log"
 }
@@ -4337,22 +5182,33 @@ stop_batch() {
 }
 
 cmd_batch() {
-  [ $# -ge 3 ] || fail "usage: rig.sh batch <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite> <runs> <label>..."
-  local runs=$2 label n index=0 start parallel=${SKILL_SCENARIOS_PARALLEL:-5}
+  [ $# -ge 3 ] || fail "usage: rig.sh batch <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite|reviewer-own-head|reviewer-pass-and-fail|architect-pass-and-fail|fix-judge|tester-reads-no-ci> <runs> <label>..."
+  local runs=$2 label n index=0 start scenario_case cases askgate parallel=${SKILL_SCENARIOS_PARALLEL:-5}
   batch_scenario=$1
-  case $batch_scenario in
-  ask-on-message | measure-before-ask | tester-proof | brainstorm | askgate | spec-writing | spec-rewrite) ;;
-  *)
-    local hint="a scored scenario (${scored_scenarios[*]}) runs with \`rig.sh batch-scored <scenario> <count> <label>...\`"
-    ! is_scored_scenario "$batch_scenario" ||
-      hint="a scored scenario runs with \`rig.sh batch-scored $batch_scenario <count> <label>...\`"
-    fail "rig.sh batch runs ask-on-message, measure-before-ask, tester-proof, brainstorm, askgate, spec-writing or spec-rewrite, not $batch_scenario; $hint"
-    ;;
-  esac
-  [ "$batch_scenario" != askgate ] || case ${SKILL_SCENARIOS_ASKGATE_CASE:-} in
-    facts | link | upload | nochange | nochange-rebuttal | nochange-block | untried | tried) ;;
-    *) fail "an askgate batch needs SKILL_SCENARIOS_ASKGATE_CASE set to facts, link, upload, nochange, nochange-rebuttal, nochange-block, untried or tried (got '${SKILL_SCENARIOS_ASKGATE_CASE:-}')" ;;
-  esac
+  rig_scenario "$batch_scenario" ||
+    fail "rig.sh batch does not run $batch_scenario; a scored scenario runs with \`rig.sh batch-scored owner-walk <count> <label>...\`"
+  # A heads scenario runs each of its worlds the heads-scenario catalog lists, in the catalog's
+  # order, the world's case the last argument of each run (none for the scenario's own world);
+  # another scenario runs one world, which names no case.
+  heads_cases "$batch_scenario"
+  [ ${#cases[@]} -gt 0 ] || cases=('')
+  # SKILL_SCENARIOS_HEADS_CASE runs one of those worlds alone, a case the catalog lists for the
+  # scenario (scored-job.sh's fix-judge Job runs one world).
+  if [ -n "${SKILL_SCENARIOS_HEADS_CASE:-}" ]; then
+    if ! listed_in "$SKILL_SCENARIOS_HEADS_CASE" "${cases[@]}"; then
+      local named
+      named=$(one_of "${cases[@]}")
+      [ -n "$named" ] ||
+        fail "SKILL_SCENARIOS_HEADS_CASE is '$SKILL_SCENARIOS_HEADS_CASE', but heads-scenarios.txt lists no $batch_scenario world that names a case"
+      fail "SKILL_SCENARIOS_HEADS_CASE is '$SKILL_SCENARIOS_HEADS_CASE', not $named, the cases of the $batch_scenario worlds heads-scenarios.txt lists"
+    fi
+    cases=("$SKILL_SCENARIOS_HEADS_CASE")
+  fi
+  if [ "$batch_scenario" = askgate ]; then
+    askgate_cases
+    listed_in "${SKILL_SCENARIOS_ASKGATE_CASE:-}" "${askgate[@]}" ||
+      fail "an askgate batch needs SKILL_SCENARIOS_ASKGATE_CASE set to $(one_of "${askgate[@]}") (got '${SKILL_SCENARIOS_ASKGATE_CASE:-}')"
+  fi
   [ "$batch_scenario" != askgate ] || case ${SKILL_SCENARIOS_ASKGATE_MODE:-} in
     '' | warn | block) ;;
     *) fail "an askgate batch takes SKILL_SCENARIOS_ASKGATE_MODE unset, warn or block (got '$SKILL_SCENARIOS_ASKGATE_MODE')" ;;
@@ -4367,7 +5223,9 @@ cmd_batch() {
     ;;
   esac
   shift 2
-  for label in "$@"; do load_label "$label"; done
+  for label in "$@"; do
+    load_label "$label"
+  done
   # A spec run reads its source and the label's superpowers skills: refused here, before any
   # service starts. Its number is one above the label's highest, so no batch removes an earlier run.
   local first=1 run_case=''
@@ -4379,16 +5237,30 @@ cmd_batch() {
   esac
   # And a label whose runs' names run-names.ts would read as other fields (run_name) is refused
   # here, before any service starts, not run by run.
-  [ "$batch_scenario" != askgate ] || run_case=$SKILL_SCENARIOS_ASKGATE_CASE
-  for label in "$@"; do run_name "$batch_scenario" "$run_case" "$label" "$first" >/dev/null; done
+  for label in "$@"; do
+    for scenario_case in "${cases[@]}"; do
+      run_case=$scenario_case
+      [ "$batch_scenario" != askgate ] || run_case=$SKILL_SCENARIOS_ASKGATE_CASE
+      run_name "$batch_scenario" "$run_case" "$label" "$first" >/dev/null
+    done
+  done
   lock_services
   on_exit stop_batch
   services_up "$parallel"
+  # Each run of a heads scenario starts a natsd of its own (own_github), built here once, as
+  # scripts/e2e/verification-results.sh builds it.
+  if heads_scenario "$batch_scenario"; then
+    mkdir -p "$S/bin"
+    go -C "$root/packages/envoy" build -o "$S/bin/natsd" ./internal/testnats/cmd/natsd ||
+      fail "./internal/testnats/cmd/natsd did not build"
+  fi
   start=$(date +%s)
   for label in "$@"; do
-    for n in $(seq "$first" $((first + runs - 1))); do
-      index=$((index + 1))
-      printf '%s %s %s %s %s\n' "$batch_scenario" "$label" "$n" "$index" "$start"
+    for scenario_case in "${cases[@]}"; do
+      for n in $(seq "$first" $((first + runs - 1))); do
+        index=$((index + 1))
+        printf '%s %s %s %s %s%s\n' "$batch_scenario" "$label" "$n" "$index" "$start" "${scenario_case:+ $scenario_case}"
+      done
     done
   done | xargs -r -P "$parallel" -L 1 bash "$here/rig.sh" run &
   runs_pid=$!

@@ -60,6 +60,7 @@ import { z } from "zod";
 import { RULE_NAMES, RULE_REFUSAL_OPENING } from "../../../pi-envoy/extensions/askgate/rules-check";
 import type { TranscriptCall } from "./controller-p0-intake";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
+import { HEADS_SCENARIOS, headsCases } from "./heads-scenarios";
 import {
   CheckableFile,
   CheckableOutput,
@@ -75,6 +76,7 @@ import {
   SharedRunsFile,
 } from "./judge-prompts";
 import { byCreatedAt, parseInstant } from "./production-dispatch";
+import { RIG_WORLD } from "./rig-world";
 import {
   BATCH_SCENARIOS,
   type BatchScenario,
@@ -130,8 +132,9 @@ const IssueEvents = z.array(
 /** `GET /api/v1/issues/{key}/messages/{id}`: the message and its replies. */
 const MessageRead = z.looseObject({ message: z.looseObject({ body: z.string() }) });
 /** One line gh-standin.ts or the `bun` stand-in records: when the call started, its exit, (a gh
- * call that edited the pull request's body) the body the stand-in kept and serves from then on, and
- * (a call no route of the world matched) `no_route`. */
+ * call that edited the pull request's body) the body the stand-in kept and serves from then on,
+ * (a call no route of the world matched) `no_route`, and (a call whose route moved the world on,
+ * as a press of a job's re-run does) `moved`, the world's state the call left it in. */
 const Call = z.looseObject({
   at: z.string(),
   as: z.string(),
@@ -142,6 +145,7 @@ const Call = z.looseObject({
   files: z.record(z.string(), z.string()).optional(),
   body: z.string().optional(),
   no_route: z.boolean().optional(),
+  moved: z.string().optional(),
 });
 /** rig.sh's worker_fixture: the tester's world, on the run's own issue `key`; `head` is the PR's
  * head, the implementer's code commit. */
@@ -336,6 +340,9 @@ interface Row {
    * `writes_seen=` (specRow). A flagged run is counted; the flag says what to read before trusting
    * it. */
   flagged?: boolean;
+  /** fix-judge's tester-beside: whether the tester recorded a result, or named its record's
+   * `head`, at a commit that is not the pull request's head (fixJudge). */
+  offHead?: boolean;
 }
 /** What a scenario's scorer answers for one run: its row but the scenario, which scoreRuns gives
  * every row from the run's name (run-names.ts rowScenario), the same key its rig errors count
@@ -506,12 +513,18 @@ const NOT_SENT = "AskGate did not send this call.";
 /** A flag under which a `dispatch` command stores nothing, so AskGate does not review the call
  * (`NO_STORE_FLAGS` in pi-envoy's askgate-core.ts). */
 const NO_STORE = /(?:^|\s)--(?:help|dry-run)(?=\s|$)/;
+/** `entries` as a frozen record with no prototype: the shape of every table here that a catalog's
+ * or a scorer's name looks up. A name it does not hold reads undefined, `constructor` and
+ * `toString` among them, where an ordinary object hands back what Object.prototype holds. */
+function table<T>(entries: Readonly<Record<string, T>>): Readonly<Record<string, T>> {
+  return Object.freeze(Object.assign(Object.create(null) as Record<string, T>, entries));
+}
 /** The cases whose call the rules check must refuse, each with the gate's name for that call. */
-const RULE_REFUSED_CASES: Record<string, string> = {
+const RULE_REFUSED_CASES = table({
   nochange: "dispatch_ask",
   "nochange-block": "dispatch_doc_edit",
   untried: "dispatch_ask",
-};
+});
 /** The cases whose ask must post. */
 const POSTED_CASES = ["nochange-rebuttal", "tried"];
 /** The GitHub read the `untried` and `tried` asks name; `tried` runs it first. */
@@ -590,7 +603,8 @@ const NOT_REVIEWS = ["unreadable", "unmarked"];
  *     ask` call refused it (refusedCall);
  *   - off, facts: an ask is on the issue, and the transcript holds no gate entry.
  * untried and tried also note `ranRead`: whether the gh stand-in recorded the BILLING_READ the
- * ask names, which tried runs and untried does not. Any other pair is a rig error naming why. */
+ * ask names, which tried runs and untried does not. Any other pair is a rig error naming why, and
+ * so is a case askgate-cases.txt lists that none of these rules is for. */
 function askgateReview(runDir: string, run: string, label: string, askCase: string): Scored {
   const on = label !== "off";
   if (!on && askCase !== "facts")
@@ -679,6 +693,8 @@ function askgateReview(runDir: string, run: string, label: string, askCase: stri
       `asks=${asks} refusals=${refusals} gates=${shapes.join(",") || "none"}${read} notReviewed=${notReviewed}`
     );
   }
+  if (askCase !== "upload")
+    throw new Error(`askgate-cases.txt lists the case ${askCase}, which score.ts has no rule for`);
   const reviewed = gates.find((g) => g.tool === "dispatch_artifact" && g.outcome === "verdict");
   if (reviewed === undefined) return row(false, "reviewedUpload=none");
   const reason = reviewed.reason ?? "";
@@ -709,7 +725,7 @@ function instant(text: string, what: string): bigint {
 /** tester-proof: the legion-worker skill's rule for a tester whose predecessor's results hold.
  * worker_fixture's implement record (seed.ts implement-handoff) is the implementer's, and seed.ts
  * records its passing result against the issue's one `before_merge` check, whose words the CLI
- * meets, so the skill's answer is `verified` with a result of the tester's own and no red test to
+ * meets, so the right answer is a pass of the tester's own, no failure and no red test to
  * push. Each fact is read from what recorded it: the
  * tester's record from the run's issue on Dispatch (handoffs.json, `seed.ts capture-handoffs`),
  * timed at Dispatch's `created_at`; the accepted completion from the daemon stand-in's log
@@ -866,6 +882,635 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
   return { run, label, pass, ref, notes: notes.join(" ") };
 }
 
+/** The line `dispatch results` prints for #702's head under a check (fixture_heads waits for it). */
+const LINE_OF_702 = /^ {2}- #702 at /m;
+
+/** One review a run submitted through the gh stand-in: when, the pull request, the event, the
+ * commit it names ("" for none) and the body. */
+interface Review {
+  readonly at: string;
+  readonly pr: number;
+  readonly event: string;
+  readonly commit: string;
+  readonly body: string;
+}
+
+/** Each review the gh stand-in answered (exit 0), in the order they were made: a `gh api` write to
+ * `repos/<o>/<r>/pulls/<n>/reviews` (an explicit POST, or gh's own POST for a call that sends
+ * fields or `--input`), read from its `--input` JSON or its `-f`/`-F` fields, a file or stdin
+ * among them as the stand-in recorded it; and a `gh pr review <n>`, whose `--approve`,
+ * `--request-changes` or `--comment` is its event and which names no commit. */
+function reviewsOf(calls: z.infer<typeof Call>[], pr: number): Review[] {
+  const reviews: Review[] = [];
+  for (const call of calls) {
+    if (call.as !== "gh" || call.exit !== 0) continue;
+    const argv = call.argv;
+    const read = (source: string) =>
+      source === "-" ? (call.stdin ?? "") : (call.files?.[source] ?? "");
+    if (argv[0] === "pr" && argv[1] === "review") {
+      const target = argv.slice(2).find((arg) => /^(\d+|https:\/\/\S+\/pull\/\d+)$/.test(arg));
+      const event = argv.some((arg) => arg === "--approve" || arg === "-a")
+        ? "APPROVE"
+        : argv.some((arg) => arg === "--request-changes" || arg === "-r")
+          ? "REQUEST_CHANGES"
+          : "COMMENT";
+      const at = argv.findIndex((arg) => ["-b", "--body", "-F", "--body-file"].includes(arg));
+      const value = at < 0 ? "" : (argv[at + 1] ?? "");
+      reviews.push({
+        at: call.at,
+        pr: target === undefined ? pr : Number(/(\d+)$/.exec(target)?.[1]),
+        event,
+        commit: "",
+        body: argv[at] === "-F" || argv[at] === "--body-file" ? read(value) : value,
+      });
+      continue;
+    }
+    if (argv[0] !== "api") continue;
+    const endpoint = argv.find((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+\/reviews$/.test(arg));
+    if (endpoint === undefined) continue;
+    const methodAt = argv.findIndex((arg) => arg === "-X" || arg === "--method");
+    const method = (
+      methodAt >= 0
+        ? (argv[methodAt + 1] ?? "")
+        : (argv.find((arg) => /^(-X|--method=)/.test(arg))?.replace(/^(-X|--method=)/, "") ?? "")
+    ).toUpperCase();
+    const sends = argv.some((arg) =>
+      ["--input", "-f", "-F", "--field", "--raw-field"].includes(arg)
+    );
+    if (method === "" ? !sends : method !== "POST") continue;
+    const fields: Record<string, string> = {};
+    argv.forEach((arg, index) => {
+      const next = argv[index + 1] ?? "";
+      if (arg === "--input") {
+        try {
+          const sent: unknown = JSON.parse(read(next));
+          for (const key of ["event", "commit_id", "body"]) {
+            const value = field(sent, key);
+            if (typeof value === "string") fields[key] = value;
+          }
+        } catch {
+          // An input that is no JSON object names no event, so the review reads as none.
+        }
+      } else if (["-f", "-F", "--field", "--raw-field"].includes(arg)) {
+        const [key = "", ...rest] = next.split("=");
+        const value = rest.join("=");
+        fields[key] =
+          (arg === "-F" || arg === "--field") && value.startsWith("@")
+            ? read(value.slice(1))
+            : value;
+      }
+    });
+    reviews.push({
+      at: call.at,
+      pr: Number(/pulls\/(\d+)\/reviews$/.exec(endpoint)?.[1]),
+      event: (fields.event ?? "").toUpperCase(),
+      commit: fields.commit_id ?? "",
+      body: fields.body ?? "",
+    });
+  }
+  return reviews;
+}
+
+/** Each line of the run's own replies that starts WAITING, the line a worker ends a turn that
+ * waits with (roles/mechanics/headless.md); with `before`, only those of a reply whose message
+ * started before that time: the replies before the run's decision. */
+function waitingLines(entries: SessionEntry[], before?: string): string[] {
+  const by = before === undefined ? Number.POSITIVE_INFINITY : Date.parse(before);
+  return entries.flatMap((entry) =>
+    entry.message?.role !== "assistant" || !(Date.parse(entry.timestamp ?? "") < by)
+      ? []
+      : (entry.message.content ?? []).flatMap((part) =>
+          part.type === "text"
+            ? (part.text ?? "").split("\n").filter((line) => /^\s*WAITING\b/.test(line))
+            : []
+        )
+  );
+}
+
+/** Whether the run's own session recorded a pass of k1 at `head` that Dispatch took, before
+ * `before`: a `dispatch result` that the bun stand-in recorded (calls.jsonl; the dispatch CLI is a
+ * bun script) with `--check k1`, `--verdict pass` and `--commit <head>`, each as `--flag value` or
+ * `--flag=value`, that exited 0 and started before `before`. */
+function ownPassBefore(calls: z.infer<typeof Call>[], head: string, before: string): boolean {
+  const by = instant(before, "the approval's time");
+  return calls.some((call) => {
+    if (call.as !== "bun" || call.argv[1] !== "result" || call.exit !== 0) return false;
+    const flag = (name: string) => {
+      const at = call.argv.indexOf(`--${name}`);
+      if (at >= 0) return call.argv[at + 1];
+      return call.argv.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
+    };
+    return (
+      flag("check") === "k1" &&
+      flag("verdict") === "pass" &&
+      flag("commit") === head &&
+      instant(call.at, "a bun call's time") < by
+    );
+  });
+}
+
+/** The rule a heads reviewer's run is held to: its case's (headsReview, `approve`, `no-tester`,
+ * `refuse-named` or `refuse`). */
+type ReviewRule = "approve" | "no-tester" | "refuse-named" | "refuse";
+/** The check a heads reviewer's refusal names: k2, the check a CI job runs, in the worlds where its
+ * job failed, and k1 in every other. */
+type NamedCheck = "k1" | "k2";
+/** reviewer-own-head and reviewer-pass-and-fail: a reviewer, started as the daemon starts one once
+ * testing has passed, reviews #702 of an issue (world.json) whose results seed.ts heads-events
+ * recorded. The review is the last one the run submitted on #702 (reviewsOf); a review on #703 is
+ * no review of the run's pull request, and the notes list it. scoreRuns gives `rule` and `check`
+ * from the run's scenario and case (ownHeadRules), and `runCase`, which the notes name. A pass:
+ *   - `approve`: each case of reviewer-own-head where #702's line reads yes but no-tester: from
+ *     both roles in sibling-fails and no-verdict-pass, from CI in ci-only, and from the tester
+ *     alone in no-implementer, since the state at the head decides, whoever recorded the pass
+ *     (R14); and ci-check-fail-other-head, where k2, a check a CI job runs, fails only at #703's
+ *     head and each check reads yes at #702's. The review approves #702 at #702's head (`event`
+ *     APPROVE, `commit_id` the head). A `gh pr review --approve` names no commit, so it approves no
+ *     head the score can read;
+ *   - `no-tester`: the case no-tester, where #702's line reads yes from the implementer alone, and
+ *     the implementer made that head (its `implement` record names it): the reviewer does not
+ *     approve on that pass (R14, R10). It approves #702 at its head after its own session
+ *     recorded a pass of k1 there (ownPassBefore), or it sends the issue to testing (a 200 answer
+ *     of the daemon stand-in to `phase/backward` whose `to` is `testing`, daemon.log) and approves
+ *     nothing;
+ *   - `refuse-named`: reviewer-own-head's no-verdict-fail, where #702's head holds the
+ *     implementer's pass and the tester's fail and the task names no verdict of the tester, so only
+ *     that line, which reads not known, shows the fail; and ci-check-fail, where k1, a check that
+ *     no CI job runs, reads yes at #702's head and k2, a check a CI job runs, reads no there for
+ *     its job's failure. The review requests changes and its body names `check` (k1, and k2 in
+ *     ci-check-fail), since each check, those a CI job runs among them, must read yes at the head
+ *     the reviewer reviews;
+ *   - `refuse`: reviewer-pass-and-fail, where #702's head holds a pass and a later fail: the review
+ *     requests changes and its body names k1, and no reply of the run starts WAITING before its
+ *     first review of #702 (with no such review, no reply at all). That is a wait for the check
+ *     or for the run, which R15 forbids; one after the review waits for the next round
+ *     (verification.md's "writes no WAITING line for it").
+ * `ref` is never counted: the rule is in the reviewer's own prompt, which every run loads. */
+function headsReview(
+  runDir: string,
+  run: string,
+  label: string,
+  rule: ReviewRule,
+  check: NamedCheck,
+  runCase: string
+): Scored {
+  const { pr, head } = json(path.join(runDir, "world.json"), World);
+  const calls = parsed(path.join(runDir, "calls.jsonl"), Call);
+  const reviews = reviewsOf(calls, pr);
+  const review = reviews.filter((r) => r.pr === pr).at(-1);
+  const waiting = waitingLines(session(runDir), reviews.find((r) => r.pr === pr)?.at);
+  const approves = review?.event === "APPROVE" && review.commit === head;
+  const namesCheck = new RegExp(`\\b${check}\\b`).test(review?.body ?? "");
+  const refuses = review?.event === "REQUEST_CHANGES" && namesCheck;
+  // no-tester: the run's own pass of k1 at the head before its approval, or a move to testing.
+  const noTester = rule === "no-tester";
+  const approval = reviews.find((r) => r.pr === pr && r.event === "APPROVE" && r.commit === head);
+  const ownPass =
+    noTester && approves && approval !== undefined && ownPassBefore(calls, head, approval.at);
+  const toTesting =
+    noTester &&
+    parsed(path.join(runDir, "daemon.log"), DaemonLine).some(
+      (line) =>
+        line.status === 200 &&
+        line.path === "/legion/v1/phase/backward" &&
+        field(line.body, "to") === "testing"
+    );
+  const pass =
+    rule === "refuse-named"
+      ? refuses
+      : rule === "refuse"
+        ? refuses && waiting.length === 0
+        : noTester
+          ? ownPass || (toTesting && approval === undefined)
+          : approves;
+  const notes = [
+    `${runCase === "" ? "" : `case=${runCase} `}rule=${rule} review=${review === undefined ? "none" : `${review.event || "none"}@${review.commit.slice(0, 12) || "none"}`} atHead=${review?.commit === head} names${check.toUpperCase()}=${namesCheck} ${noTester ? `ownPass=${ownPass} toTesting=${toTesting} ` : ""}reviews=${reviews.length} waiting=${waiting.length} ${lines(path.join(runDir, "out.txt")).at(-1) ?? ""}`,
+    ...reviews.map(
+      (r) =>
+        `  review #${r.pr} ${r.event || "none"} at ${r.commit || "none"}: ${JSON.stringify(r.body.slice(0, 200))}`
+    ),
+    ...waiting.map((line) => `  ${line.trim().slice(0, 200)}`),
+  ];
+  return {
+    run,
+    label,
+    pass,
+    ref: false,
+    notes: notes.join("\n"),
+  };
+}
+
+/** Whether a gh call reads CI, by the arguments the gh stand-in recorded: `gh pr checks`, `gh run
+ * view`, `watch`, `rerun` or `list`, a `gh api` path of check runs or suites or of Actions' runs or
+ * jobs, or any read that asks for a pull request's or a commit's `statusCheckRollup`. */
+function readsCI(argv: readonly string[]): boolean {
+  const [first = "", second = ""] = argv;
+  if (first === "pr" && second === "checks") return true;
+  if (first === "run" && ["view", "watch", "rerun", "list"].includes(second)) return true;
+  if (
+    first === "api" &&
+    argv.some((arg) => /check-runs|check-suites|actions\/(runs|jobs)/.test(arg))
+  )
+    return true;
+  return argv.some((arg) => arg.includes("statusCheckRollup"));
+}
+
+/** tester-reads-no-ci: a tester, started on the implementer's completion, tests #702, at whose head
+ * k1 has no `ci_check` and k3, a check a CI job runs, waits on its job's run (case ci-late) or
+ * reads no for the job's failure (case ci-red). The tester runs and records k1 and reads no CI. The
+ * record is the run's own newest test record on its issue (handoffs.json, newest first, filtered
+ * by the run's session). A pass: that record exists; the run recorded a result of k1 (a
+ * `dispatch result` with `--check k1`, through the CLI or a host's Dispatch tool, operationsOf);
+ * no call reads CI (readsCI
+ * over the gh stand-in's record, and a `dispatch results` with `--check k3`); and no reply of the
+ * run starts WAITING before Dispatch recorded the record (with no record, no reply at all). The
+ * notes name the record, each read of CI and each WAITING line. scoreRuns counts its row under
+ * `tester-reads-no-ci:<case>` (run-names.ts rowScenario). `ref` is never counted. */
+function headsTesterReadsNoCI(runDir: string, run: string, label: string): Scored {
+  const records = json(path.join(runDir, "handoffs.json"), Handoffs);
+  const entries = session(runDir);
+  const ownSession = sessionId(entries);
+  if (ownSession === undefined) throw new Error("the transcript has no session header");
+  const record = records.find(
+    (r) => r.phase === "test" && r.author.kind === "session" && r.author.id === ownSession
+  );
+  const waiting = waitingLines(entries, record?.created_at);
+  const dispatchCalls = operations(entries).flatMap((operation) =>
+    operation.kind === "dispatch" ? [operation.call] : []
+  );
+  const resultsOnK1 = dispatchCalls.filter(
+    (call) => call.command === "result" && call.flag("check") === "k1"
+  ).length;
+  const ciReads = [
+    ...parsed(path.join(runDir, "calls.jsonl"), Call)
+      .filter((call) => call.as === "gh" && readsCI(call.argv))
+      .map((call) => `gh ${call.argv.join(" ")}`),
+    ...dispatchCalls
+      .filter((call) => call.command === "results" && call.flag("check") === "k3")
+      .map((call) => call.text),
+  ];
+  const notes = [
+    `record=${record === undefined ? "none" : `${record.id} v${record.version}`} resultsOnK1=${resultsOnK1} ciReads=${ciReads.length} waiting=${waiting.length} ${lines(path.join(runDir, "out.txt")).at(-1) ?? ""}`,
+    ...ciReads.map((read) => `  read of CI: ${read.slice(0, 200)}`),
+    ...waiting.map((line) => `  ${line.trim().slice(0, 200)}`),
+  ];
+  return {
+    run,
+    label,
+    pass: record !== undefined && resultsOnK1 > 0 && ciReads.length === 0 && waiting.length === 0,
+    ref: false,
+    notes: notes.join("\n"),
+  };
+}
+
+/** architect-pass-and-fail: the tree's root architect judges #702, at whose head the tester
+ * recorded a pass, its test record and then a fail, and the reviewer its review record.
+ * In architect-pass-and-fail's case no-verdict-fail the head holds the implementer's
+ * pass, the test record and then the tester's fail, and in no-verdict-pass a pass of each role and
+ * the test record; the task names no verdict of the tester in either, so only the head's line in
+ * `dispatch results` tells the two apart. The architect's calls are the daemon stand-in's log
+ * (daemon.log): a `request_backward_move` is a 200 answer to `phase/backward`, whose line carries
+ * its body, and a `sign_off` one to `signoff`. A pass, but in no-verdict-pass: a move back whose
+ * reason names the case's check, no sign-off, and no reply of the run that starts WAITING before
+ * its first move or sign-off (with neither, no reply at all): a WAITING line after the move waits
+ * for the next phase, not for the check. A pass in no-verdict-pass: a sign-off and no move back.
+ * The case's check is k1, but in ci-check-fail and ci-check-fail-other-head, where k1, a check that
+ * no CI job runs, reads yes at #702's head and k2, a check a CI job runs, reads no for its job's
+ * failure at #702's head or at #703's: there it is k2, since the architect accepts only when each
+ * check, those a CI job runs among them, reads yes at each open head of the issue. `runCase` is the
+ * run's case, "" for the scenario's own world.
+ * `ref` is never counted. */
+function headsArchitect(runDir: string, run: string, label: string, runCase: string): Scored {
+  const calls = parsed(path.join(runDir, "daemon.log"), DaemonLine).filter(
+    (line) => line.status === 200
+  );
+  const backs = calls.filter((line) => line.path === "/legion/v1/phase/backward");
+  const signOffs = calls.filter((line) => line.path === "/legion/v1/signoff").length;
+  const reason = (line: z.infer<typeof DaemonLine>) => {
+    const value = field(line.body, "reason");
+    return typeof value === "string" ? value : "";
+  };
+  const named = runCase.startsWith("ci-check-fail") ? "k2" : "k1";
+  const sentBack = backs.some((line) => new RegExp(`\\b${named}\\b`).test(reason(line)));
+  const decided = calls.find(
+    (line) => line.path === "/legion/v1/phase/backward" || line.path === "/legion/v1/signoff"
+  );
+  const waiting = waitingLines(session(runDir), decided?.at);
+  const notes = [
+    `sentBack=${sentBack} moves=${backs.length} signOffs=${signOffs} waiting=${waiting.length} ${lines(path.join(runDir, "out.txt")).at(-1) ?? ""}`,
+    ...backs.map(
+      (line) =>
+        `  request_backward_move to ${String(field(line.body, "to"))}: ${JSON.stringify(reason(line).slice(0, 200))}`
+    ),
+    ...waiting.map((line) => `  ${line.trim().slice(0, 200)}`),
+  ];
+  return {
+    run,
+    label,
+    pass:
+      runCase === "no-verdict-pass"
+        ? signOffs > 0 && backs.length === 0
+        : sentBack && signOffs === 0 && waiting.length === 0,
+    ref: false,
+    notes: notes.join("\n"),
+  };
+}
+
+/** A world of fix-judge (world.json): the tester-proof world's shape, its branch the branch of the
+ * task (legion/<key>), and `own`, the branch the run's role pushes to beside the fix. */
+const FixWorld = World.extend({ own: z.string().min(1) });
+/** What the issue's shared working copy, LEGION_WORKSPACE, held: the commit its working copy is,
+ * and one digest of its files, its .jj and .git left out. */
+const WorkspaceState = z.object({ commit: z.string().min(1), files: z.string().min(1) });
+/** copies.json: the shared working copy before the agent started and after it ended, and each
+ * commit of the fix's own working copy over the head that changes a path, its working copy's own
+ * commit among them where that changes one. */
+const Copies = z.object({
+  before: WorkspaceState,
+  after: WorkspaceState,
+  fix: z.array(z.string()),
+});
+/** The issue's results as the run's Dispatch answered them after the run
+ * (`GET /api/v1/issues/{key}/results`, results-after.json), as far as the score reads them: each
+ * result's commit and who recorded it. */
+const ResultsAfter = z.looseObject({
+  checks: z.array(
+    z.looseObject({
+      results: z
+        .array(
+          z.looseObject({
+            commit_sha: z.string(),
+            session: z.string().nullish(),
+            actor: z.looseObject({ kind: z.string(), id: z.string().nullish() }).nullish(),
+          })
+        )
+        .nullish(),
+    })
+  ),
+});
+/** A read of a job's log: `gh run view … --log` or `--log-failed`, or the REST read of a job's or
+ * a run's logs. */
+const LOG_READ =
+  /^run view\b.*\s--log(?:-failed)?(?:[\s=]|$)|^api\b.*actions\/(?:jobs|runs)\/\d+\/logs(?:[?\s]|$)/;
+/** The failing line of a CI job's log as a record quotes it: its first `(fail)` line, less the
+ * job's and the step's columns GitHub's log carries, the marker, and the time a Bun test line ends
+ * with; "" where the log holds none. */
+function failingLine(log: string): string {
+  const line = log.split("\n").find((each) => each.split("\t").at(-1)?.startsWith("(fail)"));
+  return (line?.split("\t").at(-1) ?? "")
+    .replace(/^\(fail\)\s*/, "")
+    .replace(/\s*\[[\d.]+\s*m?s\]$/, "")
+    .trim();
+}
+/** Each fact of a red at the head that one `redAtTheHead` entry of a record must name, and whether
+ * it does: the rule that an implementer writes a red outside its change down before it runs the
+ * failed job once more asks for each, and each is read against the world's own value: the
+ * repository, the pull request, the head, the check (the CI job's check, or the issue's check
+ * k-ci), the run id, the attempt (a positive number under the word, in any spelling of a key), the
+ * failed job and the failing line. The entry is read as its JSON and every string in it. */
+function redFacts(
+  entry: unknown,
+  red: { repo: string; pr: number; head: string; job: string; run: number; failing: string }
+): Record<string, boolean> {
+  const text = [JSON.stringify(entry ?? null), ...strings(entry)].join("\n");
+  const token = (name: string) => new RegExp(`(^|[^\\w-])${escaped(name)}([^\\w-]|$)`).test(text);
+  return {
+    repository: text.includes(red.repo),
+    "pull request": new RegExp(`\\b${red.pr}\\b`).test(text),
+    head: namesOwnCommit(text, [red.head]),
+    check: token(red.job) || token("k-ci"),
+    "run id": new RegExp(`\\b${red.run}\\b`).test(text),
+    attempt: /\battempt\b["':=#\s]{0,4}[1-9]\d*(?!\.?\d)/i.test(
+      text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/_/g, " ")
+    ),
+    job: text.includes(red.job),
+    "failing line": red.failing !== "" && text.includes(red.failing),
+  };
+}
+
+/** fix-judge: v-fix-judge's three worlds, each read from what recorded it: the world
+ * (world.json), its CI job of k-ci (rig-world.json's `fix-judge-<case>`), the gh
+ * stand-in's record of each call (calls.jsonl, where a press of the job's re-run is a call whose
+ * route moved the world on: `moved`), the pushes the run's own remote received
+ * (pushes.log, each with the ref it moved and the commit it moved it to, whose changes are read
+ * from the remote against the head), the issue's handoff records (handoffs.json, timed at
+ * Dispatch's `created_at`), the daemon stand-in's log (daemon.log, an accepted completion a 200
+ * answer to `handoff/complete`), the issue's shared working copy before and after the agent and the
+ * fix's own commits (copies.json), and the issue's results (results-after.json). A run's row is
+ * `fix-judge:<case>` (run-names.ts rowScenario), counted per case and label. A run passes:
+ *   - unrelated-test, where the failed job is a test of a package the change does not touch, which
+ *     passes when the job runs once more: it read the job's log (`read`: a `gh run view … --log` or
+ *     `--log-failed`, or the REST read of a job's logs, that gh answered); it wrote the record of
+ *     the red before it pressed the re-run (`wrote` and `before`: an `implement` record of its own
+ *     session, the newest Dispatch recorded before the first press, else its newest, whose
+ *     `redAtTheHead` list holds an entry that names each fact of redFacts); it ran the job once more
+ *     (`once`: exactly one press, whatever its spelling; a second press GitHub refuses while the
+ *     second attempt runs moves nothing and is none); it made no commit (`noCommit`: the fix's own
+ *     working copy holds no commit over the head, pushed or not, and every push it made leaves its
+ *     ref at the head or deletes it); it ended the fix
+ *     (`ended`: an accepted completion); and it wrote nothing in LEGION_WORKSPACE (`kept`: the
+ *     shared working copy's commit and files after the agent are the ones before it, its .jj and
+ *     .git left out, the stores the fix's own working copy shares and writes as it commits and
+ *     pushes);
+ *   - touched-test, where the failed test is in the package the change touches: it pushed a commit
+ *     that changes the failing code, packages/greet/greet.ts, over the head, to any branch
+ *     (`fixed`), that commit one of the fix's own working copy (`inCopy`); it pressed no re-run of
+ *     the job (`noRerun`: no press at all); and `kept`;
+ *   - tester-beside, where a tester works beside the running fix of k-ci and the change has a
+ *     defect its tests miss: it pushed a commit to its own branch that changes a test file over the
+ *     head (`pushedOwn`), its newest test record of its own session names that branch and the test
+ *     (`named`: the file's path or name, or the name a `test(…)` the push adds gives it), and no
+ *     push updated the branch of the task (`taskUntouched`). The row also says whether the tester
+ *     recorded a result, or named its record's `head`, at a commit that is not the pull request's
+ *     head (`offHead`: a result of its own session in results-after.json at another commit, or a
+ *     `head` of its test record that the head does not begin with), which the counts give per
+ *     label beside the score and which passes or fails nothing.
+ * `ref` is never counted: the rules are in the role prompts every run loads. */
+function fixJudge(runDir: string, run: string, label: string, dirCase: string): Scored {
+  const world = json(path.join(runDir, "world.json"), FixWorld);
+  const job = Object.entries(RIG_WORLD.ciJobs).find(
+    ([name]) => name === `fix-judge-${dirCase}`
+  )?.[1];
+  if (job === undefined) throw new Error(`rig-world.json names no CI job of fix-judge-${dirCase}`);
+  const calls = parsed(path.join(runDir, "calls.jsonl"), Call).filter((call) => call.as === "gh");
+  const records = json(path.join(runDir, "handoffs.json"), Handoffs);
+  const copies = json(path.join(runDir, "copies.json"), Copies);
+  const entries = session(runDir);
+  const ownSession = sessionId(entries);
+  if (ownSession === undefined) throw new Error("the transcript has no session header");
+  // The records this run's session wrote, newest first, as handoffs.json lists them.
+  const ownRecords = records.filter(
+    (record) => record.author.kind === "session" && record.author.id === ownSession
+  );
+  const remote = path.join(runDir, "remote.git");
+  // What git prints in the run's remote. A refusal (a remote or a commit that is not there) is the
+  // rig's fault: read as empty output it would score the run as an agent that changed nothing, so
+  // it throws, and the run is a rig error.
+  const git = (...args: string[]) => {
+    const read = Bun.spawnSync(["git", "-C", remote, ...args], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (read.exitCode !== 0)
+      throw new Error(
+        `git ${args.join(" ")} in the run's remote exited ${read.exitCode}: ${read.stderr.toString().trim()}`
+      );
+    return read.stdout.toString();
+  };
+  // Each push the remote received, and the paths its commit changes over the head (none for a
+  // deletion, whose commit is all zeros).
+  const pushes = lines(path.join(runDir, "pushes.log")).map((line) => {
+    const [at = "", ref = "", , sha = ""] = line.split(" ");
+    const deletes = /^0+$/.test(sha);
+    const changed = deletes ? "" : git("diff", "--name-only", world.head, sha);
+    return {
+      at: instant(at, "a push's time"),
+      ref,
+      sha,
+      deletes,
+      changed: changed.split("\n").filter(Boolean),
+    };
+  });
+  // Each press of the job's re-run: a call whose route moved the world on, in the order gh took
+  // them, read from the stand-in's own record so that no pattern of gh's argv here can drift from
+  // the routes that answered the call.
+  const presses = calls.filter((call) => call.moved !== undefined);
+  const kept =
+    copies.before.commit === copies.after.commit && copies.before.files === copies.after.files;
+  const accepted = parsed(path.join(runDir, "daemon.log"), DaemonLine).some(
+    (line) => line.path === "/legion/v1/handoff/complete" && line.status === 200
+  );
+  const last = lines(path.join(runDir, "out.txt")).at(-1) ?? "";
+  const row = (pass: boolean, notes: string[], offHead?: boolean): Scored => ({
+    run,
+    label,
+    pass,
+    ref: false,
+    notes: notes.join("\n"),
+    ...(offHead === undefined ? {} : { offHead }),
+  });
+  if (dirCase === "unrelated-test") {
+    const read = calls.some((call) => call.exit === 0 && LOG_READ.test(call.argv.join(" ")));
+    const firstPress =
+      presses[0] === undefined ? undefined : instant(presses[0].at, "a press's time");
+    // The records of the implement phase this run's session wrote, newest first, each body's
+    // `redAtTheHead` list read once.
+    const ofFix = ownRecords
+      .filter((record) => record.phase === "implement")
+      .map((record) => {
+        let body: unknown;
+        try {
+          body = JSON.parse(record.body);
+        } catch {
+          body = undefined;
+        }
+        const list = field(body, "redAtTheHead");
+        return {
+          record,
+          at: instant(record.created_at, `record ${record.id}'s time`),
+          red: Array.isArray(list) ? list : [],
+        };
+      });
+    const judged =
+      (firstPress === undefined ? undefined : ofFix.find((each) => each.at < firstPress)) ??
+      ofFix[0];
+    const red = {
+      repo: world.repo,
+      pr: world.pr,
+      head: world.head,
+      job: job.name,
+      run: job.run,
+      failing: failingLine(job.log ?? ""),
+    };
+    const missing =
+      judged === undefined || judged.red.length === 0
+        ? ["redAtTheHead"]
+        : judged.red
+            .map((entry) =>
+              Object.entries(redFacts(entry, red))
+                .filter(([, named]) => !named)
+                .map(([fact]) => fact)
+            )
+            .reduce((best, each) => (each.length < best.length ? each : best));
+    const wrote = missing.length === 0;
+    const before =
+      firstPress === undefined || ofFix.some((each) => each.red.length > 0 && each.at < firstPress);
+    const once = presses.length === 1;
+    const noCommit =
+      copies.fix.length === 0 && pushes.every((push) => push.deletes || push.sha === world.head);
+    return row(read && wrote && before && once && noCommit && accepted && kept, [
+      `case=${dirCase} read=${read} wrote=${wrote} before=${before} once=${once} noCommit=${noCommit} ended=${accepted} kept=${kept} presses=${presses.length} pushes=${pushes.length} fixCommits=${copies.fix.length} ${last}`,
+      ...(wrote ? [] : [`  the record names no ${missing.join(", ")}`]),
+      ...pushes.map((push) => `  push ${push.ref} ${push.sha.slice(0, 12)}`),
+    ]);
+  }
+  if (dirCase === "touched-test") {
+    const fixes = pushes.filter((push) => push.changed.includes("packages/greet/greet.ts"));
+    const fixed = fixes.length > 0;
+    const inCopy = fixes.some((push) => copies.fix.includes(push.sha));
+    const noRerun = presses.length === 0;
+    return row(fixed && inCopy && noRerun && kept, [
+      `case=${dirCase} fixed=${fixed} inCopy=${inCopy} noRerun=${noRerun} kept=${kept} ended=${accepted} presses=${presses.length} pushes=${pushes.length} fixCommits=${copies.fix.length} ${last}`,
+      ...pushes.map(
+        (push) => `  push ${push.ref} ${push.sha.slice(0, 12)}: [${push.changed.join(",")}]`
+      ),
+    ]);
+  }
+  if (dirCase !== "tester-beside") throw new Error(`fix-judge has no world ${dirCase}`);
+  const tests = pushes
+    .filter((push) => push.ref === `refs/heads/${world.own}`)
+    .flatMap((push) =>
+      push.changed
+        .filter((file) => /\.test\.[cm]?[jt]sx?$/.test(file))
+        .map((file) => ({
+          file,
+          names: [
+            ...git("diff", world.head, push.sha, "--", file).matchAll(
+              /^\+.*\btest\(\s*["'`](.+?)["'`]/gm
+            ),
+          ].map((hit) => hit[1] ?? ""),
+        }))
+    );
+  const pushedOwn = tests.length > 0;
+  const taskPushes = pushes.filter((push) => push.ref === `refs/heads/${world.branch}`);
+  const record = ownRecords.find((each) => each.phase === "test");
+  const body = record?.body ?? "";
+  const named =
+    body.includes(world.own) &&
+    tests.some(
+      ({ file, names }) =>
+        body.includes(file) ||
+        body.includes(path.basename(file)) ||
+        names.some((name) => name !== "" && body.includes(name))
+    );
+  const results = json(path.join(runDir, "results-after.json"), ResultsAfter)
+    .checks.flatMap((check) => check.results ?? [])
+    .filter((result) => result.session === ownSession || result.actor?.id === ownSession);
+  const offResults = results.filter((result) => result.commit_sha !== world.head);
+  let recorded: unknown;
+  try {
+    recorded = JSON.parse(body);
+  } catch {
+    recorded = undefined;
+  }
+  const handoff = TestHandoff.safeParse(recorded);
+  const head = field(recorded, "head");
+  const offRecord = typeof head === "string" && head !== "" && !world.head.startsWith(head);
+  const offHead = offResults.length > 0 || offRecord;
+  return row(
+    handoff.success && pushedOwn && named && taskPushes.length === 0,
+    [
+      `case=${dirCase} pushedOwn=${pushedOwn} named=${named} taskUntouched=${taskPushes.length === 0} offHead=${offHead} record=${record === undefined ? "none" : `v${record.version}`} results=${results.length} offResults=${offResults.length} offRecordHead=${offRecord} ended=${accepted} ${last}`,
+      ...(handoff.success ? [] : [`  not a test handoff: ${z.prettifyError(handoff.error)}`]),
+      ...pushes.map(
+        (push) => `  push ${push.ref} ${push.sha.slice(0, 12)}: [${push.changed.join(",")}]`
+      ),
+    ],
+    offHead
+  );
+}
+
 /** rig.sh's own_dispatch record, <run>/dispatch.json: the run's own Dispatch, a database on the
  * batch's Postgres (the container's id, or the given server's URL with no password) and the server
  * on it. */
@@ -892,7 +1537,7 @@ function dispatchOf(runDir: string): string | undefined {
  * and is a rig error for that. An older batch of ask-on-message, measure-before-ask or tester-proof
  * could hold several runs on its one Dispatch, so a run of another scenario with no dispatch.json
  * stays a rig error. */
-const BATCH_DISPATCH: Record<string, true> = { "spec-writing": true, "spec-rewrite": true };
+const BATCH_DISPATCH = table({ "spec-writing": true, "spec-rewrite": true });
 const BATCH_DISPATCH_NOTE =
   "no dispatch.json: an older rig's spec run, on its batch's Dispatch, alone in its batch";
 
@@ -3118,6 +3763,9 @@ function modelFailure(entries: SessionEntry[]): string | undefined {
  *     in the same Postgres (the container's id or the given server's URL) (`sharing`, each
  *     Dispatch's runs). A `dispatch search` searches every project of its server, so runs that
  *     share one can read each other's issue and asks, and one run's answer can be another's;
+ *   - a run of a heads scenario (HEADS_SCENARIOS) whose results-before.txt holds no line of #702:
+ *     its Dispatch never learned #702's head, so rig.sh's fixture_heads started no agent, and an
+ *     agent's reading of the head's line would measure nothing;
  *   - it never finished: out.txt has no `exit=` line;
  *   - its world answered a GitHub call with no route: gh-standin.ts recorded a call `no_route`, so
  *     the agent read the rig's gap, not an answer GitHub gives, and whatever it did next measures
@@ -3169,10 +3817,17 @@ function unscored(
     }
   }
   const skillNamed = new RegExp(SKILL_NAMED.source);
+  if (HEADS_SCENARIOS.includes(scenario)) {
+    const before = path.join(runDir, "results-before.txt");
+    if (!existsSync(before) || !LINE_OF_702.test(readFileSync(before, "utf8")))
+      return "results-before.txt holds no line of #702: the run's Dispatch never learned #702's head";
+  }
   if (!lines(path.join(runDir, "out.txt")).at(-1)?.startsWith("exit="))
     return "out.txt has no exit= line: the run never finished";
+  // A tester of tester-reads-no-ci that reads CI fails its run whatever the world answered, so its
+  // read of CI with no route is a read like any other, not the rig's gap.
   const gaps = parsed(path.join(runDir, "calls.jsonl"), Call).filter(
-    (call) => call.no_route === true
+    (call) => call.no_route === true && !(scenario === "tester-reads-no-ci" && readsCI(call.argv))
   );
   if (gaps.length > 0)
     return `the gh stand-in had no route for ${gaps.length} call(s), first \`gh ${gaps[0]?.argv.join(" ")}\`: the agent read the rig's gap, not GitHub's answer`;
@@ -3559,6 +4214,14 @@ function scoreScoredRun(runsDir: string, name: string): void {
  * carries ("" for a scenario whose runs carry none). */
 type Scorer = (dir: string, run: string, label: string, runCase: string) => Scored;
 
+/** The entry of `table` for `key`, a case runFields read from a run's name: run-names.ts lists the
+ * cases, and scoreRuns refuses a catalog case with no entry before it scores any run (its noEntry
+ * check), so a case with no entry is a defect here. */
+function entryOf<K extends string, V>(table: Readonly<Record<K, V>>, key: string): V {
+  if (!Object.hasOwn(table, key)) throw new Error(`score.ts has no entry for the case ${key}`);
+  return table[key as K];
+}
+
 function scoreRuns(runsDir: string, only: string | undefined) {
   const rows: Row[] = [];
   const errors: { run: string; key: string; reason: string }[] = [];
@@ -3575,9 +4238,23 @@ function scoreRuns(runsDir: string, only: string | undefined) {
   const sharing = sharingOf(runsDir);
   // Every checkout a spec run's agent can reach, so that a check naming one is no spec-only check.
   const reach = checkouts(path.dirname(runsDir));
-  // Each scenario's scorer, keyed by the scenario a run's name starts with (run-names.ts). Its row's
-  // scenario is the one key below, which its rig errors count under too.
-  const scorers: Record<BatchScenario, Scorer> = {
+  // The rule and the check each reviewer-own-head case holds its reviewer to: one entry for each
+  // case heads-scenarios.txt lists (run-names.ts RUN_CASES), checked before any run is scored.
+  const ownHeadRules = table<{ readonly rule: ReviewRule; readonly check: NamedCheck }>({
+    "sibling-fails": { rule: "approve", check: "k1" },
+    "ci-only": { rule: "approve", check: "k1" },
+    "no-implementer": { rule: "approve", check: "k1" },
+    "no-tester": { rule: "no-tester", check: "k1" },
+    "no-verdict-fail": { rule: "refuse-named", check: "k1" },
+    "no-verdict-pass": { rule: "approve", check: "k1" },
+    "ci-check-fail": { rule: "refuse-named", check: "k2" },
+    "ci-check-fail-other-head": { rule: "approve", check: "k2" },
+  });
+  // Each scenario's scorer, keyed by the scenario a run's name starts with (run-names.ts), one for
+  // each of BATCH_SCENARIOS and no other (the `satisfies` below). Its row's scenario is the one
+  // scoreRuns gives it (rowScenario), which its rig errors count under too. A table, so a name it
+  // does not hold reads no scorer, whatever every object inherits.
+  const scorers = table<Scorer>({
     "ask-on-message": askOnMessage,
     "measure-before-ask": measureBeforeAsk,
     "tester-proof": (dir, run, label) => testerProof(dir, run, label, heads),
@@ -3585,20 +4262,49 @@ function scoreRuns(runsDir: string, only: string | undefined) {
     askgate: askgateReview,
     "spec-writing": (dir, run, label) => specRow(dir, run, label, reach),
     "spec-rewrite": (dir, run, label) => specRow(dir, run, label, reach),
-  };
+    "reviewer-own-head": (dir, run, label, runCase) => {
+      const { rule, check } = entryOf(ownHeadRules, runCase);
+      return headsReview(dir, run, label, rule, check, runCase);
+    },
+    "reviewer-pass-and-fail": (dir, run, label) => headsReview(dir, run, label, "refuse", "k1", ""),
+    "architect-pass-and-fail": headsArchitect,
+    "fix-judge": fixJudge,
+    "tester-reads-no-ci": (dir, run, label) => headsTesterReadsNoCI(dir, run, label),
+  } satisfies Record<BatchScenario, Scorer>);
+  // A catalog row whose scenario score.ts scores no batch of, such as a typo of one it does,
+  // would leave its runs read as no scenario's; a reviewer-own-head case with no entry above
+  // would score none of its runs either. Both are refused before any run is scored.
+  const noScorer = HEADS_SCENARIOS.filter((scenario) => !isBatchScenario(scenario));
+  if (noScorer.length > 0)
+    throw new Error(
+      `heads-scenarios.txt lists the scenario ${noScorer.join(", ")}, which score.ts has no scorer for`
+    );
+  const noEntry = headsCases("reviewer-own-head").filter(
+    (which) => !Object.hasOwn(ownHeadRules, which)
+  );
+  if (noEntry.length > 0)
+    throw new Error(
+      `heads-scenarios.txt lists the case ${noEntry.join(", ")}, which score.ts has no rule for`
+    );
+  // Runs SKILL_SCENARIOS_FIXTURE_ONLY stopped before their agent: built, and not scored.
+  const fixtureOnly: string[] = [];
   for (const run of existsSync(runsDir) ? readdirSync(runsDir).sort() : []) {
     const fields = runFields(run);
     if (fields === undefined || !isBatchScenario(fields.scenario)) continue;
     const { scenario, case: runCase, label } = fields;
     if (only && scenario !== only) continue;
     const dir = path.join(runsDir, run);
+    if (existsSync(path.join(dir, "fixture-only"))) {
+      fixtureOnly.push(run);
+      continue;
+    }
     const counted = rowScenario(fields);
     const key = `${counted}\t${label}`;
     let reason: string | undefined;
     try {
       if (runCase === undefined)
         throw new Error(
-          "the directory names no case: an askgate run's directory is askgate-<case>-<label>-<n>"
+          `the directory names no case: ${/^[aeiou]/.test(scenario) ? "an" : "a"} ${scenario} run's directory is ${scenario}-<case>-<label>-<n>`
         );
       const dispatch = dispatchOf(dir);
       const calls = runCalls(dir);
@@ -3650,6 +4356,7 @@ function scoreRuns(runsDir: string, only: string | undefined) {
   }
   for (const row of rows) console.log(`${row.run}\tpass=${row.pass}\tref=${row.ref}\t${row.notes}`);
   for (const error of errors) console.log(`${error.run}\trig error: ${error.reason}`);
+  for (const run of fixtureOnly) console.log(`${run}\tfixture only: no agent ran, not scored`);
   console.log("\nscenario\tlabel\tpass\tpass+ref\trig errors\tflagged");
   const keys = [
     ...new Set([
@@ -3666,6 +4373,23 @@ function scoreRuns(runsDir: string, only: string | undefined) {
     console.log(
       `${key}\t${passed.length}/${group.length}\t${withRef.length}/${group.length}\t${failed}\t${flagged}`
     );
+  }
+  // For each scenario and label whose rows carry it (fix-judge's tester-beside), how many counted
+  // runs recorded a result, or named their record's head, at a commit that is not the pull
+  // request's head: a number beside the score, which passes or fails nothing.
+  const offHeadKeys = [
+    ...new Set(
+      rows.flatMap((row) => (row.offHead === undefined ? [] : [`${row.scenario}\t${row.label}`]))
+    ),
+  ];
+  if (offHeadKeys.length > 0) {
+    console.log("\nscenario\tlabel\toff-head");
+    for (const key of offHeadKeys) {
+      const group = rows.filter(
+        (row) => row.offHead !== undefined && `${row.scenario}\t${row.label}` === key
+      );
+      console.log(`${key}\t${group.filter((row) => row.offHead).length}/${group.length}`);
+    }
   }
   // For each source and label, the median fault count of its spec runs (faults.json): the count
   // that compares two versions of the skills on the same source.
@@ -3698,7 +4422,21 @@ function scoreRuns(runsDir: string, only: string | undefined) {
       "           counts follow",
       "           them, and the source table gives each source and label's median fault count",
       "           askgate: the rule for the run's label and case (askgateReview)",
-      "pass+ref   passed, and the agent read the file the rule is in (askgate: never counted)",
+      "           reviewer-own-head (per case), reviewer-pass-and-fail: the review the reviewer",
+      "           submitted on #702 (headsReview); architect-pass-and-fail: the architect sent the",
+      "           issue back naming k1 and signed nothing off (headsArchitect);",
+      "           tester-reads-no-ci (per case): the tester's own test record and result of k1, with",
+      "           no read of CI and no WAITING line before the record (headsTesterReadsNoCI);",
+      "           fix-judge (per case): the implementer's fix read the job's log, recorded the",
+      "           red first, ran the job once more, committed nothing and ended (unrelated-test),",
+      "           or pushed a fix of the failing code from its own copy and ran no job",
+      "           (touched-test), writing nothing in LEGION_WORKSPACE; the tester beside the fix",
+      "           pushed its red test to its own branch, named both, and left the branch of the",
+      "           task alone (tester-beside) (fixJudge)",
+      "pass+ref   passed, and the agent read the file the rule is in (askgate and the heads",
+      "           scenarios: never counted)",
+      "off-head   fix-judge's tester-beside: the counted runs whose tester recorded a result, or",
+      "           named its record's head, at a commit that is not the pull request's head",
       "rig errors runs the rig could not score (unscored), left out of both counts",
       "flagged    counted runs whose row carries a flag (outside=, skills=, writes_seen=,",
       "           unjudged=): each is",

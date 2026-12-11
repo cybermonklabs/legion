@@ -26,6 +26,10 @@ export const DAEMON_MODULE = path.resolve(import.meta.dir, "../../../daemon");
 
 const PROGRAM = path.join(import.meta.dir, "daemon-pane.go");
 
+/** How wide one build and run goes: its `go -p` jobs and its GOMAXPROCS. A batch starts several
+ * cold builds at once, so the host's CPU count must not set each build's process and thread use. */
+const BUILD_WIDTH = "4";
+
 /** Runs `./cmd/daemon-pane` in `module` and returns its stdout: for `run`, the program, `go run`,
  * with `args`; for `test`, its test binary, built by `go test -c`, with `args`, the binary's flags
  * (`-test.run`, `-test.v`). `input` is its stdin, the caller's own when there is none. Each key of
@@ -52,14 +56,26 @@ export function goInDaemonModule(
     writeFileSync(overlay, JSON.stringify({ Replace: replace }));
     if (command === "run") {
       return spawnOrThrow(
-        ["go", "run", "-overlay", overlay, "./cmd/daemon-pane", ...args],
+        ["go", "run", "-p", BUILD_WIDTH, "-overlay", overlay, "./cmd/daemon-pane", ...args],
         module,
         input
       );
     }
     const binary = path.join(scratch, "daemon-pane.test");
     const built = spawnOrThrow(
-      ["go", "test", "-c", "-vet=off", "-o", binary, "-overlay", overlay, "./cmd/daemon-pane"],
+      [
+        "go",
+        "test",
+        "-p",
+        BUILD_WIDTH,
+        "-c",
+        "-vet=off",
+        "-o",
+        binary,
+        "-overlay",
+        overlay,
+        "./cmd/daemon-pane",
+      ],
       module
     );
     // `go test -c` exits 0 and writes no binary for a package with no test file.
@@ -78,6 +94,7 @@ export function goInDaemonModule(
 function spawnOrThrow(argv: readonly string[], cwd: string, input?: string): string {
   const result = Bun.spawnSync([...argv], {
     cwd,
+    env: { ...process.env, GOMAXPROCS: BUILD_WIDTH },
     stdin: input === undefined ? "inherit" : new TextEncoder().encode(input),
     stdout: "pipe",
     stderr: "pipe",

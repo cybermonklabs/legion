@@ -49,8 +49,9 @@ _COMPILED = [
 
 # The Go the suite runs with the host go, declared by the
 # go_srcs of the packages that own it: scripts/skill-scenarios/daemon-pane.ts's `go run -overlay`
-# of daemon-pane.go in packages/daemon (//packages/daemon:daemon_pane_go_srcs); label-texts.sh's
-# `go test -c` of internal/workflow, internal/daemon and internal/api (their test_go_srcs);
+# of daemon-pane.go and rig.sh's overlay of fix-task.go in packages/daemon (both read workflow,
+# supplied by //packages/daemon:daemon_pane_go_srcs); label-texts.sh's `go test -c` of
+# internal/workflow, internal/daemon and internal/api (their test_go_srcs);
 # rig.sh's builds of the listener, the connections reader and, through
 # packages/dispatch/e2e/run-server.sh, the Dispatch server (//packages/envoy:pi_legion_go_srcs).
 _SUITE_GO = [
@@ -280,11 +281,12 @@ exports_files(
 )
 
 # Files the tests of other packages read, each named in the data of that test: graphstore's scan
-# of every non-test Go file under packages/ reads this one too.
+# of every non-test Go file under packages/ reads these too.
 # keep
 exports_files(
     [
         "scripts/skill-scenarios/daemon-pane.go",
+        "scripts/skill-scenarios/fix-task.go",
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/graphstore:__pkg__",

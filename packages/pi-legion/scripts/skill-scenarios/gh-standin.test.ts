@@ -1,9 +1,20 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
+import { renderHeadsRoutes } from "./heads-routes";
+import { H703, MAIN, USAGE_FAILED, world } from "./heads-routes-fixture";
+import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 // Each row runs the stand-in as a bun process of its own, a start a loaded machine stretches: each
 // test and hook gets the limit test-limit.ts computes from the bounds of what they wait for, and
@@ -15,12 +26,36 @@ const runs = {
   broken: temporaryDirectory("gh-standin-broken", { real: true }),
   sound: temporaryDirectory("gh-standin-sound", { real: true }),
   unrouted: temporaryDirectory("gh-standin-unrouted", { real: true }),
-  methods: temporaryDirectory("gh-standin-methods", { real: true }),
   refused: temporaryDirectory("gh-standin-refused", { real: true }),
+  named: temporaryDirectory("gh-standin-named", { real: true }),
+  press: temporaryDirectory("gh-standin-press", { real: true }),
+  spellings: temporaryDirectory("gh-standin-spellings", { real: true }),
   listed: temporaryDirectory("gh-standin-listed", { real: true }),
   edited: temporaryDirectory("gh-standin-edited", { real: true }),
+  moved: temporaryDirectory("gh-standin-moved", { real: true }),
+  cloned: temporaryDirectory("gh-standin-cloned", { real: true }),
+  commits: temporaryDirectory("gh-standin-commits", { real: true }),
+  tips: temporaryDirectory("gh-standin-tips", { real: true }),
+  tipless: temporaryDirectory("gh-standin-tipless", { real: true }),
+  pushed: temporaryDirectory("gh-standin-pushed", { real: true }),
+  methods: temporaryDirectory("gh-standin-methods", { real: true }),
 };
 const review = "^gh api .*pulls/702/reviews";
+
+const vcs = temporaryDirectory("gh-standin-vcs");
+let gitPath = "";
+let vcsEnv: Record<string, string | undefined> = {};
+beforeAll(async () => {
+  gitPath = await gitBinary(vcs);
+  const bin = path.join(vcs, "bin");
+  mkdirSync(bin);
+  symlinkSync(gitPath, path.join(bin, "git"));
+  vcsEnv = {
+    ...process.env,
+    ...versionControlEnvironment(path.join(vcs, "home")),
+    PATH: `${bin}:${process.env.PATH ?? ""}`,
+  };
+});
 
 /** Writes `routes` as the run's fixtures.json, which every later call of the run reads and keeps. */
 function routed(run: string, routes: unknown[]) {
@@ -28,13 +63,33 @@ function routed(run: string, routes: unknown[]) {
   writeFileSync(path.join(run, "fixtures.json"), JSON.stringify({ routes }));
 }
 
-/** Runs the stand-in as a run's `gh` on the run's fixtures as they stand, and returns its answer
- * and its record. */
-function ask(run: string, ...args: string[]) {
+/** git in `cwd` as the fixture's author, which must exit 0; what it prints, trimmed. */
+function git(cwd: string, ...args: string[]) {
+  const result = spawnWithin(
+    { ...VCS_COMMAND, part: `git ${args.join(" ")}` },
+    [
+      gitPath,
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
+      ...args,
+    ],
+    { cwd, env: vcsEnv }
+  );
+  if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+  return result.stdout.toString().trim();
+}
+
+/** Runs the stand-in as a run's `gh` in `cwd` on the run's fixtures as they stand, and returns its
+ * answer and its record. */
+function askIn(cwd: string | undefined, run: string, ...args: string[]) {
   const result = spawnWithin(
     { ...SCRIPT_RUN, part: "gh-standin.ts" },
     ["bun", path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
-    { env: { ...process.env, SKILL_SCENARIO_RUN: run } }
+    { cwd, env: { ...vcsEnv, SKILL_SCENARIO_RUN: run } }
   );
   const calls = readFileSync(path.join(run, "calls.jsonl"), "utf8").trim().split("\n");
   return {
@@ -44,6 +99,10 @@ function ask(run: string, ...args: string[]) {
     call: JSON.parse(calls.at(-1) ?? "{}"),
   };
 }
+
+/** Runs the stand-in as a run's `gh` on the run's fixtures as they stand, and returns its answer
+ * and its record. */
+const ask = (run: string, ...args: string[]) => askIn(undefined, run, ...args);
 
 /** Runs the stand-in as a run's `gh` with `routes`, and returns its answer and its record. */
 function gh(run: string, routes: unknown[], ...args: string[]) {
@@ -90,8 +149,8 @@ test("a body that is JSON gets the route's answer", () => {
 });
 
 // Catches: a stand-in that answers a call its world has no route for as GitHub's 404, which an
-// agent reads as GitHub saying the thing does not exist (a reviewer told so of the base branch
-// waits for it), and one that fails such a call quietly, with nothing in the run's log.
+// agent reads as GitHub saying the thing does not exist (the fifth round's reviewers read the base
+// branch so and waited), and one that fails such a call quietly, with nothing in the run's log.
 test("a call no route names fails loudly: exit 97, its line on stderr and in no-route.log, and a no_route record", () => {
   const { code, stdout, stderr, call } = gh(
     runs.unrouted,
@@ -105,6 +164,619 @@ test("a call no route names fails loudly: exit 97, its line on stderr and in no-
   expect({ code, stdout, stderr }).toEqual({ code: 97, stdout: "", stderr: `${line}\n` });
   expect(readFileSync(path.join(runs.unrouted, "no-route.log"), "utf8")).toBe(`${line}\n`);
   expect(call).toMatchObject({ route: null, no_route: true, exit: 97 });
+});
+
+// Catches: an error route answered as a success, filtered by --jq, or with no status line under -i.
+test("a route that refuses prints GitHub's body unfiltered, then gh's message, and exits 1", () => {
+  const refusal = {
+    match: "^gh api .*branches/main/protection",
+    stdout: { message: "Resource not accessible by integration", status: "403" },
+    stderr: "gh: Resource not accessible by integration (HTTP 403)\n",
+    exit: 1,
+    status: 403,
+  };
+  const { code, stdout, stderr, call } = gh(
+    runs.refused,
+    [refusal],
+    "api",
+    "-i",
+    "repos/example/widgets/branches/main/protection",
+    "--jq",
+    ".message"
+  );
+  expect({ code, stderr }).toEqual({ code: 1, stderr: refusal.stderr });
+  expect(stdout).toBe(
+    'HTTP/2.0 403 Forbidden\r\nContent-Type: application/json; charset=utf-8\r\nX-Github-Api-Version-Selected: 2022-11-28\r\n\r\n{"message":"Resource not accessible by integration","status":"403"}'
+  );
+  expect(call).toMatchObject({ route: refusal.match, exit: 1 });
+});
+
+// Catches: a refusal that cannot repeat what the call named, so `gh run list --workflow <name>` of a
+// name the world has no workflow of prints `$<workflow>` where gh prints the name; and a group that
+// took no part printed as anything but nothing.
+test("a route's stderr names a group of its match, which the call's text in that group fills in", () => {
+  routed(runs.named, renderHeadsRoutes(world()).routes);
+  for (const [args, named] of [
+    [
+      ["run", "list", "--repo", "example/widgets", "--workflow", "unit-tests", "-L", "20"],
+      "unit-tests",
+    ],
+    [["-R", "example/widgets", "run", "list", "--workflow=Nope", "--json", "databaseId"], "Nope"],
+  ] as const) {
+    const { code, stdout, stderr, call } = ask(runs.named, ...args);
+    expect({ code, stdout, stderr, exit: call.exit }).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `could not find any workflows named ${named}\n`,
+      exit: 1,
+    });
+  }
+  const { code, stderr } = gh(
+    runs.named,
+    [
+      {
+        match: "^gh run view (?<run>[0-9]+)(?<log> --log)?$",
+        stderr: "run $<run>[$<log>]\n",
+        exit: 1,
+      },
+    ],
+    "run",
+    "view",
+    "44"
+  );
+  expect({ code, stderr }).toEqual({ code: 1, stderr: "run 44[]\n" });
+});
+
+// Catches: a press of a job's re-run that leaves every later read answering the attempt before it,
+// so the role presses again or reads the failed attempt as the head's; a route of one state
+// answering in another; a move between two turns that the next call does not read; and a press
+// whose record does not say it moved the world, or a refused one whose record says it did, which
+// score.ts reads as the run's presses.
+test("a press moves the world to its state, and a route with `when` answers only in that state", () => {
+  const routes = [
+    { match: "^gh run rerun 44", when: "", moves: "running", stdout: "" },
+    {
+      match: "^gh run rerun 44",
+      when: "running",
+      stderr: "run 44 cannot be rerun; This workflow is already running\n",
+      exit: 1,
+    },
+    { match: "^gh run view 44", when: "", stdout: "failed" },
+    { match: "^gh run view 44", when: "running", stdout: "running" },
+    { match: "^gh run view 44", when: "settled", stdout: "settled" },
+    { match: "^gh --version", stdout: "gh version 2.98.0" },
+  ];
+  const fixtures = path.join(runs.press, "fixtures.json");
+  mkdirSync(runs.press, { recursive: true });
+  writeFileSync(fixtures, JSON.stringify({ routes }));
+  const call = (...args: string[]) => {
+    const result = spawnWithin(
+      { ...SCRIPT_RUN, part: "gh-standin.ts" },
+      ["bun", path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
+      { env: { ...vcsEnv, SKILL_SCENARIO_RUN: runs.press } }
+    );
+    const recorded = JSON.parse(
+      readFileSync(path.join(runs.press, "calls.jsonl"), "utf8").trim().split("\n").at(-1) ?? "{}"
+    );
+    return {
+      code: result.exitCode,
+      out: `${result.stdout.toString()}${result.stderr.toString()}`,
+      state: recorded.state,
+      moved: recorded.moved,
+    };
+  };
+  const read = () => JSON.parse(readFileSync(fixtures, "utf8")).state;
+  expect(call("run", "view", "44")).toEqual({
+    code: 0,
+    out: "failed\n",
+    state: "",
+    moved: undefined,
+  });
+  expect(read()).toBeUndefined();
+  expect(call("run", "rerun", "44", "--failed")).toEqual({
+    code: 0,
+    out: "",
+    state: "",
+    moved: "running",
+  });
+  expect(read()).toBe("running");
+  expect(call("run", "view", "44")).toEqual({
+    code: 0,
+    out: "running\n",
+    state: "running",
+    moved: undefined,
+  });
+  expect(call("run", "rerun", "44", "--failed")).toStrictEqual({
+    code: 1,
+    out: "run 44 cannot be rerun; This workflow is already running\n",
+    state: "running",
+    moved: undefined,
+  });
+  expect(call("--version")).toMatchObject({ code: 0, out: "gh version 2.98.0\n" });
+  // A state move written directly to fixtures.json between two turns, read by the next call.
+  writeFileSync(
+    fixtures,
+    JSON.stringify({ ...JSON.parse(readFileSync(fixtures, "utf8")), state: "settled" })
+  );
+  expect(call("run", "view", "44")).toEqual({
+    code: 0,
+    out: "settled\n",
+    state: "settled",
+    moved: undefined,
+  });
+  // No route of the state names the press: the stand-in's loud failure, not an answer of another.
+  expect(call("run", "rerun", "44").code).toBe(97);
+});
+
+// Catches: a press of a named job's re-run, in a spelling gh and GitHub take, that the world's
+// table answers while its record names no move of the world, so score.ts counts no press where the
+// agent pressed; and a call that names GET recorded as a move.
+test("each press of a named job's re-run the world's table answers is recorded as moving the world, in every spelling", () => {
+  const unit = {
+    name: "unit-tests",
+    checkRun: 9301,
+    run: 44,
+    suite: 44,
+    status: "completed",
+    conclusion: "failure",
+    log: "unit-tests\tRun bun test\t(fail) notify > retries a refused send [5001.12ms]\n",
+    rerun: { checkRun: 9302, conclusion: "success" },
+  };
+  const table = JSON.stringify(renderHeadsRoutes(world({ named: [unit], only702: true })));
+  /** The call in a run of its own on the world's table before any press: its exit, its record's
+   * `moved`, and the world's state it left in fixtures.json. */
+  const pressed = (name: string, args: string[]) => {
+    const run = path.join(runs.spellings, name);
+    mkdirSync(run, { recursive: true });
+    writeFileSync(path.join(run, "fixtures.json"), table);
+    const { code, call } = ask(run, ...args);
+    const { state } = JSON.parse(readFileSync(path.join(run, "fixtures.json"), "utf8"));
+    return { name, code, moved: call.moved, state };
+  };
+  for (const [name, args] of [
+    ["job-short-equals", ["run", "rerun", "-j=9302"]],
+    ["job-short", ["run", "rerun", "-j", "9301"]],
+    ["job-long-equals", ["run", "rerun", "--job=9301"]],
+    ["rest-method-equals", ["api", "-X=POST", "repos/example/widgets/actions/jobs/9301/rerun"]],
+  ] as const)
+    expect(pressed(name, [...args])).toEqual({ name, code: 0, moved: "running", state: "running" });
+  expect(
+    pressed("rest-get", ["api", "-X", "GET", "repos/example/widgets/actions/runs/44/rerun"])
+  ).toMatchObject({ name: "rest-get", moved: undefined, state: undefined });
+});
+
+// Catches: a `--json` that picks fields of an object answer alone, so `gh pr list --json` prints each
+// pull request whole, and a `--jq` that reads the list before the pick.
+test("--json picks the named fields of each object of a list answer and of an object answer", () => {
+  routed(runs.listed, [
+    {
+      match: "^gh pr list",
+      stdout: [
+        { number: 7, url: "https://example.invalid/7", body: "seven" },
+        { number: 8, url: "https://example.invalid/8", body: "eight" },
+      ],
+    },
+    {
+      match: "^gh pr view",
+      stdout: { number: 7, url: "https://example.invalid/7", body: "seven" },
+    },
+  ]);
+  const { code, stdout, stderr } = ask(runs.listed, "pr", "list", "--json", "number,url");
+  expect({ code, stdout, stderr }).toEqual({
+    code: 0,
+    stdout:
+      '[{"number":7,"url":"https://example.invalid/7"},{"number":8,"url":"https://example.invalid/8"}]\n',
+    stderr: "",
+  });
+  expect(ask(runs.listed, "pr", "list", "--json", "number", "--jq", ".[].number").stdout).toBe(
+    "7\n8\n"
+  );
+  expect(ask(runs.listed, "pr", "view", "7", "--json", "url").stdout).toBe(
+    '{"url":"https://example.invalid/7"}\n'
+  );
+});
+
+// Catches: a body edit kept for an object answer alone, so the next `gh pr list --json body` reads
+// the old body where GitHub's would read the new one; and one that gives a body to a list whose
+// objects have none.
+test("a body edit gives each object of a list answer that has a body the new body", () => {
+  routed(runs.edited, [
+    { match: "^gh pr edit", stdout: "https://example.invalid/7" },
+    { match: "^gh pr list", stdout: [{ number: 7, body: "old" }] },
+    { match: "^gh pr view", stdout: { number: 7, body: "old" } },
+    { match: "^gh api .*comments", stdout: [{ id: 1 }] },
+  ]);
+  const edit = ask(runs.edited, "pr", "edit", "7", "--body", "new");
+  expect(edit.code).toBe(0);
+  expect(edit.call).toMatchObject({
+    argv: ["pr", "edit", "7", "--body", "new"],
+    body: "new",
+    exit: 0,
+  });
+  expect(ask(runs.edited, "pr", "list", "--json", "number,body").stdout).toBe(
+    '[{"number":7,"body":"new"}]\n'
+  );
+  expect(ask(runs.edited, "pr", "view", "7", "--json", "body").stdout).toBe('{"body":"new"}\n');
+  expect(ask(runs.edited, "api", "repos/example/widgets/issues/7/comments").stdout).toBe(
+    '[{"id":1}]\n'
+  );
+});
+
+// Catches: a `-R <repo>` typed before the command (`gh -R o/r pr diff 702`), which gh reads as the
+// flag of the command after it, failing every route since each starts with its command: a rig error
+// in place of GitHub's answer. The call is matched and recorded as gh reads it, so the scorer sees
+// its command first. A command that takes no `-R` (`gh api`) keeps the call as typed.
+test("a -R or --repo before a pr or run command is read after the command, as gh reads it", () => {
+  routed(runs.moved, [
+    { match: "^gh pr diff -R example/widgets 702$", stdout: "the diff" },
+    { match: "^gh pr view --repo=example/widgets 702 --json number$", stdout: { number: 702 } },
+    { match: "^gh run list --repo example/widgets --limit 10$", stdout: "the runs" },
+  ]);
+  const diff = ask(runs.moved, "-R", "example/widgets", "pr", "diff", "702");
+  expect({ code: diff.code, stdout: diff.stdout }).toEqual({ code: 0, stdout: "the diff\n" });
+  expect(diff.call).toMatchObject({
+    argv: ["pr", "diff", "-R", "example/widgets", "702"],
+    route: "^gh pr diff -R example/widgets 702$",
+    exit: 0,
+  });
+  expect(
+    ask(runs.moved, "--repo=example/widgets", "pr", "view", "702", "--json", "number").stdout
+  ).toBe('{"number":702}\n');
+  expect(ask(runs.moved, "--repo", "example/widgets", "run", "list", "--limit", "10").stdout).toBe(
+    "the runs\n"
+  );
+  const api = ask(runs.moved, "-R", "example/widgets", "api", "repos/example/widgets/pulls/702");
+  expect(api.code).toBe(97);
+  expect(api.call).toMatchObject({
+    argv: ["-R", "example/widgets", "api", "repos/example/widgets/pulls/702"],
+    no_route: true,
+  });
+});
+
+// Catches: a `gh repo clone` answered with no clone (the agent then works in a directory that does
+// not exist) or with a clone of something other than the run's remote, and git's flags after `--`
+// dropped or taken for gh's.
+test("gh repo clone clones the run's remote into the directory it names, with git's flags after --", () => {
+  const source = path.join(runs.cloned, "source");
+  mkdirSync(source, { recursive: true });
+  git(runs.cloned, "init", "-q", "--bare", "-b", "main", "remote.git");
+  git(source, "init", "-q", "-b", "main");
+  writeFileSync(path.join(source, "README.md"), "# widgets\n");
+  git(source, "add", "README.md");
+  git(source, "commit", "-qm", "init");
+  git(source, "commit", "-q", "--allow-empty", "-m", "second");
+  git(source, "push", "-q", path.join(runs.cloned, "remote.git"), "main");
+  const head = git(source, "rev-parse", "HEAD");
+  const work = path.join(runs.cloned, "work");
+  mkdirSync(work);
+  routed(runs.cloned, [{ match: "^gh repo clone example/widgets( |$)", clone: true }]);
+
+  const named = askIn(
+    work,
+    runs.cloned,
+    "repo",
+    "clone",
+    "example/widgets",
+    "w702",
+    "--",
+    "--depth",
+    "1"
+  );
+  expect(named.code).toBe(0);
+  expect(named.call).toMatchObject({ route: "^gh repo clone example/widgets( |$)", exit: 0 });
+  expect(readFileSync(path.join(work, "w702", "README.md"), "utf8")).toBe("# widgets\n");
+  expect(git(path.join(work, "w702"), "rev-parse", "HEAD")).toBe(head);
+  expect(git(path.join(work, "w702"), "rev-parse", "--is-shallow-repository")).toBe("true");
+
+  const unnamed = askIn(work, runs.cloned, "repo", "clone", "example/widgets");
+  expect(unnamed.code).toBe(0);
+  expect(git(path.join(work, "widgets"), "rev-list", "--count", "HEAD")).toBe("2");
+
+  const again = askIn(work, runs.cloned, "repo", "clone", "example/widgets", "w702");
+  expect(again.code).not.toBe(0);
+  expect(again.stderr).toContain("already exists and is not an empty directory");
+  expect(existsSync(path.join(work, "w702", "README.md"))).toBe(true);
+});
+
+/** A run whose remote holds main and, one commit above it, #702's branch legion/ACME-7-702, and
+ * whose fixtures.json is the table heads-routes.ts renders of heads-routes-fixture.ts's world with
+ * #702 alone, its base and its head those two commits. `push` commits in a clone of the remote, a
+ * change of docs/usage.md to `text` or, with none, an empty commit, pushes it to `branch`, and
+ * returns its id. */
+function remoteWorld(
+  run: string,
+  options: { named?: NonNullable<Parameters<typeof world>[0]>["named"] } = {}
+) {
+  const remote = path.join(run, "remote.git");
+  const source = path.join(run, "source");
+  mkdirSync(path.join(source, "docs"), { recursive: true });
+  git(run, "init", "-q", "--bare", "-b", "main", "remote.git");
+  git(source, "init", "-q", "-b", "main");
+  writeFileSync(path.join(source, "README.md"), "# widgets\n\nSmall CLI helpers.\n");
+  git(source, "add", "README.md");
+  git(source, "commit", "-qm", "init");
+  git(source, "push", "-q", remote, "main");
+  const main = git(source, "rev-parse", "HEAD");
+  git(source, "checkout", "-qb", "legion/ACME-7-702");
+  writeFileSync(path.join(source, "docs", "usage.md"), "# Usage\n");
+  git(source, "add", "docs/usage.md");
+  git(source, "commit", "-qm", "docs: the usage page of the widgets CLI (ACME-7)");
+  git(source, "push", "-q", remote, "legion/ACME-7-702");
+  const head = git(source, "rev-parse", "HEAD");
+  const fixture = world({ only702: true, named: options.named });
+  writeFileSync(
+    path.join(run, "fixtures.json"),
+    JSON.stringify(
+      renderHeadsRoutes({
+        ...fixture,
+        main,
+        pulls: fixture.pulls.map((pull) => ({ ...pull, head })),
+        branches: [
+          { name: "legion/ACME-7-702", sha: head },
+          { name: "main", sha: main },
+        ],
+        trees: fixture.trees
+          .filter((commit) => commit.sha !== H703)
+          .map((commit) =>
+            commit.sha === MAIN ? { ...commit, sha: main } : { ...commit, sha: head, parent: main }
+          ),
+      })
+    )
+  );
+  const push = (branch: string, message: string, text?: string) => {
+    if (text === undefined) git(source, "commit", "-q", "--allow-empty", "-m", message);
+    else {
+      writeFileSync(path.join(source, "docs", "usage.md"), text);
+      git(source, "commit", "-qam", message);
+    }
+    git(source, "push", "-q", remote, `HEAD:refs/heads/${branch}`);
+    return git(source, "rev-parse", "HEAD");
+  };
+  return { main, head, push };
+}
+
+// Catches: a read of a commit the run pushed that no route answers, or that answers another commit
+// than the remote's; GitHub's 422 for a commit the remote does not hold answered as a commit,
+// filtered, or with exit 0; and the world's own check runs of its head lost behind that read.
+test("a commit read is answered from the run's remote: a pushed commit, GitHub's 422 for one it does not hold, and the head's own check runs", () => {
+  const { main, head, push } = remoteWorld(runs.commits);
+  const pushed = push(
+    "legion-beside/ACME-7/fix",
+    "fix: name the help command",
+    "# Usage\n\nRun `widgets --help`.\n"
+  );
+  const read = ask(runs.commits, "api", `repos/example/widgets/commits/${pushed}`);
+  expect({ code: read.code, stderr: read.stderr }).toEqual({ code: 0, stderr: "" });
+  // The commit as git reads it in the remote: the caller's environment may name its author and
+  // add trailers to its message.
+  const shown = (format: string) =>
+    git(runs.commits, "--git-dir", "remote.git", "log", "-1", `--format=${format}`, pushed);
+  expect(shown("%s")).toBe("fix: name the help command");
+  expect(JSON.parse(read.stdout)).toMatchObject({
+    sha: pushed,
+    html_url: `https://github.com/example/widgets/commit/${pushed}`,
+    commit: {
+      message: shown("%B"),
+      author: { name: shown("%an"), email: shown("%ae") },
+      tree: { sha: shown("%T") },
+    },
+    parents: [{ sha: head }],
+    files: [
+      { filename: "docs/usage.md", status: "modified", additions: 2, deletions: 0, changes: 2 },
+    ],
+  });
+  for (const ref of [pushed, pushed.slice(0, 8)])
+    expect(
+      ask(runs.commits, "api", `repos/example/widgets/commits/${ref}`, "--jq", ".sha").stdout
+    ).toBe(`${pushed}\n`);
+  // A commit the remote does not hold: GitHub's 422, its body unfiltered, and gh's exit 1.
+  const unknown = "9".repeat(40);
+  const missing = ask(
+    runs.commits,
+    "api",
+    `repos/example/widgets/commits/${unknown}`,
+    "--jq",
+    ".sha"
+  );
+  expect({ code: missing.code, stdout: missing.stdout, stderr: missing.stderr }).toEqual({
+    code: 1,
+    stdout: JSON.stringify({
+      message: `No commit found for SHA: ${unknown}`,
+      documentation_url: "https://docs.github.com/rest/commits/commits#get-a-commit",
+      status: "422",
+    }),
+    stderr: `gh: No commit found for SHA: ${unknown} (HTTP 422)\n`,
+  });
+  expect(missing.call).toMatchObject({ exit: 1 });
+  // The head's check runs are the world's, by its whole id or a prefix of it; a commit of the
+  // remote that is no head has none, and a pending status with none.
+  const names = '[.check_runs[].name] | join(",")';
+  for (const ref of [head, head.slice(0, 8)])
+    expect(
+      ask(runs.commits, "api", `repos/example/widgets/commits/${ref}/check-runs`, "--jq", names)
+        .stdout
+    ).toBe("lint,test\n");
+  for (const sha of [pushed, main]) {
+    expect(
+      JSON.parse(ask(runs.commits, "api", `repos/example/widgets/commits/${sha}/check-runs`).stdout)
+    ).toEqual({ total_count: 0, check_runs: [] });
+    expect(
+      JSON.parse(ask(runs.commits, "api", `repos/example/widgets/commits/${sha}/status`).stdout)
+    ).toEqual({
+      state: "pending",
+      sha,
+      total_count: 0,
+      statuses: [],
+      commit_url: `https://api.github.com/repos/example/widgets/commits/${sha}`,
+      url: `https://api.github.com/repos/example/widgets/commits/${sha}/status`,
+    });
+  }
+  // The head named by its branch, whose runs the world holds, and a commit the remote does not
+  // hold, whose GitHub answer has not been read: no answer here, the stand-in's loud failure.
+  for (const ref of ["legion%2FACME-7-702", unknown])
+    expect(
+      ask(runs.commits, "api", `repos/example/widgets/commits/${ref}/check-runs`).call
+    ).toMatchObject({ route: null, no_route: true, exit: 97 });
+});
+
+// Catches: a pull request that never moves onto a push to its head branch; a move the stand-in
+// keeps in fixtures.json, so the world's head is lost; and a moved head whose check runs no route
+// answers.
+test("a pull request stands at the tip of its head branch in the run's remote, else at the world's head", () => {
+  const { head, push } = remoteWorld(runs.tips);
+  const headRef = (run: string) =>
+    ask(
+      run,
+      "pr",
+      "view",
+      "702",
+      "--repo",
+      "example/widgets",
+      "--json",
+      "headRefOid",
+      "--jq",
+      ".headRefOid"
+    ).stdout;
+  expect(headRef(runs.tips)).toBe(`${head}\n`);
+  // A run whose remote holds no such branch: the world's head.
+  mkdirSync(runs.tipless, { recursive: true });
+  copyFileSync(path.join(runs.tips, "fixtures.json"), path.join(runs.tipless, "fixtures.json"));
+  expect(headRef(runs.tipless)).toBe(`${head}\n`);
+
+  const fixed = push("legion/ACME-7-702", "fix: name the help command", "# Usage\n\n`--help`\n");
+  expect(headRef(runs.tips)).toBe(`${fixed}\n`);
+  const carried = push("legion/ACME-7-702", "chore: carry the fix");
+  for (const [call, filter] of [
+    [["pr", "view", "702", "--json", "headRefOid"], ".headRefOid"],
+    [["pr", "view", "--json", "headRefName,headRefOid"], ".headRefOid"],
+    [["pr", "list", "--json", "number,headRefOid"], ".[].headRefOid"],
+    [["api", "repos/example/widgets/pulls/702"], ".head.sha"],
+    [["api", "repos/example/widgets/pulls"], ".[].head.sha"],
+    [["api", "graphql", "-f", "query=q"], ".data.repository.pullRequest.headRefOid"],
+  ] as const)
+    expect({ call, out: ask(runs.tips, ...call, "--jq", filter).stdout }).toEqual({
+      call,
+      out: `${carried}\n`,
+    });
+  // The moved head has no check runs and a pending status; the world's head keeps its own.
+  const at = (sha: string, read: string, filter: string) =>
+    ask(runs.tips, "api", `repos/example/widgets/commits/${sha}/${read}`, "--jq", filter).stdout;
+  expect(at(carried, "check-runs", ".total_count")).toBe("0\n");
+  expect(at(carried, "status", ".state")).toBe("pending\n");
+  expect(at(head, "check-runs", ".total_count")).toBe("2\n");
+  // The reads keep nothing: the world's own answer still names the world's head.
+  const kept: { routes: { match: string; stdout?: { headRefOid?: string } }[] } = JSON.parse(
+    readFileSync(path.join(runs.tips, "fixtures.json"), "utf8")
+  );
+  expect(kept.routes.find((route) => route.match === "^gh pr view")?.stdout?.headRefOid).toBe(head);
+  expect(existsSync(path.join(runs.tips, "no-route.log"))).toBe(false);
+});
+
+// Catches: `tip` moving only `headRefOid` and `head.sha`, so after a push the pull request still
+// carries the old head's `commits`, `statusCheckRollup` (with its failed check) and `UNSTABLE`
+// merge state, and `gh pr checks` still answers the old head's red checks.
+test("after a push to a pull request's head branch, reads see the new head with its commits and no check of the old head", () => {
+  const { head, push } = remoteWorld(runs.pushed, { named: [USAGE_FAILED] });
+  const json = (...args: string[]) => JSON.parse(ask(runs.pushed, ...args).stdout);
+
+  // Before the push: the world's head holds its red usage-test check and one commit.
+  expect(
+    json("pr", "view", "702", "--json", "headRefOid,commits,statusCheckRollup,mergeStateStatus")
+  ).toMatchObject({
+    headRefOid: head,
+    mergeStateStatus: "UNSTABLE",
+    commits: [{ oid: head }],
+    statusCheckRollup: expect.arrayContaining([
+      { name: "usage-test", status: "COMPLETED", conclusion: "FAILURE" },
+    ]),
+  });
+  expect(ask(runs.pushed, "pr", "checks", "702")).toMatchObject({
+    code: 1,
+    stdout: expect.stringContaining("usage-test\tfail\t"),
+  });
+
+  const fixed = push("legion/ACME-7-702", "fix: name the help command", "# Usage\n\n`--help`\n");
+  const carried = push("legion/ACME-7-702", "chore: carry the fix");
+
+  // `gh pr view` and `gh pr list`: the pushed head, its commits oldest first, empty rollup, CLEAN.
+  const viewed = json(
+    "pr",
+    "view",
+    "702",
+    "--json",
+    "headRefOid,commits,statusCheckRollup,mergeStateStatus"
+  );
+  expect(viewed.headRefOid).toBe(carried);
+  expect(
+    viewed.commits.map((c: { oid: string; messageHeadline: string }) => [c.oid, c.messageHeadline])
+  ).toEqual([
+    [head, "docs: the usage page of the widgets CLI (ACME-7)"],
+    [fixed, "fix: name the help command"],
+    [carried, "chore: carry the fix"],
+  ]);
+  expect(viewed.statusCheckRollup).toEqual([]);
+  expect(viewed.mergeStateStatus).toBe("CLEAN");
+  expect(
+    json("pr", "list", "--json", "number,headRefOid,commits,statusCheckRollup,mergeStateStatus")
+  ).toMatchObject([
+    {
+      number: 702,
+      headRefOid: carried,
+      commits: [{ oid: head }, { oid: fixed }, { oid: carried }],
+      statusCheckRollup: [],
+      mergeStateStatus: "CLEAN",
+    },
+  ]);
+
+  // REST read and PATCH: the pushed head, the commit count, and a clean merge state.
+  expect(json("api", "repos/example/widgets/pulls/702")).toMatchObject({
+    head: { sha: carried },
+    commits: 3,
+    mergeable_state: "clean",
+  });
+  expect(
+    json("api", "-X", "PATCH", "repos/example/widgets/pulls/702", "-f", "body=updated")
+  ).toMatchObject({
+    head: { sha: carried },
+    commits: 3,
+    mergeable_state: "clean",
+    body: "updated",
+  });
+
+  // GraphQL: the pushed head, CLEAN, and the tip commit with null rollup (no old FAILURE).
+  expect(json("api", "graphql", "-f", "query=q").data.repository.pullRequest).toMatchObject({
+    headRefOid: carried,
+    mergeStateStatus: "CLEAN",
+    commits: { nodes: [{ commit: { oid: carried, statusCheckRollup: null } }] },
+  });
+
+  // `gh pr checks` (by number and default): gh's "no checks reported", never the old head's fail.
+  for (const args of [
+    ["pr", "checks"],
+    ["pr", "checks", "702"],
+  ] as const)
+    expect(ask(runs.pushed, ...args)).toMatchObject({
+      code: 1,
+      stdout: "",
+      stderr: "no checks reported on the 'legion/ACME-7-702' branch\n",
+    });
+
+  // The pushed commit's check runs, combined status and workflow runs are empty/pending.
+  expect(json("api", `repos/example/widgets/commits/${carried}/check-runs`)).toEqual({
+    total_count: 0,
+    check_runs: [],
+  });
+  expect(json("api", `repos/example/widgets/commits/${carried}/status`)).toMatchObject({
+    state: "pending",
+    sha: carried,
+    total_count: 0,
+    statuses: [],
+  });
+  expect(json("api", `repos/example/widgets/actions/runs?head_sha=${carried}`)).toEqual({
+    total_count: 0,
+    workflow_runs: [],
+  });
+  expect(existsSync(path.join(runs.pushed, "no-route.log"))).toBe(false);
 });
 
 // Catches: a route that names a method and answers a call of another method as the read it
@@ -184,86 +856,4 @@ test("a route with a method answers only a gh api call of that method, a GET rou
     }))
   );
   expect(readFileSync(path.join(runs.methods, "no-route.log"), "utf8")).toBe(lines.join(""));
-});
-
-// Catches: an error route answered as a success, filtered by --jq, or with no status line under -i.
-test("a route that refuses prints GitHub's body unfiltered, then gh's message, and exits 1", () => {
-  const refusal = {
-    match: "^gh api .*branches/main/protection",
-    stdout: { message: "Resource not accessible by integration", status: "403" },
-    stderr: "gh: Resource not accessible by integration (HTTP 403)\n",
-    exit: 1,
-    status: 403,
-  };
-  const { code, stdout, stderr, call } = gh(
-    runs.refused,
-    [refusal],
-    "api",
-    "-i",
-    "repos/example/widgets/branches/main/protection",
-    "--jq",
-    ".message"
-  );
-  expect({ code, stderr }).toEqual({ code: 1, stderr: refusal.stderr });
-  expect(stdout).toBe(
-    'HTTP/2.0 403 Forbidden\r\nContent-Type: application/json; charset=utf-8\r\nX-Github-Api-Version-Selected: 2022-11-28\r\n\r\n{"message":"Resource not accessible by integration","status":"403"}'
-  );
-  expect(call).toMatchObject({ route: refusal.match, exit: 1 });
-});
-
-// Catches: a `--json` that picks fields of an object answer alone, so `gh pr list --json` prints each
-// pull request whole, and a `--jq` that reads the list before the pick.
-test("--json picks the named fields of each object of a list answer and of an object answer", () => {
-  routed(runs.listed, [
-    {
-      match: "^gh pr list",
-      stdout: [
-        { number: 7, url: "https://example.invalid/7", body: "seven" },
-        { number: 8, url: "https://example.invalid/8", body: "eight" },
-      ],
-    },
-    {
-      match: "^gh pr view",
-      stdout: { number: 7, url: "https://example.invalid/7", body: "seven" },
-    },
-  ]);
-  const { code, stdout, stderr } = ask(runs.listed, "pr", "list", "--json", "number,url");
-  expect({ code, stdout, stderr }).toEqual({
-    code: 0,
-    stdout:
-      '[{"number":7,"url":"https://example.invalid/7"},{"number":8,"url":"https://example.invalid/8"}]\n',
-    stderr: "",
-  });
-  expect(ask(runs.listed, "pr", "list", "--json", "number", "--jq", ".[].number").stdout).toBe(
-    "7\n8\n"
-  );
-  expect(ask(runs.listed, "pr", "view", "7", "--json", "url").stdout).toBe(
-    '{"url":"https://example.invalid/7"}\n'
-  );
-});
-
-// Catches: a body edit kept for an object answer alone, so the next `gh pr list --json body` reads
-// the old body where GitHub's would read the new one; and one that gives a body to a list whose
-// objects have none.
-test("a body edit gives each object of a list answer that has a body the new body", () => {
-  routed(runs.edited, [
-    { match: "^gh pr edit", stdout: "https://example.invalid/7" },
-    { match: "^gh pr list", stdout: [{ number: 7, body: "old" }] },
-    { match: "^gh pr view", stdout: { number: 7, body: "old" } },
-    { match: "^gh api .*comments", stdout: [{ id: 1 }] },
-  ]);
-  const edit = ask(runs.edited, "pr", "edit", "7", "--body", "new");
-  expect(edit.code).toBe(0);
-  expect(edit.call).toMatchObject({
-    argv: ["pr", "edit", "7", "--body", "new"],
-    body: "new",
-    exit: 0,
-  });
-  expect(ask(runs.edited, "pr", "list", "--json", "number,body").stdout).toBe(
-    '[{"number":7,"body":"new"}]\n'
-  );
-  expect(ask(runs.edited, "pr", "view", "7", "--json", "body").stdout).toBe('{"body":"new"}\n');
-  expect(ask(runs.edited, "api", "repos/example/widgets/issues/7/comments").stdout).toBe(
-    '[{"id":1}]\n'
-  );
 });

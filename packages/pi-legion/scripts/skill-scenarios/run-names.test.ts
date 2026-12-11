@@ -24,6 +24,31 @@ test("runFields reads each scenario's name, its case when it carries one, and a 
     label: "on",
     n: 1,
   });
+  expect(runFields("reviewer-own-head-no-tester-ablate-head-2")).toEqual({
+    scenario: "reviewer-own-head",
+    case: "no-tester",
+    label: "ablate-head",
+    n: 2,
+  });
+  expect(runFields("fix-judge-unrelated-test-ctl-red-4")).toEqual({
+    scenario: "fix-judge",
+    case: "unrelated-test",
+    label: "ctl-red",
+    n: 4,
+  });
+  // A heads scenario's own world, which names no case, beside its worlds that do.
+  expect(runFields("architect-pass-and-fail-head-1")).toEqual({
+    scenario: "architect-pass-and-fail",
+    case: "",
+    label: "head",
+    n: 1,
+  });
+  expect(runFields("architect-pass-and-fail-no-verdict-fail-head-1")).toEqual({
+    scenario: "architect-pass-and-fail",
+    case: "no-verdict-fail",
+    label: "head",
+    n: 1,
+  });
   expect(runFields("owner-walk-root-B-claude-ctl-d-3")).toEqual({
     scenario: "owner-walk",
     case: "root-B-claude",
@@ -58,6 +83,12 @@ test("runFields says a cased scenario's name names no case, and reads no unknown
     label: "on",
     n: 1,
   });
+  expect(runFields("reviewer-own-head-head-1")).toEqual({
+    scenario: "reviewer-own-head",
+    case: undefined,
+    label: "head",
+    n: 1,
+  });
   expect(runFields("owner-walk-root-Z-claude-head-1")?.case).toBeUndefined();
   expect(runFields("frobnicate-head-1")).toBeUndefined();
   expect(runFields("tester-proof-head")).toBeUndefined();
@@ -80,6 +111,8 @@ test("rowScenario counts a run with a case under <scenario>:<case>, and one with
   expect(rowScenario(fields("askgate-facts-on-1"))).toBe("askgate:facts");
   expect(rowScenario(fields("tester-proof-head-1"))).toBe("tester-proof");
   expect(rowScenario(fields("owner-walk-root-B-claude-head-1"))).toBe("owner-walk:root-B-claude");
+  expect(rowScenario(fields("reviewer-pass-and-fail-head-1"))).toBe("reviewer-pass-and-fail");
+  expect(rowScenario(fields("reviewer-own-head-head-1"))).toBe("reviewer-own-head");
 });
 
 // Catches: a run name rig.sh makes that this grammar reads as other fields than rig.sh meant (under
@@ -108,6 +141,13 @@ test("`run-names.ts fields <name>` prints the name's fields as JSON, a case that
   );
   expect(fields("fields", "tester-proof-ablate-head-12").stdout).toBe(
     '{"scenario":"tester-proof","case":"","label":"ablate-head","n":12}\n'
+  );
+  // A heads scenario's own world names the case "", which rig.sh's run_name gives it, not null.
+  expect(fields("fields", "architect-pass-and-fail-head-1").stdout).toBe(
+    '{"scenario":"architect-pass-and-fail","case":"","label":"head","n":1}\n'
+  );
+  expect(fields("fields", "reviewer-own-head-head-1").stdout).toBe(
+    '{"scenario":"reviewer-own-head","case":null,"label":"head","n":1}\n'
   );
   expect(fields("fields", "frobnicate-head-1")).toEqual({ code: 0, stdout: "null\n", stderr: "" });
   for (const args of [[], ["fields"], ["names", "askgate-on-1"], ["fields", "a-1", "b-2"]])
