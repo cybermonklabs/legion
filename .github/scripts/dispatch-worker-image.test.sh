@@ -820,6 +820,9 @@ RUNS_LIST="runs-list-none.json runs-list-newer-in-progress.hand-made.json" \
   OTHER_JOBS="jobs-build-success-attest-queued.hand-made.json" \
   drive fixture-branch "$head_sha" accepted run-queued.json
 check "exits 0, on that run's build job's success, though the run is in progress" "$(is "$status" 0)"
+check "prints the holder run ID, build job ID and build job URL on one line" \
+  "$(contains "$(grep -F -- "$holder_id" <<<"$out" | grep -F -- "$build_job_url" || true)" \
+    '[[:space:]]145892998128[[:space:]]')"
 check "  and that run's html_url" \
   "$(contains "$out" "^run $holder_id is a run of $head_sha whose build job succeeded, so this job waits no more on run $run_id.*; the run: $holder_url\$")"
 check "  printing no ::error:: line" "$(is "$(contains "$out" '^::error::')" false)"

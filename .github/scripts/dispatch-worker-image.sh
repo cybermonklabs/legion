@@ -345,7 +345,7 @@ while :; do
       holder=$live_run
       if [ -n "$holder" ]; then
         read -r holder_id holder_url <<<"$holder"
-        echo "worker-image.yaml run $holder_id is the oldest dispatched build of $SHA listed that is queued or in progress and that this job has not waited on, while run $run_id's build job has not started; a build job of any run of $SHA that succeeded built its image, so this job reads that run's jobs from the next round on: $holder_url"
+        echo "worker-image.yaml run $holder_id is the oldest dispatched build of $SHA listed that is queued or in progress and that this job has not waited on, while run $run_id's build job has not started; a build job of any run of $SHA that succeeded built or kept its image, so this job reads that run's jobs from the next round on: $holder_url"
       fi
     fi
   fi
