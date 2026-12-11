@@ -34,9 +34,10 @@ import {
   readContextOf,
   readerOf,
   readInBackground,
+  readingAs,
   watchReadGestures,
 } from "./read-purpose";
-import type { DispatchEvent } from "./types";
+import type { DispatchEvent, IssueDetails } from "./types";
 import { snoozeWritten } from "./write-events";
 
 /**
@@ -2183,6 +2184,156 @@ test("an event while a background read waits for its start is paid by that read,
     expect(server.sent.map(({ read }) => read)).toEqual(["background", "background", "background"]);
     expect(queryClient.getQueryData(["issue", "CORE-1"])).toMatchObject({ login: "alice-3" });
     expect({ starts: server.held.starts(), waiting: server.held.waiting() }).toEqual({
+      starts: 3,
+      waiting: 0,
+    });
+  } finally {
+    jest.useRealTimers();
+    unsubscribe();
+    queryClient.clear();
+  }
+});
+
+// A query function that reads another query as part of its own read, handing the fetch it starts
+// its own read (`readingAs` with `readContextOf`), may build its answer on what that query held
+// before an event, since such a fetch can answer from the cache. So its fetch has begun to compose
+// its answer once it hands its read on (`ReadOwner.composing`), before the other query's request
+// has gone to transport, and pays no targeted refresh asked from then on. Here the event comes
+// while the read of the sign-in check that the issue's read started still waits for its start:
+// once the issue's read has settled and the second since it began has passed, one more read of
+// the issue follows, and reads the sign-in check again. Exactly two requests go, and the issue
+// ends on the second answer.
+test("delegating a background fetch begins composition before its child's transport starts", async () => {
+  jest.useFakeTimers();
+  const server = admittedServer();
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  trackQueryFetches(queryClient);
+  const queryKey = ["issue", "CORE-1"];
+  const target = [{ exact: true, queryKey }];
+  queryClient.setQueryData(queryKey, { login: "old" });
+  const unsubscribe = new QueryObserver(queryClient, {
+    queryFn: (context) =>
+      readingAs(queryClient, readContextOf(context), () =>
+        queryClient.fetchQuery({ queryFn: readsWhoAmI, queryKey: ["whoami"], staleTime: 0 })
+      ),
+    queryKey,
+  }).subscribe(() => {});
+  try {
+    refreshQueries(queryClient, target);
+    await settle();
+    expect({
+      sent: server.sent,
+      starts: server.held.starts(),
+      waiting: server.held.waiting(),
+    }).toEqual({ sent: [], starts: 0, waiting: 1 });
+
+    jest.advanceTimersByTime(100);
+    refreshQueries(queryClient, target);
+    server.held.grant();
+    await advance(2 * MIN_REFETCH_INTERVAL_MS);
+    expect({
+      answer: queryClient.getQueryData<{ login: string }>(queryKey)?.login,
+      sent: server.sent.length,
+    }).toEqual({ answer: "alice-1", sent: 1 });
+
+    // The read the event is owed waits for a start of its own, and no read follows its answer.
+    server.held.grant();
+    await advance(2 * MIN_REFETCH_INTERVAL_MS);
+    expect({
+      answer: queryClient.getQueryData<{ login: string }>(queryKey)?.login,
+      sent: server.sent.map(({ read }) => read),
+      starts: server.held.starts(),
+      waiting: server.held.waiting(),
+    }).toEqual({ answer: "alice-2", sent: ["background", "background"], starts: 2, waiting: 0 });
+  } finally {
+    jest.useRealTimers();
+    unsubscribe();
+    queryClient.clear();
+  }
+});
+
+// A read of an infinite query's next page reads that page alone, and refreshes none of the pages
+// the query holds (`query-refresh.ts`). So it pays no targeted refresh, even one that comes while
+// it still waits for its start and has sent nothing: here the page the query holds changes on the
+// server, and its event names the query, while the next page's automatic read waits. Once that
+// page has landed, the query is read again from its first page, each page waiting for a start of
+// its own, and it shows the page it held as the server holds it now, the page appended after it.
+test("a queued background next-page read leaves refresh debt for held pages", async () => {
+  jest.useFakeTimers();
+  const held = heldAdmission();
+  // The title the server holds for each issue, and each request it was sent, with its read.
+  const titles: Record<string, string> = { "CORE-1": "v1", "CORE-2": "v1" };
+  const sent: string[] = [];
+  const api = createApiClient(
+    async (input, init) => {
+      const path = String(input);
+      sent.push(`${new Headers(init?.headers).get("Dispatch-Web-Read")} ${path}`);
+      const key = path.split("/").at(-1) ?? "";
+      return Response.json({ key, title: titles[key] });
+    },
+    undefined,
+    sleep,
+    "initial",
+    held.admission
+  );
+  const queryClient = new DispatchQueryClient({
+    api,
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  trackQueryFetches(queryClient);
+  const queryKey = ["issue-pages"];
+  queryClient.setQueryData(queryKey, { pageParams: [1], pages: [{ key: "CORE-1", title: "v1" }] });
+  const observer = new InfiniteQueryObserver(queryClient, {
+    getNextPageParam: (_page: IssueDetails, pages: readonly IssueDetails[]) => pages.length + 1,
+    initialPageParam: 1,
+    queryFn: (context) => readerOf(context).getIssue(`CORE-${context.pageParam}`),
+    queryKey,
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    const nextPage = readInBackground(queryClient, () =>
+      observer.fetchNextPage({ cancelRefetch: false })
+    );
+    // Observe both outcomes at once, so a rejection is handled from the start; the
+    // `await nextPage` below awaits the original promise, so it still throws that rejection.
+    void nextPage.then(
+      () => undefined,
+      () => undefined
+    );
+    await settle();
+    expect({ sent, waiting: held.waiting() }).toEqual({ sent: [], waiting: 1 });
+
+    titles["CORE-1"] = "v2";
+    jest.advanceTimersByTime(100);
+    refreshQueries(queryClient, [{ exact: true, queryKey }]);
+    held.grant();
+    await advance(2 * MIN_REFETCH_INTERVAL_MS);
+    await nextPage;
+    expect({
+      pages: observer.getCurrentResult().data?.pages.map(({ key, title }) => `${key} ${title}`),
+      sent,
+    }).toEqual({ pages: ["CORE-1 v1", "CORE-2 v1"], sent: ["background /api/v1/issues/CORE-2"] });
+
+    // One start for each page the query holds, as the read from its first page asks for each.
+    for (let page = 0; page < 2; page += 1) {
+      held.grant();
+      await advance(100);
+    }
+    expect({
+      pages: observer.getCurrentResult().data?.pages.map(({ key, title }) => `${key} ${title}`),
+      sent,
+      starts: held.starts(),
+      waiting: held.waiting(),
+    }).toEqual({
+      pages: ["CORE-1 v2", "CORE-2 v1"],
+      sent: [
+        "background /api/v1/issues/CORE-2",
+        "background /api/v1/issues/CORE-1",
+        "background /api/v1/issues/CORE-2",
+      ],
       starts: 3,
       waiting: 0,
     });

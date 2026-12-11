@@ -1268,15 +1268,20 @@ interface NamedLogRead {
   readonly read: string | null;
 }
 
+/** The key of `nameLogReads`' `held` that names the log's first page, which a read asks for with
+ *  no `before`. */
+const FIRST_PAGE = "first";
+
 /**
  * The history's reads stubbed as `stubHistoryReads` stubs them, but for the log's, which reach
  * `fetch` through the page's client here rather than a stub of it: so each names what it is for
  * (`Dispatch-Web-Read`), and a background one waits for the browser's budget of background starts
  * before it goes. The log answers `pages`, newest first: the first with no `before`, each next one
  * with `before` the last sequence of the page above it. The answer to a read whose `before`
- * `held` names waits for the promise it names there. The read of the first event past the read
- * mark (`after`) answers none, and the issue's messages read `messages`. Returns each read of a
- * page of the log as it went (`NamedLogRead`), and what restores the stubs.
+ * `held` names waits for the promise it names there, and the answer to a read of the first page
+ * for the one it names `FIRST_PAGE`, each once the read is counted. The read of the first event
+ * past the read mark (`after`) answers none, and the issue's messages read `messages`. Returns
+ * each read of a page of the log as it went (`NamedLogRead`), and what restores the stubs.
  */
 function nameLogReads(
   pages: readonly (readonly DispatchEvent[])[],
@@ -1291,6 +1296,7 @@ function nameLogReads(
       const before = searchParams.get("before");
       reads.push({ before, read: request.headers.get("Dispatch-Web-Read") });
       if (before !== null) await held[before];
+      else if (FIRST_PAGE in held) await held[FIRST_PAGE];
       const at =
         before === null ? 0 : pages.findIndex((page) => `${page.at(-1)?.seq}` === before) + 1;
       return Response.json(pages[at] ?? []);
@@ -1649,17 +1655,23 @@ test("a press of Show more that needs two pages promotes the refetch an event se
 });
 
 // The history's first entries wait under the loading line while it reads on for them. A live
-// event that names the log while its first page is out owes the log a refetch, which the refresh
-// scheduler starts as that page lands. It is a background read, which waits for the browser's
-// budget of background starts. Here it starts before the history reads on (`holdComments`). The
-// history reads on only once it has landed, so the history promotes it while its first entries
-// wait: it goes at once, with no start of the budget's, and names `interactive`, and the next
-// page follows it.
+// event that names the log once the page's client has handed the read of its first page to
+// transport, its request at the server and its answer still held there, owes the log a refetch:
+// that read began to compose its answer before the event (`ReadOwner.composing`). The refresh
+// scheduler starts the refetch as that page lands. A read that still waits for its start has
+// composed nothing, so it pays the event itself and no refetch follows it. The refetch is a
+// background read, which waits for the browser's budget of background starts. Here it starts
+// before the history reads on (`holdComments`). The history reads on only once it has landed, so
+// the history promotes it while its first entries wait: it goes at once, with no start of the
+// budget's, and names `interactive`, and the next page follows it.
 test("the refetch an event sent while the log's first page was out goes at once as the person's read while the first entries wait for the next page", async () => {
   const starts = holdBackgroundStarts();
   const firstPage = pageOf(PAGE_SIZE, 600);
   const olderPage = Array.from({ length: 30 }, (_, index) => claimAgo(400 - index, 300 + index));
-  const { reads, restore } = nameLogReads([firstPage, olderPage]);
+  const firstAnswer = Promise.withResolvers<void>();
+  const { reads, restore } = nameLogReads([firstPage, olderPage], [], {
+    [FIRST_PAGE]: firstAnswer.promise,
+  });
   const comments = holdComments();
   let unmount: (() => void) | undefined;
 
@@ -1669,8 +1681,11 @@ test("the refetch an event sent while the log's first page was out goes at once 
     unmount = drawn.unmount;
     // The log's first page, read as the history mounts with no scope open, waits as well.
     await waitFor(() => expect(starts.waiting()).toBe(1));
-    eventNamesLog(drawn.queryClient);
     starts.grant();
+    // Started, the read goes to transport: its request reaches the server, whose answer waits.
+    await waitFor(() => expect(reads).toHaveLength(1));
+    eventNamesLog(drawn.queryClient);
+    firstAnswer.resolve();
     await waitFor(() =>
       expect(reads, "the refetch of the page held went with no start").toHaveLength(2)
     );
@@ -1686,6 +1701,7 @@ test("the refetch an event sent while the log's first page was out goes at once 
       waiting: 0,
     });
   } finally {
+    firstAnswer.resolve();
     comments.resolve();
     unmount?.();
     restore();

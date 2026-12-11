@@ -1,11 +1,5 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import {
-  QueryClient,
-  QueryClientProvider,
-  type QueryFunctionContext,
-  QueryObserver,
-  useQuery,
-} from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver, useQuery } from "@tanstack/react-query";
 import {
   act,
   type RenderResult,
@@ -16,17 +10,17 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import { createApiClient, type WriteOnlyApiClient } from "../api/client";
+import type { WriteOnlyApiClient } from "../api/client";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
 import { GITHUB } from "../api/queries";
 import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient, type DispatchQueryClientConfig } from "../api/query-client";
-import { readerOf } from "../api/read-purpose";
 import type { AuthenticatedUser, DispatchEvent, LiveServerFrame } from "../api/types";
 import { credentialPendingQuery } from "../features/credentials/pending";
 import { DeploymentResilience } from "../features/shell/DeploymentResilience";
 import { quietConsoleError } from "./act-warnings";
+import { type DeferredListQuery, deferredListQuery } from "./event-feed-list-fixture";
 import { realClock, tick } from "./fake-clock";
 import {
   type FakeLiveSocket,
@@ -696,52 +690,6 @@ test("an empty log's head is resumed from like any other", () => {
     hook.unmount();
   }
 });
-
-interface DeferredListQuery {
-  api: WriteOnlyApiClient;
-  key: readonly unknown[];
-  queryFn: (context: QueryFunctionContext) => Promise<string>;
-  release: (load: number) => void;
-  releaseAll: () => void;
-  starts: () => number;
-}
-
-/**
- * A list query whose every load is released by the test, so a scenario can say exactly which
- * load is in flight when an event arrives. Each load is the page's own request: the query function
- * reads through the client its fetch is bound to (`readerOf`), which a client made over `api`
- * hands it (`newClient`), and `api`'s transport holds the response. So a load is out from the
- * moment it is handed to transport, from where its answer may be composed
- * (`ReadOwner.composing`). `starts` counts loads; `release(n)` answers load n with a list whose
- * one row is titled `list-n`.
- */
-function deferredListQuery(): DeferredListQuery {
-  const pending = new Map<number, (response: Response) => void>();
-  let starts = 0;
-  const answer = (load: number) => Response.json([{ key: "CORE-1", title: `list-${load}` }]);
-  return {
-    api: createApiClient(() => {
-      const { promise, resolve } = Promise.withResolvers<Response>();
-      pending.set(++starts, resolve);
-      return promise;
-    }),
-    key: ["issues", "project", "CORE"],
-    queryFn: async (context) => {
-      const [row] = await readerOf(context).listIssues({ project: "CORE" });
-      return row.title;
-    },
-    release: (load: number) => pending.get(load)?.(answer(load)),
-    // No load may outlive its test: a promise still pending at teardown keeps the runner's
-    // event loop holding a query function from a torn-down render.
-    releaseAll: () => {
-      for (const [load, resolve] of pending) {
-        resolve(answer(load));
-      }
-      pending.clear();
-    },
-    starts: () => starts,
-  };
-}
 
 /** The list surface the deferred-load scenarios render: the feed plus one list query. */
 function ListProbe({ list }: { list: DeferredListQuery }): ReactNode {
