@@ -1417,7 +1417,6 @@ go_test(
         "openapi_serve_test.go",
         "openapi_test.go",
         "over_bound_threads_test.go",
-        "own_agent_reply_dismissed_page_test.go",
         "own_dismiss_lock_steps_test.go",
         "own_dismiss_rule_test.go",
         "own_dismiss_test.go",

@@ -533,13 +533,22 @@ func TestALateIndexPublishesTheIdentityMentionsItsBlocksNewlyName(t *testing.T) 
 					if transactions[0] != eventTransaction {
 						t.Errorf("the block mention of %s was appended in transaction %s, want the publication's %s", named, transactions[0], eventTransaction)
 					}
+					// A document's outgoing read expands block_refs, which holds no identity mentions.
+					// Read the naming block itself; an identity address is not a references-query target.
+					documentRef := "dispatch://" + holder.Key + "/artifact/" + document.Slug
+					blockID := blockIDsByText(t, handler, document.ID)["Over to [them]("+identity.address+") for the copy."]
+					if blockID == "" {
+						t.Fatalf("document %s lists no block with text %q", document.ID, "Over to [them]("+identity.address+") for the copy.")
+					}
 					wholeSinceRead(t, fmt.Sprintf("since=%d read of %s wanting its mention of %s at %d", cursor, document.ID, named, publicationID), handler, func(bounded http.Handler) model.GraphReferences {
-						return graphEdges(t, bounded, url.Values{"from": {"dispatch://" + holder.Key + "/artifact/" + document.Slug}, "kind": {"mentions"}, "since": {strconv.FormatInt(cursor, 10)}})
+						return graphEdges(t, bounded, url.Values{"from": {refs.BlockRef(documentRef, blockID)}, "kind": {"mentions"}, "since": {strconv.FormatInt(cursor, 10)}})
 					}, func(answer model.GraphReferences) bool {
-						return slices.ContainsFunc(answer.Edges, func(edge model.GraphEdge) bool {
-							return edge.Kind == graphstore.TupleMentions && edge.Node.Kind == identity.kind && edge.Node.ID == identity.id &&
-								edge.SourceSeq != nil && *edge.SourceSeq == publicationID
-						})
+						return blockOf(answer.Node, "artifact", document.ID) && answer.Node.BlockID == blockID &&
+							slices.ContainsFunc(answer.Edges, func(edge model.GraphEdge) bool {
+								return edge.Kind == graphstore.TupleMentions && edge.Direction == "out" &&
+									edge.Node.Kind == identity.kind && edge.Node.ID == identity.id &&
+									edge.SourceSeq != nil && *edge.SourceSeq == publicationID
+							})
 					})
 					cursor = publicationID
 				})
