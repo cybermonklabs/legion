@@ -45,7 +45,7 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 		caller := awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke)
 		ids = pulumi.All(caller.AccountId(), caller.Arn(), b.region).ApplyT(func(v []any) brokerIDs {
 			account, arn, region := v[0].(string), v[1].(string), v[2].(string)
-			admins := b.args.SecretAdministrators
+			admins := b.secretAdministrators()
 			if len(admins) == 0 {
 				admins = callerAdministrators(account, arn)
 			}
@@ -67,7 +67,7 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 			}
 			rds := id.rdsRotation()
 			grants := []core.Object{
-				grant("BootstrapDecryptViaSecretsManager", everyone(), []string{"kms:Decrypt", "kms:DescribeKey"},
+				grant("BootstrapDecryptViaSecretsManager", core.Object{{Key: "AWS", Value: "arn:aws:iam::" + id.account + ":root"}}, []string{"kms:Decrypt", "kms:DescribeKey"},
 					append(core.Object{{Key: "StringEquals", Value: via}}, arnCondition("ArnLike", readers(id))...)),
 				grant("SecretsManagerServiceUse", core.Object{{Key: "Service", Value: "secretsmanager.amazonaws.com"}},
 					[]string{"kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:DescribeKey", "kms:CreateGrant"},
@@ -79,9 +79,14 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 			}
 			return keyPolicy(id, s.base+"-database-master-key-policy", grants, append(readers(id), rds...), nil, "")
 		}).(pulumi.StringOutput)
+		window := 30
+		if s.disposable {
+			window = 7
+		}
 		masterKey, err = kms.NewKey(b.ctx, s.logical("database-master-key"), &kms.KeyArgs{
 			Description: pulumi.String("Dispatch database master secret"), EnableKeyRotation: pulumi.Bool(true), Policy: policy, Tags: tags,
-		}, withOpts(b.child, pulumi.Protect(s.protect))...)
+			DeletionWindowInDays: pulumi.Int(window),
+		}, withOpts(b.child, pulumi.Protect(s.protect), pulumi.RetainOnDelete(!s.disposable))...)
 		if err != nil {
 			return databaseServer{}, err
 		}
@@ -94,7 +99,7 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 				}}}},
 			})
 		}).(pulumi.StringOutput)
-		bootstrapKeyPolicy, err = b.inlinePolicy("bootstrap-master-key-decrypt", b.roles.bootstrap, document)
+		bootstrapKeyPolicy, err = newInlinePolicy(b.ctx, s.logical("bootstrap-master-key-decrypt"), b.roles.bootstrap.ID(), document, withOpts(b.child, pulumi.Protect(s.protect)))
 		if err != nil {
 			return databaseServer{}, err
 		}
@@ -147,7 +152,7 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 	if mode != "none" {
 		policy := ids.ApplyT(func(value any) string {
 			id := value.(brokerIDs)
-			return masterSecretPolicy(id, readers(id))
+			return masterSecretPolicy(id, readers(id), core.Object{{Key: "AWS", Value: "arn:aws:iam::" + id.account + ":root"}})
 		}).(pulumi.StringOutput)
 		secretPolicy, err = secretsmanager.NewSecretPolicy(b.ctx, s.logical("database-master-secret-policy"), &secretsmanager.SecretPolicyArgs{
 			SecretArn: secret, Policy: policy,

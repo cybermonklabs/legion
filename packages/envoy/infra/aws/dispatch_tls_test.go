@@ -1,11 +1,13 @@
 package aws_test
 
 import (
+	"crypto/x509"
 	"encoding/json"
-	"reflect"
+	"encoding/pem"
 	"strings"
 	"testing"
 
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
@@ -20,11 +22,7 @@ func dispatchTLSChildren(t *testing.T, host, mode string) map[string]pulumitest.
 		Endpoint: pulumi.String(host), MasterSecretArn: pulumi.String("arn:aws:secretsmanager:us-west-2:000000000000:secret:master"),
 		MasterUsername: "postgres", SecurityGroupId: pulumi.String("sg-database"),
 	}
-	if mode != "" {
-		field := reflect.ValueOf(args).Elem().FieldByName("DatabaseTls")
-		require.True(t, field.IsValid(), "databaseTls override is available")
-		field.SetString(mode)
-	}
+	args.DatabaseTls = mode
 	children, err := runDefaultDispatch(t, args)
 	require.NoError(t, err)
 	return children
@@ -63,8 +61,56 @@ func TestDispatchDatabaseTlsRequireKeepsTodaysURL(t *testing.T) {
 	require.Contains(t, url, "?sslmode=require")
 }
 
+func TestDispatchDatabaseTlsRequireDoesNotWaitForDatabaseToRenderScripts(t *testing.T) {
+	args := minimalDispatchArgs()
+	args.DatabaseTls = "require"
+	args.DatabaseMasterSecretProtection = "none"
+	children, err := runDefaultDispatch(t, args)
+	require.NoError(t, err)
+	for _, name := range []string{"dispatch-restore-task", "dispatch-backup-task"} {
+		for _, urn := range children[name].RPC.GetPropertyDependencies()["containerDefinitions"].GetUrns() {
+			require.NotContains(t, urn, "::dispatch-db", name)
+		}
+	}
+}
+
 func TestDispatchDatabaseTlsEveryReaderHasTheRoots(t *testing.T) {
-	children := dispatchTLSChildren(t, "db.cluster-abc123.us-west-2.rds.amazonaws.com", "")
+	children := dispatchTLSChildren(t, "db.cluster-abc123.eu-west-1.rds.amazonaws.com", "")
+	requireTLSReadersHaveRoots(t, children, "eu-west-1")
+}
+
+func TestDispatchDatabaseTlsMadeDatabaseHasTheRoots(t *testing.T) {
+	m := defaultDispatchMocks(t)
+	computed := m.Computed
+	m.Computed = func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
+		id, out := computed(args)
+		if args.TypeToken == "aws:rds/cluster:Cluster" {
+			out["endpoint"] = resource.NewProperty("db.cluster-abc123.eu-west-1.rds.amazonaws.com")
+		}
+		return id, out
+	}
+	require.NoError(t, runDispatch(t, m, minimalDispatchArgs(), false))
+	children := componentChildren(t, m)
+	require.Contains(t, dispatchTLSURL(t, children), "sslmode=verify-full&sslrootcert=/etc/ssl/rds/global-bundle.pem")
+	requireTLSReadersHaveRoots(t, children, "eu-west-1")
+}
+
+func requireTLSReadersHaveRoots(t *testing.T, children map[string]pulumitest.Registration, region string) {
+	t.Helper()
+	var expected []string
+	for rest := envoyaws.RdsGlobalBundle; len(rest) > 0; {
+		block, remaining := pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		rest = remaining
+		cert, err := x509.ParseCertificate(block.Bytes)
+		require.NoError(t, err)
+		if strings.Contains(cert.Subject.CommonName, "Amazon RDS "+region+" Root CA") {
+			expected = append(expected, string(pem.EncodeToMemory(block)))
+		}
+	}
+	require.NotEmpty(t, expected)
 	readers := map[string]bool{}
 	for name, registration := range children {
 		if registration.Type != "aws:ecs/taskDefinition:TaskDefinition" {
@@ -80,11 +126,20 @@ func TestDispatchDatabaseTlsEveryReaderHasTheRoots(t *testing.T) {
 					continue
 				}
 				command := container["command"].([]any)[0].(string)
-				require.Contains(t, command, "-----BEGIN CERTIFICATE-----", name)
+				start := strings.Index(command, "-----BEGIN CERTIFICATE-----")
+				require.GreaterOrEqual(t, start, 0, name)
+				end := strings.Index(command[start:], "\nPEM\n")
+				require.GreaterOrEqual(t, end, 0, name)
+				var actual []string
+				for rest := []byte(command[start : start+end]); len(rest) > 0; {
+					block, remaining := pem.Decode(rest)
+					require.NotNil(t, block, name)
+					actual = append(actual, string(pem.EncodeToMemory(block)))
+					rest = remaining
+				}
+				require.Equal(t, expected, actual, name)
 				require.Contains(t, command, "/etc/ssl/rds/global-bundle.pem", name)
-				write := strings.Index(command, "-----BEGIN CERTIFICATE-----")
-				connect := strings.Index(command, "\"$DATABASE_URL\"")
-				require.True(t, connect > write, "%s must install roots before connecting", name)
+				require.Greater(t, strings.Index(command, "\"$DATABASE_URL\""), start, name)
 			}
 		}
 	}

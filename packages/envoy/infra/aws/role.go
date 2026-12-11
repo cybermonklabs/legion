@@ -150,8 +150,7 @@ func efsWritePolicy(arns []string) string {
 	}, core.PyJSONOptions{EnsureASCII: true})
 }
 
-// ecsExecPolicy lets ECS Exec, which each component's service turns on, open its channels into the
-// task.
+// ecsExecPolicy lets ECS Exec open its channels into a task when enabled.
 var ecsExecPolicy = core.PyJSON(core.Object{
 	{Key: "Version", Value: "2012-10-17"},
 	{Key: "Statement", Value: []core.Object{{

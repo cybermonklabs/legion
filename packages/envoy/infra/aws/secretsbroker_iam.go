@@ -252,10 +252,10 @@ var rdsRotationActions = []string{
 // execution role reads it, only administrators change it, and RDS keeps its routine writes.
 func (b *brokerBuild) masterSecretPolicy(id brokerIDs) string {
 	readers := b.patterns(id, brokerBootstrapRole)
-	return masterSecretPolicy(id, readers)
+	return masterSecretPolicy(id, readers, everyone())
 }
 
-func masterSecretPolicy(id brokerIDs, readers []string) string {
+func masterSecretPolicy(id brokerIDs, readers []string, readPrincipal core.Object) string {
 	deny := func(sid string, action any, allowed []string) core.Object {
 		return core.Object{
 			{Key: "Sid", Value: sid}, {Key: "Effect", Value: "Deny"}, {Key: "Principal", Value: everyone()},
@@ -271,7 +271,7 @@ func masterSecretPolicy(id brokerIDs, readers []string) string {
 	}
 	return policyDocument(
 		core.Object{
-			{Key: "Sid", Value: "BrokerReads"}, {Key: "Effect", Value: "Allow"}, {Key: "Principal", Value: everyone()},
+			{Key: "Sid", Value: "BrokerReads"}, {Key: "Effect", Value: "Allow"}, {Key: "Principal", Value: readPrincipal},
 			{Key: "Action", Value: "secretsmanager:GetSecretValue"}, {Key: "Resource", Value: "*"}, {Key: "Condition", Value: arnCondition("ArnLike", readers)},
 		},
 		deny("DenyValueToEveryoneElse", "secretsmanager:GetSecretValue", readers),

@@ -58,6 +58,14 @@ func (b *dispatchBuild) databaseClientScript(host, script string) (string, error
 	return "mkdir -p /etc/ssl/rds\ncat > /etc/ssl/rds/global-bundle.pem <<'PEM'\n" + bundle + "\nPEM\n" + script, nil
 }
 
+// databaseScriptHost is unneeded when the operator disables verification.
+func (b *dispatchBuild) databaseScriptHost() pulumi.StringInput {
+	if b.args.DatabaseTls == "require" {
+		return pulumi.String("")
+	}
+	return b.db.endpoint
+}
+
 // operatorTask registers the execution role's policies, the task role's inline policy and the log
 // group of a task the operator runs by hand: <name>-<part>-execution-policy,
 // <name>-<part>-execution-secrets-read (the credentials) and <name>-<part>-<taskPolicy>.
@@ -100,7 +108,7 @@ func (b *dispatchBuild) newRestore() error {
 		return err
 	}
 	container := b.s.logical("restore")
-	definitions := pulumi.All(logs.Name, b.credentials.Arn, b.region, b.db.endpoint).ApplyT(func(v []any) (string, error) {
+	definitions := pulumi.All(logs.Name, b.credentials.Arn, b.region, b.databaseScriptHost()).ApplyT(func(v []any) (string, error) {
 		script, err := b.databaseClientScript(v[3].(string), restoreScript)
 		if err != nil {
 			return "", err
@@ -278,7 +286,7 @@ func (b *dispatchBuild) newBackup() error {
 	}
 	dump, upload, volume := s.logical("backup-dump"), s.logical("backup"), s.logical("backup-dump")
 	environmentName := s.environment(b.args)
-	definitions := pulumi.All(logs.Name, b.credentials.Arn, b.backupBucket.Bucket, b.region, b.db.endpoint).ApplyT(func(v []any) (string, error) {
+	definitions := pulumi.All(logs.Name, b.credentials.Arn, b.backupBucket.Bucket, b.region, b.databaseScriptHost()).ApplyT(func(v []any) (string, error) {
 		group, region := v[0].(string), v[3].(string)
 		script, err := b.databaseClientScript(v[4].(string), backupDumpScript)
 		if err != nil {

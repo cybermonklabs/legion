@@ -158,6 +158,7 @@ func (b *dispatchBuild) newService() error {
 		},
 		Tags: b.tags(""),
 	}
+	disableExec(serviceArgs, args.EcsExec)
 	serviceWaits := []pulumi.Resource{b.assetCopy, b.census, b.bootstrap}
 	if rule != nil {
 		serviceArgs.HealthCheckGracePeriodSeconds = pulumi.Int(120)

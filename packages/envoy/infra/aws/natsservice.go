@@ -58,12 +58,13 @@ type NatsServiceArgs struct {
 	VpcId           pulumi.StringInput   `pulumi:"vpcId,optional"`
 	SubnetIds       []pulumi.StringInput `pulumi:"subnetIds,optional"`
 	SecurityGroupId pulumi.StringInput   `pulumi:"securityGroupId,optional"` // the NATS task's group; unset: <N>-sg
-	// ClientSecurityGroupIds and IngressCidrBlocks name clients of a made task group.
-	ClientSecurityGroupIds []pulumi.StringInput `pulumi:"clientSecurityGroupIds,optional"`
-	IngressCidrBlocks      []string             `pulumi:"ingressCidrBlocks,optional"`
-	ClusterArn             pulumi.StringInput   `pulumi:"clusterArn,optional"`
-	ExecutionRoleArn       pulumi.StringInput   `pulumi:"executionRoleArn,optional"`
-	TaskRoleArn            pulumi.StringInput   `pulumi:"taskRoleArn,optional"`
+	// Clients and CIDRs admitted to a made task group; the component's own VPC is also admitted.
+	Clients            []TaskClientArgs   `pulumi:"clients,optional"`
+	IngressCidrBlocks  []string           `pulumi:"ingressCidrBlocks,optional"`
+	IngressFromVpcCidr bool               `pulumi:"ingressFromVpcCidr,optional"`
+	ClusterArn         pulumi.StringInput `pulumi:"clusterArn,optional"`
+	ExecutionRoleArn   pulumi.StringInput `pulumi:"executionRoleArn,optional"`
+	TaskRoleArn        pulumi.StringInput `pulumi:"taskRoleArn,optional"`
 	// What every role the component makes takes: a permissions boundary, an IAM path ("/" unset)
 	// and a prefix of its physical name (unset, Pulumi names it from its logical name). Each is
 	// refused while the component makes no role.
@@ -199,9 +200,16 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	var groupRules []pulumi.Resource
 	if args.SecurityGroupId != nil {
 		taskGroup = args.SecurityGroupId.ToStringOutput()
-	} else if taskGroup, groupRules, err = newTaskSecurityGroup(ctx, name, "The NATS task of "+name, network.vpcId,
-		[]int{rendering.NatsClientPort}, taskIngressCIDRs(network, args.IngressCidrBlocks), args.ClientSecurityGroupIds, tags(name), child); err != nil {
-		return nil, err
+	} else {
+		var vpcCidr pulumi.StringInput
+		if network.made != nil || args.IngressFromVpcCidr {
+			vpcCidr = network.cidrOf(ctx, invoke)
+		}
+		taskGroup, groupRules, err = newTaskSecurityGroup(ctx, name, "The NATS task of "+name, network.vpcId,
+			[]int{rendering.NatsClientPort}, vpcCidr, args.IngressCidrBlocks, args.Clients, tags(name), child)
+		if err != nil {
+			return nil, err
+		}
 	}
 	place := filesystemPlace{vpcId: network.vpcId, subnets: network.subnets, taskGroup: taskGroup}
 
@@ -362,6 +370,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		ServiceRegistries: ecs.ServiceServiceRegistriesArgs{RegistryArn: cloudMap.Arn},
 		Tags:              tags(name),
 	}
+	disableExec(serviceArgs, args.EcsExec)
 	if args.WaitForSteadyState != nil {
 		serviceArgs.WaitForSteadyState = pulumi.Bool(*args.WaitForSteadyState)
 	}
@@ -474,8 +483,8 @@ func (args *NatsServiceArgs) validate() (rendering.Launch, error) {
 	if len(args.SubnetIds) > 0 && args.VpcId == nil {
 		return rendering.Launch{}, core.InputErrorf("subnetIds", "subnetIds is given without vpcId, the VPC the file systems' groups are in: give both, or neither for the component's own network")
 	}
-	if len(args.SubnetIds) > 0 && args.SecurityGroupId == nil && len(args.ClientSecurityGroupIds) == 0 && len(args.IngressCidrBlocks) == 0 {
-		return rendering.Launch{}, core.InputErrorf("clientSecurityGroupIds", "name clients in clientSecurityGroupIds or give the VPC CIDR in ingressCidrBlocks")
+	if err := validateTaskIngress(len(args.SubnetIds), args.SecurityGroupId, args.Clients, args.IngressCidrBlocks, args.IngressFromVpcCidr); err != nil {
+		return rendering.Launch{}, err
 	}
 	if err := checkBothOrNeither("cloudMapNamespaceId", args.CloudMapNamespaceId != nil, "cloudMapNamespaceName", args.CloudMapNamespaceName != nil); err != nil {
 		return rendering.Launch{}, err

@@ -127,6 +127,17 @@ func secretResourcePolicy(readers, administrators []string) string {
 	)
 }
 
+// secretAdministrators includes the deployers that must be able to change the policies.
+func (b *dispatchBuild) secretAdministrators() []string {
+	administrators := append([]string{}, b.args.SecretAdministrators...)
+	for _, d := range b.args.SecretDeployers {
+		if !slices.Contains(administrators, d) {
+			administrators = append(administrators, d)
+		}
+	}
+	return administrators
+}
+
 // restrictSecret registers <name>-<part>-policy on secret when the operator named deployers or
 // administrators, and adds it to secretPolicies: roles' ARNs and the deployers read it (Pulumi
 // generates the value of each secret the component holds), and the administrators and deployers
@@ -139,13 +150,7 @@ func (b *dispatchBuild) restrictSecret(part string, secret *secretsmanager.Secre
 	for i, r := range roles {
 		arns[i] = r.Arn
 	}
-	// The administrators first, then each deployer not already among them.
-	administrators := append([]string{}, b.args.SecretAdministrators...)
-	for _, d := range b.args.SecretDeployers {
-		if !slices.Contains(administrators, d) {
-			administrators = append(administrators, d)
-		}
-	}
+	administrators := b.secretAdministrators()
 	policy := pulumi.All(arns...).ApplyT(func(v []any) string {
 		readers := make([]string, 0, len(v)+len(b.args.SecretDeployers))
 		for _, a := range v {

@@ -265,6 +265,7 @@ func TestCoreAuthorizationKeysAreTheSchemasNames(t *testing.T) {
 // exampleArgs are placeholder inputs. The container definitions' inputs are the goldens'.
 func exampleArgs() *envoyaws.NatsServiceArgs {
 	return &envoyaws.NatsServiceArgs{
+		EcsExec:       true,
 		Authorization: exampleAuthorization(),
 		ConfigHeader:  []string{"Rendered by envoy-infra from placeholder inputs.", "Public keys only."},
 		ServerArgs:    []string{"--jetstream", "--store_dir", "/data", "--port", "4222", "--http_port", "8222"},

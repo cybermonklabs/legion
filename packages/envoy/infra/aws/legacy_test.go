@@ -107,18 +107,22 @@ func TestLegacyInputsReproduceMain(t *testing.T) {
 				switch component {
 				case "nats":
 					args := minimalNatsArgs()
+					args.EcsExec = true
 					if placement == "named" {
 						args.VpcId = pulumi.String("vpc-example")
 						args.SubnetIds = []pulumi.StringInput{pulumi.String("subnet-a"), pulumi.String("subnet-b")}
 						args.ClusterArn = pulumi.String("cluster-example")
+						args.IngressFromVpcCidr = true
 					}
 					_, children = runNats(t, args)
 				case "listener":
 					args := minimalListenerArgs()
+					args.EcsExec = true
 					if placement == "named" {
 						args.VpcId = pulumi.String("vpc-example")
 						args.SubnetIds = []pulumi.StringInput{pulumi.String("subnet-a"), pulumi.String("subnet-b")}
 						args.ClusterArn = pulumi.String("cluster-example")
+						args.IngressFromVpcCidr = true
 					}
 					children = runListenerWithRandom(t, args)
 				case "dispatch":
@@ -134,6 +138,10 @@ func TestLegacyInputsReproduceMain(t *testing.T) {
 							MasterUsername: "postgres", SecurityGroupId: pulumi.String("sg-database"),
 						}
 					}
+					args.EcsExec, args.DatabaseTls = true, "require"
+					if placement == "made" {
+						args.DatabaseMasterSecretProtection = "none"
+					}
 					var err error
 					children, err = runDefaultDispatch(t, args)
 					require.NoError(t, err)
@@ -147,7 +155,11 @@ func TestLegacyInputsReproduceMain(t *testing.T) {
 					data, err := json.MarshalIndent(legacyRegistrations(t, children), "", "  ")
 					require.NoError(t, err)
 					require.NoError(t, os.MkdirAll(filepath.Join("testdata", "legacy"), 0755))
-					require.NoError(t, os.WriteFile(filepath.Join("testdata", path), append(data, '\n'), 0644))
+					file, err := os.OpenFile(filepath.Join("testdata", path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+					require.NoError(t, err, "refusing to overwrite an existing legacy fixture")
+					_, err = file.Write(append(data, '\n'))
+					require.NoError(t, err)
+					require.NoError(t, file.Close())
 				}
 				requireRegistrationsEqual(t, readOracle(t, path), children)
 			})

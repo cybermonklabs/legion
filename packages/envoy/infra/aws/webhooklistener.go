@@ -59,9 +59,10 @@ type WebhookListenerArgs struct {
 	VpcId           pulumi.StringInput   `pulumi:"vpcId,optional"`
 	SubnetIds       []pulumi.StringInput `pulumi:"subnetIds,optional"`
 	SecurityGroupId pulumi.StringInput   `pulumi:"securityGroupId,optional"` // the listener task's group; unset: <N>-sg
-	// ClientSecurityGroupIds and IngressCidrBlocks name clients of a made task group.
-	ClientSecurityGroupIds []pulumi.StringInput `pulumi:"clientSecurityGroupIds,optional"`
-	IngressCidrBlocks      []string             `pulumi:"ingressCidrBlocks,optional"`
+	// Clients and CIDRs admitted to a made task group; the component's own VPC is also admitted.
+	Clients            []TaskClientArgs `pulumi:"clients,optional"`
+	IngressCidrBlocks  []string         `pulumi:"ingressCidrBlocks,optional"`
+	IngressFromVpcCidr bool             `pulumi:"ingressFromVpcCidr,optional"`
 	// The load balancer's target group, built by the consumer: required while webhooks lists one,
 	// since a webhook needs a public way in.
 	TargetGroupArn pulumi.StringInput `pulumi:"targetGroupArn,optional"`
@@ -185,9 +186,16 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 	var groupRules []pulumi.Resource
 	if args.SecurityGroupId != nil {
 		taskGroup = args.SecurityGroupId.ToStringOutput()
-	} else if taskGroup, groupRules, err = newTaskSecurityGroup(ctx, name, "The listener task of "+name, network.vpcId,
-		[]int{rendering.ListenerPort}, taskIngressCIDRs(network, args.IngressCidrBlocks), args.ClientSecurityGroupIds, tags, child); err != nil {
-		return nil, err
+	} else {
+		var vpcCidr pulumi.StringInput
+		if network.made != nil || args.IngressFromVpcCidr {
+			vpcCidr = network.cidrOf(ctx, invoke)
+		}
+		taskGroup, groupRules, err = newTaskSecurityGroup(ctx, name, "The listener task of "+name, network.vpcId,
+			[]int{rendering.ListenerPort}, vpcCidr, args.IngressCidrBlocks, args.Clients, tags, child)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	logGroup, err := newLogGroup(ctx, name+"-log-group", s.logGroupName, s.logRetentionDays, tags, child)
@@ -370,6 +378,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		ServiceRegistries: ecs.ServiceServiceRegistriesArgs{RegistryArn: cloudMap.Arn},
 		Tags:              tags,
 	}
+	disableExec(serviceArgs, args.EcsExec)
 	if args.TargetGroupArn != nil {
 		serviceArgs.HealthCheckGracePeriodSeconds = pulumi.Int(120)
 		serviceArgs.LoadBalancers = ecs.ServiceLoadBalancerArray{
@@ -520,8 +529,8 @@ func (args *WebhookListenerArgs) validate() error {
 	if len(args.SubnetIds) == 0 && args.SecurityGroupId != nil {
 		return core.InputErrorf("subnetIds", "subnetIds names no subnet: the service has nowhere to place its task in the network securityGroupId is in")
 	}
-	if len(args.SubnetIds) > 0 && args.SecurityGroupId == nil && len(args.ClientSecurityGroupIds) == 0 && len(args.IngressCidrBlocks) == 0 {
-		return core.InputErrorf("clientSecurityGroupIds", "name clients in clientSecurityGroupIds or give the VPC CIDR in ingressCidrBlocks")
+	if err := validateTaskIngress(len(args.SubnetIds), args.SecurityGroupId, args.Clients, args.IngressCidrBlocks, args.IngressFromVpcCidr); err != nil {
+		return err
 	}
 	// A target group takes targets in its own VPC alone, which the consumer made before the
 	// component could make one.
