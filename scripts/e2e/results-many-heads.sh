@@ -269,7 +269,7 @@ github_url=http://127.0.0.1:$github_port
 # under DIR: natsd, the fake Envoy, the fake GitHub (seeded with the case once the seed wrote it),
 # the server SERVER on the database whose connection string DATABASE holds, and the proxy.
 start_stack() {
-  local dir=$1 server=$2 db=$3 port nats_port nats_url
+  local dir=$1 server=$2 db=$3 port nats_address nats_url
   stack_dir=$dir
   evidence=$dir
   mkdir -p "$dir/logs" "$dir/exchanges" "$dir/web-dist" "$dir/tmp"
@@ -278,9 +278,11 @@ start_stack() {
   done
   start_process nats "$work/bin/natsd" -p -1 -store_dir "$dir/nats-store"
   await_start nats "$nats_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$dir/logs/nats.log"
-  nats_port=$(report_port "$dir/logs/nats.log" 'Listening for client connections on [^ ]*:') ||
-    fail "natsd logged no client port; see $dir/logs/nats.log"
-  nats_url=nats://127.0.0.1:$nats_port
+  # The port is the kernel's pick (`-p -1`) and the address natsd's own, both read back from the
+  # line the server logs once it listens.
+  nats_address=$(report_address "$dir/logs/nats.log" 'Listening for client connections on ') ||
+    fail "natsd logged no client address; see $dir/logs/nats.log"
+  nats_url=nats://$nats_address
   FAKE_ENVOY_PORT=$envoy_port start_process fake_envoy bun "$root/packages/dispatch/e2e/fake-envoy.ts"
   await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to answer /healthz" \
     curl -fsS --max-time 2 "http://127.0.0.1:$envoy_port/healthz"
