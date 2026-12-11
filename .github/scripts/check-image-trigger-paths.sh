@@ -336,8 +336,8 @@ CONTEXT_RULES = "bazel/go/defs.bzl"
 
 def bash_array(text: str, name: str) -> list[str] | None:
     """The words of the array `name=( ... )` that a line of the bash script `text` starts, as bash
-    splits them (quotes, comments), or None where no line assigns one. A quote that does not close
-    raises ValueError."""
+    splits them (quotes, comments), or None where no line assigns one or the closing parenthesis
+    is missing. A quote that does not close raises ValueError."""
     start = re.search(rf"^{name}=\(", text, re.M)
     if start is None:
         return None
