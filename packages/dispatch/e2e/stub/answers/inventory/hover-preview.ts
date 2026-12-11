@@ -6,10 +6,11 @@
  *  The shell's reads, the one project and the target's empty asks and comments are the smoke,
  *  layout, theme, polish and strikethrough families'. */
 
-import { artifactText } from "../builders/artifacts";
+import { artifact, artifactBlocks, artifactText, meDocumentRead } from "../builders/artifacts";
 import { issueAsks } from "../builders/asks";
 import { issueComments } from "../builders/comments";
 import {
+  issueCoverage,
   issueDetail,
   issueEvents,
   issueHandoffs,
@@ -207,6 +208,77 @@ export const hoverPreviewTargetSpecText = defineGetEntry(hoverPreviewState, {
   minted: ["/token"],
   path: (ids) => `/api/v1/artifacts/${ids.targetSpecId}/text`,
   headers: READS_ASKS,
+});
+
+/** The target's Spec tab, opened when the board row follows the preview's link. */
+const hoverPreviewTargetArtifact = defineGetEntry(hoverPreviewState, {
+  id: "hover-preview-target-artifact",
+  answer: (ids) => artifact(spec(ids.target, ids.targetSpecId, TARGET_CREATED, 65)),
+  compare: [
+    { kind: "value", pointer: "/id" },
+    { kind: "value", pointer: "/issue_key" },
+    { kind: "value", pointer: "/slug" },
+    { kind: "value", pointer: "/primary" },
+    { kind: "value", pointer: "/versions/0/number" },
+    { kind: "value", pointer: "/versions/0/size" },
+  ],
+  minted: ["/created_at", "/versions/0/created_at"],
+  path: (ids) => `/api/v1/artifacts/${ids.targetSpecId}`,
+});
+
+const hoverPreviewTargetArtifactBlocks = defineGetEntry(hoverPreviewState, {
+  id: "hover-preview-target-artifact-blocks",
+  answer: (ids) =>
+    artifactBlocks([
+      {
+        id: ids.targetSpecBlockId,
+        type: "paragraph",
+        from: 0,
+        to: 64,
+        token: "sha256:d0675d6fc6b89cd2496a8db1f5df511f7adbfe9c78bb1ea27e7ad8e0704748f3",
+        references: { comments: 0, asks: 0 },
+        embedding: "none",
+      },
+    ]),
+  compare: [
+    { kind: "length", pointer: "" },
+    { kind: "value", pointer: "/0/id" },
+    { kind: "value", pointer: "/0/type" },
+    { kind: "value", pointer: "/0/from" },
+    { kind: "value", pointer: "/0/to" },
+    { kind: "value", pointer: "/0/references" },
+  ],
+  minted: ["/0/token"],
+  path: (ids) => `/api/v1/artifacts/${ids.targetSpecId}/blocks`,
+});
+
+const hoverPreviewTargetDocumentRead = defineGetEntry(hoverPreviewState, {
+  id: "hover-preview-target-document-read",
+  answer: (ids) =>
+    meDocumentRead({
+      artifact_id: ids.targetSpecId,
+      version: 1,
+      read_at: TARGET_UPDATED,
+    }),
+  compare: [
+    { kind: "value", pointer: "/artifact_id" },
+    { kind: "value", pointer: "/version" },
+  ],
+  minted: ["/read_at"],
+  path: (ids) => `/api/v1/me/documents/${ids.targetSpecId}/read`,
+});
+
+const hoverPreviewTargetCoverage = defineGetEntry(hoverPreviewState, {
+  id: "hover-preview-target-coverage",
+  answer: (ids) => issueCoverage({ issue: ids.target, spec_artifact_id: ids.targetSpecId }),
+  compare: [
+    { kind: "value", pointer: "/issue" },
+    { kind: "value", pointer: "/spec_artifact_id" },
+    { kind: "value", pointer: "/has_plan" },
+    { kind: "value", pointer: "/requirements" },
+    { kind: "value", pointer: "/gaps" },
+  ],
+  path: (ids) => `/api/v1/issues/${ids.target}/coverage`,
 });
 
 export const hoverPreviewSource = defineGetEntry(hoverPreviewState, {
@@ -422,6 +494,10 @@ export const hoverPreviewInventory: readonly InventoryEntry[] = [
   hoverPreviewTarget,
   hoverPreviewTargetSummary,
   hoverPreviewTargetSpecText,
+  hoverPreviewTargetArtifact,
+  hoverPreviewTargetArtifactBlocks,
+  hoverPreviewTargetDocumentRead,
+  hoverPreviewTargetCoverage,
   hoverPreviewSource,
   hoverPreviewSourceAsks,
   hoverPreviewSourceAskThreads,
