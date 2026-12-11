@@ -252,8 +252,8 @@ export interface WatchedOutput {
 
 /** Copies `running`'s output to the file `log` or, unset, this process's stderr, and to the file
  *  `copy` as well where one is given, and hands each line to `see`, which reads it for what its
- *  caller waits on: a listener's report (e2e/harness-start.ts), natsd's client port and its
- *  readiness (e2e/harness-bus.ts). */
+ *  caller waits on: a listener's report (e2e/harness-start.ts), natsd's client address
+ *  (`<address>:<port>`) and its readiness (e2e/harness-bus.ts). */
 export function watchOutput(
   running: PipedRunning,
   log: string | undefined,

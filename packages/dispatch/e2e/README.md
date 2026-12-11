@@ -513,7 +513,16 @@ that loses its tag drops out of them with no failure: read a project's rows with
 `bunx playwright test --config e2e/playwright.config.ts --project=<name> --list`. And
 `e2e/__tests__/row-configurations.test.ts` refuses a row that runs twice in one
 engine, viewport, origin and server-process count. The iPhone project uses Chromium with iPhone
-13 viewport, touch, and user-agent emulation. A deployed run (`bun run e2e:deployed`) uses the
+13 viewport, touch, and user-agent emulation.
+
+The components-write row in `architecture.e2e.ts` carries `@phone` because removing its saved
+row can shorten the page below the reader's current offset.
+The two live-loss send rows in `keyboard-agents.e2e.ts` carry it because conversation growth
+above the composer can trigger native scroll anchoring at the narrow layout.
+Both send timings run: after the sending state renders, and before that render.
+These rows require unchanged window and box offsets, not only an absence of focus or scroll calls.
+
+A deployed run (`bun run e2e:deployed`) uses the
 same projects but the three stubbed ones, the three `-alone` ones and `chromium-bus`, so its
 `iphone` project also runs only the `@phone` tests, and it holds no wall-clock row: that command
 names no project, and the three wall-clock projects are out of the default selection. A deployed
@@ -869,6 +878,10 @@ ask before a tab unloads: nine `keyed-writes` rows and two `keyed-send` rows, on
 asks whether the engine's IndexedDB gives a kept upload its `File` back, which WebKit's does
 not. One of those nine, the ask answer whose answer is lost, carries `@webkit` alone: both of
 its measured failures were in WebKit.
+`spec-form`'s four rows of a review or an answer a reload left unconfirmed, whose Retry the
+reader presses from the keyboard after the reload, read the tab's storage too: the kept Approve
+refused after the reader moved, in the issue header and in the Dashboard's answer form, and the
+kept answer accepted after the reader left its form and came back and as the reader stays in it.
 The reload line a read-only admission names: `doc-reload-line`'s one row, which reads the
 socket the engine reconnects and the paint after it.
 A focused control taken away, itself or with a parent, which the HTML spec's focus fixup
@@ -901,9 +914,49 @@ references Retry on the Artifacts tab, the Inbox card's Referenced by Retry, Unf
 Unsubscribe on an Inbox card's recipients, and a group card's Rename in the Session groups
 dialog - which a native `disabled` takes the focus from, its row that offline, Take out
 of epic hands the focus to the marked row's checkbox in the render the bar goes, whose bar
-and rows the action takes away and whose frames each engine paces its own way, and its row
+and rows the action takes away and whose frames each engine paces its own way, its row
 that an epic group's Merge hands the focus to the Epic actions of the heading line now at
-their place, whose heading line the merge takes away with the focused Epic actions.
+their place, whose heading line the merge takes away with the focused Epic actions, and
+`inbox-reading-pane`'s row that a question the server withdraws below 1280 px under the focus
+in its reading view leaves the focus on the body, whose answer box the view's going takes away.
+A form's going with the focus in it is read by `spec-form`'s two rows of a kept answer that
+Dispatch accepts, whose record takes the answer form's place: the row that leaves the focus on
+the body once the reader left the form and came back, and the row that hands it to `main` as
+the reader stays in the form.
+`issue-page-l`'s three rows of a send landing after a live update removed the parent's link
+the reader moved to cover the same removal: a comment from the line at the foot, a reply to a
+turn of the history, and a reply under a view; the module doc of
+`web/src/components/focus-place.ts` states the hand-off rule.
+Its four held-frame Reply rows first prime the same reply target, then hold the writer's repeated caret placement after prefill has finished.
+The counterpart places the caret in the line when frames resume.
+The focus-only case preserves focus and scroll after a live update removes the parent link that took focus.
+The key-only case presses Shift on the Reply's own row.
+The combined case presses a key after moving focus to that parent link, before the live update removes it.
+They assert that the repeated Reply queued an additional held frame before testing either guard.
+The late view landings after that removal run in `issue-page-q` (the Decisions foot, an
+addressed decision, and the stage's take without an address), `issue-page-k` (the Plan stage's
+take and chart landing), and `issue-page-j` (the Spec view's absent line), and `inbox`'s row
+that a chip clicked with nothing taken off hands no focus on when another tab's sidebar
+narrowing removes it after a live focus loss; see the module doc of
+`web/src/components/focus-place.ts`.
+`issue-page-h`'s 21-pin row removes the focused Unpin and draws the held-back pin's Unpin in
+one commit, checking the item identity used by the keeper; see the module doc of
+`web/src/components/focus-place.ts`.
+`issue-page-threads`'s stored-page-choice row removes New thread at the same Threads address
+when a second tab turns the new issue page off, then reads the body focus and scroll offsets;
+see the module doc of `web/src/components/focus-place.ts`.
+`agent-workspace`'s Jump to latest row presses Shift+S on the open column's focused Open to the
+side: the sidebar it shows narrows the pane area, whose commit disables that control, and the
+row reads the focus on the pane; a native `disabled` takes the focus with no `focusout`. See the
+module doc of `web/src/components/focus-place.ts`.
+Delayed margin disclosures, whose focus and scroll frames the engine schedules: `issue-page-h`'s
+marked card reaching Details after the reader's first act, and `deep-links`' document item reaching
+the phone review sheet after that act, each keeping the closed disclosure and the reader's focus;
+see the module doc of `web/src/components/focus-place.ts`.
+`ask-card-quote`'s cached-read recovery rows hold a successful Retry after a background error while Quote reply waits for its field.
+The quote must enter the draft without taking outside focus or body focus after another session removes the reader's control.
+The rows use default browser scroll anchoring and require unchanged scroll offsets.
+Pointer and real-touch Retry counterparts keep the reader's focus and caret landing when the reader stays.
 Measured in WebKit as well as Firefox:
 neither fires a `focusout` for it. And a table scrolled while one of its rows holds the
 focus, whose row the virtual list takes away out of sight: `table-controls`'s
@@ -964,6 +1017,32 @@ The Inbox's reading view (INFRA-5200): `table-controls-interactions` covers Clea
 HTML drag and drop, which the engine dispatches to the element under the pointer by its own
 rule and which the target must take with `preventDefault` for a drop to land: `priorities`'
 one drag row, which drags a row of the priorities table by its grip and reads the order back.
+Safari's pointer press, which this engine's Linux build does not make (`e2e/safari-press.ts`),
+so the rows make it themselves: `document-way-back`'s row of the title form's Cancel and Save and
+`issue-page-h`'s of the blocked-by editor's, each form closing under the press, the blocked-by
+row at 1440 px, where the walk leaves the focus on the body, and at 390 px, where it focuses
+Details' sheet; `issue`'s row of Save route, the route editor closing under Save, whose walk
+focuses the page's main element, which holds the header's Details; `issue-page-p`'s row of Copy
+issue key whose clipboard refuses, whose fallback box takes the focus from the element the walk
+focused; `keyboard-agents`' row of the composer's Send, whose walk focuses the row, and its row
+of Send pressed while the composer's send is out, which the held fieldset refuses and whose walk
+to the row the send's watch keeps for the press's own; `issue-page-m`'s row of Show more pressed
+while the page an earlier press of it reads is out, whose walk to the history's box that press's
+hold keeps; `spec-form`'s rows of the Retry of an Approve a reload left unconfirmed, refused as
+the reader stays, in the issue header, whose walk focuses an element outside the chip and whose
+refusal gives the focus to Approve, and in the Dashboard's answer form, whose walk focuses an
+element that holds the form and whose refusal gives the focus to Answer;
+and `answers`' row of Change answer, whose walk focuses the page's main element,
+which holds the change card, and whose form takes that focus as the ask's thread lands. A
+hand-on that takes the walk's focus for the press's own must still leave where it is a focus
+that a live update dropped on the body, so the row of a hand-on that lands after a live update
+took away the control the reader moved to runs here too: `document-way-back`'s correction,
+`issue-page-h`'s blocked-by save, `issue-page-p`'s copy of the issue key that lands and its copy
+whose clipboard refuses, `keyboard-agents`' send, with the reader's move made after the page drew
+the send out and before it, `issue-page-m`'s Show more, whose page lands after the update,
+`spec-form`'s refused Retry of an Approve a reload left unconfirmed, in the issue header and in
+the Dashboard's answer form, whose refusal lands after the update, and
+`answers`' change form, whose thread lands after the update.
 The events the engine fires for a socket the server closes right after the handshake, where
 an `error` before the `close` would hide the close code the page stops on: `live-socket`'s
 retired-build row, whose socket Dispatch closes with 4002 as it opens.
@@ -1058,6 +1137,8 @@ for it, from its page-own focus row to its row that offline, Take out of epic ha
 to the marked row's checkbox, and its scrolling-table row, whose focused row a scroll takes
 away. Each of those rows carries `@firefox` as well as `@webkit`, and its own comment names
 this clause.
+`issue-page-h`'s 21-pin row exercises the same focused-control removal while the held-back
+pin is drawn in that commit; see the module doc of `web/src/components/focus-place.ts`.
 The order in which the engine fires a text box's blur and lets React commit the save the blur
 made, which takes the box away: `issue`'s row that Enter in the title's editor, and a click
 outside it, close it and leave the next key to the page, as in the paragraph of `webkit`.
