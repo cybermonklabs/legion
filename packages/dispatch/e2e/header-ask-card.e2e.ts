@@ -3338,6 +3338,46 @@ test("row 21: the Decisions view draws each question as the card, whole @phone",
       [...new Set(cardWidths)],
       named(`the width of each card the view draws, ${cardWidths.join(", ")}`)
     ).toHaveLength(1);
+    // The row's own acts under each card, once its row holds the focus. The open question's card
+    // answers it and holds no Reply of its own, so the row draws its Reply under the card and
+    // nothing else: Answer, Change answer and the copy handles are the card's. The answered
+    // question's card holds its own Reply (`inbox/AskThread.tsx`'s `AskReplyComposer`), so the
+    // row draws no act under it and the reader meets one Reply, the card's. The row's Reply and
+    // the card's carry the one name, "Reply", so one count of the name reads both.
+    const openRow = await focusRow(page, seed.openAskId);
+    await expect(
+      rowAct(openRow, "reply"),
+      named("the open question's row: its Reply under the card")
+    ).toHaveCount(1);
+    await expect(
+      openRow.locator("[data-row-act]"),
+      named("the open question's row: Reply, and no other act")
+    ).toHaveCount(1);
+    await expect(
+      openRow.locator("[data-row-copy]"),
+      named("the open question's row: no Copy reference")
+    ).toHaveCount(0);
+    await expect(
+      open.getByRole("button", { exact: true, name: "Reply" }),
+      named("the open question's card: no Reply of its own")
+    ).toHaveCount(0);
+    const answeredRow = await focusRow(page, seed.answeredAskId);
+    await expect(
+      answered.getByRole("button", { exact: true, name: "Reply" }),
+      named("the answered question's card: its own Reply")
+    ).toHaveCount(1);
+    await expect(
+      answeredRow.getByRole("button", { exact: true, name: "Reply" }),
+      named("the answered question's row: one Reply in all, the card's")
+    ).toHaveCount(1);
+    await expect(
+      answeredRow.locator("[data-row-act]"),
+      named("the answered question's row: no act under the card")
+    ).toHaveCount(0);
+    await expect(
+      answeredRow.locator("[data-row-copy]"),
+      named("the answered question's row: no Copy reference")
+    ).toHaveCount(0);
   }
 });
 

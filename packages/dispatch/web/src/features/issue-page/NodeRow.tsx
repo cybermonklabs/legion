@@ -1101,6 +1101,8 @@ export function NodeOptions({
  * same node (part G's R6, root R19). It writes nothing, so it is drawn whether or not a writer
  * is, and it carries a mark of its own (`data-row-copy`) rather than `data-row-act`, which names
  * the writer's acts alone. Its answer, copied or failed, is said after it in the page's words.
+ * Where the ask's card on the row holds the copy handles in its own "⋯" (`copiesInCard`), the
+ * row draws no Copy reference.
  *
  * A press leaves the focus where it is until the action moves it to the line, as the row's other
  * controls do, so the press never lands on a row that moved under it. Each is out of the tab
@@ -1108,6 +1110,7 @@ export function NodeOptions({
  */
 export function RowActs({
   answersInCard = false,
+  copiesInCard = false,
   node,
   ownAnswer,
   tabStops = false,
@@ -1116,6 +1119,11 @@ export function RowActs({
   /** Whether the ask's own card stands on this row, which draws Answer and Change answer
    *  itself (`AskRowCard.tsx`), so the row draws neither a second time. */
   answersInCard?: boolean;
+  /** Whether the ask's own card stands on this row and is the one place its copy handles are
+   *  drawn, in the card's "⋯", so the row draws no Copy reference a second time. Unset, the row
+   *  draws Copy reference as it draws it on every other row: the outline's row (`NodeRow`)
+   *  leaves it unset and keeps its Copy reference under the card it opens to answer. */
+  copiesInCard?: boolean;
   node: TreeNode;
   ownAnswer: boolean;
   tabStops?: boolean;
@@ -1147,7 +1155,7 @@ export function RowActs({
       run: () => (item === undefined ? writer.writeOnIssue() : writer.replyTo(item)),
     });
   }
-  const reference = node.reference;
+  const reference = copiesInCard ? undefined : node.reference;
   if (acts.length === 0 && reference === undefined) return null;
   return (
     <p className={pageRowActs} data-row-acts="">

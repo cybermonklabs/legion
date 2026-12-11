@@ -9,6 +9,7 @@ import {
   pageWordsText,
 } from "../../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
+import { takesReply } from "../../inbox/AskThread";
 import { authorText, pageChrome } from "../../issue/text-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { EditedMark } from "../../refs/PostMarks";
@@ -193,9 +194,12 @@ export function DecisionsRow({
   // Until the ask's read answers the row stands as it was, so nothing it drew goes while the
   // read runs (`useRowAsk`).
   const cardAsk = useRowAsk(askId);
-  // Whether the row draws the question as the one ask card, which holds its own options, answer
-  // and acts, so the row draws none of them itself.
+  // The card owns the question's options and answer; the row keeps Reply only while that card
+  // has no Reply of its own.
   const cardOpen = cardAsk !== undefined;
+  // Whether that card holds a Reply of its own, which it does once the question is settled
+  // (`takesReply`): the row then draws none of its acts under it.
+  const cardReplies = cardAsk !== undefined && takesReply(cardAsk.ask);
   const cuttable = !cardOpen && entry.kind === "decision" && !review;
   const clamp = useClamp(words, cuttable);
   const [opened, setOpened] = useState(false);
@@ -374,11 +378,14 @@ export function DecisionsRow({
               in their own places above.
 
               Where the question's own card stands on the row, the card says who asked in its
-              byline and holds its own Reply and its "⋯" with the copy handles (the design's
-              Part 2, 9.2 row 4 and 9.3), so the row draws neither under it: the card's Reply
-              stood twice, once in the card and once as a 12 px text control beneath it (the
-              triage's item 19; 21.2 rule 8). The control that keeps the row open is the row's
-              own and stays. */}
+              byline and holds its "⋯" with the copy handles (the design's Part 2, 9.2 row 4 and
+              9.3), so the row draws neither under it. The card holds a Reply of its own only once
+              the question is settled (`takesReply`): under a settled question's card the row
+              draws none of its acts, so the reader meets one Reply, the card's. An open
+              question's card answers it and holds no Reply, so the row draws its own Reply under
+              that card and nothing else: the card draws Answer and Change answer
+              (`answersInCard`) and the copy handles (`copiesInCard`). The control that keeps the
+              row open is the row's own and stays. */}
           {body ? (
             <div
               className="mt-1 flex min-w-0 flex-col gap-1 text-sm"
@@ -389,8 +396,14 @@ export function DecisionsRow({
               <KeepOpen onPin={onPin} pinned={pinned} tabStops={false} />
             </div>
           ) : null}
-          {focused && writer !== undefined && !cardOpen ? (
-            <RowActs node={node} ownAnswer={ownAnswer} writer={writer} />
+          {focused && writer !== undefined && !cardReplies ? (
+            <RowActs
+              answersInCard={cardOpen}
+              copiesInCard={cardOpen}
+              node={node}
+              ownAnswer={ownAnswer}
+              writer={writer}
+            />
           ) : null}
           <RowReport line={report} />
         </div>

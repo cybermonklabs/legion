@@ -106,7 +106,7 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
-import { detailsRow, liveUpdateTakesTheParentLink } from "./issue-page-h";
+import { liveUpdateTakesTheParentLink, parentIssueLink } from "./issue-page-h";
 import {
   branchMoreIndents,
   branchMoreRows,
@@ -5342,10 +5342,8 @@ test("a held Conversation chord yields after the reader moves to a parent link t
         expect(await heldFrameCount(page), "the view chord queued no held frame").toBeGreaterThan(
           0
         );
-        const parent = detailsRow(page, "Parent").getByRole("link", {
-          exact: true,
-          name: seeded.parent,
-        });
+        const parent = parentIssueLink(page, seeded.parent);
+        await expect(parent, "Details draws no link to the parent").toHaveCount(1);
         await parent.focus();
         await expect(parent).toBeFocused();
         await page.keyboard.press("Shift");

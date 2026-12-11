@@ -4,7 +4,6 @@
 import type { Locator, Page } from "@playwright/test";
 
 import type { ArtifactBlock } from "../web/src/api/types";
-import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -52,7 +51,7 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
-import { detailsRow, liveUpdateTakesTheParentLink, marginSection } from "./issue-page-h";
+import { liveUpdateTakesTheParentLink, marginSection, parentIssueLink } from "./issue-page-h";
 import {
   branchMoreRows,
   expectActivePreset,
@@ -1113,10 +1112,7 @@ test("under a view a reply that lands after the reader moved the focus elsewhere
   test.setTimeout(120_000);
   await phase(browser, seedViewSendLanding, async (page, seeded) => {
     const send = await sendUnderView(page, seeded);
-    const parentLink = detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
-      exact: true,
-      name: seeded.parent,
-    });
+    const parentLink = parentIssueLink(page, seeded.parent);
     await expect(parentLink, "Details draws no link to the parent").toHaveCount(1);
     await parentLink.evaluate((link) => (link as HTMLElement).focus({ preventScroll: true }));
     await expect(parentLink, "the parent's link in Details took no focus").toBeFocused();
@@ -2696,10 +2692,8 @@ test("a held Reply caret yields after the reader moves to a parent link that a l
         await page.keyboard.press("r");
         await expect(composerTarget(page)).toBeVisible();
         expect(await heldFrameCount(page), "Reply queued no held frame").toBeGreaterThan(0);
-        const parent = detailsRow(page, "Parent").getByRole("link", {
-          exact: true,
-          name: seeded.parent,
-        });
+        const parent = parentIssueLink(page, seeded.parent);
+        await expect(parent, "Details draws no link to the parent").toHaveCount(1);
         await parent.focus();
         await expect(parent).toBeFocused();
         await page.keyboard.press("Shift");
@@ -2828,10 +2822,8 @@ test("probe a held Reply caret yields after the focus moves to a parent link tha
     async (page, seeded) => {
       try {
         await holdWriterReplyCaret(page, seeded);
-        const parent = detailsRow(page, "Parent").getByRole("link", {
-          exact: true,
-          name: seeded.parent,
-        });
+        const parent = parentIssueLink(page, seeded.parent);
+        await expect(parent, "Details draws no link to the parent").toHaveCount(1);
         await parent.focus();
         await expect(parent).toBeFocused();
         await removeWriterParentElsewhere(page, seeded, parent);
@@ -2902,10 +2894,8 @@ test("probe a held Reply caret yields after the reader's key on a parent link th
     async (page, seeded) => {
       try {
         await holdWriterReplyCaret(page, seeded);
-        const parent = detailsRow(page, "Parent").getByRole("link", {
-          exact: true,
-          name: seeded.parent,
-        });
+        const parent = parentIssueLink(page, seeded.parent);
+        await expect(parent, "Details draws no link to the parent").toHaveCount(1);
         await parent.focus();
         await expect(parent).toBeFocused();
         await page.keyboard.press("Shift");
