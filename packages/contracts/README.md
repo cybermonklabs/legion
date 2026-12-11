@@ -30,6 +30,7 @@ Change the source and regenerate; never edit these by hand.
   inventory of the issue tree's members at a stored version, from
   `src/dispatch-api-history-absent.ts`, which only the api package's tests compile), and here
   `src/block-schema.generated.ts`.
+  Optional command-bar attribution (`act.agent` and `act.run`) stays optional in historical answers.
   The catalogue keeps CLI spec order, followed by `personToolSpecs`.
   Handwritten `internal/contracts/dispatch_tools.go` declares the shared types and collects the entries.
   Each entry retains its argument bounds, narrowing marks, route bindings, validation words and label.
