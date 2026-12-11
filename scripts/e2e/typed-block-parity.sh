@@ -28,12 +28,14 @@
 # the run's work directory keeps them.
 #
 # The negative control is DISPATCH_BIN built from the commit this change starts from
-# (8d2eb38266121b187acf5710b430b5fb2e18a838), against this checkout's strict reader. Measured
-# from the base record, all 132 `R1:` rows and the one `Mixed:` row print DISAGREE, and no other
-# row does: the base server refuses each of them as a malformed directive ("typed block
-# directives use :::name{...}; ..."), while this checkout's strict reader reads the R1 rows within
-# the nesting bound, refuses the four R1 rows inside 32 typed blocks at that bound, and refuses
-# the Mixed row with the footnote definition's reason. The run then exits 1
+# (8d2eb38266121b187acf5710b430b5fb2e18a838), against this checkout's strict reader. All 135
+# `R1:` rows and the one `Mixed:` row, 136 in all, print DISAGREE, and no other row does: the
+# base server refuses each of them as a malformed directive ("typed block directives use
+# :::name{...}; ..."), except the R1 row in a quote, which it stores. This
+# checkout's strict reader reads the 128 R1 rows within the nesting bound whose opening opens a
+# typed block, refuses the four R1 rows inside 32 typed blocks at that bound, refuses the three R1
+# rows whose opening continues a paragraph four columns in as an opening that continues a
+# paragraph, and refuses the Mixed row with the footnote definition's reason. The run then exits 1
 # (scripts/e2e/docs/typed-block-parity.md gives the commands).
 #
 # The server serves on a port the kernel chose, held from that choice until it serves on it

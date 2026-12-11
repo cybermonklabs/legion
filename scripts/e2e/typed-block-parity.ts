@@ -73,8 +73,9 @@ const STRICT_CONTINUES = new RegExp(
 
 /** Go's refusal of that opening (`paragraphDirectiveReason` in pmdoc's directive.go), which ends
  *  the server's message: the line, then the opening as `%q` quotes it. `%q` quotes an opening as
- *  `JSON.stringify` does where `strconv.IsPrint` takes each of its characters but tabs; elsewhere
- *  the two quotations differ, and so do the two answers. */
+ *  `JSON.stringify` does where each of its characters is one `strconv.IsPrint` takes, a tab, a
+ *  backspace or a form feed, which both write as `\t`, `\b` and `\f`; on any other character the
+ *  two quotations differ, and so do the two answers. */
 const GO_CONTINUES = new RegExp(
   `\\bline (\\d+), (".*"), ${CONTINUES}, and inline text holds no block; ` +
     "put it in code to write it as text$"

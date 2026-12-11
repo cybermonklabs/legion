@@ -1533,6 +1533,19 @@
       "line": 2
     },
     {
+      "case": "R1 control: a typed opening with nothing after it, as a line continuing a paragraph four columns in, inside a quote, with a later line after it",
+      "markdown": "> a\n>     :::ask{urgency=\"med\"}\n> b\n",
+      "refusal": "continues a paragraph, so it is the paragraph's text rather than a typed block: a typed block opens on a line of its own, indented less than four columns past the lines around it",
+      "line": 2
+    },
+    {
+      "case": "R1: a typed opening then two spaces, as a line continuing a paragraph four columns in, inside a quote, with a later line after it",
+      "markdown": "> a\n>     :::ask{urgency=\"med\"}  \n> b\n",
+      "sameAs": "R1 control: a typed opening with nothing after it, as a line continuing a paragraph four columns in, inside a quote, with a later line after it",
+      "refusal": "continues a paragraph, so it is the paragraph's text rather than a typed block: a typed block opens on a line of its own, indented less than four columns past the lines around it",
+      "line": 2
+    },
+    {
       "case": "R2 outside: a footnote definition holding a bullet list, outside all typed blocks",
       "markdown": "x[^n]\n\n[^n]: a\n    - b\n",
       "refusal": null,
