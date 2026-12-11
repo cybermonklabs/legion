@@ -31,6 +31,7 @@ import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
+import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
@@ -169,6 +170,15 @@ export function AskCard({
   const dense = useContext(ReadingViewSlotsContext) !== null;
   // The card's element, which says whether an Inbox row stands around it (`tabIndex` below).
   const [article, setArticle] = useState<HTMLElement | null>(null);
+  const [answerRoom, setAnswerRoom] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const scroller = article?.closest<HTMLElement>("[data-inbox-pane-scroller]");
+    const content = scroller?.firstElementChild;
+    const thread = article?.querySelector<HTMLElement>("[data-ask-answer-thread]");
+    const form = article?.querySelector<HTMLElement>("[data-ask-answer-form]");
+    if (!scroller || !(content instanceof HTMLElement) || !thread || !form || !answerRoom) return;
+    return keepAnswerPlace(scroller, content, thread, form, answerRoom);
+  }, [article, answerRoom]);
   // The elements whose places say whether the card is near the screen: an open card's own, and a
   // settled card's record and thread (`settledRef` below), since a settled card draws no element of
   // its own.
@@ -335,35 +345,40 @@ export function AskCard({
   }
 
   return (
-    <article
-      aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
-      className={
-        inBlock
-          ? "relative mt-3"
-          : `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${askUrgencyAccent[urgency]}` : `${pageHairBorder} ${pagePaperBg} ${PAGE_URGENCY_ACCENT[urgency]}`}`
-      }
-      // The one handle on a card as a whole, carrying the question the card draws: a page-level
-      // key that must not fire while the reader is answering an ask (the issue page's priority
-      // digits, beside this card's own options) matches the bare attribute, and the Inbox's
-      // answer keys find the selected question's own card by its value (`answerHand` in
-      // `Inbox.tsx`). Neither asks for a test id.
-      data-ask-card={displayedAsk.id}
-      data-testid={`ask-${displayedAsk.id}`}
-      ref={setArticle}
-      // The card in hand (`AskBody`'s keys): a press on its own text, not on a control, gives the
-      // card itself the focus, so its Enter puts the cursor in the answer box
-      // (`askCardLeadKeys`). Out of the Tab order: its controls are the stops. Inside an Inbox
-      // row the press is the row's, which is the Inbox's own hand (`cardHand` in `Inbox.tsx`).
-      tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
-    >
-      {questionReads}
-      {body}
-      {readNotice}
-      {/* A rewrite is an edit of the ask, which its badge already marks. */}
-      {displayedAsk.rewrite?.state === "rewritten" ? null : (
-        <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
-      )}
-      {referencedByNode}
-    </article>
+    <>
+      <article
+        aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
+        className={
+          inBlock
+            ? "relative mt-3"
+            : `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${askUrgencyAccent[urgency]}` : `${pageHairBorder} ${pagePaperBg} ${PAGE_URGENCY_ACCENT[urgency]}`}`
+        }
+        // The one handle on a card as a whole, carrying the question the card draws: a page-level
+        // key that must not fire while the reader is answering an ask (the issue page's priority
+        // digits, beside this card's own options) matches the bare attribute, and the Inbox's
+        // answer keys find the selected question's own card by its value (`answerHand` in
+        // `Inbox.tsx`). Neither asks for a test id.
+        data-ask-card={displayedAsk.id}
+        data-testid={`ask-${displayedAsk.id}`}
+        ref={setArticle}
+        // The card in hand (`AskBody`'s keys): a press on its own text, not on a control, gives the
+        // card itself the focus, so its Enter puts the cursor in the answer box
+        // (`askCardLeadKeys`). Out of the Tab order: its controls are the stops. Inside an Inbox
+        // row the press is the row's, which is the Inbox's own hand (`cardHand` in `Inbox.tsx`).
+        tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
+      >
+        {questionReads}
+        {body}
+        {readNotice}
+        {/* A rewrite is an edit of the ask, which its badge already marks. */}
+        {displayedAsk.rewrite?.state === "rewritten" ? null : (
+          <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
+        )}
+        {referencedByNode}
+      </article>
+      {article?.closest("[data-inbox-pane-scroller]") ? (
+        <div aria-hidden="true" key={ask.id} ref={setAnswerRoom} />
+      ) : null}
+    </>
   );
 }

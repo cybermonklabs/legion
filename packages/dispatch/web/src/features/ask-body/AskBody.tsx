@@ -867,7 +867,11 @@ export function AskBody({
   // nothing, so the hidden block leaves no gap where it stands.
   const threadBlock =
     thread === undefined ? null : (
-      <div className="mt-3 [&:not(:has(:not(:empty)))]:hidden" key="thread">
+      <div
+        className="mt-3 [&:not(:has(:not(:empty)))]:hidden"
+        data-ask-answer-thread=""
+        key="thread"
+      >
         {thread}
       </div>
     );

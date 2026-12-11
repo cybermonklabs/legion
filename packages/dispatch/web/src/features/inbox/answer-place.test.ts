@@ -1,0 +1,156 @@
+import { afterEach, expect, test } from "bun:test";
+import { keepAnswerPlace } from "./answer-place";
+
+const original = globalThis.ResizeObserver;
+let resized: (() => void) | undefined;
+
+afterEach(() => {
+  globalThis.ResizeObserver = original;
+  document.body.replaceChildren();
+  resized = undefined;
+});
+
+function column(contentHeight = 1000) {
+  let growth = 0;
+  let scroll = 0;
+  const scroller = document.createElement("div");
+  const content = document.createElement("div");
+  const thread = document.createElement("div");
+  const form = document.createElement("form");
+  const spacer = document.createElement("div");
+  content.append(thread, form, spacer);
+  scroller.append(content);
+  document.body.append(scroller);
+  Object.defineProperty(scroller, "clientHeight", { value: 600 });
+  Object.defineProperty(scroller, "clientTop", { value: 0 });
+  Object.defineProperty(scroller, "scrollHeight", {
+    get: () =>
+      Math.max(600, contentHeight + growth + (Number.parseFloat(spacer.style.height) || 0)),
+  });
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scroll,
+    set: (value: number) => {
+      scroll = Math.max(0, Math.min(value, scroller.scrollHeight - 600));
+    },
+  });
+  scroller.getBoundingClientRect = () => ({ top: 100, bottom: 700 }) as DOMRect;
+  content.getBoundingClientRect = () =>
+    ({
+      bottom: 100 + contentHeight + growth + (Number.parseFloat(spacer.style.height) || 0) - scroll,
+    }) as DOMRect;
+  form.getBoundingClientRect = () =>
+    ({ top: 400 + growth - scroll, bottom: 500 + growth - scroll }) as DOMRect;
+  globalThis.ResizeObserver = class {
+    constructor(callback: ResizeObserverCallback) {
+      resized = () => callback([], this as unknown as ResizeObserver);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as typeof ResizeObserver;
+  const stop = keepAnswerPlace(scroller, content, thread, form, spacer);
+  return {
+    stop,
+    scroll: () => scroll,
+    grow(amount: number) {
+      growth += amount;
+      resized?.();
+    },
+    nativeAnchor(amount: number, applied = amount) {
+      growth += amount;
+      scroller.scrollTop += applied;
+      resized?.();
+    },
+    move(top: number) {
+      scroller.scrollTop = top;
+      scroller.dispatchEvent(new Event("scroll"));
+    },
+    spacer,
+  };
+}
+
+test("a reply above an answer keeps it on screen", () => {
+  const c = column();
+  try {
+    c.grow(80);
+    expect(c.scroll()).toBe(80);
+  } finally {
+    c.stop();
+  }
+});
+
+test("the answer has scroll room when the short card did not fill the column", () => {
+  const c = column(500);
+  try {
+    c.grow(80);
+    expect(c.scroll()).toBe(80);
+    expect(Number.parseFloat(c.spacer.style.height)).toBe(100);
+  } finally {
+    c.stop();
+  }
+});
+
+test("subsequent replies add only the room they need", () => {
+  const c = column(500);
+  try {
+    c.grow(80);
+    c.grow(80);
+    expect(c.scroll()).toBe(160);
+    expect(Number.parseFloat(c.spacer.style.height)).toBe(100);
+  } finally {
+    c.stop();
+  }
+});
+
+test("the browser's own anchoring is not applied twice", () => {
+  const c = column();
+  try {
+    c.nativeAnchor(80);
+    expect(c.scroll()).toBe(80);
+  } finally {
+    c.stop();
+  }
+});
+
+test("a partial browser anchor is completed rather than mistaken for the reader's scroll", () => {
+  const c = column();
+  try {
+    c.nativeAnchor(80, 40);
+    expect(c.scroll()).toBe(80);
+  } finally {
+    c.stop();
+  }
+});
+
+test("a reply does not interrupt the reader's active wheel scroll", () => {
+  const c = column();
+  try {
+    window.dispatchEvent(new WheelEvent("wheel", { deltaY: 40 }));
+    c.nativeAnchor(80, 40);
+    expect(c.scroll()).toBe(40);
+  } finally {
+    c.stop();
+  }
+});
+
+test("a reader's scroll replaces the held position", () => {
+  const c = column();
+  try {
+    c.move(100);
+    c.grow(80);
+    expect(c.scroll()).toBe(180);
+  } finally {
+    c.stop();
+  }
+});
+
+test("an answer the reader cannot see does not move their column", () => {
+  const c = column();
+  try {
+    c.move(400);
+    c.grow(80);
+    expect(c.scroll()).toBe(400);
+  } finally {
+    c.stop();
+  }
+});
