@@ -1,6 +1,6 @@
-# Initial spike Job, before envoy-job exists. Render with `bash spike.sh render` (render -h lists
-# every required input). Its input is the exact WIP script archive `spike.sh stage` writes, not a
-# claim that a final harness head was built. The input object's generation and SHA-256 are checked
+# Isolated capture Job. Render with `bash spike.sh render` (render -h lists every required input).
+# Its input is the exact script archive `spike.sh stage` writes, independently of a harness build.
+# The input object's generation and SHA-256 are checked
 # before extraction, and kept in started.json with the image's index digest. No registry, bucket,
 # label domain, project or account has a default in this public file.
 #
