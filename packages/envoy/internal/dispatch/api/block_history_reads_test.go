@@ -370,7 +370,7 @@ func searchHitOf(t *testing.T, read *server, parameters searchParameters, kind, 
 		ctx = asof.WithCut(ctx, asof.CutAt(parameters.versions.Cut))
 	}
 	response, err := read.runSearch(ctx, directSearchOrigin(), parameters)
-	read.detached.wait()
+	read.detached.Wait()
 	if err != nil {
 		t.Fatalf("search for %q: %v", parameters.text, err)
 	}

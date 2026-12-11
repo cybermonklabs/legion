@@ -34,6 +34,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/graphcensus",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/events",
@@ -43,6 +44,7 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/pgmigrate",
         "@com_github_google_uuid//:uuid",
@@ -56,6 +58,7 @@ go_test(
     timeout = "long",  # keep
     srcs = [
         "backfill_address_bound_test.go",
+        "backfill_backoff_test.go",
         "backfill_block_rows_materialized_test.go",
         "backfill_comment_cause_test.go",
         "backfill_event_reads_plan_test.go",
