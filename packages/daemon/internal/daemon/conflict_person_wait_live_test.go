@@ -33,7 +33,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -145,18 +144,16 @@ func newConflictPersonWaitLive(t *testing.T, specClosed bool) *conflictPersonWai
 
 // publishDispatch publishes Dispatch's event of the issue of eventType, by actor, with payload, as
 // Dispatch's event log carries it (intake's decodeDispatch reads it), waits for the daemon to have
-// applied it, and notes it as about.
+// applied it, and notes it as about. The run's stand-in Dispatch stores the event first and the
+// envelope names it dispatch-<id> (liveProof.publishDispatch), since the daemon applies a Dispatch
+// fact only as it reads it back from Dispatch by that id.
 func (r *conflictPersonWaitLive) publishDispatch(eventType string, actor map[string]string, payload map[string]any, about string) {
 	r.t.Helper()
 	r.dispatchSeq++
-	event, err := json.Marshal(map[string]any{
-		"id": r.dispatchSeq, "issue_key": r.key, "project": r.cfg.Project, "seq": r.dispatchSeq, "type": eventType,
+	id := r.liveProof.publishDispatch("notifications.dispatch.issue."+r.key+"."+eventType, map[string]any{
+		"issue_key": r.key, "project": r.cfg.Project, "seq": r.dispatchSeq, "type": eventType,
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": payload,
 	})
-	if err != nil {
-		r.t.Fatalf("encode the Dispatch %s event: %v", eventType, err)
-	}
-	id := r.publish("notifications.dispatch.issue."+r.key+"."+eventType, "dispatch", fmt.Sprintf("%s-%s-%d", r.key, eventType, r.dispatchSeq), string(event))
 	r.waitProcessedFrom("dispatch", id)
 	r.note("drove Dispatch's %s envelope of %s, actor %s %s, sequence %d", eventType, about, actor["kind"], actor["id"], r.dispatchSeq)
 }
