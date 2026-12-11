@@ -392,7 +392,7 @@ func (p *Population) readFiled(ctx context.Context, pool *store.Pool, project st
 // is the issues' own and never the whole log's.
 //
 // Its bound: it reads one events row per filed issue it answers, that issue's `issue.created` by
-// a session, through the partial index events_issue_created_by_session (20261209155729), and no
+// a session, through the partial index events_issue_created_by_session (20261211052323), and no
 // other event of the issue. The statement's `type = 'issue.created'` and
 // `actor->>'kind' = 'session'` are literals, which is what lets the planner prove the index's
 // predicate under the generic plan as under the plan for its values. A change to either condition

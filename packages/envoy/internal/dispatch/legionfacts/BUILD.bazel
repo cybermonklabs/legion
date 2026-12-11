@@ -46,6 +46,7 @@ go_test(
         "first_pass_test.go",
         "future_observation_test.go",
         "golden_parts_test.go",
+        "held_backoff_test.go",
         "join_test.go",
         "later_page_loss_test.go",
         "main_pass_oracle_test.go",
@@ -92,6 +93,9 @@ go_test(
         "//packages/envoy/internal/dispatch/legion/metrics:testdata/golden_issue_parts.json",  # keep
     ],
     embed = [":legionfacts"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/clock",

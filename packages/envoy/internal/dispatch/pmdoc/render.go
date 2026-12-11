@@ -20,15 +20,26 @@ import (
 // corpus's document tokens, and TestRendererVersionGoldenHoldsTheCorpus holds this build to both.
 // A hash also moves when the corpus itself gains or loses a document, which changes nothing a
 // stored rendering holds: that writes the new hash and leaves this number where it is. Only a
-// change to what the renderer writes of a document the corpus already held raises it, and a change
-// to the parser can be one: the writer keeps a run's spelling only where the run reads back as
-// written (inlineWithEscapes), so a parser change that moves what a run reads back as moves what
-// the renderer writes of it, and raises this number too.
+// change to what the renderer writes of a document raises it, whether or not the corpus holds such
+// a document, and a change to the parser can be one: the writer keeps a run's spelling only where
+// the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
+// reads back as moves what the renderer writes of it, and raises this number too.
+//
+// Version 7 writes a hard break before inline HTML in a setext heading as in a paragraph.
+//
+// Version 6 writes a paragraph line with its colon escaped where the browser editor's reading
+// would refuse it as a directive after whitespace it trims, such as a no-break space.
+//
+// Version 5 writes inline HTML right after a hard break in a paragraph four columns in where Go's
+// reader would read that line at its start as a block of HTML (indentHTMLLine), and judges each
+// later line of such a value after the line above it (writeInlineHTML). Earlier builds at version 4
+// wrote every one of those lines as the tree holds them and later ones as version 5 does, so a
+// rendering stamped 4 can hold either.
 //
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 4
+const RendererVersion = 7
 
 type renderer struct {
 	b                bytes.Buffer
@@ -40,6 +51,9 @@ type renderer struct {
 	labelBrackets labelBrackets
 	// heldLineStart is the current line's first text character, held until the line is written.
 	heldLineStart *lineCandidate
+	// textFrom is where the inline run being written begins in the markdown: its textblock's text,
+	// past the markers that open the block's first line (writeInlineRun).
+	textFrom int
 	// htmlLineAt is where the line inline HTML opens after a hard break starts, past the
 	// textblock's prefix, until that line ends (indentHTMLLine), and 0 otherwise: the break is
 	// written before any such line, so none starts at the markdown's first byte.
@@ -50,13 +64,17 @@ type renderer struct {
 	// 0 before any such line.
 	htmlLine int
 	// breakLineHTML is each html node of the tree being written that stands on the line a hard
-	// break node opens, in a paragraph outside a table cell, in the tree as the caller gave it
-	// (htmlOnBreakLines): indentHTMLLine judges the line of those alone, and writeInlineHTML
-	// their later lines.
+	// break node opens, in a paragraph outside a table cell or in a heading of level 1 or 2, in the
+	// tree as the caller gave it (htmlOnBreakLines): indentHTMLLine judges the line of those alone,
+	// and writeInlineHTML their later lines.
 	breakLineHTML map[*Node]bool
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).
 	openers, escapedOpeners []angleOpener
+	// segments records cuts and spellings while a run is searched or written by segments.
+	segments *runSegments
+	// markRuns records delimiter runs beside text for the first writing's flanking check.
+	markRuns []markRun
 	// footnoteLineAt is where the last footnote definition's first line begins in the markdown,
 	// and footnoteLabel is its label as written, so that the line is read after a reference to it.
 	footnoteLineAt int
@@ -343,15 +361,9 @@ func (r *renderer) blocksNoTrailing(nodes []*Node, prefix string) {
 // two lists side by side read back as one.
 func otherListMarkers(blocks []*Node) []bool {
 	other := make([]bool, len(blocks))
-	previous := -1
+	var markers listMarkers
 	for index, block := range blocks {
-		if block.Type == "paragraph" && len(block.Children) == 0 {
-			continue
-		}
-		if isList(block) && previous >= 0 && blocks[previous].Type == block.Type {
-			other[index] = !other[previous]
-		}
-		previous = index
+		other[index] = markers.next(markerClass(block))
 	}
 	return other
 }
@@ -394,7 +406,7 @@ func (r *renderer) block(n *Node, prefix string) {
 	}
 	switch n.Type {
 	case "paragraph":
-		r.inline(n.Children, prefix)
+		r.paragraphInline(n.Children, prefix)
 	case "heading":
 		r.heading(n, prefix)
 	case "blockquote":
@@ -573,7 +585,7 @@ func (r *renderer) heading(n *Node, prefix string) {
 		if level == 1 {
 			underline = "==="
 		}
-		r.inline(n.Children, prefix)
+		r.setextInline(n.Children, prefix)
 		r.writeSyntax("\n" + prefix + underline)
 	default:
 		r.writeSyntax(strings.Repeat("#", level) + " ")
@@ -686,8 +698,9 @@ func opensWithEmptyParagraph(item *Node) bool {
 // ends in a paragraph a lazy line continues (blockEndsInParagraph), would be read as that
 // paragraph's own text - a paragraph taken into the quote before it, a list that interrupts no
 // paragraph read as text, an empty item's marker read as a setext underline. The item then reads
-// back spread, which a write refuses (RefuseMisreadDocument) and a rendering with no read-back -
-// a delete op, settlement - would otherwise store as a document holding less than it was given.
+// back spread. Whole-document writes refuse a tree that still holds the item tight
+// (RefuseMisreadDocument); an edit takes that spread before its stored text is judged
+// (SettleDerived, RefuseMisreadStored), while settlement stores its rendering unjudged.
 func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string, firstRule bool) {
 	otherMarkers := otherListMarkers(blocks)
 	for index, child := range blocks {
@@ -1068,8 +1081,9 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 
 // asWritten is doc as its markdown writes it: without the marks the rendering does not write
 // (renderedMarkTypes) and with adjacent text runs under equal marks merged (writtenTree, which is
-// what StripAnchorMarks copies), with each line break its textblocks hold in the one form markdown
-// carries, and with each U+0000 as U+FFFD (nulsWrittenTree). The U+0000s are written last, once
+// what StripAnchorMarks copies), merging marks that differ only in an unwritten marker,
+// with each line break its textblocks hold in the one form markdown carries,
+// and with each U+0000 as U+FFFD (nulsWrittenTree). The U+0000s are written last, once
 // every merge is decided, so each decision is taken on the values as they are: two runs whose
 // links differ only in a U+0000 and a U+FFFD stay two runs. The browser editor holds two more line
 // breaks. A soft line break it keeps from a paste (a hard break with isInline) it draws as a
@@ -1084,7 +1098,7 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 // document with no anchor mark, no line break to rewrite and no U+0000 is doc itself. What it
 // returns is only read.
 func asWritten(doc *Node) *Node {
-	return nulsWrittenTree(writtenTree(doc, true))
+	return nulsWrittenTree(writtenTree(doc, true, true))
 }
 
 // writtenTree is node as asWritten writes it but for the U+0000s under it, which nulsWrittenTree
@@ -1092,9 +1106,11 @@ func asWritten(doc *Node) *Node {
 // written otherwise. lineBreaks is whether a paragraph or heading at or under node has its line
 // breaks written (writtenLineBreaks): not under a textblock or a code block, and under none of
 // them for StripAnchorMarks, which copies what it gives with lineBreaks false.
-func writtenTree(node *Node, lineBreaks bool) *Node {
+// alike also merges runs whose marks differ only in unwritten attributes.
+// StripAnchorMarks leaves those distinct because its result is a tree a write keeps.
+func writtenTree(node *Node, lineBreaks, alike bool) *Node {
 	marks, marksKept := renderedMarks(node.Marks)
-	children, childrenKept := childrenAsWritten(node, lineBreaks)
+	children, childrenKept := childrenAsWritten(node, lineBreaks, alike)
 	if marksKept && childrenKept {
 		return node
 	}
@@ -1130,7 +1146,7 @@ func renderedMarks(marks []Mark) ([]Mark, bool) {
 // Nothing here writes a U+0000, which nulsWrittenTree writes after every one of these decisions is
 // taken, so each is taken on the values as they are: two runs whose links differ only in a U+0000
 // and a U+FFFD stay two runs.
-func childrenAsWritten(node *Node, lineBreaks bool) ([]*Node, bool) {
+func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 	textblock := lineBreaks && (node.Type == "paragraph" || node.Type == "heading")
 	childLineBreaks := lineBreaks && !textblock && node.Type != "code_block"
 	children := node.Children
@@ -1139,14 +1155,15 @@ func childrenAsWritten(node *Node, lineBreaks bool) ([]*Node, bool) {
 	var out []*Node
 	merged := false
 	for index, child := range children {
-		clean := writtenTree(child, childLineBreaks)
+		clean := writtenTree(child, childLineBreaks, alike)
 		var previous *Node
 		if out != nil {
 			previous = out[len(out)-1]
 		} else if index > 0 {
 			previous = children[index-1]
 		}
-		mergeable := previous != nil && previous.Type == "text" && clean.Type == "text" && marksEqual(previous.Marks, clean.Marks)
+		mergeable := previous != nil && previous.Type == "text" && clean.Type == "text" &&
+			(marksEqual(previous.Marks, clean.Marks) || alike && sameWrittenMarks(previous.Marks, clean.Marks))
 		if mergeable && merged {
 			previous.Text += clean.Text
 			continue

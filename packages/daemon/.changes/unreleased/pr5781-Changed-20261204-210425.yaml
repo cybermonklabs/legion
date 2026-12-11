@@ -1,0 +1,105 @@
+kind: Changed
+body: |-
+    An issue's pull requests are the pull request of its task and each pull request the issue links
+    in Dispatch by its URL, in any repository; a pull request whose head is in a fork, and one that
+    only names the issue in its title, body, branch or commits, is none of them. The daemon keeps
+    one record for each pull request, keyed by its repository and number (migration
+    20261204192929_pull_requests_by_repository_and_number), so a second pull request from
+    `legion/<KEY>` replaces none, and a pull request whose merge was the task's own stays the
+    task's own pull request whatever base a later pull request of its branch targets (the merge
+    records so, `pull_requests.merged_as_own`); it logs each pull request that opens on a branch
+    where another of the issue is open. It hears each repository a link names, and
+    reads each pull request in its own repository. A merge no longer moves the issue into
+    `verifying` while a pull request the issue links is open: the issue waits in `merging`, the
+    architect is told once of each
+    pull request that holds the close (`pr-holds-close`), with the way out, remove its link or have
+    it merged. A pull request linked while the issue waits in `verifying` holds its close there too,
+    and close-wait.md and `closeWait.pullRequests` name each pull request that holds it; while one
+    holds it, no production check opens, at a read of the checks or at the end of a next change
+    with no pull request, and when the last one stops holding it with no newer merge (its link
+    removed, or it closed without a merge) the checks are read again at once, so the checks open,
+    or the issue closes, at that read.
+    A fresh event of a next change's own marked `todo` write takes the links it names even though
+    its status does not move the issue. The daemon keeps any merge or close-wait changes made
+    while taking those links before it records the observation.
+    No merge opens a production check while the issue is in the workflow. Each merge of the
+    issue's pull requests that is of its run, a linked one's included, opens a production check of
+    its own, which names its pull request's repository, its number and its merge commit, where the
+    check of the task's merge opens: at the read of the checks in `verifying`, at the end of a next
+    change with no pull request, and at a `done`; a later check replaces no earlier one of the run.
+    A merge is of the run where GitHub made it after the run began, the issue's own included (a
+    run with no start, one that left before its first phase or one the release before recorded
+    with none, counts its own merge whenever GitHub made it, and a merge it counted so stays its
+    merge once its start is written, at its first phase or at the start of its retro: for a known
+    merge time, that start is written no later than the second of the merge, so the entry into
+    `merging` on it moves the issue into `verifying` as before). The move into `verifying` takes the
+    newest of those merges, newest by GitHub's merge time (a read of a link records it as a merge
+    event does), as the issue's merge, at which the close reads its checks; a later merge of the
+    set, recorded while the issue waits in `verifying`, takes its place beside the checks that
+    stand, and a merge of an earlier run moves the issue into no `verifying` and sets back no
+    architect's `done` on a child. A merge with no `merged_at` counts as of the run as its event
+    does, even without a recorded run start; its older head update cannot place it before the run
+    and does not lower the run's first start. Ordering still uses `HeadUpdatedAt` for a legacy
+    merged row with no `merged_at`. An issue that runs at the release keeps its work and its phase:
+    where its record holds its own merge, recorded by the release before, that GitHub made before
+    the run's start that release wrote, the entry into `merging` on it, or the boot's sweep, moves
+    the issue into `verifying` on that merge, as before, and that merge opens its check, a `done`
+    included, which opens the check of the merge the issue's snapshot names where the record still
+    holds its pull request merged and no other merge is of the run (after a rerun whose clear
+    deleted that row, a `done` with no merge in the new run opens no check); by that same merge, an
+    architect's `done` on such a child is set back and `close_root` refuses such a root, as before.
+    A pull request that GitHub
+    merged or closed before the run began, by its
+    `merged_at` or `closed_at` before the second the run began in (GitHub gives its times to the
+    second, so a change in that second is of the run),
+    is no part of the run: a read of its link, a link removed and added
+    again included, and an event of that merge or close that GitHub delivers late (a close by its
+    `updated_at`, a merge by its `merged_at` alone, so a merge event with no `merged_at` is of the
+    run, and a merge of a pull request the record holds closed as of one it holds open), record
+    nothing of it and tell nobody, the link holds no close,
+    and a row of it the record held open or closed goes, so the task's own pull request stays the
+    open one of the run and its merger gets its turn. A clear of the issue's pull requests, at a
+    rerun, a re-admission or the
+    start of a next change, keeps only the open ones, and the read of each link it queues records
+    the linked pull request only where GitHub shows it open: a merge or a close of the earlier run
+    does not come back, at that read or
+    at any later one, the boot's included, until a read finds the pull request open, opens no check
+    and holds no close of the next run. The merge a clear keeps as the issue's merge is the newest
+    merge of its pull requests by GitHub's merge time, the task's own breaking a tie only, and a clear
+    never moves it back to an earlier merge, so a next change follows the snapshot its clear keeps;
+    the merge a next change follows is recorded by its repository beside its number (migration
+    20261206031656_next_change_follows_repo adds `issues.next_change_follows_repo`), so the change's
+    own pull request is not taken for a linked merge of another repository that has its number. A
+    next change's branch, in the issue's own repository, starts from the newest merge of the run in
+    that repository, read before the clear (the same migration adds `issues.next_change_start_number`,
+    `next_change_start_base` and `next_change_start_head`), never from a linked merge of another
+    repository, and the read of a workspace leaves that merge's head out of its work as it leaves the
+    snapshot's; where the run merged nothing there, the change's roles start with no start at the
+    branch and wait for no merged head, and the branch is made at the default branch only where
+    GitHub holds none. The merge of a linked pull request, into the default branch or into another
+    issue's branch, judges the close again; the task's own pull request, linked or not, is the
+    task's own, in a run with no plan rows too, and its merge into another issue's branch is a
+    stacked merge. A pull request closed without a merge while another that holds the close is open
+    (one the issue links, or the task's own) is told as `pr-closed-others-open` and moves
+    nothing; the close of the last one that holds the close first reads the task's branch on GitHub
+    again, judges the close again where another pull request merged, and sends `pr-closed-unmerged`
+    only where that read finds no other open pull request that holds the close and nothing merged
+    closes the issue. A merged issue whose close waits only for the boot census stays
+    in `verifying` without a false `pr-closed-unmerged` notice or an empty non-closed wait
+    publication. It keeps the last stored wait and pending withdrawals, including new withdrawals,
+    until the census applies and normal judgment and publication resume. A link to a fork's pull
+    request, or to a pull request another issue holds, is refused (`pr-link-refused`).
+    The reviewer reviews each open pull request of the
+    issue at its own head, and the merger merges each one its review and its checks allow.
+    `read_record` and `GET /legion/v1/state` serve `pullRequests` beside `pullRequest`, which stays
+    the task's own pull request, open or merged, and is the newest open pull request of the issue
+    where it has none of its own; `mergeWait` is what the review round of the newest open pull
+    request of the issue, else of the task's own, waits on (contract entry 20261204221307
+    pull-requests).
+    The role prompts say that a fix in another repository can be a second pull request of the same
+    issue, linked on it, and that the work of an issue ends when no pull request of the issue is
+    open. Before a rollback, run each migration's way back from the last paragraph of its header,
+    in the order "The ways back a rollback runs" in docs/kubernetes.md prints.
+time: 2026-12-04T21:04:25Z
+custom:
+    Issue: pr5781
