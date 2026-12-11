@@ -348,6 +348,7 @@ export function arriveUntil(
   placesItself: boolean,
   landing: AbortSignal
 ): void {
+  if (landing.aborted) return;
   const arrival = paint.arrive(key, placesItself);
   landing.addEventListener("abort", () => paint.arrived(arrival), { once: true });
 }

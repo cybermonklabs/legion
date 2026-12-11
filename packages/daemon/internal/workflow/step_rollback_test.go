@@ -213,9 +213,7 @@ func databaseNow(t *testing.T, pool *pgxpool.Pool) time.Time {
 }
 
 // rollBackStepRecords runs the way back the roll forward's migration carries in its header
-// (migrations.WayBack), as an operator runs it with the daemon stopped (docs/kubernetes.md,
-// "Rolling back the release that records each step", carries the same block; internal/textcheck
-// holds the two to one text).
+// (migrations.WayBack), as an operator runs it with the daemon stopped.
 func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	block, err := migrations.WayBack(migrations.StepRecordsRollForward)

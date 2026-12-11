@@ -34,6 +34,8 @@
 -- that showed a session as unknown, so such a claim is named. The rows of an issue whose work ended
 -- while that daemon ran stay, and only the records and the rounds of that issue's own pods read
 -- them. No statement is owed on the way back, so this header carries none.
+--
+-- It carries no way back: no statement is owed on the way back.
 create table issue_pod_disks (
     issue              text        not null,
     pod_uid            text        not null check (pod_uid <> ''),

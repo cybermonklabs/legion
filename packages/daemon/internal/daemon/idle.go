@@ -931,6 +931,13 @@ func releaseHold(cause store.ReleaseCause) (workflow.IdleHold, string) {
 // declines (declineRelease): checkClaim's, which the check names where it is not its role's own
 // token (record.IssueWorkspaceCheck.Claim). Every claim of the issue shares the one workspace, so
 // any of them reads the same answer.
+//
+// The check and the teardown both name the pod the pass read the runtime holding (view.PodUID,
+// "" where the runtime could not name it): the check discards a read made in another pod, a
+// fallback read through the pod's launcher or a read that found no reader among them
+// (readOtherPod), and the teardown takes that pod or nothing (record.IssueRelease.PodUID), so
+// neither a clean read nor a person's confirmation of one pod lets the release take a pod that
+// took its place.
 func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now time.Time) (store.IdleReleaseMark, error) {
 	check, err := checkOf(view, decision.Roles())
 	if err != nil {
@@ -952,7 +959,7 @@ func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now tim
 		}
 	}
 	if err := rows.add(record.IssueRelease{Tree: view.Tree, Generation: view.Generation,
-		TreeGeneration: view.Root.Generation}, false); err != nil {
+		TreeGeneration: view.Root.Generation, PodUID: view.PodUID}, false); err != nil {
 		return store.IdleReleaseMark{}, err
 	}
 	mark.Rows = rows.rows
@@ -982,7 +989,7 @@ func checkClaim(view pods.IdleView, live []claim.Role) pods.IdleClaim {
 
 // checkOf is the workspace check a role's shim reads for view (record.IssueWorkspaceCheck): read
 // through checkClaim's claim, which it names where that is not its role's own token
-// (record.SuperviseClaimNamed).
+// (record.SuperviseClaimNamed), in the pod the pass read the runtime holding (view.PodUID).
 func checkOf(view pods.IdleView, live []claim.Role) (record.IssueWorkspaceCheck, error) {
 	told := checkClaim(view, live)
 	named, err := record.SuperviseClaimNamed(view.Project, view.Issue, told.Role, told.Token)
@@ -990,7 +997,7 @@ func checkOf(view pods.IdleView, live []claim.Role) (record.IssueWorkspaceCheck,
 		return record.IssueWorkspaceCheck{}, fmt.Errorf("name the claim %s's workspace check reads through: %w", view.Issue, err)
 	}
 	return record.IssueWorkspaceCheck{Tree: view.Tree, Generation: view.Generation,
-		TreeGeneration: view.Root.Generation, Role: told.Role, Claim: named}, nil
+		TreeGeneration: view.Root.Generation, Role: told.Role, Claim: named, PodUID: view.PodUID}, nil
 }
 
 // markRows is the outbox rows of one release's or close's mark as the store writes them
@@ -1020,8 +1027,10 @@ func (m *markRows) add(payload record.OutboxPayload, boundary bool) error {
 // read through, so its pod's launcher reads the pod (launcherCheck, with Close: R6 of
 // #5285); any other close names its live roles, and is read through checkClaim's claim (the open
 // step's worker where that claim is live, else the first live role's own claim), which it names
-// where that is not its role's own token (checkOf), with those roles as its CloseRoles. The rows
-// carry no release and the store writes them with no mark (store.IdleReleaseMark.Close).
+// where that is not its role's own token (checkOf), with those roles as its CloseRoles. Either
+// check names the pod the pass read the runtime holding (view.PodUID), which binds its read and
+// the suspension a clean read or a person's confirmation lets through (readOtherPod, readPod). The
+// rows carry no release and the store writes them with no mark (store.IdleReleaseMark.Close).
 func leftPodCloseRows(view pods.IdleView, decision workflow.IdleDecision, now time.Time) (store.IdleReleaseMark, error) {
 	var check record.IssueWorkspaceCheck
 	if decision.Read {
@@ -1080,9 +1089,10 @@ func leftPodStopsAfterCheck(now, turnStart time.Time, pod string) func(pods.Idle
 // turn after the read, of a role the close stops or of one that started since in a pod no role
 // ran in, voids the read, and the suspension finishes without acting.
 //
-// pod, for a close whose launcher read the workspace, is the pod that read found clean
-// (record.IssueWorkspaceCheck.PodUID): the suspension takes that pod or nothing
-// (record.IssueSuspend.PodUID). A close of live roles binds none ("").
+// pod is the pod the check's read named, else the pod the check was queued over
+// (record.IssueWorkspaceCheck.PodUID, checkLeftPodWorkspace's readPod): the pod a clean read found
+// clean, or the pod a person's confirmation let go where no path could read it. The suspension
+// takes that pod or nothing (record.IssueSuspend.PodUID); "" binds none.
 func leftPodStopRows(view pods.IdleView, decision workflow.IdleDecision, now, turnStart time.Time, pod string) (store.IdleReleaseMark, error) {
 	rows := markRows{issue: view.Issue, act: "close", now: now}
 	fence := &turnStart
