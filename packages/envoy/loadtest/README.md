@@ -5263,6 +5263,106 @@ R1 names the groups of long transactions, R2 bounds each transaction at 5 s, and
 long transactions in the server's own log. `c-cause-named` and `c-short-transactions` name that
 specification's checks.
 
+#### Buffered storage in PostgreSQL's own container (plan v27)
+
+Counted runs use buffered I/O in both arms. `debug_io_direct` is a diagnosis only and never
+counts. A counted window must read no faster per block than production's 0.687 ms; the existing
+statement-counter pair measures it at the fixed base rate and concurrency, never at a raised
+concurrency chosen to reach the floor. A baseline long transaction reproduces a cause only when
+its wait is that cause's own wait, not merely because the transaction is long.
+
+The Job has two containers with the same uid and `/scratch` volume: `postgres` runs PostgreSQL
+and the recipe's `postgres-serve` supervisor; `runner` runs Dispatch, the load and both samplers.
+Page cache is charged to the cgroup that first touches each page. Therefore `restore` (including
+tar extraction), `checkpoint`, `postgres-start`, `postgres-stop` and cold-case's stop, page-cache
+hint and residency reading, and restart run in the PostgreSQL container. SQL reads and writes
+execute in its backends too. The runner never opens relation data files. Configuration and
+PostgreSQL log files remain accessible; no runner-side residency reading or warm-up runs.
+
+Start the supervisor in the PostgreSQL container with
+`short-transactions.sh postgres-serve /scratch/pg-control`. Pass
+`--postgres-control /scratch/pg-control` to restore, start, stop, drive and cold-case in the runner.
+The shared control directory receives atomic NUL-separated argument vectors, not shell programs.
+The supervisor permits only those recipe actions, writes each response and receipt, and keeps
+a heartbeat while an action runs. A missing heartbeat fails the caller after 60 s. The runner
+stops PostgreSQL, then writes `/scratch/pg-control/done` when finished. The directory, run output
+and temporary files named in requests must be on the shared volume, at identical paths.
+Without the flag the commands still run locally, but their result cannot count.
+
+Keep the base run's `shared_buffers` (2 GiB), work_mem (4 MiB), rate and concurrency (16).
+The repaired fixture's `embeddings_cosine` is 11,205,263,360 bytes, 5.218 times shared_buffers;
+the required minimum remains 2.58. The Job limit is computed, in MiB, as:
+
+```
+shared_buffers                                      2048
+other shared memory allowance                         256
+active working memory: (16 clients + 8 background)
+  * 4 work_mem allocations * 3 parallel participants
+  * 4 MiB                                           1152
+idle/backend allowance: 256 backends * 2 MiB            512
+maintenance working-set allowance                     512
+page-cache allowance                                1024
+PostgreSQL memory.max                               5504
+runner memory.max: 52 * 1024 - 5504                 47744
+```
+
+These working-set allowances are sizing estimates, not new PostgreSQL limits. In particular
+the restored maintenance_work_mem setting is unchanged; an operation can demand more than the
+allowance. The result records actual memory use, and any PostgreSQL OOM kill prevents a counted
+verdict. Even if all private-memory allowances were unused, memory.max less PostgreSQL's actual
+shared memory must be below embeddings_cosine's size. Reclamation limits page cache; the measured
+time per block still decides whether storage is slow enough. Both containers get 8 CPU, with
+requests equal to limits, and the pod retains the recipe's 400 GiB persistent scratch volume.
+
+Each run records `postgres-container.json` (mode, data directory, actual shared memory size and
+the supervisor's restore receipt), `postgres-start.json` (findmnt and lsblk name, model, rota,
+type, size and device number), and `postgres-{cold-start,measured-start,measured-end}.json`.
+The latter records contain memory.max, memory.current, memory.stat's file and file_dirty, peak,
+anonymous/shared memory and OOM counters from the PostgreSQL container. The analysis prints the
+records in analysis.md beside the measured time per block read. Missing records, an unlimited
+limit, a limit that could cache the index or local/same-container mode refuse a counted verdict.
+The cache-state records also retain the run database's autovacuum and autoanalyze counts and last
+autovacuum time at each boundary. The analysis reports a sampled histogram of active backends
+running the embedding commit's statement over its block-read window, not the configured HTTP
+concurrency. These are observations only. Report a PostgreSQL memory peak near its limit, any
+OOM kill, autovacuum activity and the embedding commit's own time per block read before changing
+the limit or storage. A too-fast statement requires a new storage decision, never more clients.
+
+The lock-wait phase prints each site's start and end, with timestamps and elapsed seconds.
+The shell tees these lines to both `logs/lock-waits.log` and the runner container's output.
+The PostgreSQL supervisor streams collector logs from their beginning as they appear, including
+after a restart, to its own container's output. It preserves the fixture's logging settings:
+`log_lock_waits` must be on and `log_min_duration_statement` between 0 and 5000 ms (the fixture
+uses 1000 ms), so lock waits and completed statements over 5 s are visible without exec.
+
+`drive --lock-wait-limit S` bounds the whole lock-wait phase, default 14400 s (four hours).
+`lock-waits --phase-limit-s S` records the current site when that bound is reached and retains
+finished-site records. A process-group timeout also covers setup or cleanup that cannot return:
+TERM at the bound, KILL after 30 s if needed. A timeout writes `lock-waits-bound.json` and fails
+the analysis even if the saved sites look complete. No unfinished site becomes a pass.
+
+The ops runner uploads a progress bundle every five minutes, containing the phase log, saved
+site records, container memory/peak/OOM reading and source/sizing records. Once the measured-end
+statement, cache-state and container readings exist, it uploads their immutable endpoint records
+and `window-summary.json`, without waiting for sampler settling, R3 or final analysis.
+`bun short-transactions.ts window-summary --run DIR --out FILE` uses the same embedding-commit
+identity, reset and delta checks as analysis; its figure is observation only, never acceptance.
+
+The rerun's Job budget is 21600 s, explicitly computed rather than inherited silently:
+3900 s before the lock-wait phase (the two-container smoke observed 3681 s), a 14400 s phase
+failure cutoff, 1800 s for capture/cleanup/uploads, and 1500 s uncertainty. The first smoke's
+phase exceeded four hours without exposing a site, so four hours is not a prediction that every
+site finishes; it is a bound that preserves evidence and fails instead of losing the pod's disk
+at the Job deadline. Changing that budget or rerunning still needs review. The load's rate,
+concurrency, PostgreSQL settings and two-container memory limits do not change.
+
+The ops submitter's baseline and head routes use the same fixed bundle of R3 reader, natsd,
+listener and OIDC binaries, pinned by object generation and sha256, to keep inputs.json identical.
+The base server is 605c67fb plus the R3/sweep-hook tree 31c9b42d and a separately recorded operator
+observer patch; it contains no cause fix. Both arms restore the same repaired fixture, keep
+resources.json and postgres-settings.json byte-identical, and record every patch/file digest.
+
+
 A run is a production-sized seed and a load of at least 10 minutes, so it runs in a `builds-linux`
 Job, never in an issue pod. The Job needs PostgreSQL 18 with pgvector, `btree_gin`,
 `pg_stat_statements`, `auto_explain` and `pg_buffercache` (all three contrib modules ship in

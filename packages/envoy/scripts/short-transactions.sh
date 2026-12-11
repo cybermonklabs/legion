@@ -55,6 +55,7 @@ set -euo pipefail
 
 st_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
 st_ts="$st_root/packages/envoy/scripts/short-transactions.ts"
+st_self="$st_root/packages/envoy/scripts/short-transactions.sh"
 
 usage() {
   cat >&2 <<'USAGE'
@@ -79,7 +80,7 @@ usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
                                    [--r3-reader PATH] [--expect baseline|head|none]
                                    [--production-io FILE]
                                    [--historical-fixes GROUP=COMMIT,...] [--listen-limit S]
-                                   [--fill-limit S] [--keep-database]
+                                   [--fill-limit S] [--lock-wait-limit S] [--keep-database]
                                    [--meaning-catalog-command PATH | --meaning-catalog-test PATH]
        short-transactions.sh cold-case --case restart|failover --pgbin DIR --dir DIR
                                        [--event-at-s N] [--reconnect-limit S]
@@ -104,6 +105,9 @@ stamped from it (go build -ldflags "-X main.buildCommit=<commit>") instead of bu
 --meaning-catalog-test runs the meaning catalog generator of the api package's test binary built
 from the same checkout (go test -c -o api.test ./internal/dispatch/api), or records that it holds
 none. packages/envoy/loadtest/README.md, "The transaction recipe", gives every flag's meaning.
+--postgres-control DIR is common to restore, checkpoint, postgres-start, postgres-stop, drive and
+cold-case. The PostgreSQL container runs postgres-serve DIR; every request and output path is
+on their shared volume. Without it, commands run locally and the analysis refuses counted results.
 USAGE
 }
 
@@ -175,6 +179,154 @@ st_load_pid=""
 st_stub_paused=""
 # Private credentials and exact auth/config backups for the isolated recovery snapshot.
 st_barrier_state=""
+# A shared directory served by postgres-serve in PostgreSQL's own container. Empty is local mode,
+# which remains available for diagnosis but cannot produce a counted verdict (plan v27).
+st_postgres_control=""
+st_postgres_data=""
+
+# Send an argv vector, never executable shell text, over the shared volume. The supervisor
+# publishes a heartbeat while a command runs; a dead container fails instead of hanging the drive.
+st_postgres_request() {
+  local control=$1 id request started beat now status
+  shift
+  [[ "$control" == /* ]] || st_die "PostgreSQL control directory must be absolute"
+  mkdir -p "$control"
+  id="$(date +%s%N)-$$-$RANDOM"
+  request="$control/$id"
+  printf '%s\0' "$@" >"$request.partial"
+  mv "$request.partial" "$request.request"
+  started=$(date +%s)
+  while [[ ! -f "$request.status" ]]; do
+    sleep 0.1
+    now=$(date +%s)
+    beat=$(stat -c %Y "$control/alive" 2>/dev/null || printf '%s' "$started")
+    ((now - beat <= 60)) || st_die "PostgreSQL container stopped answering (request $id)"
+  done
+  cat "$request.output"
+  status="$(<"$request.status")"
+  [[ "$status" =~ ^[0-9]+$ ]] || st_die "invalid PostgreSQL response $id"
+  return "$status"
+}
+
+# Stream each PostgreSQL collector log from its beginning as it appears, including after a
+# restart. This runs in PostgreSQL's container, not the runner; it changes no fixture setting.
+st_postgres_log_stream() {
+  local dir=$1 log
+  local -A streamed=()
+  while :; do
+    for log in "$dir/log/"*; do
+      [[ -f "$log" && -z "${streamed[$log]:-}" ]] || continue
+      printf '%s postgres-log %s\n' "$(date -u +%FT%TZ)" "$log"
+      tail -n +1 -F "$log" &
+      streamed["$log"]=$!
+    done
+    sleep 1
+  done
+}
+
+# PostgreSQL-container supervisor. The control directory is private to this Job's two containers;
+# only these recipe commands may run. Receipt and response files stay with the result. In
+# particular restore (including extraction's writes) runs here, so the data-file page cache is
+# charged to PostgreSQL's cgroup, never the runner's.
+st_postgres_serve() {
+  [[ $# == 1 && "$1" == /* ]] || st_refuse "postgres-serve takes an absolute shared control directory"
+  local control=$1 heartbeat request status command dir index
+  local args=()
+  local -A log_watchers=()
+  mkdir -p "$control"
+  export ST_POSTGRES_SERVE="$control"
+  (while :; do touch "$control/alive"; sleep 2; done) &
+  heartbeat=$!
+  # shellcheck disable=SC2064 # Capture this local PID before the function returns.
+  trap "kill $heartbeat 2>/dev/null || true" EXIT
+  while :; do
+    for request in "$control"/*.request; do
+      [[ -f "$request" ]] || continue
+      [[ ! -f "${request%.request}.status" ]] || continue
+      mapfile -d '' -t args <"$request"
+      command="${args[0]:-}"
+      status=0
+      case "$command" in
+        restore | checkpoint | postgres-start | postgres-stop | postgres-act)
+          bash "$st_self" "${args[@]}" >"${request%.request}.output" 2>&1 || status=$?
+          ;;
+        *)
+          printf 'unsupported PostgreSQL command: %s\n' "$command" >"${request%.request}.output"
+          status=2
+          ;;
+      esac
+      if [[ "$command" == restore || "$command" == postgres-start ]]; then
+        for ((index=1; index < ${#args[@]} - 1; index++)); do
+          [[ "${args[$index]}" == --dir ]] || continue
+          dir="${args[$((index + 1))]}"
+          if [[ -z "${log_watchers[$dir]:-}" ]]; then
+            st_postgres_log_stream "$dir" &
+            log_watchers["$dir"]=$!
+            # shellcheck disable=SC2064 # Capture these local PIDs before returning.
+            trap "kill $heartbeat ${log_watchers[*]} 2>/dev/null || true" EXIT
+          fi
+        done
+      fi
+      bun "$st_ts" manifest --out "${request%.request}.receipt" -- \
+        "served_by:s=postgres-serve" "control:s=$control" "command:s=$command" "status:n=$status" \
+        "completed_us:n=$(st_now_us)"
+      printf '%s\n' "$status" >"${request%.request}.status.partial"
+      mv "${request%.request}.status.partial" "${request%.request}.status"
+    done
+    [[ ! -f "$control/done" ]] || return 0
+    sleep 0.1
+  done
+}
+
+# Process/file actions used by cold-case and the boundary recorder. Called here only in local
+# mode or by postgres-serve, never directly in the runner container of a counted run.
+st_postgres_act() {
+  local action=${1:-}
+  [[ $# == 0 ]] || shift
+  case "$action" in
+    ctl)
+      local pgbin=$1
+      shift
+      "$pgbin/pg_ctl" "$@"
+      ;;
+    page-cache) bun "$st_ts" page-cache "$@" ;;
+    record) bun "$st_ts" postgres-record "$@" ;;
+    barrier)
+      local credentials=$1 values=()
+      shift
+      if [[ "$credentials" != none ]]; then
+        mapfile -d '' -t values <"$credentials"
+        export ST_RECOVERY_DATABASE="${values[0]}" ST_RECOVERY_APP="${values[1]}"
+      fi
+      bun "$st_ts" recovery-barrier "$@"
+      ;;
+    *) st_refuse "postgres-act takes ctl, page-cache, record or barrier" ;;
+  esac
+}
+
+st_pg() {
+  if [[ -n "$st_postgres_control" ]]; then
+    st_postgres_request "$st_postgres_control" postgres-act "$@"
+  else
+    st_postgres_act "$@"
+  fi
+}
+
+# Read only configuration/protocol files on the runner side. The postmaster and every data-file
+# operation remain in the supervisor's container; SQL queries execute in its backends too.
+st_postgres_setup_record() {
+  local shared mode=local
+  st_postgres_data="$(st_admin_psql -tAc 'show data_directory')" ||
+    st_die "could not read PostgreSQL's data directory"
+  shared="$(st_admin_psql -tAc "select pg_size_bytes(current_setting('shared_memory_size'))")" ||
+    st_die "could not read PostgreSQL's shared memory size"
+  [[ -z "$st_postgres_control" ]] || mode=two-container
+  local receipt="$st_postgres_data/../restore-receipt.json"
+  local args=("mode:s=$mode" "data_directory:s=$st_postgres_data" "shared_memory_bytes:n=$shared")
+  [[ ! -f "$receipt" ]] || args+=("restore:json=$receipt")
+  bun "$st_ts" manifest --out "$st_out/postgres-container.json" -- "${args[@]}"
+  st_pg record --label start --data "$st_postgres_data" --device yes --out "$st_out/postgres-start.json"
+}
 
 st_refuse() {
   printf 'short-transactions.sh: %s\n' "$*" >&2
@@ -284,8 +436,12 @@ st_check_postgres() {
   if [[ "$what" == drive ]]; then
     [[ ",$preload," == *,pg_stat_statements,* && ",$preload," == *,auto_explain,* ]] ||
       st_die "shared_preload_libraries is '$preload'; a drive needs pg_stat_statements and auto_explain (postgres-start sets both)"
+    local logging
+    logging="$(st_admin_psql -tAc "select current_setting('log_lock_waits') = 'on' and setting::int between 0 and 5000 from pg_settings where name = 'log_min_duration_statement'")" ||
+      st_die "could not read PostgreSQL's lock/slow-statement logging settings"
+    [[ "$logging" == t ]] || st_die "the recipe needs log_lock_waits on and log_min_duration_statement between 0 and 5000 ms; it changes neither setting"
   fi
-  st_admin_psql -tAc "select json_object_agg(name, current_setting(name))::jsonb || jsonb_build_object('shared_buffers_bytes', pg_size_bytes(current_setting('shared_buffers'))) from pg_settings where name in ('server_version', 'fsync', 'synchronous_commit', 'full_page_writes', 'track_activity_query_size', 'track_io_timing', 'shared_preload_libraries', 'shared_buffers', 'work_mem', 'maintenance_work_mem', 'max_connections', 'max_wal_size', 'effective_cache_size', 'max_parallel_workers_per_gather', 'max_worker_processes', 'dynamic_shared_memory_type', 'auto_explain.log_min_duration', 'auto_explain.log_analyze', 'log_min_duration_statement', 'pg_stat_statements.track')" \
+  st_admin_psql -tAc "select json_object_agg(name, current_setting(name))::jsonb || jsonb_build_object('shared_buffers_bytes', pg_size_bytes(current_setting('shared_buffers'))) from pg_settings where name in ('server_version', 'fsync', 'synchronous_commit', 'full_page_writes', 'track_activity_query_size', 'track_io_timing', 'shared_preload_libraries', 'shared_buffers', 'work_mem', 'maintenance_work_mem', 'max_connections', 'max_wal_size', 'effective_cache_size', 'max_parallel_workers_per_gather', 'max_worker_processes', 'dynamic_shared_memory_type', 'auto_explain.log_min_duration', 'auto_explain.log_analyze', 'log_min_duration_statement', 'log_lock_waits', 'pg_stat_statements.track', 'debug_io_direct')" \
     >"$st_out/postgres-settings.json" || st_die "could not record the server's settings"
 }
 
@@ -527,7 +683,7 @@ st_cleanup() {
     cp "$st_work/stub-embed.log" "$st_out/logs/stub-embed.log"
   fi
   if [[ -n "$st_barrier_state" && -f "$st_barrier_state" ]]; then
-    bun "$st_ts" recovery-barrier --action restore --state "$st_barrier_state" \
+    st_pg barrier none --action restore --state "$st_barrier_state" \
       --out "$st_out/recovery-snapshot.json" || rc=1
   fi
   [[ -z "$st_stats_database" ]] || st_drop_database "$st_stats_database"
@@ -712,6 +868,9 @@ select json_build_object(
   'taken_us', (extract(epoch from clock_timestamp()) * 1000000)::bigint,
   'postmaster_start_us', (extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint,
   'shared_buffers_bytes', pg_size_bytes(current_setting('shared_buffers')),
+  'autovacuum', (select json_build_object('count', coalesce(sum(autovacuum_count), 0),
+     'autoanalyze_count', coalesce(sum(autoanalyze_count), 0),
+     'last_autovacuum', max(last_autovacuum)) from pg_stat_all_tables),
   'block_size', current_setting('block_size')::int,
   'buffers', (select row_to_json(s) from pg_buffercache_summary() s),
   'database_buffers', (select count(*) from here),
@@ -730,6 +889,8 @@ select json_build_object(
                                    order by s.indexrelname)
                      from pg_statio_user_indexes s where s.relid = 'embeddings'::regclass));
 SQL
+  [[ -z "$st_postgres_data" ]] || st_pg record --label "$2" --data "$st_postgres_data" \
+    --out "$st_out/postgres-$2.json"
 }
 
 # st_database_blocks CONNINFO OUT: as the administrative role, on the run's copy CONNINFO names,
@@ -777,6 +938,11 @@ st_resources() {
   [[ ! -r /sys/fs/cgroup/cpu/cpu.cfs_quota_us ]] || quota="$(</sys/fs/cgroup/cpu/cpu.cfs_quota_us)"
   [[ ! -r /sys/fs/cgroup/cpu/cpu.cfs_period_us ]] || period="$(</sys/fs/cgroup/cpu/cpu.cfs_period_us)"
   [[ ! -r /sys/fs/cgroup/memory/memory.limit_in_bytes ]] || limit="$(</sys/fs/cgroup/memory/memory.limit_in_bytes)"
+  local pg_limits=()
+  if [[ -f "$st_out/postgres-start.json" ]]; then
+    pg_limits+=("postgres.memory_max:s=$(bun "$st_ts" get --file "$st_out/postgres-start.json" --key memory_max)")
+    pg_limits+=("postgres.cpu_max:s=$(bun "$st_ts" get --file "$st_out/postgres-start.json" --key cpu_max)")
+  fi
   bun "$st_ts" manifest --out "$file" -- \
     "processors_online:s=$(getconf _NPROCESSORS_ONLN 2>/dev/null || printf '')" \
     "cgroup.cpu_max:s=$cpu_max" \
@@ -786,7 +952,7 @@ st_resources() {
     "cgroup.memory_limit_in_bytes:s=$limit" \
     "downward_api.limits_cpu:s=${ST_LIMITS_CPU:-}" \
     "downward_api.limits_memory:s=${ST_LIMITS_MEMORY:-}" \
-    "gomaxprocs_environment:s=${GOMAXPROCS:-}" ||
+    "gomaxprocs_environment:s=${GOMAXPROCS:-}" "${pg_limits[@]}" ||
     st_die "could not record the drive's resources"
 }
 
@@ -1394,6 +1560,9 @@ log_directory = '$dir/log'
 CONF
     st_die "could not write $dir/data/postgresql.conf"
   st_log "restored a PostgreSQL $(<"$dir/data/PG_VERSION") cluster into $dir: start it with postgres-start --pgbin <PostgreSQL $(<"$dir/data/PG_VERSION")'s bin> --dir $dir --port $port, and drive with --fixture-dir $dir/fixture --loadgen-binary $dir/bin/loadgen"
+  bun "$st_ts" manifest --out "$dir/restore-receipt.json" -- \
+    "served_by:s=${ST_POSTGRES_SERVE:+postgres-serve}" "control:s=${ST_POSTGRES_SERVE:-}" \
+    "command:s=restore" "status:n=0" "completed_us:n=$(st_now_us)"
 }
 
 # --- drive -----------------------------------------------------------------------------------------
@@ -1496,7 +1665,7 @@ st_drive() {
   local production_io=""
   local meaning_catalog_command="" meaning_catalog_test="" meaning_catalog_test_sha256=""
   local server_binary_sha256=""
-  local listen_limit=3600 fill_limit=3600 keep="" natsd="" listener="" oidc_issuer=""
+  local listen_limit=3600 fill_limit=3600 lock_wait_limit=14400 keep="" natsd="" listener="" oidc_issuer=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --admin-dsn-env) admin_env=${2:-}; st_value "$1" "$admin_env"; shift 2 ;;
@@ -1524,6 +1693,7 @@ st_drive() {
       --expect) expect=${2:-}; st_value "$1" "$expect"; shift 2 ;;
       --listen-limit) listen_limit=${2:-}; st_value "$1" "$listen_limit"; shift 2 ;;
       --fill-limit) fill_limit=${2:-}; st_value "$1" "$fill_limit"; shift 2 ;;
+      --lock-wait-limit) lock_wait_limit=${2:-}; st_value "$1" "$lock_wait_limit"; shift 2 ;;
       --keep-database) keep=1; shift ;;
       *) st_refuse "drive does not take $1" ;;
     esac
@@ -1538,7 +1708,7 @@ st_drive() {
   else
     [[ -n "$r3" ]] || st_refuse "cold-case needs --r3-reader"
   fi
-  require_commands bun cmp curl diff grep openssl psql python3 sha256sum
+  require_commands bun cmp curl diff grep openssl psql python3 sha256sum timeout
   st_database_name --database "$database"
   st_commit --server-commit "$commit"
   [[ -z "$binary" ]] || st_executable --server-binary "$binary"
@@ -1560,6 +1730,7 @@ st_drive() {
   fi
   BASELINE_LISTEN_LIMIT="$listen_limit" baseline_read_listen_limit
   st_positive --fill-limit "$fill_limit"
+  [[ -z "$lock_wait_limit" ]] || st_positive --lock-wait-limit "$lock_wait_limit"
   [[ -f "$fixture_dir/fixture.json" ]] || st_refuse "--fixture-dir holds no fixture.json"
   [[ -z "$match" || -f "$match/inputs.json" ]] || st_refuse "--match-run holds no inputs.json"
   [[ -z "$production_io" || -f "$production_io" ]] || st_refuse "--production-io names no file"
@@ -1581,6 +1752,7 @@ st_drive() {
   mkdir -p "$out/logs" "$out/load/cold" "$out/load/measured" || st_die "could not make $out"
   st_out="$(cd "$out" && pwd)"
   st_check_postgres drive
+  st_postgres_setup_record
   st_resources "$st_out/resources.json"
   st_work="$(mktemp -d "${TMPDIR:-/tmp}/short-transactions.XXXXXXXX")"
   st_keep_databases="$keep"
@@ -1884,19 +2056,28 @@ st_drive_window() {
     load_waited=$((load_waited + 1))
   done
   lock_start_us="$(st_now_us)"
-  st_log "the lock-wait phase: each moved lock held while the request or pass that takes it waits (logs/lock-waits.log)"
+  # Each site's start and end line, with its time, goes to the Job's own output as well as the
+  # phase's log, and --lock-wait-limit bounds the whole phase (a named failure, sites kept).
+  local phase_limit=(--phase-limit-s "$lock_wait_limit")
+  st_log "the lock-wait phase: each moved lock held while the request or pass that takes it waits (logs/lock-waits.log), within $lock_wait_limit s"
   ST_AGENT_TOKEN="$baseline_token" ST_LOCK_DATABASE="$st_conninfo" ST_LOCK_STATS="$stats_conninfo" \
     ST_BOOT_LIB="$st_root/packages/dispatch/e2e/acceptance/lib-baseline.sh" \
     ST_BOOT_WORKSPACE="$baseline_workspace" ST_BOOT_WORK="$baseline_work" \
     ST_BOOT_TOKEN="$baseline_token" ST_BOOT_SIGNIN_KEY="$baseline_signin_key" \
     ST_BOOT_LISTEN_LIMIT="$baseline_listen_limit" ST_BOOT_EXTRA_ENV="$BASELINE_EXTRA_ENV" \
     ST_BOOT_BINARY="$baseline_binary" ST_BOOT_DATABASE_URL="$baseline_database_url" \
-    bun "$st_ts" lock-waits --url "$baseline_url" --token-env ST_AGENT_TOKEN \
+    timeout --signal=TERM --kill-after=30 "${lock_wait_limit}s" bun "$st_ts" lock-waits --url "$baseline_url" --token-env ST_AGENT_TOKEN \
     --database-env ST_LOCK_DATABASE --stats-env ST_LOCK_STATS --inputs "$st_out/inputs.json" \
     --fixture "$fixture_json" --capture "$st_out/capture.json" --out "$st_out/lock-waits.json" \
     --boot-script "$st_work/second-boot.sh" --listener-url "$st_listener_url" --nats-url "$st_nats_url" \
-    --listener-token-file "$st_listener_identity" \
-    >"$st_out/logs/lock-waits.log" 2>&1 || lock_status=$?
+    --listener-token-file "$st_listener_identity" "${phase_limit[@]}" \
+    2>&1 | tee "$st_out/logs/lock-waits.log" || lock_status=$?
+  if [[ "$lock_status" == 124 || "$lock_status" == 137 ]]; then
+    st_log "FAIL: lock-wait phase exceeded its ${lock_wait_limit} s bound; unfinished sites cannot count"
+    bun "$st_ts" manifest --out "$st_out/lock-waits-bound.json" -- \
+      "limit_s:n=$lock_wait_limit" "status:n=$lock_status" \
+      "failure:s=the lock-wait phase exceeded its ${lock_wait_limit} s bound; unfinished sites cannot count"
+  fi
   lock_end_us="$(st_now_us)"
   : >"$st_work/lock-waits.done"
   local load_status=0
@@ -2082,29 +2263,30 @@ SQL
   st_statements "$stats_conninfo" "$database" "$st_out/statements-before-stop.json"
   if [[ "$st_case" == failover ]]; then
     st_barrier_state="$st_work/recovery-barrier.json"
-    ST_RECOVERY_DATABASE="$admin_conninfo" ST_RECOVERY_APP="$st_conninfo" \
-      bun "$st_ts" recovery-barrier --action prepare --database-env ST_RECOVERY_DATABASE \
+    printf '%s\0%s\0' "$admin_conninfo" "$st_conninfo" >"$st_work/recovery-credentials"
+    chmod 600 "$st_work/recovery-credentials"
+    st_pg barrier "$st_work/recovery-credentials" --action prepare --database-env ST_RECOVERY_DATABASE \
       --app-database-env ST_RECOVERY_APP --data "$data" --state "$st_barrier_state" \
       --out "$st_out/recovery-snapshot.json" >"$st_out/logs/recovery-barrier.log" 2>&1 ||
       st_die "the isolated recovery barrier could not be prepared"
   fi
   st_log "PostgreSQL stops (pg_ctl stop -m $mode) under the load"
   stop_us="$(st_now_us)"
-  "$st_case_pgbin/pg_ctl" -D "$data" -m "$mode" -w -t 600 stop >"$st_out/logs/pg-stop.log" 2>&1 ||
+  st_pg ctl "$st_case_pgbin" -D "$data" -m "$mode" -w -t 600 stop >"$st_out/logs/pg-stop.log" 2>&1 ||
     st_die "PostgreSQL did not stop: $(tail -n 5 "$st_out/logs/pg-stop.log")"
   stopped_us="$(st_now_us)"
   st_log "every file of $data dropped from the page cache, its residency read with mincore (residency.json)"
-  bun "$st_ts" page-cache --data "$data" --database-oid "$oid" --relations "$st_work/relations.json" \
+  st_pg page-cache --data "$data" --database-oid "$oid" --relations "$st_work/relations.json" \
     --out "$st_out/residency.json" ||
     st_log "the page-cache hint failed on a file or found the database empty (residency.json): the analysis keeps the case incomplete"
-  "$st_case_pgbin/pg_ctl" -D "$data" -l "$st_case_dir/postmaster.log" -w -t 900 \
+  st_pg ctl "$st_case_pgbin" -D "$data" -l "$st_case_dir/postmaster.log" -w -t 900 \
     -o "-c shared_buffers=$shared_buffers" start >"$st_out/logs/pg-start.log" 2>&1 ||
     st_die "PostgreSQL did not start: $(tail -n 20 "$st_case_dir/postmaster.log")"
   if [[ "$st_case" == failover ]]; then
-    bun "$st_ts" recovery-barrier --action snapshot --state "$st_barrier_state" \
+    st_pg barrier none --action snapshot --state "$st_barrier_state" \
       --out "$st_out/recovery-snapshot.json" >>"$st_out/logs/recovery-barrier.log" 2>&1 ||
       st_die "the post-recovery buffer snapshot was not isolated"
-    bun "$st_ts" recovery-barrier --action release --state "$st_barrier_state" \
+    st_pg barrier none --action release --state "$st_barrier_state" \
       --out "$st_out/recovery-snapshot.json" >>"$st_out/logs/recovery-barrier.log" 2>&1 ||
       st_die "the recovery barrier did not restore the original auth/config"
     local recovery_keys
@@ -2276,7 +2458,31 @@ st_analyze() {
 
 st_command="${1:-}"
 [[ $# -eq 0 ]] || shift
+# --postgres-control is common to commands that use PostgreSQL. The supervisor invokes them
+# without the flag in its own container; the drive retains it for cold-case and boundary reads.
+st_args=()
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == --postgres-control ]]; then
+    st_postgres_control="${2:-}"
+    st_value "$1" "$st_postgres_control"
+    shift 2
+  else
+    st_args+=("$1")
+    shift
+  fi
+done
+set -- "${st_args[@]}"
+if [[ -n "$st_postgres_control" ]]; then
+  case "$st_command" in
+    restore | checkpoint | postgres-start | postgres-stop | postgres-act)
+      st_postgres_request "$st_postgres_control" "$st_command" "$@"
+      exit $?
+      ;;
+  esac
+fi
 case "$st_command" in
+  postgres-serve) st_postgres_serve "$@" ;;
+  postgres-act) st_postgres_act "$@" ;;
   postgres-start) st_postgres_start "$@" ;;
   postgres-stop) st_postgres_stop "$@" ;;
   fixture) st_fixture "$@" ;;

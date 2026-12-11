@@ -18,6 +18,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,7 +37,9 @@ import {
   type RecoverySnapshot,
   runSiteCleanups,
   SampleOutput,
+  siteBounds,
   type WaitRecord,
+  withinBound,
 } from "./short-transactions";
 
 test("the production path table covers every driven moved-wait site", () => {
@@ -268,6 +271,7 @@ const SETTINGS = {
   shared_buffers: "8000kB",
   shared_buffers_bytes: 8192 * 1000,
   track_io_timing: "on",
+  debug_io_direct: "",
 };
 
 /** writeShared writes the files a compared run must share with the run it is compared with. */
@@ -292,6 +296,7 @@ function writeBaseRun(
   writeFileSync(
     join(dir, "analysis.json"),
     JSON.stringify({
+      postgres_container: { counted: true },
       pressure: {
         measured_window: {
           read_share: {
@@ -299,7 +304,9 @@ function writeBaseRun(
             accesses: 1000,
           },
         },
-        time_per_block_read: { measured_window: { valid: pressure.validPair ?? true } },
+        time_per_block_read: {
+          measured_window: { valid: pressure.validPair ?? true, ms_per_block_read: 1 },
+        },
       },
     })
   );
@@ -921,6 +928,71 @@ function headWaits(): Record<string, unknown>[] {
   });
 }
 
+// Container records accompany each synthetic run; they do not stand in for real Job evidence.
+/** The supervisor and cgroup records of this synthetic two-container run. */
+function writePostgresRecords(dir: string) {
+  writeFileSync(
+    join(dir, "postgres-container.json"),
+    JSON.stringify({
+      mode: "two-container",
+      data_directory: "/scratch/pg/data",
+      shared_memory_bytes: 10 * 1024 * 1024,
+      restore: {
+        served_by: "postgres-serve",
+        control: "/scratch/ctl",
+        command: "restore",
+        status: 0,
+      },
+    })
+  );
+  for (const label of ["start", "cold-start", "measured-start", "measured-end"]) {
+    writeFileSync(
+      join(dir, `postgres-${label}.json`),
+      JSON.stringify({
+        schema: "short-transactions/postgres-record/v1",
+        label,
+        taken_us: T0,
+        served_by: "postgres-serve",
+        control: "/scratch/ctl",
+        data_directory: "/scratch/pg/data",
+        postmaster: { pid: 999, in_this_container: true },
+        memory_max: String(24 * 1024 * 1024),
+        memory_current: 20 * 1024 * 1024,
+        memory_peak: 22 * 1024 * 1024,
+        cpu_max: "800000 100000",
+        memory_stat: {
+          file: 8 * 1024 * 1024,
+          file_dirty: 8192,
+          anon: 1024 * 1024,
+          shmem: 10 * 1024 * 1024,
+        },
+        memory_events: { oom: 0, oom_kill: 0 },
+        device:
+          label !== "start"
+            ? null
+            : {
+                findmnt: {
+                  source: "/dev/nvme0n3",
+                  target: "/scratch",
+                  fstype: "ext4",
+                  "maj:min": "259:18",
+                },
+                lsblk: [
+                  {
+                    name: "nvme0n3",
+                    model: "nvme_card-pd",
+                    rota: false,
+                    type: "disk",
+                    size: "400G",
+                  },
+                ],
+                problems: [],
+              },
+      })
+    );
+  }
+}
+
 /** writeRun writes a run directory for c and answers its path. */
 function writeRun(c: Case): string {
   const dir = join(work, `run-${runs++}`);
@@ -1208,6 +1280,7 @@ function writeRun(c: Case): string {
       })
     );
   }
+  writePostgresRecords(dir);
   writeShared(dir, c.inputs ?? inputs, RESOURCES);
   if (c.settings !== undefined) {
     writeFileSync(join(dir, "postgres-settings.json"), JSON.stringify(c.settings));
@@ -1362,6 +1435,13 @@ interface Analysis {
   exit: number | null;
   verdict: string;
   protected_path_verdict: string;
+  postgres_container: {
+    counted: boolean;
+    mode: string;
+    problems: string[];
+    windows: Record<string, unknown>;
+    memory_max_bytes: number | null;
+  };
   cold_case: Record<string, unknown> | null;
   meaning_search: {
     deciding_verdict: string;
@@ -4587,6 +4667,381 @@ function recipeShell(names: string[], body: string, args: string[], env: Record<
     env: { ...process.env, ...env },
   });
 }
+
+test("plan v27: a counted two-container run records the device, limit and every window's memory", () => {
+  const dir = writeRun({});
+  const result = analyze(dir, "head");
+  expect(result.failures).toEqual([]);
+  expect(result.postgres_container).toMatchObject({
+    counted: true,
+    mode: "two-container",
+    memory_max_bytes: 24 * 1024 * 1024,
+  });
+  expect(Object.keys(result.postgres_container.windows).sort()).toEqual([
+    "cold-start",
+    "measured-end",
+    "measured-start",
+    "start",
+  ]);
+  const markdown = readFileSync(join(dir, "analysis.md"), "utf8");
+  expect(markdown).toContain("nvme_card-pd");
+  expect(markdown).toContain("file_dirty");
+});
+
+for (const missing of [
+  "postgres-container.json",
+  "postgres-start.json",
+  "postgres-cold-start.json",
+  "postgres-measured-start.json",
+  "postgres-measured-end.json",
+]) {
+  test(`plan v27: missing ${missing} refuses a counted head verdict`, () => {
+    const dir = writeRun({});
+    unlinkSync(join(dir, missing));
+    const result = analyze(dir, "head");
+    expect(result.exit).toBe(1);
+    expect(result.failures.join("\n")).toContain("PostgreSQL storage evidence:");
+    expect(result.postgres_container.counted).toBe(false);
+  });
+}
+
+type MutablePostgresStart = {
+  memory_max: string;
+  device: unknown;
+  postmaster: { in_this_container: boolean };
+};
+
+for (const [name, change] of [
+  [
+    "local PostgreSQL",
+    (setup: Record<string, unknown>, _start: MutablePostgresStart) => {
+      setup.mode = "local";
+    },
+  ],
+  [
+    "restore outside PostgreSQL's container",
+    (setup: Record<string, unknown>, _start: MutablePostgresStart) => {
+      setup.restore = null;
+    },
+  ],
+  [
+    "unlimited memory",
+    (_setup: Record<string, unknown>, start: MutablePostgresStart) => {
+      start.memory_max = "max";
+    },
+  ],
+  [
+    "a limit that could cache the whole index",
+    (_setup: Record<string, unknown>, start: MutablePostgresStart) => {
+      start.memory_max = String(1024 ** 3);
+    },
+  ],
+  [
+    "missing device",
+    (_setup: Record<string, unknown>, start: MutablePostgresStart) => {
+      start.device = null;
+    },
+  ],
+  [
+    "PostgreSQL in another container than the reading",
+    (_setup: Record<string, unknown>, start: MutablePostgresStart) => {
+      start.postmaster.in_this_container = false;
+    },
+  ],
+] as const) {
+  test(`plan v27: ${name} cannot count even with a slow block-read pair`, () => {
+    const dir = writeRun({});
+    const setup = JSON.parse(readFileSync(join(dir, "postgres-container.json"), "utf8"));
+    const start = JSON.parse(readFileSync(join(dir, "postgres-start.json"), "utf8"));
+    change(setup, start);
+    writeFileSync(join(dir, "postgres-container.json"), JSON.stringify(setup));
+    writeFileSync(join(dir, "postgres-start.json"), JSON.stringify(start));
+    const result = analyze(dir, "head");
+    expect(result.exit).toBe(1);
+    expect(result.failures.join("\n")).toContain("PostgreSQL storage evidence:");
+  });
+}
+
+test("plan v27: debug_io_direct is diagnosis only even on slow storage", () => {
+  const result = analyze(writeRun({ settings: { ...SETTINGS, debug_io_direct: "data" } }), "head");
+  expect(result.exit).toBe(1);
+  expect(result.failures.join("\n")).toContain("direct I/O diagnoses count for no check");
+});
+
+test("plan v27: a local diagnosis still records evidence with expect none", () => {
+  const dir = writeRun({});
+  unlinkSync(join(dir, "postgres-container.json"));
+  const child = Bun.spawnSync([
+    process.execPath,
+    SCRIPT,
+    "analyze",
+    "--run",
+    dir,
+    "--expect",
+    "none",
+  ]);
+  expect(child.exitCode).toBe(0);
+  const result = JSON.parse(readFileSync(join(dir, "analysis.json"), "utf8"));
+  expect(result.verdict).toBe("recorded");
+  expect(result.postgres_container).toMatchObject({ mode: "unrecorded", counted: false });
+});
+
+test("plan v27: the recorder reads cgroup counters and findmnt/lsblk without reading a relation file", () => {
+  const root = join(work, `pg-record-${runs++}`);
+  const cg = join(root, "cgroup");
+  const bin = join(root, "bin");
+  mkdirSync(cg, { recursive: true });
+  mkdirSync(bin);
+  for (const [name, value] of Object.entries({
+    "memory.max": "5767168000",
+    "memory.current": "4096000",
+    "memory.peak": "8192000",
+    "memory.stat": "anon 1000\nfile 2000\nfile_dirty 300\nshmem 4000",
+    "memory.events": "oom 0\noom_kill 0",
+    "cpu.max": "800000 100000",
+  }))
+    writeFileSync(join(cg, name), value);
+  for (const [name, value] of Object.entries({
+    findmnt: {
+      filesystems: [
+        { target: "/scratch", source: "/dev/nvme0n3", fstype: "ext4", "maj:min": "259:18" },
+      ],
+    },
+    lsblk: {
+      blockdevices: [
+        {
+          name: "nvme0n3",
+          model: "nvme_card-pd",
+          rota: false,
+          type: "disk",
+          size: "400G",
+          "maj:min": "259:18",
+        },
+      ],
+    },
+  })) {
+    writeFileSync(join(bin, name), `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(value)}'\n`);
+    chmodSync(join(bin, name), 0o755);
+  }
+  const out = join(root, "record.json");
+  const child = Bun.spawnSync(
+    [
+      process.execPath,
+      SCRIPT,
+      "postgres-record",
+      "--data",
+      root,
+      "--label",
+      "start",
+      "--cgroup",
+      cg,
+      "--device",
+      "yes",
+      "--out",
+      out,
+    ],
+    {
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        ST_POSTGRES_SERVE: "/scratch/ctl",
+      },
+    }
+  );
+  expect(child.exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(out, "utf8"))).toMatchObject({
+    served_by: "postgres-serve",
+    control: "/scratch/ctl",
+    memory_max: "5767168000",
+    memory_current: 4096000,
+    memory_stat: { file: 2000, file_dirty: 300 },
+    device: { problems: [], lsblk: [expect.objectContaining({ model: "nvme_card-pd" })] },
+  });
+});
+test("plan v27: a head cannot count an old base without two-container storage evidence", () => {
+  const base = join(work, `old-local-base-${runs++}`);
+  writeBaseRun(base, inputs, RESOURCES);
+  const stored = JSON.parse(readFileSync(join(base, "analysis.json"), "utf8"));
+  delete stored.postgres_container;
+  writeFileSync(join(base, "analysis.json"), JSON.stringify(stored));
+  const result = analyzeRaw(writeRun({}), "head", [
+    "--production-io",
+    PRODUCTION_IO,
+    "--compared-run",
+    base,
+  ]);
+  expect(result.exit).toBe(1);
+  expect(result.failures.join("\n")).toContain("no counted two-container PostgreSQL evidence");
+});
+
+test("plan v27: the supervisor serves argv requests, keeps exit status and refuses non-recipe commands", () => {
+  const root = join(work, `pg-protocol-${runs++}`);
+  mkdirSync(root);
+  const fake = join(root, "recipe");
+  writeFileSync(fake, '#!/bin/sh\nprintf "%s\\n" "$ST_POSTGRES_SERVE" "$@"\nexit 7\n');
+  const result = recipeShell(
+    ["st_postgres_request", "st_postgres_serve", "st_now_us"],
+    `
+st_ts=$1 st_self=$2
+bun() { "$ST_BUN" "$@"; }
+st_die() { printf '%s\\n' "$*" >&2; exit 1; }
+st_refuse() { exit 2; }
+st_postgres_serve "$3" &
+supervisor=$!
+st_postgres_request "$3" postgres-act ctl '/path with spaces' -m immediate stop
+first=$?
+st_postgres_request "$3" arbitrary-program ignored
+second=$?
+touch "$3/done"
+wait "$supervisor"
+printf 'statuses=%s,%s\\n' "$first" "$second"`,
+    [SCRIPT, fake, join(root, "control")],
+    { ST_BUN: process.execPath }
+  );
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toContain("/path with spaces");
+  expect(result.stdout.toString()).toContain("unsupported PostgreSQL command: arbitrary-program");
+  expect(result.stdout.toString()).toContain("statuses=7,2");
+});
+
+test("the lock-wait phase bound ends a site that never finishes, and a late rejection after it is not unhandled", async () => {
+  // A bound already spent ends at the next timer turn, whatever the site does.
+  const stuck = Promise.withResolvers<string>();
+  expect(await withinBound(stuck.promise, 0)).toBe("phase bound");
+  // A drive abandoned at the bound rejects later, as its sessions close: the race already ended,
+  // and one turn of the event loop with no handler of the test's own shows it is handled.
+  const late = Promise.withResolvers<string>();
+  expect(await withinBound(late.promise, 0)).toBe("phase bound");
+  late.reject(new Error("connection closed"));
+  const turn = Promise.withResolvers<void>();
+  setImmediate(() => turn.resolve());
+  await turn.promise;
+  // Within the bound the site's own record is the answer, and an infinite bound changes nothing.
+  expect(await withinBound(Promise.resolve("record"), 1000)).toBe("record");
+  expect(await withinBound(Promise.resolve("record"), Number.POSITIVE_INFINITY)).toBe("record");
+  await expect(withinBound(Promise.reject(new Error("site failed")), 1000)).rejects.toThrow(
+    "site failed"
+  );
+});
+
+test("each site's attempt bound is ten times smoke 6's slowest site, never below its own hold and wait bounds", () => {
+  // `inputs` wrote the whole lock-wait plan; the test's type names only the fields it reads.
+  const plan = inputs.lock_waits as unknown as Parameters<typeof siteBounds>[0];
+  const bounds = siteBounds(plan);
+  expect(Object.keys(bounds).length).toBe(plan.sites.length);
+  // A BOOT site's documented bounds (8 s hold, 300 s boot reach, 300 s boot and 240 s completion)
+  // sit under the measured 336 s times 10; a COMMAND site's 3600 s command bound does not.
+  expect(bounds["park-link-reads"]).toBe(3360);
+  expect(bounds["room-backfill-block-ids"]).toBe(8 + 300 + 3600);
+  expect(Math.min(...Object.values(bounds))).toBe(3360);
+});
+
+test("lock-waits takes --capture beside --phase-limit-s, as the drive passes both, and reaches its fixture check", () => {
+  const dir = join(work, `lock-waits-flags-${runs++}`);
+  mkdirSync(dir, { recursive: true });
+  const inputsPath = join(dir, "inputs.json");
+  writeFileSync(inputsPath, JSON.stringify(inputs));
+  // A fixture other than the one the inputs name: the phase refuses it before it connects to
+  // anything, after it has read every flag, the capture record among them.
+  const fixturePath = join(dir, "fixture.json");
+  writeFileSync(fixturePath, JSON.stringify({ fingerprint: "1".repeat(64) }));
+  const capturePath = join(dir, "capture.json");
+  writeFileSync(
+    capturePath,
+    JSON.stringify({ installed_us: 1, removed_us: null, tables: 0, row_tables: [] })
+  );
+  const out = join(dir, "lock-waits.json");
+  const refused = Bun.spawnSync(
+    [
+      process.execPath,
+      SCRIPT,
+      "lock-waits",
+      "--url",
+      "http://127.0.0.1:9",
+      "--token-env",
+      "ST_FLAGS_TOKEN",
+      "--database-env",
+      "ST_FLAGS_DATABASE",
+      "--stats-env",
+      "ST_FLAGS_DATABASE",
+      "--inputs",
+      inputsPath,
+      "--fixture",
+      fixturePath,
+      "--capture",
+      capturePath,
+      "--out",
+      out,
+      "--phase-limit-s",
+      "60",
+    ],
+    {
+      env: {
+        ...process.env,
+        ST_FLAGS_TOKEN: "token",
+        ST_FLAGS_DATABASE: "host=127.0.0.1 port=9 user=nobody dbname=nothing",
+      },
+    }
+  );
+  const stderr = refused.stderr.toString();
+  expect(stderr).toContain(
+    "short-transactions lock-waits: the inputs name another fixture than --fixture holds"
+  );
+  expect(stderr).not.toContain("unknown flag");
+  expect(refused.exitCode).toBe(2);
+  expect(existsSync(out)).toBe(false);
+});
+
+test("a whole-phase timeout marker fails the run even when every saved site record looks complete", () => {
+  const dir = writeRun({});
+  writeFileSync(
+    join(dir, "lock-waits-bound.json"),
+    JSON.stringify({
+      limit_s: 14400,
+      status: 124,
+      failure: "the lock-wait phase exceeded its 14400 s bound",
+    })
+  );
+  const result = analyze(dir, "head");
+  expect(result.exit).toBe(1);
+  expect(result.failures).toContain(
+    "lock-wait phase bound: the lock-wait phase exceeded its 14400 s bound"
+  );
+});
+
+test("the early window summary uses the analysis' exact embedding-commit pair without a full analysis", () => {
+  const dir = writeRun({});
+  const out = join(dir, "window-summary.json");
+  const result = Bun.spawnSync([
+    process.execPath,
+    SCRIPT,
+    "window-summary",
+    "--run",
+    dir,
+    "--out",
+    out,
+  ]);
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(out, "utf8"))).toMatchObject({
+    observation_only: true,
+    embedding_commit: { valid: true, ms_per_block_read: 25 / 30 },
+  });
+  expect(existsSync(join(dir, "analysis.json"))).toBe(false);
+  const before = JSON.parse(readFileSync(join(dir, "statements-measured-start.json"), "utf8"));
+  before[0].stats_since = "2020-01-01 00:00:00+00";
+  writeFileSync(join(dir, "statements-measured-start.json"), JSON.stringify(before));
+  const invalid = Bun.spawnSync([
+    process.execPath,
+    SCRIPT,
+    "window-summary",
+    "--run",
+    dir,
+    "--out",
+    out,
+  ]);
+  expect(invalid.exitCode).toBe(1);
+  expect(JSON.parse(readFileSync(out, "utf8")).embedding_commit.valid).toBe(false);
+});
 
 test("review finding 1: a retried BOOT retains both observer starts and the first attempt's bad records for collection", () => {
   const root = join(work, `retry-logs-${runs++}`);

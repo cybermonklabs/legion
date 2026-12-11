@@ -21,6 +21,8 @@
 //              or a cold case's against the head or the control expectation
 //   page-cache asks the kernel to drop every file of a stopped cluster from the page cache, and
 //              reads each file's residency before and after (a cold case's stop)
+//   postgres-record  reads the memory and CPU of the container it runs in, whether the
+//              postmaster runs there and, once, the block device under the data directory
 //   prime      runs the embedding commit's statement once with no rows, in the form whose queryid
 //              is its pg_stat_statements entry's, before a cold case's baseline read
 //
@@ -88,11 +90,13 @@ const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
   capture   install|remove --database-env NAME --record FILE
   lock-waits --url URL --token-env NAME --database-env NAME --stats-env NAME --inputs FILE
             --fixture FILE --capture FILE --out FILE [--boot-script FILE] [--listener-url URL]
-            [--nats-url URL] [--listener-token-file FILE]
+            [--nats-url URL] [--listener-token-file FILE] [--phase-limit-s N]
   analyze   --run DIR [--expect baseline|head|reverted|control|none]
             [--historical-fixes GROUP=COMMIT,...]
             [--production-io FILE] [--compared-run DIR]
   page-cache --data DIR --database-oid OID --relations FILE --out FILE
+  postgres-record --label LABEL --data DIR --out FILE [--cgroup DIR] [--device yes]
+  window-summary --run DIR --out FILE [--after tail]
   prime     --database-env NAME --statements FILE --out FILE
   recovery-barrier --action prepare|snapshot|release|restore --state FILE --out FILE
                    [--database-env NAME --app-database-env NAME --data DIR]
@@ -130,7 +134,9 @@ function main(argv: string[]): Promise<number> {
     "lock-waits": runLockWaits,
     capture: runCapture,
     analyze: runAnalyze,
+    "window-summary": runWindowSummary,
     "page-cache": runPageCache,
+    "postgres-record": runPostgresRecord,
     "recovery-barrier": runRecoveryBarrier,
     manifest: runManifest,
     get: runGet,
@@ -2164,6 +2170,243 @@ async function runPageCache(flags: Flags): Promise<number> {
     })
   );
   return errors.length === 0 && database.files > 0 ? 0 : 1;
+}
+
+// --- postgres-record ------------------------------------------------------------------------------
+
+/**
+ * PostgresRecord is what postgres-record reads of the container it runs in, at one moment of a
+ * run: that container's cgroup memory and CPU (memory.max, memory.current, memory.peak, memory.stat's
+ * page cache and anonymous memory, memory.events' OOM counts, cpu.max), whether the postmaster of
+ * the data directory runs in that container, whether postgres-serve ran the reading (the
+ * two-container mode's supervisor, short-transactions.sh), and, at a drive's start, the block
+ * device under the data directory as findmnt and lsblk give it. It reads no data file: only
+ * postmaster.pid's first line, /proc, the cgroup's files and the two commands' answers.
+ */
+export interface PostgresRecord {
+  schema: string;
+  label: string;
+  taken_us: number;
+  served_by: "postgres-serve" | null;
+  control: string | null;
+  data_directory: string;
+  postmaster: { pid: number | null; in_this_container: boolean };
+  memory_max: string | null;
+  memory_current: number | null;
+  memory_peak: number | null;
+  cpu_max: string | null;
+  memory_stat: Record<string, number>;
+  memory_events: Record<string, number>;
+  device: {
+    findmnt: Record<string, unknown> | null;
+    lsblk: Record<string, unknown>[];
+    problems: string[];
+  } | null;
+}
+
+/** The memory.stat and memory.events lines a record keeps, by name. */
+const RECORD_MEMORY_STAT = [
+  "anon",
+  "file",
+  "file_dirty",
+  "file_writeback",
+  "shmem",
+  "active_file",
+  "inactive_file",
+];
+const RECORD_MEMORY_EVENTS = ["high", "max", "oom", "oom_kill"];
+
+/**
+ * dataDevice is the block device under path: findmnt's row of the file system holding it, and
+ * lsblk's row of that file system's device with each device above it in lsblk's tree (a
+ * partition's disk), found by the device number findmnt gives.
+ */
+function dataDevice(path: string): NonNullable<PostgresRecord["device"]> {
+  const problems: string[] = [];
+  const answer = (command: string[]): unknown => {
+    const run = Bun.spawnSync(command, { stderr: "pipe" });
+    if (run.exitCode !== 0) {
+      problems.push(`${command[0]} exited ${run.exitCode}: ${run.stderr.toString().trim()}`);
+      return null;
+    }
+    const parsed = parseJSON(run.stdout.toString());
+    if (parsed === null) problems.push(`${command[0]} printed no JSON`);
+    return parsed;
+  };
+  const mounts = answer([
+    "findmnt",
+    "-J",
+    "-o",
+    "TARGET,SOURCE,FSTYPE,OPTIONS,MAJ:MIN,SIZE",
+    "--target",
+    path,
+  ]);
+  const findmnt = (member(mounts, "filesystems") as Record<string, unknown>[] | undefined)?.[0];
+  const number = typeof findmnt?.["maj:min"] === "string" ? findmnt["maj:min"] : null;
+  if (findmnt !== undefined && number === null) problems.push("findmnt gave no device number");
+  const blocks = answer(["lsblk", "-J", "-o", "NAME,MODEL,ROTA,TYPE,SIZE,MAJ:MIN"]);
+  const lsblk: Record<string, unknown>[] = [];
+  const walk = (nodes: unknown, above: Record<string, unknown>[]): boolean => {
+    for (const node of Array.isArray(nodes) ? (nodes as Record<string, unknown>[]) : []) {
+      const { children, ...row } = node;
+      if (row["maj:min"] === number) {
+        lsblk.push(row, ...above);
+        return true;
+      }
+      if (walk(children, [row, ...above])) return true;
+    }
+    return false;
+  };
+  if (number !== null && blocks !== null && !walk(member(blocks, "blockdevices"), []))
+    problems.push(`lsblk lists no device ${number}`);
+  return { findmnt: findmnt ?? null, lsblk, problems };
+}
+
+/**
+ * runPostgresRecord writes a PostgresRecord of the container it runs in. In the two-container
+ * mode postgres-serve runs it in PostgreSQL's own container (ST_POSTGRES_SERVE names the control
+ * directory there); otherwise it reads the recipe's own container, which the analysis says.
+ * --cgroup names the cgroup's directory (/sys/fs/cgroup, cgroup v2); --device yes adds the device.
+ */
+async function runPostgresRecord(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--label", "--data", "--out", "--cgroup", "--device"]);
+  const label = required(flags, "--label");
+  const data = required(flags, "--data");
+  const out = required(flags, "--out");
+  const cgroup = optional(flags, "--cgroup") ?? "/sys/fs/cgroup";
+  const device = optional(flags, "--device");
+  if (device !== undefined && device !== "yes") throw new InputError("--device takes yes");
+  const text = (name: string) => readIfPresent(`${cgroup}/${name}`)?.trim() ?? null;
+  const bytes = (name: string) => {
+    const value = text(name);
+    return value !== null && /^\d+$/.test(value) ? Number(value) : null;
+  };
+  const keyed = (name: string, keys: string[]) => {
+    const values: Record<string, number> = {};
+    for (const line of (text(name) ?? "").split("\n")) {
+      const [key, value] = line.trim().split(/\s+/);
+      if (key !== undefined && keys.includes(key) && value !== undefined && /^\d+$/.test(value))
+        values[key] = Number(value);
+    }
+    return values;
+  };
+  const pidLine = readIfPresent(`${data}/postmaster.pid`)?.split("\n")[0]?.trim() ?? "";
+  const pid = /^\d+$/.test(pidLine) ? Number(pidLine) : null;
+  const control = process.env.ST_POSTGRES_SERVE;
+  const record: PostgresRecord = {
+    schema: "short-transactions/postgres-record/v1",
+    label,
+    taken_us: nowMicros(),
+    served_by: control === undefined || control === "" ? null : "postgres-serve",
+    control: control === undefined || control === "" ? null : control,
+    data_directory: data,
+    postmaster: {
+      pid,
+      in_this_container: pid !== null && readIfPresent(`/proc/${pid}/comm`)?.trim() === "postgres",
+    },
+    memory_max: text("memory.max"),
+    memory_current: bytes("memory.current"),
+    memory_peak: bytes("memory.peak"),
+    cpu_max: text("cpu.max"),
+    memory_stat: keyed("memory.stat", RECORD_MEMORY_STAT),
+    memory_events: keyed("memory.events", RECORD_MEMORY_EVENTS),
+    device: device === "yes" ? dataDevice(data) : null,
+  };
+  writeFileSync(out, canonical(record));
+  return 0;
+}
+
+/**
+ * Read the PostgreSQL-container evidence of a run. Local runs remain useful for diagnosis, but
+ * plan v27 counts only buffered-I/O windows restored and read in PostgreSQL's limited container.
+ */
+function postgresContainerReport(dir: string, indexBytes: number | null) {
+  const read = <T>(name: string): T | null => {
+    const text = readIfPresent(`${dir}/${name}`);
+    return text === undefined ? null : (parseJSON(text) as T | null);
+  };
+  const setup = read<{
+    mode: string;
+    data_directory: string;
+    shared_memory_bytes: number;
+    restore: { served_by: string; control: string; command: string; status: number } | null;
+  }>("postgres-container.json");
+  const labels = ["start", ...CACHE_STATE_LABELS] as const;
+  const records = Object.fromEntries(
+    labels.map((label) => [label, read<PostgresRecord>(`postgres-${label}.json`)])
+  ) as Record<(typeof labels)[number], PostgresRecord | null>;
+  const problems: string[] = [];
+  if (setup === null) problems.push("postgres-container.json is missing");
+  else if (setup.mode !== "two-container")
+    problems.push("PostgreSQL ran in the recipe's container, not its own limited container");
+  if (
+    setup?.restore?.served_by !== "postgres-serve" ||
+    setup.restore.command !== "restore" ||
+    setup.restore.status !== 0
+  )
+    problems.push("no successful restore receipt from PostgreSQL's container");
+  const start = records.start;
+  for (const label of labels) {
+    const record = records[label];
+    if (record === null) {
+      problems.push(`postgres-${label}.json is missing`);
+      continue;
+    }
+    if (
+      record.schema !== "short-transactions/postgres-record/v1" ||
+      record.label !== label ||
+      record.served_by !== "postgres-serve" ||
+      record.control !== setup?.restore?.control ||
+      record.data_directory !== setup?.data_directory ||
+      record.postmaster?.in_this_container !== true
+    )
+      problems.push(`postgres-${label}.json does not identify the supervised PostgreSQL container`);
+    if (
+      !/^[1-9]\d*$/.test(record.memory_max ?? "") ||
+      record.memory_max !== start?.memory_max ||
+      typeof record.memory_current !== "number" ||
+      !Number.isFinite(record.memory_current) ||
+      typeof record.memory_stat?.file !== "number" ||
+      typeof record.memory_stat?.file_dirty !== "number"
+    )
+      problems.push(
+        `postgres-${label}.json lacks a fixed memory.max, memory.current, file or file_dirty`
+      );
+    if ((record.memory_events?.oom_kill ?? 0) > (start?.memory_events?.oom_kill ?? 0))
+      problems.push(`PostgreSQL's container had an OOM kill by ${label}`);
+  }
+  const device = start?.device ?? null;
+  if (
+    device === null ||
+    device.problems.length > 0 ||
+    typeof device.findmnt?.source !== "string" ||
+    device.lsblk.length === 0 ||
+    device.lsblk.some((row) =>
+      ["name", "model", "rota", "type", "size"].some((key) => row[key] == null)
+    )
+  )
+    problems.push(
+      "no complete findmnt and lsblk record of the device under PostgreSQL's data directory"
+    );
+  const limit = Number(start?.memory_max);
+  const shared = setup?.shared_memory_bytes;
+  const cacheUpper =
+    Number.isFinite(limit) && typeof shared === "number" && shared > 0 ? limit - shared : null;
+  if (cacheUpper === null || cacheUpper <= 0 || indexBytes === null || cacheUpper >= indexBytes)
+    problems.push(
+      "PostgreSQL's memory limit minus its shared memory leaves no page-cache bound below embeddings_cosine's size"
+    );
+  return {
+    mode: setup?.mode ?? "unrecorded",
+    setup,
+    device,
+    memory_max_bytes: Number.isFinite(limit) && limit > 0 ? limit : null,
+    shared_memory_bytes: shared ?? null,
+    page_cache_upper_bound_bytes: cacheUpper,
+    windows: records,
+    counted: problems.length === 0,
+    problems,
+  };
 }
 
 /** Private recovery-barrier state never goes in the run's public evidence directory. */
@@ -9031,6 +9274,71 @@ interface Phase {
 }
 
 /**
+ * withinBound answers work's result, or "phase bound" once leftMs has passed first (no bound
+ * where leftMs is infinite). A drive left behind at the bound may still reject once its sessions
+ * close; that is the bound's outcome, already recorded by the caller, never an unhandled
+ * rejection that ends the process before the phase writes its record.
+ */
+export async function withinBound<T>(work: Promise<T>, leftMs: number): Promise<T | "phase bound"> {
+  if (!Number.isFinite(leftMs)) return work;
+  const bound = Promise.withResolvers<"phase bound">();
+  const timer = setTimeout(() => bound.resolve("phase bound"), Math.max(0, leftMs));
+  try {
+    return await Promise.race([work, bound.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The slowest site of a complete lock-wait phase measured so far: smoke 6
+ * (linux2878-recipe-smoke6-wq7ql, lock-waits.json), room-backfill-block-ids, 335.9 s from its
+ * first mark to its last. That phase read from the node's page cache; the two-container smoke
+ * (linux2878-pg-container-smoke-25ztt) on the limited cache had not finished its phase after
+ * 3h24m, against smoke 6's 2547 s whole phase, so its sites run at least 4.8 times slower.
+ */
+const SLOWEST_MEASURED_SITE_S = 336;
+/** The margin over SLOWEST_MEASURED_SITE_S: twice that lower bound on the slowdown, rounded up. */
+const SITE_BOUND_MARGIN = 10;
+
+/**
+ * siteBoundS is one attempt's bound at a site (its hold drive, and its contention drive where it
+ * has one): SLOWEST_MEASURED_SITE_S times SITE_BOUND_MARGIN, never below the site's own documented
+ * bounds, the hold after its lock was reached, its reach limit and its completion limit (the
+ * command bound for a COMMAND, a boot's reach and completion for a BOOT, else the completion
+ * limit), once for each drive of the attempt. The request kind is the site's own literal; a
+ * request this setup-less context cannot build takes the command bound, the largest.
+ */
+function siteBoundS(plan: LockPlan, site: Site): number {
+  let method: string;
+  try {
+    method = site.request({ session: "", login: "", project: "", otherProject: "", o: {} }).method;
+  } catch {
+    method = "COMMAND";
+  }
+  const completion =
+    method === "COMMAND"
+      ? plan.command_complete_limit_s
+      : method === "BOOT"
+        ? plan.boot_reach_limit_s + plan.complete_limit_s
+        : plan.complete_limit_s;
+  const drives = site.contention === undefined ? 1 : 2;
+  const floor =
+    (plan.hold_after_reached_s + reachLimitS(plan, site.id, site.lock) + completion) * drives;
+  return Math.max(SLOWEST_MEASURED_SITE_S * SITE_BOUND_MARGIN, floor);
+}
+
+/** siteBounds is each planned site's attempt bound (siteBoundS), by site id, for the record. */
+export function siteBounds(plan: LockPlan): Record<string, number> {
+  return Object.fromEntries(
+    plan.sites.flatMap(({ id }) => {
+      const site = SITES.find((candidate) => candidate.id === id);
+      return site === undefined ? [] : [[id, siteBoundS(plan, site)]];
+    })
+  );
+}
+
+/**
  * runLockWaits drives each site of the inputs' plan in turn (driveSite), from two sessions of its
  * own on the run's database: the holder, which takes each lock, and the watch, which reads what
  * waits on the holder. The agent's writes name LOCK_WAIT_SESSION as their actor; the person's are
@@ -9040,6 +9348,9 @@ interface Phase {
  * (waitProblems); the plan's sites no request reaches are listed there and fail nothing. A site
  * whose work a second boot does (Site.reach "boot") boots the server under test again through
  * --boot-script, which short-transactions.sh writes (bootServer).
+ * --phase-limit-s bounds the whole phase: a site in flight or not yet started at that bound ends
+ * the phase with a failure naming it, every site already ended keeps its record, and each site's
+ * start and end line carries its time.
  */
 async function runLockWaits(flags: Flags): Promise<number> {
   refuseUnknown(flags, [
@@ -9055,6 +9366,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
     "--nats-url",
     "--listener-token-file",
     "--capture",
+    "--phase-limit-s",
   ]);
   const url = required(flags, "--url").replace(/\/+$/, "");
   const bearer = { bearer: secretFrom(flags, "--token-env") };
@@ -9067,6 +9379,16 @@ async function runLockWaits(flags: Flags): Promise<number> {
   const listenerUrl = optional(flags, "--listener-url")?.replace(/\/+$/, "");
   const natsUrl = optional(flags, "--nats-url");
   const listenerIdentity = optional(flags, "--listener-token-file");
+  // The whole phase's bound, checked before each site and raced against the site in flight: a
+  // site a node's storage or a held lock keeps past it ends the phase with a named failure, and
+  // every site already driven keeps its record. The default is four hours; a bound hit is a
+  // failed drive, never an exemption for the sites it did not finish.
+  const phaseLimitS = integer(
+    optional(flags, "--phase-limit-s") ?? "14400",
+    "--phase-limit-s",
+    1,
+    86_400
+  );
   // The write capture the drive installed before its measured boot (runCapture), which this phase
   // reads through and leaves for the drive to remove once the measured server has stopped.
   const installed = readJSON<CaptureRecord>(required(flags, "--capture"));
@@ -9183,8 +9505,38 @@ async function runLockWaits(flags: Flags): Promise<number> {
     const activityLive = new LiveSamplerReader(`${runDir}/samples.ndjson.gz.live.ndjson`);
     const clockLive = new LiveSamplerReader(`${runDir}/clock-samples.ndjson.gz.live.ndjson`);
     try {
-      for (const { id } of plan.sites) {
+      const phaseStarted = performance.now();
+      const phaseLeftMs = () => phaseStarted + phaseLimitS * 1000 - performance.now();
+      // A site's own record, or a bound reached while the site ran (its own attempt bound, or
+      // the phase's backstop): the drive is then left behind, and the phase ends naming it.
+      for (const [index, { id }] of plan.sites.entries()) {
+        const siteStarted = performance.now();
+        const elapsedS = () => Math.round((performance.now() - siteStarted) / 1000);
+        const notDriven = plan.sites.slice(index).map((planned) => planned.id);
+        if (phaseLeftMs() <= 0) {
+          file.failures.push(
+            `the lock-wait phase reached its ${phaseLimitS} s bound before site ${id}; ${notDriven.length} sites were not driven: ${notDriven.join(", ")}`
+          );
+          console.log(
+            `${isoOf(nowMicros())} BOUND before ${id}: ${notDriven.length} sites not driven`
+          );
+          break;
+        }
         const site = SITES.find((candidate) => candidate.id === id) as Site;
+        const siteLimitS = siteBoundS(plan, site);
+        console.log(
+          `${isoOf(nowMicros())} start ${id} (site ${index + 1} of ${plan.sites.length}; attempt bound ${siteLimitS} s, phase bound ${Math.round(phaseLeftMs() / 1000)} s left)`
+        );
+        const withinBounds = async (work: Promise<WaitRecord>) => {
+          const outcome = await withinBound(work, Math.min(siteLimitS * 1000, phaseLeftMs()));
+          if (outcome !== "phase bound") return outcome;
+          return {
+            bound:
+              phaseLeftMs() <= 0
+                ? `the lock-wait phase reached its ${phaseLimitS} s bound`
+                : `site ${id} passed its ${siteLimitS} s attempt bound`,
+          };
+        };
         // A site whose drive past 5 s ends in a refusal is driven again, its holder letting go
         // before the site's own deadline, so the waiting call succeeds (Site.contention).
         // All samplers' actual shared-pause rule selects retries, including a contention gap
@@ -9255,13 +9607,43 @@ async function runLockWaits(flags: Flags): Promise<number> {
           }
         };
         const paused: WaitRecord[] = [];
-        let record = await drive();
+        const first = await withinBounds(drive());
+        if ("bound" in first) {
+          file.failures.push(
+            `${first.bound} while site ${id} ran (${elapsedS()} s in); ${notDriven.length} sites were not driven whole: ${notDriven.join(", ")}`
+          );
+          writeFileSync(out, canonical(file));
+          console.log(
+            `${isoOf(nowMicros())} BOUND during ${id} after ${elapsedS()} s: ${first.bound}`
+          );
+          break;
+        }
+        let record = first;
+        let bounded: string | null = null;
         while (paused.length < DRIVE_AGAINS && (await gapped(record))) {
           paused.push(record);
           console.log(
-            `again ${id}: its drive has a proved node pause or a contention coverage gap over 100 ms; earlier evidence is retained`
+            `${isoOf(nowMicros())} again ${id}: its drive has a proved node pause or a contention coverage gap over 100 ms; earlier evidence is retained`
           );
-          record = await drive();
+          const again = await withinBounds(drive());
+          if ("bound" in again) {
+            bounded = again.bound;
+            break;
+          }
+          record = again;
+        }
+        if (bounded !== null) {
+          // The attempts already finished stay as evidence; the site counts as not driven whole.
+          record.paused_attempts = paused.slice(0, -1);
+          file.waits.push(record);
+          file.failures.push(
+            `${bounded} while site ${id} ran again (${elapsedS()} s in); ${notDriven.length} sites were not driven whole: ${notDriven.join(", ")}`
+          );
+          writeFileSync(out, canonical(file));
+          console.log(
+            `${isoOf(nowMicros())} BOUND during ${id} (again) after ${elapsedS()} s: ${bounded}`
+          );
+          break;
         }
         if (paused.length > 0) record.paused_attempts = paused;
         file.waits.push(record);
@@ -9270,7 +9652,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
         writeFileSync(out, canonical(file));
         const problems = waitProblems(record, plan);
         console.log(
-          `${problems.length === 0 ? "ok  " : "FAIL"} ${id}: reached ${record.reached?.how ?? "never"}, held ${Math.round(record.held_ms ?? 0)} ms, ${record.waiters.length} waiting transactions, answered ${record.answer?.status ?? "nothing"}${problems.length === 0 ? "" : `: ${problems.join("; ")}`}`
+          `${isoOf(nowMicros())} ${problems.length === 0 ? "ok  " : "FAIL"} ${id} after ${elapsedS()} s: reached ${record.reached?.how ?? "never"}, held ${Math.round(record.held_ms ?? 0)} ms, ${record.waiters.length} waiting transactions, answered ${record.answer?.status ?? "nothing"}${problems.length === 0 ? "" : `: ${problems.join("; ")}`}`
         );
       }
     } finally {
@@ -14358,6 +14740,34 @@ function embeddingCommitReads(rows: StatementRow[] | null): Record<string, unkno
 }
 
 /**
+ * Publish the embedding commit's block-read figures once the window's counters exist, without
+ * waiting for sampler settling, R3 or full analysis. Reuse the analysis' identity/reset/delta
+ * checks, never an alternate pair calculation. This is observation only.
+ */
+async function runWindowSummary(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--run", "--out", "--after"]);
+  const dir = required(flags, "--run");
+  const out = required(flags, "--out");
+  const after = optional(flags, "--after");
+  if (after !== undefined && after !== "tail") throw new InputError("--after takes tail");
+  const end = after === "tail" ? "statements.json" : "statements-measured-end.json";
+  const pair = statementPair(
+    embeddingCommitReads(readStatements(`${dir}/statements-measured-start.json`)),
+    embeddingCommitReads(readStatements(`${dir}/${end}`)),
+    { before: "statements-measured-start.json", after: end }
+  );
+  writeFileSync(
+    out,
+    canonical({
+      schema: "short-transactions/window-summary/v1",
+      observation_only: true,
+      embedding_commit: pair,
+    })
+  );
+  return pair.valid ? 0 : 1;
+}
+
+/**
  * ProductionReads is the file --production-io names: production's reads of the embedding
  * commit's pg_stat_statements entry, each a member holding a queryid (two of them, the pair the
  * verification accepts), and the sources they were taken from. Its pair is checked by the same
@@ -15083,6 +15493,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // A cold case has no lock-wait phase: its moved waits are the drive's.
   const lockWaits =
     coldCase === null ? readLockWaits(dir, run.inputs.lock_waits, evidenceFailures) : null;
+  const phaseBound = parseJSON(readIfPresent(`${dir}/lock-waits-bound.json`) ?? "null");
+  if (coldCase === null && phaseBound !== null)
+    evidenceFailures.push(
+      `lock-wait phase bound: ${String(member(phaseBound, "failure") ?? "the phase did not finish within its bound")}`
+    );
   const recipeSessions = lockWaits?.sessions ?? [];
   const waiterPaths = new Map<string, number>();
   for (const record of (lockWaits?.waits ?? []).flatMap(allWaitDrives)) {
@@ -15145,6 +15560,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // sampler's errors while PostgreSQL was down, which are the outage's rather than the sampler's.
   let outageCrossed = false;
   let outageErrors = 0;
+  // Observation only: the embedding commit's own active-backend concurrency, not HTTP client
+  // concurrency. Keep the histogram over the same window as its statement-counter pair.
+  const commitPath = PATHS.findIndex((path) => path.id === "embedding-commit");
+  const commitConcurrency = new Map<number, number>();
   for await (const line of gzipLines(`${dir}/samples.ndjson.gz`)) {
     // A line of the sampler's own file, in the shape runSample writes it.
     const record: {
@@ -15245,6 +15664,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     const inWindow = tUs >= windowStart && tUs <= windowEnd;
     if (inWindow) samplesInWindow++;
     const seen = new Set<Transaction>();
+    let activeCommits = 0;
     for (const values of record.rows ?? []) {
       const row = { get: (column: string) => values[columnIndex.get(column) ?? -1] };
       const pid = Number(row.get("pid"));
@@ -15262,6 +15682,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       const wait = waitType === "" ? "" : `${waitType}:${String(row.get("wait_event") ?? "")}`;
       const migration = row.get("migration_lock") === true;
       const backendType = String(row.get("backend_type") ?? "");
+      if (state === "active" && !migration && text?.path === commitPath) activeCommits++;
       if (inWindow && typeof queryStart === "number" && text !== undefined && !migration) {
         const statementKey = textKey;
         let statement = statements.get(statementKey);
@@ -15371,6 +15792,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
       tx.lastCpu = cpu ?? tx.lastCpu;
       seen.add(tx);
     }
+    if (
+      tUs >= measuredStart &&
+      tUs <= (coldCase?.case === "failover" ? windowEnd : run.load_end_us)
+    )
+      commitConcurrency.set(activeCommits, (commitConcurrency.get(activeCommits) ?? 0) + 1);
     const across: HiddenTransaction[] = [];
     for (const tx of present) {
       if (!seen.has(tx)) {
@@ -16477,6 +16903,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // window from a valid pair of reads, beside production's from its own pair.
   const pressureBytes =
     (coldStart?.index_statio ?? []).find((row) => row.index === PRESSURE_INDEX)?.bytes ?? null;
+  const postgresContainer = postgresContainerReport(dir, pressureBytes);
   const buffersBytes = coldStart?.shared_buffers_bytes ?? null;
   if (pressureBytes === null || buffersBytes === null || !(buffersBytes > 0)) {
     evidenceFailures.push(
@@ -16558,6 +16985,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     dir: string;
     same: Record<string, boolean>;
     pressure: unknown;
+    postgres_container: unknown;
     meaning_catalog_generation: ReturnType<typeof catalogGenerationOf>;
   } | null = null;
   if (comparedDir !== undefined) {
@@ -16576,6 +17004,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     compared = {
       dir: comparedDir,
       same,
+      postgres_container: member(theirs, "postgres_container"),
       pressure:
         theirs !== null && typeof theirs === "object" && "pressure" in theirs
           ? theirs.pressure
@@ -16605,6 +17034,12 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const generationFloorBinds = generationFloorReason !== null;
   const pressure = {
     index: PRESSURE_INDEX,
+    embedding_commit_concurrency: {
+      maximum_active_backends: Math.max(0, ...commitConcurrency.keys()),
+      samples_by_active_backends: Object.fromEntries(
+        [...commitConcurrency].sort((a, b) => a[0] - b[0])
+      ),
+    },
     index_bytes: pressureBytes,
     shared_buffers_bytes: buffersBytes,
     index_to_shared_buffers:
@@ -17331,6 +17766,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
         "no --compared-run: the head's run stands beside no base run, so its fixture, processors, memory, shared_buffers, cache preparation, phase lengths, rate and concurrency are not shown to be the base's"
       );
     } else {
+      if (member(compared.postgres_container, "counted") !== true)
+        failures.push(
+          `the compared base run (${compared.dir}) has no counted two-container PostgreSQL evidence`
+        );
       for (const [name, same] of Object.entries(compared.same)) {
         if (!same) failures.push(`${name} is not the compared base run's (${compared.dir})`);
       }
@@ -17359,6 +17798,18 @@ async function runAnalyze(flags: Flags): Promise<number> {
             `the compared base run (${compared.dir}) has no valid pair of reads of the embedding commit, so its time per block read stands beside nothing`
           );
         }
+        const baseMs = member(
+          member(member(compared.pressure, "time_per_block_read"), "measured_window"),
+          "ms_per_block_read"
+        );
+        if (
+          basePair === true &&
+          productionMs !== null &&
+          (typeof baseMs !== "number" || baseMs < productionMs)
+        )
+          failures.push(
+            `the compared base run (${compared.dir}) does not show embedding-commit storage no faster than production's`
+          );
       }
     }
     // A pass counts only on storage as slow per block read as production's or slower.
@@ -17413,6 +17864,26 @@ async function runAnalyze(flags: Flags): Promise<number> {
 
   // The I/O-wait lines decide the verdict only where nothing else fails: then the run is neither
   // a pass nor a failure until it runs again on storage no slower than production's.
+  // Plan v27: local/same-container runs and direct-I/O diagnoses never count. Keep their
+  // observations, but refuse a counted verdict without the two-container provenance.
+  if (settings?.debug_io_direct !== "")
+    postgresContainer.problems.push(
+      "debug_io_direct is set or unrecorded: direct I/O diagnoses count for no check"
+    );
+  postgresContainer.counted = postgresContainer.problems.length === 0;
+  (expect === "none" ? notes : failures).push(
+    ...postgresContainer.problems.map((problem) => `PostgreSQL storage evidence: ${problem}`)
+  );
+  if (expect !== "none" && expect !== "head") {
+    if (productionPair === null || !productionPair.valid)
+      failures.push(
+        "no valid production I/O pair: a counted window must use storage no faster than production's"
+      );
+    else if (storage === "faster")
+      failures.push(
+        `the drive's storage is faster per block read than production's (${driveMs} ms against ${productionMs} ms), so its reproduction does not count`
+      );
+  }
   const rerun = ioWaitLines.length > 0 && failures.length === 0;
   if (ioWaitLines.length > 0) {
     const into = rerun ? failures : notes;
@@ -17677,6 +18148,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       unknown: coldUnknown,
     },
     pressure,
+    postgres_container: postgresContainer,
     io_wait_alone_on_slower_storage: ioWaitLines,
     r3: {
       sources: run.r3_sources ?? null,
@@ -17713,6 +18185,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
     faster: "faster per block read than production's",
   }[storage];
   const pressureLines = [
+    `- PostgreSQL storage isolation: ${JSON.stringify(postgresContainer)}`,
+    `- embedding commit concurrency in the measured block-read window (active backends, observation only): ${JSON.stringify(pressure.embedding_commit_concurrency)}`,
     `- cache pressure: ${PRESSURE_INDEX} ${pressureBytes ?? "unknown"} bytes; fixture embeddings_cosine/shared_buffers ratio ${fraction(pressure.index_to_shared_buffers)}, production ${PRESSURE_INDEX_RATIO}; shared_buffers ${buffersBytes ?? "unknown"} bytes; track_io_timing ${String(settings?.track_io_timing ?? "unknown")}; cache preparation ${JSON.stringify(pressure.cache_preparation)}; meaning catalog floor ${JSON.stringify(pressure.meaning_catalog_floor)}`,
     `- the measured window's share of ${PRESSURE_INDEX}'s block accesses read from outside the buffer cache: ${
       share.valid
