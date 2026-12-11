@@ -292,7 +292,7 @@ export function rowExpectation(row: RowPlace): RowExpectation {
     // The fixture producer's rows have main records, so this row is the marker-only producer's.
     if (structural && retypedByApi && order === "page-before-api") {
       return limit(
-        "Verification v24: the API's first read precedes the page's KEPT, and the page's " +
+        "the API's first read precedes the page's KEPT, and the page's " +
           "incoming frames stay held through its second write, so no read sees KEPT carried"
       );
     }
