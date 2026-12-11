@@ -8,11 +8,12 @@
 #              commit, names `fixed`, `base` and `specs`
 #   BINS_FROM  the name of the source whose server binaries the cases run
 #   TOOLS_OBJECT, TOOLS_GENERATION, TOOLS_SHA256   this directory, packed by drive.sh
-# It writes, under $OUTPUT_PREFIX$POD_NAME/, `dist-<name>.tar.gz`, `dist-<name>-timed.tar.gz`,
-# `sources-<name>.tar.gz` (the source of the two files whose function bodies placement-profile.mjs
-# reads, since the dashboard's maps carry no source text) and `dispatch-bins.tar.gz`, each with a
-# `.sha256` of the archive, a `.files.sha256` of every file in it and a `.commit.txt`; a log for
-# each step; and `result.txt`, whose first word is `exit=0` only when every step passed.
+# It writes, under $OUTPUT_PREFIX$POD_NAME/, `dist-<name>.tar.gz` and `dist-<name>-timed.tar.gz` for
+# `fixed` and `base`, `sources-fixed.tar.gz` (the source of the two files whose function bodies
+# placement-profile.mjs reads, since the dashboard's maps carry no source text) and
+# `dispatch-bins.tar.gz`, each with a `.sha256` of the archive, a `.files.sha256` of every file in
+# it and a `.commit.txt`; a log for each step; and `result.txt`, whose first word is `exit=0` only
+# when every step passed.
 # shellcheck disable=SC2164 # common.sh, which runs first in the same bash, sets -e
 : "${SOURCES:?}" "${BINS_FROM:?}" "${TOOLS_OBJECT:?}" "${TOOLS_GENERATION:?}" "${TOOLS_SHA256:?}"
 cd "$W"
@@ -39,8 +40,9 @@ step() {
   return "$rc"
 }
 
-# pack <directory> <name> <commit>: the archive and its digests, written to the bucket at once so
-# that a later failure keeps what was built before it.
+# pack <directory> <name> <commit>: the archive, written to the bucket at once so that a later
+# failure keeps what was built before it, then removed; its digests and commit stay in out/, which
+# finish writes to the bucket.
 pack() {
   local dir=$1 name=$2 commit=$3
   (cd "$dir" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$W/out/$name.files.sha256"
@@ -83,25 +85,27 @@ for entry in $SOURCES; do
   cd "$src"
   install_bun "$src"
   { date -u +%FT%TZ; echo "source $name $commit"; node --version; bun --version; } | tee -a "$W/out/versions.txt"
+  # Every source installs and builds its contracts, the state each measured run built its server
+  # binaries in.
   step "$name-install" bun install --frozen-lockfile
   step "$name-contracts" bun run --cwd packages/dispatch build:contracts
-  step "$name-web" env NODE_OPTIONS=--max-old-space-size=6144 bun run --cwd packages/dispatch build:web
-  pack packages/dispatch/web/dist "dist-$name" "$commit"
-  rm -rf "$W/sources"
-  for file in packages/dispatch/web/src/features/doc/marks.ts packages/dispatch/web/src/features/doc/ProofDocument.tsx; do
-    install -D -m 644 "$file" "$W/sources/$file"
-  done
-  pack "$W/sources" "sources-$name" "$commit"
-  # The timed dashboard, built for this measurement alone: time-card-stack.cjs rewrites the
-  # source's card-stack.ts so that each card-stack pass records its time, then the file is put
-  # back and checked against its digest.
-  before=$(sha256sum "$CARD")
-  cp -p "$CARD" "$W/card-stack.ts"
-  step "$name-time-card-stack" node "$W/tools/time-card-stack.cjs" "$CARD"
-  step "$name-web-timed" env NODE_OPTIONS=--max-old-space-size=6144 bun run --cwd packages/dispatch build:web
-  pack packages/dispatch/web/dist "dist-$name-timed" "$commit+time-card-stack.cjs"
-  cp -p "$W/card-stack.ts" "$CARD"
-  [ "$(sha256sum "$CARD")" = "$before" ]
+  # A `specs` source that is neither build compared gives the server binaries alone.
+  if [ "$name" != specs ]; then
+    step "$name-web" env NODE_OPTIONS=--max-old-space-size=6144 bun run --cwd packages/dispatch build:web
+    pack packages/dispatch/web/dist "dist-$name" "$commit"
+    if [ "$name" = fixed ]; then
+      for file in packages/dispatch/web/src/features/doc/marks.ts packages/dispatch/web/src/features/doc/ProofDocument.tsx; do
+        install -D -m 644 "$file" "$W/sources/$file"
+      done
+      pack "$W/sources" sources-fixed "$commit"
+    fi
+    # The timed dashboard, built for this measurement alone: time-card-stack.cjs rewrites this
+    # checkout's card-stack.ts so that each card-stack pass records its time. Nothing built later
+    # from this checkout reads that file, and the checkout is deleted after this source.
+    step "$name-time-card-stack" node "$W/tools/time-card-stack.cjs" "$CARD"
+    step "$name-web-timed" env NODE_OPTIONS=--max-old-space-size=6144 bun run --cwd packages/dispatch build:web
+    pack packages/dispatch/web/dist "dist-$name-timed" "$commit+time-card-stack.cjs"
+  fi
   if [ "$name" = "$BINS_FROM" ]; then
     install_go "$src"
     go version | tee -a "$W/out/versions.txt"

@@ -18,8 +18,10 @@ while IFS='|' read -r side spec grep extra; do
     rm -f case.json
     # shellcheck disable=SC2086 # extra is a list of NAME=value words
     timeout 600 bun run-case.mjs case.json "$side" "$spec" "$grep" $extra || echo "CASE ERROR $n"
-    dest="$T/results/$(date -u +%H%M%S)-$side-$(printf '%s' "$grep" | tr -c 'A-Za-z0-9' _)"
+    dest="$T/results/$(date -u +%Y%m%dT%H%M%S)-$side-$(printf '%s' "$grep" | tr -c 'A-Za-z0-9' _)"
     mkdir -p "$dest" && cp -r src/packages/dispatch/e2e/test-results/. "$dest/" 2> /dev/null
+    # Playwright keeps a second copy of each attached profile under attachments/.
+    find "$dest" -path '*/attachments/*.cpuprofile' -delete
     log=$(jq -r '.[0].log // empty' case.json 2> /dev/null)
     exit_code=$(jq -r '.[0].exit // 1' case.json 2> /dev/null)
     if [ "$exit_code" != 0 ] && [ -n "$log" ] && [ "$attempt" -lt 3 ] &&

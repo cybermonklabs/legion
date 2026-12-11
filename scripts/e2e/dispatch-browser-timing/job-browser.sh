@@ -10,8 +10,8 @@
 #   TOOLS_OBJECT, TOOLS_GENERATION, TOOLS_SHA256   this directory, packed by drive.sh
 #   BUILDS     "<name>:<object>:<generation>:<sha256> ...", the build Job's archives: dist-fixed,
 #              dist-fixed-timed, dist-base, dist-base-timed, sources-fixed and dispatch-bins
-# It writes, under $OUTPUT_PREFIX$POD_NAME/, `cases-<stage>.tar.gz` after each stage (first,
-# pairs, places, final), so a lost node keeps what ran before it, and `result.txt`.
+# It writes, under $OUTPUT_PREFIX$POD_NAME/, `cases-<stage>.tar.gz` after each stage (setup, first,
+# pairs, final), so a lost node keeps what ran before it, and `result.txt`.
 # shellcheck disable=SC2164 # common.sh, which runs first in the same bash, sets -e
 : "${SPECS_OBJECT:?}" "${SPECS_GENERATION:?}" "${SPECS_SHA256:?}" "${BUILDS:?}"
 : "${TOOLS_OBJECT:?}" "${TOOLS_GENERATION:?}" "${TOOLS_SHA256:?}"
@@ -19,7 +19,7 @@ export T="$W/run"
 mkdir -p "$T/src" "$T/builds" "$T/logs" "$T/results" "$T/attempts"
 
 checkpoint() {
-  (cd "$T" && tar -czf "$W/out/cases-$1.tar.gz" logs results attempts ./*.json ./*.log versions.txt 2> /dev/null) || true
+  (cd "$T" && tar -czf "$W/out/cases-$1.tar.gz" logs results attempts first.json pairs-*.json places.json ./*.log versions.txt 2> /dev/null) || true
   put "$W/out/cases-$1.tar.gz" || true
 }
 finish() {
@@ -84,10 +84,10 @@ checkpoint pairs
 ./seq.sh places.json > places.log 2>&1 << 'EOF'
 fixed|block-places.e2e.ts|placement cost caret 1804$|
 fixed|block-places.e2e.ts|placement cost select-all 1804$|
-fixed-timed|placement-timing.e2e.ts|timed caret$|
-fixed-timed|placement-timing.e2e.ts|timed select-all$|
-base-timed|placement-timing.e2e.ts|timed caret$|
-base-timed|placement-timing.e2e.ts|timed select-all$|
+fixed-timed|placement-timing.e2e.ts|timed caret$|PROJECT=chromium
+fixed-timed|placement-timing.e2e.ts|timed select-all$|PROJECT=chromium
+base-timed|placement-timing.e2e.ts|timed caret$|PROJECT=chromium
+base-timed|placement-timing.e2e.ts|timed select-all$|PROJECT=chromium
 EOF
 pg_ctl -D "$W/pg" -m fast stop
 # Each profiled row's CPU profiles, mapped through the fixed build's source maps. Each profile is

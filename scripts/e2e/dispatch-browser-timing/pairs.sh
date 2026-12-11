@@ -23,6 +23,8 @@ for p in $(seq 0 11); do
       [ "$(jq '[.[] | select(.exit != 0)] | length' "pairs-$p.json")" = 0 ]; then
       break
     fi
+    # The third attempt stays as pairs-<p>.json, so its readings and failures reach the analysis.
+    [ "$attempt" -lt 3 ] || break
     echo "pair=$p attempt=$attempt incomplete; running the pair again whole"
     [ -f "pairs-$p.json" ] && mv "pairs-$p.json" "pairs-$p.attempt$attempt.json"
   done

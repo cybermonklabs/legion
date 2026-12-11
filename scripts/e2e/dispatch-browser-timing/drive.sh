@@ -10,8 +10,9 @@
 # this checkout holds or can fetch from origin. KUBECONFIG must reach the cluster the site file's
 # namespace is in, where each Job is created.
 #
-# Exit 0 when every verdict passes, 3 when one fails, 1 when a Job failed or a reading is missing,
-# and 2 for a refused argument, site file or checkout.
+# Exit 0 when every verdict passes, 3 when a verdict that has its readings fails, 1 when none fails
+# but a Job failed or a reading is missing, and 2 for a refused argument, site file, checkout or
+# manifest.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 refuse() {
@@ -78,9 +79,60 @@ image=$(git -C "$repo" show "$specs:.github/workflows/dispatch-browser.yaml" |
   awk '/^  alone:$/ {on = 1; next} on && /^  [a-z][a-z0-9-]*:$/ {exit} on && $1 == "image:" {print $2; exit}')
 [[ "$image" =~ ^ghcr\.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64}$ ]] ||
   refuse "$specs's dispatch-browser.yaml names no image for its alone job"
+declare -A commits=([fixed]="$fixed" [base]="$base")
+[ "$specs" = "$fixed" ] || [ "$specs" = "$base" ] || commits[specs]=$specs
+bins_from=specs
+for name in fixed base; do [ "${commits[$name]}" = "$specs" ] && bins_from=$name && break; done
+
+# manifest <template> <site key> <generateName> <script...>: the template, merged with the site
+# file's object for that Job, with the namespace, the name, the script, the bucket and the tools
+# archive set.
+manifest() {
+  local template=$1 key=$2 name=$3
+  shift 3
+  jq --slurpfile site "$site" --arg key "$key" --arg ns "$namespace" --arg name "$name" \
+    --arg bucket "$BUCKET" --arg script "$(cat "$@")" \
+    --arg to "$tools_object" --arg tg "$tools_generation" --arg ts "$tools_sha" '
+    . * ($site[0][$key] // {})
+    | .metadata.namespace = $ns | .metadata.generateName = $name
+    | .spec.template.spec.containers[0].args = [$script]
+    | .spec.template.spec.containers[0].env += [
+      {name: "BUCKET", value: $bucket}, {name: "TOOLS_OBJECT", value: $to},
+      {name: "TOOLS_GENERATION", value: $tg}, {name: "TOOLS_SHA256", value: $ts}
+    ]
+  ' "$here/$template"
+}
+build_manifest() {
+  manifest job-build.json build_job "${name_prefix}build-" "$here/common.sh" "$here/job-build.sh" |
+    jq --arg sources "${sources# }" --arg bins "$bins_from" --arg out "${out_prefix}build/" '
+      .spec.template.spec.containers[0].env += [
+        {name: "OUTPUT_PREFIX", value: $out}, {name: "SOURCES", value: $sources},
+        {name: "BINS_FROM", value: $bins}
+      ]'
+}
+browser_manifest() {
+  manifest job-browser.json browser_job "${name_prefix}browser-" "$here/common.sh" "$here/job-browser.sh" |
+    jq --arg image "$image" --arg builds "${builds# }" --arg out "${out_prefix}browser/" \
+      --arg so "$specs_object" --arg sg "$specs_generation" --arg ss "$specs_sha" '
+      .spec.template.spec.containers[0].image = $image
+      | .spec.template.spec.containers[0].env += [
+        {name: "OUTPUT_PREFIX", value: $out}, {name: "BUILDS", value: $builds},
+        {name: "SPECS_OBJECT", value: $so}, {name: "SPECS_GENERATION", value: $sg},
+        {name: "SPECS_SHA256", value: $ss}
+      ]'
+}
+# The server's dry run of both Jobs, with placeholder inputs, so that a manifest the cluster
+# refuses stops the run before it stages or creates anything.
+tools_object=dry-run tools_generation=0 tools_sha=dry-run sources="" builds="" out_prefix=dry-run/
+specs_object=dry-run specs_generation=0 specs_sha=dry-run
+for kind in build browser; do
+  if ! answer=$("${kind}_manifest" | kubectl -n "$namespace" create --dry-run=server -o name -f - 2>&1); then
+    refuse "the cluster refuses the $kind Job: $answer"
+  fi
+done
+
 mkdir -p "$out/stage" "$out/cases"
 out=$(cd "$out" && pwd)
-
 run=$(date -u +%Y%m%dT%H%M%SZ)
 in_prefix="$(jq -r .input_prefix "$site")$run/"
 out_prefix="$(jq -r .output_prefix "$site")$run/"
@@ -91,10 +143,6 @@ stage() {
   [ -n "$generation" ] || fail "the bucket answered no generation for $2"
   printf '%s:%s:%s' "$2" "$generation" "$(sha256sum "$1" | awk '{print $1}')"
 }
-declare -A commits=([fixed]="$fixed" [base]="$base")
-[ "$specs" = "$fixed" ] || [ "$specs" = "$base" ] || commits[specs]=$specs
-bins_from=specs
-for name in fixed base; do [ "${commits[$name]}" = "$specs" ] && bins_from=$name && break; done
 sources=""
 specs_entry=""
 for name in "${!commits[@]}"; do
@@ -109,23 +157,8 @@ tools_entry=$(stage "$out/stage/tools.tar.gz" "${in_prefix}tools.tar.gz")
 IFS=: read -r tools_object tools_generation tools_sha <<< "$tools_entry"
 IFS=: read -r specs_object specs_generation specs_sha <<< "$specs_entry"
 
-# manifest <template> <site key> <generateName> <script...>: the template, merged with the site
-# file's object for that Job, with the namespace, the name, the script and the bucket set.
-manifest() {
-  local template=$1 key=$2 name=$3
-  shift 3
-  jq --slurpfile site "$site" --arg key "$key" --arg ns "$namespace" --arg name "$name" \
-    --arg bucket "$BUCKET" --arg script "$(cat "$@")" '
-    . * ($site[0][$key] // {})
-    | .metadata.namespace = $ns | .metadata.generateName = $name
-    | .spec.template.spec.containers[0].args = [$script]
-    | .spec.template.spec.containers[0].env += [{name: "BUCKET", value: $bucket}]
-  ' "$here/$template"
-}
-# create <manifest file>: refuses a manifest the server refuses, then creates the Job and answers
-# its name.
+# create <manifest file>: creates the Job and answers its name.
 create() {
-  kubectl -n "$namespace" create --dry-run=server -o name -f "$1" > /dev/null
   kubectl -n "$namespace" create -o name -f "$1" | sed 's,^job.batch/,,'
 }
 # wait_job <job> <seconds>: answers 0 once the Job is Complete, 1 once it Failed or the time ran out.
@@ -154,15 +187,9 @@ pod_of() {
 }
 
 log "build Job: sources$sources, server binaries from $bins_from"
-manifest job-build.json build_job "${name_prefix}build-" "$here/common.sh" "$here/job-build.sh" |
-  jq --arg sources "${sources# }" --arg bins "$bins_from" --arg out "${out_prefix}build/" \
-    --arg to "$tools_object" --arg tg "$tools_generation" --arg ts "$tools_sha" '
-    .spec.template.spec.containers[0].env += [
-      {name: "OUTPUT_PREFIX", value: $out}, {name: "SOURCES", value: $sources},
-      {name: "BINS_FROM", value: $bins}, {name: "TOOLS_OBJECT", value: $to},
-      {name: "TOOLS_GENERATION", value: $tg}, {name: "TOOLS_SHA256", value: $ts}
-    ]' > "$out/job-build.json"
+build_manifest > "$out/job-build.json"
 build_job=$(create "$out/job-build.json")
+[ -n "$build_job" ] || fail "the cluster created no build Job"
 log "build Job $build_job created"
 wait_job "$build_job" 7200 || log "build Job $build_job did not complete"
 read -r build_pod build_passed <<< "$(pod_of "${out_prefix}build/")"
@@ -177,18 +204,9 @@ for name in dist-fixed dist-fixed-timed dist-base dist-base-timed sources-fixed 
 done
 
 log "browser Job in $image"
-manifest job-browser.json browser_job "${name_prefix}browser-" "$here/common.sh" "$here/job-browser.sh" |
-  jq --arg image "$image" --arg builds "${builds# }" --arg out "${out_prefix}browser/" \
-    --arg so "$specs_object" --arg sg "$specs_generation" --arg ss "$specs_sha" \
-    --arg to "$tools_object" --arg tg "$tools_generation" --arg ts "$tools_sha" '
-    .spec.template.spec.containers[0].image = $image
-    | .spec.template.spec.containers[0].env += [
-      {name: "OUTPUT_PREFIX", value: $out}, {name: "BUILDS", value: $builds},
-      {name: "SPECS_OBJECT", value: $so}, {name: "SPECS_GENERATION", value: $sg},
-      {name: "SPECS_SHA256", value: $ss}, {name: "TOOLS_OBJECT", value: $to},
-      {name: "TOOLS_GENERATION", value: $tg}, {name: "TOOLS_SHA256", value: $ts}
-    ]' > "$out/job-browser.json"
+browser_manifest > "$out/job-browser.json"
 browser_job=$(create "$out/job-browser.json")
+[ -n "$browser_job" ] || fail "the cluster created no browser Job"
 log "browser Job $browser_job created"
 wait_job "$browser_job" 14400 || log "browser Job $browser_job did not complete"
 read -r browser_pod browser_passed <<< "$(pod_of "${out_prefix}browser/")"

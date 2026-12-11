@@ -1,12 +1,12 @@
 // Rewrites a checkout's packages/dispatch/web/src/features/margin/card-stack.ts so that each
 // card-stack pass records its time, for the timed dashboard the build Job builds for this
 // measurement alone (job-build.sh puts the file back and checks its digest after that build).
-// Each pass pushes {kind, ms, nested} onto window.__testerCardWork:
+// Each pass pushes {kind, ms, nested} onto window.__cardStackWork:
 //   kind    "commit" (the pass after a React commit), "report" (the pass at a placement report) or
 //           "card-resize" (the stack's own ResizeObserver callback, which can run a commit pass
 //           inside it);
 //   nested  true when the pass ran inside another timed pass, or inside a callback the timed rows
-//           already time (window.__testerTimedDepth > 0), so a reader adds only the passes that
+//           already time (window.__placementTimedDepth > 0), so a reader adds only the passes that
 //           are not nested (placement-timing.e2e.ts).
 // It knows three forms of the file: a `place` ref that both the commit and a report listener call;
 // the pass inline in a layout effect with its own ResizeObserver; and a `measure` callback that a
@@ -18,21 +18,21 @@ const fs = require("node:fs");
 const path = process.argv[2];
 const source = fs.readFileSync(path, "utf8");
 const HELPER = `// Timed for the dispatch-browser-timing driver's timed dashboard alone (time-card-stack.cjs).
-let testerDepth = 0;
-function testerTime(kind: string, run: () => void): void {
+let cardPassDepth = 0;
+function timeCardPass(kind: string, run: () => void): void {
   const w = window as unknown as {
-    __testerCardWork?: { kind: string; ms: number; nested: boolean }[];
-    __testerTimedDepth?: number;
+    __cardStackWork?: { kind: string; ms: number; nested: boolean }[];
+    __placementTimedDepth?: number;
   };
-  const nested = testerDepth > 0 || (w.__testerTimedDepth ?? 0) > 0;
-  testerDepth += 1;
+  const nested = cardPassDepth > 0 || (w.__placementTimedDepth ?? 0) > 0;
+  cardPassDepth += 1;
   const start = performance.now();
   try {
     run();
   } finally {
-    testerDepth -= 1;
-    w.__testerCardWork ??= [];
-    w.__testerCardWork.push({ kind, ms: performance.now() - start, nested });
+    cardPassDepth -= 1;
+    w.__cardStackWork ??= [];
+    w.__cardStackWork.push({ kind, ms: performance.now() - start, nested });
   }
 }
 
@@ -41,7 +41,7 @@ const ANCHOR = "/** The room between two cards one region of the margin stacks, 
 const RESIZE = [
   [
     "const sizes = new ResizeObserver(() => {",
-    'const sizes = new ResizeObserver(() => testerTime("card-resize", () => {',
+    'const sizes = new ResizeObserver(() => timeCardPass("card-resize", () => {',
   ],
   [
     "      if (changed) flushSync(stack);\n    });",
@@ -52,18 +52,18 @@ const FORMS = {
   place: [
     [
       "    place.current = placeCards;\n    place.current();\n",
-      '    place.current = placeCards;\n    testerTime("commit", () => place.current());\n',
+      '    place.current = placeCards;\n    timeCardPass("commit", () => place.current());\n',
     ],
     [
       "listenToReports(() => place.current())",
-      'listenToReports(() => testerTime("report", () => place.current()))',
+      'listenToReports(() => timeCardPass("report", () => place.current()))',
     ],
     ...RESIZE,
   ],
   inline: [
     [
       "  useLayoutEffect(() => {\n    const next = new Map<string, number | undefined>();",
-      '  useLayoutEffect(() => testerTime("commit", () => {\n    const next = new Map<string, number | undefined>();',
+      '  useLayoutEffect(() => timeCardPass("commit", () => {\n    const next = new Map<string, number | undefined>();',
     ],
     [
       "  });\n  useLayoutEffect(() => {\n    const sizes = new ResizeObserver(",
@@ -74,11 +74,11 @@ const FORMS = {
   measure: [
     [
       "  useLayoutEffect(() => {\n    measure();\n  }, [measure]);",
-      '  useLayoutEffect(() => {\n    testerTime("commit", measure);\n  }, [measure]);',
+      '  useLayoutEffect(() => {\n    timeCardPass("commit", measure);\n  }, [measure]);',
     ],
     [
       "const observer = new ResizeObserver(measure);",
-      'const observer = new ResizeObserver(() => testerTime("card-resize", measure));',
+      'const observer = new ResizeObserver(() => timeCardPass("card-resize", measure));',
     ],
   ],
 };

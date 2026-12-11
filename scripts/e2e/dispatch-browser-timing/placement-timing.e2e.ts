@@ -9,7 +9,7 @@
 // twenty characters the other types, every placement callback the page runs, both card-stack
 // passes included on a timed dashboard (time-card-stack.cjs).
 import { createIssue, createProject } from "./api";
-import { bigDocument, LAST, TYPED } from "./big-document";
+import { bigDocument, FIRST, LAST, TYPED } from "./big-document";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { frameAndTask } from "./focus";
 import { expect, type Page, test } from "./test";
@@ -21,22 +21,22 @@ import { asUser } from "./users";
  *  with it the card stacks' report pass), and an animation-frame callback whose source calls
  *  `.settle()` (block-places.ts's frame) or `withdrawPlacements` (the older frame, which reads
  *  every block). Minifying keeps property names, so the source text names them in either build.
- *  While one runs, `__testerTimedDepth` is above zero, so a card-stack pass that a timed dashboard
- *  records inside it (`__testerCardWork`, time-card-stack.cjs) is marked nested and counted once. */
+ *  While one runs, `__placementTimedDepth` is above zero, so a card-stack pass that a timed dashboard
+ *  records inside it (`__cardStackWork`, time-card-stack.cjs) is marked nested and counted once. */
 function timePlacementWork(): void {
   type Timed = { kind: string; ms: number };
   const times: Timed[] = [];
-  const w = window as unknown as { placementWork: Timed[]; __testerTimedDepth?: number };
+  const w = window as unknown as { placementWork: Timed[]; __placementTimedDepth?: number };
   w.placementWork = times;
   const wrap = <F extends (...args: never[]) => unknown>(kind: string, callback: F): F =>
     ((...args: never[]) => {
-      w.__testerTimedDepth = (w.__testerTimedDepth ?? 0) + 1;
+      w.__placementTimedDepth = (w.__placementTimedDepth ?? 0) + 1;
       const start = performance.now();
       try {
         return callback(...args);
       } finally {
         times.push({ kind, ms: performance.now() - start });
-        w.__testerTimedDepth = (w.__testerTimedDepth ?? 1) - 1;
+        w.__placementTimedDepth = (w.__placementTimedDepth ?? 1) - 1;
       }
     }) as F;
   const OriginalResize = window.ResizeObserver;
@@ -69,9 +69,9 @@ function readWork(page: Page): Promise<{ placement: Work[]; card: Work[] }> {
   return page.evaluate(() => {
     const w = window as unknown as {
       placementWork: Work[];
-      __testerCardWork?: Work[];
+      __cardStackWork?: Work[];
     };
-    return { placement: w.placementWork.slice(), card: (w.__testerCardWork ?? []).slice() };
+    return { placement: w.placementWork.slice(), card: (w.__cardStackWork ?? []).slice() };
   });
 }
 
@@ -137,7 +137,9 @@ async function timeCharacters(
 
 function summary(perChar: PerChar[]) {
   const totals = perChar.map((c) => c.total).sort((a, b) => a - b);
-  const median = (totals[9] + totals[10]) / 2;
+  const middle = totals.length / 2;
+  const median =
+    totals.length % 2 ? totals[Math.floor(middle)] : (totals[middle - 1] + totals[middle]) / 2;
   return {
     medianMs: median,
     maxMs: totals.at(-1),
@@ -159,7 +161,7 @@ for (const mode of ["caret", "select-all"] as const) {
       const other = await bob.newPage();
       await Promise.all([openSpec(page, issue.key, LAST), openSpec(other, issue.key, LAST)]);
       await placeCaret(other, "after", LAST);
-      await placeCaret(page, "after", "Intro paragraph");
+      await placeCaret(page, "after", FIRST);
       if (mode === "select-all") await page.keyboard.press("ControlOrMeta+a");
       await expect(editor).toBeFocused();
       await settleFrames(page);

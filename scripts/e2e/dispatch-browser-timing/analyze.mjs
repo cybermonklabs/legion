@@ -14,8 +14,8 @@
 //           passes counted, has a median of at most 5 ms with a caret and with Mod+A.
 // The base build's audit and timed readings are printed beside them.
 //
-// Exit 0 when every verdict passes, 3 when every reading is there and a verdict fails, and 1 when a
-// reading is missing, so no verdict is given.
+// Exit 3 when a verdict that has its readings fails, 1 when none fails but a reading is missing (so
+// no pass stands), and 0 when every verdict passes.
 //   node analyze.mjs <run directory>
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -110,7 +110,8 @@ if (
     .filter((p) => p["fixed select-all"] > selection.barMs)
     .map((p) => p.pair);
 }
-selection.auditPasses = fixedAuditRow?.exit === 0 && fixedAudit?.beyond === 0;
+selection.auditPasses =
+  fixedAudit === undefined ? undefined : fixedAuditRow.exit === 0 && fixedAudit.beyond === 0;
 
 // Block places.
 const places = read("places.json");
@@ -118,11 +119,9 @@ const results = existsSync(join(run, "results")) ? readdirSync(join(run, "result
 const blockPlaces = { profile: {}, timed: {} };
 for (const mode of ["caret", "select-all"]) {
   const profiled = row(places, "fixed", `placement cost ${mode} 1804$`);
-  const dir = results
-    .filter(
-      (d) => d.includes("-fixed-") && d.endsWith(`placement_cost_${mode.replace("-", "_")}_1804__`)
-    )
-    .at(-1);
+  // seq.sh names a case's results <UTC time>-<side>-<grep, each other character an underscore>.
+  const name = new RegExp(`-fixed-placement_cost_${mode.replace("-", "_")}_1804_+$`);
+  const dir = results.filter((d) => name.test(d)).at(-1);
   const attribution = dir && join(run, "results", dir, "placement-attribution.json");
   if (profiled?.exit !== 0 || !attribution || !existsSync(attribution)) {
     missing.push(
@@ -197,4 +196,5 @@ for (const line of missing) console.log(`MISSING ${line}`);
 for (const [name, passes] of Object.entries(verdicts)) {
   console.log(`VERDICT ${name}: ${passes === undefined ? "no reading" : passes ? "pass" : "fail"}`);
 }
-process.exit(missing.length > 0 ? 1 : Object.values(verdicts).every(Boolean) ? 0 : 3);
+const failed = Object.values(verdicts).some((passes) => passes === false);
+process.exit(failed ? 3 : missing.length > 0 ? 1 : 0);

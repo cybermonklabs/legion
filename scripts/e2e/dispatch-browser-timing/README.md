@@ -14,15 +14,17 @@ Both timings use the 1804-block document of `packages/dispatch/e2e/big-document.
 
 - **Block places.**
   `block-places.e2e.ts` profiles each remote change on the fixed build, with a caret and with Mod+A, and `placement-profile.mjs` maps each profile through that build's source maps to the time of the margin's placement work.
+  Those rows wait for the placement reports a build publishes, so they run only on a build that publishes them.
   `placement-timing.e2e.ts` times, with `performance.now`, every placement callback the page runs, both card-stack passes counted, on a timed dashboard of each build.
   The verdict passes when each fixed-build median, profiled and timed, with a caret and with Mod+A, is at most 5 ms.
 
 `analyze.mjs` gives each verdict, and prints the base build's audit and timed readings beside the fixed build's.
 
 The timed dashboard is built for this measurement alone.
-`time-card-stack.cjs` rewrites the source's `packages/dispatch/web/src/features/margin/card-stack.ts` so that each card-stack pass records its time in `window.__testerCardWork`, the build Job builds that dashboard, and then it puts the file back and checks its digest.
+`time-card-stack.cjs` rewrites the build checkout's `packages/dispatch/web/src/features/margin/card-stack.ts` so that each card-stack pass records its time in `window.__cardStackWork`, and the build Job builds the timed dashboard from it; nothing else is built from that file, and the checkout is deleted after it.
 The patcher knows the three forms that file has had, and it refuses a file in another form, so a change to the card stack fails the build Job rather than the reading.
 `placement-timing.e2e.ts` is not a row of the browser suite: it asserts no bound, and the browser Job copies it into the measured checkout's `packages/dispatch/e2e/` before the cases run.
+It runs in the project `chromium`, which shares its configuration with `chromium-alone` (`packages/dispatch/e2e/configurations.ts`): `chromium-alone` selects only the files that the checkout's `clockSpecNames` lists.
 
 ## What it needs
 
@@ -69,19 +71,21 @@ KUBECONFIG=<kubeconfig> scripts/e2e/dispatch-browser-timing/drive.sh \
 
 The driver:
 
-1. stages a `git archive` of each named commit and of this directory in the bucket, each object read back by its generation and SHA-256;
-2. creates the build Job (`job-build.sh` after `common.sh`), which builds each commit's dashboard and its timed dashboard, and the server binaries of `--specs`, and waits for it;
-3. creates the browser Job (`job-browser.sh` after `common.sh`), which runs every case one at a time in its one pod, each in a fresh database and a fresh stack (`run-case.mjs`, `seq.sh`, `pairs.sh`), and waits for it;
-4. unpacks the cases into `<out>/cases` and runs `analyze.mjs` over them.
+1. asks the cluster for a server dry run of both Jobs, and refuses (exit 2) a manifest it refuses, before anything is staged or created;
+2. stages a `git archive` of each named commit and of this directory in the bucket, each object read back by its generation and SHA-256;
+3. creates the build Job (`job-build.sh` after `common.sh`), which builds the dashboard and the timed dashboard of `--fixed` and `--base`, and the server binaries of `--specs`, and waits for it;
+4. creates the browser Job (`job-browser.sh` after `common.sh`), which runs every case one at a time in its one pod, each in a fresh database and a fresh stack (`run-case.mjs`, `seq.sh`, `pairs.sh`), and waits for it;
+5. unpacks the cases into `<out>/cases` and runs `analyze.mjs` over them.
 
-Each Job's server dry run refuses a manifest the cluster would refuse, before anything starts.
 Bun is the version the measured checkout's `.bun-version` locks, checked against the digest its `.github/ci-tools.yaml` holds; Go is the version `packages/envoy/go.mod` names, checked against the digest go.dev publishes.
 
 ### The production check of LINUX-3135
 
 That check runs this driver at the commit that production's `/healthz` names: `--specs` and `--fixed` are that commit, and `--base` is the first parent of the commit that merged the cost change (#7902) into `main`.
 Its site file is the Dispatch artifact dispatch://LINUX-3135/artifact/dispatch-browser-timing-site-json.
-Its negative control runs the same command with `--fixed 5f38fc74b966fd82f7a4f125c4661574a24e112e`, which production served on 2026-12-08, and must exit 3 with the selection-cost timing and the block-place verdicts failed.
+Its negative control runs the same command with `--fixed 5f38fc74b966fd82f7a4f125c4661574a24e112e`, which production served on 2026-12-08, and `--specs` still the commit `/healthz` names, since `5f38fc74` holds none of the timing rows.
+It must exit 3, with the selection-cost timing and the timed block-place verdicts failed.
+`5f38fc74` publishes no placement reports, so the profiled rows give no reading there and their verdicts read `no reading`; the timed rows measure its placement work.
 
 ## What it writes
 
@@ -101,9 +105,9 @@ The bucket keeps each Job's step logs, archives and digests under the run's outp
 | Exit | Meaning |
 | --- | --- |
 | 0 | every verdict passes |
-| 3 | every reading is there, and a verdict fails |
-| 1 | a Job failed, or a reading is missing (`MISSING` lines name each), so no verdict stands |
-| 2 | an argument, the site file or the checkout was refused before anything started |
+| 3 | a verdict that has its readings fails |
+| 1 | no verdict fails, but a Job failed or a reading is missing (`MISSING` lines name each), so no pass stands |
+| 2 | an argument, the site file, the checkout or a manifest was refused before anything was staged |
 
-A case whose page never finished opening the document recorded no reading, so `seq.sh` and `pairs.sh` run it again, at most three times, and keep each failed attempt under `cases/attempts/`.
-Any other failed case is that case's result.
+`seq.sh` runs a case again, at most three times in all, only when its page never finished opening the document, and keeps each failed attempt under `cases/attempts/`; any other failed case is that case's result.
+`pairs.sh` runs a pair again whole, at most three times in all, when any of its four cases failed, and keeps each failed attempt but the last as `cases/pairs-<p>.attempt<n>.json`; the last attempt stays as `cases/pairs-<p>.json`.
