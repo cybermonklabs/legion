@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -654,7 +655,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 func drainSearchItems(t testing.TB, ctx context.Context, database *store.Store) {
 	t.Helper()
 	for {
-		taken, err := database.DrainSearchItemsQueue(ctx)
+		taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			t.Fatalf("drain the search items queue: %v", err)
 		}
