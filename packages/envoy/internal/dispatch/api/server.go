@@ -742,6 +742,8 @@ type RouteMux interface {
 // lifetime is cancelled and the initial HTTP drain wait ends, before closing the database pool.
 // Once HTTP has fully drained, call FlushCIParity, then WaitDetached to join work requests started
 // after Wait returned, before closing the pool.
+// If shutdown abandons the HTTP drain instead, call LogCIParityIncomplete once after Wait,
+// without flushing counts or joining work that unfinished requests may still start.
 // ArmExit sets the deadline for agent subscriptions and queued publishes before the server
 // drains HTTP. Wait still joins the database work that prepares and settles delivery.
 //
@@ -752,14 +754,15 @@ type RouteMux interface {
 func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	s := register(mux, lifetime, deps)
 	return Background{
-		Wait:              s.waitBackground,
-		FlushCIParity:     s.ciParity.flush,
-		WaitDetached:      s.detached.wait,
-		ArmExit:           s.natsExit.arm,
-		ResumeDeliveries:  s.resumeOwedDeliveries,
-		EventHead:         s.eventFeedHead,
-		EventHorizon:      s.horizon,
-		PostSystemMessage: s.postSystemMessage,
+		Wait:                  s.waitBackground,
+		FlushCIParity:         s.ciParity.flush,
+		LogCIParityIncomplete: s.ciParity.incomplete,
+		WaitDetached:          s.detached.wait,
+		ArmExit:               s.natsExit.arm,
+		ResumeDeliveries:      s.resumeOwedDeliveries,
+		EventHead:             s.eventFeedHead,
+		EventHorizon:          s.horizon,
+		PostSystemMessage:     s.postSystemMessage,
 	}
 }
 
@@ -769,6 +772,10 @@ type Background struct {
 	Wait func()
 	// FlushCIParity logs the remaining hourly counts after HTTP has fully drained.
 	FlushCIParity func()
+	// LogCIParityIncomplete emits the unknown-interval WARN instead of final counts when
+	// shutdown abandons the HTTP drain. Call it once after Wait, with the registered process
+	// identity and the shutdown's reason. It waits for no unfinished request or recorder.
+	LogCIParityIncomplete func(instance, reason string)
 	// WaitDetached joins keyed handlers, deliveries and other work detached from requests,
 	// including work started after Wait returned. Call it after HTTP has fully drained.
 	WaitDetached func()

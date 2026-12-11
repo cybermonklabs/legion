@@ -364,8 +364,8 @@ func (rig *ciRevisionsRig) copied(t *testing.T, head cievidence.Head) CopiedHead
 	return copies[ciKeyOf(head)]
 }
 
-// copiedRun is the one check of the copy's head, failing the test where the copy holds another
-// number of them.
+// copiedRun returns the head's one copied check run named go-checks, failing the test if the
+// name-filtered read (copied) returns any other number.
 func (rig *ciRevisionsRig) copiedRun(t *testing.T, head cievidence.Head) CopiedCheck {
 	t.Helper()
 	copied := rig.copied(t, head)

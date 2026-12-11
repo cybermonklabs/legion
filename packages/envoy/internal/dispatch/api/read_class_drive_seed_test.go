@@ -63,10 +63,12 @@ const (
 	driveSessionsJSON = `[{"session_id":"` + driveSession + `","title":"The drive's session","roles":["implementer"],` +
 		`"capabilities":["aside","btw","steer"],"state":"live","last_seen":1763600000000}]`
 	// driveCIRun is the run the drive issue's check CI proves (k6) names, and driveCIRunID its one
-	// run at every commit, which GitHub lists passed (driveGitHub) and the copy of intake's CI
-	// evidence holds failed, so both results rows compare the two and record the difference.
-	driveCIRun   = "drive-ci"
-	driveCIRunID = 7001
+	// run at every commit, which GitHub lists passed (driveGitHub). Two stored open heads select
+	// one differing copy and one absent copy without replacing the old read-through fixture.
+	driveCIRun        = "drive-ci"
+	driveCIRunID      = 7001
+	driveCIHead       = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+	driveCIAbsentHead = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
 )
 
 // driveWorld is the seeded store and the server that serves it: the rig with its stub broker,
@@ -513,12 +515,12 @@ func (w *driveWorld) seed(t *testing.T) {
 	// default_branch check, each with a result, and a check CI proves, k6. GitHub names, once they
 	// are recorded, the pull request whose head is the before_merge result's commit, merged into
 	// integration/x, which no row holds; it answers which branches carry the other results'
-	// commits; and it lists k6's run at that head passed, where the copy of intake's CI evidence
-	// holds it failed, so each results read records the difference.
+	// commits. Two other, stored open heads select k6's runs, passed on GitHub, one held failed
+	// by the copy and one absent from it. Only the writer's oracle may compare and enroll them.
 	verification := ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n" +
 		afterMergeAndDefaultChecks + "\n" + ciCheckBlock("k6", `negative_control="Break the build and watch the run fail." ci_check="`+driveCIRun+`"`)
 	uploadDocument(t, w.rig.handler, owner, "verification.md", verification)
-	w.seedCICopy(t, delivery.CIHeadOf(driveRepo, headCommit))
+	w.seedCICopy(t, delivery.CIHeadOf(driveRepo, driveCIHead))
 	for _, result := range []struct{ check, commit string }{
 		{"k1", headCommit}, {"k4", baseMergeCommit}, {"k4", integrationCommit}, {"k5", mergeCommit},
 	} {
@@ -526,6 +528,8 @@ func (w *driveWorld) seed(t *testing.T) {
 			t.Fatalf("record %s at %s: status=%d body=%s", result.check, result.commit, recorded.Code, recorded.Body.String())
 		}
 	}
+	writeHead(t, w.raw, driveRepo, 48, driveCIHead, "open", issue.Key)
+	writeHead(t, w.raw, driveRepo, 49, driveCIAbsentHead, "open", issue.Key)
 	w.github.answersPulls(func(repo, sha string) string {
 		if sha != headCommit {
 			return `[]`

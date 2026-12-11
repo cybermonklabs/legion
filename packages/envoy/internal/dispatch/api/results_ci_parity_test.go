@@ -207,12 +207,14 @@ func TestACopiedHeadUsesItsCanonicalRepository(t *testing.T) {
 	}
 }
 
-// TestBothResultsRoutesCompare: GET /api/v1/issues/{key}/results and GET
-// /api/v2/issues/{key}/checks each compare the CI answer they serve with the copy, and each records
-// the difference: an issue read on each route alone records its own rows.
+// TestBothResultsRoutesCompare: writer-authorized reads on GET /api/v1/issues/{key}/results and
+// /api/v2/issues/{key}/checks each compare and record the difference. Both read-only token kinds
+// on each route answer as the writer while leaving the parity counter and copy unchanged.
 func TestBothResultsRoutesCompare(t *testing.T) {
 	t.Parallel()
-	rig := newCIParityRig(t)
+	rig := newCIParityRigWithReadTokens(t, func(*testServerOptions) {})
+	standingResultsClock(rig.served)
+	callers := rig.readOnlyCallers(t)
 	for index, route := range []string{"/api/v1/issues/%s/results", "/api/v2/issues/%s/checks"} {
 		target := fmt.Sprintf(route, "{key}")
 		t.Run(target, func(t *testing.T) {
@@ -221,9 +223,38 @@ func TestBothResultsRoutesCompare(t *testing.T) {
 			rig.open(t, issue, 300+index, sha)
 			rig.lists(sha, completedRun(int64(320+index), ciParityRunName, "success"))
 			rig.revise(t, ciParityRevision(sha, 1, ciCopiedRun(int64(320+index), "failure")))
+			rig.served.ciParity.off = true
+			today, noComparison := rig.readAt(t, fmt.Sprintf(route, issue))
+			if today.Code != http.StatusOK || len(noComparison) != 0 {
+				t.Fatalf("the comparison-off writer answered %d %s and counted %v, want 200 and no comparison",
+					today.Code, today.Body.String(), noComparison)
+			}
+			rig.served.ciParity.off = false
+			before := rig.copyRows(t)
+			for _, caller := range callers {
+				t.Run(caller.who, func(t *testing.T) {
+					readOnly, counted := rig.readRequest(t, caller.request(t, fmt.Sprintf(route, issue)))
+					if readOnly.Code != http.StatusOK || readOnly.Body.String() != today.Body.String() {
+						t.Errorf("the read-only read answered %d %s, want the writer's 200 %s",
+							readOnly.Code, readOnly.Body.String(), today.Body.String())
+					}
+					if len(counted) != 0 {
+						t.Errorf("the read-only read counted %v, want no outcome", counted)
+					}
+					if rows := rig.mismatches(t, issue); len(rows) != 0 {
+						t.Errorf("the read-only read recorded %+v, want no mismatch", rows)
+					}
+					if after := rig.copyRows(t); after != before {
+						t.Errorf("the read-only read changed CI-copy tables:\nbefore %v\nafter %v", before, after)
+					}
+				})
+			}
 			response, counted := rig.readAt(t, fmt.Sprintf(route, issue))
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET %s answered %d %s", fmt.Sprintf(route, issue), response.Code, response.Body.String())
+			}
+			if response.Body.String() != today.Body.String() {
+				t.Errorf("the comparing writer answered %s, want its comparison-off body %s", response.Body.String(), today.Body.String())
 			}
 			if len(counted) != 1 || counted["mismatch"] != 1 {
 				t.Fatalf("GET %s counted %v, want one mismatch", target, counted)

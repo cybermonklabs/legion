@@ -92,18 +92,17 @@ const silentProbes = 3
 // waitUntilDone and closePool run (shutdownProbes); a test process's pause is shorter.
 const drainPollInterval = 250 * time.Millisecond
 
-// silenceBounds time the health probes by which waitUntilIdle, waitUntilDone and closePool learn
-// that the database has stopped answering (silence): probeTimeout bounds each probe, pause is the wait
-// between two, and clock is what both run on, with the store's own bound on each probe beneath
-// them (store.Pool.HealthyOn arms it on the same clock). shutdownProbes builds it, every field
-// named, for every process: a deployment's is store.HealthProbeTimeout and drainPollInterval on
-// the wall clock, and a test process's (bootConfig.ShutdownProbe) a shorter probe and pause on the
-// wall clock, since a test whose database stops answering waits silentProbes probes out before the
-// process exits. A probeTimeout can only shorten a probe: HealthyOn derives the store's deadline
-// from the context it is handed, so a probe under a shorter context ends sooner, and none waits
-// past the store's own bound. One test sets another clock: closePool's row hands closePool
-// production's probe and pause on a clocktest.Fake and moves the fake through them
-// (TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering).
+// silenceBounds sets the health-probe timeout, pause and clock for waitUntilIdle, waitUntilDone
+// and closePool as they detect a database that has stopped answering. probeTimeout bounds each
+// probe, and pause is the wait between probes. clock times the probes and the pauses.
+// store.Pool.HealthyOn arms the store's own probe bound on the same clock. shutdownProbes names
+// every field for each process: deployments use store.HealthProbeTimeout and drainPollInterval
+// on the wall clock. A test process uses a shorter probe and pause (bootConfig.ShutdownProbe)
+// on the wall clock, so a test whose database stops answering waits out silentProbes before exit.
+// probeTimeout can only shorten a probe: HealthyOn derives the store's deadline from its context,
+// so a shorter context ends the probe sooner, and none waits past the store's bound.
+// One test hands closePool production's probe and pause on a clocktest.Fake and moves the fake
+// through them (TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering).
 type silenceBounds struct {
 	clock               clock.Clock
 	probeTimeout, pause time.Duration
@@ -130,11 +129,13 @@ func shutdownProbes(probe time.Duration) silenceBounds {
 // included.
 var processStarted = time.Now()
 
-// afterDrainHooks flushes parity counts and joins late detached work after HTTP has fully drained.
+// afterDrainHooks records complete parity counts after HTTP drains, or the unknown interval
+// when that drain is abandoned, and joins late detached work only on the drained path.
 // Its zero value has no work to do.
 type afterDrainHooks struct {
-	flushParity  func()
-	waitDetached func()
+	flushParity      func()
+	incompleteParity func(reason string)
+	waitDetached     func()
 }
 
 // serveUntilStopped serves on listener until ctx ends, then stops Dispatch (shutdown, with
@@ -230,10 +231,10 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 // back whatever they held open. Dispatch deregisters nothing then, since the delete would wait on
 // that database too, and its row's heartbeat stops with the process
 // instead. The HTTP drain's share (httpDrain), the document service's timeout and the wait for
-// the outbox run on c, the wall clock in production (serveUntilStopped), so a test moves a fake
-// clock through them (TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline); the health
-// probes and the pauses between them (waitUntilIdle, waitUntilDone, closePool) run on probes.clock, which every
-// caller of shutdown sets to the wall clock (shutdownProbes).
+// the outbox run on c, the wall clock in production (serveUntilStopped). A test moves a fake
+// clock through them (TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline).
+// In waitUntilIdle, waitUntilDone and closePool, probes.clock times the health probes and the
+// pauses between them. Every caller of shutdown uses the wall clock (shutdownProbes).
 func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), afterDrain afterDrainHooks, outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
 	drained := make(chan struct{})
 	go func() {
@@ -264,6 +265,8 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 		waitForOutbox(c, outboxStopped, exitDeadline)
 		deregister()
 		closePool(pool, probes)
+	} else if afterDrain.incompleteParity != nil {
+		afterDrain.incompleteParity("database stopped answering")
 	}
 }
 

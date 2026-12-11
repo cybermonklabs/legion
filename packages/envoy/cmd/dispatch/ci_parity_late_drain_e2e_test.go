@@ -17,27 +17,32 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	ciParityHourMessage   = "ci_parity_hour"
-	deregisteredMessage   = "dispatch: deregistered this server process"
-	httpDrainEndedMessage = "dispatch: settle documents with requests still in flight"
+	ciParityHourMessage       = "ci_parity_hour"
+	ciParityIncompleteMessage = "ci_parity_incomplete"
+	deregisteredMessage       = "dispatch: deregistered this server process"
+	httpDrainEndedMessage     = "dispatch: settle documents with requests still in flight"
 )
 
 var ciParityHourOutcomes = []string{"match", "mismatch", "copy_behind", "head_absent", "incomplete", "unresolved", "copy_unreadable", "github_unreadable"}
 
-// TestCIParityLogsAReadAfterTheInitialHTTPDrain: a results read still in flight when the HTTP
-// drain's wait ends is counted on the stop's one ci_parity_hour line. That line counts the first
-// read's match and the late read's once each and no other outcome, and comes after the late
-// read's access line and before the deregistration.
+// TestCIParityLogsAReadAfterTheInitialHTTPDrain preserves complete counts on a healthy stop
+// and marks the unfinished interval unknown when shutdown abandons its HTTP drain.
 func TestCIParityLogsAReadAfterTheInitialHTTPDrain(t *testing.T) {
-	// Not parallel: the held ask must be let go inside the late read's own bound on its reads of
-	// GitHub (internal/dispatch/api's ciReadDeadline, 10 s), which runs from the ask through the
-	// signal and quickHTTPDrain to the line of the drain's end, and the parallel tests' load could
-	// stretch those steps past it.
+	// Not parallel: the healthy held ask must finish inside the read's 10 s GitHub bound;
+	// the abandoned row measures the original no-NATS exit bound with quickShutdownSlack.
+	t.Run("healthy drain", testCIParityHealthyLateDrain)
+	t.Run("abandoned drain", testCIParityAbandonedLateDrain)
+}
+
+// One ordinary match and one held late match must produce one complete final hour line,
+// after the late read's access line and before deregistration.
+func testCIParityHealthyLateDrain(t *testing.T) {
 	head := revisionHead(42)
 	queued, running, completed := rebindRevisions(head)
 	fixture := ciParityHeadOf(t, completed)
@@ -115,6 +120,9 @@ func TestCIParityLogsAReadAfterTheInitialHTTPDrain(t *testing.T) {
 		t.Fatalf("the late read answered (%s, error %v) before the test let its held ask of GitHub's stand-in go", read.answer, read.err)
 	default:
 	}
+	if stop := readLateDrainLog(t, process.Output.String(), results); len(stop.hours) != 0 {
+		t.Fatalf("the held HTTP producer did not prevent an early %s line: %+v", ciParityHourMessage, stop.hours)
+	}
 	hold.release()
 	read := testwait.Receive(t, "the late read's answer once its ask of GitHub's stand-in was let go", late)
 	if read.err != nil {
@@ -126,6 +134,9 @@ func TestCIParityLogsAReadAfterTheInitialHTTPDrain(t *testing.T) {
 	process.WaitExit(t, "SIGTERM")
 
 	stop := readLateDrainLog(t, process.Output.String(), results)
+	if len(stop.incomplete) != 0 {
+		t.Errorf("a healthy drain logged %s: %+v", ciParityIncompleteMessage, stop.incomplete)
+	}
 	if len(stop.reads) != 2 {
 		t.Fatalf("the process logged %d access lines of GET %s, want two, the first read's and the late read's", len(stop.reads), results)
 	}
@@ -148,6 +159,154 @@ func TestCIParityLogsAReadAfterTheInitialHTTPDrain(t *testing.T) {
 	} else if stop.deregistered < hour.at {
 		t.Errorf("the process logged %q before its %s line, want the line first", deregisteredMessage, ciParityHourMessage)
 	}
+}
+
+func testCIParityAbandonedLateDrain(t *testing.T) {
+	database := storetest.Open(t)
+	relay := startDatabaseRelay(t, database.Pool.Config().ConnString())
+	head := revisionHead(43)
+	_, _, completed := rebindRevisions(head)
+	fixture := ciParityHeadOf(t, completed)
+	github := newCIParityGitHub([]*ciParityHead{fixture})
+	hold := holdCheckRuns(head)
+	_, pem := githubapptest.Key(t)
+	settings := maps.Clone(ciParityStill)
+	settings["DISPATCH_APP_CLIENT_ID"] = "Iv1.ciparityabandoneddrain"
+	settings["DISPATCH_APP_PEM_B64"] = pem
+	settings["DISPATCH_GITHUB_API_BASE"] = githubtest.Server(t, githubtest.Spec{Handle: hold.handler(github.handler(t))})
+	settings["DISPATCH_TEST_HTTP_DRAIN"] = quickHTTPDrain.String()
+	settings["DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT"] = quickFillRelease.String()
+	settings["DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT"] = quickShutdownProbe.String()
+	// Registered before the process cleanup, so even a failed row keeps GitHub held until
+	// that cleanup has stopped the process, and releases it before the fake server closes.
+	t.Cleanup(hold.release)
+	started := time.Now().Truncate(time.Millisecond)
+	// Empty NATSURL disables NATS, as in the original failed-database exit regression.
+	// There is no revisions reader or intake finalizer to acknowledge or join in this row.
+	process := startDispatchProcessWith(t, relay.url, dispatchOptions{Env: settings})
+	process.waitHealthy(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("Dispatch's output:\n%s", process.Output.String())
+		}
+	})
+	awaitStill(t, process)
+	now := time.Now().UTC().Truncate(time.Second)
+	issue := seedCIParity(t, process, database, []*ciParityHead{fixture}, -1, now, now)[0]
+	results := "/api/v1/issues/" + issue + "/results"
+	first := process.send(t, http.MethodGet, results, "", asUser(dispatchTestLogin))
+	if first.status != http.StatusOK {
+		t.Fatalf("the priming read: GET %s answered %s, want 200", results, first)
+	}
+	if counted := ciParityCounts(t, process); !maps.Equal(counted, map[string]int64{"head_absent": 1}) {
+		t.Fatalf("the priming read counted %v, want one head_absent comparison", counted)
+	}
+	testwait.Until(t, "the priming comparison's head_absent row committed in the real database", func() (withOutput[[]ciParityRow], bool) {
+		rows := ciParityRows(t, database)
+		committed := len(rows) == 1 && rows[0].issue == issue && rows[0].check == "c1" &&
+			rows[0].repo == strings.ToLower(head.Owner+"/"+head.Repo) && rows[0].head == head.SHA &&
+			rows[0].field == "head_absent"
+		return readWith(rows, process.Output), committed
+	})
+	process.awaitLog(t, "msg=ci_parity_mismatch", "issue="+issue, "field=head_absent")
+	primed := time.Now()
+	// Setup made documents. Close and settle them through the existing hook before freezing,
+	// so document shutdown has no unrelated settlement budget to spend.
+	process.call(t, http.MethodPost, "/api/v1/artifacts/_test/quiesce", "", http.StatusOK)
+
+	hold.arm()
+	late := make(chan lateRead, 1)
+	go func() {
+		answer, err := process.trySend(http.MethodGet, results, "", asUser(dispatchTestLogin))
+		late <- lateRead{answer: answer, err: err}
+	}()
+	testwait.Until(t, "the abandoned read's check-runs request held at fake GitHub", func() (withOutput[string], bool) {
+		select {
+		case <-hold.arrived:
+			return readWith("held", process.Output), true
+		default:
+		}
+		select {
+		case read := <-late:
+			t.Fatalf("the late read answered (%s, error %v) before reaching the held check-runs request", read.answer, read.err)
+		default:
+		}
+		return readWith("not asked yet", process.Output), false
+	})
+	relay.freeze()
+	signalled := process.Terminate(t)
+	process.WaitExit(t, "SIGTERM with GitHub held and the database unanswering")
+	exited := time.Since(signalled)
+	// This is exactly the original no-NATS failed-exit bound, with no extra allowance
+	// for the held producer or any future parity recorder.
+	probes := shutdownProbes(quickShutdownProbe)
+	bound := quickHTTPDrain + silentProbes*(probes.probeTimeout+probes.pause) + quickShutdownSlack
+	if exited > bound {
+		t.Errorf("Dispatch exited %v after SIGTERM with GitHub held and the database unanswering, want within %v", exited, bound)
+	}
+	hold.release()
+	testwait.Receive(t, "the abandoned HTTP client's end after process exit", late)
+
+	output := process.Output.String()
+	stop := readLateDrainLog(t, output, results)
+	if len(stop.hours) != 0 {
+		t.Errorf("the abandoned remainder logged %d %s lines, including any premature or flagged lower bound, want none: %+v",
+			len(stop.hours), ciParityHourMessage, stop.hours)
+	}
+	if len(stop.reads) != 1 {
+		t.Errorf("the abandoned interval logged %d results access lines, want only the committed priming read", len(stop.reads))
+	}
+	if stop.deregistered >= 0 {
+		t.Error("the abandoned HTTP drain deregistered through the frozen database")
+	}
+	drainAt, silenceAt := -1, -1
+	instance := ""
+	for at, line := range strings.Split(output, "\n") {
+		attributes := logAttributes(line)
+		switch attributes["msg"] {
+		case "dispatch: registered this server process":
+			instance = attributes["instance"]
+		case httpDrainEndedMessage:
+			drainAt = at
+		case "dispatch: exit with database connections still in use once the database stopped answering":
+			silenceAt = at
+			if attributes["level"] != "WARN" || attributes["failed_probes"] != strconv.Itoa(silentProbes) {
+				t.Errorf("the existing database-silence diagnostic changed: %s", line)
+			}
+		}
+	}
+	if drainAt < 0 || silenceAt <= drainAt {
+		t.Errorf("the abandoned stop lost its HTTP-drain/database-silence diagnostics or order: drain=%d silence=%d", drainAt, silenceAt)
+	}
+	if len(stop.incomplete) != 1 {
+		t.Fatalf("the abandoned interval logged %d %s notices, want exactly one WARN:\n%s", len(stop.incomplete), ciParityIncompleteMessage, output)
+	}
+	notice := stop.incomplete[0]
+	if notice.attributes["level"] != "WARN" {
+		t.Errorf("the incomplete notice is not WARN: %s", notice.line)
+	}
+	if instance == "" || notice.attributes["instance"] != instance {
+		t.Errorf("the incomplete notice does not reuse registered process %q: %s", instance, notice.line)
+	}
+	from, err := time.Parse(time.RFC3339Nano, notice.attributes["from"])
+	if err != nil || from.Before(started) || from.After(primed) {
+		t.Errorf("the incomplete notice has interval start %q, want between process start %s and committed priming %s: %s",
+			notice.attributes["from"], started.Format(time.RFC3339Nano), primed.Format(time.RFC3339Nano), notice.line)
+	}
+	if notice.attributes["reason"] != "database stopped answering" {
+		t.Errorf("the incomplete notice lost its existing shutdown reason: %s", notice.line)
+	}
+	if notice.at <= silenceAt {
+		t.Errorf("the incomplete notice came before the database-silence exit decision: %s", notice.line)
+	}
+	for _, outcome := range ciParityHourOutcomes {
+		if _, present := notice.attributes[outcome]; present {
+			t.Errorf("the incomplete notice holds hourly outcome count %s: %s", outcome, notice.line)
+		}
+	}
+	t.Logf("SIGTERM at %s; exited %v after it, original no-NATS bound %v; primed head_absent=1 committed before freeze.\n"+
+		"Abandoned interval UNKNOWN for counts AND mismatch rows/lines through exit, despite its earlier committed mismatch.\n"+
+		"Captured producer output:\n%s", signalled.Format(time.RFC3339Nano), exited, bound, output)
 }
 
 func ciParityHeadOf(t *testing.T, rev cievidence.Revision) *ciParityHead {
@@ -209,6 +368,7 @@ type lateRead struct {
 
 type lateDrainLog struct {
 	hours        []ciParityHourEntry
+	incomplete   []ciParityIncompleteEntry
 	reads        []int
 	deregistered int
 }
@@ -217,6 +377,12 @@ type ciParityHourEntry struct {
 	at     int
 	counts map[string]int64
 	line   string
+}
+
+type ciParityIncompleteEntry struct {
+	at         int
+	attributes map[string]string
+	line       string
 }
 
 // readLateDrainLog places each line by its index in output: the process's standard output and
@@ -230,6 +396,8 @@ func readLateDrainLog(t *testing.T, output, results string) lateDrainLog {
 		switch attributes["msg"] {
 		case ciParityHourMessage:
 			read.hours = append(read.hours, ciParityHourEntry{at: at, counts: ciParityHourCounts(t, line, attributes), line: line})
+		case ciParityIncompleteMessage:
+			read.incomplete = append(read.incomplete, ciParityIncompleteEntry{at: at, attributes: attributes, line: line})
 		case accesslog.Message:
 			if attributes["method"] == http.MethodGet && attributes["path"] == results {
 				read.reads = append(read.reads, at)

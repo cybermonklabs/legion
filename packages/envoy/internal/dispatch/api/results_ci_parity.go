@@ -130,10 +130,10 @@ func ciRunOfCopy(check delivery.CopiedCheck) ciRun {
 
 // ciParity is one results read's comparison: the copy it read, the outcomes it counted, and the rows
 // of ci_parity_mismatches and the heads to enroll it hands to the record (recordCIParity). A nil
-// one, a read's with the comparison left out (ciParityState.off), compares and counts nothing. The
-// read serves GitHub's answer whatever the copy holds: the copy's answer is compared and never
-// served, and a copy that cannot be read is an outcome of the comparison, never an error of the
-// read.
+// one, a read-only read's or a read's with the comparison left out (ciParityState.off), compares
+// and counts nothing. The read serves GitHub's answer whatever the copy holds: the copy's answer
+// is compared and never served, and a copy that cannot be read is an outcome of the comparison,
+// never an error of the read.
 type ciParity struct {
 	issueKey string
 	renames  refs.Renames
@@ -249,11 +249,13 @@ func ciParityRunValue(run *ciRun) string {
 	return fmt.Sprintf("%d %s %s", run.id, run.status, run.conclusion)
 }
 
-// ciParityMismatchLine is the message of the line each difference new or changed logs, and
-// ciParityHourLine that of the line of each hour's counts.
+// ciParityMismatchLine is the message of the line each difference new or changed logs,
+// ciParityHourLine that of the line of each hour's counts, and ciParityIncompleteLine that of the
+// notice a shutdown that abandoned its HTTP drain leaves in place of the hour's last line.
 const (
-	ciParityMismatchLine = "ci_parity_mismatch"
-	ciParityHourLine     = "ci_parity_hour"
+	ciParityMismatchLine   = "ci_parity_mismatch"
+	ciParityHourLine       = "ci_parity_hour"
+	ciParityIncompleteLine = "ci_parity_incomplete"
 )
 
 // recordCIParity counts parity's outcomes, and hands its rows and its heads to enroll to one record
@@ -375,5 +377,15 @@ func (c *ciParityState) flush() {
 	c.stopHours()
 	if c.hour != nil {
 		c.hour.LogTheRest()
+	}
+}
+
+// incomplete logs a notice when shutdown abandons its HTTP drain. Counts from the remainder
+// may go unreported, and mismatch evidence can be missing even if late recorders log before
+// process exit. The remainder must not be interpreted as zero or complete evidence. The
+// background wait has already joined the hour loop, and this notice waits for no future work.
+func (c *ciParityState) incomplete(instance, reason string) {
+	if c.hour != nil {
+		c.log().Warn(ciParityIncompleteLine, "instance", instance, "from", c.hour.IntervalStart(), "reason", reason)
 	}
 }

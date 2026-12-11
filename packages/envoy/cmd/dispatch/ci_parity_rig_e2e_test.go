@@ -26,22 +26,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ciParityStill is the settings both servers run with so that no loop of either moves a pull
-// request head's row, whose times each answer names as the moment its head was learned at
-// (compared_with's learned_at), between the seed and the last read: the delivery reconcile's pull
-// request head pass and the CI reconcile each write the rows they read, and each process would
-// otherwise run them at a moment of its own. The delivery reconcile runs its first pass as the
-// process starts, which the test waits for before it seeds (awaitStill); its next tick comes at a
-// random moment of the day after, and one inside the lease period of the first pass, most of a
-// day, runs nothing. The CI reconcile's first tick comes a day after the start.
+// ciParityStill configures both servers to run a delivery reconcile pass at startup and sets
+// the delivery and CI reconcile intervals to 24 hours. Tests call awaitStill before seeding to
+// observe the startup delivery pass. These settings do not rule out later delivery passes.
 var ciParityStill = map[string]string{
 	"DISPATCH_TEST_RECONCILE_AT_START":          "1",
 	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": (24 * time.Hour).String(),
 	"DISPATCH_TEST_CI_RECONCILE_INTERVAL":       (24 * time.Hour).String(),
 }
 
-// awaitStill waits until process's delivery reconcile has run the first pass ciParityStill runs as
-// the process starts, after which neither reconcile moves a head the test seeds.
+// awaitStill waits for process to log a completed startup delivery reconcile pass before the
+// test seeds. It does not wait for all background work to finish.
 func awaitStill(t *testing.T, process *dispatchProcess) {
 	t.Helper()
 	process.awaitLog(t, `msg="dispatch duty: leased pass ran"`, "lease=delivery-reconcile")
@@ -60,7 +55,8 @@ type ciParityHead struct {
 	revisions []ciParityRecorded
 	runs      []githubCheckRun
 	statuses  []githubStatus
-	// rawStatuses is the statuses file whole, which the fake serves as GitHub answered it.
+	// rawStatuses holds the statuses fixture's exact bytes, including synthetic data noted in
+	// capture.txt.
 	rawStatuses []byte
 	// names is each name of a run GitHub lists at the head, sorted: names[n] is the ci_check of
 	// the check c<n+1> of the head's issue (ciParityVerification).
@@ -175,7 +171,8 @@ func (g *ciParityGitHub) checkRuns(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
-// listStatuses answers a head's statuses, the fixture's file as GitHub answered it.
+// listStatuses serves the head's statuses fixture bytes unchanged; capture.txt records their
+// provenance.
 func (g *ciParityGitHub) listStatuses(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	statuses, held := g.statuses[r.PathValue("sha")]
@@ -293,7 +290,7 @@ func ciParityResults(t *testing.T, process *dispatchProcess, issue string) any {
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("dispatch results --issue %s --json: %v\n%s%s", issue, err, stdout.String(), stderr.String())
 	}
-	decoder := json.NewDecoder(&stdout)
+	decoder := json.NewDecoder(bytes.NewReader(stdout.Bytes()))
 	decoder.UseNumber()
 	var answer any
 	if err := decoder.Decode(&answer); err != nil {

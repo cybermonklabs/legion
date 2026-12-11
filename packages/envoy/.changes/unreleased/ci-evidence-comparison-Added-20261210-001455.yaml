@@ -1,19 +1,33 @@
 kind: Added
 body: |-
-  Dispatch's results routes compare their CI-derived answers with a Postgres copy of intake's
-  CI evidence without changing the answers they serve from GitHub. The comparison records
-  differences and missing heads asynchronously, counts each outcome on
-  envoy_dispatch_ci_parity_total, and logs new or changed differences and hourly counts for
-  the parity run. New tables hold copied heads, check runs, commit statuses and differences.
+  Dispatch's results routes compare writer-authorized reads' CI-derived answers with a
+  Postgres copy of intake's CI evidence without changing the answers they serve from GitHub.
+  The comparison records differences and missing heads asynchronously, counts each outcome
+  on envoy_dispatch_ci_parity_total, and logs new or changed differences and hourly counts
+  for the parity run. Read-only reads on both routes, with broker-issued or personal tokens,
+  still answer from GitHub but read no CI-copy table and make no comparison, parity count,
+  mismatch record, mismatch log or enrollment. They store no request-local answers.
+  New tables hold copied heads, check runs, commit statuses and differences.
+  After HTTP producers finish, ordinary shutdown logs the complete remaining parity counts once.
+  It then joins late detached work before shutdown closes the pool.
+  If the database stops answering and shutdown abandons the HTTP drain, it emits exactly one separate ci_parity_incomplete WARN.
+  The notice carries instance, from (the interval start) and reason, with no outcome counts.
+  No final, partial or lower-bound ci_parity_hour is emitted for that unfinished remainder.
+  Counts may go unreported and mismatch rows or lines may be missing through process exit, even if some late mismatch lines exist.
+  Treat a noticed interval or missing expected final evidence as unknown, never as a healthy zero or a complete parity proof.
+  Database-silence exit timing is unchanged, with no new wait for unfinished HTTP producers or recorders.
+  Normal zero remainders may remain silent; SIGKILL promises no final log.
+  The notice identifies incomplete evidence, not measured production loss.
   Dispatch fills the copy from intake's CI evidence revisions through the durable
   dispatch-ci-revisions, which it binds and never creates, writing each revision in intake's
-  source order and acknowledging it after the commit. A head that a results read finds missing
-  is asked of intake with a read request in envoy_ci_state, the head due longest first, at most
-  10 a pass and once an hour, and never while its installation's newest GitHub rate reading
-  since the counter's reset has used more than 80% of its REST core limit; and a head no results
-  read can select is deleted 7 days after its newest revision. Dispatch's NATS grant binds,
-  pulls and acknowledges that durable and puts read requests, and creates, changes and deletes
-  no consumer on ENVOY_CI_REVISIONS. Three test-only settings, refused without
+  source order and acknowledging it after the commit. A head that a writer-authorized results
+  read finds missing is asked of intake with a read request in envoy_ci_state, the head due
+  longest first, at most 10 a pass and once an hour, and never while its installation's newest
+  GitHub rate reading since the counter's reset has used more than 80% of its REST core limit.
+  A head not selectable from stored pull request rows is deleted 7 days after its newest
+  revision. Dispatch's NATS grant binds, pulls and acknowledges that durable and puts read
+  requests. It creates, changes and deletes no consumer on ENVOY_CI_REVISIONS.
+  Three test-only settings, refused without
   DISPATCH_TEST_HOOKS=1, let an end-to-end test name the durable the reader binds
   (DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE), shorten its wait after a failed bind
   (DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER) and shorten the CI head backfill's period

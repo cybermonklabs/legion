@@ -738,6 +738,9 @@ func TestShutdownFlushesParityAfterHTTPDrainAndJoinsLateDetachedWork(t *testing.
 				}
 				close(flushed)
 			},
+			incompleteParity: func(string) {
+				t.Error("a healthy HTTP drain was marked incomplete")
+			},
 			waitDetached: func() {
 				select {
 				case <-flushed:
@@ -840,6 +843,9 @@ func TestShutdownFlushesParityAfterHTTPDrainAndJoinsLateDetachedWork(t *testing.
 		letDetachedFinish := sync.OnceFunc(func() { close(release) })
 		hooks := afterDrainHooks{
 			flushParity: func() { close(flushed) },
+			incompleteParity: func(string) {
+				t.Error("HTTP already drained; database failure during the late detached join is not an abandoned HTTP drain")
+			},
 			waitDetached: func() {
 				select {
 				case <-flushed:

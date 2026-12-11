@@ -16,8 +16,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -25,8 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// ciParityRepo is the repository every pull request of these tests is in, and ciParityProject the
-// project of every issue of a rig, which resolves to it.
+// ciParityRepo is the rig's default canonical repository, and ciParityProject is its issues'
+// project, which resolves to it. Rename tests may store pull requests under an old repository name.
 const (
 	ciParityRepo    = "acme/widgets"
 	ciParityProject = "RPAR"
@@ -51,8 +53,8 @@ var ciParityCompletedAt, _ = time.Parse(time.RFC3339, ciRunCompletedAt)
 // ciParityGitHub is GitHub to the parity tests: the App installed on every repository, which holds
 // every commit asked about; no commit names a pull request; a compare answers diverged; and a
 // commit's check runs are what runs lists for it in its repository (ciEachHeadGitHub), 422 where it
-// lists none, answered once the hold a test set, if any, lets their read go (holdRuns). It counts
-// every request it is sent.
+// lists none. A hold (holdRuns) waits for release or request cancellation before answering.
+// It counts every request it is sent.
 type ciParityGitHub struct {
 	runs  *ciEachHeadGitHub
 	asked atomic.Int64
@@ -91,8 +93,8 @@ func (g *ciParityGitHub) handler() http.HandlerFunc {
 	}
 }
 
-// checkRuns answers a read of check runs as runs lists them, once the hold a test set (holdRuns), if
-// any, has let the read go.
+// checkRuns answers a read of check runs as runs lists them, after any hold (holdRuns) is released
+// or the request's context is cancelled.
 func (g *ciParityGitHub) checkRuns(w http.ResponseWriter, r *http.Request) {
 	if held := g.held.Load(); held != nil {
 		held.wait(r)
@@ -100,8 +102,9 @@ func (g *ciParityGitHub) checkRuns(w http.ResponseWriter, r *http.Request) {
 	g.runs.serve(w, r)
 }
 
-// holdRuns holds each read of check runs from now on until the hold it answers is let go
-// (ciHeldRead.letGo), or until t ends, and then answers the read as runs lists.
+// holdRuns holds each subsequent check-run read until its request's context is cancelled or
+// the returned hold is released (ciHeldRead.letGo), including at t's cleanup. checkRuns then
+// serves the read as runs lists.
 func (g *ciParityGitHub) holdRuns(t *testing.T) *ciHeldRead {
 	t.Helper()
 	held := newCIHeldRead(t)
@@ -119,6 +122,7 @@ type ciParityRig struct {
 	github   *ciParityGitHub
 	registry *metrics.Registry
 	logs     *logtest.Recorder
+	broker   *ciphertokentest.StubBroker
 }
 
 func newCIParityRig(t *testing.T) ciParityRig {
@@ -143,6 +147,54 @@ func newCIParityRigWith(t *testing.T, configure func(*testServerOptions)) ciPari
 	served.ciParity.logs = slog.New(logs)
 	issueInRepository(t, handler, ciParityProject, ciParityRepo, "The parity rig's project")
 	return ciParityRig{handler: handler, database: database, served: served, github: github, registry: registry, logs: logs}
+}
+
+// newCIParityRigWithReadTokens configures the existing rig's authentication through its options,
+// so tests that need only writer reads do not start a broker.
+func newCIParityRigWithReadTokens(t *testing.T, configure func(*testServerOptions)) ciParityRig {
+	t.Helper()
+	broker := ciphertokentest.NewStubBroker(t)
+	rig := newCIParityRigWith(t, func(options *testServerOptions) {
+		configure(options)
+		options.brokerTokens = stubBrokerTokens(t, broker)
+	})
+	rig.broker = broker
+	return rig
+}
+
+// readOnlyCallers gives the rig both read-only token kinds, verified by the real authentication
+// path: the broker's narrowed machine-login answer and a personal token minted holding read.
+// Its last use is staged past the run, so repeated statement counts have identical identity work.
+// Each request carries drivenRequest's counted-read marker and no Dispatch-Trees header, so it asks
+// for the view readAt asks for and its answer compares with the writer's byte for byte.
+func (r ciParityRig) readOnlyCallers(t *testing.T) []driveSend {
+	t.Helper()
+	caller := newBrokerCaller(t)
+	const token = "the-parity-read-only-token"
+	answer := ciphertokentest.NarrowedAnswers(t, caller.jkt, parityTestSession, time.Now().Add(pastTheRun).Unix())["machine-login"]
+	seedPeople(t, r.database, answer.Person)
+	r.broker.Says(token, answer)
+	personal := mintPersonalToken(t, r.handler, "alice", "the parity reader", []string{model.ScopeRead, model.ScopePerson})
+	if _, err := r.database.Pool.Exec(context.Background(),
+		`update agent_read_tokens set last_used_at = now() + make_interval(secs => $2) where id = $1`,
+		personal.ID, runLeft(t).Seconds()); err != nil {
+		t.Fatalf("stage the personal read token's last use past the run: %v", err)
+	}
+	return []driveSend{
+		{who: "the broker token narrowed to read", request: func(t *testing.T, target string) *http.Request {
+			return countedReadRequest(caller.presenting(t, http.MethodGet, target, token, nil))
+		}},
+		{who: "the personal token holding read", personal: true, request: func(t *testing.T, target string) *http.Request {
+			return countedReadRequest(brokerRequest(t, http.MethodGet, target, nil, "Bearer "+personal.Token, ""))
+		}},
+	}
+}
+
+// countedReadRequest marks request as the test's own read (countedRead), as drivenRequest does,
+// and asks for no tree: the drive's rows show every text's tree, and these rows compare their
+// answer with the one readAt reads, which asks for none.
+func countedReadRequest(request *http.Request) *http.Request {
+	return request.WithContext(context.WithValue(request.Context(), countedRead{}, true))
 }
 
 // issue is a new issue of the rig's project whose Verification document holds c1, a check CI proves
@@ -266,8 +318,15 @@ func (r ciParityRig) settle(t *testing.T) {
 // response and what the read added to the counter, by outcome.
 func (r ciParityRig) readAt(t *testing.T, target string) (*httptest.ResponseRecorder, map[string]int64) {
 	t.Helper()
+	return r.readRequest(t, newDispatchRequest(t, http.MethodGet, target, nil, "alice"))
+}
+
+// readRequest serves request and joins all detached work before reading its comparison counts.
+func (r ciParityRig) readRequest(t *testing.T, request *http.Request) (*httptest.ResponseRecorder, map[string]int64) {
+	t.Helper()
 	before := r.outcomes(t)
-	response := dispatchRequest(t, r.handler, http.MethodGet, target, nil, "alice")
+	response := httptest.NewRecorder()
+	r.handler.ServeHTTP(response, request)
 	r.settle(t)
 	counted := map[string]int64{}
 	for outcome, count := range r.outcomes(t) {
@@ -326,6 +385,22 @@ func (r ciParityRig) mismatches(t *testing.T, issue string) []ciParityMismatch {
 		t.Fatalf("read the mismatches of %s: %v", issue, err)
 	}
 	return read
+}
+
+// copyRows snapshots every column of all four CI-copy tables, in primary-key order.
+func (r ciParityRig) copyRows(t *testing.T) [4]string {
+	t.Helper()
+	var tables [4]string
+	if err := r.database.Pool.QueryRow(context.Background(), `
+		select
+			(select coalesce(jsonb_agg(to_jsonb(h) order by repo, head_sha), '[]'::jsonb)::text from ci_heads h),
+			(select coalesce(jsonb_agg(to_jsonb(c) order by repo, head_sha, app_id, check_run_id), '[]'::jsonb)::text from ci_head_checks c),
+			(select coalesce(jsonb_agg(to_jsonb(s) order by repo, head_sha, context), '[]'::jsonb)::text from ci_head_statuses s),
+			(select coalesce(jsonb_agg(to_jsonb(m) order by issue_key, check_block_id, repo, head_sha, field), '[]'::jsonb)::text from ci_parity_mismatches m)
+	`).Scan(&tables[0], &tables[1], &tables[2], &tables[3]); err != nil {
+		t.Fatalf("snapshot the four CI-copy tables: %v", err)
+	}
+	return tables
 }
 
 // ciParityFields is the values of each field rows name, the copy's then GitHub's.

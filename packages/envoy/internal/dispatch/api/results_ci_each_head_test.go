@@ -257,10 +257,10 @@ func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
 	})
 }
 
-// ciHeldRead is a read of check runs a fixture holds until its caller gives up: entered closes
-// when the read reaches GitHub, and cancelled when the read's context ends. A read still held when
-// the test that held it ends is let go then, so the fixture's server can close; a test lets it go
-// sooner with letGo.
+// ciHeldRead holds check-run reads until cancellation or release. entered closes when a read
+// enters wait; cancelled closes only if cancellation wins that read's wait. If letGo wins,
+// later cancellation need not close cancelled. The test releases the hold at cleanup, or sooner
+// with letGo, so the fixture's server can close.
 type ciHeldRead struct {
 	entered, cancelled, release chan struct{}
 	enter, cancel, let          sync.Once
@@ -273,8 +273,8 @@ func newCIHeldRead(t *testing.T) *ciHeldRead {
 	return held
 }
 
-// wait is the held read r: it says it reached GitHub, then waits for r's context to end and says
-// so, or for the read to be let go (letGo), which its test's end does.
+// wait closes entered on entry, then waits for r's cancellation or release through letGo.
+// It closes cancelled only when cancellation wins the wait.
 func (h *ciHeldRead) wait(r *http.Request) {
 	h.enter.Do(func() { close(h.entered) })
 	select {

@@ -37,6 +37,9 @@ type rowDrive struct {
 	// alsoStatement holds an additional statement whose presence must be proved in the same
 	// window: a read, or one of the writes a read may make (readMayWrite).
 	alsoStatement *regexp.Regexp
+	// noStatement forbids every statement mentioning a table the read-only route must not touch,
+	// including SELECT and work detached from the response.
+	noStatement *regexp.Regexp
 	// fromMemory says why a read's handler runs no statement of its own, where it names none.
 	fromMemory string
 	// status is the status the row answers both credentials of each pair on the seeded store,
@@ -190,11 +193,11 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/issues/{key}/subscribers": {target: "/api/v1/issues/$issue/subscribers",
 		fromMemory: "it lists the listener's interests and sessions, and reads no row"},
 	"GET /api/v1/issues/{key}/artifacts": {target: "/api/v1/issues/$issue/artifacts", statement: statementOf(`\bfrom\s+artifacts\s+where\s+issue_key\s*=\s*\$1\s+and\s+not\s+exists\s*\(\s*select\s+1\s+from\s+artifact_retirements\b`)},
-	// The after_merge and default_branch checks' read of whether a commit is on their branch, and
-	// the record of check k6's CI answer differing from the copy's (recordCIParity), which the
-	// /api/v2 row takes with the rest of this drive.
+	// The after_merge and default_branch checks' read of whether a commit is on their branch.
+	// Both results routes also derive k6 at a differing copied head and an absent head, without
+	// sending any statement to a CI-copy table; the v2 row inherits this drive.
 	"GET /api/v1/issues/{key}/results": {target: "/api/v1/issues/$issue/results", statement: statementOf(`\bfrom\s+branch_commits\s+where\s+repo\b`),
-		alsoStatement: statementOf(`\binsert\s+into\s+ci_parity_mismatches\b`),
+		noStatement: statementOf(`\b(ci_heads|ci_head_checks|ci_head_statuses|ci_parity_mismatches)\b`),
 		volatile: []volatileMember{
 			{"checks.*.compared_with.*.learned_at.at", "the moment the read learned a pull request's head from GitHub, its own clock: the read-only read stores nothing and keeps nothing after its request, so its writer's read asks GitHub again"},
 			{"checks.*.results.*.commit_stands.basis.learned_at.at", "the same moment, on the basis each result stands at"},
@@ -816,6 +819,10 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 		if drive.alsoStatement != nil && !holdsStatement(statements, drive.alsoStatement) {
 			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's additional read:\n%s",
 				what, drive.alsoStatement, len(statements), statementList(statements))
+		}
+		if drive.noStatement != nil && holdsStatement(statements, drive.noStatement) {
+			t.Errorf("%s: the read-only window holds a forbidden statement matching %s:\n%s",
+				what, drive.noStatement, statementList(statements))
 		}
 		oracle := writer.request(t, target)
 		oracle = oracle.WithContext(context.WithValue(oracle.Context(), writingOracle{}, true))

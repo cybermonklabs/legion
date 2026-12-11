@@ -444,7 +444,7 @@ The broker also narrows any trade that asks for `read`, but a result entry's, wh
 A `read-person` token that names its person holds the `person` scope alone, never `approve` or `p0`, and every other read-only broker token holds no OAuth scope.
 A personal token minted with `read` is read-only too (`/api/v1/me/agent-tokens`, below).
 Dispatch serves a read-only token on the reads of its read class and on no other route.
-Every GET route's declaration states one read class (`routeDecl.Read`, `internal/dispatch/api/read_classes.go` for what a class is): a read, which writes only the closed list of proof records, caches, search records and CI comparison records that `readWritesNothing` permits, or a GET that writes.
+Every GET route's declaration states one read class (`routeDecl.Read`, `internal/dispatch/api/read_classes.go` for what a class is): a read, which writes only the closed list of proof records, caches and search records that `readWritesNothing` permits, or a GET that writes.
 `register` refuses to mount a table with a GET row that has no class.
 Every other route of the table, and `GET /ws/live`, answers a read-only token `403 READ_ONLY_TOKEN` (`contracts.DispatchReadOnlyToken`, generated from `packages/contracts`) with no `WWW-Authenticate` challenge (`refuseLimitedToken`).
 A read-only token that carries a cut reads at that cut (Reads at a past time, below).
@@ -455,16 +455,30 @@ Both refusals come before the route's scopes, the sign-in check, the `Idempotenc
 It stores none of the answers its request learns about those heads: it reads the writer's claims and settles of a commit's pull requests, the unseen holds and the default-branch cache without writing any of them, and each of its reads of the stored heads runs the writer's own statement over the stored rows with that request's own answers laid on.
 What it changes in the process is what a writer's read changes there the same way: the GitHub client's installation and token caches fill (`githubapp.Client.RepositoryToken`), a lapsed unseen hold is deleted when it is read (`delivery.Branches.unseenHeld`), and a rate limit GitHub answers is recorded in `github_rate_limits` for every process (`githubapp.Client.request`).
 
-Both results routes, `GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks`, compare each CI-derived answer with Dispatch's copy of intake's CI evidence (`results_ci_parity.go`).
-They read the copy for the selected heads and check names in one database statement beside their GitHub reads, under the same deadline, and use the same run selection and answer derivation for both.
+On both results routes, `GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks`, only writer-authorized reads compare their CI-derived answers with Dispatch's copy of intake's CI evidence (`results_ci_parity.go`).
+Those reads read the copy for the selected heads and check names in one database statement beside their GitHub reads, under the same deadline, and use the same run selection and answer derivation for both.
 They still serve GitHub's answer; a failed read of the copy changes no answer and fails no request.
 Each comparison counts one outcome on `envoy_dispatch_ci_parity_total{outcome}`: `match`, `mismatch`, `copy_behind`, `head_absent`, `incomplete`, `unresolved`, `copy_unreadable` or `github_unreadable`.
 The compared fields are the CI answer's state, case and result id, the derived result's verdict, observed text, App slug and completion time, and the run's URL.
 A comparison that finds a difference records both values in `ci_parity_mismatches`, and a head with no copied revision is enrolled in `ci_heads`.
-Those writes run together in a detached transaction bounded at 5 seconds (`githubapp.LimitRecordTimeout`); the request does not wait for them, and a read-only credential makes the same comparison and records the same differences.
+Those writes run together in a detached transaction bounded at 5 seconds (`githubapp.LimitRecordTimeout`); the request does not wait for them.
+On either route, a broker-issued or personal read-only token still derives and serves today's GitHub answer, with the same GitHub calls as its writer, but sends no statement to `ci_heads`, `ci_head_checks`, `ci_head_statuses` or `ci_parity_mismatches`.
+It compares nothing, counts no parity outcome, logs no mismatch, enrolls no head and stores none of its request-local answers.
 Each new or changed difference logs an INFO line `ci_parity_mismatch` with its issue, check, repository, head, field and both values, each logged value cut to 2,000 runes.
 Each process logs the counts by outcome in `ci_parity_hour` at the end of each hour.
 At shutdown, once HTTP has fully drained, it logs the part of the hour since its last line, and only where that part counted an outcome.
+The hour loop stops and joins earlier without flushing its remainder; the final line follows actual HTTP producer completion and counts late comparisons exactly once.
+The existing late detached-work join finishes before shutdown closes the pool.
+Counting happens before detached recording, so the final count flush does not wait behind a recorder merely to see its count.
+If shutdown abandons the HTTP drain because the database stops answering, it emits exactly one separate `ci_parity_incomplete` WARN instead of a final hour line.
+That notice reuses the registered process's `instance`, the hour's interval start `from`, and the shutdown `reason`, with no hourly outcome-count fields.
+It marks unknown evidence through process exit: counts and mismatch rows or `ci_parity_mismatch` lines from the tail can be missing, even if some mismatch lines exist.
+No final, partial or lower-bound `ci_parity_hour` is emitted for that unfinished remainder.
+Readers must treat a noticed interval or missing expected final hour evidence as unknown, not a healthy zero or a complete parity proof.
+Database-silence exit timing and unrelated shutdown diagnostics are unchanged.
+Shutdown adds no wait for unfinished HTTP producers or recorders.
+The notice identifies incomplete evidence, not measured production loss.
+Normal zero remainders may remain silent, and SIGKILL promises no final log.
 Failure to record a comparison logs a warning without changing the served answer.
 A read at a cut derives no CI answer, makes no comparison and writes neither table here.
 
@@ -5027,7 +5041,7 @@ On an empty table it drops the table and deletes the version row, in one transac
 Migration `20261209213309_ci_head_checks` creates four tables for Dispatch's copy of intake's CI evidence and the comparison record:
 
 - `ci_heads`, keyed by lower-cased canonical repository and head SHA, records the newest revision, its settled and complete flags, its time, and the enrollment and last-ask times.
-  A null revision distinguishes a head enrolled by a results read from a head whose evidence intake has supplied, including a head with no check runs.
+  A null revision distinguishes a head enrolled by a writer-authorized results read from a head whose evidence intake has supplied, including a head with no check runs.
 
 - `ci_head_checks`, keyed by repository, head SHA, App id and check-run id, stores each run's name, App slug, check-suite id, workflow event, status, conclusion, start and completion times, URL, output title and summary, unresolved flag, the record sequence and read point the contract's order reads (`seq`, `read_boundary`, `read_at`), and revision.
   The index on `(repo, head_sha, name)` serves a results read's lookup of its named runs.

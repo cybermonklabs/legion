@@ -148,10 +148,11 @@ type ciRun struct {
 // of its own for the check, the run would derive the check none (jobAtHead, ciCaseJobRecorded);
 // no row this build reads is such a result, so jobs is nil and every head reads jobAtHeadNone. A
 // head whose read did not end within the one ciReadDeadline of the whole read is unread there
-// alone (readCIHeads). Beside those reads, under the same bound, it reads in one statement what
-// Dispatch's copy of intake's CI evidence holds of the same heads and names, compares the answer
-// derived from the copy with GitHub's at each head of each check (ciParity.compare), and hands
-// what differs and each head the copy lacks to a record it does not wait for (recordCIParity): it
+// alone (readCIHeads). For a writer-authorized read, beside those reads and under the same bound,
+// it reads in one statement what Dispatch's copy of intake's CI evidence holds of the same heads
+// and names, compares the answer derived from the copy with GitHub's at each head of each check
+// (ciParity.compare), and hands what differs and each head the copy lacks to a record it does not
+// wait for (recordCIParity). A read-only read takes none of those comparison steps. Every read
 // answers from GitHub, never from the copy, and a copy it cannot read is an outcome of the
 // comparison. An issue holding no check CI proves asks nothing of the database or of GitHub.
 // issueKey is the route's issue, whose Verification document holds the checks and whose pull
@@ -197,7 +198,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	var parity *ciParity
 	if len(heads) > 0 {
 		var copied *ciCopyRead
-		reads, copied = s.readCIHeads(ctx, heads, names)
+		reads, copied = s.readCIHeads(ctx, heads, names, !reader.readOnly && !s.ciParity.off)
 		if copied != nil {
 			parity = &ciParity{issueKey: issueKey, renames: s.deps.Renames, copied: *copied}
 		}
@@ -477,13 +478,13 @@ type ciHeadRead struct {
 // time, and at the same time what the copy of intake's CI evidence holds of the same heads and
 // names (readCICopy), all under one ciReadDeadline: a head whose read did not end by then answers
 // its error, as the copy's read does, and every other head keeps its own answer. Each answer is at
-// the index of its head. The copy's read is nil, and the copy goes unread, where the comparison is
-// left out (ciParityState.off).
-func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}) ([]ciHeadRead, *ciCopyRead) {
+// the index of its head. Where compare is false, including every read-only read, the copy goes
+// unread and its answer is nil.
+func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}, compare bool) ([]ciHeadRead, *ciCopyRead) {
 	ctx, cancel := ciReadBound(ctx, s.clock())
 	defer cancel()
 	var copied chan ciCopyRead
-	if !s.ciParity.off {
+	if compare {
 		copied = make(chan ciCopyRead, 1)
 		go func() { copied <- s.readCICopy(ctx, heads, names) }()
 	}

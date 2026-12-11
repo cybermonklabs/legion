@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -4507,6 +4508,119 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			}
 		}
 	})
+
+	for index, route := range []string{"/api/v1/issues/%s/results", "/api/v2/issues/%s/checks"} {
+		t.Run("CI copy on "+fmt.Sprintf(route, "{key}"), func(t *testing.T) {
+			t.Parallel()
+			hours := clocktest.New(time.Date(2026, time.December, 10, 12, 0, 0, 0, time.UTC))
+			rig := newCIParityRigWithReadTokens(t, func(options *testServerOptions) {
+				options.ciParityHourClock = hours
+			})
+			standingResultsClock(rig.served)
+			callers := rig.readOnlyCallers(t)
+			issue := rig.issue(t, "Read-only CI answers on "+route)
+			differing, absent := fmt.Sprintf("%040x", 0xaea000+index*2), fmt.Sprintf("%040x", 0xaea001+index*2)
+			rig.open(t, issue, 81, differing)
+			rig.open(t, issue, 82, absent)
+			rig.lists(differing, completedRun(211, ciParityRunName, "success"))
+			rig.lists(absent, completedRun(212, ciParityRunName, "success"))
+			rig.revise(t, ciParityRevision(differing, 1, ciCopiedRun(211, "failure")))
+			target := fmt.Sprintf(route, issue)
+			// Warm identity-independent GitHub caches with no comparison, before the read-only
+			// windows. Both open heads are stored already, so this writer learns no attribution.
+			rig.served.ciParity.off = true
+			today, counted := rig.readAt(t, target)
+			if today.Code != http.StatusOK || len(counted) != 0 {
+				t.Fatalf("the comparison-off writer answered %d %s and counted %v, want 200 and no comparison",
+					today.Code, today.Body.String(), counted)
+			}
+			rig.served.ciParity.off = false
+			rig.served.ciParity.stopHours()
+			before, stored := rig.copyRows(t), countStoredRows(t, rig.database)
+			var askedReadOnly []int64
+			for _, caller := range callers {
+				asked := rig.github.asked.Load()
+				readOnly, counted := rig.readRequest(t, caller.request(t, target))
+				askedReadOnly = append(askedReadOnly, rig.github.asked.Load()-asked)
+				if readOnly.Code != http.StatusOK || readOnly.Body.String() != today.Body.String() {
+					t.Errorf("%s answered %d %s, want the writer's 200 %s",
+						caller.who, readOnly.Code, readOnly.Body.String(), today.Body.String())
+				}
+				if len(counted) != 0 {
+					t.Errorf("%s counted %v, want no parity outcome", caller.who, counted)
+				}
+				if after := rig.copyRows(t); after != before {
+					t.Errorf("%s changed CI-copy tables:\nbefore %v\nafter %v", caller.who, before, after)
+				}
+				if after := countStoredRows(t, rig.database); after != stored {
+					t.Errorf("%s changed pull request heads, branch facts or events from %+v to %+v", caller.who, stored, after)
+				}
+				if lines := rig.lines(ciParityMismatchLine); len(lines) != 0 {
+					t.Errorf("%s logged %d mismatch lines, want none: %v", caller.who, len(lines), lines)
+				}
+				rig.served.ciParity.flush()
+				if lines := rig.lines(ciParityHourLine); len(lines) != 0 {
+					t.Errorf("%s added hourly parity counts: %v", caller.who, lines)
+				}
+			}
+
+			asked := rig.github.asked.Load()
+			writer, counted := rig.readAt(t, target)
+			askedWriter := rig.github.asked.Load() - asked
+			if writer.Code != http.StatusOK || writer.Body.String() != today.Body.String() {
+				t.Errorf("the writer answered %d %s, want its comparison-off 200 %s",
+					writer.Code, writer.Body.String(), today.Body.String())
+			}
+			for i, calls := range askedReadOnly {
+				if calls != askedWriter {
+					t.Errorf("%s made %d GitHub calls, want its writer's %d; no request-local answer may survive the read",
+						callers[i].who, calls, askedWriter)
+				}
+			}
+			if !maps.Equal(counted, map[string]int64{"mismatch": 1, "head_absent": 1}) {
+				t.Errorf("the writer counted %v, want one mismatch and one head_absent", counted)
+			}
+			want := map[string][2]string{
+				differing + "/ci.state": {"fail", "pass"}, differing + "/ci.case": {"failure", "success"},
+				differing + "/result.verdict":  {"fail", "pass"},
+				differing + "/result.observed": {ciParityObserved("failure", "", ciRunURL(211)), ciParityObserved("success", "", ciRunURL(211))},
+				absent + "/head_absent":        {"", "212 completed success"},
+			}
+			fields := map[string][2]string{}
+			for _, row := range rig.mismatches(t, issue) {
+				if row.block != "c1" || row.repo != ciParityRepo {
+					t.Errorf("the writer recorded a mismatch for another check or repository: %+v", row)
+				}
+				fields[row.head+"/"+row.field] = [2]string{row.copy, row.github}
+			}
+			if !maps.Equal(fields, want) {
+				t.Errorf("the writer recorded (copy, GitHub) %q, want %q", fields, want)
+			}
+			var enrolled, revised bool
+			if err := rig.database.Pool.QueryRow(context.Background(),
+				`select enrolled_at is not null, revision is not null from ci_heads where repo = $1 and head_sha = $2`,
+				ciParityRepo, absent).Scan(&enrolled, &revised); err != nil {
+				t.Fatalf("read the writer's absent-head enrollment: %v", err)
+			}
+			if !enrolled || revised {
+				t.Errorf("the writer left the absent head enrolled %t with a revision %t, want enrolled with no revision", enrolled, revised)
+			}
+			rig.served.ciParity.flush()
+			lines := rig.lines(ciParityHourLine)
+			if len(lines) != 1 {
+				t.Fatalf("the writer left hourly lines %v, want one", lines)
+			}
+			for _, outcome := range ciParityEveryOutcome {
+				want := int64(0)
+				if outcome == "mismatch" || outcome == "head_absent" {
+					want = 1
+				}
+				if count := lines[0][outcome].Int64(); count != want {
+					t.Errorf("the writer's hour counted %s %d times, want %d", outcome, count, want)
+				}
+			}
+		})
+	}
 }
 
 // readOnlyResultsGitHub is the GitHub TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter

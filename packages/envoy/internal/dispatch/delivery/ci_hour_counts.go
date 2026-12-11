@@ -21,7 +21,7 @@ type CIHourCounts struct {
 	counts []atomic.Int64
 	// from is where the hour stood when Run's ctx ended: the end of Run's last line, or its start;
 	// on and logger are the clock and the logger Run ran on. Run sets the three as it returns, and
-	// LogTheRest reads them.
+	// LogTheRest and IntervalStart read them.
 	from   time.Time
 	on     clock.Clock
 	logger func() *slog.Logger
@@ -72,6 +72,12 @@ func (h *CIHourCounts) LogTheRest() {
 	to := h.on.Now()
 	h.log(h.logger, h.from, to, false)
 	h.from = to
+}
+
+// IntervalStart is the start of the remainder after Run returns, without reading or taking
+// away any counts. The owner may use it to identify a remainder whose producers never drained.
+func (h *CIHourCounts) IntervalStart() time.Time {
+	return h.from
 }
 
 // log logs the line of the counts from from to to, and takes them away, so the next line counts

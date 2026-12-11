@@ -16,30 +16,67 @@ import (
 )
 
 // TestAHeadTheCopyLacksIsEnrolledByTheRead: The issue's one pull request merged 30 days ago,
-// and the copy holds no revision of its final head. A results read answers from GitHub, counts
-// head_absent, records the outcome's row, and enrolls the head: a row of ci_heads names it, with the
-// time of enrollment and no revision, so the backfill asks intake for it at any age.
+// and the copy holds no revision of its final head. A writer-authorized results read answers from
+// GitHub, counts head_absent, records the outcome and enrolls the head at any age, with no revision.
+// Both read-only token kinds answer as the writer on each route without changing ci_heads.
 func TestAHeadTheCopyLacksIsEnrolledByTheRead(t *testing.T) {
 	t.Parallel()
-	rig := newCIParityRig(t)
-	issue := rig.issue(t, "A merged head the copy lacks")
-	const sha = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
-	rig.merged(t, issue, 9, sha, time.Now().Add(-30*24*time.Hour))
-	rig.lists(sha, completedRun(91, ciParityRunName, "success"))
+	for _, route := range []string{"/api/v1/issues/%s/results", "/api/v2/issues/%s/checks"} {
+		t.Run(fmt.Sprintf(route, "{key}"), func(t *testing.T) {
+			rig := newCIParityRigWithReadTokens(t, func(*testServerOptions) {})
+			standingResultsClock(rig.served)
+			callers := rig.readOnlyCallers(t)
+			issue := rig.issue(t, "A merged head the copy lacks")
+			const sha = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+			rig.merged(t, issue, 9, sha, time.Now().Add(-30*24*time.Hour))
+			rig.lists(sha, completedRun(91, ciParityRunName, "success"))
+			target := fmt.Sprintf(route, issue)
+			rig.served.ciParity.off = true
+			today, counted := rig.readAt(t, target)
+			if today.Code != http.StatusOK || len(counted) != 0 {
+				t.Fatalf("the comparison-off writer answered %d %s and counted %v, want 200 and no comparison",
+					today.Code, today.Body.String(), counted)
+			}
+			rig.served.ciParity.off = false
+			before := rig.copyRows(t)
+			for _, caller := range callers {
+				t.Run(caller.who, func(t *testing.T) {
+					readOnly, counted := rig.readRequest(t, caller.request(t, target))
+					if readOnly.Code != http.StatusOK || readOnly.Body.String() != today.Body.String() {
+						t.Errorf("the read-only read answered %d %s, want the writer's 200 %s",
+							readOnly.Code, readOnly.Body.String(), today.Body.String())
+					}
+					if len(counted) != 0 {
+						t.Errorf("the read-only read counted %v, want no outcome", counted)
+					}
+					if after := rig.copyRows(t); after != before {
+						t.Errorf("the read-only read changed CI-copy tables:\nbefore %v\nafter %v", before, after)
+					}
+				})
+			}
 
-	rig.wantOutcome(t, "a merged head 30 days old the copy lacks", issue, "head_absent")
-	var enrolled, revised bool
-	if err := rig.database.Pool.QueryRow(context.Background(),
-		`select enrolled_at is not null, revision is not null from ci_heads where repo = $1 and head_sha = $2`,
-		ciParityRepo, sha).Scan(&enrolled, &revised); err != nil {
-		t.Fatalf("read the row of ci_heads naming %s@%s: %v; want the read to have enrolled it", ciParityRepo, sha, err)
+			writer, counted := rig.readAt(t, target)
+			if writer.Code != http.StatusOK || writer.Body.String() != today.Body.String() {
+				t.Fatalf("the writer answered %d %s, want its comparison-off 200 %s",
+					writer.Code, writer.Body.String(), today.Body.String())
+			}
+			if len(counted) != 1 || counted["head_absent"] != 1 {
+				t.Fatalf("a merged head 30 days old the copy lacks counted %v, want one head_absent", counted)
+			}
+			var enrolled, revised bool
+			if err := rig.database.Pool.QueryRow(context.Background(),
+				`select enrolled_at is not null, revision is not null from ci_heads where repo = $1 and head_sha = $2`,
+				ciParityRepo, sha).Scan(&enrolled, &revised); err != nil {
+				t.Fatalf("read the row of ci_heads naming %s@%s: %v; want the read to have enrolled it", ciParityRepo, sha, err)
+			}
+			if !enrolled || revised {
+				t.Fatalf("ci_heads names %s@%s enrolled %t with a revision %t, want enrolled and no revision", ciParityRepo, sha, enrolled, revised)
+			}
+			rig.wantFields(t, "the head the copy lacks", issue, sha, map[string][2]string{
+				"head_absent": {"", "91 completed success"},
+			})
+		})
 	}
-	if !enrolled || revised {
-		t.Fatalf("ci_heads names %s@%s enrolled %t with a revision %t, want enrolled and no revision", ciParityRepo, sha, enrolled, revised)
-	}
-	rig.wantFields(t, "the head the copy lacks", issue, sha, map[string][2]string{
-		"head_absent": {"", "91 completed success"},
-	})
 }
 
 // TestAMismatchIsRecordedWithBothValues: GitHub's run passed and the copy holds it failed. The
