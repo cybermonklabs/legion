@@ -5,9 +5,9 @@
 # slot, none of them P0, under a cap of 4 and no P0 bound; the lines around them are what makes
 # the quotation one passage of that guide rather than a sentence a later page could repeat.
 #
-# The check is in two halves, because a test that reads the guide puts the guide in its job's
-# filter - a declared read applies to every compiled source file of a run - and a documentation
-# edit would then start the whole daemon Go lane. The product half is cmd/legion's
+# The check is in two halves, because a test that reads the guide needs the guide in its Bazel
+# target's data, and a documentation edit would then rerun every test of that target. The
+# product half is cmd/legion's
 # TestTheShippedWordsNameTheWaitingLineCount, which builds those lines from the state the sample
 # describes and finds them here; packages/daemon/internal/textcheck's
 # TestTheAwaitingSummaryExtractIsTheGuidesWaitingLineSample holds these lines to the guide

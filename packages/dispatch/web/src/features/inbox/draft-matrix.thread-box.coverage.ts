@@ -24,7 +24,7 @@ const REASONS = {
   12: "12. The Inbox page draws a thread's box in one place for the row the reader is on: in the reading column beside the list from the column's width (`columns`), and below it in the reading view that stands in the list's place (`readingView`), both the same `ReadingPane`; the drawer draws it in each thread row's card (`renderRow`'s `if (mode !== \"cards\")`), in a drawer that closing takes away (`InboxDrawer`); and the page is drawn on its own route (`app.tsx`'s `/` and `/credentials/*`). A resize across that width, opening a row or going back to the list, closing the drawer, leaving the page, a column with no row selected or an empty list, and the Inbox's loading line or error unmount the box as the move to another row does, and the box drawn on return is the one that row draws, at the same thread's send name. The list stays mounted, hidden, under the reading view (`<div hidden={readingView}>`), and a card of the drawer is never under it.",
   13: "13. Below the reading column's width the Inbox page lists short rows, which draw no box, and the one row the reader opens is read in place of the list in the column's own `ReadingPane` (`readingView`), so its box is the column's and what ends it is (12)'s. On a phone that view is `PhoneReadingView` in place of `ReadingView` (`InboxBody`'s `phonePage`), which draws the same `ReadingPane` under its strip, and the page draws the Inbox's own bar in place of its heading (`PhoneInboxBar`); a resize across the phone's width draws the pane afresh at the same row, as the move to another row and back does. There the Inbox's header is that one bar (`InboxBody`'s `phonePage`), with the chips of a narrowed list in Filter inside the bar's options, and the list's first band draws no heading over its first row: the header, the chips and a band's heading hold no box, and the words the bar's search box holds are the address's (`filter.q`), so a resize across that width keeps them and moves no box. The selection bar's leading and overflow actions change neither the open row nor its box as they are drawn. The drawer (`pane={false}`) draws every thread row as a card that draws its thread's own box at every width (`ThreadRowCard`), so no move takes a box from one row to another there, and each box stays at its thread while its row is listed; what ends a card's box is (12)'s: closing the drawer the compact header's Peek opens (`inboxDrawerOpen`), the row leaving the list. The box's own moves are the same `ThreadBody`'s as the rows above. The layout's other branches in `Inbox` (its `mode`), `usePaneSelection` and `useReadingViewLanding` pick, focus and scroll the row, open and close the reading view through the address and its history entry (`inboxOverList`, `inboxDefaultPick`), draw the list beside the column, and end the line that says the open row left (`rowLeft`), and move no box; the app shell's forms are the sign-in file's.",
   14: "14. A root its author deleted takes no reply (`409 POST_DELETED`), so no box is drawn under it, as the margin's card draws no reply composer there, and the box leaves the page as a read without the root takes it (11): a reply the reader kept for the thread - typed in the box, or a send refused or stopped - is drawn itself in its place, saying the comment was deleted, with Discard my draft and no Send (`KeptReplyToDeleted`); `ThreadBody.test.tsx`'s \"a comment thread whose root is deleted draws no box, and keeps the reply typed there\" holds it.",
-  15: "15. In the reading column or reading view, the row keys select the next or previous row when there is one (`stepPane`). When a step leaves a thread, its box goes off screen and its draft stays at that thread, as in the move to another row and back. With no column or reading view, the keys move focus only, except in the Dismissed view: there a step to a row the window has not drawn scrolls the window to that row first, and then moves the focus to it, a scroll of the window as (16) says.",
+  15: "15. In the reading column or reading view, the row keys select the next or previous row when there is one (`move`). When a step leaves a thread, its box goes off screen and its draft stays at that thread, as in the move to another row and back. With no column or reading view, the keys move focus only, except in the Dismissed view: there a step to a row the window has not drawn scrolls the window to that row first, and then moves the focus to it, a scroll of the window as (16) says.",
   16: "16. The Dismissed view (`DismissedWindow`) draws a window over the loaded rows. A row keeps its own key; scrolling a card out unmounts its box, and scrolling back draws it at the same thread's send name, as the move to another row and back does. The count rules out an index past the loaded rows. Switching to or from Dismissed is the row leaving the list, as in (13). The scroller (list column, drawer or page) and the list's offset in it change where the window is drawn, not the thread any box belongs to.",
 } as const;
 
@@ -469,18 +469,30 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[13],
   }),
   ...answers("InboxBody | - | form | (keysOnShownRow) ? …", { reason: REASONS[13] }),
-  ...answers('InboxBody | - | form | if (mode === "columns" && focusInPane())', {
+  // move's layout and pending-focus branches choose a focus destination, not a thread box's owner.
+  ...answers("InboxBody | - | form | if (!keysOnShownRow) return …", { reason: REASONS[15] }),
+  ...answers('InboxBody | - | form | (mode === "columns") ? …', { reason: REASONS[13] }),
+  ...answers("InboxBody | - | form | if (inColumn && handle?.focusTarget() !== undefined)", {
     reason: REASONS[13],
   }),
-  ...answers("InboxBody | - | form | if (keysOnShownRow)", { reason: REASONS[15] }),
-  // A step from inside the column reads whether the server has closed the question it shows
-  // (`shownQuestionClosed`) to choose whether the focus goes back to its row first: it draws
-  // nothing, so no box moves with it.
+  ...answers("InboxBody | - | form | if (from !== null)", { reason: REASONS[13] }),
+  ...answers("InboxBody | - | form | if (inColumn)", { reason: REASONS[13] }),
+  ...answers(
+    "InboxBody | - | form | if (from !== null && (inColumn ? !shownQuestionClosed() : from.contains(document.activeElement)))",
+    { reason: REASONS[13] }
+  ),
+  ...answers("InboxBody | - | form | (inColumn) ? …", { reason: REASONS[13] }),
+  ...answers('InboxBody | - | form | if (mode === "columns" && from === null && index !== -1)', {
+    reason: REASONS[13],
+  }),
+  // shownQuestionClosed's ask guard limits the closed-question focus exception to asks.
   ...answers(
     'InboxBody | - | form | if (id === undefined || byId.get(id)?.kind !== "ask") return …',
     { reason: REASONS[13] }
   ),
   ...answers("useReadingViewLanding | - | form | if (!columns)", { reason: REASONS[13] }),
+  // The row hand-off keeps the focused row's place among the list's rows (`rowFocusPlace`); it
+  // draws nothing, so no box moves with it.
   ...answers('InboxBody | - | form | (mode === "list") ? …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | if (mode === "list") return …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | (mode === "reading") ? …', { reason: REASONS[13] }),

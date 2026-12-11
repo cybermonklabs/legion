@@ -3,6 +3,7 @@ import { forgetSessions, quiesceDocuments, resetLogins } from "./api";
 import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
+import { resetFakeModel } from "./fake-model-helpers";
 import { harnessProcessCount } from "./harness-processes";
 import { measured } from "./measure";
 import { controlPort, restoreProcesses } from "./process-control";
@@ -205,6 +206,11 @@ const tables = [
   "merge_window_queues",
   "merge_window_repositories",
   "merge_window_verdicts",
+  // The merge-group cancel's calls and events (migration 20261206044103_merge_group_cancel): no
+  // foreign key reaches them, and a row a scenario left would make the next scenario's merge-group
+  // delivery of the same key a repeat, or a run of the same id one already called.
+  "merge_group_cancel_calls",
+  "merge_group_cancel_events",
   // Keyed by an event id, which the reset restarts.
   "outbox_role_copy_expiries",
   "outbox_role_undelivered_notes",
@@ -212,13 +218,28 @@ const tables = [
   "graph_backfill_horizon",
 ];
 
+// Rewrite's and Define's tables (migrations 20261119050001, 20261119050003 and
+// 20261119050006). No foreign key ties writing_check_events or word_questions
+// to an issue, and the reader's words route adds up word_questions, so a row that reads it would
+// count every earlier row's Define. ask_rewrites and definitions carry a foreign key into asks and
+// artifacts, which the closure below follows, and are named beside the other two so this list
+// holds every table of the two features. A table the schema lacks is skipped rather than refused:
+// the harness also runs against a server of the commit before these tables, whose browser runs
+// are the controls of the checks the ask card's specs run (e2e/ask-card-*.e2e.ts). The records
+// job's cursor (word_records_cursor) stays, as `kept` says.
+const tablesIfPresent = ["writing_check_events", "word_questions", "ask_rewrites", "definitions"];
+
 /** The closure a TRUNCATE ... CASCADE of `tables` would empty, which is the closure the deletes
- *  reach: each table `tables` names, and each table whose foreign key names one already in it, as
- *  the CTE `truncated` of `regclass` rows. packages/envoy/internal/pgmigrate/touched.go
+ *  reach: each table `tables` names, each table of `tablesIfPresent` the schema holds
+ *  (`to_regclass` is null for one it lacks), and each table whose foreign key names one already in
+ *  it, as the CTE `truncated` of `regclass` rows. packages/envoy/internal/pgmigrate/touched.go
  *  (reachedByForeignKeys) walks the same closure for a migration's truncate. The reset
  *  (`resetDatabaseOnce`) and its schema check (`tablesTheResetMisses`) both read this one text. */
 const truncated = `WITH RECURSIVE truncated(rel) AS (
-          SELECT unnest(ARRAY[${tables.map(sqlLiteral).join(", ")}]::regclass[])
+          SELECT unnest(ARRAY[${tables.map(sqlLiteral).join(", ")}]::regclass[] || ARRAY(
+            SELECT to_regclass(present.table_name)
+              FROM unnest(ARRAY[${tablesIfPresent.map(sqlLiteral).join(", ")}]::text[]) AS present(table_name)
+              WHERE to_regclass(present.table_name) IS NOT NULL))
           UNION
           SELECT c.conrelid::regclass
             FROM pg_constraint c JOIN truncated ON c.confrelid = truncated.rel
@@ -232,7 +253,8 @@ const truncated = `WITH RECURSIVE truncated(rel) AS (
 // holds nodes whose rows are gone, which `envoy-dispatch census --store` reads as "a live node no
 // row projects". `graph_tuples` carries no foreign key at all. So the two are emptied here
 // instead, by a delete of their own, and locked beside the closure's tables so the reset still
-// holds every table it empties.
+// holds every table it empties. After the block commits, the reset vacuums these two tables so
+// their deleted row versions do not accumulate between scenarios.
 //
 // The schema's own nodes stay: migration 20261109051232 seeds one `supertag` node per block type
 // and one `attribute` node per attribute, with their base-attribute and `attribute_of` tuples,
@@ -315,6 +337,7 @@ const kept: Readonly<Record<string, string>> = {
   search_items_fill: keptFillRecord,
   priority_members_fill: keptFillRecord,
   priority_members_fields_fill: keptFillRecord,
+  priority_members_order_fill: keptFillRecord,
   issue_resolved_fill: keptFillRecord,
   document_search_backfill:
     "the record of the document search fill, which its migration inserts: without it no process starts (internal/dispatch/store/document_search_fill.go)",
@@ -343,6 +366,8 @@ const kept: Readonly<Record<string, string>> = {
     "a cursor over the NATS stream, which a bus run keeps across every reset (e2e/harness-bus.ts): emptied, the next read would start at the stream's first notice and record it against the restarted event ids",
   block_index_event_cursors:
     "keeps this build's cursor row across resets. Without that row, cursor initialization starts at a proven horizon and can skip events written after the reset (internal/dispatch/docs/block_index_roll.go)",
+  word_records_cursor:
+    "the reader's words job's cursor (migration 20261119050003_word_questions): its one row is the migration's own, and no server of this harness runs the job",
 };
 
 /** `value` as a SQL string literal, with every quote of its own doubled. psql interpolates no
@@ -559,13 +584,13 @@ export async function restoreRetiredBuilds(): Promise<void> {
 // The wait has no bound of its own (`lock_timeout` 0 for the block): a table that is never let go
 // ends the row at the row's own deadline, and the line naming its holders is the reset's last.
 //
-// A reset its row gave up on is still running (dispatch://INFRA-3149, run 46190736647). At the
-// row's deadline Playwright ends the worker, psql goes with it (the exit handler in e2e/psql.ts),
-// and PostgreSQL does not see a client that left while one of its statements runs, so that
-// statement - the reset's own DO block - runs on, holding every table it locked, and the next
-// row's reset meets those locks. So each reset first ends every other backend of its database
-// that a harness psql opened (`harnessApplicationName`, e2e/psql.ts): a worker runs one row at a
-// time and the reset is its row's first statement, so each such backend is one an earlier row left
+// A reset its row gave up on can still be running. At the row's deadline Playwright ends the
+// worker and psql goes with it (the exit handler in e2e/psql.ts). PostgreSQL need not notice the
+// lost client while a statement runs, so the reset's DO block or its later VACUUM can run on,
+// holding its table locks, and the next row's reset meets those locks. So each reset first ends
+// every other backend of its database that a harness psql opened (`harnessApplicationName`,
+// e2e/psql.ts): a worker runs one row at a time and the reset is its row's first statement, so each
+// such backend is one an earlier row left
 // running. A backend under any other name - the Dispatch server's, a person's session - is not
 // the reset's to end. A terminate returns once its signal is sent, before the backend has ended.
 // The lock loop after it is what waits for it: a backend lets go of its locks only as it ends, so
@@ -583,6 +608,12 @@ export async function restoreRetiredBuilds(): Promise<void> {
 // of the copy's nodes, unless autovacuum has analyzed the table since the copy was written. So the
 // block first discards the plans the session keeps (DISCARD PLANS), and each check is planned
 // again for the tables as the reset finds them.
+//
+// The store deletes leave dead row versions until VACUUM can reclaim them. The block's ACCESS
+// EXCLUSIVE locks exclude autovacuum, so the reset vacuums the two store tables after committing.
+// VACUUM cannot run inside a transaction block, so it has its own SQL statement.
+// It waits for ShareUpdateExclusiveLock rather than using SKIP_LOCKED: autovacuum takes that same
+// conflicting lock, and skipping a table leaves its deleted row versions for the next reset.
 //
 // The block keeps a record of itself, which nothing but the shard record reads back
 // (.github/scripts/dispatch-browser-shard-record.sh). Each phase ends with a line of its own,
@@ -610,9 +641,8 @@ const slowStatementMs = 1000;
 /** The elapsed milliseconds since `phase_start`, in the block's own SQL. */
 const elapsedMs = "round(1000 * extract(epoch FROM clock_timestamp() - phase_start))";
 
-// One statement: a DO block is a transaction of its own, so the inserts that end it are the ones
-// the delete's own transaction makes, and the reset pays psql one round trip rather than the five
-// a BEGIN, the block, each insert and a COMMIT paid.
+// The deletes and inserts share one DO block, so they commit together in one psql request.
+// The vacuum is a separate request after that transaction commits (sql, e2e/psql.ts).
 async function resetDatabaseOnce(): Promise<void> {
   await sql(
     `DO $$
@@ -830,7 +860,8 @@ ${rewrites
         RAISE LOG 'reset: people and sessions % ms; the block % ms', ${elapsedMs},
           round(1000 * extract(epoch FROM clock_timestamp() - reset_start));
       END
-    $$`
+    $$`,
+    `VACUUM ${storeDeletes.map((entry) => entry.table).join(", ")}`
   );
 }
 
@@ -874,6 +905,7 @@ export async function resetDatabase(): Promise<void> {
         resetFakeBroker(),
         resetFakeGithub(),
         resetFakeEmbedder(),
+        resetFakeModel(),
       ]);
       for (const fake of fakes) if (fake.status === "rejected") throw fake.reason;
     }),

@@ -1,19 +1,23 @@
-# The groups of packages/envoy/internal/dispatch/docs's top-level tests, one per leg of .github/go-legs.yaml that
-# runs a share of the package (`- <package>: <group>`). What the legs and the groups must hold to,
-# and what is an error and what a warning, is in .github/ci-notes/ci-job-daemon-go.md, section
-# "Why internal/daemon's tests run in three legs"; .github/scripts/go_legs.py holds it, and prints
-# a leg's group as -run=^(<name>|...)$. A test no group names runs in the group that file's rule
-# gives it, the same in every leg, and this file is written again to put it where its time belongs:
-# .github/scripts/go_legs_groups.py, from a run of the package on the runner the legs run on.
+# The groups of packages/envoy/internal/dispatch/docs's top-level tests.
+# Each leg of .github/go-legs.yaml runs one share (`- <package>: <group>`).
+# The native group rules, errors and warnings are in
+# .github/ci-notes/ci-job-envoy-go-race-docs.md#how-the-native-test-groups-are-validated.
+# .github/scripts/go_legs.py prints each group's anchored -run=^(<name>|...)$ pattern.
+# Every leg assigns a test no group names to the same single group.
+# Rebalance with .github/scripts/go_legs_groups.py from a run on the legs' runner.
 # Times: throwaway run 45669988563 on ubuntu-24.04-arm, this lane's own command, sampler and service: job 139402324250, read from its verbose lines.
 # Modelled leg time, serial tests' sum plus parallel tests' sum over 4: group 1 444 s, group 2 444 s, group 3 444 s.
 1:
+  - TestABackfillAfterARetirementLeavesTheRetiredDocumentsRowsAsTheyStood
   - TestABatchLeavesThePendingAuthorRowsOneAtATimeAppendsLeave  # 6.4 s
   - TestABatchNamesOnlyTheOperationsWhoseTextWentMissing  # 0.6 s
+  - TestABlockBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument
+  - TestABlockIndexPassWhoseFirstReadIsAnOlderVersionIndexesOnlyTheListedVersionsText
   - TestABlockMovedFromADocumentWhoseAskSettlementRetractedOpensItsOwnAsk  # 1.0 s
   - TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed
   - TestABlockPastedThenCutOpensItsAskOnTheDocumentItWasPastedInto  # 1.2 s
   - TestABlockPathReadThatCannotWaitFailsFastOnAFailedRoom  # 0.7 s
+  - TestABlockReferenceBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument
   - TestABrowserEditBeforeAVersionCommitsLeavesOnlyItsOwnAuthorOwed  # 0.8 s
   - TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits  # 1.3 s
   - TestABrowserUpdateTheClosedIssuesGateCutsFromItsOwnBatchIsRefusedToItsSender
@@ -25,7 +29,7 @@
   - TestACICheckRepairLandsOnlyOnTheCheckItJudged  # 0.0 s
   - TestACancelledEvictionLeavesTheFailedRoomForItsOwnEviction  # 0.0 s
   - TestACatchUpSkipsTheRowsItsInstanceHolds  # 1.0 s
-  - TestAClonedForkAndItsReplicaAreIndependent  # 0.0 s
+  - TestAClonedForkAndItsRoomAreIndependent  # 0.0 s
   - TestACloseForARefusedAppendLeavesTheRoomThatLoadedInBetweenAlone  # 0.8 s
   - TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereItsSnapshotReadNone  # 0.7 s
   - TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereTheRecordsSourceAloneMoved  # 0.8 s
@@ -94,14 +98,21 @@
   - TestAReaderLeavingWhileAnOlderStateOfHersIsAnsweredToAQueryStillLeaves  # 1.4 s
   - TestAReaderOpeningSecondOnTheOtherProcessSeesTheFirstReadersAwareness  # 0.8 s
   - TestAReanchorErrorIsTheCallersOnlyWhenTheMarkIsNotAllowed  # 0.0 s
+  - TestARebuildAfterARetirementLeavesTheRetiredDocumentsRowsAsTheyStood
   - TestARebuildAnnouncesTheDocumentsChange  # 0.9 s
   - TestARebuildFromTheLatestVersionRestoresItWhateverItWeighs  # 3.6 s
+  - TestARebuildThatWaitedOnARetirementWritesNoReferenceOfTheRetiredDocument
   - TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge  # 13.1 s
   - TestAReconciledLinkKeepsItsPlaceInSince  # 1.1 s
   - TestARefusedPeerUpdateLeavesTheRoomAsItsOtherPeersHoldIt  # 0.8 s
   - TestARemoteUpdateCreditsNoLocalPeerAndAttributesNoAskBlock  # 1.1 s
   - TestAReopenedDocumentsNextVersionCreditsOnlyItsOwnAuthor  # 0.6 s
   - TestARepeatedBlockIDWritesPointersOnlyFromItsNode  # 1.2 s
+  - TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored
+  - TestARetiredDocumentThatOwesItsBlockIndexHoldsNoRestoreBack
+  - TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog
+  - TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheExcerptDriftInOnePass
+  - TestARetiredDocumentsSettlementOpensNoAskForANewAskBlock
   - TestARetirementLeavesTheMarkOfASettlementRoomStillLoading  # 0.5 s
   - TestARetractedAsksBlockThatReturnsWhileClosedIsRestoredAtTheReopen  # 1.1 s
   - TestAReviewOfAVersionWithNoTextIsRecordedWithANullHash  # 0.8 s
@@ -169,15 +180,16 @@
   - TestAnAppendRecordsItsCreditInThePendingAuthors  # 0.8 s
   - TestAnAppendsPendingAuthorIsReadBackInItsOwnTransaction  # 0.2 s
   - TestAnApprovedVersionHoldingARepeatedBlockIDCarriesNothing  # 2.2 s
-  - TestAnApprovedVersionsBlocksAreHeldAsTheirRows  # 0.0 s
   - TestAnAskBlockOnAServiceThatHasNotHeardTheCloseGetsNoRow  # 1.0 s
   - TestAnAskBlockWhoseIDIsPastTheBoundSettles  # 0.3 s
   - TestAnAskInTheRoomBeforeASettlementsTakeKeepsItsAuthor  # 0.6 s
   - TestAnAuthorANoVersionSettlementDidNotListSurvivesARestart  # 0.8 s
   - TestAnEarlierRoomsUnloadLeavesTheMarkOfASettlementRoomStillLoading  # 0.8 s
   - TestAnEditThatSurvivesAConcurrentChangeStillReportsSuccess  # 2.1 s
+  - TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne
   - TestAnEvictedRoomsLoadRecordGoesWithIt  # 0.2 s
   - TestAnEvictionHandsOverFailureOnlyAfterTheRoomCloses  # 0.0 s
+  - TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne
   - TestAnIssueCloseEndsItsRoomsSettlementFailures  # 0.6 s
   - TestAnIssuesCloseWritesNoPendingSettlementRowASettlementTookInsideItsSnapshot  # 0.7 s
   - TestAnOpenIssuesSettlementForgetsTheKeptEditor  # 1.2 s
@@ -192,7 +204,6 @@
   - TestAnUploadOnOneProcessClearsTheAuthorItReadFromTheStore  # 0.9 s
   - TestAnUploadsFullReleaseClearsTheDurableRowOfAPendingAuthorItWasNeverCreditedWith  # 0.7 s
   - TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen  # 2.4 s
-  - TestAnswerersNamesEachAnswererOfTheVersionOnce  # 0.0 s
   - TestAppendGateReadAfterAQueuedRebuildHoldsNothingOfTheRoom  # 0.0 s
   - TestApplyOperationDeleteOfABulletWithOtherContentNamesTheItemBlock  # 0.0 s
   - TestApplyOperationDeleteThatEmptiesATypedBlockNamesTheSchemaRule  # 0.0 s
@@ -263,8 +274,6 @@
   - TestBlockForQuoteLeavesTopLevelCrossBlockAnchorsUnpinned  # 1.5 s
   - TestBlockIndexIndexesAnOwedDocument  # 0.6 s
   - TestBlockNotFoundNamesTheBlockHoldingTheQuotedText  # 0.0 s
-  - TestCarriedFromVersionReadsTheVersionEachCarrysReasonNames  # 0.0 s
-  - TestCarryVerdictOverTheBlocksOfTheApprovedAndTheNewVersion  # 0.0 s
   - TestChangesRequestedSinceFollowsTheOrderTheReviewsCommitted  # 0.8 s
   - TestCheckEditPreconditionAnswersTheBatchToken  # 0.0 s
   - TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation  # 0.7 s
@@ -283,9 +292,6 @@
   - TestConditionalEditDoesNotInvertTheRoomLockOrder  # 0.7 s
   - TestConnectedActorIsPendingAfterEachDocumentUpdate  # 0.9 s
   - TestContentTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite  # 0.7 s
-  - TestCutDecisionBlocksKeepsADecisionBlockWrittenInsideACodeFence  # 0.0 s
-  - TestCutDecisionBlocksLeavesOutEveryAskBlockAndKeepsItsContainer  # 0.0 s
-  - TestCutDecisionBlocksOfADocumentWithoutBlocksIsItsRendering  # 0.0 s
   - TestDeleteAndRebuildTakeTheDocumentOffTheSweepsList  # 0.4 s
   - TestDocumentSocketRefusesARoomOutsideTheSchema  # 1.0 s
   - TestDocumentTokensKeepEveryBlockWhenOnlyTheDocumentCannotBeEncoded  # 0.0 s
@@ -354,7 +360,6 @@
   - TestReplacementBrokePassesAPanicOnAsAnError  # 0.0 s
   - TestRetirementWaitsForACurrentWindow  # 0.6 s
   - TestRewritingAnApprovalAskWithNoLedgerIsRefusedAndRewordsNothing  # 0.8 s
-  - TestRowBackedBlocksReadRowsAndRefuseAForgedACopiedAndAnInvalidNode  # 0.0 s
   - TestSchemaRepairKeepsOpenAskBlocks  # 0.9 s
   - TestSchemaRepairRefusesAReplacementThatNamesAToken  # 0.7 s
   - TestSchemaVersionAdmissionAuthorizesMismatchAndVersionlessClientsReadOnly  # 1.3 s
@@ -363,7 +368,6 @@
   - TestSetAskBlockTextRefusalNamesADeleteThatAppliesWhateverTheShape  # 4.4 s
   - TestSetAskBlockTextRefusalOfABrokenAskNamesAPathThatApplies  # 1.1 s
   - TestSetAskBlockTextRefusalOfAThreeListAskNamesEveryDeleteInOneEdit  # 0.7 s
-  - TestSetBlockAttributesWritesTypedBlockState  # 0.6 s
   - TestSettleAttributesAServiceWrittenAskBlockToItsWriterAfterBrowserEdits  # 0.7 s
   - TestSettleAttributesAnUploadedAskBlockToItsUploaderAfterBrowserEdits  # 1.1 s
   - TestSettleKeepsTheAnchoredMarkOfAnAskThatAlsoNamesABlock  # 0.8 s
@@ -405,12 +409,13 @@
   - TestStoredOrderHeldBrowserEditUnderAnAgentVersion  # 0.9 s
   - TestStoredOrderReusesThePrefixBeforeParkedRows  # 0.1 s
   - TestStoredOrderSnapshotOverAnUnstoredEdit  # 0.7 s
-  - TestStoredTextReadRendersARoomHoldingAnUnstoredUpdate  # 0.2 s
-  - TestStoredTextReadRendersAVersionOfAnotherRendererVersion  # 0.2 s
+  - TestStoredTextReadReadsARoomHoldingAnUnstoredUpdate  # 0.2 s
+  - TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion  # 0.2 s
   - TestTaskProgressIsCountedAtStartAndThenNothingRuns  # 3.1 s
-  - TestTheActsScopesAreTheSnapshotTakenWhenTheAnswerWasMade  # 2.1 s
+  - TestTheBackfillsStaleMarkLeavesARetiredDocumentUnmarked
   - TestTheBlockIndexArmsWaitForTheDocumentsOwnerLockHoldingNoTransactionID  # 1.3 s
   - TestTheBootsRestorationSettlesTheRestoredAsksOwnDocument  # 2.2 s
+  - TestTheCensusExcusesNoDifferenceOfARetiredDocumentThatHoldsDebtMarks
   - TestTheCompactionQueueComesBackToARetriedDocumentWhenItsYoungRowsComeDue  # 0.6 s
   - TestTheCompactionQueueKeepsANoteThatComesWhileItsDocumentsStepRuns  # 0.5 s
   - TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened  # 0.8 s
@@ -419,15 +424,20 @@
   - TestTheCompactionSweepRunsOnceAnHourAcrossProcesses  # 0.2 s
   - TestTheConditionalEditQueueIsCappedAcrossProcesses  # 1.2 s
   - TestTheConnectionAndRoomCapsCountWithoutScanning  # 11.5 s
+  - TestTheDecisionsStepKeepsItsZeroWhileOnlyARetiredDocumentHoldsDebtMarks
   - TestTheExcerptLeaseHolderPassesOverDocumentsHoldingNewerContent  # 3.9 s
   - TestTheFirstKeystrokeOfARoomLoadedOnAStrandedPruneFinishesIt  # 0.7 s
   - TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHorizonRanIt  # 0.2 s
   - TestTheFormsDrainSettlesAGoneDocument
+  - TestTheFormsDrainSettlesTheRowOfADocumentRetiredAfterItWasRememberedLiveAhead
   - TestTheLeakCheckWaitsForAShutDownServiceAndFailsOneNeverShutDown  # 0.0 s
   - TestTheMarkingRuleNamesTheStatementsItMarksWith  # 0.0 s
+  - TestTheMarkingWritesNothingForADocumentRetiredBetweenItsWalkAndItsOwnerLock
   - TestTheObjectPassDebtCrossesProcessesAndClearsOnceThePassFinishes  # 0.5 s
   - TestTheReadBudgetFollowsTheGoMemoryLimit  # 0.0 s
+  - TestTheReconciliationWritesNothingForADocumentRetiredBetweenItsReadAndItsRecord
   - TestTheRenderShadowReadsClassesForAParkedOnlyCommit  # 0.0 s
+  - TestTheRestoresFinderListsNoWorkOfARetiredSpec
   - TestTheServerStreamReaderTellsARevokedPagesEndsApart  # 0.0 s
   - TestTheSettlementAfterAReopenCreditsTheEditorTheClosedSettlementSaved  # 0.9 s
   - TestTheSettlementTreeReadOfARoomOutsideTheSchemaRefusesItAsTheReadPointDoes  # 0.0 s
@@ -528,8 +538,6 @@
   - TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone  # 0.3 s
   - TestAPublishedWritesLossIsJudgedAtTheStoredHeadAfterTheOtherProcessFlushes  # 1.9 s
   - TestAReadOfARoomBehindTheStoredHeadReadsTheStoreAndOfACurrentOneReadsTheRoom  # 1.4 s
-  - TestAReadPointOfARecoveringReplicaIsExact  # 0.9 s
-  - TestAReadStartsNoReplicaBehindACommitARecoverTookAway  # 0.8 s
   - TestAReaderInTheRoomAgainKeepsItsStateThoughARemovalRacesItsReturn  # 0.8 s
   - TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess  # 1.6 s
   - TestAReaderLeavingBeforeAnOlderStateOfHersIsAnsweredToAQueryIsNotRelisted  # 1.1 s
@@ -582,7 +590,6 @@
   - TestAcceptingOneOfTwoSuggestionsOverAWordKeepsTheOther  # 0.6 s
   - TestAnAgentsComposedUploadKeepsTheAnsweredAskWhenItsNeighboursChange  # 0.7 s
   - TestAnAgentsComposedUploadOfAnotherQuestionOpensAnAskOfItsOwn  # 1.1 s
-  - TestAnAnswerStoredBeforeActsExistedStillCarriesTheApproval  # 2.2 s
   - TestAnApprovalRequestKeepsItsTurnOverAVersionOfTheTextThePersonWasAskedAbout  # 0.8 s
   - TestAnAskBlockTypedOnOneProcessIsItsTypistsWhenAnotherProcessSettlesIt  # 0.8 s
   - TestAnAskOpenedBesideAWithheldAnswerIsCausedByItsOwnEvent  # 0.9 s
@@ -600,7 +607,7 @@
   - TestAnEditRefreshesItsAnchorsOncePerTransaction  # 0.9 s
   - TestAnEditReportsTextTheRoomLostBetweenTheVersionAndThePublish  # 0.7 s
   - TestAnEditThatInsertsNothingStillReachesAVerdict  # 1.3 s
-  - TestAnEvictedRoomsReplicaGoesWithIt  # 0.2 s
+  - TestAnEvictedRoomsRenderingGoesWithIt  # 0.2 s
   - TestAnEvictionDuringAVersionsCommitListsItsAuthorOnce  # 0.9 s
   - TestAnEvictionsOwedSettlementBeforeTheNextWritesCommitLosesNoEdit  # 0.8 s
   - TestAnIssueCloseReachesTheRoomsWhileAnotherRoomSyncLaneHoldsAConnection  # 0.7 s
@@ -786,7 +793,7 @@
   - TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument  # 0.6 s
   - TestTheRoomAppendXidCheckRedsOnAFedSequence  # 0.0 s
   - TestTheRoomSyncSenderReachesTheOtherProcessFromInsideATransaction  # 0.5 s
-  - TestTheSettlementTreeReadWalksTheReplicaUnderItsLock  # 0.0 s
+  - TestTheSettlementTreeReadWalksTheRoomUnderItsReadLock  # 0.0 s
   - TestTheStoreTakesOneBrowserUpdateItsRoomTook  # 12.3 s
   - TestTransactionalApplyRefreshesAnchoredComment  # 0.8 s
   - TestTwentyFailingDocumentsDoNotHoldBackATwentyFirstsExcerpts  # 1.3 s
@@ -924,7 +931,6 @@
   - TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits  # 0.2 s
   - TestAdversarialSettlementDoesNotMissAppendAfterClassConsume  # 0.6 s
   - TestAnAcceptedSuggestionStaysInsideTheCommentAroundIt  # 0.6 s
-  - TestAnActWithoutApproveCarriesNoApproval  # 7.7 s
   - TestAnAnchorWhoseQuoteTheRoomDeletedIsOrphanedByTheVersionWrite  # 0.8 s
   - TestAnAnchoredCommentOnAClosedIssueWithNoRoomFailsNoRoom  # 0.9 s
   - TestAnAppendFinishesAStrandedPruneAndStoresOnTheHeadItLeaves  # 1.1 s
@@ -990,7 +996,6 @@
   - TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503  # 1.4 s
   - TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck  # 2.0 s
   - TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnection  # 1.8 s
-  - TestCutDecisionBlocksEqualsAcrossAnswersAndDiffersOnAParagraph  # 0.0 s
   - TestDocumentOwnerReadsServeARowWithNoProject  # 0.9 s
   - TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched  # 46.5 s
   - TestEachUpdateTakesItsOwnWritersSuppressionSlot
@@ -1052,9 +1057,7 @@
   - TestRenderReuseABrowserEditAfterTheForkReadIsRendered  # 55.6 s
   - TestRenderReuseAColdWriteIsAlreadyInTheRoom  # 46.0 s
   - TestRenderReuseANilOriginCommitCreditsNoOne  # 64.3 s
-  - TestRenderReuseARecoveredReplicaRendersThePublish  # 24.6 s
   - TestRenderReuseAnAnchoredCommentRendersNothingTwice  # 25.3 s
-  - TestCaptureWarningsGivesTheLogPackageItsOutputBack  # 51.1 s
   - TestRepeatedAwarenessFloodsDoNotGrowARoomsAwarenessWithoutLimit  # 4.7 s
   - TestReplaceTextTakesAReplacementNamingNoTokenAndChecksANamedOne  # 0.7 s
   - TestReplaceTextUpdatesLiveDocumentAndSettlesVersion  # 0.7 s
@@ -1109,7 +1112,7 @@
   - TestStoredOrderReplayWithOverlappingParkedUpdates  # 0.0 s
   - TestStoredOrderSettlementOverAnUnstoredEdit  # 0.5 s
   - TestStoredOrderTwoBrowsersOutOfOrder  # 0.8 s
-  - TestStoredTextReadRendersAfterAnAnchorWriteMovedTheStamp  # 0.2 s
+  - TestStoredTextReadReadsTheRoomAfterAnAnchorWriteMovedTheStamp  # 0.2 s
   - TestSupersededSettleGenerationDoesNotWrite  # 0.7 s
   - TestTaskProgressLockedThroughTheBootPassIsCountedByARetry  # 4.2 s
   - TestTheAnchorFixtureHoldsAnAnchorOutsideTheCanonicalForm  # 0.4 s
@@ -1134,7 +1137,6 @@
   - TestTheReconciliationIndexesTheSamePointersAsTheVersionWrite  # 0.3 s
   - TestTheResumptionArmsNoMoreThanItsBoundInOnePass  # 18.7 s
   - TestTheReviewHashIsTheVersionsUTF8Bytes  # 0.6 s
-  - TestTheRoomsRenderedReplicaHoldsWhatACommitParked  # 0.6 s
   - TestTheSettlementTreeReadMatchesTheReadPointsTreeAcrossTheCorpus  # 6.1 s
   - TestTheSettlementTreeReadOfAResidentRoomMatchesTheReadPointsTree  # 1.9 s
   - TestTheStoreJudgesAnUpdateByItsHeader  # 1.5 s

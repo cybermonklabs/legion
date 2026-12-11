@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "field": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "field",
+    "type"
+  ],
+  "type": "object"
+}

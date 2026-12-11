@@ -8,7 +8,6 @@
 package cipherclient
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -27,6 +26,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -98,7 +98,7 @@ func TestATokenFilePrintsItsSettingAndNeverItsPath(t *testing.T) {
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 		return 200, map[string]any{"access_token": "never", "token_type": "DPoP", "expires_in": 60}
 	})
-	var log bytes.Buffer
+	var log logtest.Buffer
 	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: missing, Log: slog.New(slog.NewTextHandler(&log, nil))})
 	if err != nil {
 		t.Fatal(err)
