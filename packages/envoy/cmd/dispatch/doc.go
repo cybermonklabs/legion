@@ -364,11 +364,12 @@
 // gives each database it makes the same default, and each test that takes its store there runs
 // under it.
 //
-// Two commands turn the default off for their own work. envoy-dispatch census --store runs its one
-// repeatable-read, read-only transaction with set local statement_timeout = 0. dispatch-seed runs
-// its bulk vacuum (analyze) with statement_timeout off, on a dedicated connection that closes after
-// it. The command's context still cancels the vacuum, and pooled connections keep their own
-// timeouts.
+// The operator passes envoy-dispatch census --store and envoy-dispatch delivery-audit run their
+// read-only transactions with set local statement_timeout = 0. With a store present, the census
+// closes its graph-store snapshot before reading the decisions census in a separate snapshot.
+// dispatch-seed runs its bulk vacuum (analyze) with statement_timeout off, on a dedicated
+// connection that closes after it. The command's context still cancels the vacuum, and pooled
+// connections keep their own timeouts.
 //
 // # Migration statement timeouts
 //
