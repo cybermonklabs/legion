@@ -111,7 +111,6 @@ export function useAskCardMenu({
     refusing,
     selected,
     sendClarification,
-    setQuestionChoice,
   } = form;
   const actionsRef = useRef<HTMLDivElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -166,7 +165,7 @@ export function useAskCardMenu({
       askBackRefused?.();
       return;
     }
-    setQuestionChoice(false);
+    // An offered choice stays until the question lands, so its focused button hands focus on then.
     sendClarification();
   };
   // Whether the action sends a question back, read as the form's held values are (`held` in

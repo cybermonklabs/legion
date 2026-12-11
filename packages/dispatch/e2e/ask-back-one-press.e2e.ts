@@ -412,3 +412,38 @@ for (const width of WIDTHS) {
     }
   });
 }
+
+test("b on Ask back instead keeps focus through the send and hands it to the ancestor", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("conversation", { options: [] });
+  const alice = await asUser(browser, "alice");
+  const release = Promise.withResolvers<void>();
+  try {
+    const page = await alice.newPage();
+    const card = await openCard(page, "conversation", seeded, seeded.askId, 1280);
+    const ancestor = card.locator("xpath=..").locator("xpath=ancestor-or-self::*[@tabindex][1]");
+    await expect(ancestor).toHaveCount(1);
+    await page.route(`**/api/v1/issues/${seeded.issueKey}/comments`, async (route) => {
+      if (route.request().method() === "POST") await release.promise;
+      await route.continue();
+    });
+    await card.locator("[data-ask-answer]").fill("How does this fit the release plan?");
+    await card.getByRole("button", { name: "Answer", exact: true }).click();
+    const choice = card.getByRole("group", { name: "Your answer reads as a question" });
+    const instead = choice.locator("button").first();
+    await expect(instead).toHaveText("Ask back instead");
+    await expect(instead).toBeFocused();
+    await page.keyboard.press("b");
+    await expect(instead).toHaveText("Sending…");
+    await expect(instead).toBeFocused();
+    release.resolve();
+    await expectAskedBack(seeded.askId, "How does this fit the release plan?");
+    await expect(instead).toHaveCount(0);
+    await expect(ancestor).toBeFocused();
+  } finally {
+    release.resolve();
+    await alice.close();
+  }
+});

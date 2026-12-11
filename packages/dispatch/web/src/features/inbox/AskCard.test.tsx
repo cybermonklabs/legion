@@ -2145,6 +2145,36 @@ test("Ask back instead outside an Inbox, pressed by the reader, hands the focus 
   }
 });
 
+test("b on Ask back instead keeps focus until the question lands, then hands it to the ancestor", async () => {
+  const user = userEvent.setup();
+  const open = answeredAsk({ answer: null, options: [], state: "open" });
+  const out = Promise.withResolvers<Comment>();
+  const posted = answerIssueComments().mockReturnValue(out.promise);
+  const { view } = renderCard(
+    <KeymapProvider>
+      <div data-testid="ancestor" tabIndex={-1}>
+        <AskCard ask={open} getAskThread={async () => thread(open)} initialThread={thread(open)} />
+      </div>
+    </KeymapProvider>
+  );
+  try {
+    await user.click(await view.findByLabelText("Your answer"));
+    await user.paste("How does this fit our release plan?");
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    const instead = await view.findByRole("button", { name: "Ask back instead" });
+    expect(instead).toHaveFocus();
+    await user.keyboard("b");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(instead).toHaveTextContent("Sending…"));
+    expect(instead).toHaveFocus();
+    await act(async () => out.resolve(askReply("reply-1", "2026-10-08T04:00:00Z")));
+    await waitFor(() => expect(instead).not.toBeInTheDocument());
+    expect(view.getByTestId("ancestor")).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
 // An answer of the reader's that Dispatch made with no answer to give (`409 KEY_COMMITTED`)
 // outside an Inbox closes the form once the ask is read again, and that close is the reader's own:
 // the focus lands on the form's nearest focusable ancestor (`closedByReader`). The landing

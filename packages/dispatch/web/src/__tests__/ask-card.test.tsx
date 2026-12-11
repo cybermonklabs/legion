@@ -1607,7 +1607,7 @@ for (const surface of ["inside", "outside"] as const) {
   });
 }
 
-test("a form refusal keeps focus on the reason field when the reader moves there while Answer is pending", async () => {
+test("a form refusal keeps focus on the answer box when the reader moves there while Answer is pending", async () => {
   const user = userEvent.setup();
   const input = ask({
     kind: "approval",
