@@ -22,6 +22,7 @@
         "held",
         "draft",
         "issue_results_not_passed",
+        "issue_acceptance_not_passed",
         "beyond_size",
         "waits_for_layer",
         "waits_for_cap",
