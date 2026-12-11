@@ -131,6 +131,12 @@ These are the model's intended rules, separate from the retained old-comparator 
   A finished prerequisite takes nothing, and a finished dependent lends nothing, even while its link remains stored.
   Closing or landing a pull request does not finish its issue.
   An unfinished dependent whose rank was not read still lends that unread rank.
+  This dependency-derived rank is the subject's own issue rank, before native-stack lending.
+  `Ctx.ownRankUnread` caches its unread reasons once per pass using `effectiveRanksWith` with native inheritance disabled.
+  `ownUnreadIn` adds those reasons to the subject's own unread facts, so `judgeRun` returns Not judged even when every conflict is clean or absent.
+  `subjectUnread` also keeps that member's own verdict at a shared head.
+  Direct and transitive dependency inheritance preserve the source's existing diagnostic: an unread `rank` remains `rank`, not `blocked-by` merely because it was inherited.
+  Uncertainty inherited only through native-stack lending is not automatically the subject's own issue uncertainty; existing run-rank and conflict-question handling still applies.
 - `blockedByCycles` finds every request whose unfinished issue dependency closure reaches a cycle, including a stored self-link.
   Such an issue closure supplies a nonempty unread rank set: its rank record with `known: false` and the existing reason `blocked-by`, never a known rank chosen from the cycle.
   Native stack lending propagates that unread source; independent native sources keep their existing rank semantics.
@@ -144,7 +150,8 @@ These are the model's intended rules, separate from the retained old-comparator 
   Empty target sets establish no precedence in `ranksAbove` or `entryAbove`; `rankedAboveAll` uses the same unread guard as verdict comparisons.
 - A failed read of an issue's `blocked_by` facts (`failedRead(n, "blocked-by", q)`) leaves its delivery rank unread, as a failed read of its rank or its issue link does: the request is Not judged on its own rank, and a request compared with it is Not judged on `blocked-by` where the comparison needs it (R8). The reconcile reads the facts again. `changeBlocking(n, q, finished)`, Dispatch's own record, makes n's issue a start prerequisite of q's issue (none when q is n) and sets whether it is finished: one change of these facts per behavior (`blocking` in `EVENTS`). The start has no `blocked_by` link.
   `changeBlocking` still permits stored cycles; neither its guard nor its budget excludes them.
-  `blockedByFinishedDependentStopsLendingTest`, `blockedByCycleIsUnreadTest` and `blockedByCycleKeepsQueuedProtectionTest` cover the corrected boundaries with the existing action bounds.
+  `blockedByUnreadTest` covers direct and transitive unread dependency ranks with clean conflicts.
+  `blockedByFinishedDependentStopsLendingTest`, `blockedByCycleIsUnreadTest` and `blockedByCycleKeepsQueuedProtectionTest` cover the finished and cyclic boundaries with the existing action bounds.
   These definitions and test names state the intended behavior, not a result for this revision.
 - A rank not read is still above none and below none: `compareRankIn` reads no `known`, and its callers ask `known` first (`counts`, `ranksAbove`, `maximalRanks`). Every comparison of the rule reads the pass's rule (`Ctx.rule`, `RANK_RULE` but for the rank control).
 - `priority` stays a recorded fact. The retained production comparator still orders by priority first, and the Go replays' rank control computes that order. A `RankRule` records each of its four gaps from the intended rule: priority first (`byPriority`), two projects' issues of one priority equal (`projectsTie`), no `blocked_by` rule (`blockedBy` false), and two issues at one board place equal (`byCreation` false; `byCreation` orders them by creation time, then key). `CODE_RANK` has all four; no start, event or property reads it. `rankControlAt` gives the model's own verdicts on the same facts under `CODE_RANK`, under `CODE_RANK` with two projects' issues of one priority in one board order (`oneOrder`), under `RANK_RULE` without the `blocked_by` rule and without `byCreation` (`ownBoard`), and under `RANK_RULE` without the `blocked_by` rule (`ownRank`). A rule without the `blocked_by` rule reads a rank left unread only by a failed read of its `blocked_by` facts as read (`withoutBlockedBy`), since the code reads no such fact.

@@ -352,13 +352,19 @@ module merge_window {
     })
   }
   pure def effectiveRanks(f: Facts, cs: int -> Chain): int -> Set[DeliveryRank] = effectiveRanksWith(f, cs, false, RANK_RULE)
-  // One pass's derived facts: landing runs, effective ranks, the requests whose issue closures are cyclic, and
-  // the rule every comparison reads: RANK_RULE, but for the Go replays' rank control (verdictsUnder).
-  // cyclic is derived, not stored state.
-  type Ctx = { cs: int -> Chain, er: int -> Set[DeliveryRank], cyclic: Set[int], rule: RankRule }
+  // One pass's derived facts: landing runs, effective ranks, dependency-only own rank uncertainty, the requests whose
+  // issue closures are cyclic, and the rule every comparison reads: RANK_RULE, but for the Go replays' rank control
+  // (verdictsUnder). ownRankUnread and cyclic are derived, not stored state.
+  type Ctx = {
+    cs: int -> Chain, er: int -> Set[DeliveryRank], ownRankUnread: int -> Set[str], cyclic: Set[int], rule: RankRule,
+  }
   pure def ctxUnder(f: Facts, cs: int -> Chain, faults: Faults, rule: RankRule): Ctx = {
-    cs: cs, er: effectiveRanksWith(f, cs, faults.perLayerRank or faults.noInheritance, rule),
-    cyclic: blockedByCycles(f, rule), rule: rule,
+    val ownRanks = effectiveRanksWith(f, cs, true, rule)
+    {
+      cs: cs, er: if (faults.perLayerRank or faults.noInheritance) ownRanks else effectiveRanksWith(f, cs, false, rule),
+      ownRankUnread: PRS.mapBy(n => unreadRanks(ownRanks.get(n))),
+      cyclic: blockedByCycles(f, rule), rule: rule,
+    }
   }
   pure def ctxFrom(f: Facts, cs: int -> Chain, faults: Faults): Ctx = ctxUnder(f, cs, faults, RANK_RULE)
   pure def ctxWith(f: Facts, faults: Faults): Ctx = { val cs = chainsOf(f) ctxFrom(f, cs, faults) }
@@ -412,9 +418,10 @@ module merge_window {
   pure def ownUnread(p: PullRequest): Set[str] =
     (if (not(p.rank.known)) Set(p.rank.unread) else Set())
       .union(if (unreadState(p)) Set(readiness(p).unread) else Set()).filter(r => r != "")
-  // A stored cycle makes the subject's own issue rank unread even though its raw rank fields were read.
+  // An issue's own rank includes unfinished dependency inheritance, but not native-stack lending. Cache its unread
+  // sources for the pass, keeping each source's reason; cycles supply "blocked-by" through effectiveRanksWith.
   pure def ownUnreadIn(f: Facts, cx: Ctx, n: int): Set[str] =
-    ownUnread(f.prs.get(n)).union(if (cx.cyclic.contains(n)) Set("blocked-by") else Set())
+    ownUnread(f.prs.get(n)).union(cx.ownRankUnread.get(n))
   // Subject n's own stack, issue delivery rank or readiness fact is unread. Such a subject is Not judged
   // unless a holder names it (judgeIn, judgeRun), and at a shared head it keeps that verdict (evaluateHeadIn).
   pure def subjectUnread(f: Facts, cx: Ctx, n: int): bool = or {
