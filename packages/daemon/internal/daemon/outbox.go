@@ -2617,7 +2617,9 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 }
 
 // deliverNotice is the notice executor's own work: routing the notice, publishing it, and settling
-// what a catch-up that will never publish named. Its endings are notice's to read.
+// what a catch-up that will never publish named. Its endings are notice's to read. A close-wait
+// notice whose issue left verifying finishes with nothing published, before anything wakes its
+// architect (closeWaitNotice).
 //
 // A changes request the person's approval followed finishes first, with nothing published and
 // one line that names the approved version (stillOwed's changesSuperseded): the workflow
@@ -2756,6 +2758,17 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, issue.Generation, payload.OwnerStep.Task, payload.Reason); err != nil {
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 		}
+	}
+	// A close-wait notice says its issue stays open in verifying (closeWaitNotice). A row waits
+	// here while its architect's pod is released or relaunching, and a re-held copy comes through
+	// here too, so every attempt asks again, of the phase the read that routed it holds
+	// (treeSnapshot.phaseRead). An issue that left verifying, closed or taken into a next change,
+	// makes the notice false, so it finishes with one line before anything wakes its architect.
+	// An issue that left and came back is in verifying again, and the notice is true of it again.
+	if read := tree.phaseRead; read != nil && read.phase != phase.Verifying {
+		r.log.Info("outbox notice finished without publishing: its issue left verifying",
+			append([]any{"row", row.ID, "kind", payload.Kind, "issue", row.Issue}, read.fields()...)...)
+		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its issue left verifying")
 	}
 	notice, key := payload.Published(row.ID)
 	if held := r.supervisedClaim(architect); stoppedWithTree(tree.root.Lingers(), held) {

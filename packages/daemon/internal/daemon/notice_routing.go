@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -115,6 +116,33 @@ type noticeRoute struct {
 type treeSnapshot struct {
 	noticeRoute
 	earlier []record.OutboxRow
+	// phaseRead is the phase of a close-wait notice's issue this read found, and when; nil for
+	// a notice of every other kind (closeWaitNotice).
+	phaseRead *closeWaitRead
+}
+
+// closeWaitNotice is whether a notice of kind tells the owning architect what its issue waits for
+// in verifying, and so is true only while the issue stands there: close-wait-standing and
+// close-wait-no-result, the kinds the workflow writes as literals (workflow's tellEachStanding
+// and closeNoResultAtRead), each queued on the issue that waits. close-waits is not one: its
+// set-back form is queued on the issue of the architect whose done was set back (workflow's
+// architectsDoneSetBack), so the phase of its row's issue says nothing of whether it still holds.
+func closeWaitNotice(kind record.NoticeKind) bool {
+	return kind == "close-wait-standing" || kind == "close-wait-no-result"
+}
+
+// closeWaitRead is the phase of a close-wait notice's issue that the delivery's read of its tree
+// found (readNoticeTree), and the moment of that read by the runner's clock. The delivery judges
+// the notice on it (deliverNotice), and the line that ends the row names both (fields).
+type closeWaitRead struct {
+	phase phase.Phase
+	at    time.Time
+}
+
+// fields is the read as the log fields of the line that ends the row: the phase and the moment
+// it was read at.
+func (c closeWaitRead) fields() []any {
+	return []any{"phase", c.phase, "phase_read_at", c.at}
 }
 
 // recomposedCatchUp is what the delivery's own read states of a catch-up in place of what the row
@@ -135,6 +163,9 @@ type recomposedCatchUp struct {
 // still the person's word), row's issue and the tree's route (readNoticeRoute), then the fence. A
 // row deleted under its lease is errNoticeRowGone, a changes request the person's approval
 // followed is changesSuperseded, and a notice it cannot route is errNoticeUnroutable.
+// For a close-wait notice (closeWaitNotice) it keeps the phase of row's issue as this read holds
+// it, and the runner's clock just after that read (treeSnapshot.phaseRead), which the delivery
+// judges the notice on.
 // For a catch-up (payload.CatchUp) the same transaction composes again what the architect of
 // row's issue owns (workflow.TreeCatchUp, a pure read, for the issue the row is queued on, as
 // workflow.QueueCatchUp composed it: a root's whole tree, a child's own issue and every issue
@@ -168,6 +199,12 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		var err error
 		if issue, tree.noticeRoute, err = r.readNoticeRoute(ctx, tx, row.Issue, map[string]noticeRoute{}); err != nil {
 			return err
+		}
+		// The snapshot was taken at the transaction's first statement (stillOwed's), so every write
+		// it holds committed before this moment of the runner's clock. The clock is read only for a
+		// close-wait notice: nothing else reads it.
+		if closeWaitNotice(payload.Kind) {
+			tree.phaseRead = &closeWaitRead{phase: issue.Phase, at: r.now().UTC()}
 		}
 		if tree.earlier, err = r.records.EarlierNotices(ctx, tx, tree.root.Key, row.ID); err != nil {
 			return err
