@@ -247,7 +247,9 @@ Explicit server identity and established own-server windows keep precedence; onl
 Caller-supplied or unresolved spans cannot use the sole-service shortcut.
 Their classification reads emitter, wrapper and connection code in the actual compiled binary context.
 A separate caller_variable_servers entry may prove an independent caller's constant, URL transformations, pool choice, aliases and captured cleanup connection.
-It binds competing paths and recorded identities and matches each occurrence's package, exec_row, PID, full test, kind, key and database.
+It binds competing paths and matches each occurrence's package, exec_row, PID, kind, key and database.
+Per-test mode also matches the full test; closed-wrapper mode proves every compiled caller without selecting a root test name.
+An empty test is allowed only for a proved ownerless closed-wrapper operation.
 Only variable_service on that occurrence's own execution row resolves a service; matching entries that disagree remain ambiguous.
 No selected service or occurrence match is cached, and no caller entry is admitted.
 Fourth, "unset job": a Go target of a package of
@@ -4853,6 +4855,16 @@ def selector_evidence(evidence: object, bodies: dict, required: tuple[str, str] 
     return required is None or required in references
 
 
+def origin_inputs(types: GoOriginTypes, parameters: list, rel: str, generics: dict) -> list[tuple]:
+    """Check every input type and retain ordered non-plumbing inputs with their callback paths."""
+    expected = []
+    for parameter, spelling, node in parameters:
+        callbacks = types.check(node, rel, generics, path=parameter)
+        if not types.plumbing(node, rel):
+            expected.append((parameter, spelling, callbacks))
+    return expected
+
+
 def selector_origins(entry: dict, binding: dict, bodies: dict, context: dict) -> set[str]:
     """Recompute the chooser's reverse reference closure at this pin, including production wrappers.
 
@@ -4907,11 +4919,7 @@ def selector_origins(entry: dict, binding: dict, bodies: dict, context: dict) ->
                 or not selector_evidence(proof.get("evidence"), bodies, (rel, name))):
             raise Failure("not read: missing bound origin connection account")
         parameters, generics = go_origin_signature(context["files"][rel][0][start:end], name)
-        expected = []
-        for parameter, spelling, node in parameters:
-            callbacks = types.check(node, rel, generics, path=parameter)
-            if not types.plumbing(node, rel):
-                expected.append((parameter, spelling, callbacks))
+        expected = origin_inputs(types, parameters, rel, generics)
         accounts = proof.get("parameters")
         if not isinstance(accounts, list) or len(accounts) != len(expected):
             raise Failure("not read: incomplete selector origin parameter account")
@@ -4932,6 +4940,15 @@ def selector_origins(entry: dict, binding: dict, bodies: dict, context: dict) ->
                         or not selector_evidence(callback.get("evidence"), bodies, (rel, name))):
                     raise Failure("not read: unresolved selector callback connection")
     return origins
+
+
+def go_field_writes(field: str) -> re.Pattern:
+    """Match field writes, composite initializers and address-taking, including indirect carriers."""
+    escaped = re.escape(field)
+    return re.compile(rf"\.\s*{escaped}\b(?:\s*(?:\.\s*\w+|\[[^\]\n]*\]))*\s*"
+                      rf"(?:,|=(?!=)|(?:[+*/%&|^\-]|<<|>>|&\^)=|\+\+|--)"
+                      rf"|[{{,]\s*{escaped}\s*:(?!=)"
+                      rf"|&\s*[\w.\[\]()*]*\.\s*{escaped}\b")
 
 
 def selector_held(repo: Repo, head: str, binding: dict, entry: dict, bodies: dict, context: dict) -> bool:
@@ -4974,11 +4991,7 @@ def selector_held(repo: Repo, head: str, binding: dict, entry: dict, bodies: dic
             for field in entry["connection_fields"]):
         return False
     # Tuple targets and address-taking refuse conservatively rather than hiding an indirect write.
-    writes = [re.compile(rf"\.\s*{re.escape(field)}\b(?:\s*(?:\.\s*\w+|\[[^\]\n]*\]))*\s*"
-                         rf"(?:,|=(?!=)|(?:[+*/%&|^\-]|<<|>>|&\^)=|\+\+|--)"
-                         rf"|[{{,]\s*{re.escape(field)}\s*:(?!=)"
-                         rf"|&\s*[\w.\[\]()*]*\.\s*{re.escape(field)}\b")
-              for field in entry["connection_fields"]]
+    writes = [go_field_writes(field) for field in entry["connection_fields"]]
     for rel in paths:
         directory = posixpath.dirname(rel) or "."
         if rel.endswith("_test.go") and directory not in context["roots"]:
@@ -5572,12 +5585,24 @@ def caller_closure_parameter(context: dict, home: tuple, identifier: str, positi
 
 
 def caller_emitter_values(context: dict, home: tuple, tokens: list,
-                          seen: frozenset = frozenset()) -> set[str] | None:
+                          seen: frozenset = frozenset()) -> frozenset[str] | None:
     """Complete string alternatives, or unknown; partial literal hits never prove disjointness.
 
     Fields, call results, shadowed closure inputs, mutable globals and escaping local aliases remain
     unknown. Parameter forwarding requires every compiled reference, not just the resolvable calls.
     """
+    if seen:
+        return _caller_emitter_values(context, home, tokens, seen)
+    cache = context.setdefault("emitter_values", {})
+    marker = home, tuple(tokens)
+    if marker not in cache:
+        cache[marker] = _caller_emitter_values(context, home, tokens, seen)
+    return cache[marker]
+
+
+def _caller_emitter_values(context: dict, home: tuple, tokens: list,
+                           seen: frozenset) -> frozenset[str] | None:
+    """Resolve alternatives without caching results that depend on an active recursion path."""
     strings = context["strings"]
     rel, name = home
     marker = home, tuple(token[0] for token in tokens)
@@ -5598,10 +5623,10 @@ def caller_emitter_values(context: dict, home: tuple, tokens: list,
                 return None
             result = {left + right for left in result for right in values}
             offset += len(part) + 1
-        return result
+        return frozenset(result)
     if len(tokens) == 1 and words[0].startswith(('"', "`")):
         value = go_string_literal(words[0])
-        return {value} if value is not None else None
+        return frozenset((value,)) if value is not None else None
     if len(tokens) not in (1, 3) or not re.fullmatch(r"[A-Za-z_]\w*", words[-1]):
         return None
     text, code, specs = context["files"][rel]
@@ -5620,7 +5645,8 @@ def caller_emitter_values(context: dict, home: tuple, tokens: list,
         # A nested function may bind the same spelling to a different parameter or local.
         if any(re.search(rf"\b{re.escape(identifier)}\b", match[1])
                for match in re.finditer(r"\bfunc\s*\(([^)]*)\)", body)):
-            return caller_closure_parameter(context, home, identifier, tokens[0][1], seen)
+            values = caller_closure_parameter(context, home, identifier, tokens[0][1], seen)
+            return frozenset(values) if values is not None else None
         if re.search(rf"(?m)\bvar\s+{re.escape(identifier)}\b[^\n=;]*(?:$|\n|;)", body):
             return None
         assign_re = re.compile(
@@ -5677,7 +5703,7 @@ def caller_emitter_values(context: dict, home: tuple, tokens: list,
                             or base.startswith(("Test", "Benchmark", "Fuzz", "Example"))
                             or dot_imported):
                         return None
-                    return assigned_values
+                    return frozenset(assigned_values)
                 result = set(assigned_values)
                 for caller, _, arguments in references:
                     if arguments is None or positions[0] >= len(arguments):
@@ -5686,9 +5712,9 @@ def caller_emitter_values(context: dict, home: tuple, tokens: list,
                     if values is None:
                         return None
                     result.update(values)
-                return result
+                return frozenset(result)
         if assignments:
-            return assigned_values or None
+            return frozenset(assigned_values) if assigned_values else None
     constants = [(target, a, b) for target, (a, b) in context["by_dir_decls"].get(directory, {}).items()
                  if target[1] == identifier and context["files"][target[0]][1].startswith("const", a)]
     if len(constants) != 1:
@@ -5733,6 +5759,18 @@ def caller_matching_sites(context: dict, key: str, kinds: list[str] | None = Non
     return result
 
 
+def caller_key_parameter(context: dict, home: tuple, argument: list) -> int | None:
+    """Locate a recorder key that is exactly one parameter of its enclosing function."""
+    if len(argument) != 1 or not re.fullmatch(r"[A-Za-z_]\w*", argument[0][0]):
+        return None
+    start, _ = context["declarations"][home]
+    if not context["files"][home[0]][1].startswith("func", start):
+        return None
+    parameters, _, _ = caller_signature(context, home)
+    positions = [index for index, (name, _, _) in enumerate(parameters) if name == argument[0][0]]
+    return positions[0] if len(positions) == 1 else None
+
+
 def caller_emitters(context: dict, key: str, kinds: list[str] | None = None) -> set[tuple[str, str]]:
     """Every compiled matching emitter; absence and unresolved discovery never establish independence."""
     marker = key, tuple(sorted(kinds)) if kinds is not None else None
@@ -5740,70 +5778,60 @@ def caller_emitters(context: dict, key: str, kinds: list[str] | None = None) -> 
     if marker in cache:
         return cache[marker]
     sites = caller_matching_sites(context, key, kinds)
-    emitted = set()
-    projected = context.setdefault("emitter_inputs", {}).setdefault(key, {})
-    emission_bodies = context.setdefault("emission_bodies", {}).setdefault(key, set())
+    emitted, projected, emission_bodies = set(), {}, set()
 
-    def forwarded(home: tuple, parameter: str, seen: frozenset) -> list[list[tuple]]:
-        step = home, parameter
-        if step in seen:
+    def forwarded(home: tuple, argument: list, seen: frozenset) -> list[list[tuple]]:
+        position = caller_key_parameter(context, home, argument)
+        if position is None:
             return []
-        parsed, _, _ = caller_signature(context, home)
-        positions = [index for index, (name, _, _) in enumerate(parsed) if name == parameter]
-        if len(positions) != 1:
+        step = home, argument[0][0]
+        if step in seen:
             return []
         chains = []
         for caller, _, arguments in caller_references(context, home):
-            if arguments is None or len(arguments) <= positions[0]:
+            if arguments is None or len(arguments) <= position:
                 raise Failure("unresolved forwarded key reference")
-            argument = arguments[positions[0]]
+            argument = arguments[position]
             edge = home, caller, arguments
             resolved = caller_emitter_values(context, caller, argument)
             if resolved is None:
                 raise Failure("unresolved forwarded key")
             if key not in resolved:
                 continue
-            if (len(argument) == 1 and re.fullmatch(r"[A-Za-z_]\w*", argument[0][0])
-                    and context["files"][caller[0]][1].startswith("func", context["declarations"][caller][0])):
-                caller_params, _, _ = caller_signature(context, caller)
-                if any(name == argument[0][0] for name, _, _ in caller_params):
-                    sub = forwarded(caller, argument[0][0], seen | {step})
-                    if sub:
-                        chains.extend([edge, *chain] for chain in sub)
-                        continue
-            chains.append([edge])
+            sub = forwarded(caller, argument, seen | {step})
+            if sub:
+                chains.extend([edge, *chain] for chain in sub)
+            else:
+                chains.append([edge])
         return chains
 
     for home, operation, _, arguments, _ in sites:
-        if (operation == "Start" and len(arguments[2]) == 1
-                and re.fullmatch(r"[A-Za-z_]\w*", arguments[2][0][0])):
-            param = arguments[2][0][0]
-            start, _ = context["declarations"][home]
-            if context["files"][home[0]][1].startswith("func", start):
-                parsed, _, _ = caller_signature(context, home)
-                if any(name == param for name, _, _ in parsed):
-                    chains = forwarded(home, param, frozenset())
-                    if chains:
-                        needed = caller_connection_inputs(context, home)
-                        for chain in chains:
-                            inputs = needed
-                            for target, caller, call_arguments in chain:
-                                target_params, _, _ = caller_signature(context, target)
-                                source = context["files"][caller[0]][0]
-                                supplied_inputs = set()
-                                for index, (parameter, _, _) in enumerate(target_params):
-                                    if (parameter in inputs and index < len(call_arguments)
-                                            and call_arguments[index]):
-                                        supplied_inputs |= caller_inputs(
-                                            context, caller, token_text(source, call_arguments[index]))
-                                inputs = supplied_inputs
-                            projected.setdefault(caller, set()).update(inputs)
-                            emitted.add(caller)
-                        emission_bodies.update(target for chain in chains for target, _, _ in chain)
-                        continue
+        if operation == "Start" and caller_key_parameter(context, home, arguments[2]) is not None:
+            chains = forwarded(home, arguments[2], frozenset())
+            if chains:
+                needed = caller_connection_inputs(context, home)
+                for chain in chains:
+                    inputs = needed
+                    for target, caller, call_arguments in chain:
+                        target_params, _, _ = caller_signature(context, target)
+                        source = context["files"][caller[0]][0]
+                        supplied_inputs = set()
+                        for index, (parameter, _, _) in enumerate(target_params):
+                            if (parameter in inputs and index < len(call_arguments)
+                                    and call_arguments[index]):
+                                supplied_inputs |= caller_inputs(
+                                    context, caller, token_text(source, call_arguments[index]))
+                        inputs = supplied_inputs
+                    projected.setdefault(caller, set()).update(inputs)
+                    emitted.add(caller)
+                emission_bodies.update(target for chain in chains for target, _, _ in chain)
+                continue
         emitted.add(home)
+    context.setdefault("emitter_inputs", {})[marker] = projected
+    context.setdefault("emission_bodies", {})[marker] = emission_bodies
     cache[marker] = emitted
     return emitted
+
 
 def caller_callback_timed(context: dict, home: tuple[str, str], parameter: str) -> bool:
     """Locate callback work inside recorded intervals, not an enclosing helper's lifecycle callbacks."""
@@ -6057,7 +6085,7 @@ def span_caller_supplied(repo: Repo, head: object, bin_pkg: str, span_key: objec
         if not emitted:
             result = "unresolved"
         else:
-            projected = context.get("emitter_inputs", {}).get(span_key, {})
+            projected = context["emitter_inputs"][(span_key, None)]
             classifications = []
             for home in sorted(emitted):
                 try:
@@ -6087,6 +6115,7 @@ def span_caller_supplied(repo: Repo, head: object, bin_pkg: str, span_key: objec
 
 
 CALLER_SPAN_KINDS = frozenset(("create", "drop", "migrate", "seed", "prepare", "rename"))
+CALLER_STATEMENT_METHODS = r"(?:Exec|Query|QueryRow|Acquire|Begin|SendBatch|Prepare|CopyFrom|Ping)\w*"
 CALLER_PROOF_PARTS = frozenset(("caller", "url", "pool", "aliases", "cleanup", "emitter", "recorder",
                                 "database", "competing"))
 
@@ -6142,7 +6171,7 @@ def caller_ownerless(context: dict, home: tuple, argument: list, seen: frozenset
 
 
 def caller_closed_connections(context: dict, certificate: dict, bodies: dict, entry: dict,
-                              key_parameters: dict[tuple, int] | None = None) -> dict:
+                              key_parameters: dict[tuple, int]) -> dict:
     """Validate a source-positioned connection graph, including actual arguments and pool lifetimes.
 
     Graph edges are values in source, not package membership or a declaration's coincidental read.
@@ -6222,7 +6251,7 @@ def caller_closed_connections(context: dict, certificate: dict, bodies: dict, en
             if not isinstance(bindings, list):
                 raise Failure("missing actual connection arguments")
             actual = {(caller, offset): arguments for caller, offset, arguments in caller_key_references(
-                context, home, (key_parameters or {}).get(home), entry["key"])}
+                context, home, key_parameters.get(home), entry["key"])}
             reviewed = set()
             for binding in bindings:
                 caller = binding.get("file"), binding.get("name")
@@ -6331,8 +6360,7 @@ def caller_closed_connections(context: dict, certificate: dict, bodies: dict, en
         if not code.startswith("type", a) or not re.search(rf"\b{re.escape(name)}\s+", code[a:b]):
             raise Failure("missing actual connection field declaration")
         initializers = [nodes[identifier] for identifier in field["initializers"]]
-        writes = re.compile(rf"\.\s*{re.escape(name)}\b\s*(?:,|=(?!=)|[+*/%&|^\-]=)"
-                            rf"|[{{,]\s*{re.escape(name)}\s*:(?!=)|&\s*[\w.]*\.\s*{re.escape(name)}\b")
+        writes = go_field_writes(name)
         for rel, (_, code, _) in context["files"].items():
             for match in writes.finditer(code):
                 if not any(node["file"] == rel and node["offset"] <= match.start()
@@ -6349,7 +6377,7 @@ def caller_closed_connections(context: dict, certificate: dict, bodies: dict, en
         node = nodes[pool["node"]]
         rel, name = node["home"]
         a, b = context["declarations"][node["home"]]
-        text, code, specs = context["files"][rel]
+        _, code, specs = context["files"][rel]
         aliases = [alias for alias, path in specs if path == "sync" and alias not in ("_", ".")]
         if (name != node["value"] or name[:1].isupper() or not code.startswith("var", a)
                 or not aliases or not re.fullmatch(
@@ -6373,7 +6401,7 @@ def caller_closed_connections(context: dict, certificate: dict, bodies: dict, en
 
 
 def caller_closed_holds(binding: dict, entry: dict, bodies: dict, contexts: list[dict]) -> bool:
-    """Prove each binary independently; stop reverse traversal only at protected operation origins."""
+    """Prove each binary independently; stop reverse traversal only at proved wrappers."""
     certificates = binding.get("closed")
     if not isinstance(certificates, dict) or set(certificates) != set(entry_roots(entry)):
         return False
@@ -6388,15 +6416,12 @@ def caller_closed_holds(binding: dict, entry: dict, bodies: dict, contexts: list
                           for kind in kinds.intersection(entry["kinds"])}
         key_parameters: dict[tuple, int] = {}
         for home, operation, _, arguments, _ in sites:
-            if operation == "Start" and len(arguments[2]) == 1 and re.fullmatch(r"[A-Za-z_]\w*", arguments[2][0][0]):
-                start, _ = context["declarations"][home]
-                if context["files"][home[0]][1].startswith("func", start):
-                    parsed, _, _ = caller_signature(context, home)
-                    positions = [index for index, (param, _, _) in enumerate(parsed) if param == arguments[2][0][0]]
-                    if len(positions) == 1:
-                        key_parameters[home] = positions[0]
+            position = caller_key_parameter(context, home, arguments[2]) if operation == "Start" else None
+            if position is not None:
+                key_parameters[home] = position
         nodes = caller_closed_connections(context, certificate, bodies, entry, key_parameters)
         wrappers = set()
+        origin_types = {}
         for wrapper in certificate["wrappers"]:
             home = wrapper.get("file"), wrapper.get("name")
             if (home in wrappers or home not in context["declarations"] or "." in home[1]
@@ -6407,12 +6432,11 @@ def caller_closed_holds(binding: dict, entry: dict, bodies: dict, contexts: list
             wrappers.add(home)
             parameters, generics, receiver = caller_signature(context, home)
             directory = posixpath.dirname(home[0]) or "."
-            types = GoOriginTypes({**context, "package": go_package(context["files"][home[0]][1])}, bodies, directory)
-            expected = []
-            for parameter, spelling, node in parameters:
-                callbacks = types.check(node, home[0], generics, path=parameter)
-                if not types.plumbing(node, home[0]):
-                    expected.append((parameter, spelling, callbacks))
+            package = go_package(context["files"][home[0]][1])
+            marker = directory, package
+            if marker not in origin_types:
+                origin_types[marker] = GoOriginTypes({**context, "package": package}, bodies, directory)
+            expected = origin_inputs(origin_types[marker], parameters, home[0], generics)
             accounts = wrapper.get("parameters")
             if receiver or not isinstance(accounts, list) or len(accounts) != len(expected):
                 return False
@@ -6427,6 +6451,7 @@ def caller_closed_holds(binding: dict, entry: dict, bodies: dict, contexts: list
                        for node in nodes.values() if node["home"] == home):
                     return False
         operations, reviewed = certificate.get("operations"), set()
+        covered_dot_offsets = defaultdict(set)
         if not isinstance(operations, list) or not expected_sites:
             return False
         for operation in operations:
@@ -6449,13 +6474,18 @@ def caller_closed_holds(binding: dict, entry: dict, bodies: dict, contexts: list
             uses = operation.get("uses")
             if not isinstance(uses, list) or not uses:
                 return False
-            text, code, _ = context["files"][home[0]]
+            _, code, _ = context["files"][home[0]]
             a, b = context["declarations"][home]
             for offset in uses:
-                if (type(offset) is not int or not a <= offset < b or not re.match(
-                        rf"{re.escape(connection['value'])}\s*\.\s*(?:Exec|Query|QueryRow|Acquire|Begin|SendBatch|Prepare|CopyFrom)\s*\(",
-                        code[offset:b])):
+                if (type(offset) is not int or not a <= offset < b
+                        or (offset != a and re.match(r"[\w.]", code[offset - 1]))):
                     return False
+                match = re.match(
+                    rf"{re.escape(connection['value'])}\s*(\.\s*{CALLER_STATEMENT_METHODS}\s*\()",
+                    code[offset:b])
+                if match is None:
+                    return False
+                covered_dot_offsets[home].add(offset + match.start(1))
         if reviewed != expected_sites:
             return False
         pending, closure, reached = [home for home, _, _ in expected_sites], set(), set()
@@ -6482,17 +6512,36 @@ def caller_closed_holds(binding: dict, entry: dict, bodies: dict, contexts: list
         if not closure <= evidence:
             return False
         # Every actual statement receiver in an emitter is covered, not just the first convenient use.
-        for home, _, _ in expected_sites:
+        for home in {home for home, _, _ in expected_sites}:
             a, b = context["declarations"][home]
             code = context["files"][home[0]][1]
             actual = {a + match.start() for match in re.finditer(
-                r"\b[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*\s*\.\s*"
-                r"(?:Exec|Query|QueryRow|Acquire|Begin|SendBatch|Prepare|CopyFrom)\s*\(", code[a:b])}
-            covered = {offset for operation in operations if (operation["file"], operation["name"]) == home
-                       for offset in operation["uses"]}
-            if not actual or actual != covered:
+                rf"\.\s*{CALLER_STATEMENT_METHODS}\s*\(", code[a:b])}
+            if not actual or actual != covered_dot_offsets[home]:
                 return False
     return True
+
+
+def caller_hex16_constructor(proof: dict, bodies: dict) -> bool:
+    """Require a bound eight-byte hex database-name constructor with the separating underscore."""
+    constructor = proof["database"].get("constructor")
+    if not isinstance(constructor, dict) or not selector_evidence([constructor], bodies):
+        return False
+    code, spans, text = bodies[constructor["file"]]
+    a, b, _ = next(span for span in spans if span[2] == constructor["name"])
+    return (re.search(r"\[\s*8\s*\]\s*byte\b", code[a:b]) is not None
+            and "EncodeToString" in code[a:b] and go_literal(text, code, a, b, "_"))
+
+
+def caller_setters_hold(repo: Repo, head: str, binding: dict, entry: dict, bodies: dict, files: dict) -> bool:
+    """Reject linked setters and require bound evidence for every excluded setter hit."""
+    hits = binding.get("ruled_out")
+    if (not isinstance(hits, list) or any(hit.get("file") in files
+            or not isinstance(hit.get("reason"), str) or not hit["reason"].strip()
+            or not selector_evidence(hit.get("evidence"), bodies) for hit in hits)):
+        return False
+    return setter_hits(repo, head, (entry["variable"], entry["constant"]), computed=True) == sorted(
+        (hit["file"], hit["text"]) for hit in hits)
 
 
 def caller_variable_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
@@ -6630,24 +6679,10 @@ def caller_variable_holds(repo: Repo, head: str, binding: dict, entry: dict) -> 
                 if "db" in match:
                     if "db_prefix" in match or "db_format" in match:
                         return False
-                else:
-                    constructor = proof["database"].get("constructor")
-                    if (match.get("db_format") != "hex16" or not isinstance(constructor, dict)
-                            or not selector_evidence([constructor], bodies)):
-                        return False
-                    code, spans, text = bodies[constructor["file"]]
-                    a, b, _ = next(span for span in spans if span[2] == constructor["name"])
-                    if (not re.search(r"\[\s*8\s*\]\s*byte\b", code[a:b]) or "EncodeToString" not in code[a:b]
-                            or not go_literal(text, code, a, b, "_")):
-                        return False
-            hits = binding.get("ruled_out")
-            if (not isinstance(hits, list) or any(hit.get("file") in files
-                    or not isinstance(hit.get("reason"), str) or not hit["reason"].strip()
-                    or not selector_evidence(hit.get("evidence"), bodies) for hit in hits)):
-                return False
+                elif match.get("db_format") != "hex16" or not caller_hex16_constructor(proof, bodies):
+                    return False
             return (caller_closed_holds(binding, entry, bodies, contexts)
-                    and setter_hits(repo, head, (entry["variable"], entry["constant"]), computed=True)
-                    == sorted((hit["file"], hit["text"]) for hit in hits))
+                    and caller_setters_hold(repo, head, binding, entry, bodies, files))
         caller = proof["caller"].get("source")
         if not isinstance(caller, dict) or not selector_evidence([caller], bodies):
             return False
@@ -6689,14 +6724,7 @@ def caller_variable_holds(repo: Repo, head: str, binding: dict, entry: dict) -> 
                 if match.get("db_format") != "hex16" or not isinstance(match.get("db_prefix"), str) or not match["db_prefix"]:
                     return False
                 literal = match["db_prefix"]
-                constructor = proof["database"].get("constructor")
-                if not isinstance(constructor, dict) or not selector_evidence([constructor], bodies):
-                    return False
-                constructor_file, declared = constructor["file"], constructor["name"]
-                c, held, raw = bodies[constructor_file]
-                x, y, _ = next(item for item in held if item[2] == declared)
-                if (not re.search(r"\[\s*8\s*\]\s*byte\b", c[x:y])
-                        or "EncodeToString" not in c[x:y] or not go_literal(raw, c, x, y, "_")):
+                if not caller_hex16_constructor(proof, bodies):
                     return False
             if not evidence_has_literal(bodies, match["evidence"], literal):
                 return False
@@ -6704,8 +6732,8 @@ def caller_variable_holds(repo: Repo, head: str, binding: dict, entry: dict) -> 
             emitted = caller_emitters(context, entry["key"], entry["kinds"])
             if not emitted or any((posixpath.dirname(rel) or ".") != entry["emitter_package"] for rel, _ in emitted):
                 return False
-            if any(not declares(bodies, rel, name)
-                   for rel, name in context.get("emission_bodies", {}).get(entry["key"], ())):
+            marker = entry["key"], tuple(sorted(entry["kinds"]))
+            if any(not declares(bodies, rel, name) for rel, name in context["emission_bodies"][marker]):
                 return False
             pending, closure = list(emitted), set()
             while pending:
@@ -6759,22 +6787,17 @@ def caller_variable_holds(repo: Repo, head: str, binding: dict, entry: dict) -> 
                     return False
             if reviewed_sites != root_sites or not root_sites:
                 return False
-        hits = binding.get("ruled_out")
-        if not isinstance(hits, list) or any(not isinstance(hit.get("reason"), str) or not hit["reason"].strip()
-                                             for hit in hits):
-            return False
-        # A linked setter cannot be excluded by prose. Unlinked exclusions still need bound source evidence.
-        for hit in hits:
-            if hit.get("file") in files or not selector_evidence(hit.get("evidence"), bodies):
-                return False
-        names = entry["variable"], entry["constant"]
-        return setter_hits(repo, head, names, computed=True) == sorted((hit["file"], hit["text"]) for hit in hits)
+        return caller_setters_hold(repo, head, binding, entry, bodies, files)
     except (Failure, KeyError, TypeError, ValueError, IndexError, AttributeError, StopIteration):
         return False
 
 
 def caller_variable_server(execution: Execution, span: dict) -> str | None:
-    """Match this occurrence's recorded execution, process, full test and database; never match by key alone."""
+    """Match recorded execution, process and database in per-test or closed-wrapper mode.
+
+    Per-test mode matches the full test; proved wrappers do not select a root test name.
+    An empty test requires a proved ownerless closed-wrapper operation, never a key-only match.
+    """
     repo, head, row = execution.job.plan.repo, execution.job.head_sha, execution.row
     if (not isinstance(head, str) or row is None or not isinstance(row.get("id"), str) or not row["id"]
             or span.get("exec_row") != row["id"] or not isinstance(row.get("pid"), int)
@@ -8717,7 +8740,9 @@ class Document:
             "alone prove no connection flow. Selector-reading paths, injected connections, cached foreign pools, "
             "unknown callbacks, indistinguishable competitors and relevant setters (computed setters and "
             "function values included) refuse independence. Each occurrence must match its own package, "
-            "non-empty execution-row id, PID, full test, kind, key and complete source-proven database identity. "
+            "non-empty execution-row id, PID, kind, key and complete source-proven database identity. "
+            "Per-test mode also matches the full test. Closed-wrapper mode proves every compiled caller "
+            "without selecting a root test name; an empty test requires a proved ownerless operation. "
             "Create and cleanup drop match independently, and only this occurrence's execution row supplies "
             "the variable's uniquely established service. Conflicting matches remain ambiguous. Explicit server "
             "identity and established own-server windows keep precedence; legacy entries are unchanged. "
