@@ -3369,7 +3369,8 @@ export const dispatchToolSpecs = [
     description:
       "Read or change Dispatch settings. Use dispatch config list, get, set or unset. " +
       "The CLI takes action, setting and value as positional arguments in that order, followed by --project for project settings; it does not take --action, --setting or --value. " +
-      "Use architecture-sources/owner/name or spec-sources/owner/name to set or unset one source. Structured values are JSON.",
+      "Use architecture-sources/owner/name or spec-sources/owner/name to set or unset one source. Structured values are JSON. " +
+      "Delivery JSON replaces the whole record, so read the current value first; omitted optional fields are cleared.",
     arguments: (z) => ({
       action: z.enum(["list", "get", "set", "unset"]).describe("Action to take."),
       setting: z.string().describe("Setting name.").optional(),

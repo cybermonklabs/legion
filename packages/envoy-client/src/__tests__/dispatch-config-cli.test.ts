@@ -224,6 +224,21 @@ describe("dispatch config through the CLI", () => {
     expect(requests).toEqual([]);
   });
 
+  test("an invalid project is not reported as missing", async () => {
+    const result = await run("config", "get", "legion-daemon", "--project", "bad", "--dry-run");
+    expect(result.code).toBe(2);
+    expect(result.stdout + result.stderr).toContain("project is not a project key");
+    expect(result.stdout + result.stderr).not.toContain("requires --project");
+    expect(requests).toEqual([]);
+  });
+
+  test("help explains that setting delivery replaces the whole record", async () => {
+    const result = await run("config", "--help");
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("Delivery JSON replaces the whole record");
+    expect(result.stdout).toContain("read the current value first");
+  });
+
   test("a project setting does not infer its project from LEGION_ISSUE", async () => {
     legionIssue = "CORE-10";
     const result = await run("config", "get", "legion-daemon");

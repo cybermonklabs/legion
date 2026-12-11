@@ -161,6 +161,7 @@ supplies it. A time-cut token cannot read the present-only directory.
 `dispatch config set legion-daemon https://daemon.internal.example --project CORE` sets a daemon address, and `dispatch config unset legion-daemon --project CORE` removes it.
 For architecture and spec sources, use `architecture-sources/<owner>/<repo>` or `spec-sources/<owner>/<repo>` as the setting and the branch as the value.
 `dispatch config get delivery` reads the deployment's delivery settings, and `dispatch config set delivery '<JSON object>'` replaces them.
+Read the current delivery record first: the replacement clears optional fields it omits.
 A setting Dispatch cannot clear or write is refused.
 
 The dashboard's List is a live table over a project's issues, not a separate search index.

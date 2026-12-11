@@ -9,7 +9,7 @@ var tool_dispatch_config = dispatchToolEntry{
 	next: &tool_dispatch_delivery_rank,
 	tool: DispatchTool{
 		Name:        "dispatch_config",
-		Description: "Read or change Dispatch settings. Use dispatch config list, get, set or unset. The CLI takes action, setting and value as positional arguments in that order, followed by --project for project settings; it does not take --action, --setting or --value. Use architecture-sources/owner/name or spec-sources/owner/name to set or unset one source. Structured values are JSON.",
+		Description: "Read or change Dispatch settings. Use dispatch config list, get, set or unset. The CLI takes action, setting and value as positional arguments in that order, followed by --project for project settings; it does not take --action, --setting or --value. Use architecture-sources/owner/name or spec-sources/owner/name to set or unset one source. Structured values are JSON. Delivery JSON replaces the whole record, so read the current value first; omitted optional fields are cleared.",
 		Arguments: []ToolField{
 			{Name: "action", Kind: ToolFieldEnum, Required: true, Description: "Action to take.", Values: []string{"list", "get", "set", "unset"}},
 			{Name: "setting", Kind: ToolFieldString, Description: "Setting name."},

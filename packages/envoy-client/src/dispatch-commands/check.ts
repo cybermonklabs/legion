@@ -555,10 +555,7 @@ export async function resolveOwnerArguments(
     if (typeof input.project === "string" && !PROJECT_KEY_PATTERN.test(input.project)) {
       problems.push(`project is not a project key: ${PROJECT_KEY_RULE}`);
     }
-    if (
-      setting?.scope === "project" &&
-      (project === undefined || !PROJECT_KEY_PATTERN.test(project))
-    ) {
+    if (setting?.scope === "project" && project === undefined) {
       problems.push("A project setting requires --project.");
     }
     return { args: input, ref: null, owner: null };
