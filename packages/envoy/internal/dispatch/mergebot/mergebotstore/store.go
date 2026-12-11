@@ -102,7 +102,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `insert into merge_bot_judgements (repo, judgement) values ($1, 0)
 		on conflict (repo) do nothing`, g.Repo); err != nil {
 		return false, err

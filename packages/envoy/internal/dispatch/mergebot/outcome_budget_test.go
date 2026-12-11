@@ -113,7 +113,7 @@ func (r *oneSlowMember) FailedTargets(ctx context.Context, repo string, run merg
 }
 func (r *oneSlowMember) Changes(ctx context.Context, repo string, number int, head string) (mergebot.MemberChange, error) {
 	if number == 1 && r.slow.Load() {
-		if err := r.fakeReads.read(ctx, "changes 1"); err != nil {
+		if err := r.read(ctx, "changes 1"); err != nil {
 			return mergebot.MemberChange{}, err
 		}
 		deadline := r.timeouts.Now().Add(mergebot.OutcomeReadTimeout)

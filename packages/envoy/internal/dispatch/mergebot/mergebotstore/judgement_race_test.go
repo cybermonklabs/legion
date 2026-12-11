@@ -18,7 +18,7 @@ func TestRecordGroupSerializesInterleavedJudgements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(t.Context())
+	defer func() { _ = tx.Rollback(t.Context()) }()
 	var held int64
 	if err := tx.QueryRow(t.Context(), `select judgement from merge_bot_judgements where repo = $1 for update`, initial.Repo).Scan(&held); err != nil {
 		t.Fatal(err)
