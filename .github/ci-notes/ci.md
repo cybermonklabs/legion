@@ -1413,142 +1413,6 @@ non-zero makes xargs exit 123, as does a `docker run` that cannot start its cont
 125); xargs exits 125 when a run is killed and 127 when it cannot start docker at all; each fails
 the step. With no changed `shell` file, xargs runs nothing and the step exits 0.
 
-## The quality report in the lint job
-
-The lint job also builds tools/quality/cmd/quality and runs `quality report`: for each
-of eight standard linters (golangci-lint, tsc, dependency-cruiser, Knip, ShellCheck, sqruff, ryl
-and markdownlint), the findings the change adds, removes and keeps, read on the merge commit's
-first parent (the base) and on the merge commit (the head), with the head's tool versions and the
-base's configuration files. A tool runs only when the change touches a file of a class it reads
-(tools/quality/internal/census/classes.go), so with no such file the report installs nothing.
-The job summary holds the table and the findings, the artifact `quality-report` holds
-report.json for 30 days, and a step posts the check run `quality-report` on the pull request's
-head.
-The report writes summary.md, the job summary, within 1,000,000 bytes, and check-summary.md within 65,000 bytes: GitHub refuses a check run's summary longer than 65,535 characters.
-Both come from `tools/quality/internal/report/report.go#Summaries`: one past its budget stops at a whole line, closes an open details block, and after a blank line, outside the table, says that it stops there and how many rows of the tool table and findings it left out; report.json keeps every row and finding.
-.github/scripts/post-check-run.sh cuts any summary it posts at 65,000 characters, a cut that changes nothing for check-summary.md, which the report keeps within 65,000 bytes.
-
-
-The build and report steps run on `pull_request` alone, never on a merge group or a dispatch, so
-the merge queue runs none of it. The build step runs synchronously after the Go-using checks are
-queued, while the job's pool works, and the report runs in a second harness pool of its own
-(`$RUNNER_TEMP/harness-pool/quality`, bounded by `--minutes 15` beside the report's own deadline
-of 14 minutes) with its own wait step after the job pool's wait; the build, worktree
-(`quality-head`, .github/ci-notes/ci-job-lint.md#why-the-quality-report-reads-a-worktree-of-head),
-queuing, quality-wait and cancelled-job steps each carry `continue-on-error`, so the report
-overlaps the required checks while a finding, a tool that cannot read its input or a hang never
-fails lint, and ci-ok never depends on the report. The deadline starts with the report, so it
-covers the git reads, the base worktree's checkout (the base commit itself is already in the
-checkout from the job's base-fetch step, and a partial clone fetches each base blob then) and the
-queue read as well as the tools.
-The report passes `--job-timeout` the job's own limit (`JOB_TIMEOUT_MINUTES`), and ends earlier
-where that limit, counted from the job's start, leaves less than 3 minutes for the upload, the
-check and the job's end; the summary names such a deadline, and with no time left each selected
-tool's row is FAILED, naming the job's limit.
-The narrowed deadline also cancels later uncached Git reads for classes and configuration files; already memoized answers need no Git process.
-If a class read during selection or finding filtering, or a configuration read, fails after that context ends, its FAILED row names the report context's cause rather than Git's wrapper error.
-Other failures of those reads keep their original error text.
-
-On Linux, each context-bounded adapter, Git and artifact-reader command starts in its own session.
-SIGINT and SIGTERM cancel the CLI's root context, run the same command cleanup and make the CLI exit non-zero; Unix also handles SIGHUP unless it was already ignored, preserving nohup behavior.
-Plan 9 uses its native interrupt note instead of numbered signals.
-SIGKILL cannot invoke graceful cleanup.
-On Linux, cancellation reads `/proc` and sends SIGKILL to every live member of that command's session, including descendants in other process groups, without signalling sibling tool sessions.
-It rescans at 10 ms intervals for up to 3 seconds, ending only after a scan finds no live member or the bound expires.
-Zombies and dead tasks have already exited; their parents, not the quality command, own reaping them.
-An unreadable session or a session not observed empty within the bound is a cleanup error, never successful complete output.
-The command helper logs incomplete cleanup before returning, so a row that names the report context's cause does not discard that diagnostic.
-Other Unix platforms start commands in isolated process groups and kill and check those groups instead; this fallback cannot reach a descendant in another group or distinguish unreaped zombies from live members.
-Non-Unix platforms retain direct-child cancellation without session or process-group isolation; descendants are not cleaned up there.
-Adapters keep regular-file stdout and stderr capture.
-Git and artifact reads keep pipes, with a one-second `os/exec` pipe-copy limit so a descendant that left the session cannot hold the read open indefinitely.
-The 3-second cleanup bound allows a large session to exit after SIGKILL; together with the pipe limit it stays below the tool runner's 10-second abandonment grace.
-Each ShellCheck and sqruff container runs under a random name of its own, and after cancellation the adapter removes only that container and its anonymous volumes by that name with `docker rm -f -v`, since killing the Docker client alone cannot stop a daemon-owned container; a create the daemon handles after that request leaves a created container that never started.
-The removal request has a one-second deadline, followed by the same command cleanup bounds.
-Even if both clients exhaust their session and pipe waits, cancellation takes at most nine seconds, below the ten-second abandonment grace.
-Removal failures are logged separately from the row's cancellation cause.
-
-Outside CI, normal deferred Git worktree removals can finish beyond 3 seconds while the report's context remains live.
-The report's 14-minute deadline, any earlier job deadline or root cancellation (including SIGINT, SIGTERM and non-ignored Unix SIGHUP) starts one shared 3-second removal grace; teardown that starts after cancellation gets that same grace.
-At its end, an unfinished removal uses the existing 3-second session cleanup and one-second pipe-copy wait, for a 7-second external-cleanup budget counted from cancellation (or teardown's start if already cancelled).
-Later removals reuse the same context rather than starting another grace.
-Removal failures are logged and the remaining local cleanup continues.
-
-The job's start is the `started_at` of the record the queue read reads; when that read fails, the report looks for a Runner.Worker process among its
-parents in /proc, as `.github/scripts/gh-read.sh#_gh_read_deadline` does
-(`tools/quality/internal/busy/busy.go#WorkerStart`), which finds none once the queuing step has
-ended and the pooled process is no longer a child of that step's shell. With neither, nothing
-keeps the report inside the job's limit, so it sheds the whole-tree tools, as the busy limit below
-does, and says why. The token the step passes reaches the queue read alone: the report takes
-`GH_TOKEN` out of its environment before it starts a tool, git or docker. On a runner
-(`GITHUB_ACTIONS=true`) the report leaves its worktrees and files for GitHub to discard, except for
-the tsc twins described below, which the adapter removes before returning.
-No cleanup runs between the summary and its 15-minute bound. The report's verdict
-is the check run
-`quality-report`, posted complete through .github/scripts/post-check-run.sh, which no ruleset
-requires. It is failure when a tool could not read its input, ran past its deadline or was not at
-its pin (a FAILED row), or when a path has no class or one the table does not hold.
-The FAILED row of a side that a deadline ended names the report's deadline once the report's deadline has passed, and the side's own (`did not end within 6m0s`) otherwise.
-Where a deadline stopped a command, the row names that command and its directory (`tools/quality/internal/tools/exec.go#ended`) when the tool returns within the wait that follows the deadline: up to 75 s after a side's own deadline, and up to 10 s after the report's.
-The row retains the last 20 lines available from standard error and, when non-empty, standard output.
-A failed check is read by Legion's daemon, which wakes the pull request's roles on "`<head>` failed
-quality-report", so a role sees a tool that could not read the change as it sees any failed
-check. It is neutral when a row is PARTIAL and none is FAILED: the tool ran, and the change holds
-files it did not read (a TypeScript or JavaScript file in no tsc program, a Go file that the
-default build tags leave out); the row keeps the counts of what it read, and the summary names
-each file it did not, so the row is neither clean nor failed. golangci-lint loads packages under
-the default build tags, so the report first asks go list which packages of the change those tags
-load (`tools/quality/internal/tools/golangci.go#golangciInventory`), and runs go list and the
-linter alike with the caller's `GOFLAGS` cleared. The linter exits 7 on a package whose every Go
-file a build constraint leaves out, so the report leaves such a package out of the linter's
-packages and names its changed files with the rest, also where a changed go.mod, go.sum, go.work
-or go.work.sum selects the whole module. A side left with no package to lint while it holds
-changed files is FAILED, and so is one with a package or a dependency that go list cannot load, or
-one the linter cannot type-check. GitHub and the daemon count neutral as passed. Otherwise it is
-success. A new finding never fails it. The report writes the
-conclusion into `conclusion` beside check-summary.md, and the post step (after the quality pool's
-wait) posts failure when the file is missing, as it is when the 15-minute bound ended the report.
-Before reading the change, the report writes "The report did not finish." into both summary files, so an early failure or unfinished report still supplies the check summary.
-A fork's read-only token cannot post a check run, so the post step skips a fork's pull request; its job summary still holds the report.
-
-The quality report reads the guide checker and its tests through
-`scripts/tsconfig.guide-layout.json`.
-The guide layout step in `tooling-checks` still runs the tests with Bun.
-
-The tools module's unit tests run in the text-checks job and block like any test; the ones that
-need a real linter skip there (no step sets QUALITY_REQUIRE_TOOLS), since the report's own run on
-every pull request reads the real tools.
-
-The TypeScript adapter (`tools/quality/internal/tools/tsc.go#Run`) checks each side again at a
-fresh sibling root with the same head compiler.
-The snapshot (`tools/quality/internal/tools/tsc_identity.go#tscSnapshot`) copies the prepared
-filesystem, including dirty, untracked and generated inputs and relative workspace links, but
-omits `.git` and `.jj` administration.
-It reuses the installed dependencies without another install.
-The copy is a POSIX `cp -R -P -p`, which copies each symbolic link as a link with its text and
-keeps mode and times; it makes no hard link that compiler writes
-could follow back into the original.
-Both roots run the same clean, declaration build and checks within the side's six-minute bound,
-without increasing its four-process limit.
-Their final cleans and twin removal share one independent minute
-(`tools/quality/internal/tools/tsc.go#tscCleanTimeout`).
-The declaration clean deletes files and compiles nothing, which takes seconds, so one minute is
-ample.
-The checks report their reached files with `--listFiles`, and the row compares their paths and
-SHA-256 digests before pairing diagnostics and deduplicating them.
-Only a root that changes to the corresponding twin root in that same-side output becomes
-relative; literal and property values that contain the original root stay verbatim.
-The compiler's own string escaping supplies the candidate path forms, and `--noErrorTruncation`
-prevents ordinary type-message shortening from depending on root length.
-A snapshot failure, changed input or unexplained diagnostic difference fails the row with its
-cause rather than dropping a diagnostic or guessing its identity.
-
-The report sheds the four tools that read a whole tree (golangci-lint, tsc, dependency-cruiser and
-Knip) when the lint job waited more than 5 minutes for its runner, which it reads from its own
-job's record, and says so in their rows. The repository variable `QUALITY_REPORT=off` (Settings,
-Secrets and variables, Actions, Variables) turns the build and the report off at once, without a
-commit; deleting the variable turns them on again.
-
 ## Dispatch reaches Envoy through public packages
 
 The lint job's step "Dispatch reaches Envoy through public packages" runs from `packages/envoy` with the configuration `packages/envoy/.golangci-boundaries.yml`.
@@ -1877,15 +1741,7 @@ scope.
 ## The fail-open jobs, and what they buy while changes is broken
 
 `ci-ok` condenses the results of `lint`, `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks`; main's ruleset requires none of their names.
-When `changes` fails, those jobs still run; `lint` runs on every change anyway.
-`ci-ok` still fails, so the extra runs tell us whether anything else is broken.
-Each runs every unit whole then: `.github/actions/bazel-test` reads a `changes` result other than
-success, with or without a `bazel-reached` artifact, as `whole`
-(#how-the-changes-job-selects-jobs-and-targets-with-bazel), and the sub-jobs and steps of
-daemon-go and text-checks that test their unit in `bazel_units` carry the same term, a `changes`
-whose result is not success, with daemon-go's legs matrices listing every leg then.
 `typecheck` and `test` have always run when `changes` fails, and jobs that took work from `test` kept that behavior.
-`step-models-chain` took no suite from `test`, but uses the same condition as `plugin-pack` with its own output; both jobs call the same workflow (#two-jobs-that-call-one-file).
 If a re-run of only failed jobs leaves a newly selected job skipped, `ci-ok` fails rather than passing without testing it.
 Re-run every job in that case.
 
@@ -2365,11 +2221,10 @@ The first job's unit runs `//packages/envoy/cmd/dispatch-readme-guard:dispatch-r
 Its data declares its own fixtures and `//packages/envoy/cmd/dispatch:README.md`.
 The guard tests use `testcheckout` for Git access to the real checkout and run outside the sandbox, while their scratch repositories remain separate.
 
-## envoy-go-checks: envoy's script tests, in the merge queue only
+## envoy-go-checks: envoy's script tests
 
 envoy's script tests: the bash harnesses of packages/envoy (scripts/, loadtest/, deploy/scripts/
-and infra/scripts/), over fakes. They are a slow suite the merge queue runs, and envoy-go-build's
-build and checks run on the pull request.
+and infra/scripts/), over fakes.
 The job sets up what they read (Bun, the workspace install, Go and the go-envoy restore), so no
 harness lacks a tool it reads. Each harness is a Bazel target of the job's one unit
 (`envoy-go-checks/envoy-go-checks`), and its step "Run the reached envoy script harnesses with
