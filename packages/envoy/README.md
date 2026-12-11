@@ -192,6 +192,19 @@ the Go client sends any number of forward-merge pairs 64 at a time; a repository
 `<owner>/<name>` in GitHub's characters, or a commit that is not a full 40-digit SHA, is refused
 `400` before any git runs.
 
+A forward-merge request may carry `deadline`, an RFC 3339 time when its caller stops waiting.
+For a future deadline, the worker returns all completed pairs five seconds before it, or sooner if every pair has finished.
+It responds immediately if fewer than five seconds remain.
+Each unfinished pair gets an error naming the deadline, with `forward_merge_only` false and `conflict_merges` null.
+The worker cancels the remaining pair work, which stops at its next cancellation point; a stopped re-merge keeps no verdict.
+A request with no deadline, or one already past, waits for every pair as before.
+An older worker ignores the new field.
+The Go client sends its context's deadline and retains completed requests' answers.
+Each pair in a failed, malformed-length or unsent request gets an error answer, and the client returns the combined error beside the answers.
+The worker kills a git command when its context ends.
+After cancellation or the command's own exit, it waits at most 10 seconds for output pipes held by a descendant, such as a lazy blob fetch.
+If those pipes remain open, it closes them and treats even a successful exit as a failure because the output may be incomplete.
+
 An answer is `clean`, `conflict`, `change_conflicts_base` or `error`. `files` holds the first 100
 of the files git names, sorted, up to 8 KiB of names, and `file_count` counts them all, so a
 response stays within the size the client reads. A stacked head is judged only when the layer

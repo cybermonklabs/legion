@@ -52,6 +52,8 @@ unset OMP_SESSION_SQL_DSN_FILE
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 readonly project_root
+# shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
+source "${project_root}/packages/envoy/scripts/lib/rig-banner.sh"
 readonly driver="${project_root}/packages/envoy/scripts/dev-airlock.sh"
 temporary_dir="$(mktemp -d)"
 readonly temporary_dir
@@ -75,6 +77,36 @@ cleanup() {
   rm -rf "$temporary_dir"
 }
 trap cleanup EXIT
+
+# --- A reader's caller may keep a readonly log of its own. ---
+(
+  readonly log="${temporary_dir}/unrelated-caller.log"
+  banner_log="${temporary_dir}/readonly-banner.log"
+  unsafe_name=RIG_BANNER_READONLY_UNSAFE
+  unsafe_word='$(printf unsafe-banner-value)'
+  unset RIG_BANNER_READONLY_VALID RIG_BANNER_READONLY_UNSAFE
+  printf '%s\n' "${DEV_AIRLOCK_BANNER[0]}" \
+    "  export RIG_BANNER_READONLY_VALID='a decoded value'" \
+    "  export $unsafe_name=$unsafe_word" \
+    "${DEV_AIRLOCK_BANNER[1]}" >"$banner_log"
+  decoded="$(rig_banner_value "$banner_log" "${DEV_AIRLOCK_BANNER[@]}" RIG_BANNER_READONLY_VALID 2>"${temporary_dir}/readonly-value.err")"
+  rig_banner_read "$banner_log" "${DEV_AIRLOCK_BANNER[@]}" 2>"${temporary_dir}/readonly-read.err"
+  diagnostic="$(cat "${temporary_dir}/readonly-read.err")"
+  if [[ -n "${RIG_BANNER_READONLY_UNSAFE+x}" || "$diagnostic" != *"$banner_log"* || "$diagnostic" != *"$unsafe_name"* \
+    || "$diagnostic" == *"$log"* || "$diagnostic" == *"$unsafe_word"* ]]; then
+    printf 'FAIL: the banner reader must refuse %s and name %s, not the caller log %s or the unsafe value: %s\n' \
+      "$unsafe_name" "$banner_log" "$log" "$diagnostic" >&2
+    exit 1
+  fi
+  if [[ "$decoded" != 'a decoded value' || "${RIG_BANNER_READONLY_VALID:-}" != 'a decoded value' \
+    || -s "${temporary_dir}/readonly-value.err" ]]; then
+    printf 'FAIL: a readonly caller log must not interfere with valid banner decoding (value=%s, read=%s)\n' \
+      "$decoded" "${RIG_BANNER_READONLY_VALID:-unset}" >&2
+    cat "${temporary_dir}/readonly-value.err" >&2
+    exit 1
+  fi
+)
+printf 'PASS: a readonly caller log leaves valid banner decoding intact and unsafe exports are refused with the argument log and field, never the caller log or unsafe value\n'
 
 # --- Fake psql: records every call to DEV_AIRLOCK_TEST_PSQL_CALLS, which both dev-broker.sh's
 # and dev-airlock.sh's admin calls land in, and the PGPASSWORD each call was given, one line per
@@ -360,7 +392,7 @@ run_stack() {
 
 wait_for_ready() {
   for _ in $(seq 1 300); do
-    grep -q '^dev-airlock: ready\.$' "$log" 2>/dev/null && return 0
+    rig_banner_complete "$log" "${DEV_AIRLOCK_BANNER[@]}" && return 0
     kill -0 "$driver_pid" 2>/dev/null || break
     sleep 0.1
   done
@@ -380,11 +412,13 @@ stop_stack() {
   driver_pid=""
 }
 
-# exported reads one "export NAME=value" line of dev-airlock.sh's own banner: the last such
-# line in the log, since dev-broker.sh's banner, printed first, exports some of the same names
-# for its own broker.
+# exported reads one "export NAME=value" line of dev-airlock.sh's own banner, from that banner's own
+# block of the log alone (lib/rig-banner.sh): dev-broker.sh's banner, printed first, exports some of
+# the same names for its own broker, and the stack's processes print lines of their own. Both
+# banners print each path with printf %q, so the reader decodes each value without eval rather than
+# cutting at its "=".
 exported() {
-  grep -oE "export $1=[^[:space:]]+" "$log" | tail -n1 | cut -d= -f2- || true
+  rig_banner_value "$log" "${DEV_AIRLOCK_BANNER[@]}" "$1"
 }
 
 # --- The default run: two brokers. ---

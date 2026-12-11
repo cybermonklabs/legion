@@ -8,7 +8,7 @@ create table policy_revisions (
   profile_generation bigint not null check (profile_generation >= 0),
   profile_file_digest text not null,
   configuration_digest text not null,
-  descriptor_version integer not null,
+  descriptor_version bigint not null,
   snapshot jsonb not null
 );
 
@@ -21,4 +21,8 @@ create table policy_head (
 );
 insert into policy_head (singleton) values (true);
 
+-- The new column is null on every existing row, so the foreign key has nothing to refuse.
+-- ADD COLUMN already takes ACCESS EXCLUSIVE. The broker applies its whole migration set in
+-- one transaction, so NOT VALID followed by a separate validation migration shortens no lock.
+-- squawk-ignore adding-foreign-key-constraint
 alter table requests add column policy_revision bigint references policy_revisions(revision);

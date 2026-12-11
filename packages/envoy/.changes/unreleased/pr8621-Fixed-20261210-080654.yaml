@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The broker prunes expired proof jtis at most once a minute in each process, rather than after every proof or request object it records, which ran `delete from proof_jtis where expires_at < now()` several times a second and read the table's expired entries again each time.
+  A jti that expires between two prunes refuses nothing: a proof or request object carrying it has failed its own time check by then.
+time: 2026-12-10T08:06:54Z
+custom:
+    Issue: pr8621

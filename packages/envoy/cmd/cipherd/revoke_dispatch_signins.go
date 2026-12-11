@@ -38,7 +38,7 @@ func revokeDispatchSignIns(ctx context.Context, stdout, stderr io.Writer) int {
 	defer st.Close()
 	// A revoked credential's end runs through the end of each enrollment it made, which cancels
 	// their pending requests through the requests package (requests.PendingEnder).
-	enrollments, err := enroll.New(enroll.Service{Store: st}, requests.PendingEnder{})
+	enrollments, err := enroll.New(&enroll.Service{Store: st}, requests.PendingEnder{})
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", revokeDispatchSignInsCommand, err)
 		return 1

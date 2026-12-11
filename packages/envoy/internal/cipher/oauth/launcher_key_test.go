@@ -211,7 +211,7 @@ func newLauncherAPI(t *testing.T, pool *pgxpool.Pool) *launcherAPI {
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "launcher-api-key")
 	accounts := ciphertest.ClusterPods(t, issuer.URL(), launcherAPIAudience)
-	enr, err := enroll.New(enroll.Service{Store: st, Lease: time.Hour, Pod: accounts, Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, ServiceLogins: map[string]enroll.ServiceLogin{ciphertest.DaemonAccount: {Service: "legion-daemon"}}}, requests.PendingEnder{})
+	enr, err := enroll.New(&enroll.Service{Store: st, Lease: time.Hour, Pod: accounts, Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, ServiceLogins: map[string]enroll.ServiceLogin{ciphertest.DaemonAccount: {Service: "legion-daemon"}}}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatalf("enroll.New: %v", err)
 	}

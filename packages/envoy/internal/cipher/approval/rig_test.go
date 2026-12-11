@@ -158,7 +158,7 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 	key := issuer.PublishKey(t, "signing-key")
 	signInConfig := ciphertest.SignIn(issuer, key)
 
-	enr, err := enroll.New(enroll.Service{Store: st, Lease: time.Hour, Projects: setup.projects}, requests.PendingEnder{})
+	enr, err := enroll.New(&enroll.Service{Store: st, Lease: time.Hour, Projects: setup.projects}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatalf("enroll.New: %v", err)
 	}
