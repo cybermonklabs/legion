@@ -66,13 +66,12 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 		r.t.Helper()
 		err := r.runner.execute(r.t.Context(), row)
 		if !errors.Is(err, wait.ErrWaiting) {
-			r.t.Fatalf("delivery returned %v, want it to wait for the released merger's launch", err)
+			r.t.Fatalf("row %d returned %v, want it to wait for the released merger's launch", row.ID, err)
 		}
 		if held {
 			at, until := wait.UntilAt(err)
-			var routine interface{ Routine() bool }
-			if !until || !at.Equal(r.clock.Now().Add(deliveryWakeInRelease)) || !errors.As(err, &routine) || !routine.Routine() {
-				r.t.Fatalf("delivery returned %v, want a routine wait for the marked start", err)
+			if !until || !at.Equal(r.clock.Now().Add(deliveryWakeInRelease)) || !routineWait(err) {
+				r.t.Fatalf("row %d returned %v, want a routine wait for the marked start or launch", row.ID, err)
 			}
 		}
 	}
@@ -83,16 +82,6 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 		}
 		if _, err := r.pool.Exec(r.t.Context(), `delete from outbox where id = $1`, row.ID); err != nil {
 			r.t.Fatal(err)
-		}
-	}
-	runDeferred := func(r *priorityWakeRig, row record.OutboxRow) {
-		r.t.Helper()
-		err := r.runner.execute(r.t.Context(), row)
-		var routine interface{ Routine() bool }
-		at, until := wait.UntilAt(err)
-		if !errors.Is(err, wait.ErrWaiting) || !until || !at.Equal(r.clock.Now().Add(deliveryWakeInRelease)) ||
-			!errors.As(err, &routine) || !routine.Routine() {
-			r.t.Fatalf("the unconditional wake returned %v, want a routine wait for the marked launch", err)
 		}
 	}
 	queueWake := func(r *priorityWakeRig, key string) record.OutboxRow {
@@ -156,6 +145,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			name += " with an open resume"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r, backlog := newRig(t)
 			key, token, start, m := signedOff(r)
 			var resume int64
@@ -180,25 +170,26 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			}
 			finishStart(r, start)
 			r.wantWaitingInThePacing(token)
-			if err := r.runner.execute(t.Context(), delivery); err == nil {
-				t.Fatal("the delivery did not wait for the paced launch")
+			if err := r.runner.execute(t.Context(), delivery); !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("the delivery returned %v, want it to wait for the paced launch", err)
 			}
 			wantLaunch(r, backlog, token, true)
 		})
 	}
 
-	for _, before := range []bool{false, true} {
+	for _, wakeFirst := range []bool{false, true} {
 		name := "workflow wake runs before the marked start"
-		if before {
+		if wakeFirst {
 			name = "older workflow wake releases the real lane for the marked start"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r, backlog := newRig(t)
 			var key string
 			var token claim.Token
 			var start, wake record.OutboxRow
 			var m *supervise.Machine
-			if before {
+			if wakeFirst {
 				key = r.rootIn(phase.Accepting)
 				holdSlot(t, r.pool, key)
 				token = mustClaimToken(t, key, claim.RoleMerger)
@@ -218,7 +209,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 				key, token, start, m = signedOff(r)
 				wake = queueWake(r, key)
 			}
-			runDeferred(r, wake)
+			runDelivery(r, wake, true)
 			if !m.Claim().Released() || m.Claim().LastStartRow != 0 {
 				t.Fatal("the waiting wake mutated the released merger")
 			}
@@ -246,7 +237,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			if got := r.queuedStarts(key, claim.RoleMerger); len(got) != 1 || got[0].ID != wake.ID {
 				t.Fatalf("the lane left starts %+v, want only its retryable wake %d", got, wake.ID)
 			}
-			runDeferred(r, wake)
+			runDelivery(r, wake, true)
 			if held := m.Claim(); !held.SignOffMarked() || held.LastStartRow != start.ID {
 				t.Fatalf("retrying the wake superseded the paced marked launch: %+v", held)
 			}
@@ -284,6 +275,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			entry = "after unsigned re-entry into merging"
 		}
 		t.Run("delivery "+entry, func(t *testing.T) {
+			t.Parallel()
 			r, backlog := newRig(t)
 			key, token, start, m := signedOff(r)
 			delivery := queueDelivery(r, key, token)
@@ -301,6 +293,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 				order = " after the obsolete marked start finishes"
 			}
 			t.Run("workflow wake "+entry+order, func(t *testing.T) {
+				t.Parallel()
 				r, backlog := newRig(t)
 				key, token, start, m := signedOff(r)
 				leaveEntry(r, key, start, enterAgain)
@@ -309,7 +302,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 				}
 				wake := queueWake(r, key)
 				if !removeFirst {
-					runDeferred(r, wake)
+					runDelivery(r, wake, true)
 					if !m.Claim().Released() || m.Claim().LastStartRow != 0 || len(r.rt.launches()) != 0 {
 						t.Fatal("the waiting wake mutated the released merger before the obsolete marked start finished")
 					}
@@ -328,6 +321,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 	}
 
 	t.Run("queued unmarked phase start does not hold delivery", func(t *testing.T) {
+		t.Parallel()
 		r, backlog := newRig(t)
 		key := r.rootIn(phase.Merging)
 		holdSlot(t, r.pool, key)
@@ -344,6 +338,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 	})
 
 	t.Run("open resume and queued unmarked wake still heal the claim", func(t *testing.T) {
+		t.Parallel()
 		r, backlog := newRig(t)
 		key := r.rootIn(phase.Merging)
 		holdSlot(t, r.pool, key)
@@ -362,6 +357,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 	})
 
 	t.Run("delivery waits for the pause's queued marked start", func(t *testing.T) {
+		t.Parallel()
 		r := newSignOffWakeRig(t)
 		pauses := r.pausable()
 		r.sup.deps.PhaseHolds = (&workflowRuntime{pool: r.pool, records: r.records}).phaseHolds
@@ -380,6 +376,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 	})
 
 	t.Run("a marked start of another claim does not hold delivery", func(t *testing.T) {
+		t.Parallel()
 		r, backlog := newRig(t)
 		key, _, _, own := signedOff(r)
 		token, err := claim.AgentToken("legion", key, claim.NumberedAgentName(claim.RoleMerger, 2))
@@ -396,6 +393,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 	})
 
 	t.Run("a marked start of an earlier generation does not hold delivery", func(t *testing.T) {
+		t.Parallel()
 		r, backlog := newRig(t)
 		key, token, _, _ := signedOff(r)
 		if _, err := r.pool.Exec(t.Context(), `update issues set generation = 2 where key = $1`, key); err != nil {
@@ -406,6 +404,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 	})
 
 	t.Run("cancel owes an unconditional resume beside a fenced phase start", func(t *testing.T) {
+		t.Parallel()
 		r := newIdleRig(t)
 		ctx := t.Context()
 		token := mustClaimToken(t, r.issue.Key, claim.RoleMerger)

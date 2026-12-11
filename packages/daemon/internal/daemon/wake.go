@@ -47,10 +47,10 @@ const (
 	// attempts, each logged at debug, where its backoff's 64 s would make about 57 of them.
 	parkedWakeBound = 5 * time.Minute
 	// deliveryWakeInRelease is how long a delivery row waits before it reads its role again while
-	// a release of its issue's pod still stands, or while a start that brings the role back is
-	// queued (wakeForDelivery). It is the delay a listener's wake report takes to read a release
-	// again (workflow's wakeRetryInRelease), and the teardown or the start it waits for is one row
-	// of the issue's lanes.
+	// a release of its issue's pod still stands or a start of its role is queued (wakeForDelivery).
+	// An unconditional merger-start row uses it while a marked start is queued or its valid first
+	// launch is paced (outbox.supervise). A listener's wake report uses the same delay to read a
+	// release again (workflow's wakeRetryInRelease). The teardown and starts run on the issue's lanes.
 	deliveryWakeInRelease = 30 * time.Second
 	// A wake that has not reached the woken role's first turn within workflow.StrandedReleaseWake
 	// is the same fact two passes read: this one warns about it and marks it (R5), and the
@@ -504,7 +504,7 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 	}
 	if took.StartQueued {
 		return false, time.Time{}, routineWaiting{err: wait.Until(r.now().UTC().Add(deliveryWakeInRelease),
-			fmt.Sprintf("a wake for %s waits for the start queued for %s's %s, which brings the role back", detail, issue.Key, held.Role))}
+			fmt.Sprintf("a wake for %s waits for the start queued for %s's %s to run", detail, issue.Key, held.Role))}
 	}
 	// The record no longer holds the claim released: a start resumed it, or a path took it over,
 	// after the machine's view above. The row waits on its backoff and reads the claim again.

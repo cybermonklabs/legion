@@ -3782,11 +3782,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// start while its first launch is still paced. Keep this row retryable, with no phase fence
 	// of its own: an obsolete marked start can finish without acting and this row still resumes
 	// the claim. This precedes every claim mutation, especially StartedBy and step preparation.
-	// Supervise rows have no chronological ordering hold (record's outboxInOrder), so this wait
-	// releases the lane for the marked start rather than waiting on a row held behind this one.
+	// An older supervise start does not chronologically hold another supervise start
+	// (record's outboxInOrder). Branch, teardown and slot holds still apply. This wait releases
+	// the lane for the marked start rather than waiting on a row held behind this one.
 	if payload.Op == "start" && payload.Role == claim.RoleMerger && payload.Generation == issue.Generation &&
-		payload.Phase == "" && !payload.NeedsSlot && !payload.AfterSignOff && payload.CheckLook == 0 &&
-		payload.RetroRun == 0 && !payload.RetroWake && !payload.News {
+		payload.Phase == "" && !payload.NeedsSlot && !payload.AfterSignOff && workflowStart(payload) && !payload.News {
 		var queued bool
 		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error

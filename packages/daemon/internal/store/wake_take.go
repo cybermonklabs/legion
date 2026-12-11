@@ -123,7 +123,7 @@ type DeliveryWake struct {
 // row's next attempt finds the claim live and hands its delivery over. The read is made only for a
 // role with no open resume, which is the cancel's case: the cancel deleted the wakes taken under
 // its mark. With no marked merger start queued, a role with an open resume refuses the take and
-// the caller resumes the role in process as before (internal/daemon's wakeForDelivery): the
+// the caller resumes the role in process (internal/daemon's wakeForDelivery): the
 // pause's held wake, whose start is queued for the pause's resume, and a workflow wake whose start
 // has not run. Both are normal, and the call answers what that open resume is for them: the pause
 // that held it (OpenResumePause), and whether a wake's own start of the role is queued
@@ -135,7 +135,7 @@ type DeliveryWake struct {
 // with an open resume. That start must mark the claim before anything resumes it, so its first
 // launch takes the sign-off's place in the pacing. This is not StartQueued's unconditional
 // promise: a marked phase start can finish without acting after the issue leaves its entry.
-// Once that row finishes, the delivery can heal an open resume as before.
+// Once that row finishes, the delivery can heal an open resume.
 //
 // The caller read the claim as released from its machine, outside this transaction, and a start
 // can run and finish between that read and the read of the queued starts: the cancel's start
