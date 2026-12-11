@@ -19,13 +19,10 @@ const forwardMergeReadVersion = 20261208190641
 
 const forwardMergeReadRelease = "the release that records a forward-merge read"
 
-func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndKindAndItsWayBackRemovesReadsDatabaseWide(t *testing.T) {
+func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemovesReadsDatabaseWide(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
 	migrateThrough(t, store, forwardMergeReadVersion-1)
-	if err := queueRowOfKind(store, "forward_merge_read"); !refusedForItsKind(err) {
-		t.Fatalf("queueing a forward_merge_read row before the migration = %v, want the foreign key to refuse it (23503)", err)
-	}
 	const column = `select column_name::text from information_schema.columns where table_name = 'pull_requests' and column_name = 'forward_read'`
 	if got := rowsAsText(t, store, column); len(got) != 0 {
 		t.Fatalf("before the migration forward_read columns = %q, want none", got)
@@ -123,9 +120,6 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndKindAndItsWayBac
 		if got := rowsAsText(t, store, column); len(got) != 0 {
 			t.Fatalf("forward_read columns after run %d of the way back = %q, want none", run, got)
 		}
-		if got := rowsAsText(t, store, `select kind from outbox_kinds where kind = 'forward_merge_read'`); len(got) != 0 {
-			t.Fatalf("outbox_kinds after run %d of the way back holds %q, want the kind removed", run, got)
-		}
 		if got := rowsAsText(t, store, `select version::text from schema_version where version = $1`, forwardMergeReadVersion); len(got) != 0 {
 			t.Fatalf("schema_version after run %d of the way back holds %q, want no row of %d", run, got, forwardMergeReadVersion)
 		}
@@ -144,8 +138,5 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndKindAndItsWayBac
 	}
 	if got := rowsAsText(t, store, `select version::text from schema_version where version = $1`, forwardMergeReadVersion); len(got) != 1 {
 		t.Fatalf("schema_version after the roll forward holds %q, want the row of %d", got, forwardMergeReadVersion)
-	}
-	if err := queueRowOfKind(store, "forward_merge_read"); err != nil {
-		t.Fatalf("queue a forward_merge_read row after the roll forward: %v", err)
 	}
 }

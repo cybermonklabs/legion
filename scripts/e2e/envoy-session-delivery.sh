@@ -480,18 +480,22 @@ readonly repo_root
 readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 # lib/loopback-dsn.sh for run_database_url_env, the helper a proof that writes a PostgreSQL server
 # reads its caller's DSN with, and psql_env, which runs psql on that DSN by its variable's name,
-# and lib/port-file.sh for read_port_file, which this proof's own await_port_file waits with.
-# Neither file reads a variable of this shell. This proof sources no rig: its await_port_file and
-# keep_port, written for the pid map below, are its own, and lib/rig.sh defines both of those
-# names and a start_held that calls its own await_port_file, so sourcing it for those DSN helpers
-# would leave which await_port_file runs to the order of the two files. lib/dispatch-identity.sh
-# gives the audience and principal of Dispatch's identity (dispatch_identity_audience and
-# dispatch_identity_principal); sourcing it only assigns its variables and defines
-# dispatch_identity_start, which this proof does not call: it starts the token's issuer itself.
+# lib/port-file.sh for read_port_file, which this proof's own await_port_file waits with, and
+# lib/report-port.sh for reported_port, which reads the port a process that bound port 0 itself
+# reported in its log. None of the three reads a variable of this shell. This proof sources no
+# rig: its await_port_file and keep_port, written for the pid map below, are its own, and
+# lib/rig.sh defines both of those names and a start_held that calls its own await_port_file, so
+# sourcing it for those helpers would leave which await_port_file runs to the order of the two
+# files. lib/dispatch-identity.sh gives the audience and principal of Dispatch's identity
+# (dispatch_identity_audience and dispatch_identity_principal); sourcing it only assigns its
+# variables and defines dispatch_identity_start, which this proof does not call: it starts the
+# token's issuer itself.
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$repo_root/scripts/e2e/lib/loopback-dsn.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/port-file.sh
 . "$repo_root/scripts/e2e/lib/port-file.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/report-port.sh
+. "$repo_root/scripts/e2e/lib/report-port.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$repo_root/scripts/e2e/lib/omp-home.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
@@ -661,14 +665,6 @@ keep_port() {
     >>"$work/logs/$1.log" 2>&1 &
   pid[$1]=$!
   await_port_file "$1" "$work/ports/$1.port" "$2"
-}
-# reported_port LOG PATTERN VAR: assigns VAR the port a process that bound port 0 itself reported,
-# the digits right after the first match of the extended regular expression PATTERN in LOG. It
-# fails while LOG holds no such line, so it is also the poll that waits for one.
-reported_port() {
-  local match
-  match=$(grep -m1 -oE -- "$2[0-9]+" "$1" 2>/dev/null) || return 1
-  printf -v "$3" '%s' "${match##*[!0-9]}"
 }
 # pick_port VAR: a loopback port nothing answers on, below the kernel's ephemeral range (which
 # every connection's own local port comes from) and new to this run. Only for a server that can
@@ -1735,8 +1731,8 @@ tally() {
   for label in pi cc; do
     while read -r m line; do
       [[ -n "$m" ]] || continue
-      count[$label:$m]=$((${count[$label:$m]:-0} + 1))
-      [[ -n "${first_line[$label:$m]:-}" ]] || first_line[$label:$m]=$line
+      count["$label:$m"]=$((${count["$label:$m"]:-0} + 1))
+      [[ -n "${first_line["$label:$m"]:-}" ]] || first_line["$label:$m"]=$line
     done < <(markers_in "$label")
   done
 }
@@ -1745,7 +1741,7 @@ window_shown() {
   local m s
   tally
   while read -r m s; do
-    ((${count[$s:$m]:-0} >= 1)) || return 1
+    ((${count["$s:$m"]:-0} >= 1)) || return 1
   done < <(jq -r --arg d "$1" 'select(.disruption == $d and .expected == 1) | .marker as $m | .sessions[] | "\($m) \(.)"' "$events")
 }
 # settle D: up to settle_s for window D's events, plus, for window e, the outbox's one-minute claim
@@ -2005,7 +2001,7 @@ table="$work/table.txt"
     row=""
     for label in pi cc; do
       if [[ " $sessions " == *" $label "* ]]; then
-        n=${count[$label:$m]:-0}
+        n=${count["$label:$m"]:-0}
         cell=$n
         if ((n != expected)); then
           cell="${n}!"
@@ -2084,7 +2080,7 @@ compare_issue_order() {
     last=0
     shown=""
     for m in "${published_order[@]}"; do
-      line=${first_line[$label:$m]:-}
+      line=${first_line["$label:$m"]:-}
       if [[ -z "$line" ]]; then
         printf 'issue order in %s: %s (stream seq %s) is in no transcript line\n' "$label" "$m" "${stream_seq[$m]:-?}" | tee -a "$table"
         order_ok=0
@@ -2128,8 +2124,8 @@ if ((bad == 1)); then
   for label in pi cc; do
     while IFS=$'\t' read -r m sessions expected; do
       [[ " $sessions " == *" $label "* ]] || continue
-      ((${count[$label:$m]:-0} == expected)) && continue
-      printf '%s %s: count %s, expected %s; entries:\n' "$label" "$m" "${count[$label:$m]:-0}" "$expected"
+      ((${count["$label:$m"]:-0} == expected)) && continue
+      printf '%s %s: count %s, expected %s; entries:\n' "$label" "$m" "${count["$label:$m"]:-0}" "$expected"
       while IFS= read -r file; do
         [[ -n "$file" && -f "$file" ]] || continue
         grep -Hn -- "$m" "$file" | cut -c1-400 | sed 's/^/   /' || true
