@@ -78,11 +78,7 @@ func resolvedBody(t *testing.T, name string) []byte {
 	}
 	issueBody := json.RawMessage(body)
 	if strings.HasPrefix(name, "listing-") {
-		var rows []json.RawMessage
-		if err := json.Unmarshal(body, &rows); err != nil || len(rows) != 1 {
-			t.Fatalf("read %s: %v, %d rows, want one", name, err, len(rows))
-		}
-		issueBody = rows[0]
+		issueBody = listingRow(t, body)
 	}
 	var issue struct {
 		BlockedBy json.RawMessage `json:"blocked_by"`

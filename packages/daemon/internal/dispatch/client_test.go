@@ -344,12 +344,26 @@ type issueRowAnswer struct {
 	held        bool
 }
 
-// issueRowFixture is testdata/issue-row/<name>, as Dispatch served it, answered with status.
+// issueRowFixture answers a capture with status, adding needs equal to the recorded blocked_by
+// on successful issue responses; refusal responses stay as captured in testdata/issue-row/<name>.
 func issueRowFixture(t *testing.T, status int, name string) issueRowAnswer {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("testdata", "issue-row", name))
 	if err != nil {
 		t.Fatalf("read %s: %v", name, err)
+	}
+	if status == http.StatusOK {
+		var issue struct {
+			BlockedBy json.RawMessage `json:"blocked_by"`
+		}
+		if err := json.Unmarshal(body, &issue); err != nil || len(issue.BlockedBy) == 0 {
+			t.Fatalf("read recorded dependencies of %s: %v, want blocked_by", name, err)
+		}
+		derived := strings.Replace(string(body), `"blocked_by":`, `"needs": `+string(issue.BlockedBy)+`, "blocked_by":`, 1)
+		if derived == string(body) {
+			t.Fatalf("%s has no blocked_by member to copy into needs", name)
+		}
+		body = []byte(derived)
 	}
 	return issueRowAnswer{status: status, contentType: "application/json", body: string(body)}
 }

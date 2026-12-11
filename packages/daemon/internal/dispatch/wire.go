@@ -22,10 +22,8 @@ type issueSummaryResponse struct {
 	Labels           []string        `json:"labels"`
 	LastSeq          int64           `json:"last_seq"`
 	ResolvedRepo     *string         `json:"resolved_repo"`
-	// Needs is the issue's waits, read from `needs` alone: an answer that carries only
-	// `blocked_by` reads as one that waits on nothing.
-	Needs []string       `json:"needs"`
-	Claim *claimResponse `json:"claim"`
+	Needs            []string        `json:"needs"`
+	Claim            *claimResponse  `json:"claim"`
 	// PrimaryArtifactID is the issue's spec, "" for an issue that holds none.
 	PrimaryArtifactID string `json:"primary_artifact_id"`
 }
@@ -66,9 +64,8 @@ type issueResponse struct {
 	VerificationArtifactID string          `json:"verification_artifact_id"`
 	LastSeq                int64           `json:"last_seq"`
 	ResolvedRepo           *string         `json:"resolved_repo"`
-	// Needs is issueSummaryResponse.Needs.
-	Needs []string       `json:"needs"`
-	Claim *claimResponse `json:"claim"`
+	Needs                  []string        `json:"needs"`
+	Claim                  *claimResponse  `json:"claim"`
 	// ExternalLinks is nil where the answer carries no `external_links`, or a null, and a slice,
 	// empty for an issue with none, where it carries a list (Issue.LinksKnown).
 	ExternalLinks []IssueLink `json:"external_links"`
