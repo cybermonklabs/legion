@@ -37,9 +37,7 @@
       "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOCIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6Mjc5NTAiLCJjcm9zc09yaWdpbiI6ZmFsc2UsIm90aGVyX2tleXNfY2FuX2JlX2FkZGVkX2hlcmUiOiJkbyBub3QgY29tcGFyZSBjbGllbnREYXRhSlNPTiBhZ2FpbnN0IGEgdGVtcGxhdGUuIFNlZSBodHRwczovL2dvby5nbC95YWJQZXgifQ",
       "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEl239O1_GeavN5POfy88PjX1biyerW-iX1CJ4b3trvn_mg2Gb8Swqx8C9Cjek-H6wT0oVGHXg7ijhEfMCUY0bYw",
       "publicKeyAlgorithm": -7,
-      "transports": [
-        "internal"
-      ]
+      "transports": ["internal"]
     },
     "type": "public-key"
   }

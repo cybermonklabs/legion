@@ -20,7 +20,6 @@ go_library(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/oidc",

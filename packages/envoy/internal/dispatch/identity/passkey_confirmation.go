@@ -7,8 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 // PasskeyConfirmer confirms a passkey sign-in's invitation without contacting Google's issuer.
@@ -22,7 +22,7 @@ var _ PasskeyConfirmer = (*Passkeys)(nil)
 // Confirm rechecks an account under its lock, in the same transaction as the invitation read
 // and its renewal or end. It never revives a confirmation a deletion or an earlier end cleared.
 func (p *Passkeys) Confirm(ctx context.Context, email string) error {
-	login := model.CanonicalLogin(email)
+	login := fold.Login(email)
 	var confirmed bool
 	err := pgx.BeginFunc(ctx, p.store, func(tx pgx.Tx) error {
 		account, found, err := p.store.LockAccountTx(ctx, tx, login)

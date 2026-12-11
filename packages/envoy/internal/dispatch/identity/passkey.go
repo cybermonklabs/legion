@@ -18,8 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 // The ceremony's refusals beside store's link, credential and replay refusals.
@@ -364,7 +364,7 @@ func (p *Passkeys) FinishSignIn(ctx context.Context, origin string, ceremony Pas
 		}
 		return "", 0, err
 	}
-	return model.CanonicalLogin(stored.Email), generation, nil
+	return fold.Login(stored.Email), generation, nil
 }
 
 func storedCredential(credential webauthn.Credential, handle []byte) store.PasskeyCredential {

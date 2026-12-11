@@ -17,9 +17,13 @@ const REASONS = {
   8: "8. The workspace derives the title and transfers keyboard focus after a pane closes or the view narrows. These branches focus an existing pane or area. They do not re-key that pane's composer or change the shell's route or margin.",
   9: "9. The divider sets only the share of the measured pane area. The next-agent control appears only in one pane with another open row. Neither branch draws, hides, or moves a draft field.",
   10: "10. The workspace checks whether an agent can open beside the current pane. The same rule gates the row control, its shortcut and pane navigation. It does not hide or re-key a composer. A rejected open keeps both the pane assignment and its drafts.",
+  11: "11. App draws composer-free Enroll instead of AuthGate at /enroll. MembersSection shows the enrollment URL as text with Copy; opening the delivered link loads a document. An in-document switch to /enroll unmounts the whole shell rather than moving a composer. Successful enrollment or the enrollment page's sign-in link mounts AuthGate afresh on return. The reload and sign-in rows cover draft restoration and ownership when that shell mounts, and the lapse row covers a composer's unmount and return.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
+  ...answers("App | AuthGate | conditional | !(location.pathname === ENROLL_PATH) ? …", {
+    reason: REASONS[11],
+  }),
   ...answers(
     "AuthGate | AuthenticatedApp | conditional | (shellFor === whoAmI.data.login) ? …",
     {

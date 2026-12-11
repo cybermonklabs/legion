@@ -57,6 +57,7 @@ try {
     const page = await browser.newPage();
     await addVirtualPasskey(page);
     await page.goto(`http://localhost:${server.port}`);
+    // Both WebAuthn ceremonies finish before returning final JSON, not transient UI state.
     const captured = await page.evaluate(
       async ({ creation, request }) => {
         const made = (await navigator.credentials.create({
