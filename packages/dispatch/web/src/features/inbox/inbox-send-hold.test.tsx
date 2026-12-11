@@ -284,13 +284,13 @@ test("an answered ask's pick goes when its card leaves after the Inbox's read, a
   answerDraftsSignedIn("alice");
   const user = userEvent.setup();
   const out = Promise.withResolvers<Ask>();
-  const nextRead = Promise.withResolvers<InboxRow[]>();
+  const nextRead = Promise.withResolvers<MeInboxResponse>();
   let reads = 0;
   const kept = () => window.sessionStorage.getItem("dispatch.draft:answer:ask-1");
   const { send, setAnswerVisible, view } = await answerWithEnter(
     () => out.promise,
     user,
-    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+    () => (reads++ === 0 ? Promise.resolve(emptyInbox) : nextRead.promise)
   );
   try {
     await act(async () => out.resolve(null as unknown as Ask));
@@ -299,7 +299,7 @@ test("an answered ask's pick goes when its card leaves after the Inbox's read, a
     expect(heldNotDisabled(send, "Answer")).toBe(true);
     expect(kept()).not.toBeNull();
 
-    await act(async () => nextRead.resolve([]));
+    await act(async () => nextRead.resolve(emptyInbox));
     await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
     expect(send.textContent).toBe("Answer");
     // The read the Inbox adopted drops the answered ask's row, and its card with it.
@@ -313,17 +313,17 @@ test("an answered ask's pick goes when its card leaves after the Inbox's read, a
 test("words typed after a bodyless answer lands survive leaving and returning to the card", async () => {
   const user = userEvent.setup();
   const out = Promise.withResolvers<Ask>();
-  const nextRead = Promise.withResolvers<InboxRow[]>();
+  const nextRead = Promise.withResolvers<MeInboxResponse>();
   let reads = 0;
   const { send, setAnswerVisible, view } = await answerWithEnter(
     () => out.promise,
     user,
-    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+    () => (reads++ === 0 ? Promise.resolve(emptyInbox) : nextRead.promise)
   );
   try {
     await act(async () => out.resolve(null as unknown as Ask));
     await waitFor(() => expect(reads).toBe(2));
-    await act(async () => nextRead.resolve([]));
+    await act(async () => nextRead.resolve(emptyInbox));
     await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
     const box = view.getByLabelText("Your answer");
     await user.click(box);
@@ -343,12 +343,12 @@ test("words typed after a bodyless answer lands survive leaving and returning to
 test("an Inbox Answer drawn again after its write landed and before the Inbox's read is adopted still reads Answer", async () => {
   const user = userEvent.setup();
   const out = Promise.withResolvers<Ask>();
-  const nextRead = Promise.withResolvers<InboxRow[]>();
+  const nextRead = Promise.withResolvers<MeInboxResponse>();
   let reads = 0;
   const { send, setAnswerVisible, view } = await answerWithEnter(
     () => out.promise,
     user,
-    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+    () => (reads++ === 0 ? Promise.resolve(emptyInbox) : nextRead.promise)
   );
   try {
     await act(async () => out.resolve(null as unknown as Ask));
@@ -359,7 +359,7 @@ test("an Inbox Answer drawn again after its write landed and before the Inbox's 
     const again = view.getByRole("button", { name: "Answer" });
     expect(again).not.toBe(send);
     expect(view.queryByRole("button", { name: "Ask back" })).toBeNull();
-    await act(async () => nextRead.resolve([]));
+    await act(async () => nextRead.resolve(emptyInbox));
   } finally {
     view.unmount();
   }

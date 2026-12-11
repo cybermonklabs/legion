@@ -26,7 +26,7 @@ import {
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, NetworkError } from "../../api/client";
+import { ApiError, api, NetworkError } from "../../api/client";
 import {
   meInboxCountQuery,
   meInboxDismissedQuery,
