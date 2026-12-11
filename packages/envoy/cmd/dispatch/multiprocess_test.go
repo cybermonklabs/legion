@@ -362,7 +362,7 @@ const (
 	// holderMachineID is the machine every session a row registers is on.
 	holderMachineID = "multiprocess-sessions"
 	// sessionHeartbeat is how often a registered session's entry is written again, as a session
-	// plugin's heartbeat writes it: well inside session.ClaimStaleAfter and the session bucket's
+	// plugin's heartbeat writes it: well inside session.LiveWindow and the session bucket's
 	// TTL, so a role's holder stays fresh however long its row runs.
 	sessionHeartbeat = 30 * time.Second
 )

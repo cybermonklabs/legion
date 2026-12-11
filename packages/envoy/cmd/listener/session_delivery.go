@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -116,13 +117,12 @@ type deliveryRefusal struct {
 	// bucket holds before it returns (registerSession). Every other refusal is decided before
 	// anything is sent.
 	filtered bool
-	// unanswered is set on the refusal of a registration whose consumer call failed because NATS
-	// is reconnecting (bus.ErrReconnecting), and holds that call's error; status, Error and Reason
-	// are then unset. Such a registration is not refused by name, since the bus did not answer it.
-	// The route answers the error as it answers store work the bus did not answer
-	// (registerSession, writeStoreError): 503 with Retry-After: 1 under busUnansweredPrefix, its
-	// reason `bus: NATS is reconnecting`, which is what a new session's registration is answered
-	// when its first bucket read meets the same reconnect.
+	// unanswered holds the error of a registration whose consumer call brought no answer because
+	// NATS is reconnecting (bus.ErrReconnecting) or its request was lost with the connection
+	// (bus.ErrRequestLostWithConnection); status, Error and Reason are then unset. Such a
+	// registration is not refused by name, since the bus did not answer it. The route answers the
+	// error as it answers store work the bus did not answer (registerSession, writeStoreError):
+	// 503 with Retry-After: 1 under busUnansweredPrefix, followed by the call's error.
 	unanswered error
 }
 
@@ -316,11 +316,6 @@ type sessionDelivery struct {
 	// grantProbeMu holds one probe of the grant at a time (holdsConsumerGrant), so callers that ask
 	// together, a sweep and the handovers of claims granted at once, send one read between them.
 	grantProbeMu sync.Mutex
-	// grantHeld is closed, once (grantHeldOnce), when a session consumer call of this listener has
-	// succeeded: its NATS user holds the session consumers' calls, so this listener gives its
-	// sessions consumer delivery (consumerGrantHeld).
-	grantHeld     chan struct{}
-	grantHeldOnce sync.Once
 }
 
 // admitHeld records the projects of r's broker token as sessionID's latest admission at the edge
@@ -366,7 +361,9 @@ func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
 // sequence are this listener's JSON, with its machine_id. stream is the listener's own client,
 // whose read of the deployed stream's subjects decides only which topics a registration's answer
 // warns that no stream subject captures (sessionDelivery.stream); no consumer filter is judged on
-// it (sessionConsumerFilter). options are the connection's own beside its name: in edge mode, the
+// it (sessionConsumerFilter). The connection takes stream's consumer naming mode
+// (ENVOY_CONSUMER_NAMES, bus.WithConsumerNames), so the two never name a session's consumer
+// apart. options are the connection's own beside its name and that mode: in edge mode, the
 // listener's inbox prefix (edgeGrant.connectOptions), and, from main's start, the start's
 // credential wait (startSessionDelivery, natsStart.options).
 //
@@ -376,7 +373,8 @@ func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
 // credential, as a hub that has yet to reload a new nkey on every server makes, is waited out
 // under the start's bound before it fails; any other failure ends the start as before.
 func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, options ...bus.ConnectOption) (*sessionDelivery, error) {
-	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(), options...)
+	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(),
+		append([]bus.ConnectOption{bus.WithConsumerNames(stream.ConsumerNames())}, options...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +384,8 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	// earlier build's filter carried or a later registration turned into the fifth kind. Those
 	// messages were counted for the session at their publish, so the loss is named here, at every
 	// change that makes it (leftOutByNarrowing), a restart's once its delete landed and before its
-	// create: the dropped subjects (topics), the messages on each (pending_by_topic), and their sum
+	// create, and in the fresh naming mode once its fresh replacement is published: the dropped
+	// subjects (topics), the messages on each (pending_by_topic), and their sum
 	// (pending_passed_over). Each count is read on its subject just before the change, an
 	// observation that a message stored on the subject or delivered from it between the read and
 	// the change makes differ from the real loss by one. A restart whose delete went unanswered
@@ -411,7 +410,7 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	// it and one whose connection failed logs no threshold at all.
 	logger.Info("session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound",
 		slog.String("inactive_threshold", inactiveThreshold.String()))
-	return &sessionDelivery{consumers: consumers, stream: stream, logger: logger, now: time.Now, grantHeld: make(chan struct{})}, nil
+	return &sessionDelivery{consumers: consumers, stream: stream, logger: logger, now: time.Now}, nil
 }
 
 // close closes the session-consumer connection, if one is open.
@@ -997,8 +996,8 @@ func consumerLimitRefusal(sessionID string) *deliveryRefusal {
 // the no-grant backoff (noGrantBackoff), or extends the episode running (grantRefusal). The one
 // that cannot pass is a filter whose request the bus refuses for its size (bus.ErrTooLarge): the
 // same registration is refused the same way at every retry, so it is a 413 naming the filter's
-// size and the bound, which no client retries. A call that failed because NATS is reconnecting is
-// no refusal by name (deliveryRefusal.unanswered).
+// size and the bound, which no client retries. A call lost with its connection or failed because
+// NATS is reconnecting is no refusal by name (deliveryRefusal.unanswered).
 func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal {
 	if m.grantRefusal("create or update a session consumer", sessionID, err) {
 		return noGrantRefusal(sessionID)
@@ -1026,16 +1025,47 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 			slog.String("session_id", sessionID), slog.String("stream", bus.Stream), slog.String("error", err.Error()))
 		return consumerLimitRefusal(sessionID)
 	}
-	if errors.Is(err, bus.ErrReconnecting) {
+	if unanswered(err) {
 		// The bus did not answer, so the route answers and logs the error as it does for store
-		// work the bus did not answer (registerSession), and the client reads the reconnect.
+		// work the bus did not answer (registerSession), and the client reads the call's own
+		// failure, the reconnect or the lost request, after busUnansweredPrefix.
 		return &deliveryRefusal{unanswered: fmt.Errorf("give %s its session consumer: %w", sessionID, err)}
 	}
-	m.logger.Warn("session consumer call failed; the registration is refused",
-		slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	// One switch decides each kind of refusal's log level, its line and the registration's text
+	// together, so a kind added here cannot get one of them from another kind.
+	level, line := slog.LevelWarn, "session consumer call failed; the registration is refused"
+	refusal := "the session consumer of " + sessionID + " could not be read or created"
+	// The fresh mode refuses a session whose selection state is lost or unproven rather than create
+	// its consumer from a guess: an ERROR, since an operator's recovery is what ends it
+	// (consumernames' README, "Recovery").
+	const selectionRefused = "session consumer selection refused; the registration is refused"
+	switch {
+	case errors.Is(err, consumernames.ErrMalformedRecord):
+		// The key holds something other than its record, which only an operator's repair ends:
+		// name the key and the bucket, so the session's transcript says what to repair.
+		level, line = slog.LevelError, selectionRefused
+		refusal = "the key " + sessionID + " of the selection bucket " + consumernames.SessionBucket +
+			" holds no selection record of its own, so " + sessionID + " gets no consumer until an operator repairs that key"
+	case errors.Is(err, consumernames.ErrUnexpectedConsumer):
+		// An open operation's candidate that is not as this listener creates it, which only an
+		// operator's repair of the key ends: name the consumer, so the transcript says which.
+		level, line = slog.LevelError, selectionRefused
+		refusal = "the session consumer of " + sessionID + " that the selection bucket " + consumernames.SessionBucket +
+			" names as its candidate is not as this listener creates it (" + err.Error() + "), so " + sessionID +
+			" gets no consumer until an operator repairs that key"
+	case errors.Is(err, consumernames.ErrCutoverNotRun) || consumernames.IsSelectionStateLost(err) || errors.Is(err, consumernames.ErrNoSafeStart):
+		level, line = slog.LevelError, selectionRefused
+	case errors.Is(err, bus.ErrMarkerUnread):
+		// The fixed mode's gate: the connection has not read the cutover marker since it last
+		// connected. Its reconnect hook reads it, and the next registration is answered then.
+		line = "session consumer naming has not read the cutover marker on this connection; the registration is refused"
+		refusal = "the cutover marker " + consumernames.SentinelKey + " of the selection bucket " + consumernames.SessionBucket +
+			" has not been read on this listener's NATS connection since it connected, so " + sessionID + " gets no consumer until it is"
+	}
+	m.logger.LogEvent(level, line, slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	return &deliveryRefusal{
 		status: http.StatusServiceUnavailable,
-		Error:  "the session consumer of " + sessionID + " could not be read or created",
+		Error:  refusal,
 		Reason: deliveryReasonConsumerError,
 	}
 }
@@ -1101,35 +1131,13 @@ func (m *sessionDelivery) refusingAt(now time.Time) bool {
 }
 
 // granted ends a refusal episode once a consumer call succeeds: the grant now carries session
-// consumers, and a later refusal is logged again. It also says this listener gives consumer
-// delivery (markConsumerGrantHeld).
+// consumers, and a later refusal is logged again.
 func (m *sessionDelivery) granted() {
 	m.grantMu.Lock()
 	m.noGrantUntil = time.Time{}
 	m.noGrantLogged = false
 	m.grantedAt = m.now()
 	m.grantMu.Unlock()
-	m.markConsumerGrantHeld()
-}
-
-// markConsumerGrantHeld records that a session consumer call of this listener succeeded: granted's
-// record of a registration's, a delete's or a grant probe's call (holdsConsumerGrant), and the list
-// of the session consumers that gaining the durable binding reads (sessionRelays.listConsumers),
-// which ends no refusal episode of the creates, since a grant may allow the list and refuse them.
-// Any of them says the NATS user holds the session consumers' calls, which only the grant of a
-// listener that gives its sessions consumer delivery holds (natsgrant.Listener and
-// natsgrant.ListenerHost). The server's answer is how this listener learns it gives consumer
-// delivery: nothing in its configuration says so, and a listener connecting as a host or Dispatch
-// user is refused every one of those calls. consumerGrantHeld is closed from here on.
-func (m *sessionDelivery) markConsumerGrantHeld() {
-	m.grantHeldOnce.Do(func() { close(m.grantHeld) })
-}
-
-// consumerGrantHeld is closed once a session consumer call of this listener has succeeded
-// (markConsumerGrantHeld): from then on the listener gives its sessions consumer delivery, and the
-// task relay, which relays only to such sessions, opens the task bucket (taskRelay.run).
-func (m *sessionDelivery) consumerGrantHeld() <-chan struct{} {
-	return m.grantHeld
 }
 
 // grantKnown is the grant's answer while one stands, under one hold of grantMu: no while a refusal
@@ -1187,15 +1195,16 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) bool {
 // below is logged, not returned: the consumer then still delivers a topic the session no longer
 // follows, and the plugin drops a frame no followed topic matches.
 //
-// The one failure it returns is a write whose last pass failed because NATS is reconnecting
-// (bus.ErrReconnecting, storedFilterWrite), with the fence's end after it where storedFilterWrite
-// names one. Every other end storedFilterWrite answers - the session's lock not free within the
-// budget, the fence's own ends - is logged there and not returned here. The route answers the
-// reconnect as store work the bus did not answer (writeStoreError), as a registration's consumer
-// call that fails the same way is answered (deliveryRefusal.unanswered): the client reads the
-// reconnect. envoy-client's retry removes the same topics again and sets the filter; a caller
-// whose retry finds the topics already gone, as Dispatch's unsubscribeSession does, calls this
-// route no more, and the filter waits for the session's next registration. ctx bounds the write:
+// The one failure it returns is a write whose last pass went unanswered because NATS is
+// reconnecting or the request was lost with its connection (unanswered, storedFilterWrite), with
+// the fence's end after it where storedFilterWrite names one. Every other end storedFilterWrite
+// answers - the session's lock not free within the budget, the fence's own ends - is logged there
+// and not returned here. The route answers the unanswered call as store work the bus did not
+// answer (writeStoreError), as a registration's consumer call that fails the same way is
+// answered (deliveryRefusal.unanswered).
+// envoy-client's retry removes the same topics again and sets the filter; a caller whose retry
+// finds the topics already gone, as Dispatch's unsubscribeSession does, calls this route no more,
+// and the filter waits for the session's next registration. ctx bounds the write:
 // it is the route's request context, bounded by sendRequestBudget from when the route took the
 // request.
 //
@@ -1217,7 +1226,7 @@ func (m *sessionDelivery) refollow(ctx context.Context, d *listenerDeps, session
 	if err != nil || entry.Delivery != session.DeliveryConsumer {
 		return nil
 	}
-	if err := m.storedFilterWrite(ctx, d.registry, sessionID, filterAfterUnsubscribe); errors.Is(err, bus.ErrReconnecting) {
+	if err := m.storedFilterWrite(ctx, d.registry, sessionID, filterAfterUnsubscribe); unanswered(err) {
 		return fmt.Errorf("set the filter of %s's session consumer: %w", sessionID, err)
 	}
 	return nil

@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -513,10 +514,26 @@ const countedWindowMemoryLimit = 256 << 20
 // A collection inside the window empties pools the operation reads, so the window starts
 // with empty pools and runs without collection up to countedWindowMemoryLimit.
 // The window runs on one P because a pool keeps a private object on the P that puts it.
+//
+// The bytes leave out what the runtime allocates for its own bookkeeping (runtimeBookkeeping),
+// whose amount a fixed input does not fix, so it would make the count vary from run to run:
+//   - It builds a call site's cache of a type assertion or an interface switch on about one miss
+//     in 1024, chosen at random (runtime.typeAssert, runtime.interfaceSwitch).
+//   - It grows a P's timer heap when a timer is added past the heap's capacity
+//     (runtime.(*timers).addHeap), and that capacity is whatever the timers before the window left.
+//     Minting a block ID starts no timer: the ids draw on a buffer that reads crypto/rand once
+//     per blockIDEntropyIDs ids, and crypto/rand starts its one timer only on the process's
+//     first read (crypto/internal/sysrand.Read).
+//
+// The operation asks for none of these bytes. A timer it starts is still counted; only the
+// heap's growth is left out.
 func measureCountedOperation(t *testing.T, measured countedMeasurement, run func() countedResult) countedMeasurement {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	defer func(rate int) { runtime.MemProfileRate = rate }(runtime.MemProfileRate)
+	runtime.MemProfileRate = 1
 	runtime.GC()
 	runtime.GC()
+	bookkeepingBefore := runtimeBookkeepingBytes()
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	defer debug.SetMemoryLimit(debug.SetMemoryLimit(min(debug.SetMemoryLimit(-1), countedWindowMemoryLimit)))
 
@@ -526,11 +543,47 @@ func measureCountedOperation(t *testing.T, measured countedMeasurement, run func
 	result := run()
 	end := readCountedStages()
 	runtime.ReadMemStats(&after)
-	measured.Bytes = after.TotalAlloc - before.TotalAlloc
+	// The memory profile shows an allocation once a collection has completed after it.
+	runtime.GC()
+	runtime.GC()
+	bookkeeping := runtimeBookkeepingBytes() - bookkeepingBefore
+	allocated := after.TotalAlloc - before.TotalAlloc
+	if bookkeeping > allocated {
+		t.Fatalf("the runtime's bookkeeping took %d bytes of a window that allocated %d", bookkeeping, allocated)
+	}
+	measured.Bytes = allocated - bookkeeping
 	measured.Stages = countedStages{Parse: end.Parse - start.Parse, Render: end.Render - start.Render,
 		Update: end.Update - start.Update, Scan: end.Scan - start.Scan}
 	measured.Outcome = result.outcome(t)
 	return measured
+}
+
+// runtimeBookkeeping are the runtime functions whose allocations measureCountedOperation leaves out.
+var runtimeBookkeeping = []string{"runtime.buildTypeAssertCache", "runtime.buildInterfaceSwitchCache", "runtime.(*timers).addHeap"}
+
+// runtimeBookkeepingBytes sums the bytes the memory profile records under runtimeBookkeeping.
+// With runtime.MemProfileRate at 1 the profile records every allocation. It makes no type
+// assertion, no interface switch and no timer of its own, so reading it adds nothing it counts.
+func runtimeBookkeepingBytes() uint64 {
+	var records []runtime.MemProfileRecord
+	for n, _ := runtime.MemProfile(nil, true); ; {
+		records = make([]runtime.MemProfileRecord, n+256)
+		var ok bool
+		if n, ok = runtime.MemProfile(records, true); ok {
+			records = records[:n]
+			break
+		}
+	}
+	var total uint64
+	for _, record := range records {
+		for _, pc := range record.Stack() {
+			if f := runtime.FuncForPC(pc); f != nil && slices.Contains(runtimeBookkeeping, f.Name()) {
+				total += uint64(record.AllocBytes)
+				break
+			}
+		}
+	}
+	return total
 }
 
 // printCountedMeasurement reports the result before testing writes the coverage profile.

@@ -79,6 +79,7 @@ import type {
   IssueAskRow,
   IssueAskThreadRow,
   IssueReferencesAnswer,
+  IssueSummaryPage,
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
@@ -155,6 +156,7 @@ interface ErrorPayload {
   refusal?: string;
   issues?: readonly ParentStatusConflictIssue[] | null;
   changed?: readonly StatusChangeEntry[] | null;
+  limit?: number;
 }
 
 export class ApiError extends Error {
@@ -184,6 +186,9 @@ export class ApiError extends Error {
    *  apart (`next_step`): a page that names a next step of its own shows it after these words.
    *  The message is the whole refusal, as Dispatch wrote it. Undefined on every other refusal. */
   readonly refusal: string | undefined;
+  /** The bound where a `422 MAP_TOO_LARGE` stopped walking the issue tree (`isMapTooLarge`),
+   *  which the map says in its place. Undefined on every other refusal. */
+  readonly limit: number | undefined;
   /** The validated cause of a Stop's AGENT_NO_ANSWER refusal. Missing or unknown causes say
    *  nothing about whether the session heard it. This is not Error.cause's exception chain. */
   readonly stopNoAnswerCause: AgentInterruptNoAnswerCause | undefined;
@@ -200,6 +205,7 @@ export class ApiError extends Error {
     this.retryAfterMs = retryAfterMs;
     this.changesReason = payload.changes_reason;
     this.refusal = payload.refusal;
+    this.limit = payload.limit;
     const noAnswer = AgentInterruptNoAnswerResponseSchema.safeParse(payload);
     this.stopNoAnswerCause = noAnswer.success ? noAnswer.data.cause : undefined;
   }
@@ -561,6 +567,16 @@ export function isReferencesTimeout(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.code === "REFERENCES_TIMEOUT";
 }
 
+// A map read whose walk of the issue tree passed the server's 10,000-issue bound (`422
+// MAP_TOO_LARGE`): the walk costs the database the whole of that bound, and the tree is as large
+// on the next read, so the refusal is read once and the map names the bound (`limit`) in its
+// place. It gets no automatic retry (`isRetryableQueryError`), and neither
+// the tab's focus nor the network's return sends it again (`issueMapQuery`, `api/issue-map.ts`).
+// An event of the tree reads it again, since a reparent can take the tree under the bound.
+export function isMapTooLarge(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status === 422 && error.code === "MAP_TOO_LARGE";
+}
+
 // A search whose keyword or meaning statement ran past the server's 15 s bound (`503
 // SEARCH_TIMEOUT`): a search that reaches the bound costs the database the whole of it, so sending
 // it again on its own only multiplies that cost and finds nothing more. It gets no automatic retry
@@ -607,16 +623,19 @@ export function isNoRoute(error: unknown): boolean {
 /** What the page itself rejects with where no build that answered offers what it asked: a request
  *  no Dispatch process that answered had a route for, once its no-route attempts are spent
  *  (`answered`), and a page read of an issue's comments, messages or asks that a build from before
- *  the pages answered with the route's bare list, as one does while a release rolls out. Built
- *  here alone, and recognised by `isNotOfferedYet`. */
+ *  the pages answered with the route's bare list, as one does while a release rolls out. A page of
+ *  the issue list (`listIssuePage`) rejects the same way: this server and the release before it
+ *  answer a request that names `limit` with the page object, so a bare list there is a wrong
+ *  answer, which a caller would otherwise read as every issue. Built here alone, and recognised by
+ *  `isNotOfferedYet`. */
 export function notOfferedYetError(): ApiError {
   return new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
 }
 
-/** Whether `error` is the page's own word that no build that answered offers what it asked
- *  (`notOfferedYetError`): no handler ran on that try, which says nothing of an earlier one that
- *  a newer build may have answered, and a read again would reach an older build as likely as not
- *  while the release rolls out. */
+/** Whether `error` says the requested route or paged format was unavailable on that try
+ *  (`notOfferedYetError`). This says nothing of an earlier try that a newer build may have
+ *  answered, and a read again would reach an older build as likely as not while the release
+ *  rolls out. */
 export function isNotOfferedYet(error: unknown): boolean {
   return (
     error instanceof ApiError &&
@@ -656,10 +675,10 @@ export function isAgentHistoryNoAnswer(error: unknown): boolean {
 // The retry policy every query in the app shares: an auth outcome (401), a missing architecture
 // source, an unconfigured credential broker or delivery timeline, a stored document outside
 // Proof's schema, a stored history that cannot load, a reference closure or a search cut at its
-// bound, or a GitHub read of a repository without the App installed is definitive or too costly to
-// send again at once; any other failure (dropped connection, a read past its deadline, 5xx, a
-// document holding content this build cannot read yet) is worth a couple of automatic attempts
-// before surfacing a Retry affordance to the user.
+// bound, an issue tree too large to walk, or a GitHub read of a repository without the App
+// installed is definitive or too costly to send again at once; any other failure (dropped
+// connection, a read past its deadline, 5xx, a document holding content this build cannot read
+// yet) is worth a couple of automatic attempts before surfacing a Retry affordance to the user.
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
@@ -670,6 +689,7 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isDocumentUnloadable(error) &&
     !isReferencesTimeout(error) &&
     !isSearchTimeout(error) &&
+    !isMapTooLarge(error) &&
     !isGitHubTokenUnavailable(error)
   );
 }
@@ -1549,6 +1569,18 @@ export class DispatchApiClient {
     const answer = await this.read("/api/v1/issues", {}, query);
     return Array.isArray(answer) ? answer : (answer.issues ?? []);
   }
+  /** One page of the issue list (`limit` 1 to `MAX_ISSUE_PAGE_LIMIT`, from `offset`), with the
+   *  count of every issue the filters match, which a table read in pages shows while its whole
+   *  read is out.
+   *  A server answers a request that names `limit` with the page object alone, and the read
+   *  rejects a bare list (`notOfferedYetError`). */
+  async listIssuePage(
+    query: Query<"/api/v1/issues", "get"> & { limit: number; offset: number }
+  ): Promise<IssueSummaryPage> {
+    const answer = await this.read("/api/v1/issues", {}, query);
+    if (Array.isArray(answer)) throw notOfferedYetError();
+    return answer;
+  }
   /** `GET /api/v1/search/results`, or `GET /api/v1/search` for a request `everyBuildReadsSearch`
    *  keeps there: the same search either way, from the same handler. `kind` names the kinds to
    *  rank, count and page, one `kind=` per entry; with none named every kind the index holds is
@@ -1560,10 +1592,13 @@ export class DispatchApiClient {
    *  reads the number in that project instead. `keywords_only` runs the keyword leg alone and
    *  makes no embedding call, whatever embedder the deployment configured, which is what the
    *  bar sends behind a keystroke; a request leaving it out searches by meaning too wherever an
-   *  embedder is configured. The route refuses a value it cannot read under its own code
-   *  (`INVALID_QUERY`, `INVALID_PROJECT`, `INVALID_NUMBER_PROJECT`, `INVALID_STATUS`,
-   *  `INVALID_AUTHOR`, `INVALID_UPDATED_SINCE`, `INVALID_KEYWORDS_ONLY`). The bar searches
-   *  while a person types,
+   *  embedder is configured, except that until comments and documents have vector indexes of
+   *  their own a search of the present finds them by keyword only, and one whose `kind` names
+   *  only those kinds runs the keyword leg alone; a search at a past time is unchanged. The
+   *  route refuses a value it cannot read under its own code (`INVALID_QUERY`, `INVALID_PROJECT`,
+   *  `INVALID_NUMBER_PROJECT`, `INVALID_STATUS`, `INVALID_AUTHOR`, `INVALID_UPDATED_SINCE`,
+   *  `INVALID_KEYWORDS_ONLY`). The
+   *  bar searches while a person types,
    *  so it passes the `signal` of the search it is still interested in: an aborted request ends
    *  the route's own work with it, the embedding a search by meaning had asked for included.
    *  The path is `everyBuildReadsSearch`'s to pick, because a Dispatch released before the
@@ -1616,6 +1651,14 @@ export class DispatchApiClient {
 
   getIssue(key: string) {
     return this.read("/api/v1/issues/{key}", { key });
+  }
+
+  /** `GET /api/v1/issues/{key}/map`: the map of the issue's tree, two levels of cards in lanes
+   *  with the arrows lifted from the blocked-by links of the whole subtree, and the outside
+   *  issues those cards wait on. A tree whose walk passes its bound is refused with
+   *  `422 MAP_TOO_LARGE` (`isMapTooLarge`). */
+  getIssueMap(key: string) {
+    return this.read("/api/v1/issues/{key}/map", { key });
   }
 
   /** What a reference to the issue or one of its documents shows: title, status and each
@@ -1895,19 +1938,23 @@ export class DispatchApiClient {
   /** `GET /api/v1/issues/{key}/comments?order=activity`: one page of the issue's comment threads,
    *  the newest last activity first, from `query.before` when it names the last page's position;
    *  `artifact`, `limit`, `before`, `author` and `person` (`in` alone) as the route takes them.
-   *  A build from before the page answers the bare list, and the read rejects
+   *  A build from before the page answers the bare list.
+   *  A caller that reads every thread, with no filter, gives `whole`, and the read
+   *  answers the page `whole` makes of that list; for any other caller the read rejects
    *  (`notOfferedYetError`). */
   async listCommentThreads(
     key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {}
+    query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {},
+    whole?: (comments: CommentWithTrees[]) => CommentThreadPage
   ): Promise<CommentThreadPage> {
     const answer = await this.read(
       "/api/v1/issues/{key}/comments",
       { key },
       { ...query, order: "activity" }
     );
-    if (Array.isArray(answer)) throw notOfferedYetError();
-    return answer;
+    if (!Array.isArray(answer)) return answer;
+    if (whole === undefined) throw notOfferedYetError();
+    return whole(answer);
   }
 
   createComment(
@@ -2571,8 +2618,8 @@ export class DispatchApiClient {
     return this.post("/api/v1/credential-requests/machine-lookup", {}, { code }, bounds);
   }
 
-  /** `GET /api/v1/credential-grants?approver=me`: every live grant of the viewer's sessions,
-   *  automatic or approved, and every grant the viewer approved. */
+  /** `GET /api/v1/credential-grants?approver=me`: the live grants whose recorded approver is the
+   *  viewer or a group that lists them, and those of the sessions that act for the viewer now. */
   getCredentialGrants() {
     return this.read("/api/v1/credential-grants", {}, { approver: "me" });
   }
