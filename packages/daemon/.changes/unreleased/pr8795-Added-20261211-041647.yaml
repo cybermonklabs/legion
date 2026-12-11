@@ -1,5 +1,0 @@
-kind: Added
-body: Open audited reads read-only and log each calling stack that commits a read-write transaction without writing.
-time: 2026-12-11T04:16:47Z
-custom:
-    Issue: pr8795

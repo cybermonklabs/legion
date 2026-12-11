@@ -764,7 +764,7 @@ var podKeepSQL = builtSQL(`select i.phase, coalesce(i.held_from, ''), ` + pods.R
 // the pod, and no phase where the store holds no such issue.
 func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (pods.StepStanding, error) {
 	var keep pods.StepStanding
-	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var issuePhase, heldFrom string
 		var running []byte
 		err := tx.QueryRow(ctx, string(podKeepSQL), issue, project).Scan(&issuePhase, &heldFrom, &running)
