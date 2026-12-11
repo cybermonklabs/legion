@@ -29,9 +29,10 @@ import (
 // (delivery.NewestPullRequestHead), reads what Dispatch's copy of intake's CI record holds of
 // every such commit, in the repository of that pull request's own row, in one statement
 // (readCIRecords), and derives a result at each from the run its `ci_check` names. It sends GitHub
-// no request. A head the copy holds no revision of is unread, and the read enrolls it for the
-// copy's backfill, which asks intake to read it, off the request path (enrollCIHeads). A check that
-// names the repository its CI runs in (`ci_repo`) takes those heads from the issue's pull requests
+// no request. A head the copy holds no revision of is unread. Only a writer-authorized read
+// enrolls it for the copy's backfill, which asks intake to read it off the request path
+// (enrollCIHeads). A read-only read enrolls nothing. A check that names the repository its CI runs
+// in (`ci_repo`) takes those heads from the issue's pull requests
 // in that repository alone, compared without case (R3), and no run of another repository is read
 // for it. The derived results go through the same comparisonReader a recorded result does, so one
 // rule judges where both kinds stand.
@@ -126,12 +127,12 @@ type ciRun struct {
 // and each derives a result of its own, so a fail in one is never hidden by a pass in the other
 // (R8). At a head where the check's CI job recorded a result of its own for the check, the run
 // would derive the check none (jobAtHead, ciCaseJobRecorded); no row this build reads is such a
-// result, so jobs is nil and every head reads jobAtHeadNone. Each head the copy holds no revision
-// of is handed, once the answer is made, to a run the read does not wait for, which enrolls it for
-// the copy's backfill (enrollCIHeads). An issue holding no check CI
-// proves asks nothing of the database. issueKey is the route's issue, whose Verification document
-// holds the checks and whose pull request heads they are read at. A failed read of Dispatch's own
-// database, the copy's among them, is the error.
+// result, so jobs is nil and every head reads jobAtHeadNone. For a writer-authorized read, each
+// head the copy holds no revision of is handed, once the answer is made, to a run the read does
+// not wait for, which enrolls it for the copy's backfill (enrollCIHeads). A read-only read starts
+// no enrollment. An issue holding no check CI proves asks nothing of the database. issueKey is
+// the route's issue, whose Verification document holds the checks and whose pull request heads
+// they are read at. A failed read of Dispatch's own database, the copy's among them, is the error.
 func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock) (map[string]map[ciHeadKey]*model.CheckCI, error) {
 	var proved []provedCI
 	names := map[string]struct{}{}
@@ -282,9 +283,11 @@ func ciHeadAt(head delivery.NewestHead) string {
 	return fmt.Sprintf("%s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
 }
 
-// enrollCIHeads hands each head of records that the copy has no row of to one run on the server's
-// background work, which shutdown waits for, so the read waits on no write. The run enrolls every
-// such head in the copy (delivery.EnrollCIHeads), and the copy's backfill asks intake to read each
+// enrollCIHeads returns immediately for a read-only credential, before collecting heads or
+// starting background work. For a writer-authorized read, it hands each head of records that the
+// copy has no row of to one run on the server's background work, which shutdown waits for, so the
+// read waits on no write. The run enrolls every such head in the copy (delivery.EnrollCIHeads),
+// and the copy's backfill asks intake to read each
 // enrolled head within the backfill's own bound (delivery.CIHeadBackfill): the results read sends no
 // read request of its own, since each ask costs a whole intake read from the installation's budget
 // and agents read results every few seconds. A head the copy has a row of and no revision is one
@@ -296,6 +299,9 @@ func ciHeadAt(head delivery.NewestHead) string {
 // same kind of context. A failed enrollment is logged at WARN and changes nothing the read
 // answered.
 func (s *server) enrollCIHeads(ctx context.Context, records map[delivery.CIHead]ciHeadRecord) {
+	if readOnlyCredential(ctx) != nil {
+		return
+	}
 	var enroll []delivery.CIHead
 	for head, record := range records {
 		if !record.known {

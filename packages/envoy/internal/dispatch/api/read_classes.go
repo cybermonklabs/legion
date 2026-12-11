@@ -20,7 +20,7 @@ const (
 	readWritesUnset readWrites = iota
 	// readWritesNothing is a read. Wherever its writes run, on the request's own context or on
 	// the server's context in work the request starts or waits on, such a route writes nothing
-	// but these ten:
+	// but these nine:
 	//
 	//   - the insert into dpop_proofs that spends a broker token's proof;
 	//   - the update of a personal token's last_used_at;
@@ -32,15 +32,13 @@ const (
 	//   - the GitHub client recording GitHub's rate limit in github_rate_limits;
 	//   - a compaction's rewrite and delete in doc_updates and doc_compaction_owed;
 	//   - a search's record, the insert into search_records each search the search routes serve
-	//     makes once it has answered (storeSearchRecord), so a read-only token still searches;
-	//   - a results read's enrollment, the insert into ci_heads of each head Dispatch's copy of
-	//     intake's CI record has no row of, which each results read that derives a CI answer makes
-	//     once it has its answer (enrollCIHeads), so the copy's backfill asks intake for the head
-	//     whoever read it, a read-only token included.
+	//     makes once it has answered (storeSearchRecord), so a read-only token still searches.
 	//
-	// A read that writes any of them on the server's context carries a WriteNote saying so. Every
-	// other GET route is a GET that writes (readWritesState); only the caller-introspection mark
-	// admits a read-only credential on such a route.
+	// A read that writes any of them on the server's context carries a WriteNote saying so.
+	// Results enrollment is not an allowed read-only write: only writer-authorized results
+	// reads enroll unknown CI heads (enrollCIHeads). Every other GET route is a GET that writes
+	// (readWritesState); only the caller-introspection mark admits a read-only credential on
+	// such a route.
 	readWritesNothing
 	// readWritesState is a GET that writes: anything a read may not, wherever it runs. Its
 	// WriteNote names what it writes.

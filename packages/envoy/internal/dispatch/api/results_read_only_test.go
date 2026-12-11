@@ -1590,8 +1590,8 @@ func parityInProcess(stack *parityStack) string {
 	return fmt.Sprintf("%+v\n%+v", &stack.rig.served.commitPulls, &stack.rig.served.branches)
 }
 
-// parityStored records every head, branch answer and commit-history answer, whole and ordered,
-// and the event count, so a read-only read cannot hide a write to either kind of cached fact.
+// parityStored records every pull request head, CI head, branch answer and commit-history answer,
+// whole and ordered, and the event count, so a read-only read cannot hide a write to these rows.
 func parityStored(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var stored string
@@ -1599,6 +1599,8 @@ func parityStored(t *testing.T, database *store.Store) string {
 		select coalesce(string_agg(row, E'\n' order by row), '')
 		from (
 			select 'pull request head ' || to_jsonb(head)::text as row from pull_request_heads head
+			union all
+			select 'CI head ' || to_jsonb(head)::text from ci_heads head
 			union all
 			select 'branch answer ' || to_jsonb(answer)::text from branch_commits answer
 			union all

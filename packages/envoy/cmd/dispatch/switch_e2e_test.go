@@ -37,6 +37,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -263,11 +264,11 @@ const (
 //     line of a backfill pass. No timing setting does this: the hold is the duty package's own
 //     exclusion, and it names no period, where a record of a served period in duty_passes would
 //     hold off only the periods it names, on the boundaries the server's clock draws.
-//   - A read enrolls the head on a run detached from the request (the API's enrollCIHeads), so a
-//     read has answered before its enrolment, or an ask beside it, is written. The test waits until
-//     the head's row is in the copy, then stops the server, whose shutdown waits for every run the
-//     reads handed its background work, and only then, the row required first, reads the CI store:
-//     an ask the read path made would be in it by then.
+//   - A writer-authorized read enrolls the head on a run detached from the request (the API's
+//     enrollCIHeads), so its answer can precede the enrollment or an ask beside it. The test
+//     stops the server and requires a successful normal exit. Shutdown waits for every run the
+//     reads handed its background work. Only after that barrier does the test read ci_heads
+//     and the CI store: an enrollment or an ask the read path made must be there by then.
 func TestTheBuiltServerSendsNoReadRequestFromTheResultsRead(t *testing.T) {
 	t.Parallel()
 	head := revisionHead(switchPullRequest)
@@ -291,17 +292,13 @@ func TestTheBuiltServerSendsNoReadRequestFromTheResultsRead(t *testing.T) {
 			t.Fatalf("read %d of dispatch results --issue %s shows no line %q, gate unread at a head the copy holds no revision of: %s", read+1, key, unread, answer)
 		}
 		t.Logf("read %d of dispatch results --issue %s: exit 0 in %s, %d bytes", read+1, key, answer.took.Round(time.Millisecond), len(answer.stdout))
+		server.readUnknownHead(t, "/api/v1/issues/"+key+"/results", head, asUser(dispatchTestLogin))
 	}
-	testwait.Until(t, "the copy to hold the row of the head the reads enrolled", func() (withOutput[bool], bool) {
-		var enrolled bool
-		if err := rig.database.Pool.QueryRow(t.Context(), `select exists (select 1 from ci_heads where repo = $1 and head_sha = $2)`,
-			copyKey.Repo, copyKey.HeadSHA).Scan(&enrolled); err != nil {
-			t.Fatalf("read whether the copy holds %s@%s: %v", copyKey.Repo, copyKey.HeadSHA, err)
-		}
-		return readWith(enrolled, process.Output), enrolled
-	})
 	process.Terminate(t)
 	process.WaitExit(t, "SIGTERM")
+	if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
+		t.Fatalf("Dispatch exited %d after SIGTERM, want 0:\n%s", code, process.Output.String())
+	}
 
 	rows, err := rig.database.Pool.Query(t.Context(),
 		`select repo, head_sha, revision is not null, enrolled_at is not null, asked_at is not null from ci_heads`)
@@ -335,6 +332,113 @@ func TestTheBuiltServerSendsNoReadRequestFromTheResultsRead(t *testing.T) {
 		t.Errorf("the CI head backfill ran under its lease while the test held it: %v", ran)
 	}
 	t.Logf("the CI head backfill found its lease held %d times and made no pass", len(backfillLeaseRefusals(process)))
+}
+
+// TestTheBuiltServerDoesNotEnrollAHeadForReadOnlyResults gives each results route a fresh
+// server, database, NATS server and unknown head. A real personal token holding only read gets
+// unread/read_failed without a GitHub request. After successful normal shutdown drains the
+// server's detached work, neither ci_heads nor the CI store holds an enrollment or an ask.
+func TestTheBuiltServerDoesNotEnrollAHeadForReadOnlyResults(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"/api/v1/issues/%s/results", "/api/v2/issues/%s/checks"} {
+		t.Run(route, func(t *testing.T) {
+			head := revisionHead(switchPullRequest)
+			copyKey := delivery.CIHeadOf(head.Owner+"/"+head.Repo, head.SHA)
+			server := startSwitchServer(t, func(http.ResponseWriter, *http.Request) bool { return false }, func(rig *revisionsRig) {
+				makeCIStore(t, rig)
+				holdLease(t, rig.database, ciHeadBackfillLease)
+			})
+			rig, process := server.rig, server.process
+			testwait.Until(t, "the CI head backfill to find its lease held before the read", func() (withOutput[[]string], bool) {
+				lines := backfillLeaseRefusals(process)
+				return readWith(lines, process.Output), len(lines) > 0
+			})
+			key := server.storeGatedIssue(t, head, switchPullRequest, switchVerification)
+			// call authenticates as dispatchTestLogin through asUser's X-Dispatch-User header.
+			// startDispatchProcessWith enables this identity and explicitly trusts that header.
+			mintPersonal := func() string {
+				body := process.call(t, http.MethodPost, "/api/v1/me/agent-tokens",
+					`{"name":"read-only results proof","scopes":["read"]}`, http.StatusCreated)
+				var minted struct {
+					Token  string   `json:"token"`
+					Scopes []string `json:"scopes"`
+				}
+				if err := json.Unmarshal(body, &minted); err != nil {
+					t.Fatalf("decode the personal token mint: %v", err)
+				}
+				if minted.Token == "" || !slices.Equal(minted.Scopes, []string{"read"}) {
+					t.Fatalf("the personal token mint returned an empty token or scopes %v, want a token holding only read", minted.Scopes)
+				}
+				return minted.Token
+			}
+			token := mintPersonal()
+			awaitReconcilePassAfter(t, process, len(process.logLines(deliveryReconcileRan...)))
+			server.readUnknownHead(t, fmt.Sprintf(route, key), head, http.Header{"Authorization": {"Bearer " + token}})
+
+			process.Terminate(t)
+			process.WaitExit(t, "SIGTERM")
+			if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
+				t.Fatalf("Dispatch exited %d after SIGTERM, want 0:\n%s", code, process.Output.String())
+			}
+			var heads, matching int
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select count(*), count(*) filter (where repo = $1 and head_sha = $2) from ci_heads
+			`, copyKey.Repo, copyKey.HeadSHA).Scan(&heads, &matching); err != nil {
+				t.Fatalf("count the copy's heads after shutdown: %v", err)
+			}
+			if heads != 0 || matching != 0 {
+				t.Errorf("after successful shutdown, ci_heads holds %d rows, %d for %s@%s; want 0 and 0",
+					heads, matching, copyKey.Repo, copyKey.HeadSHA)
+			}
+			if asks := readRequestKeys(t, rig); len(asks) > 0 {
+				t.Errorf("the read-only results read left CI read requests %q, want none", asks)
+			}
+			if passes := process.logLines(ciHeadBackfillPassLine); len(passes) > 0 {
+				t.Errorf("the server logged %d CI head backfill passes while the test held their lease: %v", len(passes), passes)
+			}
+			if ran := process.logLines(`msg="dispatch duty: leased pass ran"`, "lease="+ciHeadBackfillLease+" "); len(ran) > 0 {
+				t.Errorf("the CI head backfill ran under its lease while the test held it: %v", ran)
+			}
+		})
+	}
+}
+
+// readUnknownHead requires the route to answer gate unread/read_failed at head, with no result
+// and no GitHub request. Only header authenticates the request, so a personal bearer read
+// cannot inherit the fixture's trusted person header.
+func (s *switchServer) readUnknownHead(t *testing.T, path string, head cievidence.Head, header http.Header) {
+	t.Helper()
+	started := time.Now()
+	answer := s.process.send(t, http.MethodGet, path, "", header)
+	finished := time.Now()
+	if answer.status != http.StatusOK {
+		t.Fatalf("GET %s: status %d, want 200: %s", path, answer.status, answer.body)
+	}
+	if calls := s.requests.within(started, finished); len(calls) > 0 {
+		t.Errorf("GET %s sent GitHub %d requests, want none: %v", path, len(calls), calls)
+	}
+	var read struct {
+		Checks []displaymodel.CheckBlock `json:"checks"`
+		Items  []displaymodel.CheckBlock `json:"items"`
+	}
+	if err := json.Unmarshal(answer.body, &read); err != nil {
+		t.Fatalf("decode GET %s: %v", path, err)
+	}
+	checks := read.Checks
+	if strings.HasPrefix(path, "/api/v2/") {
+		checks = read.Items
+	}
+	if len(checks) != 1 || checks[0].BlockID != "gate" {
+		t.Fatalf("GET %s answered checks %+v, want gate alone", path, checks)
+	}
+	check := checks[0]
+	if ci := check.CI; ci == nil || ci.State != "unread" || ci.Case != "read_failed" ||
+		ci.Commit != head.SHA || ci.Repo != head.Owner+"/"+head.Repo || ci.Run != revisionRunName {
+		t.Fatalf("GET %s answered gate's CI %+v, want %s unread/read_failed at %s", path, ci, revisionRunName, head)
+	}
+	if len(check.Results) != 0 {
+		t.Errorf("GET %s derived results %+v at an unknown head, want none", path, check.Results)
+	}
 }
 
 // makeCIStore makes the CI store (cievidence.BucketName) with the configuration the listener

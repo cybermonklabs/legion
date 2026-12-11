@@ -2,9 +2,10 @@
 // Dispatch's copy of intake's CI record alone, and GitHub is sent no request for it. A run the
 // copy holds decides the check, with the App slug, the completion time, the URL and the output the
 // copy holds of it; a head the copy holds no revision of is unread for the case read_failed, and
-// the read enrolls it for the copy's backfill; a check with
-// no run at a head is absent only where the copy's record of that head is complete; a run intake
-// holds unresolved derives no result; and a merged head of any age is answered from the copy. The
+// only a writer-authorized read enrolls it for the copy's backfill. A read-only read enrolls
+// nothing. A check with no run at a head is absent only where the copy's record of that head is
+// complete. A run intake holds unresolved derives no result, and a merged head of any age is
+// answered from the copy. The
 // copy is seeded as intake's consumer writes it (delivery.ApplyCIHeadRevision, writeCIRevision).
 package api
 
@@ -229,10 +230,10 @@ func wantUnreadForTheCopy(t *testing.T, what string, check displaymodel.CheckBlo
 }
 
 // TestAHeadIntakeDoesNotHoldIsUnreadAndEnrolledForTheBackfill: R3. The copy holds no revision of
-// the issue's open head. Each of three results reads answers c1 unread for the case read_failed,
-// with no result, and sends GitHub no request; once each read's background work is done, the copy
-// holds that head's row with no revision, one row however often the head is read, so the copy's
-// backfill asks intake for it.
+// the issue's open head. Each of three writer-authorized results reads answers c1 unread for the
+// case read_failed, with no result, and sends GitHub no request. Once each read's background work
+// is done, the copy holds that head's row with no revision, one row however often the head is
+// read, so the copy's backfill asks intake for it.
 func TestAHeadIntakeDoesNotHoldIsUnreadAndEnrolledForTheBackfill(t *testing.T) {
 	t.Parallel()
 	rig := newCIRecordRig(t)
@@ -246,6 +247,69 @@ func TestAHeadIntakeDoesNotHoldIsUnreadAndEnrolledForTheBackfill(t *testing.T) {
 			t.Fatalf("after %s, ci_heads holds %d rows naming %s@%s, %d with a revision; want one row with no revision",
 				what, rows, ciRecordRepo, headCommit, revised)
 		}
+	}
+}
+
+// TestAReadOnlyResultsReadDoesNotEnrollAnUnknownHead holds both results routes to the read-only
+// rule after their detached work ends. Two read-only reads leave durable and in-process state
+// unchanged. A writer's read on that same server then enrolls exactly one unrevisioned head,
+// proving that the fixture and its completion barrier observe detached enrollment.
+func TestAReadOnlyResultsReadDoesNotEnrollAnUnknownHead(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	for _, route := range []string{"/api/v1/issues/%s/results", "/api/v2/issues/%s/checks"} {
+		t.Run(route, func(t *testing.T) {
+			pair := newParityPair(t, appKey)
+			issue := pair.issue(t, ciRecordProject, ciCheckBlock("c1", ciCheckKept))
+			pair.each(func(stack *parityStack) {
+				storeParityHead(t, stack.rig.database, 7, headCommit, issue, pair.clock.now())
+				settleAndQuiesce(t, stack.rig, stack.documentClock)
+			})
+			stack := pair.readOnly
+			found := parityStateOf(t, stack)
+			path := fmt.Sprintf(route, issue)
+			for read, token := range []string{parityReadOnlyToken, parityReadOnlyToken, parityWriterToken} {
+				before := stack.calls.snapshot()
+				response := stack.rig.serve(pair.caller.presenting(t, http.MethodGet, path, token, nil))
+				// Enrollment is detached: an immediate snapshot could miss its write.
+				awaitBackgroundWrites(t, stack.rig.served)
+				left := parityStateOf(t, stack)
+				if response.Code != http.StatusOK {
+					t.Fatalf("read %d of %s: status=%d body=%s", read+1, path, response.Code, response.Body.String())
+				}
+				if calls := stack.calls.since(before); len(calls) != 0 {
+					t.Errorf("read %d of %s sent GitHub the requests %v, want none", read+1, path, calls)
+				}
+				var checks issueResults
+				if strings.HasPrefix(path, "/api/v1/") {
+					checks = decodeBody[issueResults](t, response)
+				} else {
+					checks = issueResults{Issue: issue, Checks: decodeBody[page[displaymodel.CheckBlock]](t, response).Items}
+				}
+				wantUnreadForTheCopy(t, fmt.Sprintf("read %d of %s", read+1, path), checkOf(t, checks, "c1"))
+				var heads, enrolled int
+				if err := stack.rig.database.Pool.QueryRow(t.Context(), `
+					select count(*), count(*) filter (
+						where repo = $1 and head_sha = $2 and revision is null
+							and enrolled_at is not null and asked_at is null)
+					from ci_heads
+				`, ciRecordRepo, headCommit).Scan(&heads, &enrolled); err != nil {
+					t.Fatalf("count ci_heads after read %d of %s: %v", read+1, path, err)
+				}
+				if token == parityReadOnlyToken {
+					if left != found {
+						t.Errorf("read-only read %d of %s changed durable or in-process state:\nbefore: %+v\nafter: %+v",
+							read+1, path, found, left)
+					}
+					if heads != 0 {
+						t.Errorf("read-only read %d of %s left %d ci_heads rows after background work ended, want 0", read+1, path, heads)
+					}
+				} else if heads != 1 || enrolled != 1 {
+					t.Errorf("the writer's read of %s left %d ci_heads rows, %d for its head with enrollment and no revision or ask; want 1 and 1",
+						path, heads, enrolled)
+				}
+			}
+		})
 	}
 }
 

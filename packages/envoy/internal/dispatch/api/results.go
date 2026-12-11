@@ -724,8 +724,9 @@ type issueCheckResults struct {
 // GitHub, at each open pull request head, or where none is open at the final head of the merged
 // one that merged last, and its results are the one derived from the run its `ci_check` names at
 // each head (deriveCIResults), each judged as a recorded result is. A head the copy holds no
-// revision of is unread, and the read enrolls it for the copy's backfill, which asks intake to read
-// it, without waiting (enrollCIHeads). A reader of one result of such a check finds the derived
+// revision of is unread. Only a writer-authorized read enrolls it for the copy's backfill, which
+// asks intake to read it without waiting (enrollCIHeads). A read-only read enrolls nothing.
+// A reader of one result of such a check finds the derived
 // one by its id (ci-run:<check run id>). Such a check that names the repository its CI runs in
 // (`ci_repo`) is read at the heads of the issue's pull requests in that repository alone, compared
 // without case (R3): its open ones there, or where none is open there the one that merged last

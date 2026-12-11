@@ -56,8 +56,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"there the final head of the one that merged last there; those heads alone are what it is compared " +
 			"with and its subjects, and Dispatch reads no check run of another repository for it. Each run is " +
 			"read from Dispatch's copy of intake's CI record, never from GitHub: at a head the copy holds no " +
-			"revision of, a check CI proves reads unread for read_failed, and the read enrolls that head for the " +
-			"copy's backfill, which asks intake to read it; the read sends no read request of its own. " +
+			"revision of, a check CI proves reads unread for read_failed for every credential. Only a writer-authorized " +
+			"read enrolls that head for the copy's backfill, which asks intake to read it. A read-only read enrolls " +
+			"nothing. The results read sends no read request of its own. " +
 			"ci is the read " +
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +

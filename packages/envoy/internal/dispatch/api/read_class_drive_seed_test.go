@@ -64,8 +64,8 @@ const (
 	driveSessionsJSON = `[{"session_id":"` + driveSession + `","title":"The drive's session","roles":["implementer"],` +
 		`"capabilities":["aside","btw","steer"],"state":"live","last_seen":1763600000000}]`
 	// driveCIRun is the run the drive issue's check CI proves (k6) names. The copy of intake's CI
-	// record holds no revision of the drive issue's head, so each results read of either version
-	// answers k6 unread and enrolls that head (enrollCIHeads), the read's one write.
+	// record holds no revision of the drive issue's head, so results reads of either version
+	// answer k6 unread. Only writer-authorized reads enroll that head (enrollCIHeads).
 	driveCIRun = "drive-ci"
 )
 
@@ -494,8 +494,8 @@ func (w *driveWorld) seed(t *testing.T) {
 	// default_branch check, each with a result, and a check CI proves, k6. GitHub names, once they
 	// are recorded, the pull request whose head is the before_merge result's commit, merged into
 	// integration/x, which no row holds; it answers which branches carry the other results'
-	// commits; and the copy of intake's CI record holds no revision of that head, so each results
-	// read enrolls it.
+	// commits; and the copy of intake's CI record holds no revision of that head, so only
+	// writer-authorized results reads enroll it.
 	verification := ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n" +
 		afterMergeAndDefaultChecks + "\n" + ciCheckBlock("k6", `negative_control="Break the build and watch the run fail." ci_check="`+driveCIRun+`"`)
 	uploadDocument(t, w.rig.handler, owner, "verification.md", verification)

@@ -144,7 +144,7 @@ The broker also narrows any trade that asks for `read`, but a result entry's, wh
 A `read-person` token that names its person holds the `person` scope alone, never `approve` or `p0`, and every other read-only broker token holds no OAuth scope.
 A personal token minted with `read` is read-only too (`POST /api/v1/me/agent-tokens` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 Dispatch serves a read-only token on the reads of its read class and on the caller-introspection routes (below), and on no other route.
-Every GET route's declaration states one read class (`routeDecl.Read`, `internal/dispatch/api/read_classes.go` for what a class is): a read, which writes only the closed list of proof records, caches, search records and results-read enrollments of CI heads that `readWritesNothing` permits, or a GET that writes.
+Every GET route's declaration states one read class (`routeDecl.Read`, `internal/dispatch/api/read_classes.go` for what a class is): a read, which writes only the closed list of proof records, caches and search records that `readWritesNothing` permits, or a GET that writes.
 `register` refuses to mount a table with a GET row that has no class.
 Every other route of the table but a caller-introspection route, and `GET /ws/live`, answers a read-only token `403 READ_ONLY_TOKEN` (`contracts.DispatchReadOnlyToken`, generated from `packages/contracts`) with no `WWW-Authenticate` challenge (`refuseLimitedToken`).
 A read-only token that carries a cut reads at that cut (Reads at a past time, below).
@@ -161,9 +161,14 @@ Both results routes, `GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/
 They read the copy of every selected head and check name in one database statement (`delivery.ReadCIHeadCopies`, the read the merge window uses too) and keep the run of the highest check-run id of each name, whichever App made it.
 A derived result takes its App slug, completion time, URL, and output title and summary (cut together to 2,000 runes) from the copy.
 A check with no run at a head is `absent` where the copy's record of that head is complete, and `unread` with the case `read_failed` where it is not; a run intake holds unresolved is `unread` with `read_failed` too, and so is every check at a head the copy holds no revision of.
-For such a head the read enrolls the head in `ci_heads` where the copy has no row of it, off the request path, and the CI head backfill asks intake to read it through Dispatch's one sender of the read request (`delivery.CIHeadReads`, a key under `ci.ask.` in the CI store), within the backfill's own bound; the read sends no read request of its own, since each ask costs a whole intake read from the installation's budget, and a head the copy already has a row of is not enrolled again.
-The enrollment runs detached on the server's background work, which shutdown waits for, bounded at 5 seconds (`githubapp.LimitRecordTimeout`); the request does not wait for it, and a failure logs a warning naming how many heads it held and changes no answer.
-A read-only credential enrolls the same way.
+For such a head, only a writer-authorized read enrolls the head in `ci_heads` where the copy has no row of it, off the request path.
+The CI head backfill asks intake to read it through Dispatch's one sender of the read request (`delivery.CIHeadReads`, a key under `ci.ask.` in the CI store), within the backfill's own bound.
+The read sends no read request of its own, since each ask costs a whole intake read from the installation's budget.
+A head the copy already has a row of is not enrolled again.
+The enrollment runs detached on the server's background work, which shutdown waits for, bounded at 5 seconds (`githubapp.LimitRecordTimeout`).
+The request does not wait for it, and a failure logs a warning naming how many heads it held and changes no answer.
+A read-only results read does not enroll heads or start background enrollment work.
+It makes no shadow CI comparison or mismatch record, writes no saved batch, and takes no new recorder lock.
 A merged head of any age is answered from the copy.
 No read of this build answers the case `github_unreadable`; clients still accept it, since a process of the release before answers it during a roll.
 A read at a cut derives no CI answer and writes nothing here.
