@@ -265,9 +265,10 @@ export const li10: Scenario = async (page, source) => {
   if (statement === undefined || constraint === undefined) {
     throw new Error("constraint binding fixture lacks statement or constraint");
   }
+  assertUniqueRendererIds(fixture.statements);
   for (const view of ["spec", "graph"] as const) {
     await openView(page, fixture, view);
-    const target = row(page, statement.id);
+    const target = nodeRow(page, statement);
     await expect(target).toContainText("Constrained by");
     const chip = target
       .getByRole("link", { name: new RegExp(constraint.words.slice(0, 12), "i") })

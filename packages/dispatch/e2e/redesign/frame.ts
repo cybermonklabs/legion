@@ -1,6 +1,16 @@
 import { expect } from "@playwright/test";
 import { settledValue } from "../settled";
-import { openView, recordInput, requireCapability, root, row, wholeText, words } from "./page";
+import {
+  assertUniqueRendererIds,
+  nodeRow,
+  openView,
+  recordInput,
+  requireCapability,
+  root,
+  row,
+  wholeText,
+  words,
+} from "./page";
 import { type Scenario, type ScenarioCase, VIEWS, type View } from "./scenario-types";
 
 type FrameWordsTarget = { applicable: true; id: string } | { applicable: false; reason: string };
@@ -125,11 +135,12 @@ export const bf03: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
   const statement = fixture.statements[0];
   if (statement === undefined) throw new Error("resize fixture has no long statement");
+  assertUniqueRendererIds(fixture.statements);
   for (const view of ["spec", "verification", "graph"] as const) {
     await openView(page, fixture, view);
     for (const width of [1440, 390, 1440]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-      await wholeText(words(row(page, statement.id)), statement.words);
+      await wholeText(words(nodeRow(page, statement)), statement.words);
     }
   }
 };

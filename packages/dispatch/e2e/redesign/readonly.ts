@@ -1,5 +1,7 @@
 import { expect } from "@playwright/test";
 import {
+  assertUniqueRendererIds,
+  nodeRow,
   openActualDocument,
   openView,
   recordInput,
@@ -13,6 +15,7 @@ import { type Scenario, type ScenarioCase, VIEWS } from "./scenario-types";
 export const ro01: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
   expect(fixture.mode).toBe("document");
+  assertUniqueRendererIds(fixture.statements);
   const before = await source.request("GET", `/api/v1/artifacts/${fixture.spec.id}/text`);
   for (const view of [
     "spec",
@@ -27,7 +30,7 @@ export const ro01: Scenario = async (page, source) => {
       await recordInput(page, source);
       const statement = fixture.statements[0];
       if (statement === undefined) throw new Error("read-only fixture has no statement");
-      const node = row(page, statement.id);
+      const node = nodeRow(page, statement);
       await expect(node).toHaveCount(1);
       await node.focus();
       await page.keyboard.press("Enter");

@@ -1,5 +1,16 @@
 import { expect } from "@playwright/test";
-import { chooseAnswer, expectInboxAsk, openView, requireCapability, root, row } from "./page";
+import { settledValue } from "../settled";
+import {
+  answeredAskPacket,
+  assertUniqueRendererIds,
+  chooseAnswer,
+  expectInboxAsk,
+  nodeRow,
+  openView,
+  requireCapability,
+  root,
+  row,
+} from "./page";
 import type { Scenario, ScenarioCase } from "./scenario-types";
 
 export const DECISION_VARIANTS = [
@@ -29,11 +40,12 @@ export const DECISION_VARIANTS = [
 
 export const di01: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
+  assertUniqueRendererIds(fixture.decisions);
   const canonical = await source.request("GET", `/api/v1/issues/${fixture.key}/decisions`);
   await source.record("canonical-decisions", canonical);
   await openView(page, fixture, "decisions");
   for (const decision of fixture.decisions) {
-    const packet = row(page, decision.id);
+    const packet = nodeRow(page, decision);
     await expect(
       packet.locator("[data-decision-card]"),
       "an agent decision is the shared coherent decision card"
@@ -101,21 +113,33 @@ export const di03: Scenario = async (page, source) => {
 
 export const di04: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
+  assertUniqueRendererIds([...fixture.decisions, ...fixture.asks]);
+  const answered = fixture.asks.filter((item) => item.answer !== undefined);
+  if (answered.length === 0) throw new Error("words-only fixture has no stored answer");
   await openView(page, fixture, "decisions");
-  for (const ask of fixture.asks.filter((item) => item.answer)) {
-    await expect(row(page, ask.id).locator("[data-ask-body]")).toHaveCount(1);
-    await expect(row(page, ask.id)).toContainText(ask.answer ?? "");
-    const occurrences = await root(page).evaluate(
-      (element, answer) => (element.textContent ?? "").split(answer).length - 1,
-      ask.answer ?? ""
+  for (const ask of answered) {
+    const answer = ask.answer;
+    if (answer === undefined || answer.trim() === "") {
+      throw new Error(`words-only fixture ask ${ask.id} has no nonempty stored answer`);
+    }
+    const packet = answeredAskPacket(page, ask.id);
+    await expect(row(page, ask.id)).toHaveCount(1);
+    await expect(packet.body).toHaveCount(1);
+    await expect(packet.answer).toBeVisible();
+    await expect(packet.answer).toContainText(answer);
+    const occurrences = await settledValue(
+      "visible recorded-answer occurrences",
+      async () => (await root(page).innerText()).split(answer).length - 1
     );
     expect(occurrences, "a person's answer is never restated as another decision").toBe(1);
-    await expect(row(page, ask.id).locator("[data-decision-level]")).toHaveCount(0);
+    await expect(packet.levels, "a person's answer carries no decision level").toHaveCount(0);
   }
   for (const decision of fixture.decisions) {
-    await expect(row(page, decision.id).locator("[data-node-author]")).not.toContainText("alice");
-    await expect(row(page, decision.id)).toContainText("Synthetic writer");
-    await expect(row(page, decision.id).getByRole("link")).not.toHaveCount(0);
+    const packet = nodeRow(page, decision);
+    await expect(packet).toHaveCount(1);
+    await expect(packet.locator("[data-node-author]")).not.toContainText("alice");
+    await expect(packet).toContainText("Synthetic writer");
+    await expect(packet.getByRole("link")).not.toHaveCount(0);
   }
 };
 

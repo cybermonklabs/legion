@@ -14,7 +14,7 @@ type RendererNode = Pick<ExpectedNode, "id" | "slug" | "block">;
 
 /** The run manifest selects this frozen frontend; canonical runs never try legacy locators. */
 const legacyBaseFrontend = process.env.DISPATCH_E2E_LEGACY_BASE_FRONTEND;
-const legacyBaseRenderer = legacyBaseFrontend === "33c09deb8c61b701d1a26b5cb90338e34dd2e05b";
+export const legacyBaseRenderer = legacyBaseFrontend === "33c09deb8c61b701d1a26b5cb90338e34dd2e05b";
 if (legacyBaseFrontend !== undefined && legacyBaseFrontend !== "" && !legacyBaseRenderer) {
   throw new Error(
     `unsupported DISPATCH_E2E_LEGACY_BASE_FRONTEND ${JSON.stringify(legacyBaseFrontend)}`
@@ -29,7 +29,7 @@ export function row(page: Page, id: string): Locator {
 
 export function rendererNodeId(node: RendererNode): string {
   if (!legacyBaseRenderer) return node.id;
-  if (node.slug !== undefined || node.block !== undefined) {
+  if (node.slug !== undefined || node.block !== undefined || node.id.includes("#")) {
     if (!node.slug || !node.block) {
       throw new Error(
         `legacy base renderer setup: node ${node.id} requires non-empty slug and block metadata`
@@ -41,9 +41,18 @@ export function rendererNodeId(node: RendererNode): string {
 }
 
 export function assertUniqueRendererIds(nodes: readonly RendererNode[]): void {
+  if (!legacyBaseRenderer) return;
   const canonicalIds = new Map<string, string>();
+  const rendererIds = new Map<string, string>();
   for (const node of nodes) {
     const rendererId = rendererNodeId(node);
+    const previousRendererId = rendererIds.get(node.id);
+    if (previousRendererId !== undefined && previousRendererId !== rendererId) {
+      throw new Error(
+        `renderer setup: canonical node ${node.id} has conflicting renderer IDs ` +
+          `${previousRendererId} and ${rendererId}`
+      );
+    }
     const canonicalId = canonicalIds.get(rendererId);
     if (canonicalId !== undefined && canonicalId !== node.id) {
       throw new Error(
@@ -52,6 +61,7 @@ export function assertUniqueRendererIds(nodes: readonly RendererNode[]): void {
       );
     }
     canonicalIds.set(rendererId, node.id);
+    rendererIds.set(node.id, rendererId);
   }
 }
 
@@ -64,6 +74,29 @@ export function specDecisionRow(page: Page, decision: RendererNode): Locator {
   return root(page).locator(
     `[data-spec-cell][role="treeitem"][data-node-id=${JSON.stringify(rendererNodeId(decision))}]`
   );
+}
+
+export function specProvenance(
+  page: Page,
+  statement: RendererNode,
+  decision: RendererNode
+): Locator {
+  if (!legacyBaseRenderer) return nodeRow(page, statement).locator("[data-spec-because]");
+  return specDecisionRow(page, decision).and(
+    page.locator(`[data-spec-statements~=${JSON.stringify(rendererNodeId(statement))}]`)
+  );
+}
+
+/** DI-04 tests recorded words, not the shared-component controls required by the other ask cases. */
+export function answeredAskPacket(page: Page, askId: string) {
+  const packet = row(page, askId);
+  return {
+    body: packet.locator(legacyBaseRenderer ? "[data-node-content]" : "[data-ask-body]"),
+    answer: legacyBaseRenderer ? packet.locator("[data-node-answer] [data-answer-text]") : packet,
+    levels: legacyBaseRenderer
+      ? packet.getByText(/\b(?:high|medium|low)\b/i).filter({ visible: true })
+      : packet.locator("[data-decision-level]"),
+  };
 }
 export const words = (node: Locator) => node.locator("[data-node-words]").first();
 export const viewPath = (key: string, view: View) => `/issues/${key}/${view}?issue_page=new`;

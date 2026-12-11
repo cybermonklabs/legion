@@ -524,6 +524,35 @@ Graph must retain every expected identity in its complete server walk and loaded
 Only `33c09deb8c61b701d1a26b5cb90338e34dd2e05b` enables stored slug/block row mapping and the base DecisionCell locator.
 Unset or empty values keep canonical-only identities and locators.
 Any other nonempty value throws when the helper module is imported.
+Block-row mappings cover both admission and exclusion assertions, expected DOM parents and Plan order comparisons.
+They use each fixture node's stored slug and block metadata; missing metadata or two canonical identities mapping to one renderer identity fail setup.
+Repeated placements of the same canonical node remain valid.
+Canonical fixture identities, references, API requests and serving relationships do not change.
+
+`PL-05` resolves its live, cycle and overtaken tasks from fixture metadata before checking order or absence.
+On the pinned base it requires every noncycle live task individually and one cycle row whose tokens equal the mapped fixture cycle identities.
+That row's representative identity must belong to the recorded cycle.
+On the current frontend it requires every live task individually, including cycle members, without requiring the legacy cycle-row marker.
+Every overtaken task must be present once and follow the complete expected live placement set.
+Its planned-bar check includes the base's exact mapped-task bar, and its row must have no numeric `data-plan-start`.
+The current frontend must also draw the exact canonical `[data-plan-task-id]` wrapper without `data-plan-position`.
+
+`DI-04` alone also maps the answered ask's packet within its exact UUID row on that pinned base.
+It requires one `[data-node-content]` packet and reads the stored answer from `[data-node-answer] [data-answer-text]`.
+It requires a nonempty stored answer, counts its visible occurrences after settlement and checks the drawn packet for visible high, medium or low level words.
+The current frontend still requires `[data-ask-body]` and forbids `[data-decision-level]`.
+`CV-01`, `CV-04` and `DI-03` keep their strict shared-ask packet and radio selectors on both frontends.
+They never map to the base's private option buttons.
+
+`VT-03` keeps the complete requirement-card count and selects the ordinary fixture's second requirement, `r-two`, its serving check and that check's newest recorded result.
+It establishes their identities, nesting and whole visible text before reading all three rectangles as one settled measurement.
+The check must follow and indent within its requirement; the result must follow and indent at least as far as its check.
+An independent assertion rejects visible Spec provenance cells, inline shaping-decision regions and provenance headers, even when responsive CSS stacks them vertically.
+Hidden unused headers are allowed, and evidence attribution, verdict, repository and commit text is not prohibited.
+The copied-provenance control is a required separate proof step, not a repository script.
+That proof must visibly copy the actual Spec decision/provenance source column into Verification at each tested viewport.
+Its visible `[data-spec-cell]` must fail the named assertion, “Verification has no visible Spec shaping-decision/provenance region, even when stacked”, before the flow measurement.
+No execution of that separate control is claimed here.
 
 `DISPATCH_E2E_CAPABILITY_EVIDENCE` names a JSON file of capability evidence for the serving provider.
 When unset, the source supplies no capability evidence, so guarded cases remain pending.

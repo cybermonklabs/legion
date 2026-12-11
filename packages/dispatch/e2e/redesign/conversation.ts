@@ -1,7 +1,9 @@
 import { expect } from "@playwright/test";
 import {
+  assertUniqueRendererIds,
   chooseAnswer,
   expectInboxAsk,
+  nodeRow,
   openView,
   parentOf,
   press,
@@ -99,6 +101,7 @@ export const cv04: Scenario = async (page, source) => {
 
 export const cv05: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
+  assertUniqueRendererIds(fixture.statements);
   await openView(page, fixture, "conversation");
   await expect(
     row(page, fixture.asks[0]?.id ?? ""),
@@ -106,7 +109,7 @@ export const cv05: Scenario = async (page, source) => {
   ).toHaveCount(1);
   for (const statement of fixture.statements)
     await expect(
-      row(page, statement.id),
+      nodeRow(page, statement),
       "producer-less statements are no Conversation rows"
     ).toHaveCount(0);
   await expect(
@@ -119,7 +122,7 @@ export const cv05: Scenario = async (page, source) => {
   for (const view of ["spec", "verification", "graph"] as const) {
     await openView(page, fixture, view);
     for (const statement of fixture.statements)
-      await expect(row(page, statement.id)).toHaveCount(1);
+      await expect(nodeRow(page, statement)).toHaveCount(1);
   }
 };
 

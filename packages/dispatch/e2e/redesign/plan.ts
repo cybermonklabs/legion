@@ -1,11 +1,16 @@
 import type { components } from "@legion/contracts/dispatch-api";
 import { expect, type Locator, type Page, type Route } from "@playwright/test";
 import { putStep } from "../api";
+import { settledValue } from "../settled";
 import {
+  assertUniqueRendererIds,
   holdRequest,
+  legacyBaseRenderer,
+  nodeRow,
   openView,
   press,
   recordInput,
+  rendererNodeId,
   requireCapability,
   root,
   row,
@@ -33,12 +38,21 @@ function planData(fixture: ScenarioFixture) {
   return fixture.plan;
 }
 
-function stepRow(page: Page, task: Pick<ExpectedTask, "id" | "block" | "issue">) {
+function planTaskLookup(tasks: readonly ExpectedTask[]) {
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  return (id: string) => {
+    const task = byId.get(id);
+    if (task === undefined) throw new Error(`Plan fixture has no task metadata for ${id}`);
+    return task;
+  };
+}
+
+function stepRow(page: Page, task: Pick<ExpectedTask, "id" | "slug" | "block" | "issue">) {
+  const id = rendererNodeId(task);
   return root(page)
     .locator(
-      `[data-plan-step][data-node-id=${JSON.stringify(task.id)}], ` +
-        `[data-node-row][data-node-id=${JSON.stringify(task.id)}], ` +
-        `[data-plan-bar-row][data-task-id=${JSON.stringify(task.block)}]`
+      `[data-plan-step][data-node-id=${JSON.stringify(id)}], ` +
+        `[data-node-row][data-node-id=${JSON.stringify(id)}]`
     )
     .filter({ hasText: new RegExp(`${task.block.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}|\\S`) });
 }
@@ -67,6 +81,7 @@ async function orderedTaskIds(page: Page): Promise<string[]> {
 export const pl01: Scenario = async (page, source) => {
   const fixture = await source.load("plan");
   const plan = planData(fixture);
+  assertUniqueRendererIds(plan.tasks);
   const [blocks, steps] = await Promise.all([
     source.request<components["schemas"]["ArtifactBlock"][]>(
       "GET",
@@ -89,7 +104,7 @@ export const pl01: Scenario = async (page, source) => {
   for (const task of plan.tasks.slice(0, 10)) {
     const block = blocks.find((item) => item.id === task.block);
     expect(block, `plan block ${task.block} exists in API read`).toBeDefined();
-    const target = row(page, task.id).or(stepRow(page, task)).first();
+    const target = nodeRow(page, task).or(stepRow(page, task)).first();
     await expect(target).toBeVisible();
     await wholeText(words(target), task.words);
     for (const need of task.needs) {
@@ -115,20 +130,23 @@ export const pl02: Scenario = async (page, source) => {
   const fixture = await source.load("plan");
   const plan = planData(fixture);
   expect(plan.chain.length, "long chain fixture has 43 ordered tasks").toBe(43);
+  assertUniqueRendererIds(plan.tasks);
+  const taskFor = planTaskLookup(plan.tasks);
+  const drawnId = (id: string) => rendererNodeId(taskFor(id));
   await openView(page, fixture, "plan");
   const drawn = await orderedTaskIds(page);
   for (const id of plan.chain) {
-    expect(drawn, `chain task ${id} is drawn whole in Plan`).toContain(id);
+    expect(drawn, `chain task ${id} is drawn whole in Plan`).toContain(drawnId(id));
   }
   const positions = new Map(drawn.map((id, index) => [id, index]));
   const cycleSet = new Set(plan.cycle);
   for (const task of plan.tasks) {
     if (cycleSet.has(task.id) || plan.overtaken.includes(task.id)) continue;
-    const taskIndex = positions.get(task.id);
+    const taskIndex = positions.get(drawnId(task.id));
     expect(taskIndex, `task ${task.id} appears in Plan order`).toBeDefined();
     for (const need of task.needs) {
       if (cycleSet.has(need)) continue;
-      const needIndex = positions.get(need);
+      const needIndex = positions.get(drawnId(need));
       expect(needIndex, `dependency ${need} appears in Plan order`).toBeDefined();
       if (taskIndex !== undefined && needIndex !== undefined) {
         expect(needIndex, `${need} must come before ${task.id}`).toBeLessThan(taskIndex);
@@ -171,32 +189,95 @@ export const pl05: Scenario = async (page, source) => {
   await requireCapability(page, source, 1);
   const fixture = await source.load("plan");
   const plan = planData(fixture);
-  expect(plan.overtaken.length).toBeGreaterThan(0);
+  assertUniqueRendererIds(plan.tasks);
+  const taskFor = planTaskLookup(plan.tasks);
+  const overtaken = plan.overtaken.map(taskFor);
+  const cycle = plan.cycle.map(taskFor);
+  expect(overtaken.length).toBeGreaterThan(0);
+  expect(cycle.length, "the fixture has an explicit cycle to represent").toBeGreaterThan(0);
+  const overtakenIds = new Set(plan.overtaken);
+  const cycleIds = new Set(plan.cycle);
+  const live = plan.tasks.filter((task) => !overtakenIds.has(task.id));
+  expect(live.length, "expected live steps come from the fixture").toBeGreaterThan(0);
+  for (const task of cycle) {
+    expect(overtakenIds.has(task.id), "cycle members belong to the expected live steps").toBe(
+      false
+    );
+  }
+  const individualLive = legacyBaseRenderer ? live.filter((task) => !cycleIds.has(task.id)) : live;
+  expect(individualLive.length, "the fixture has individual live steps").toBeGreaterThan(0);
+  const livePlacementIds = individualLive.map((task) => rendererNodeId(task));
+  const overtakenTargets = overtaken.map((task) => ({
+    task,
+    target: nodeRow(page, task),
+    wrapper: legacyBaseRenderer
+      ? undefined
+      : root(page).locator(`[data-plan-task-id=${JSON.stringify(task.id)}]`),
+  }));
   await openView(page, fixture, "plan");
-  const drawn = await orderedTaskIds(page);
-  const liveIndices = plan.tasks
-    .filter((task) => !plan.overtaken.includes(task.id))
-    .map((task) => drawn.indexOf(task.id))
-    .filter((index) => index >= 0);
-  const lastLive = Math.max(...liveIndices);
-  for (const id of plan.overtaken) {
+  for (const task of individualLive) {
+    await expect(nodeRow(page, task), `expected live task ${task.id} is present once`).toHaveCount(
+      1
+    );
+  }
+  for (const { task, target, wrapper } of overtakenTargets) {
+    await expect(target, `expected overtaken task ${task.id} is present once`).toHaveCount(1);
+    if (wrapper !== undefined) {
+      await expect(wrapper).toHaveCount(1);
+      await expect(target.and(wrapper.locator("[data-node-row]"))).toHaveCount(1);
+    }
+  }
+  if (legacyBaseRenderer) {
+    const cycleRow = root(page).locator("[data-node-row][data-plan-cycle-row]");
+    await expect(cycleRow, "the pinned base represents the cycle as one row").toHaveCount(1);
+    const represented = await settledValue("Plan cycle membership", () =>
+      cycleRow.evaluate((element) => ({
+        id: element.getAttribute("data-node-id"),
+        members: (element.getAttribute("data-plan-cycle-row") ?? "").split(/\s+/).filter(Boolean),
+      }))
+    );
+    const expectedCycleIds = cycle.map((task) => rendererNodeId(task));
+    expect(represented.members.sort()).toEqual([...expectedCycleIds].sort());
+    expect(expectedCycleIds, "the cycle row represents one of its recorded members").toContain(
+      represented.id
+    );
+    if (represented.id === null)
+      throw new Error("the Plan cycle row has no representative identity");
+    livePlacementIds.push(represented.id);
+  }
+  const drawn = await settledValue("Plan ordered task identities", () => orderedTaskIds(page));
+  const liveIndices = livePlacementIds.map((id) => {
     const index = drawn.indexOf(id);
-    expect(index, `overtaken task ${id} is drawn after live steps`).toBeGreaterThan(lastLive);
-    const target = row(page, id);
-    await expect(plannedBar(target), "overtaken task has no planned position").toHaveCount(0);
+    expect(index, `expected live placement ${id} is in Plan order`).toBeGreaterThanOrEqual(0);
+    return index;
+  });
+  expect(liveIndices.length, "the full expected live placement set is present").toBeGreaterThan(0);
+  const lastLive = Math.max(...liveIndices);
+  for (const { task, target, wrapper } of overtakenTargets) {
+    const id = rendererNodeId(task);
+    const index = drawn.indexOf(id);
+    expect(index, `overtaken task ${task.id} is drawn after live steps`).toBeGreaterThan(lastLive);
+    const planned = legacyBaseRenderer
+      ? plannedBar(target).or(target.locator(`[data-plan-bar=${JSON.stringify(id)}]`))
+      : plannedBar(target);
+    await expect(planned, "overtaken task has no planned position").toHaveCount(0);
     await expect(target).not.toHaveAttribute("data-plan-start", /\d+/);
+    if (wrapper !== undefined) {
+      await expect(wrapper).not.toHaveAttribute("data-plan-position");
+    }
   }
 };
 
 export const pl06: Scenario = async (page, source) => {
   const fixture = await source.load("plan");
   const plan = planData(fixture);
+  assertUniqueRendererIds(plan.tasks);
   await openView(page, fixture, "plan");
   const first = plan.tasks[0];
   if (first === undefined) throw new Error("plan fixture has no tasks");
-  await expect(row(page, first.id).or(stepRow(page, first)).first()).toBeVisible();
+  await expect(nodeRow(page, first).or(stepRow(page, first)).first()).toBeVisible();
   for (const task of plan.tasks.filter((item) => item.size === undefined).slice(0, 10)) {
-    const target = row(page, task.id).or(stepRow(page, task)).first();
+    const target = nodeRow(page, task).or(stepRow(page, task)).first();
     await expect(plannedBar(target), "size-less task draws no synthetic unit bar").toHaveCount(0);
     await expect(
       target.locator("[data-plan-bar]"),
@@ -208,17 +289,18 @@ export const pl06: Scenario = async (page, source) => {
 export const pl07: Scenario = async (page, source) => {
   const fixture = await source.load("plan");
   const plan = planData(fixture);
+  assertUniqueRendererIds(plan.tasks);
   await openView(page, fixture, "plan");
   const first = plan.tasks[0];
   const second = plan.tasks[1];
   if (first === undefined || second === undefined) {
     throw new Error("plan fixture requires at least two chained tasks");
   }
-  const firstRow = row(page, first.id).or(stepRow(page, first)).first();
+  const firstRow = nodeRow(page, first).or(stepRow(page, first)).first();
   await expect(plannedBar(firstRow)).toHaveCount(0);
   await expect(firstRow, "size-less task states No estimate").toContainText(/No estimate/i);
 
-  const secondRow = row(page, second.id).or(stepRow(page, second)).first();
+  const secondRow = nodeRow(page, second).or(stepRow(page, second)).first();
   await expect(plannedBar(secondRow)).toHaveCount(0);
   await expect(
     secondRow,
@@ -374,11 +456,12 @@ export const pl10: Scenario = async (page, source) => {
 export const pl11: Scenario = async (page, source) => {
   const fixture = await source.load("plan");
   const plan = planData(fixture);
+  assertUniqueRendererIds(plan.tasks);
   await openView(page, fixture, "plan");
   await recordInput(page, source);
   const first = plan.tasks[0];
   if (first === undefined) throw new Error("plan fixture has no first step");
-  const trigger = row(page, first.id).or(stepRow(page, first)).first();
+  const trigger = nodeRow(page, first).or(stepRow(page, first)).first();
   await expect(trigger).toBeVisible();
   await press(source, trigger);
   await expect(

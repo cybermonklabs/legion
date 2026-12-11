@@ -7,8 +7,8 @@ import {
   openView,
   press,
   root,
-  row,
   specDecisionRow,
+  specProvenance,
   wholeText,
   words,
 } from "./page";
@@ -68,11 +68,13 @@ export const sp03: Scenario = async (page, source) => {
   const decision = fixture.decisions[0];
   if (statement === undefined || decision === undefined)
     throw new Error("Spec fixture has no shaping decision");
+  assertUniqueRendererIds([...fixture.statements, ...fixture.decisions]);
   await openView(page, fixture, "spec");
-  const packet = row(page, statement.id);
+  const packet = nodeRow(page, statement);
   await expect(words(packet)).toContainText(statement.words);
   await expect(words(packet)).not.toContainText(decision.words);
-  const provenance = packet.locator("[data-spec-because]");
+  const provenance = specProvenance(page, statement, decision);
+  await expect(provenance).toHaveCount(1);
   await expect(provenance).toContainText(decision.words);
   await expect(provenance).toContainText(decision.author ?? "Synthetic writer");
   await expect(provenance).not.toContainText("alice");
@@ -82,15 +84,16 @@ export const sp04: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
   const absent = fixture.statements[1];
   if (absent === undefined) throw new Error("Spec fixture has no provenance-free statement");
+  assertUniqueRendererIds(fixture.statements);
   await source.request("GET", `/api/v1/issues/${fixture.key}/decisions`);
   await openView(page, fixture, "spec");
-  await expect(row(page, absent.id)).toContainText(absent.words);
+  await expect(nodeRow(page, absent)).toContainText(absent.words);
   await expect(
-    row(page, absent.id),
+    nodeRow(page, absent),
     "known missing provenance is told without a fabricated decision"
   ).toContainText(/No (?:recorded |shaping )?decision/i);
   await expect(
-    row(page, absent.id).locator("[data-decision-card], [data-spec-because] a")
+    nodeRow(page, absent).locator("[data-decision-card], [data-spec-because] a")
   ).toHaveCount(0);
 };
 
@@ -100,8 +103,9 @@ export const sp05: Scenario = async (page, source) => {
   const ask = fixture.asks.find((item) => !item.answer);
   if (statement === undefined || ask === undefined)
     throw new Error("Spec action fixture lacks its statement or question");
+  assertUniqueRendererIds(fixture.statements);
   await openView(page, fixture, "spec");
-  const link = row(page, statement.id)
+  const link = nodeRow(page, statement)
     .getByRole("link", { name: /decision|Cedar/i })
     .first();
   await expect(link, "a statement exposes its canonical shaping decision").toHaveAttribute(
