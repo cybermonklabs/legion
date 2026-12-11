@@ -96,7 +96,7 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: attempt-orders/orders[38]
+      BAZEL_UNIT: attempt-orders/orders[64]
       BAZEL_TARGETS: >-
         //.github/ci/jobs:attempt-orders_steps
         //packages/claude-envoy:bun_test_orders_claude_0
@@ -121,10 +121,36 @@ jobs:
         //packages/claude-envoy:bun_test_orders_claude_19
         //packages/claude-envoy:bun_test_orders_claude_20
         //packages/claude-envoy:bun_test_orders_claude_21
+        //packages/claude-envoy:bun_test_orders_claude_22
+        //packages/claude-envoy:bun_test_orders_claude_23
+        //packages/claude-envoy:bun_test_orders_claude_24
+        //packages/claude-envoy:bun_test_orders_claude_25
+        //packages/claude-envoy:bun_test_orders_claude_26
+        //packages/claude-envoy:bun_test_orders_claude_27
+        //packages/claude-envoy:bun_test_orders_claude_28
+        //packages/claude-envoy:bun_test_orders_claude_29
+        //packages/claude-envoy:bun_test_orders_claude_30
+        //packages/claude-envoy:bun_test_orders_claude_31
+        //packages/claude-envoy:bun_test_orders_claude_32
+        //packages/claude-envoy:bun_test_orders_claude_33
+        //packages/claude-envoy:bun_test_orders_claude_34
+        //packages/claude-envoy:bun_test_orders_claude_35
+        //packages/claude-envoy:bun_test_orders_claude_36
+        //packages/claude-envoy:bun_test_orders_claude_37
+        //packages/claude-envoy:bun_test_orders_claude_38
+        //packages/claude-envoy:bun_test_orders_claude_39
+        //packages/claude-envoy:bun_test_orders_claude_40
+        //packages/claude-envoy:bun_test_orders_claude_41
+        //packages/claude-envoy:bun_test_orders_claude_42
+        //packages/claude-envoy:bun_test_orders_claude_43
         //packages/claude-envoy:bun_test_orders_codex_0
         //packages/claude-envoy:bun_test_orders_codex_1
         //packages/claude-envoy:bun_test_orders_codex_2
         //packages/claude-envoy:bun_test_orders_codex_3
+        //packages/claude-envoy:bun_test_orders_codex_4
+        //packages/claude-envoy:bun_test_orders_codex_5
+        //packages/claude-envoy:bun_test_orders_codex_6
+        //packages/claude-envoy:bun_test_orders_codex_7
         //packages/pi-envoy:bun_test_orders_pi_0
         //packages/pi-envoy:bun_test_orders_pi_1
         //packages/pi-envoy:bun_test_orders_pi_2
@@ -137,7 +163,7 @@ jobs:
         //packages/pi-shared:bun_test_models_claude
         //packages/pi-shared:bun_test_models_codex
         //packages/pi-shared:bun_test_models_pi
-      BAZEL_UNIT_2: attempt-orders/orders-new-seed[38]
+      BAZEL_UNIT_2: attempt-orders/orders-new-seed[64]
       BAZEL_TARGETS_2: >-
         //.github/ci/jobs:attempt-orders_steps
         //packages/claude-envoy:bun_test_orders_claude_0
@@ -162,10 +188,36 @@ jobs:
         //packages/claude-envoy:bun_test_orders_claude_19
         //packages/claude-envoy:bun_test_orders_claude_20
         //packages/claude-envoy:bun_test_orders_claude_21
+        //packages/claude-envoy:bun_test_orders_claude_22
+        //packages/claude-envoy:bun_test_orders_claude_23
+        //packages/claude-envoy:bun_test_orders_claude_24
+        //packages/claude-envoy:bun_test_orders_claude_25
+        //packages/claude-envoy:bun_test_orders_claude_26
+        //packages/claude-envoy:bun_test_orders_claude_27
+        //packages/claude-envoy:bun_test_orders_claude_28
+        //packages/claude-envoy:bun_test_orders_claude_29
+        //packages/claude-envoy:bun_test_orders_claude_30
+        //packages/claude-envoy:bun_test_orders_claude_31
+        //packages/claude-envoy:bun_test_orders_claude_32
+        //packages/claude-envoy:bun_test_orders_claude_33
+        //packages/claude-envoy:bun_test_orders_claude_34
+        //packages/claude-envoy:bun_test_orders_claude_35
+        //packages/claude-envoy:bun_test_orders_claude_36
+        //packages/claude-envoy:bun_test_orders_claude_37
+        //packages/claude-envoy:bun_test_orders_claude_38
+        //packages/claude-envoy:bun_test_orders_claude_39
+        //packages/claude-envoy:bun_test_orders_claude_40
+        //packages/claude-envoy:bun_test_orders_claude_41
+        //packages/claude-envoy:bun_test_orders_claude_42
+        //packages/claude-envoy:bun_test_orders_claude_43
         //packages/claude-envoy:bun_test_orders_codex_0
         //packages/claude-envoy:bun_test_orders_codex_1
         //packages/claude-envoy:bun_test_orders_codex_2
         //packages/claude-envoy:bun_test_orders_codex_3
+        //packages/claude-envoy:bun_test_orders_codex_4
+        //packages/claude-envoy:bun_test_orders_codex_5
+        //packages/claude-envoy:bun_test_orders_codex_6
+        //packages/claude-envoy:bun_test_orders_codex_7
         //packages/pi-envoy:bun_test_orders_pi_0
         //packages/pi-envoy:bun_test_orders_pi_1
         //packages/pi-envoy:bun_test_orders_pi_2
