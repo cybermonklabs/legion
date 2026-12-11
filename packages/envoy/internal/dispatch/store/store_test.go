@@ -228,7 +228,7 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 
 	// A test budget still refuses the parameter, naming its selected shared ceiling rather than
 	// production's size.
-	const budget = 20
+	budget := MinBudget()
 	scaled, err := ScaledPoolSizes(budget)
 	if err != nil {
 		t.Fatal(err)
