@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -604,6 +605,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		documentService *docs.Service
 		clock           *clocktest.Fake
 		broker          *events.Broker
+		project         string
 		issueKey        string
 		artifactID      string
 		askID           string
@@ -613,7 +615,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 	}
 	open := func(t *testing.T) *document {
 		t.Helper()
-		doc := &document{clock: newFixedStartFake(), broker: events.NewBroker()}
+		doc := &document{clock: newFixedStartFake(), broker: events.NewBroker(), project: "TEST"}
 		doc.handler, doc.database = newInteractionHandler(t, func(database *store.Store) docs.API {
 			doc.documentService = docs.New(docs.Deps{
 				Store: database, Events: doc.broker, Clock: doc.clock,
@@ -622,7 +624,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), doc.documentService) })
 			return doc.documentService
 		})
-		issue := createInteractionIssue(t, doc.handler, "TEST", "Moving approval", "A spec")
+		issue := createInteractionIssue(t, doc.handler, doc.project, "Moving approval", "A spec")
 		doc.issueKey, doc.artifactID = issue.Key, issue.PrimaryArtifactID
 		requested := sessionRequest(t, doc.handler, http.MethodPost, "/api/v1/artifacts/"+doc.artifactID+"/approval-requests", map[string]any{
 			"actor": sessionActor(), "summary": "Caps retries at three attempts.",
@@ -921,8 +923,10 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 
 	// A further version of a request an earlier version already moved changes only the version it
 	// names, so it is recorded as a human's unnamed version is: on the issue's own topic with notify
-	// off, and on no follower's. Only the first move since the request was opened or handed back
-	// wakes anyone, so once the agent hands it back the next version's move wakes again.
+	// off, and on no follower's. The issue's own topic has two subjects, the key-only one and the
+	// project-keyed one, and the move reaches each exactly once. Only the first move since the
+	// request was opened or handed back wakes anyone, so once the agent hands it back the next
+	// version's move wakes again.
 	t.Run("a human typing settled versions one after another", func(t *testing.T) {
 		doc := open(t)
 		typist := connect(t, doc, humanPeer)
@@ -945,21 +949,25 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		if len(deliveries) != 4 {
 			t.Fatalf("ask.edited events = %#v, want one move to each of versions 2 to 5", deliveries)
 		}
+		issueTopics := map[string]int{
+			contracts.LegacyDispatchIssueSubject(doc.issueKey, "ask.edited"):        1,
+			contracts.DispatchIssueSubject(doc.project, doc.issueKey, "ask.edited"): 1,
+		}
 		var wakes, routed []int
 		for move, delivery := range deliveries {
 			if delivery.Notify {
 				wakes = append(wakes, move)
 			}
-			issueTopics := 0
+			reached := map[string]int{}
 			for _, topic := range delivery.Destinations {
 				if strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
 					routed = append(routed, move)
 				} else {
-					issueTopics++
+					reached[topic]++
 				}
 			}
-			if issueTopics != 1 {
-				t.Fatalf("move %d reached %v, want the issue's own topic once", move, delivery.Destinations)
+			if !maps.Equal(reached, issueTopics) {
+				t.Fatalf("move %d reached %v, want the issue's own topic once in each of its two subjects, %v", move, delivery.Destinations, issueTopics)
 			}
 		}
 		if want := []int{0, 3}; !slices.Equal(wakes, want) || !slices.Equal(routed, want) {
