@@ -107,6 +107,7 @@ jobs:
         -//packages/envoy/cmd/architecture-check:all
         -//packages/envoy/cmd/spec-check:all
         -//packages/envoy/cmd/ci-report:all
+        -//packages/envoy/cmd/dispatch-readme-guard:all
         -//packages/envoy/listenerwire:all
         -//packages/envoy/internal/wirecheck:all
         -//packages/envoy/cmd/dispatch-route-adopt:all
