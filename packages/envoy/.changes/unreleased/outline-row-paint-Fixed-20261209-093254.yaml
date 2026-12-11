@@ -15,6 +15,10 @@ body: |-
   observation target has no layout box while that acknowledgment is present: partial rows are
   not yet the outline's end. Once drawing finishes, the target returns with its original
   one-pixel box and one-second read dwell.
+  The outer page and each tree's existing pending state own style flags before layout.
+  The document's font, scroll padding and composer rules, and the page's end-marker
+  suppression, read those flags without searching the document for descendant state.
+  Each flag stays until its last owner releases it, including when drawing is cancelled.
   A row the page lands the focus on is drawn with its body open from its first draw, so the
   focus landing a frame later moves no row drawn below it.
   The outline starts its shared unread-thread read before the rows mount in later tasks.

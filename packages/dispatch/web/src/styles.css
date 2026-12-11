@@ -79,10 +79,10 @@
   content-visibility: visible;
 }
 
-/* Partial rows are not yet the outline's end. While the new issue page acknowledges rows
-   still to draw, its end marker has no layout box to move or start a read dwell. Once drawing
-   finishes, the marker returns with its original one-pixel box and one-second read dwell. */
-[data-issue-page]:has([data-row-paint-pending]) [data-outline-end] {
+/* Partial rows are not yet the outline's end. The queue's pending state owns `data-row-painting`
+   on its page before layout, so the end marker has no box to move or start a read dwell. Once
+   drawing finishes, the marker returns with its original one-pixel box and one-second dwell. */
+[data-issue-page][data-row-painting] [data-outline-end] {
   display: none;
 }
 
@@ -639,15 +639,14 @@ a {
   }
 }
 
-/* The new issue page's one stack. `[data-issue-page]` is the attribute that page's outermost
-   element carries, so the rule matches only while the page is in the document, and the whole
-   document then draws in the stack: the selector is on `html` and not on that element, because a
-   menu or a dialog attached to `body` is outside it, and so that the shell's words beside the
-   page share its typeface. It sets `--font-sans` too, which Tailwind's `font-sans` reads. Its
-   specificity, (0,1,1), outranks the (0,1,0) of the root's rule above. No other page matches,
-   so none names `Dispatch Inter` and none requests its file: the root's font and the
-   `font-sans` Tailwind ships stay what they are there. */
-html:has([data-issue-page]) {
+/* The new issue page's one stack. Its outer component owns `data-issue-page-active` on `html`
+   for its committed lifetime, before layout measurements. The whole document draws in the
+   stack, including a menu or a dialog attached to `body` outside the page and the shell's words
+   beside it. It sets `--font-sans` too, which Tailwind's `font-sans` reads. Its specificity,
+   (0,1,1), outranks the (0,1,0) of the root's rule above. No other page matches, so none names
+   `Dispatch Inter` and none requests its file: the root's font and the `font-sans` Tailwind
+   ships stay what they are there. */
+html[data-issue-page-active] {
   --font-sans:
     "Dispatch Inter", "Inter fallback", "Inter fallback DejaVu", ui-sans-serif, system-ui,
     sans-serif;
@@ -663,7 +662,7 @@ html:has([data-issue-page]) {
    page that draws no header too. At 760 px and below, on a page with a header, both name the
    same row, so the padding is the larger of the two rather than their sum: at every width, it is
    the height of what stays. */
-html:has([data-issue-page]) {
+html[data-issue-page-active] {
   scroll-padding-top: max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px));
 }
 
@@ -750,7 +749,7 @@ html:has([data-issue-page]) {
      the screen. The new issue page has no such sheet: its panel is Details, which opens over the
      page (R14), so nothing covers the foot there, and a landing centred on
      a passage is centred on the screen rather than 80 px above it. */
-  html:has([data-issue-page]) {
+  html[data-issue-page-active] {
     scroll-padding-bottom: 0;
   }
 }
@@ -1011,7 +1010,7 @@ html:has([data-issue-page]) {
    `inline-flex`, in no layer, would outrank: a kind's chip is hidden at 760 px and below until
    the box holds the caret (`pageComposer.chip`). A menu or a dialog the box opens, and the
    reference picker's list, keep the floor, as every box's do. */
-html:has([data-issue-page])
+html[data-issue-page-active]
   [data-issue-composer]
   button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
   min-width: 24px;
@@ -1019,13 +1018,13 @@ html:has([data-issue-page])
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
-  html:has([data-issue-page])
+  html[data-issue-page-active]
     [data-issue-composer]
     button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
     display: revert-layer;
   }
 
-  html:has([data-issue-page]) [data-issue-composer] textarea:not([role="dialog"] *) {
+  html[data-issue-page-active] [data-issue-composer] textarea:not([role="dialog"] *) {
     min-width: revert-layer;
     min-height: revert-layer;
   }
@@ -1483,9 +1482,7 @@ html:has([data-issue-page])
    `.dispatch-doc`. Firefox does not inherit `::highlight()` styles from `:root` or an ancestor
    element, so the rule matches each element inside `.dispatch-doc` itself. It is scoped under
    `.dispatch-doc` rather than written bare (`::highlight(...)`, which is `*::highlight(...)`), so
-   no element outside `.dispatch-doc` matches a universal selector and recalculates its style for
-   it under `html:has([data-issue-page])` (`e2e/issue-page-d.e2e.ts`, "adding one row to a page
-   of many rows"). */
+   no element outside `.dispatch-doc` matches this universal selector. */
 .dispatch-doc ::highlight(dispatch-search) {
   background-color: var(--color-search-highlight);
   color: var(--color-root-ink);

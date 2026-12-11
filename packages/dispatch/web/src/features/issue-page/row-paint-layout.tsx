@@ -1,6 +1,7 @@
 import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
 
 import { pageChrome } from "./page-structure";
+import { useRowPainting } from "./page-style-flags";
 import { STATE_LINES } from "./page-words";
 import { ROW_PAINT_PENDING_ATTRIBUTE } from "./row-paint";
 
@@ -49,6 +50,7 @@ export function useDrawingRows(
   tree: RefObject<HTMLElement | null>,
   pending: boolean
 ): { readonly acknowledgment: ReactNode; readonly measure: () => () => void } {
+  useRowPainting(tree, pending);
   const anchor = useRef<HTMLDivElement | null>(null);
   const line = useRef<HTMLParagraphElement | null>(null);
   const measure = useCallback((): (() => void) => {

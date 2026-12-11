@@ -37,7 +37,7 @@ const HEIGHT = 900;
  *    face its `"Liberation Mono"` gives on Linux.
  *  - `--font-sans`, Tailwind's `font-sans`: set to open with `Liberation Sans`, Liberation Sans
  *    2.1.5, the face its `Arial` gives on Linux. The new issue page sets its own `--font-sans` on
- *    `html:has([data-issue-page])`, which outranks this sheet's `:root`.
+ *    `html[data-issue-page-active]`, which outranks this sheet's `:root`.
  *  - `SF Mono`, the first family of the document editor's code stack (`.milkdown code`, in the
  *    editor's own sheet), and `JetBrains Mono`, the diagrams' (`.mono` in a Mermaid picture):
  *    DejaVu Sans Mono 2.37.

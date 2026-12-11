@@ -18,6 +18,7 @@ import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, PAGE_INSET } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
+import { useIssuePageStyles } from "./page-style-flags";
 import type { SlotProps } from "./slot-props";
 import { DetailsSlot } from "./slots/details";
 import { FootSlot } from "./slots/foot";
@@ -30,6 +31,7 @@ import { ViewRowSlot } from "./slots/view-row";
  *  it draws, a refused address included, is inside the element that carries `data-issue-page`,
  *  so a row can tell from the first frame which page drew a state. */
 export function IssueOutlinePage(): ReactNode {
+  useIssuePageStyles();
   const { pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   return (
