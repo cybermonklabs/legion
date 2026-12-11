@@ -1459,7 +1459,7 @@ func (s *KnownSessions) touchDue(ctx context.Context) {
 // one's included, moves the store's Refreshes counter (WithKnownSessionCounters) as it is sent.
 func (s *KnownSessions) touch(ctx context.Context, watcher *kvwatch.Watcher, listed ListedSession, now time.Time) error {
 	_, _, err := s.rewriteLastSeen(ctx, watcher, listed.SessionID, func(stored int64) (int64, bool) {
-		return listed.UpdatedAt, now.UnixMilli()-stored >= knownSessionTouchAge.Milliseconds()
+		return max(stored, listed.UpdatedAt), now.UnixMilli()-stored >= knownSessionTouchAge.Milliseconds()
 	}, s.counters.Refreshes)
 	if err != nil {
 		return fmt.Errorf("session: touch the known-session record of %s: %w", listed.SessionID, err)
@@ -1488,9 +1488,18 @@ func (s *KnownSessions) recordLastHeartbeat(ctx context.Context, sessionID strin
 	if watcher == nil {
 		return nil
 	}
+	counted, pending := sent, &answeredSends{}
+	if sent != nil {
+		counted = pending
+	}
 	written, attempted, err := s.rewriteLastSeen(ctx, watcher, sessionID, func(stored int64) (int64, bool) {
 		return heartbeat, stored < heartbeat
-	}, sent)
+	}, counted)
+	if err == nil && sent != nil {
+		for range pending.sends.Load() {
+			sent.Inc()
+		}
+	}
 	switch {
 	case err != nil:
 		return fmt.Errorf("session: write the last heartbeat %d of %s to its known-session record: %w", heartbeat, sessionID, err)
@@ -1499,6 +1508,11 @@ func (s *KnownSessions) recordLastHeartbeat(ctx context.Context, sessionID strin
 	}
 	return nil
 }
+
+// answeredSends holds the count of the writes a call sends until its answer comes.
+type answeredSends struct{ sends atomic.Int64 }
+
+func (a *answeredSends) Inc(...[2]string) { a.sends.Add(1) }
 
 // rewriteLastSeen writes sessionID's record again with last_seen set as next answers for the
 // last_seen it holds, as the bucket's stream leader holds it rather than as this listener's copy
