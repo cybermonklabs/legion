@@ -115,6 +115,7 @@ type renderer struct {
 	// document's top-level blocks as it writes them.
 	layout  *Layout
 	sources *renderSources
+	writer  textWriter
 }
 
 // BlockOffset identifies one rendered block in byte offsets of the markdown, with the
@@ -227,7 +228,7 @@ func renderDocumentWithSources(doc *Node, spanCells int, validate, recordLayout 
 	doc = written
 	sources.bindOrigins(live, doc)
 	if holdsOnlyAnEmptyParagraph(doc) {
-		r = &renderer{spanBudget: spanCells}
+		r = newRenderer(renderer{spanBudget: spanCells})
 		if recordLayout {
 			r.layout = onlyAnEmptyParagraphLayout()
 		}
@@ -255,7 +256,7 @@ func renderDocumentWithSources(doc *Node, spanCells int, validate, recordLayout 
 }
 
 func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, sources *renderSources) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, sources: sources}
+	r := newRenderer(renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, sources: sources})
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
@@ -779,11 +780,11 @@ func (r *renderer) writeCodeText(node *Node, prefix string) {
 	for offset := 0; offset < len(value); {
 		newline := strings.IndexByte(value[offset:], '\n')
 		if newline < 0 {
-			r.writeSourceText(value[offset:], sourceVerbatim)
+			r.writer.text(r, value[offset:], sourceVerbatim)
 			return
 		}
 		end := offset + newline + 1
-		r.writeSourceText(value[offset:end], sourceVerbatim)
+		r.writer.text(r, value[offset:end], sourceVerbatim)
 		r.writeCodeLinePrefix(value[end:], prefix)
 		offset = end
 	}

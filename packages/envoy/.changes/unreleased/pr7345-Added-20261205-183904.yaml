@@ -16,6 +16,8 @@ body: |-
   every change of `legion.8` and adds the per-peer join and leave hooks the editor count reads.
   Code-block marks stay over their live text when later lines from the code language are written
   before that text.
+  Source-free rendering now chooses its byte writer once instead of checking the recorder on each
+  text write and hard break.
 time: 2026-12-05T18:39:04Z
 custom:
   Issue: pr7345

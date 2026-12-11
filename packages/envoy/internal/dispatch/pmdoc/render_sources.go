@@ -67,10 +67,10 @@ type sourceRun struct {
 	lastUnit, lastByte int
 }
 
-// renderSources records the byte ranges of one render. Every method the
-// renderer calls is a no-op on a nil s, which is how a render that wants no
-// sources runs, and the ones that record a textblock's text are no-ops too
-// while no requested textblock is active.
+// renderSources records the byte ranges of one render. Nil receivers keep
+// block bookkeeping shared with source-free renders; plainWriter bypasses
+// character recording. A non-nil recorder ignores character writes while no
+// requested textblock is active.
 type renderSources struct {
 	wants         []RenderSourceSegment
 	results       []RenderSourceRange
