@@ -838,28 +838,43 @@ func newOwedDollarSpec(t *testing.T, handler http.Handler, database *store.Store
 	return spec
 }
 
-// indexOwedDollarSpec takes the settlement mark off spec's room, as a settled room has none, so
-// that one pass of the block-index reconciliation indexes the owed version from its stored
-// markdown by its stamp rather than wait for a settlement, runs that pass, and fails unless it
-// indexed the owed version and the index holds one row of d0: cut in its stamp's grammar, the owed
-// version still holds the block.
-func indexOwedDollarSpec(t *testing.T, database *store.Store, deps Deps, spec owedDollarSpec) {
+// passOverOwedDollarSpec takes the settlement mark off spec's room, as a settled room has none, so
+// that one pass of the block-index reconciliation judges the owed version from its stored
+// markdown by its stamp rather than wait for a settlement, and runs that pass.
+func passOverOwedDollarSpec(t *testing.T, database *store.Store, deps Deps, spec owedDollarSpec) {
 	t.Helper()
-	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `delete from doc_settlements_pending where artifact_id = $1`, spec.specID); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), `delete from doc_settlements_pending where artifact_id = $1`, spec.specID); err != nil {
 		t.Fatalf("take the spec's settlement mark off: %v", err)
 	}
 	reconcileBlockIndexPass(t, deps)
+}
+
+// indexOwedDollarSpec runs passOverOwedDollarSpec and fails unless the pass indexed the owed
+// version and the index holds one row of d0: cut in its stamp's grammar, the owed version still
+// holds the block.
+func indexOwedDollarSpec(t *testing.T, database *store.Store, deps Deps, spec owedDollarSpec) {
+	t.Helper()
+	passOverOwedDollarSpec(t, database, deps, spec)
 	if indexed := blockIndexVersion(t, database, spec.specID); indexed == nil || *indexed != spec.owed {
 		t.Fatalf("one pass of the block-index reconciliation left the spec indexed at %v, want version %d", indexed, spec.owed)
 	}
 	var rows int
-	if err := database.Pool.QueryRow(ctx,
+	if err := database.Pool.QueryRow(context.Background(),
 		`select count(*) from document_blocks where artifact_id = $1 and block_id = 'd0'`, spec.specID).Scan(&rows); err != nil {
 		t.Fatalf("read d0's index row: %v", err)
 	}
 	if rows != 1 {
 		t.Fatalf("the index of the owed version %d holds %d rows of d0, want 1", spec.owed, rows)
+	}
+}
+
+// leaveOwedDollarSpecOwed runs passOverOwedDollarSpec and fails unless the pass left the spec's
+// block index owed, as newOwedDollarSpec left it, its row holding no version.
+func leaveOwedDollarSpecOwed(t *testing.T, database *store.Store, deps Deps, spec owedDollarSpec) {
+	t.Helper()
+	passOverOwedDollarSpec(t, database, deps, spec)
+	if indexed := blockIndexVersion(t, database, spec.specID); indexed != nil {
+		t.Fatalf("one pass of the block-index reconciliation indexed the spec at version %d, want its block index still owed, its row holding no version", *indexed)
 	}
 }
 
@@ -893,13 +908,24 @@ func TestTheReferencesReadOfAnOwedBlockReadsItByItsVersionsStamp(t *testing.T) {
 	}
 }
 
-// The references read of an owed block, and the read once a reconciliation pass indexed that
-// version, draw the same tree and answer the same last change on a build that creates math as on
-// one that does not (TestTheReferencesReadOfAnOwedBlockReadsItByItsVersionsStamp): the change is
-// decided by the two versions' renderer stamps, which the reader's build does not move. The
-// versions are written by a build that creates no math; the reads and the pass then run on a build
-// that creates math, as a server of the release that creates the math nodes reads and indexes what
-// an earlier build wrote.
+// The references read of an owed block draws the same tree and answers the same last change on a
+// build that creates math as on one that does not
+// (TestTheReferencesReadOfAnOwedBlockReadsItByItsVersionsStamp): the change is decided by the two
+// versions' renderer stamps, which the reader's build does not move. The versions are written by a
+// build that creates no math; the reads and the pass then run on a build that creates math, as a
+// server of the release that creates the math nodes reads and indexes what an earlier build wrote.
+//
+// The pass indexes the owed version, and the read once indexed answers the same last change, in
+// every row but the formula: there the pass leaves the block index owed. The block-index
+// reconciliation records a version only from a read of that version's text (docs'
+// readsListedVersion): its bytes, or its tree in its stamp's grammar. The room holds the text tree
+// a build that creates no math wrote, which this build renders in the math grammar as
+// `Costs \$x\$ here.`, while the owed version, stamped math, stores `Costs $x$ here.`, the formula
+// x: neither its bytes nor its tree, so the read is not the version's text, and the spec stays
+// owed. The row's state comes only from the stamp newOwedDollarSpec writes over a version this
+// build stored: a build that creates math stamps math only for a room holding the formula, whose
+// bytes are then the version's. A read after the pass is still a read of the owed block, and
+// answers the last change it answered before it.
 func TestTheReferencesReadOfAnOwedBlockOnABuildThatCreatesMathReadsItByItsVersionsStamp(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process's creation policy.
 	for _, row := range owedDollarRows {
@@ -913,9 +939,13 @@ func TestTheReferencesReadOfAnOwedBlockOnABuildThatCreatesMathReadsItByItsVersio
 				t.Errorf("on a build that creates math, ?to= d0 of version %d stamped %d, after version 1 stamped %d, answers changed_version %d while owed, want %d (tree %s)",
 					spec.owed, row.owedStamp, row.first, read.ChangedVersion, spec.want, tree)
 			}
-			indexOwedDollarSpec(t, database, deps, spec)
+			if row.formula {
+				leaveOwedDollarSpecOwed(t, database, deps, spec)
+			} else {
+				indexOwedDollarSpec(t, database, deps, spec)
+			}
 			if after := graphTreesRead(t, handler, spec.block).Node; after.ChangedVersion != spec.want {
-				t.Errorf("on a build that creates math, ?to= d0 answers changed_version %d once indexed, want %d", after.ChangedVersion, spec.want)
+				t.Errorf("on a build that creates math, ?to= d0 answers changed_version %d after the pass, want %d", after.ChangedVersion, spec.want)
 			}
 			// The owed read's tree is checked last: its check ends the test, and the checks above
 			// report each last change and the index whatever the tree.

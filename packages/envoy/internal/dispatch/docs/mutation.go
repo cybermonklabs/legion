@@ -1655,19 +1655,33 @@ func (s *Service) Blocks(ctx context.Context, artifactID string) ([]model.Artifa
 // TextWithBlocks returns the canonical markdown and blocks of one document snapshot
 // (readDocument), so their byte ranges index that markdown, and the grammar that markdown is
 // written in, from the same read: the bool is the grammar of that same rendering, a cached read
-// included. The block slice is the caller's own: it may write into it (References).
+// included. The block slice is the caller's own: it may write into it (References). A document
+// with no stored state answers "" with no blocks, as an empty document does;
+// textWithBlocksAndState tells the two apart.
 func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, bool, error) {
+	markdown, blocks, math, _, err := s.textWithBlocksAndState(ctx, artifactID)
+	return markdown, blocks, math, err
+}
+
+// textWithBlocksAndState is TextWithBlocks with hasState, whether the document has stored state to
+// read: false where readDocument answers no rendering, no tree and no error, which it does only for
+// a document with no stored state, and true for every rendering, an empty document's included,
+// which renders no text and no blocks too. With an error, hasState is false. Only hasState tells an
+// empty document from one with no stored state, so a caller holds an empty read to a version's text
+// as any other read: taken for a document with no stored state, an older read of an empty version
+// would stand for that version's stored markdown with no blocks, and be indexed or recorded so.
+func (s *Service) textWithBlocksAndState(ctx context.Context, artifactID string) (markdown string, blocks []model.ArtifactBlock, math, hasState bool, err error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
 	case err != nil:
-		return "", nil, false, err
+		return "", nil, false, false, err
 	case read != nil:
-		return read.markdown, slices.Clone(read.blocks), read.math, nil
+		return read.markdown, slices.Clone(read.blocks), read.math, true, nil
 	case tree == nil:
-		return "", nil, false, nil
+		return "", nil, false, false, nil
 	}
 	rendered, err := renderDocumentTree(tree)
-	return rendered.markdown, rendered.blocks, rendered.math, err
+	return rendered.markdown, rendered.blocks, rendered.math, err == nil, err
 }
 
 // TextWithTokenAndBlocks returns canonical markdown, the whole-document token and blocks of one
@@ -1989,6 +2003,8 @@ func (s *Service) SettleVersion(ctx context.Context, artifactID string, actor mo
 // snapshotVersion is SnapshotVersion, and SettleVersion where settles is set. steps names the
 // phases of the decisions step whose own write the version is (versionWrite.steps): the step's own
 // version write passes them (issueRestore.writeVersion), and every other caller the zero value.
+// Where it writes no version, because the latest version holds the live document, it answers the
+// rendering of the live document it compared with that version (VersionResult.held).
 func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor model.Actor, settles bool, steps decisionStepCases) (VersionResult, error) {
 	ctx = commentMarkOperation(ctx)
 	tx, joined := txFromContext(ctx)
@@ -2007,7 +2023,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	// the version this writes would be stamped by (renderStampOf), never the latest version's.
 	math := pmdoc.WritesMath(rendered.tree)
 	if latest.holds(rendered.markdown, math) {
-		return VersionResult{Version: latest.Version}, nil
+		return VersionResult{Version: latest.Version, held: rendered}, nil // kept for one release: decisions-step
 	}
 	// A latest version another renderer version wrote holds that renderer's spelling of the
 	// document: during a release two builds serve one database, and a renderer change
@@ -2026,7 +2042,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 			return VersionResult{}, err
 		}
 		if !changed && readsAs(latest.markdown, math, rendered.markdown, math) {
-			return VersionResult{Version: latest.Version}, nil
+			return VersionResult{Version: latest.Version, held: rendered}, nil // kept for one release: decisions-step
 		}
 	}
 	mergeAuthor(capture.authors, actor)
@@ -2123,6 +2139,58 @@ func holdsRendering(stored string, stamp *int, rendering string, renderingMath b
 		return true
 	}
 	return pmdoc.MaySpellOtherwise(stamp, renderingMath) && readsAs(stored, storedMath, rendering, renderingMath)
+}
+
+// readsListedVersion reports whether read, a read of a document written in the math grammar where
+// readMath says so, is the text of the listed version whose stored markdown is stored, stamped
+// stamp (renderer_version): it holds the version's bytes (read == stored), whatever the two
+// grammars, or it holds the version's tree in its own grammar (holdsRendering). Equal bytes count
+// here although holdsRendering reads them apart where the grammars differ (`$y$` is a formula in
+// one and text in the other): this asks whether the read is the version's text, not whether two
+// texts are one tree, and each caller's next step reads those bytes by the version's stamp. The
+// block index's pass over an owed document cuts the stored version's own blocks by it
+// (indexOwedDocument, storedVersionBlocks), and the excerpt reconciliation leaves out each cut
+// that reads otherwise in the version's grammar (recordReconciledExcerpts,
+// dropExcerptsReadingApart). A read that holds neither - older text, or text holding an edit no
+// version has saved - is not the listed version's.
+func readsListedVersion(stored string, stamp *int, read string, readMath bool) bool {
+	return read == stored || holdsRendering(stored, stamp, read, readMath)
+}
+
+// readVersionText reads a version's markdown and renderer stamp through (artifact_id, number),
+// in one statement. With rendering, written in the math grammar where renderingMath says so, it
+// fetches text only if its byte size matches or the version may spell its tree otherwise than this
+// build does in rendering's grammar (pmdoc.MaySpellOtherwise): another renderer version stored it
+// or none stamped it (pmdoc.OtherRenderer), or rendering is of the other grammar than this renderer
+// version's stamp reads a stored text in. octet_length reads the stored size without decompressing
+// the text. Only these cases can match holdsRendering, and readsListedVersion's equal bytes are
+// of equal size.
+//
+// A nil rendering requests no text. A non-nil empty-string result then confirms that the version
+// stores markdown. The excerpt reconciliation needs only that presence check for a document it
+// could not read or that has no stored state (recordReconciledExcerpts); an empty read is the
+// rendering "", compared as any other is (textWithBlocksAndState).
+//
+// A missing version or a null markdown answers nil, without an error. So does a text excluded by
+// the size filter.
+func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendering *string, renderingMath bool) (stored *string, stamp *int, err error) {
+	var size any
+	if rendering != nil {
+		size = len(*rendering)
+	}
+	own := pmdoc.RendererVersion
+	err = tx.QueryRow(ctx, `
+		select case when $3::integer is null then '' when octet_length(markdown) = $3 or renderer_version is distinct from $4 or $5::boolean then markdown end, renderer_version
+		from artifact_versions
+		where artifact_id = $1 and number = $2 and markdown is not null
+	`, artifactID, number, size, own, pmdoc.MaySpellOtherwise(&own, renderingMath)).Scan(&stored, &stamp)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("read document version %d: %w", number, err)
+	}
+	return stored, stamp, nil
 }
 
 // prevalidateLiveOperations performs database-backed table-anchor checks

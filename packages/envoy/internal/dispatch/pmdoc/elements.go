@@ -384,6 +384,12 @@ const plainTextSyntax = "\\*_~`[]<"
 // hard break, beside the text after it, or, two at once, as a paragraph and its text.
 const lineFeedWeight = (blockWeight + inlineWeight) / 2
 
+// PlainTextLineFeedWeight returns the minimum element weight charged for a line feed in plain text.
+func PlainTextLineFeedWeight() int { return lineFeedWeight }
+
+// PlainTextEscapeWeight returns the minimum element weight of a syntax character in plain text.
+func PlainTextEscapeWeight() int { return escapeWeight }
+
 // RefusePlainText is the refusal of texts, which a caller writes into a document as plain text -
 // an ask's question and its options - when what their rendering weighs at least, an element for
 // each syntax character (plainTextSyntax) and lineFeedWeight for each line feed, would take the

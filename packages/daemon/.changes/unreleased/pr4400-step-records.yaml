@@ -9,5 +9,5 @@ body: |-
   closes one in merging. Three store migrations add the kind (`20261117000528`), the tables
   `step_starts` and `step_starts_rollback` with the function `step_run_witness`
   (`20261117004117`), and the roll forward of a rollback (`20261117064152`); the way back, which
-  every daemon of one database takes together, is "Rolling back the release that records each
-  step" in `docs/kubernetes.md`.
+  every daemon of one database takes together, is the last paragraph of the header of
+  `20261117064152`.

@@ -982,9 +982,51 @@ func TestExcerptReconciliationOmitsCutsThatReadApartFromTheirVersion(t *testing.
 	const stored = "Costs \\$x\\$; see dispatch://CORE-1.\n\nPlain cites dispatch://CORE-2.\n"
 	document := createOwedDocument(t, database, service, "CORE-1", "", "literal-dollar-excerpts", live, stored)
 	settle(t, database, document)
+	citeCoreIssuesAtStamp(t, database, document, pmdoc.MathRendererVersion+1)
+	if markdown, _, math, err := service.TextWithBlocks(ctx, document); err != nil || math || markdown != live {
+		t.Fatalf("the live tree serves %q in math %t (%v), want literal dollars in the base grammar", markdown, math, err)
+	}
+	requireDollarCutLeftOutAtVersionOne(t, database, service, document)
+}
+
+// The excerpt reconciliation records a read holding the listed version's own bytes although the
+// version's stamp reads them in the other grammar, and leaves out each cut that reads apart in
+// the version's grammar. The room was written on a build that creates no math, so its text
+// `Costs $x$` is text in the base grammar, and version 1 stores the same bytes, stamped this
+// build's math renderer, where `$x$` is a formula. The read is the version's text by its bytes
+// (readsListedVersion), so the document is recorded at version 1 rather than deferred; the cut of
+// CORE-1's mention holds `$x$`, which reads apart in the two grammars, so it is left out
+// (dropExcerptsReadingApart), and CORE-2's dollar-free cut is recorded.
+//
+// With the gate in recordReconciledExcerpts reverted to holdsRendering, the stored bytes read by
+// their math stamp are the formula x and the cut in the base grammar is text, so holdsRendering
+// answers false (readsAs renders the two in two grammars), the record answers excerptReadMismatch
+// and the pass defers the document: it records no document, the first thing
+// requireDollarCutLeftOutAtVersionOne refuses.
+func TestExcerptReconciliationRecordsAReadOfItsVersionsBytesInTheOtherGrammar(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, service := blockIndexService(t)
+	const live = "Costs $x$; see dispatch://CORE-1.\n\nPlain cites dispatch://CORE-2.\n"
+	document := createOwedDocument(t, database, service, "CORE-1", "", "equal-dollar-excerpts", live, live)
+	settle(t, database, document)
+	stamp := pmdoc.MathRendererVersion
+	citeCoreIssuesAtStamp(t, database, document, stamp)
+	markdown, _, math, err := service.TextWithBlocks(ctx, document)
+	if err != nil || math || markdown != live || !pmdoc.ReadsApart(markdown, math, pmdoc.StampReadsMath(&stamp)) {
+		t.Fatalf("the live tree serves %q in math %t (%v), want version 1's bytes in the base grammar, which its math stamp reads apart", markdown, math, err)
+	}
+	requireDollarCutLeftOutAtVersionOne(t, database, service, document)
+}
+
+// citeCoreIssuesAtStamp stamps version 1 of document renderer and gives the document its two
+// mentions, of CORE-1 and CORE-2, owed their excerpts.
+func citeCoreIssuesAtStamp(t *testing.T, database *store.Store, document string, renderer int) {
+	t.Helper()
+	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
 		update artifact_versions set renderer_version = $2 where artifact_id = $1 and number = 1
-	`, document, pmdoc.MathRendererVersion+1); err != nil {
+	`, document, renderer); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
@@ -993,9 +1035,17 @@ func TestExcerptReconciliationOmitsCutsThatReadApartFromTheirVersion(t *testing.
 	`, document); err != nil {
 		t.Fatal(err)
 	}
-	if markdown, _, math, err := service.TextWithBlocks(ctx, document); err != nil || math || markdown != live {
-		t.Fatalf("the live tree serves %q in math %t (%v), want literal dollars in the base grammar", markdown, math, err)
-	}
+}
+
+// requireDollarCutLeftOutAtVersionOne runs one excerpt reconciliation pass over document, whose
+// version 1 is stamped in the math grammar and whose live text, in the base grammar, holds
+// `Costs $x$; see dispatch://CORE-1.` and `Plain cites dispatch://CORE-2.`, and fails unless the
+// pass recorded the document at version 1, not deferred: CORE-1's mention with no excerpt, its
+// literal dollars being a formula under the math stamp, and CORE-2's with its cut, served in the
+// stored version's grammar, with neither mention owed, listed again or backed off.
+func requireDollarCutLeftOutAtVersionOne(t *testing.T, database *store.Store, service *Service, document string) {
+	t.Helper()
+	ctx := context.Background()
 	if documents, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || documents != 1 {
 		t.Fatalf("reconcile the two mentions: documents %d, %v; want 1", documents, err)
 	}

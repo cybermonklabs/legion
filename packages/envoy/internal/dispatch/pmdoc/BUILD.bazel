@@ -200,6 +200,7 @@ go_test(
         "nonfinite_numbers_test.go",
         "nonfinite_text_runs_test.go",
         "ordered_list_marker_bound_test.go",
+        "paragraph_line_verdicts_test.go",
         "parse_nul_test.go",
         "parse_test.go",
         "plain_tree_test.go",
@@ -403,8 +404,9 @@ filegroup(
 # The files the Bun tests of //packages/proof-editor read by relative path, named in their data:
 # the schema files, the fixture table for tests/live-headless-parity.test.ts, the hard-break
 # grid for tests/hard-break-before-html.test.ts, the directive-like text table for
-# tests/directive-like-text.test.ts, the shared math rows tests/math-testdata.ts reads and the
-# math fixtures tests/math.test.ts reads.
+# tests/directive-like-text.test.ts, the shared math rows tests/math-testdata.ts reads, the
+# math fixtures tests/math.test.ts reads, and the paragraph line verdicts table for
+# tests/paragraph-line-verdicts.test.ts.
 # keep
 filegroup(
     name = "reads_proof_editor",
@@ -415,6 +417,7 @@ filegroup(
         "testdata/math-canonical-source.json",
         "testdata/math-fixtures.json",
         "testdata/math-property-sources.json",
+        "testdata/paragraph-line-verdicts.json",
     ],
     visibility = ["//packages/proof-editor:__pkg__"],
 )

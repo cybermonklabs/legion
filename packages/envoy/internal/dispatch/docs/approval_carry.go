@@ -729,26 +729,17 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 // itself only where its size is markdown's (octet_length, which reads a stored text's size without
 // decompressing it) or where it may spell its tree otherwise than this build does in markdown's
 // grammar (pmdoc.MaySpellOtherwise): another renderer version stored it or none stamped it, or
-// markdown is of the other grammar than this renderer version's stamp reads a stored text in. A
-// version this renderer version wrote is read only for a text of its size or grammar, so the write
-// of any other text reads no document, and the version of another renderer version or grammar is
-// parsed and rendered only once its bytes or grammar are not markdown's. It writes nothing, so a
-// transaction whose writes are queued runs it in its read phase, and that parse and render hold no
-// transaction id.
+// markdown is of the other grammar than this renderer version's stamp reads a stored text in
+// (readVersionText). A version this renderer version wrote is read only for a text of its size or
+// grammar, so the write of any other text reads no document, and the version of another renderer
+// version or grammar is parsed and rendered only once its bytes or grammar are not markdown's. It
+// writes nothing, so a transaction whose writes are queued runs it in its read phase, and that
+// parse and render hold no transaction id.
 func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string, stamp *int) (bool, error) {
-	math, own := pmdoc.StampReadsMath(stamp), pmdoc.RendererVersion
-	var stored *string
-	var storedStamp *int
-	err := tx.QueryRow(ctx, `
-		select case when octet_length(markdown) = $3 or renderer_version is distinct from $4 or $5::boolean then markdown end, renderer_version
-		from artifact_versions
-		where artifact_id = $1 and number = $2 and markdown is not null
-	`, artifactID, earlier, len(markdown), own, pmdoc.MaySpellOtherwise(&own, math)).Scan(&stored, &storedStamp)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
+	math := pmdoc.StampReadsMath(stamp)
+	stored, storedStamp, err := readVersionText(ctx, tx, artifactID, earlier, &markdown, math)
 	if err != nil {
-		return false, fmt.Errorf("read document version %d: %w", earlier, err)
+		return false, err
 	}
 	return stored != nil && holdsRendering(*stored, storedStamp, markdown, math), nil
 }

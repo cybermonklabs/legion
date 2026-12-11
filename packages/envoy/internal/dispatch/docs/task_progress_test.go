@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // seedUncountedIssue commits issue TP-<number> whose primary document's version 1 is markdown,
@@ -95,11 +96,7 @@ func TestTaskProgressIsCountedAtStartAndThenNothingRuns(t *testing.T) {
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 
 	done := runTaskProgress(t, service)
-	select {
-	case <-done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the reconciliation did not return after its boot pass found every row counted")
-	}
+	testwait.Receive(t, "the reconciliation to return after its boot pass found every row counted", done)
 	for index, want := range [][3]int{{1, 2, 1}, {2, 3, 1}} {
 		if tasksDone, total, version := taskCount(t, database, keys[index]); [3]int{tasksDone, total, version} != want {
 			t.Fatalf("%s counted %d/%d at version %d; want %d/%d at version %d", keys[index], tasksDone, total, version, want[0], want[1], want[2])
@@ -157,11 +154,7 @@ func TestTaskProgressLockedThroughTheBootPassIsCountedByARetry(t *testing.T) {
 	if tasksDone, total, _ := taskCount(t, database, held); tasksDone != 2 || total != 3 {
 		t.Fatalf("%s counted %d/%d; want 2/3", held, tasksDone, total)
 	}
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the reconciliation did not return once no drift was left")
-	}
+	testwait.Receive(t, "the reconciliation to return once no drift was left", done)
 }
 
 // A write without a shared read-back counts by the stamp of the row it queues. The reconciliation
