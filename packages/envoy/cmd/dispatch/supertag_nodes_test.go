@@ -188,6 +188,8 @@ func requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t *testing.T, ctx context.
 // version 13, ciRepoTypeMigration the one after it, which adds `check`'s `ci_repo` and moves every
 // block type to version 14, and versionFifteenTypeMigration the one after that, which moves every
 // block type to version 15 and the creatable_since of `plan_role` and of `ci_repo` to 16.
+// The later target-selector migration moves the reader to 16 and keeps those
+// unrelated writers staged until 17; the migration fixtures below stop earlier.
 // releaseBeforePlanRole is the newest migration of the release before planRoleTypeMigration, which
 // holds 20261129151022_graph_supertags_decision_reading, the type migration that moves every block
 // type to 12, and meets those three as its pending type migrations.
@@ -206,9 +208,8 @@ const (
 // TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs them with every type
 // migration after the backfill over a store that holds none of them. The runner applies them
 // and every later migration in version order, and the store must build the file's schema and keep
-// what the backfill wrote, as in that test. The control is 20261201193844 with one block type, check
-// say, left at version 14 in its row and in its tuple: run over the store of the release before, it
-// leaves check at 14, below the file's 15, and this test fails naming check
+// what the backfill wrote, as in that test. A control in the newest type migration
+// that leaves check below the installed manifest's version fails naming check
 // (requireEveryBlockTypeCarriesTheFilesVersion).
 func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()

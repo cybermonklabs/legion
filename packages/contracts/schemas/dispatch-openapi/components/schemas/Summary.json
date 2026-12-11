@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "configuration": {
+      "type": "string"
+    },
+    "label": {
+      "type": "string"
+    },
+    "runs": {
+      "type": "integer"
+    },
+    "shards": {
+      "type": "integer"
+    },
+    "status": {
+      "type": "string"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

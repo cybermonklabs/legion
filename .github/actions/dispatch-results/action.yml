@@ -1,4 +1,4 @@
-name: Report the results of a job's spec checks
+name: Report CI check and Bazel target observations
 description: >-
   A step at the end of a CI job of this repository, and the one action that reports a CI job's
   results of the checks of .dispatch/spec. It writes one result to Dispatch for each check whose
@@ -8,7 +8,12 @@ description: >-
   head. With `report`, each check whose runner is go takes its verdict from the job's go test
   -json files, as packages/envoy's ci-report plans it; with `outcomes`, each listed check takes the
   verdict of its step's outcome: success gives pass, failure gives fail, and any other outcome
-  could_not_run. README.md beside this file says how a job calls it.
+  could_not_run. The same reporter takes `bazel-results` for one captured invocation's targets,
+  or `bazel-selection` for complete selection snapshots, one per declared configuration set.
+  Only the report POST's own router refusal (404 NOT_FOUND) continues as not_reported, never
+  stored, with a notice naming its method, actual project route and status and no private URL.
+  It sends no route-index probe; resource, authentication, proxy and lost-answer errors still
+  fail the step. README.md beside this file says how a job calls it.
 
   On an event other than pull_request, merge_group, schedule and pull_request_review, on a pull
   request into another branch than the repository's default branch (the base the event's payload
@@ -33,21 +38,35 @@ description: >-
   packages/envoy's spec-check, given that entry file as its --caller-workflow on
   pull_request_review. Where no
   check names the job, it prints why as a notice and stops before it installs Bun or joins the
-  tailnet. Each of these stops writes nothing and succeeds. Otherwise it installs Bun and the
+  tailnet. With `bazel-results` or `bazel-selection` it reads no spec file and lists no check:
+  it takes only a run of ci.yaml on pull_request, merge_group or schedule, or of
+  large-pr-lanes.yaml on pull_request_review, prints the event and workflow of any other run as
+  a notice and stops, and otherwise installs Go and builds ci-report. Each of these stops writes
+  nothing and succeeds. Otherwise it installs Bun and the
   workspace and tries to join the tailnet as tag:dispatch-results, with the federated identity of
   the run's event. A failed join prints a notice and still runs ci-report against config's url,
-  with the same --caller-workflow, whose dispatch command presents the token as its bearer. It writes one
-  JSON line for each check of the job to $RUNNER_TEMP/dispatch-results.jsonl and to the log, prints
-  each write Dispatch refused, or that failed, as an error annotation that names the check and the
-  answer, and fails after every write was tried.
+  with the same --caller-workflow, whose dispatch command presents the token as its bearer.
+  Both Bazel modes also need the calling step's own timeout-minutes in STEP_TIMEOUT_MINUTES, which
+  check-workflow-files.sh holds equal to it: that bound covers the whole step, Go, the build, Bun,
+  the join and the writes, and ci-report's total deadline (--deadline) is that many minutes from
+  this action's first step less 15 s, so a slow send ends with ci-report's line naming the
+  deadline before the runner cuts the step. A Bazel-mode call without a positive whole
+  STEP_TIMEOUT_MINUTES fails the step.
+  It logs one JSON line per check or Bazel report and annotates failed writes after trying them all.
+  Spec-check lines go to $RUNNER_TEMP/dispatch-results.jsonl; Bazel target lines go to
+  bazel-results/dispatch-results.jsonl, and selection lines to $RUNNER_TEMP/dispatch-selection-results.jsonl.
 
-  The calling job checks out this repository and installs the Go that packages/envoy/go.mod names,
-  since the action builds spec-check and ci-report with go. The job holds `id-token: write` and
-  `checks: read`. The calling step runs after the job's test steps with an `if:` whose expression
+  The calling job checks out this repository. Spec-check modes need the Go that packages/envoy/go.mod
+  names to build spec-check; Bazel modes install Go here. Both build ci-report after planning.
+  The job holds `id-token: write` and `checks: read`. The reporting step's `if:` expression
   is `!cancelled()`, written in the expression braces, since YAML reads a bare leading `!` as a
   tag: under a step's default `if: success()`, a test step that failed skips this one, and none of
-  the job's results is written, its passes among them. It runs with `continue-on-error: true`, so
-  a write never fails the job or blocks a merge, and the failed step shows on the run.
+  the job's results is written, its passes among them. A step that reports one Bazel invocation
+  adds `steps.<producer>.outputs.invoked == 'true'`, so a producer that never started Bazel, a
+  skipped one among them, reports nothing, and it runs after that producer and after the job's
+  evidence uploads, never inside the test step, whose limit it would spend. It runs with
+  `continue-on-error: true`, so a write never fails the job or blocks a merge, and the failed
+  step shows on the run.
 
 inputs:
   config:
@@ -65,7 +84,8 @@ inputs:
     description: >-
       The job's `go test -json` files: one or more paths or glob patterns, one a line, each read
       from the checkout when relative, and each file that a pattern matches passed to ci-report as
-      its own report. The action takes `report` or `outcomes`, exactly one. A check of
+      its own report. The action takes exactly one of `report`, `outcomes`, `bazel-results` and
+      `bazel-selection`. A check of
       .dispatch/spec names only a job whose go test lines pass no -v and no -test.v but the
       -test.v=test2json that -json passes itself: under -v, Go's converter turns a line a test
       prints, such as `--- PASS: <name>`, into a pass event of that test, and no reporter can tell
@@ -78,6 +98,15 @@ inputs:
       ran the check. A check of the job that it does not list gets no result, and a listed id that
       is no check of the job writes nothing.
     default: ''
+  bazel-results:
+    description: One captured Bazel invocation directory with bep.json, test-results.jsonl, configs.json and referenced testlogs; Go results also need go-cases.jsonl and cases/. Mutually exclusive with other modes.
+    default: ''
+  bazel-selection:
+    description: Path to a JSON file holding the selector's complete tested-graph snapshot array and explicit complements, one per configuration set. Mutually exclusive with other modes.
+    default: ''
+  unit:
+    description: The Bazel unit name, required with bazel-results.
+    default: ''
 
 runs:
   using: composite
@@ -85,8 +114,9 @@ runs:
     # Everything before Bun's install and the tailnet join, which need none of it: the event, the
     # job's token, the config, the report's files, its check run, the two commits, the workflow
     # file, on pull_request_review the file the run entered through, and the checks of the job. A
-    # run Dispatch takes no result of, a job that wrote no report and a job no check names stop
-    # here and succeed, so such a job pays neither. The inputs reach the script as environment
+    # run Dispatch takes no result of, a job that wrote no report, a job no check names and a
+    # Bazel report of a run outside ci.yaml and large-pr-lanes.yaml stop here and succeed, so such
+    # a job pays neither. The inputs reach the script as environment
     # variables and never as text of `run:`, so no input can become shell code; their names leave
     # out the INPUT prefix, which this repository's Bun pin check reserves for an action's own
     # inputs. The config's every string value, and then the token, is masked before anything can
@@ -102,22 +132,46 @@ runs:
       env:
         REPORT: ${{ inputs.report }}
         OUTCOMES: ${{ inputs.outcomes }}
+        BAZEL_RESULTS: ${{ inputs.bazel-results }}
+        BAZEL_SELECTION: ${{ inputs.bazel-selection }}
+        UNIT: ${{ inputs.unit }}
         CONFIG: ${{ inputs.config }}
         GITHUB_TOKEN: ${{ github.token }}
       run: |
+        # This action's start, from which the reporter's total deadline is counted (step report).
+        started=$(date +%s)
         command_text() { local s=$1; s=${s//'%'/%25}; s=${s//$'\r'/%0D}; printf '%s' "${s//$'\n'/%0A}"; }
         stop() { printf '::notice title=No Dispatch results::%s\n' "$(command_text "$1")"; exit 0; }
         fail() { printf '::error title=Dispatch results not written::%s\n' "$(command_text "$1")"; exit 1; }
         # repo_file prints the workflow ref $1, <repository>/<path>@<ref>, without its repository
         # and its ref, and fails where $1 holds neither.
         repo_file() { local path=${1#"$GITHUB_REPOSITORY/"}; path=${path%@*}; [ "$path" != "$1" ] && printf '%s' "$path"; }
-        if { [ -n "$REPORT" ] && [ -n "$OUTCOMES" ]; } || [ -z "$REPORT$OUTCOMES" ]; then
-          fail "the action takes the input report or the input outcomes, exactly one"
-        fi
+        sources=0
+        for source in "$REPORT" "$OUTCOMES" "$BAZEL_RESULTS" "$BAZEL_SELECTION"; do
+          [ -z "$source" ] || sources=$((sources + 1))
+        done
+        [ "$sources" -eq 1 ] || fail "the action takes exactly one of report, outcomes, bazel-results and bazel-selection"
         case $GITHUB_EVENT_NAME in
         pull_request | merge_group | schedule | pull_request_review) ;;
-        *) stop "this run's event is $GITHUB_EVENT_NAME, and Dispatch takes the results of a pull_request, merge_group, schedule or pull_request_review run alone, so nothing is written" ;;
+        *) stop "this run's event is $GITHUB_EVENT_NAME, and Dispatch takes the results of a pull_request, merge_group, schedule or pull_request_review run alone, so nothing is written (event=$GITHUB_EVENT_NAME workflow=${GITHUB_WORKFLOW_REF:-unavailable})" ;;
         esac
+        if [ -n "$BAZEL_RESULTS$BAZEL_SELECTION" ]; then
+          [ -n "${GITHUB_WORKFLOW_REF:-}" ] || fail "the runner names no GITHUB_WORKFLOW_REF"
+          entry=$(repo_file "$GITHUB_WORKFLOW_REF") || fail "the runner names no repository workflow"
+          case "$GITHUB_EVENT_NAME:$entry" in
+            pull_request:.github/workflows/ci.yaml | merge_group:.github/workflows/ci.yaml | schedule:.github/workflows/ci.yaml | pull_request_review:.github/workflows/large-pr-lanes.yaml) ;;
+            *) stop "target report not sent: event=$GITHUB_EVENT_NAME workflow=$GITHUB_WORKFLOW_REF" ;;
+          esac
+          # Exactly one source is set, so the message names the one Bazel mode of this call.
+          [[ ${STEP_TIMEOUT_MINUTES:-} =~ ^[1-9][0-9]*$ ]] ||
+            fail "${BAZEL_RESULTS:+bazel-results}${BAZEL_SELECTION:+bazel-selection} needs the calling step's timeout-minutes in STEP_TIMEOUT_MINUTES, from which the reporter's total deadline is set"
+        fi
+        if [ -n "$BAZEL_RESULTS" ]; then
+          [ -n "$UNIT" ] || fail "bazel-results requires unit"
+          [ -f "$BAZEL_RESULTS/bep.json" ] && [ -f "$BAZEL_RESULTS/test-results.jsonl" ] ||
+            fail "bazel-results ($BAZEL_RESULTS) does not hold readable build events and per-result records"
+        fi
+        [ -z "$BAZEL_SELECTION" ] || [ -f "$BAZEL_SELECTION" ] || fail "bazel-selection names no readable snapshot"
         # A pull request's run tests its head merged into its base, and Dispatch takes the results
         # of a pull request into the repository's default branch alone. The event's payload names
         # both, on each pull request event, where GitHub sets GITHUB_BASE_REF on pull_request and
@@ -160,6 +214,7 @@ runs:
         work=$RUNNER_TEMP/dispatch-results
         rm -rf "$work"
         mkdir -p "$work/spec-tree"
+        printf '%s' "$started" > "$work/started"
         # Each line of report is a path or a glob pattern, and each regular file it matches is one
         # report, in the order of the lines and, within a pattern, in the order bash sorts its
         # matches. A job that wrote no report has no result to write.
@@ -232,21 +287,36 @@ runs:
           git show "$entry_sha:$entry_path" > "$work/caller.yaml" || fail "$entry_path cannot be read at $entry_sha"
           caller=(--caller-workflow "$work/caller.yaml")
         fi
-        if git cat-file -e "$commit:.dispatch/spec" 2>/dev/null; then
-          git archive "$commit" .dispatch/spec | tar -x -C "$work/spec-tree"
+        if [ -z "$BAZEL_RESULTS$BAZEL_SELECTION" ]; then
+          if git cat-file -e "$commit:.dispatch/spec" 2>/dev/null; then
+            git archive "$commit" .dispatch/spec | tar -x -C "$work/spec-tree"
+          fi
+          go build -o "$work/bin/spec-check" ./packages/envoy/cmd/spec-check
+          checks=$("$work/bin/spec-check" checks --dir "$work/spec-tree/.dispatch/spec" --check-run-name "$name" --workflow "$work/workflow.yaml" "${caller[@]}") ||
+            fail "spec-check could not list the checks of the check run $name at $commit"
+          if [ "$checks" = '[]' ]; then
+            stop "no check of .dispatch/spec at $commit names the job of the check run $name, so nothing is written"
+          fi
         fi
-        go build -o "$work/bin/spec-check" ./packages/envoy/cmd/spec-check
-        checks=$("$work/bin/spec-check" checks --dir "$work/spec-tree/.dispatch/spec" --check-run-name "$name" --workflow "$work/workflow.yaml" "${caller[@]}") ||
-          fail "spec-check could not list the checks of the check run $name at $commit"
-        if [ "$checks" = '[]' ]; then
-          stop "no check of .dispatch/spec at $commit names the job of the check run $name, so nothing is written"
-        fi
-        go build -o "$work/bin/ci-report" ./packages/envoy/cmd/ci-report
         printf '%s' "$name" > "$work/check-run-name"
         printf '%s' "$commit" > "$work/commit"
         printf 'join=true\ntailnet-client-id=%s\ntailnet-audience=%s\n' "$client" "$tailnet_audience" >> "$GITHUB_OUTPUT"
 
-    # Only a job some check names gets here, and only such a job pays for Bun: the step report
+    - name: Install Go for Bazel reporting
+      if: steps.plan.outputs.join == 'true' && (inputs.bazel-results != '' || inputs.bazel-selection != '')
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      with:
+        go-version-file: packages/envoy/go.mod
+        go-download-base-url: https://go.dev/dl
+        token: ''
+        cache: false
+    - name: Build the CI reporter
+      if: steps.plan.outputs.join == 'true'
+      shell: bash
+      run: go build -o "$RUNNER_TEMP/dispatch-results/bin/ci-report" ./packages/envoy/cmd/ci-report
+
+    # Only a job some check names, or a Bazel report of an admitted run, gets here, and only such
+    # a job pays for Bun: the step report
     # runs the dispatch command under Bun, which imports the workspace's packages. A second
     # install in a job that installed Bun already is the existing one (setup-bun's action.yml).
     - id: bun
@@ -275,19 +345,19 @@ runs:
     # A new token for the writes: GitHub's lives five minutes, and the builds, the install and the
     # join can take a good part of that. ci-report gets it in DISPATCH_RESULTS_TOKEN, and each
     # dispatch command it runs presents it as its bearer, at the config's url in DISPATCH_URL; the
-    # step plan masked each value of the config already. ci-report gets each file of the report as
-    # a --report of its own, and on pull_request_review the file the run entered through, which the
-    # step plan read, as its --caller-workflow. Every line it prints goes to the log and to
-    # $RUNNER_TEMP/dispatch-results.jsonl; each line of a call that exited non-zero, a refused or
-    # a failed write, becomes one error annotation that names the check and the answer, and the
-    # step ends with ci-report's status once every check got its call: 1 for a failed call, 2 for
-    # an input it could not read, with one error that says so where no write was refused.
+    # step plan masked every config value. Spec-check modes pass report files and caller-workflow;
+    # Bazel modes pass their invocation directory or snapshot file and their total deadline. Every
+    # line goes to the mode's log file below. Failed writes, and reports the deadline left unsent,
+    # become error annotations, and the step keeps ci-report's status.
     - id: report
       name: Write one result for each check of the job
       if: steps.plan.outputs.join == 'true'
       shell: bash
       env:
         OUTCOMES: ${{ inputs.outcomes }}
+        BAZEL_RESULTS: ${{ inputs.bazel-results }}
+        BAZEL_SELECTION: ${{ inputs.bazel-selection }}
+        UNIT: ${{ inputs.unit }}
         CONFIG: ${{ inputs.config }}
         TAILNET_OUTCOME: ${{ steps.tailnet.outcome }}
       run: |
@@ -307,7 +377,14 @@ runs:
         [ -n "$token" ] || { echo "::error title=Dispatch results not written::GitHub's token endpoint answered no token for the writes"; exit 1; }
         echo "::add-mask::$token"
         given=()
-        if [ -n "$OUTCOMES" ]; then
+        log="$RUNNER_TEMP/dispatch-results.jsonl"
+        if [ -n "$BAZEL_RESULTS" ]; then
+          given=(--bazel-results "$BAZEL_RESULTS" --unit "$UNIT")
+          log="$BAZEL_RESULTS/dispatch-results.jsonl"
+        elif [ -n "$BAZEL_SELECTION" ]; then
+          given=(--bazel-selection "$BAZEL_SELECTION")
+          log="$RUNNER_TEMP/dispatch-selection-results.jsonl"
+        elif [ -n "$OUTCOMES" ]; then
           printf '%s\n' "$OUTCOMES" > "$work/outcomes.txt"
           given=(--outcomes-file "$work/outcomes.txt")
         else
@@ -316,16 +393,24 @@ runs:
             given+=(--report "$report")
           done
         fi
-        if [ -f "$work/caller.yaml" ]; then
-          given+=(--caller-workflow "$work/caller.yaml")
+        if [ -n "$BAZEL_RESULTS$BAZEL_SELECTION" ]; then
+          # STEP_TIMEOUT_MINUTES, the calling step's own timeout-minutes, from this action's first
+          # step, less 15 s in which ci-report ends a call it cut (callWaitDelay, 5 s), writes the
+          # line of each report it did not finish, and this step reads them.
+          deadline=$(date -u -d "@$(($(cat "$work/started") + STEP_TIMEOUT_MINUTES * 60 - 15))" +%Y-%m-%dT%H:%M:%SZ)
+          given+=(--deadline "$deadline")
+        else
+          given+=(--dir .dispatch/spec --check-run-name "$(cat "$work/check-run-name")" --workflow "$work/workflow.yaml")
+          [ ! -f "$work/caller.yaml" ] || given+=(--caller-workflow "$work/caller.yaml")
         fi
         status=0
-        DISPATCH_RESULTS_TOKEN=$token "$work/bin/ci-report" --dir .dispatch/spec --check-run-name "$(cat "$work/check-run-name")" \
-          --workflow "$work/workflow.yaml" --commit "$(cat "$work/commit")" "${given[@]}" --project "$project" \
-          --dispatch-cli "bun packages/envoy-client/bin/dispatch.ts" | tee "$RUNNER_TEMP/dispatch-results.jsonl" || status=$?
+        DISPATCH_RESULTS_TOKEN=$token "$work/bin/ci-report" --commit "$(cat "$work/commit")" "${given[@]}" --project "$project" \
+          --dispatch-cli "bun packages/envoy-client/bin/dispatch.ts" | tee "$log" || status=$?
         refused=$(jq -r 'def text: gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
-          select(.exit != null and .exit != 0) | "::error title=Dispatch refused a result::check \(.check | text): \(.why | text)"' \
-          "$RUNNER_TEMP/dispatch-results.jsonl")
+          select((.exit != null and .exit != 0) or (.exit == null and .outcome == "failed")) |
+          (if .exit == null then "Dispatch report not sent" else "Dispatch refused a result" end) as $title |
+          "::error title=\($title)::check \(.check | text): \(.why | text)"' \
+          "$log")
         if [ -n "$refused" ]; then
           printf '%s\n' "$refused"
         fi

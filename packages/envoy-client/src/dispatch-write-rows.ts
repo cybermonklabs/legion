@@ -359,6 +359,7 @@ export const WRITE_ROWS = {
       predicate: z.looseObject({ check: z.string(), verdict: z.string() }),
     }),
   }),
+  recordCIReport: z.looseObject({ id: z.string() }),
   comment: z.looseObject({ ...documentComment, issue_key: commentFields.issue_key }),
   artifactComment: z.looseObject(documentComment),
   suggest: suggestion,

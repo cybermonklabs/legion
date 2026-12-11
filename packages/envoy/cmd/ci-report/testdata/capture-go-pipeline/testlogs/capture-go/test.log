@@ -1,0 +1,20 @@
+=== RUN   TestNested
+=== RUN   TestNested/passes
+    cases_test.go:6: an ordinary output line
+--- PASS: TestNested/passes (0.00s)
+=== NAME  TestNested
+=== RUN   TestNested/skips
+    cases_test.go:7: deliberate capture skip
+--- SKIP: TestNested/skips (0.00s)
+=== NAME  TestNested
+=== RUN   TestNested/fails
+    cases_test.go:8: deliberate capture failure
+--- FAIL: TestNested/fails (0.00s)
+=== NAME  TestNested
+--- FAIL: TestNested (0.00s)
+=== NAME  
+=== RUN   TestAnother
+    cases_test.go:11: another terminal pass
+--- PASS: TestAnother (0.00s)
+=== NAME  
+FAIL

@@ -1,12 +1,11 @@
 # Dispatch results
 
-This composite action writes a CI job's results of the checks of `.dispatch/spec` to Dispatch.
-It is the one action that does so.
-It writes one result for each check whose `test.job` is the job that the job's check run maps to (`checkrunjob.JobOf`, R5 of the spec), with the job's own GitHub Actions OIDC token.
-Each Go test job of `ci.yaml` runs it near its end, except the three jobs below.
-`formal-models-legs` (`.github/workflows/ci-job-formal-models.yaml`) uploads the Go test events of its model report and has no results step.
-`envoy-go-race-forced-order` runs harness targets that run Go tests themselves, rather than Go test targets, and has no results step.
-`step-models-chain` has no results step: its test runs with `-test.v`, under which a test can print a line that reads as its own pass.
+This composite action reports spec-file checks, Bazel target observations and complete target-selection snapshots to Dispatch.
+The job presents its own GitHub Actions OIDC token in every mode.
+In spec-check mode it writes one result per check whose `test.job` maps to the job's check run (`checkrunjob.JobOf`, R5 of the spec).
+The Go test jobs use this mode except `formal-models-legs`, `envoy-go-race-forced-order` and `step-models-chain`, which have no spec-results step.
+The latter runs with `-test.v`, under which a test can print a line that reads as its own pass.
+Target mode reads the invocation's own evidence instead of spec files; selection mode reads the selector's complete snapshots.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
 A blank line separates list items.
@@ -16,12 +15,26 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 ## What it does
 
 The action asks GitHub for the job's token and reads the job's check run.
-It reads the workflow file at the token's `job_workflow_sha` and the spec files at the check run's `head_sha`, then lists the checks of the job with `packages/envoy/cmd/spec-check`.
+It reads the workflow file at the token's `job_workflow_sha`; spec-check mode also reads spec files at the check run's `head_sha` and lists the job's checks with `packages/envoy/cmd/spec-check`.
 On `pull_request_review`, it reads the workflow file the run entered through too, `large-pr-lanes.yaml`, at the token's `workflow_sha`, and hands it to `spec-check` and `ci-report` as `--caller-workflow`, since that run's check runs are named `approval / <ci.yaml's job> / <called file's job>`.
-Then it installs Bun and the workspace, tries to join the tailnet, and runs `packages/envoy/cmd/ci-report`, which writes one result for each check through the dispatch command.
+Then it installs Bun and the workspace, tries to join the tailnet, and runs `packages/envoy/cmd/ci-report` to send each check result or Bazel report through the dispatch command.
 If the Tailscale join fails, the action prints a notice naming that failure and still reports to the configured `url`, which the runner may already reach.
-It prints one JSON line for each check, and an error annotation for each write that Dispatch refused or that failed.
+It prints one JSON line per spec check or Bazel report, and an error annotation for each refused or failed write.
+Spec-check lines are kept in `$RUNNER_TEMP/dispatch-results.jsonl`, target lines in the invocation's `dispatch-results.jsonl`, and selection lines in `$RUNNER_TEMP/dispatch-selection-results.jsonl`.
+A target report runs after `.github/actions/bazel-test` has uploaded the invocation's evidence, so that upload holds no `dispatch-results.jsonl`: the report step's log holds its lines.
 Once it has masked and read the token, it prints one notice that names the run the token names: its `event_name`, `ref`, `base_ref`, `sha`, `workflow_ref`, `job_workflow_ref`, `job_workflow_sha` and `check_run_id`, and never the token.
+
+The same action and `ci-report` reporter take `bazel-results` for one captured Bazel invocation's target records, or `bazel-selection` for complete selection snapshots, one per declared configuration set.
+Target/selection mode admits `ci.yaml` on `pull_request`, `merge_group` and `schedule`, and `large-pr-lanes.yaml` on `pull_request_review`.
+An unadmitted producer prints its event and workflow and sends nothing.
+Selection mode runs in ci.yaml's relay job, `selection-report`, which sends unchanged the snapshots that the `changes` job uploaded.
+How CI runs that relay, its jobs, artifact, re-runs, limits and secrets, is in .github/ci-notes/ci.md#the-selection-report-relay.
+What Dispatch verifies of a selection report, and what it stores of one, is the description of `POST /api/v1/projects/{key}/ci-selections` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/), declared in `packages/envoy/internal/dispatch/api/route_api_v1_projects_{key}_ci-selections+post.go`; that of `POST /api/v1/projects/{key}/ci-targets` says the same of a target report, and that of `GET /api/v1/issues/{key}/results` how Dispatch derives a `ci_target` check from both.
+The reporter calls `POST /api/v1/projects/{key}/ci-targets` or `POST /api/v1/projects/{key}/ci-selections` through the authenticated result transport.
+Only that POST's own router refusal, `404 NOT_FOUND` with `no route for …`, continues as a compatibility skip.
+Its notice names the method, actual route with the real project key and status, but not the server's private URL.
+It marks the outcome `not_reported`, counts no stored report and sends no route-index probe.
+Resource 404s, authentication refusals, proxy refusals and lost answers still fail the step.
 
 It writes nothing, and succeeds, in these cases:
 
@@ -38,11 +51,11 @@ It writes nothing, and succeeds, in these cases:
   A fork's pull request gets no token and no secret.
   The action prints a notice and stops before it reads `config`.
 
-- **The report matches no file.**
-  A job that wrote no go test report has no result to write.
+- **The spec-check `report` matches no file.**
+  A job that wrote no Go test report has no spec-check result to write.
   The action prints a warning that names the patterns, and stops before it asks for the token.
 
-- **No check names the job.**
+- **No spec check names the job, in spec-check mode.**
   The action prints a notice and stops before it installs Bun or joins the tailnet.
 
 A missing or empty field of `config` fails the step with an error that names the field, and writes nothing.
@@ -84,12 +97,52 @@ A missing or empty field of `config` fails the step with an error that names the
 - `outcomes`: one line for each check, `<check id>=<step outcome>`, in place of `report`.
   Success gives pass, failure gives fail, and any other outcome gives `could_not_run`.
 
-The action takes `report` or `outcomes`, exactly one.
+- `bazel-results`: one captured invocation directory with the build-event file `bep.json`, the per-result record `test-results.jsonl`, declared-flag metadata `configs.json` and referenced test logs.
+  Go results also need `go-cases.jsonl` and the associated streams in `cases/`.
+  The association retains the complete Bazel result identity.
+  Each case stream has a bounded SHA-256 basename derived from that identity and the invocation, not a truncated label or configuration ID.
+  `unit` names its CI unit and is required in this mode.
+
+- `bazel-selection`: the path to a JSON file containing the selector's complete snapshot array, one per declared configuration set, in place of the other input modes.
+  Each snapshot names its `universe`, `reached` and `not_selected` targets as arrays, and an empty set is an empty array (`[]`).
+  The reporter and Dispatch refuse a snapshot that leaves one of the three out or sends it as `null`, and Dispatch stores nothing of it: a missing complement is no evidence that a target went unselected.
+  `producer.check_run_id` names the `changes` job that captured the snapshot; `producer.job`, `producer.run_id` and `producer.run_attempt` record that job's own words for artifact readers, not authority for Dispatch.
+  A snapshot without a producer check run is refused.
+
+The action takes exactly one of `report`, `outcomes`, `bazel-results` and `bazel-selection`.
+
+In both Bazel modes, the calling step also sets `STEP_TIMEOUT_MINUTES` to its own `timeout-minutes`, which `.github/scripts/check-workflow-files.sh` holds equal to it: that bound covers the whole step, the Go install, the reporter's build, Bun's install, the tailnet join and the writes.
+The action gives `ci-report` a total deadline (`--deadline`) that many minutes after its first step, less 15 seconds, so a slow send ends with `ci-report`'s own line naming the deadline, and never with the runner's cut alone.
+A report the deadline left unsent fails by name, and a write it cut is an unknown outcome, never a stored report.
+A Bazel-mode call without a positive whole `STEP_TIMEOUT_MINUTES` fails the step.
 
 ## How a job calls it
 
-The step runs after the job's test steps, as the step just before its `Report ci-ok when this job decides a merge-group run` step, which stays the job's last step.
-`.github/actions/bazel-test` converts each Go test result's `test.log` to `go test -json` events on every leg that runs tests, whether or not the job keeps a CPU record.
+For spec checks, the reporting step runs after the job's tests, just before its final ci-ok report.
+For Bazel targets, each step that runs a test leg, `.github/actions/bazel-test` or `.github/scripts/bazel-test-direct.sh`, has an `id` and hands its job `invoked`, set once Bazel starts, and `results`, the invocation's directory.
+The job reports each such step in a step of its own, after the job's evidence uploads and before its spec-check results step and its ci-ok report, so the report spends none of the test step's limit and a slow report delays no upload:
+
+```yaml
+      - name: Report the <unit> unit's target observations
+        if: ${{ !cancelled() && steps.<id>.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: <whole-step bound>
+        env:
+          STEP_TIMEOUT_MINUTES: <whole-step bound>
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.<id>.outputs.results }}
+          unit: <unit>
+```
+
+A producer that never started Bazel, a skipped one among them, reports nothing; one whose tests failed still reports its actual Bazel results.
+A build step and a `list-only` step run no test and have no report.
+`TestEveryBazelTestInvocationReportsTargets` in `packages/envoy/cmd/ci-report` holds each test step to exactly one such report.
+Producers whose `if:` conditions never both hold may share one report, whose `bazel-results` takes the results of the one that ran; .github/ci-notes/dispatch-browser.md#report-steps gives that form.
+The whole-step bound follows the budget rule of `.github/ci-notes/dispatch-browser.md`, from hosted measurements of the report step; .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own says which bound stands until those measurements exist.
+
+The shared `.github/scripts/bazel-target-capture.sh` helper converts each Go result's own `test.log` to `go test -json` events for both Bazel entry paths, whether or not the job keeps a CPU record.
 A result Bazel executed in this job goes to `$RUNNER_TEMP/go-test-events/`, the execution stream that the job's upload, the CPU record and the coverage list read.
 A result Bazel reused from its cache goes to `$RUNNER_TEMP/go-test-reused/`, which only this step reads, since a build tool's reuse of an unchanged run counts as a run of its test at the commit.
 Each result goes to only one directory, so no run is in both streams.
@@ -119,8 +172,9 @@ Where the job uploads the execution stream, the results step runs after the uplo
 - A called workflow gets a secret only from its direct caller, so `ci.yaml` declares `on.workflow_call.secrets.DISPATCH_RESULTS`, with `required: false`, and the job of `.github/workflows/large-pr-lanes.yaml` that calls `ci.yaml` at a large pull request's approval, `.github/workflows/large-pr-lanes.yaml#approval`, passes it `secrets: { DISPATCH_RESULTS: ${{ secrets.DISPATCH_RESULTS }} }` and no other secret.
   The pull request's own `pull_request` run gets that secret already, so its approval run gives the pull request's code nothing new, and a fork's review run gets no secret from GitHub.
 
-- The job checks out this repository and installs the Go that `packages/envoy/go.mod` names before the step, since the action builds `spec-check` and `ci-report`.
-  The action installs Bun itself, and only when a check names the job.
+- The job checks out this repository.
+  Spec-check modes need the Go that `packages/envoy/go.mod` names to build `spec-check`; Bazel modes install Go in the action.
+  Both build `ci-report`, install Bun and the workspace, and try the tailnet only after planning admits a report.
 
 ## Run go test without -v
 

@@ -80377,6 +80377,9 @@
             "subject": null,
             "program": null,
             "ci_repo": null,
+            "ci_target": null,
+            "ci_test": null,
+            "ci_config": null,
             "blockId": "k1"
           },
           "content": [
@@ -80404,6 +80407,9 @@
             "subject": null,
             "program": null,
             "ci_repo": null,
+            "ci_target": null,
+            "ci_test": null,
+            "ci_config": null,
             "blockId": "k2"
           },
           "content": [

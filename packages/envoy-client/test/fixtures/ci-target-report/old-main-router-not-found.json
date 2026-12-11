@@ -1,0 +1,23 @@
+{
+  "server_commit": "a26809ea85b19c291fea8caf9afa62a15c06a1a1",
+  "source_run": "https://github.com/cybermonklabs/legion/actions/runs/48377904523",
+  "source_artifact": "envoy-image-oci-amd64",
+  "request_sha256": "3f2476635e9030e6bd51b409891314e1abb2c23d8c6facef0b27f873a315d382",
+  "transport": "existing CIResultsStack agent-secrets result-grant and real broker proxy",
+  "fixture_run_event": "push",
+  "fixture_run_note": "The existing fixture grant tests unknown-route handling only; it is not an admitted target-report producer or a P1 target-result proof.",
+  "method": "POST",
+  "url": "https://dispatch.ci-results.test/api/v1/projects/ACME/ci-targets",
+  "status": 404,
+  "headers": {
+    "cipher-proxy-forwarded": "true",
+    "content-length": "121",
+    "content-type": "application/json",
+    "date": "Wed, 09 Dec 2026 23:46:47 GMT",
+    "deprecation": "@1795824000",
+    "link": "</api/v2>; rel=\"successor-version\"",
+    "x-broker-answer-id": "b8184463f439e50d0741f4d936aaa6ab",
+    "x-content-type-options": "nosniff"
+  },
+  "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for POST /api/v1/projects/ACME/ci-targets\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+}

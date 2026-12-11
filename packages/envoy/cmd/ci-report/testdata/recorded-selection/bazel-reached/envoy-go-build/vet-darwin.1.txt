@@ -1,0 +1,1 @@
+//packages/envoy:go_vet_darwin

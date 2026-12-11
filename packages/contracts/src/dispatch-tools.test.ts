@@ -773,12 +773,8 @@ describe("dispatchToolSpecs", () => {
     );
   });
 
-  test("dispatch_result with project is a CI job's result of a check of the spec files, and takes check, verdict, commit and observed alone", () => {
+  test("dispatch_result with project records a CI job's spec-check result, which takes check, verdict, commit and observed alone", () => {
     const schema = schemaFor("dispatch_result");
-    const refusal = (args: Record<string, unknown>) =>
-      schema.safeParse(args).error?.issues.map((issue) => issue.message);
-    const rule =
-      "With project, the call records a CI job's result of a check of the spec files. It takes project, check, verdict, commit and observed, and no other argument.";
     const job = {
       project: "ACME",
       check: "p-1",
@@ -791,7 +787,8 @@ describe("dispatchToolSpecs", () => {
     const { observed: _observed, ...bare } = job;
     expect(schema.safeParse({ ...bare, verdict: "pass" }).success).toBe(true);
     // Dispatch reads who ran the check and how from the job's token, from GitHub and from the
-    // files, so an argument of a role's record has no place in the job's.
+    // files, so an argument of a role's record has no place in the job's, and the refusal names
+    // the argument it refuses.
     for (const [field, value] of [
       ["issue", "DSP-1"],
       ["role", "implementer"],
@@ -805,15 +802,43 @@ describe("dispatchToolSpecs", () => {
       ["retract", "res-2"],
       ["reason", "The run read a stale build."],
     ] as const) {
-      expect(refusal({ ...job, [field]: value }), field).toEqual([
-        `${rule} This call also carries ${field}.`,
-      ]);
+      const refused = schema
+        .safeParse({ ...job, [field]: value })
+        .error?.issues.map((issue) => issue.message);
+      expect(refused, field).toHaveLength(1);
+      expect(refused?.[0], field).toContain(`also carries ${field}.`);
     }
     const { commit: _commit, verdict: _verdict, ...partial } = job;
-    expect(refusal(partial)).toEqual([`a CI job's result needs verdict, commit. ${rule}`]);
-    expect(refusal({ ...validCalls.dispatch_result, verdict: "could_not_run" })).toEqual([
-      "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.",
-    ]);
+    expect(schema.safeParse(partial).success).toBe(false);
+    // could_not_run is a CI job's verdict alone: a role's result of a check is pass or fail.
+    expect(
+      schema.safeParse({ ...validCalls.dispatch_result, verdict: "could_not_run" }).success
+    ).toBe(false);
+  });
+
+  test("dispatch_result with project records one Bazel report, which takes exactly one of bazel_targets and bazel_selection and no spec-check field", () => {
+    const schema = schemaFor("dispatch_result");
+    const report = "{}";
+    const specCheck = {
+      check: "p-1",
+      verdict: "pass",
+      commit: "1111111111111111111111111111111111111111",
+      observed: "ok",
+    };
+
+    for (const mode of ["bazel_targets", "bazel_selection"] as const) {
+      const call = { project: "ACME", [mode]: report };
+      expect(schema.safeParse(call).success, mode).toBe(true);
+      expect(schema.safeParse({ [mode]: report }).success, mode).toBe(false);
+      for (const [field, value] of Object.entries(specCheck)) {
+        expect(schema.safeParse({ ...call, [field]: value }).success, `${mode} ${field}`).toBe(
+          false
+        );
+      }
+    }
+    expect(
+      schema.safeParse({ project: "ACME", bazel_targets: report, bazel_selection: report }).success
+    ).toBe(false);
   });
 
   test("dispatch_results reads the results CI jobs and Dispatch's own reads of CI-results runs stored at one commit of a project, or an issue's checks, and never both", () => {

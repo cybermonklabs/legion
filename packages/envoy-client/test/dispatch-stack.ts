@@ -68,6 +68,8 @@ export interface DispatchStackOptions {
   readonly checkout?: string;
   /** An isolated build environment for a separately pinned candidate. */
   readonly buildEnv?: Readonly<Record<string, string>>;
+  /** An exact-source prebuilt server, for cross-build transport proofs without a local compile. */
+  readonly binary?: string;
   /** Aborts startup and stops waiting for its database or readiness when its caller stops. */
   readonly signal?: AbortSignal;
   /**
@@ -156,15 +158,17 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
   };
   try {
     const bin = path.join(work, "bin");
-    await buildGoBinaries({
-      bin,
-      packages: ["./cmd/dispatch"],
-      stack: "Dispatch",
-      binaries: "./cmd/dispatch",
-      module,
-      ...(options.buildEnv === undefined ? {} : { env: options.buildEnv }),
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
-    });
+    if (options.binary === undefined) {
+      await buildGoBinaries({
+        bin,
+        packages: ["./cmd/dispatch"],
+        stack: "Dispatch",
+        binaries: "./cmd/dispatch",
+        module,
+        ...(options.buildEnv === undefined ? {} : { env: options.buildEnv }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      });
+    }
     options.signal?.throwIfAborted();
     const token = fixtureSecret("dsp");
     const home = path.join(work, "home");
@@ -192,7 +196,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           settings[name] = value;
         }
         return {
-          command: [path.join(bin, "dispatch")],
+          command: [options.binary ?? path.join(bin, "dispatch")],
           cwd: module,
           env: settings,
           log,

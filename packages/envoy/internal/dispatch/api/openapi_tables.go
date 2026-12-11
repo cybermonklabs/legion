@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -124,6 +125,9 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(model.SearchArtifact{}): "SearchArtifactRef",
 	reflect.TypeOf(docs.RebuildReport{}):   "ArtifactRebuildReport",
 	reflect.TypeOf(pmdoc.Candidate{}):      "TargetCandidate",
+
+	// This HTTP component name avoids shadowing TypeScript's built-in Record utility.
+	reflect.TypeOf(citarget.Record{}): "CITargetRecord",
 
 	// The broker's wire shapes, which the relay rows answer; each is one of Dispatch's
 	// credential pages rather than a shape of the broker's own naming.

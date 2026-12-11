@@ -42,6 +42,10 @@ name: CI job test
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    secrets:
+      dispatch_results:
+        description: Configuration of the existing Dispatch results action.
+        required: false
     inputs:
       job:
         description: >-
@@ -370,11 +374,25 @@ jobs:
       # typecheck of each script directory that is no workspace. The Bun targets run on Bazel's
       # own Bun and install.
       - name: Run the reached tooling checks with Bazel
+        id: bazel
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
           job: tooling-checks
           changes: ${{ inputs.ci-ok-changes }}
+          unit: tooling-checks
+
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the tooling-checks unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
           unit: tooling-checks
 
       - name: Report ci-ok when this job decides a merge-group run

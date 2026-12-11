@@ -1,0 +1,2 @@
+//packages/daemon:go_vet_darwin
+//packages/daemon:go_vet_e2e

@@ -1,0 +1,1 @@
+//packages/envoy/internal/smoke:smoke_test

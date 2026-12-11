@@ -711,45 +711,8 @@ type issueCheckResults struct {
 	VerificationArtifactID string                    `json:"verification_artifact_id"`
 }
 
-// GET /api/v1/issues/{key}/results  (any authenticated caller)
-//
-// The checks of the issue's Verification document in document order, each with what its
-// results are compared with and whether a pass of it stands, and every result recorded
-// against it from any issue, newest first, each with where its commit stands and whether the
-// check's words moved since. Each check names the statements its block serves, as its `serves`
-// attribute writes them (docs.CheckBlockOf). An issue with no Verification document has no checks
-// and no error.
-//
-// A check CI proves carries `ci` too, read from GitHub at each open pull request head, or where
-// none is open at the final head of the merged one that merged last, and its results are the one
-// derived from the run its `ci_check` names at each head (deriveCIResults), each judged as a
-// recorded result is. A reader of one result of such a check finds the derived one by its id
-// (ci-run:<check run id>). Such a check that names the repository its CI runs in (`ci_repo`) is
-// read at the heads of the issue's pull requests in that repository alone, compared without case
-// (R3): its open ones there, or where none is open there the one that merged last there. Those
-// heads alone are its subjects, no check run of another repository is read for it, and where the
-// issue has no pull request there its `ci` is the case no_head and names that repository.
-//
-// ?at=<commit> replaces what every check is compared with by the one commit the reader names.
-// The only reads of GitHub it leaves are for a check CI proves: its check runs, and, where the
-// issue has no open pull request, the read of a merged one Dispatch holds no time of merge for
-// (fillMergeTimes), which orders the merged heads. The check runs are read at each head of the
-// check a read naming no commit selects, and at the named commit too in each repository where it
-// heads an open or a merged pull request of the issue (ciHeadsOf), of the check's repository alone
-// where it names one in `ci_repo`: the derived result of each is that head's, and stands at the
-// named commit only where that commit is the head. Where no pull request is open and Dispatch
-// cannot order the merged ones, ciHeadsOf returns before it joins the named commit's heads, so
-// Dispatch reads no check run at any head or at the named commit, and every check CI proves of
-// those rows answers unread for the case read_failed. The check's `ci` is the read at the first
-// head the named commit is, and its pass_stands, not its `ci`, is the verdict at that commit, read
-// from every head of the check the commit is (namedCommitStands). Where the commit is none of the
-// check's heads, `ci` holds no result there for the case not_derived_at, which names each head the
-// check is derived at and no other (ciAt), and where the check's rows hold no open or merged pull
-// request head at all, no result for the case no_head (deriveCIResults): either way Dispatch reads
-// no check run at that commit.
-//
-// At a cut the read reads the checks of the Verification document's version then, makes no read
-// of GitHub and writes nothing (results_as_of.go), and refuses ?at=.
+// listCheckResults serves GET /api/v1/issues/{key}/results; the route declaration in
+// route_api_v1_issues_{key}_results+get.go owns its contract.
 func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1036,7 +999,7 @@ func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID s
 // an ordinary check, whatever its ci_check says.
 func validCICheck(check displaymodel.CheckBlock, holdsRecordedResult bool) bool {
 	attributes := docs.CheckAttributesOfBlock(check)
-	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !holdsRecordedResult
+	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes).Rule == "" && !holdsRecordedResult
 }
 
 // refuseCheckProvedByCI refuses a result against a check CI proves (docs.CICheckRuleIn): 409
@@ -1050,6 +1013,11 @@ func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) 
 	rule, err := docs.CICheckRuleIn(ctx, q, check.ArtifactID, check.BlockID, check.Attributes)
 	if err != nil || rule != "" {
 		return err
+	}
+	if check.Attributes.CITarget != "" {
+		return errorf(apicode.CheckProvedByCI,
+			"check %s is proved by Bazel target %q: dispatch results reads its target reports, and no role records a result",
+			check.BlockID, check.Attributes.CITarget)
 	}
 	return errorf(apicode.CheckProvedByCI,
 		"check %s is proved by CI run %q: dispatch results reads its result from that run, and no role records one",

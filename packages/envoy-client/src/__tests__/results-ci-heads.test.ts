@@ -279,3 +279,97 @@ test("a read at a commit no head is at prints why it has no result there, not an
     })
   ).toBe(`- gone (before_merge): no result: ${notDerivedAt.detail} The unit tests pass.`);
 });
+
+const target = "//example:checks_test";
+const targetCase = "TestA/sub";
+const targetResultID = `ci-run:target:report:verification:gone:${repo}:${newer}`;
+const terminal = "cccccccccccccccccccccccccccccccccccccccc";
+const jobURL = `https://github.com/${repo}/actions/runs/1/job/9`;
+
+for (const row of [
+  { name: "executed", execution: ["executed"], source: `${target}; executed` },
+  {
+    name: "local reuse with case and configuration",
+    execution: ["reused-local"],
+    test: targetCase,
+    configuration: "race",
+    source: `${target} case "TestA/sub"; configuration race; reused-local`,
+  },
+  {
+    name: "remote reuse with an exact configuration set",
+    execution: ["reused-remote"],
+    test: targetCase,
+    configuration: "natslive race",
+    source: `${target} case "TestA/sub"; configuration natslive race; reused-remote`,
+  },
+  {
+    name: "mixed execution",
+    execution: ["executed", "reused-remote"],
+    source: `${target}; executed, reused-remote`,
+  },
+  {
+    name: "a base pass with a different terminal source",
+    execution: ["executed"],
+    base: older,
+    terminal,
+    source: `${target}; selection base ${older}; terminal source ${terminal}; executed`,
+  },
+]) {
+  test(`a target result prints ${row.name} and its reporting job at the exact head`, () => {
+    const rendered = render({
+      ci: {
+        ...passAtOlder,
+        case: "target_pass",
+        commit: newer,
+        target,
+        test: row.test,
+        execution: row.execution,
+        selection_base: row.base,
+        source_commit: row.terminal ?? newer,
+        job_name: run,
+        job_url: jobURL,
+        result: targetResultID,
+      },
+      ci_check: undefined,
+      ci_target: "@@//example:checks_test",
+      ci_test: row.test,
+      ci_config: row.configuration,
+      pass_stands: { answer: "yes", roles: ["ci"] },
+      results: [
+        { ...derivedPass, id: `${targetResultID}:older` },
+        {
+          ...derivedPass,
+          id: targetResultID,
+          commit_sha: newer,
+          commit_stands: { answer: "at_basis", basis: newerHead },
+          observed: "The target's own Bazel records establish the pass.",
+        },
+      ],
+    });
+    expect(block(rendered)[0]).toBe(
+      `- gone (before_merge): pass at ${newer} by ci (Bazel target ${row.source}; job ${run}; ${jobURL}), that commit is the head of pull request #8. The unit tests pass.`
+    );
+  });
+}
+
+test("an unproved target prints its selectors and reason instead of another head's pass", () => {
+  const detail = 'target //example:checks_test has no unique terminal pass of case "TestA/sub"';
+  const rendered = render({
+    ci: {
+      ...absentAtNewer,
+      case: "target_no_result",
+      target,
+      test: targetCase,
+      detail,
+      line: `- Check gone (before_merge): no_result at ${newer}, from Bazel target ${target}. ${detail}`,
+    },
+    ci_check: undefined,
+    ci_target: target,
+    ci_test: targetCase,
+    ci_config: "race",
+    results: [{ ...derivedPass, id: `${targetResultID}:older`, observed: "Older target pass." }],
+  });
+  expect(block(rendered)[0]).toBe(
+    `- gone (before_merge): no result: Bazel target ${target} case "TestA/sub"; configuration race; ${detail} The unit tests pass.`
+  );
+});

@@ -204,6 +204,34 @@ const CASES: readonly WriteRowCase[] = [
       }),
   },
   {
+    method: "recordCIReport",
+    route: "POST /api/v1/projects/{key}/ci-targets",
+    call: (client) =>
+      client.recordCIReport("ACME", "ci-targets", {
+        commit: "c8".repeat(20),
+        unit: "checks",
+        configuration: "",
+        invocation: "invocation-1",
+        records: [],
+        summaries: [],
+      }),
+  },
+  {
+    method: "recordCIReport",
+    route: "POST /api/v1/projects/{key}/ci-selections",
+    call: (client) =>
+      client.recordCIReport("ACME", "ci-selections", {
+        commit: "c8".repeat(20),
+        tested_tree: "c8".repeat(20),
+        base: "a1".repeat(20),
+        configuration: "",
+        universe: [],
+        reached: [],
+        not_selected: [],
+        producer: { job: "changes", check_run_id: 97, run_id: 73, run_attempt: 1 },
+      }),
+  },
+  {
     method: "editAsk",
     route: "PATCH /api/v1/asks/{id}",
     call: (client) => client.editAsk("ask-1", { question: "Which one?", actor }),

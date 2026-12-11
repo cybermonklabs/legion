@@ -4,10 +4,26 @@
     "case": {
       "type": "string"
     },
+    "check_run_id": {
+      "format": "int64",
+      "type": "integer"
+    },
     "commit": {
       "type": "string"
     },
     "detail": {
+      "type": "string"
+    },
+    "execution": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "job_name": {
+      "type": "string"
+    },
+    "job_url": {
       "type": "string"
     },
     "line": {
@@ -16,10 +32,30 @@
     "repo": {
       "type": "string"
     },
+    "reports": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "result": {
       "type": "string"
     },
     "run": {
+      "type": "string"
+    },
+    "run_attempt": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "run_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "selection_base": {
+      "type": "string"
+    },
+    "source_commit": {
       "type": "string"
     },
     "state": {
@@ -29,6 +65,12 @@
         "no_result",
         "unread"
       ],
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    },
+    "test": {
       "type": "string"
     }
   },

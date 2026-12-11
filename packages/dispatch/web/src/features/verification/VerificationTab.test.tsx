@@ -804,6 +804,106 @@ test("a check the server gives no ci reads as an ordinary check", async () => {
   expect(screen.queryByTestId("verification-check-ci-unproved")).toBeNull();
 });
 
+test("target checks show selectors, execution kinds and the immediate and terminal base evidence", async () => {
+  const target = "//example:checks_test";
+  const source = "c".repeat(40);
+  const rows = [
+    { execution: ["executed"], words: "executed" },
+    { execution: ["reused-local"], words: "reused-local" },
+    { execution: ["reused-remote"], words: "reused-remote" },
+    {
+      execution: ["executed", "reused-remote"],
+      words: `selection base ${otherCommit}; terminal source ${source}; executed, reused-remote`,
+      base: otherCommit,
+      source,
+    },
+  ];
+  const { getIssueResults, view } = renderTab(
+    verification,
+    rows.map((row, index) =>
+      check(`target-${index}`, [result({ id: `ci-run:target:${index}`, role: "ci" })], {
+        ci_target: "@@//example:checks_test",
+        ci_test: "TestA/sub",
+        ci_config: "natslive race",
+        ci: {
+          case: "target_pass",
+          commit,
+          detail: "The target passed from its Bazel records.",
+          execution: row.execution,
+          job_name: "unit-tests / test",
+          job_url: "https://github.com/acme/widgets/runs/9001",
+          line: "",
+          result: `ci-run:target:${index}`,
+          run: "unit-tests / test",
+          selection_base: row.base,
+          source_commit: row.source ?? commit,
+          state: "pass",
+          target,
+          test: "TestA/sub",
+        },
+        pass_stands: { answer: "yes", roles: ["ci"] },
+        run: "",
+      })
+    )
+  );
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  const cards = await screen.findAllByTestId("verification-check");
+  for (const [index, row] of rows.entries()) {
+    const card = within(cards[index] as HTMLElement);
+    expect(card.getByTestId("verification-check-ci").textContent).toBe(
+      `//example:checks_test case "TestA/sub"; configuration natslive race; ${row.words}; job unit-tests / test; https://github.com/acme/widgets/runs/9001`
+    );
+    expect(card.queryByTestId("verification-check-ci-unproved")).toBeNull();
+  }
+});
+
+test("an unproved target shows the current head's reason beside an older target pass", async () => {
+  const detail = "selected target has no report at the current head";
+  const { getIssueResults, view } = renderTab(verification, [
+    check(
+      "target",
+      [
+        result({
+          id: "ci-run:target:older",
+          commit_sha: otherCommit,
+          observed: "The older head's target passed.",
+          role: "ci",
+        }),
+      ],
+      {
+        ci_target: "//example:checks_test",
+        ci_test: "TestA/sub",
+        ci: {
+          case: "target_no_result",
+          commit,
+          detail,
+          line: "",
+          run: "unit-tests / test",
+          state: "no_result",
+          target: "//example:checks_test",
+          test: "TestA/sub",
+        },
+        pass_stands: { answer: "no" },
+        run: "",
+      }
+    ),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+  const card = within(await screen.findByTestId("verification-check"));
+  expect(card.getByTestId("verification-check-ci").textContent).toBe(
+    '//example:checks_test case "TestA/sub"'
+  );
+  expect(card.getByTestId("verification-check-ci-unproved").textContent).toBe(detail);
+  expect(card.getByTestId("verification-result-commit").textContent).toBe(otherCommit);
+});
+
 test("an issue with no Verification document shows the command that makes one", () => {
   const { getIssueResults, view } = renderTab(undefined, []);
   restore = () => {

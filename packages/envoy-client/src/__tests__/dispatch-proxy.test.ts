@@ -2506,6 +2506,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   retractResult: "result",
   // A CI job's record of its result of a check of the spec files (`dispatch result --project`).
   recordSpecCheckResult: "result",
+  recordCIReport: "result",
   recordDeploy: "deploy",
   writeHandoff: "handoff-write",
   // The reasoning nodes' writes, each sent by its own command.

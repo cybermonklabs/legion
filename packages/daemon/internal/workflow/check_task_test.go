@@ -238,7 +238,7 @@ func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
 // the close's wait does (unreadCause, which adds " since the merge" to no read), and an empty
 // answer, which the store refuses to hold (record.Postgres.PutCheckRead), reads as one that does
 // not decode. A decoded answer names no cause, whether it lists a check a look runs (an
-// after_merge or default_branch check that names no ci_check) or none.
+// after_merge or default_branch check that is not CI-owned) or none.
 func TestALookTellsAnUnusableReadOfItsChecksFromOneThatNamesNoCheck(t *testing.T) {
 	t.Parallel()
 	answer := func(checks ...dispatch.CheckBlock) json.RawMessage {
@@ -255,6 +255,7 @@ func TestALookTellsAnUnusableReadOfItsChecksFromOneThatNamesNoCheck(t *testing.T
 	branch := dispatch.CheckBlock{BlockID: "c-branch", ArtifactID: "verification", When: dispatch.CheckDefaultBranch}
 	before := dispatch.CheckBlock{BlockID: "c-before", ArtifactID: "verification", When: dispatch.CheckBeforeMerge}
 	ci := dispatch.CheckBlock{BlockID: "c-after-ci", ArtifactID: "verification", When: dispatch.CheckAfterMerge, CICheck: "deploy"}
+	target := dispatch.CheckBlock{BlockID: "c-target", ArtifactID: "verification", When: dispatch.CheckAfterMerge, CITarget: " //example:checks_test "}
 	for _, tc := range []struct {
 		name   string
 		read   *record.CheckRead
@@ -265,8 +266,8 @@ func TestALookTellsAnUnusableReadOfItsChecksFromOneThatNamesNoCheck(t *testing.T
 		{name: "a read that failed", read: read("502 BAD_GATEWAY", nil), unread: "the read failed: 502 BAD_GATEWAY"},
 		{name: "an answer that does not decode", read: read("", json.RawMessage(`{"results": {"checks": 7}}`)), unread: "the read's answer does not decode"},
 		{name: "an empty answer", read: read("", nil), unread: "the read's answer does not decode"},
-		{name: "an answer whose checks are each before_merge or CI's", read: read("", answer(before, ci))},
-		{name: "an answer with an after_merge and a default_branch check", read: read("", answer(before, after, ci, branch)),
+		{name: "an answer whose checks are each before_merge or CI's", read: read("", answer(before, ci, target))},
+		{name: "an answer with an after_merge and a default_branch check", read: read("", answer(before, after, ci, target, branch)),
 			checks: []dispatch.CheckBlock{after, branch}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -328,7 +329,7 @@ func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
 			}
 			line := lines[at]
 			for _, want := range []string{"The newest read of the Verification document is not usable", unread, "The daemon asked for a fresh read of the checks.",
-				"`dispatch results --issue LEGION-208`", "after_merge or default_branch check", "names no ci_check",
+				"`dispatch results --issue LEGION-208`", "after_merge or default_branch check",
 				"Record a production or graph check's result at the commit of the build the live system runs, which holds merge commit merge-43.",
 				"Record any other check's result at a commit of the merge's branch that holds merge commit merge-43."} {
 				if !strings.Contains(line, want) {

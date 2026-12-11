@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "attempt": {
+      "type": "integer"
+    },
+    "configuration": {
+      "$ref": "#/components/schemas/ConfigurationID"
+    },
+    "label": {
+      "type": "string"
+    },
+    "run": {
+      "type": "integer"
+    },
+    "shard": {
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

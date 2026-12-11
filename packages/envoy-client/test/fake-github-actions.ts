@@ -16,6 +16,10 @@ import { z } from "zod";
 //   - GET /repos/{owner}/{repo}, the repository's default branch;
 //   - GET /repos/{owner}/{repo}/compare/{base}...{head}, with the requested comparison order;
 //   - GET /repos/{owner}/{repo}/check-runs/{id}, the one check run Dispatch reads by its id;
+//   - GET /repos/{owner}/{repo}/actions/jobs/{id}, the job of a check run Dispatch reads by the
+//     check run's id (githubapp.Client.ActionsJobOfCheckRun): the run, attempt, name and commit
+//     of the run that check run was added for, and a check_run_url naming that check run, which
+//     is GitHub's own answer for every job whose id is its check run's;
 //   - GET /repos/{owner}/{repo}/git/trees/{sha}:{dir} and GET .../git/blobs/{sha}, the reads of
 //     githubapp.Client.Dir and DirFiles;
 //   - GET /repos/{owner}/{repo}/contents/{path}?ref={sha}, the read of githubapp.Client.File, by
@@ -58,8 +62,49 @@ export interface ActionsRun {
   readonly checkRunId: number;
   /** The check run's name: the job's name, then its matrix values in parentheses. */
   readonly checkRunName: string;
+  /** Omitted context members use the push-run defaults. */
+  readonly eventName?: string;
+  readonly workflowSha?: string;
+  readonly jobWorkflowSha?: string;
+  readonly headSha?: string;
+  readonly baseRef?: string;
+  readonly headRef?: string;
+  readonly conclusion?: string;
   /** Whether each token of the run is signed by a key the issuer's key set does not hold. */
   readonly forged?: boolean;
+}
+
+function checkRunRecord(run: ActionsRun, listed: boolean): Record<string, unknown> {
+  const record: Record<string, unknown> = {
+    id: run.checkRunId,
+    name: run.checkRunName,
+    head_sha: run.headSha ?? run.sha,
+    status: run.conclusion === undefined ? "in_progress" : "completed",
+    app: { slug: "github-actions" },
+  };
+  if (listed || run.conclusion !== undefined) {
+    record.conclusion = run.conclusion ?? null;
+    record.html_url = `https://github.com/${run.repository}/actions/runs/${run.runId}/job/${run.checkRunId}`;
+  }
+  if (listed) {
+    record.completed_at = run.conclusion === undefined ? null : "2026-12-01T00:00:00Z";
+    record.output = { title: null, summary: null };
+  }
+  return record;
+}
+
+/** The job GitHub answers for run's check run, read by that check run's id. */
+function jobRecord(run: ActionsRun, base: string): Record<string, unknown> {
+  return {
+    id: run.checkRunId,
+    run_id: run.runId,
+    run_attempt: run.runAttempt,
+    name: run.checkRunName,
+    head_sha: run.headSha ?? run.sha,
+    status: run.conclusion === undefined ? "in_progress" : "completed",
+    conclusion: run.conclusion ?? null,
+    check_run_url: `${base}/repos/${run.repository}/check-runs/${run.checkRunId}`,
+  };
 }
 
 /** The two variables a runner sets in a job granted `id-token: write`. */
@@ -89,6 +134,10 @@ export interface FakeGitHubActions {
   setDefaultBranch(repository: string, branch: string): void;
   /** GitHub's comparison status, with base and head in the request's order. */
   setCompare(repository: string, base: string, head: string, status: string): void;
+  /** The immutable parents of a fixture commit, first parent first. */
+  setParents(repository: string, sha: string, parents: readonly string[]): void;
+  /** The API answer for one fixture pull request. */
+  setPull(repository: string, number: number, pull: Readonly<Record<string, unknown>>): void;
   /** Holds every metadata read answered in API-only mode. Credentials are never recorded. */
   readonly reads: MetadataRead[];
   stop(): Promise<void>;
@@ -107,6 +156,10 @@ export interface FakeGitHubActionsOptions {
   readonly metadata?: GitHubMetadataSource;
   /** The only permitted controlled metadata change. All other fields remain genuine. */
   readonly checkRunHead?: { readonly id: string; readonly sha: string };
+  /** Fixture-only bearer for the runner's direct check-run read, not metadata-mode reads. */
+  readonly runnerApiToken?: string;
+  /** Fixture-only: answer a commit's check-run and pull-request listings from added runs. */
+  readonly commitListings?: boolean;
 }
 
 export interface MetadataAnswer {
@@ -321,6 +374,8 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
   const contents = new Map<string, string>();
   const defaultBranches = new Map<string, string>();
   const comparisons = new Map<string, string>();
+  const parents = new Map<string, readonly string[]>();
+  const pulls = new Map<string, Readonly<Record<string, unknown>>>();
   const reads: MetadataRead[] = [];
   const fixtureAnswer = (request: Request, url: URL, answer: unknown, status = 200): Response => {
     if (options.metadata !== undefined) {
@@ -391,6 +446,7 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
           repository: run.repository,
           repository_owner: owner,
           workflow_ref: workflowRef,
+          ...(run.workflowSha === undefined ? {} : { workflow_sha: run.workflowSha }),
           // A job written directly in its workflow gets job_workflow_ref equal to workflow_ref
           // (measured on real runs on 2026-11-16); a job of a reusable workflow gets that file at
           // the ref it was called at (run.jobWorkflowRef), as a result entry's run is. The broker
@@ -398,11 +454,13 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
           job_workflow_ref: run.jobWorkflowRef ?? workflowRef,
           // The commit of that file the job ran, which the broker requires of a result entry's
           // run: here the run's own commit, the one commit setFile serves the file at.
-          job_workflow_sha: run.sha,
+          job_workflow_sha: run.jobWorkflowSha ?? run.sha,
           ref: run.ref,
           ref_type: "branch",
           sha: run.sha,
-          event_name: "push",
+          event_name: run.eventName ?? "push",
+          ...(run.baseRef === undefined ? {} : { base_ref: run.baseRef }),
+          ...(run.headRef === undefined ? {} : { head_ref: run.headRef }),
           run_id: String(run.runId),
           run_attempt: String(run.runAttempt),
           runner_environment: "github-hosted",
@@ -444,7 +502,15 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
         const rest = repositoryRead[3] ?? "";
         const id = installations.get(repository);
         if (id === undefined) return notFound(repository);
-        if (request.headers.get("Authorization") !== `Bearer ${installationTokens.get(id)}`) {
+        const runnerRead =
+          keys !== undefined &&
+          options.runnerApiToken !== undefined &&
+          request.headers.get("Authorization") === `Bearer ${options.runnerApiToken}` &&
+          /^check-runs\/\d+$/.test(rest);
+        if (
+          !runnerRead &&
+          request.headers.get("Authorization") !== `Bearer ${installationTokens.get(id)}`
+        ) {
           return Response.json({ message: "Requires authentication" }, { status: 401 });
         }
         if (options.metadata !== undefined) {
@@ -503,18 +569,44 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
             ? notFound("comparison")
             : fixtureAnswer(request, url, { status });
         }
+        const commit = rest.match(/^(?:git\/)?commits\/([0-9a-f]{40})$/);
+        if (commit !== null) {
+          const held = parents.get(`${repository}@${commit[1]}`);
+          return held === undefined
+            ? notFound("commit parents")
+            : Response.json({ sha: commit[1], parents: held.map((sha) => ({ sha })) });
+        }
+        const pull = rest.match(/^pulls\/(\d+)$/);
+        if (pull !== null) {
+          const answer = pulls.get(`${repository}#${pull[1]}`);
+          return answer === undefined ? notFound("pull request") : Response.json(answer);
+        }
+        // Listings are opt-in; without them this fake answers GitHub's 404.
+        const commitPulls = rest.match(/^commits\/([0-9a-f]{40})\/pulls$/);
+        if (options.commitListings === true && commitPulls !== null) return Response.json([]);
+        const commitChecks = rest.match(/^commits\/([0-9a-f]{40})\/check-runs$/);
+        if (options.commitListings === true && commitChecks !== null) {
+          const found = [...checkRuns.values()].filter(
+            (run) => run.repository === repository && (run.headSha ?? run.sha) === commitChecks[1]
+          );
+          return Response.json({
+            total_count: found.length,
+            check_runs: found.map((run) => checkRunRecord(run, true)),
+          });
+        }
 
         const checkRun = rest.match(/^check-runs\/(\d+)$/);
         if (checkRun !== null) {
           const run = checkRuns.get(`${repository}#${checkRun[1]}`);
           if (run === undefined) return notFound(`check run ${checkRun[1]}`);
-          return Response.json({
-            id: run.checkRunId,
-            name: run.checkRunName,
-            head_sha: run.sha,
-            status: "in_progress",
-            app: { slug: "github-actions" },
-          });
+          return Response.json(checkRunRecord(run, false));
+        }
+
+        const job = rest.match(/^actions\/jobs\/(\d+)$/);
+        if (job !== null) {
+          const run = checkRuns.get(`${repository}#${job[1]}`);
+          if (run === undefined) return notFound(`job ${job[1]}`);
+          return Response.json(jobRecord(run, base));
         }
 
         // `git/trees/{sha}:{dir}`, the ":" kept and the "/" of the directory percent-encoded, as
@@ -598,6 +690,14 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
     setCompare(repository, base, head, status): void {
       fixtureOnly("set a fixture compare");
       comparisons.set(`${repository}@${base}...${head}`, status);
+    },
+    setParents(repository, sha, values): void {
+      fixtureOnly("set fixture parents");
+      parents.set(`${repository}@${sha}`, [...values]);
+    },
+    setPull(repository, number, pull): void {
+      fixtureOnly("set a fixture pull request");
+      pulls.set(`${repository}#${number}`, pull);
     },
     async stop(): Promise<void> {
       await server.stop(true);

@@ -85,6 +85,10 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
   selector failure (a failed plan step, a failed setup or query step in the query mode, an
   unreadable unit, or ci-ok's classes that cannot be read), `answer` fails open on selection
   (every job true, every unit whole) and sets `selector_failed=true`, which `ci-ok` fails.
+- `report-selection`: captures the complete tested-graph universe, reached targets and explicit
+  complement for each declared configuration set, with the compared base and the `changes` job's
+  own check run, run and attempt. It uploads the directory as `bazel-selection` and sends no
+  report: [the selection report relay](#the-selection-report-relay) sends that snapshot.
 
 A sub-job whose unit may be absent while its caller runs tests the unit's presence in
 `bazel_units`, in its own `if:` or in its Bazel steps' (a workflow's only unit needs no such test:
@@ -909,8 +913,10 @@ and find-pr-payload.sh read, and neither of the two above, since it posts nothin
 priority-conflicts (its read of the priority pull requests beside the ci-ok-report step's two),
 ci-images (the ghcr.io push its copy makes), worker-image (the image
 push and its attestation's scopes) and the Go test jobs (`id-token: write` beside the three
-scopes, for the results step's token: the next section). docs-pages.yaml publishes the site to
-GitHub Pages.
+scopes, for the results step's token: the next section). The calling jobs that need exactly this
+block's three scopes (lint, test, tool-fallback, tool-fallback-arm, formal-models, envoy-e2e-local
+and proof-sdk-offline) name it by its anchor, `router_permissions`, so a scope added here reaches
+them too. docs-pages.yaml publishes the site to GitHub Pages.
 
 ## Why each Go test job ends by reporting the results of its spec checks
 
@@ -934,12 +940,14 @@ Neither has step-models-chain, whose test runs with `-test.v` (its target's args
 
 It is `continue-on-error: true`: a write Dispatch refuses or a secret that is not set shows as a
 red step on the run, and never fails the job or blocks a merge, since the job's verdict is its
-tests'. The Tailscale join is best effort: if it fails, the action prints a notice and still
-reports to the configured URL. The calling jobs of ci.yaml grant `id-token: write`
+tests'.
+The Tailscale join is best effort: if it fails, the action prints a notice and still
+reports to the configured URL.
+The calling jobs of ci.yaml grant `id-token: write`
 for the token and pass the secret DISPATCH_RESULTS, the action's config, never `secrets:
-inherit`. Their scopes and the secret are one YAML anchor each, `go_test_permissions` and
-`dispatch_results_secret` on daemon-go, the first of them, which the others name as aliases: 17
-blocks written out would take ci.yaml over check-workflow-files.sh's 64,000 bytes.
+inherit`.
+`go_test_permissions` on `typecheck` holds the four reporting scopes, and
+`dispatch_results_secret` on `ci-images` holds the secret mapping; callers reuse their aliases.
 
 A pull request review's run of large-pr-lanes.yaml, which runs a large pull request's slow jobs
 of ci.yaml at its approval, reports too. Its job approval passes ci.yaml DISPATCH_RESULTS by
@@ -969,6 +977,57 @@ either pull request event (`.pull_request.base.ref`), since GitHub sets GITHUB_B
 pull_request and pull_request_target alone, with a notice that names both, since its run tests
 its head merged into code the default branch does not hold and Dispatch takes none of its
 results.
+
+## Why each Bazel test leg reports its targets in a step of its own
+
+Each step that runs a Bazel test leg, `.github/actions/bazel-test` or `.github/scripts/bazel-test-direct.sh`, has an `id`, and its job reports that leg's target observations in a step of its own, after the leg and after the job's evidence uploads, and before its spec-check results step and its ci-ok report.
+The report spends no time of the test step's `timeout-minutes`, which was measured for the tests alone, and a slow report delays no upload that a later job reads.
+The leg hands the report its `invoked`, set once Bazel starts, and `results`, its captured invocation directory; the report's `if:` is `!cancelled()` and that `invoked`, so a leg whose tests failed still reports its actual Bazel results, and a leg that never started Bazel, a skipped one among them, reports nothing.
+A build step and a `list-only` step run no test and have no report.
+`continue-on-error: true` keeps a failed write from failing the job.
+The report runs `.github/actions/dispatch-results` with `bazel-results`, the one action that reports to Dispatch, and its README says how a job calls it.
+`TestEveryBazelTestInvocationReportsTargets` in `packages/envoy/cmd/ci-report` holds each test step to exactly one report that reads its results with its unit.
+
+The report step's `timeout-minutes` bounds the whole step: the Go install, the reporter's build, Bun's install, the tailnet join and the writes, which a deadline inside the reporter cannot stop.
+The step sets `STEP_TIMEOUT_MINUTES` to the same number, which `.github/scripts/check-workflow-files.sh` holds equal, and the action ends `ci-report` 15 seconds before that bound, counted from its first step (`--deadline`), so a slow send ends with the reporter's line naming its deadline rather than the runner's cut.
+Its 5 minutes are a preparation bound, not a measurement: the limit of the selection-report job's report step, which runs the same action path, until hosted runs of the reporting path measure it.
+Those runs can happen only once this repository's reporting reaches `main`; the final bound is the measured maximum plus 15 per cent, rounded up to a whole minute, at least two minutes (the rule of .github/ci-notes/dispatch-browser.md#the-suite-its-two-lanes-and-the-budget-rule-every-job-follows).
+No job's `timeout-minutes` rises for it, and each job's head comment and step-budget sum leave the report out until those figures replace the preparation bound; where a measured bound would carry a job's sum past its ceiling, a step of that job is made faster by at least the difference.
+
+## The selection report relay
+
+The `changes` job references no secret and has no OIDC permission.
+It captures `selection.json` after a successful selective query, before lane gates hold back any job, and uploads `$RUNNER_TEMP/bazel-select` as `bazel-selection`.
+Each snapshot names its producer: `job`, `check_run_id`, `run_id` and `run_attempt`.
+The capture step passes the job's own `${{ job.check_run_id }}` as `CHECK_RUN_ID`; the runner supplies the other three values.
+`selection_uploaded` is the uploaded artifact's ID, or empty when there was no upload.
+No snapshot is a claim of nonselection on a whole-run or failed query.
+
+The `selection-report` job needs `changes`, and runs only after that job succeeds and uploads a snapshot.
+It skips a re-run attempt of a merge group, as every non-required ci.yaml job does.
+It downloads only the artifact whose ID `changes` hands on as `selection_uploaded`, never an artifact chosen by name.
+It passes the downloaded `selection.json` unchanged to `.github/actions/dispatch-results`, with `secrets.DISPATCH_RESULTS` as `config`, and makes no selection of its own.
+On a pull request or a scheduled run, a re-run of only the failed jobs does not run again a `changes` that passed, so the relay it re-runs reads that earlier attempt's `selection_uploaded` and downloads that attempt's snapshot.
+Dispatch refuses that report on its attempt check, with `403 CHECK_RUN_NOT_THE_RUNS`, since the snapshot's producer ran in an earlier attempt than the relay, and stores nothing.
+A re-run of all jobs there runs `changes` again, and its relay sends that attempt's snapshot.
+The report step is best effort (`continue-on-error: true`) and has a five-minute limit, which its `STEP_TIMEOUT_MINUTES` repeats.
+The reporter uses [the same deadline rule as a leg report](#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own).
+`TestEveryBazelTestInvocationReportsTargets` holds this step to that `STEP_TIMEOUT_MINUTES` as it holds each leg's report step.
+The job's nine-minute limit covers checkout (three), download (one) and reporting (five).
+It is outside ci-ok's accounting, because a report decides no merge.
+For selection reports, only this job gets `id-token: write`; `checks: read` reads its check run and `contents: read` checks out the repository.
+The checkout fetches one commit and persists no credentials.
+The action builds `ci-report` through `go.work` and installs Bun's workspace, so it needs the whole working tree, not only `.github`.
+The checkout step aliases the byte-identical step first declared in `changes` as `tree_checkout`.
+The byte-identical `.github` cone checkouts share `github_cone_checkout`, first declared in `priority-conflicts`.
+These aliases and the two post-checkout bodies moved to `changes-base.sh` and `changelog-fragments.sh` keep ci.yaml under 64,000 bytes without moving its pre-checkout scope step.
+
+The separation prevents a multiline secret from suppressing the router's JSON outputs.
+GitHub masks each line of a referenced secret, including a line containing only `{` or `}`.
+GitHub then skips any job output that may hold a masked value, so `bazel_units` can be skipped, and with it every job that output routes.
+The relay reads no router output containing JSON and publishes no job output of its own.
+
+What Dispatch verifies of a selection report, and what it stores of one, is the description of `POST /api/v1/projects/{key}/ci-selections` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/), declared in `packages/envoy/internal/dispatch/api/route_api_v1_projects_{key}_ci-selections+post.go`.
 
 ## ci-ok's classes are read off each job's if
 
@@ -1030,6 +1089,7 @@ shard legs run them after the pull-request rows, and a merge job of that call re
 failure ci-ok does not read, since the merge queue's full lane gates every row of them already and
 a required check is the repository owner's to change
 (.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs says the rest).
+`selection-report` sends observations only and never decides a merge (#the-selection-report-relay).
 `changelog-fragments` gives pull request authors warnings and never gates a merge.
 It checks out the pull request's merge commit and checks only fragments added relative to its first parent.
 It needs `changes`, and runs where `changes` says the run selects as a pull request (#a-dispatch-that-selects-as-a-pull-request), and on a draft, where `changes` is skipped.
@@ -1370,9 +1430,9 @@ The [lane-label section](#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
 
 ## The changes job's timeout
 
-The changes job's `timeout-minutes` of 40 is above its steps' timeouts, 32 minutes:
-the query's 10 (bazel-diff's bound), 3 each for the cache restore, checkout, base and answer,
-2 for Bazel setup, and 1 for each other step.
+The changes job's `timeout-minutes` of 36 covers its steps' timeouts, 36 minutes:
+the query's 10 (bazel-diff's bound), 3 each for the cache restore, checkout, base, answer and
+selection capture, 2 for Bazel setup, and 1 for each other step.
 
 ## The changes job says what decided each slow suite
 
@@ -2639,8 +2699,10 @@ docs-site.yaml's own job carries the limit.
 A calling job that declares no `permissions:` hands the called workflow the default
 GITHUB_TOKEN permissions, not this file's block (GitHub's reusable-workflow reference,
 "Supported keywords for jobs that call a reusable workflow"), so the scopes docs-site.yaml
-needs are declared here. `contents: read` is its checkout's; `actions: read` and
+needs are declared here.
+`contents: read` is its checkout's; `actions: read` and
 `checks: write` are its last step's, the ci-ok report this call turns on.
+The fourth scope, `id-token: write`, supplies the target reporter's GitHub Actions token.
 
 ## Why the session message-wait suite carries a database of its own
 
@@ -2739,10 +2801,11 @@ Each job of dispatch-browser.yaml carries its own limit.
 
 The same rule as the docs job's: a caller that declares no `permissions:` hands the
 called workflow the default GITHUB_TOKEN permissions rather than this file's block, so
-dispatch-browser and dispatch-browser-pr each declare the same three.
+dispatch-browser and dispatch-browser-pr each declare the same four scopes.
 `contents: read` is every job of dispatch-browser.yaml's checkout; `actions: read` is the
 merge job's `gh api .../actions/runs/<id>/jobs` read of this run's jobs, and `checks: write`
 that job's last step, the ci-ok report.
+`id-token: write` supplies each target reporter's GitHub Actions token.
 
 ## What the lane input reads
 
@@ -2825,9 +2888,11 @@ over the 18 legs named above, with 3 more for the reference rows' step, the 92 s
 The full lane's documented sum is 56 minutes 9 seconds, 9 seconds above that ceiling; the pull-request lane's sum is 39 minutes 26 seconds.
 `merge-references` carries `timeout-minutes: 5`.
 
-Permissions. dispatch-browser-pr's own block holds them: `contents: read` is every job's checkout,
+Permissions.
+dispatch-browser-pr's own block holds them: `contents: read` is every job's checkout,
 `actions: read` the merge jobs' read of this run's jobs, and `checks: write` the lane's ci-ok report,
 which `merge-references` does not post.
+`id-token: write` supplies the target reporters' tokens.
 
 ## envoy-go-build: envoy's Go build, vet, format, generated-code and migration checks
 
@@ -3825,7 +3890,8 @@ whatever their `if:`
 (.github/ci-notes/release.md#why-the-worker-image-call-declares-every-scope-worker-imageyaml-names
 says the same): its workflow-level block
 (the build's packages: write, and the actions: read and checks: write of its ci-ok-report
-step) and its `attest` job's id-token and attestations: write. A merge-group run skips `attest`,
+step), the build job's id-token: write for target reports, and `attest`'s id-token and attestations: write.
+A merge-group run skips `attest`,
 whose `if:` requires `github.event_name != 'merge_group'`
 (.github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing), and,
 passing no `attest_digest`, leaves it empty, so the build job runs.
@@ -4192,10 +4258,10 @@ queue's refs needs no token at all.
 
 ## The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh and
 
-The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh, ci-ok-classes.jq,
-ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are read off), and
-the gh-read.sh and runner-shutdown.sh they source, so the .github cone is the whole checkout
-it needs.
+The job reads nothing of the tree but ci-ok-refuse.sh, ci-ok.sh, ci-ok.jq, ci-ok-classes.sh,
+ci-ok-classes.jq, ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are
+read off), and the gh-read.sh and runner-shutdown.sh they source, so the .github cone is the whole
+checkout it needs.
 
 ## Why a draft pull request is refused in a step
 
@@ -4224,8 +4290,9 @@ The refusal is a step and not a term of this job's `if:` because a job an `if:` 
 back is skipped, and a skipped job's check run is a passing required check: the group
 would read a ci-ok nothing judged and merge on it. An `if:` can only take the job away,
 and what a dead group must get is a verdict, so the job runs and a step of it fails.
-It comes after the checkout because the reconciliation step, "Set every other ci-ok on this head to this job's conclusion", runs under `always()`
-and reads ci-ok-reconcile.sh out of the tree.
+It comes after the checkout because its text is ci-ok-refuse.sh's, as the draft refusal's is, and
+because the reconciliation step, "Set every other ci-ok on this head to this job's conclusion", runs
+under `always()` and reads ci-ok-reconcile.sh out of the tree.
 
 ## NEEDS is `toJSON(needs)`: `changes`' result and outputs with every other job's result
 

@@ -176,6 +176,31 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	return comparison.Status == "behind" || comparison.Status == "identical", nil
 }
 
+// ComparisonMergeBase reads the immutable merge base of two whole commits.
+// Page two keeps changed-file patches out of the response, as CommitOnBranch does.
+func (c *Client) ComparisonMergeBase(ctx context.Context, token, owner, repo, left, right string) (string, error) {
+	if !commitSHA.MatchString(left) || !commitSHA.MatchString(right) {
+		return "", fmt.Errorf("a merge-base comparison needs two whole commits")
+	}
+	path := RepoPath(owner, repo) + "/compare/" + left + "..." + right + "?per_page=1&page=2"
+	body, _, err := c.readRepositoryJSON(ctx, token, path, owner+"/"+repo)
+	if err != nil {
+		return "", err
+	}
+	var answer struct {
+		MergeBase struct {
+			SHA string `json:"sha"`
+		} `json:"merge_base_commit"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return "", fmt.Errorf("decode comparison merge base: %w", ShownErr(err))
+	}
+	if !commitSHA.MatchString(answer.MergeBase.SHA) {
+		return "", fmt.Errorf("GitHub's comparison names no whole merge-base commit")
+	}
+	return answer.MergeBase.SHA, nil
+}
+
 // compareNotAvailable reports whether body is GitHub's answer that it cannot build a comparison's
 // diff: a JSON object whose `errors` hold one with resource `Comparison` and code `not_available`.
 // GitHub sends it with a 422 and the message "Server Error: Sorry, this diff is taking too long to

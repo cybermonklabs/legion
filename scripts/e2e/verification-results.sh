@@ -6,9 +6,9 @@
 # (recordPullRequestHead, packages/envoy/internal/dispatch/delivery/pull_request_heads.go). It runs
 # the real envoy-dispatch binary against a PostgreSQL the caller names, a NATS server of the run's
 # own (internal/testnats/cmd/natsd), the e2e harness's fake Envoy listener
-# (packages/dispatch/e2e/fake-envoy.ts) and its fake GitHub (packages/dispatch/e2e/fake-github.ts,
-# which the server reads as DISPATCH_GITHUB_API_BASE), drives it over HTTP as one session and one
-# person seeded through dev sign-in, and publishes each pull-request event as the normalized
+# (packages/dispatch/e2e/fake-envoy.ts) and two loopback GitHub fakes: the ordinary
+# comparison/delivery fake and a proof-owned Actions issuer/API transport. It drives the server as
+# one session and one person seeded through dev sign-in, and publishes each pull-request event as the normalized
 # `pull_request` envelope on `notifications.github.<owner>.<repo>.pr.<number>`, which is the one
 # path Dispatch's delivery intake reads (verification-results.ts beside this script).
 #
@@ -49,20 +49,28 @@
 # `--dry-run`, exits 2 with its line, over at least 28 commands and 112 flags; and `values-kept`,
 # where a value that starts with `-`, a value written `--observed=<value>` and a `-` a file or
 # stdin gives are stored byte for byte, while `--observed '--- PASS ...'` still reads as a flag.
+# After the cases, `reset-and-remigrate` stops the server, adds a standalone sequence and a
+# materialized view, empties public with lib/loopback-dsn.sh's empty_public_schema, checks that no
+# relation an extension does not own is left and that the extensions are unchanged, and starts the
+# server again on that database, which must migrate it from nothing.
+# Target/configuration cases run the real dispatch-results shell action and CI reporter over
+# captured runner evidence and explicit semantic fixtures; they need no checkout history or network.
 # Each case prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>`; the first case
 # failing stops the run, since every later case records a result too, and any FAIL exits 1.
 #
 #   DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     [DISPATCH_BIN=<envoy-dispatch>] \
+#     [DISPATCH_BIN=<envoy-dispatch>] [CI_REPORT_BIN=<ci-report>] \
+#     [CI_TARGET_FIXTURES=<recorded-run-directory>] \
+#     [VERIFICATION_RESULTS_E2E_CASE_FILTER=<case-name-regex>] \
 #     [VERIFICATION_RESULTS_E2E_DISPATCH_CLI=<bin/dispatch.ts>] \
 #     bash scripts/e2e/verification-results.sh
 #
 # DATABASE_URL is required, and the run refuses to start without it: it names a loopback PostgreSQL
 # (127.0.0.1, localhost or ::1, as scripts/e2e/lib/loopback-dsn.py reads the DSN with libpq's own
 # parser) whose `public` schema this run empties before the server migrates it, keeping the
-# extensions that schema holds, and it leaves what the run wrote there for inspection. The driver
-# reads it too, for the one fixture no route of Dispatch can write: a stored pull request row of
-# the attribution rule before this build's. DISPATCH_BIN is optional and names a prebuilt
+# extensions that schema holds, and leaves the proof's data for inspection. The driver uses SQL
+# for legacy attribution, staged target attributes and persisted target/selection evidence.
+# DISPATCH_BIN is optional and names a prebuilt
 # envoy-dispatch: built from the base commit it is this change's negative control, and it fails at
 # the first result write, the route it does not serve; unset, the script builds ./cmd/dispatch from
 # this checkout.
@@ -76,6 +84,11 @@
 # line for its flag; naming the command of a worktree of the head whose rule refuses every value
 # that starts with `-`, `values-kept` fails at step 1, which exits 2 with the line for
 # --negative-control.
+# CI_REPORT_BIN optionally names the prebuilt reporter; otherwise the script builds it.
+# CI_TARGET_FIXTURES defaults to ci-report/testdata/recorded-run and includes captured event/merge
+# identity, runner evidence and graph inputs; configs.json is derived from captured unit flags.
+# A case filter runs its named cases plus the route probe and any named prerequisites; an empty
+# match fails. A filtered run is not the full proof. The proof guide lists the dependencies.
 #
 # The ports are VERIFICATION_RESULTS_E2E_DISPATCH_PORT (19061), VERIFICATION_RESULTS_E2E_ENVOY_PORT
 # (19063) and VERIFICATION_RESULTS_E2E_GITHUB_PORT (19065), each refused when something already
@@ -107,10 +120,11 @@ timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
-# DISPATCH_BIN is this script's input, read before the sweep below drops every DISPATCH_* variable.
-# VERIFICATION_RESULTS_E2E_DISPATCH_CLI, its other input, is read beside it; the sweep leaves it.
+# Read the binary and CLI inputs before the inherited-service environment is cleared.
 dispatch_bin=${DISPATCH_BIN:-}
 dispatch_cli=${VERIFICATION_RESULTS_E2E_DISPATCH_CLI:-}
+ci_report_bin=${CI_REPORT_BIN:-}
+target_fixtures=${CI_TARGET_FIXTURES:-$root/packages/envoy/cmd/ci-report/testdata/recorded-run}
 database_url=${DATABASE_URL:-}
 dispatch_port=${VERIFICATION_RESULTS_E2E_DISPATCH_PORT:-19061}
 envoy_port=${VERIFICATION_RESULTS_E2E_ENVOY_PORT:-19063}
@@ -133,6 +147,7 @@ nats_pid=''
 fake_envoy_pid=''
 fake_github_pid=''
 dispatch_pid=''
+actions_pid=''
 
 # cleanup stops what the run started and prints the run's last line through lib/run-verdict.sh,
 # which exits with rc: the script's own status for EXIT, 128 plus the signal's number for INT and
@@ -143,6 +158,7 @@ cleanup() {
   trap - EXIT INT TERM
   set +e
   stop_pid "$dispatch_pid"
+  stop_pid "$actions_pid"
   stop_pid "$fake_github_pid"
   stop_pid "$fake_envoy_pid"
   stop_pid "$nats_pid"
@@ -164,9 +180,10 @@ trap 'cleanup 143' TERM
 begin prerequisites
 [ -n "$database_url" ] ||
   fail "DATABASE_URL is required: it names a loopback PostgreSQL database this run resets (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable)"
-for tool in go bun curl psql openssl python3; do
+for tool in go bun curl psql openssl jq python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
+python3 -c 'import yaml' 2>/dev/null || fail "python3 cannot import PyYAML"
 case "$database_url" in
   postgres://* | postgresql://*) ;;
   *) fail "DATABASE_URL must be a postgres:// or postgresql:// URL" ;;
@@ -180,6 +197,13 @@ if [ -n "$dispatch_cli" ]; then
     fail "VERIFICATION_RESULTS_E2E_DISPATCH_CLI=$dispatch_cli is not a readable file"
   fi
   dispatch_cli=$(cd "$(dirname "$dispatch_cli")" && pwd)/$(basename "$dispatch_cli")
+fi
+[ -r "$target_fixtures/command.txt" ] && [ -r "$target_fixtures/envoy-client/test-results.jsonl" ] ||
+  fail "CI_TARGET_FIXTURES must name a readable captured run, not an absent source"
+target_fixtures=$(cd "$target_fixtures" && pwd)
+if [ -n "$ci_report_bin" ]; then
+  [ -x "$ci_report_bin" ] || fail "CI_REPORT_BIN is not executable"
+  ci_report_bin=$(cd "$(dirname "$ci_report_bin")" && pwd)/$(basename "$ci_report_bin")
 fi
 for port in "$dispatch_port" "$envoy_port" "$github_port"; do
   if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
@@ -206,6 +230,11 @@ else
 fi
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
+if [ -z "$ci_report_bin" ]; then
+  ci_report_bin=$work/bin/ci-report
+  go -C "$root/packages/envoy" build -o "$ci_report_bin" ./cmd/ci-report ||
+    fail "./cmd/ci-report did not build"
+fi
 pass
 
 begin reset-database
@@ -240,6 +269,16 @@ await_start fake_github "$fake_github_pid" 60 "the fake GitHub to answer /health
 github_url=http://127.0.0.1:$github_port
 note "fake GitHub on $github_url"
 pass
+begin actions-transport
+start_process actions env -i PATH="$PATH" TMPDIR="$work" HOME="$work" \
+  BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
+  bun "$root/scripts/e2e/lib/verification-results-actions.ts" "$work" "$github_url"
+await_start actions "$actions_pid" 30 "the proof issuer and CONNECT transport to bind" \
+  test -r "$work/actions-transport.json"
+github_url=$(jq -r .api "$work/actions-transport.json")
+issuer_proxy=$(jq -r .proxy "$work/actions-transport.json")
+issuer_ca=$(jq -r .ca "$work/actions-transport.json")
+pass
 
 begin dispatch
 # The server gets this environment and nothing else. Identity is the production cookie, minted at
@@ -257,35 +296,44 @@ begin dispatch
 agent_token=$(openssl rand -hex 24)
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
 dispatch_url=http://127.0.0.1:$dispatch_port
+# start_dispatch starts envoy-dispatch with this environment alone, appending to its one log. The
+# reset-and-remigrate step below starts it again with the same environment on the emptied database.
+# Only this process trusts the proof-owned CA and reaches the issuer through the CONNECT proxy.
 # Its settings are this shell's and reach the server through the environment
 # (start_with_settings), so the database password, the agent token and the throwaway App key are
 # in no process's arguments, which every user of the machine reads while it runs.
-start_with_settings dispatch \
-  PATH="$PATH" \
-  TMPDIR="$work" \
-  HOME=/nonexistent \
-  XDG_CACHE_HOME=/nonexistent \
-  XDG_CONFIG_HOME=/nonexistent \
-  XDG_DATA_HOME=/nonexistent \
-  DATABASE_URL="$database_url" \
-  DISPATCH_AGENT_TOKEN="$agent_token" \
-  DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
-  DISPATCH_APP_PEM_B64="$app_pem" \
-  DISPATCH_DEV_SIGNIN=1 \
-  DISPATCH_GITHUB_API_BASE="$github_url" \
-  DISPATCH_IDENTITY=cookie \
-  DISPATCH_INSECURE_COOKIE=1 \
-  DISPATCH_LISTEN_HOST=127.0.0.1 \
-  DISPATCH_PORT="$dispatch_port" \
-  DISPATCH_SERVER_URL="$dispatch_url" \
-  DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=2s \
-  DISPATCH_TEST_HOOKS=1 \
-  DISPATCH_TEST_RECONCILE_AT_START=1 \
-  DISPATCH_WEB_DIST="$work/web-dist" \
-  ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
-  ENVOY_URL="http://127.0.0.1:$envoy_port" \
-  NATS_URLS="$nats_url" \
-  -- "$dispatch_bin"
+start_dispatch() {
+  start_with_settings dispatch \
+    PATH="$PATH" \
+    TMPDIR="$work" \
+    HOME=/nonexistent \
+    XDG_CACHE_HOME=/nonexistent \
+    XDG_CONFIG_HOME=/nonexistent \
+    XDG_DATA_HOME=/nonexistent \
+    HTTPS_PROXY="$issuer_proxy" \
+    NO_PROXY=127.0.0.1,localhost,::1 \
+    SSL_CERT_FILE="$issuer_ca" \
+    DATABASE_URL="$database_url" \
+    DISPATCH_AGENT_TOKEN="$agent_token" \
+    DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
+    DISPATCH_APP_PEM_B64="$app_pem" \
+    DISPATCH_DEV_SIGNIN=1 \
+    DISPATCH_GITHUB_API_BASE="$github_url" \
+    DISPATCH_IDENTITY=cookie \
+    DISPATCH_INSECURE_COOKIE=1 \
+    DISPATCH_LISTEN_HOST=127.0.0.1 \
+    DISPATCH_PORT="$dispatch_port" \
+    DISPATCH_SERVER_URL="$dispatch_url" \
+    DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=2s \
+    DISPATCH_TEST_HOOKS=1 \
+    DISPATCH_TEST_RECONCILE_AT_START=1 \
+    DISPATCH_WEB_DIST="$work/web-dist" \
+    ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
+    ENVOY_URL="http://127.0.0.1:$envoy_port" \
+    NATS_URLS="$nats_url" \
+    -- "$dispatch_bin"
+}
+start_dispatch
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \
   curl -fsS --max-time 2 "$dispatch_url/healthz"
 note "envoy-dispatch on $dispatch_url, NATS on, delivery intake reading $nats_url, delivery reconcile every 2s"
@@ -296,12 +344,54 @@ status=0
 VERIFICATION_RESULTS_E2E_AGENT_TOKEN=$agent_token \
   VERIFICATION_RESULTS_E2E_DATABASE_URL=$database_url \
   VERIFICATION_RESULTS_E2E_DISPATCH_CLI=$dispatch_cli \
+  VERIFICATION_RESULTS_E2E_CI_REPORT=$ci_report_bin \
+  VERIFICATION_RESULTS_E2E_WORK=$work \
+  CI_TARGET_FIXTURES=$target_fixtures \
   bun "$root/scripts/e2e/verification-results.ts" "$dispatch_url" "$nats_url" "$github_url" ||
   status=$?
 kill -0 "$dispatch_pid" 2>/dev/null || fail "envoy-dispatch exited during the run; see $work/logs/dispatch.log"
 case "$status" in
   0) ;;
   1) fail "a case failed (above)" ;;
+  2) check=setup; fail "the driver's setup failed (above)" ;;
   *) fail "the driver stopped before its cases (status $status)" ;;
 esac
+
+begin reset-and-remigrate
+# The reset a later run of a proof makes on the same database: a migrated Dispatch schema holds
+# identity and serial columns, whose sequences go with their tables, and standalone sequences such
+# as merge_window_queue_requests, which a reset that skipped them left to collide (42P07) with the
+# next server's migration. The run's own role adds one more standalone sequence, quoted, and a
+# materialized view; the reset must remove every relation of public an extension does not own,
+# keep the extensions and their members, and leave a database the same build migrates again.
+stop_pid "$dispatch_pid"
+dispatch_pid=''
+psql_env database_url -X -q -v ON_ERROR_STOP=1 \
+  -c 'create sequence public."reset proof sequence"' \
+  -c 'create materialized view public."reset proof view" as select 1 as id' >/dev/null ||
+  fail "could not add the standalone sequence and the materialized view the reset must remove"
+extensions_sql="select coalesce(string_agg(extname || ' ' || extversion, ', ' order by extname), '') from pg_extension"
+members_sql="select coalesce(string_agg(member, ', ' order by member), '') from (select pg_describe_object(d.classid, d.objid, d.objsubid) || ' of ' || e.extname as member from pg_depend d join pg_extension e on e.oid = d.refobjid where d.deptype = 'e') as members"
+leftover_sql="select coalesce(string_agg(c.relname || ' (' || c.relkind::text || ')', ', ' order by c.relname), '') from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'f', 'v', 'm', 'S') and not exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')"
+extensions_before=$(psql_env database_url -X -tA -v ON_ERROR_STOP=1 -c "$extensions_sql") ||
+  fail "could not read the installed extensions before the reset"
+members_before=$(psql_env database_url -X -tA -v ON_ERROR_STOP=1 -c "$members_sql") ||
+  fail "could not read the extensions' member objects before the reset"
+empty_public_schema "$database_url" || fail "empty_public_schema could not empty the migrated database's public schema"
+leftover=$(psql_env database_url -X -tA -v ON_ERROR_STOP=1 -c "$leftover_sql") ||
+  fail "could not read the relations public holds after the reset"
+[ -z "$leftover" ] || fail "the reset left these relations of public that no extension owns: $leftover"
+extensions_after=$(psql_env database_url -X -tA -v ON_ERROR_STOP=1 -c "$extensions_sql") ||
+  fail "could not read the installed extensions after the reset"
+[ "$extensions_after" = "$extensions_before" ] ||
+  fail "the reset changed the installed extensions: before ($extensions_before), after ($extensions_after)"
+members_after=$(psql_env database_url -X -tA -v ON_ERROR_STOP=1 -c "$members_sql") ||
+  fail "could not read the extensions' member objects after the reset"
+[ "$members_after" = "$members_before" ] || fail "the reset changed the objects the installed extensions own"
+note "public is empty but for extension members; extensions kept: ${extensions_after:-none}"
+start_dispatch
+await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to migrate the emptied database and answer /healthz" \
+  curl -fsS --max-time 2 "$dispatch_url/healthz"
+note "envoy-dispatch migrated the emptied database again and answers on $dispatch_url"
+pass
 run_end

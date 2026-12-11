@@ -220,3 +220,52 @@ test("a check the server gives no ci draws no CI fact", () => {
     expect(Object.keys(factsByName(block))).toEqual(["when", "surface", "run", "negative_control"]);
   }
 });
+
+test("a target check names its exact selectors, mixed execution and base source", () => {
+  const facts = factsByName(
+    check({
+      ci: ciRead({
+        commit: RESULT_COMMIT,
+        target: "//example:checks_test",
+        test: "TestA/sub",
+        execution: ["executed", "reused-remote"],
+        selection_base: OTHER_HEAD,
+        source_commit: "e".repeat(40),
+        job_name: "unit-tests / test",
+        job_url: "https://github.com/acme/widgets/runs/9001",
+        result: "ci-run:target:9001",
+      }),
+      ci_target: "@@//example:checks_test",
+      ci_test: "TestA/sub",
+      ci_config: "natslive race",
+      results: [recorded({ id: "ci-run:target:9001", role: "ci" })],
+      run: "",
+    })
+  );
+  expect(facts.ci_target).toBe(
+    `//example:checks_test case "TestA/sub"; configuration natslive race; selection base ${OTHER_HEAD}; terminal source ${"e".repeat(40)}; executed, reused-remote; job unit-tests / test; https://github.com/acme/widgets/runs/9001`
+  );
+  expect(facts.ci_check).toBeUndefined();
+  expect(facts.ci_unproved).toBeUndefined();
+});
+
+test("an unproved target keeps its selectors and reason beside another head's result", () => {
+  const detail = "selected target has no report at the current head";
+  const facts = factsByName(
+    check({
+      ci: ciRead({
+        case: "target_no_result",
+        commit: RESULT_COMMIT,
+        state: "no_result",
+        detail,
+        target: "//example:checks_test",
+        test: "TestA/sub",
+      }),
+      ci_config: "race",
+      results: [recorded({ id: "ci-run:target:older", commit_sha: OTHER_HEAD, role: "ci" })],
+    })
+  );
+  expect(facts.ci_target).toBe('//example:checks_test case "TestA/sub"; configuration race');
+  expect(facts.ci_check).toBeUndefined();
+  expect(facts.ci_unproved).toBe(detail);
+});

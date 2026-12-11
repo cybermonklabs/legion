@@ -1,30 +1,49 @@
 // packages/envoy-client/src/dispatch-commands/spec-check-results.ts
 //
-// The project form of `dispatch result` and `dispatch results` (`--project`): a CI job's record of
-// its result of a check of the project's spec files (`specCheckResultCommand`), and the read of
-// the results CI jobs and Dispatch's own reads of CI-results runs stored for those checks
-// (`specCheckResultsCommand`). result-commands.ts runs both (`resultCommand`,
-// `resultsCommand`), and job-result.ts runs a job's record.
+// The project forms of `dispatch result` and `dispatch results`: CI jobs record spec-check
+// results or Bazel target/selection observations through specCheckResultCommand. The list form
+// reads stored spec-check results. result-commands.ts and job-result.ts route calls here.
 
 import type { SpecCheckResult, SpecCheckRunRead } from "@legion/contracts";
-import type { DispatchClient } from "../dispatch-http";
+import { DispatchCIReportNoRouteError, type DispatchClient } from "../dispatch-http";
 import { printable, printableJson } from "../runner-log";
 import { printsJson } from "./as-of";
 import { type DispatchToolResult, optionalBoolean, optionalString, stringArg } from "./context";
 import { observedAsKept } from "./observed-text";
 
 /**
- * `dispatch result --project`: a CI job's record of its result of one check of the spec files,
- * printed back as the stored result whole, as JSON: the in-toto statement of the run, which a
- * reader keeps, whose recorder is the run and no person. It sends what a result keeps of observed
- * (`observedAsKept`). The job runs it with its own identity and no session (`runDispatchCli`), and
- * a session's call reaches it through `resultCommand`.
+ * `dispatch result --project` records a spec-file check's result or a Bazel target/selection
+ * report. It prints the stored answer whole as JSON. Spec-check observed text uses observedAsKept.
+ * The job presents its own identity with no session; a session's call uses resultCommand.
  */
 export async function specCheckResultCommand(
   client: DispatchClient,
   args: Record<string, unknown>
 ): Promise<DispatchToolResult> {
   const project = stringArg(args, "project");
+  const targets = optionalString(args, "bazel_targets");
+  const selection = optionalString(args, "bazel_selection");
+  const report = targets ?? selection;
+  if (report !== undefined) {
+    const kind = targets === undefined ? "ci-selections" : "ci-targets";
+    try {
+      const stored = await client.recordCIReport(project, kind, JSON.parse(report));
+      return { text: JSON.stringify(stored), details: { project, result: stored.id } };
+    } catch (error) {
+      // Release 1 only: this is the router's refusal, never a resource 404,
+      // authentication refusal, proxy failure or a write whose answer was lost.
+      if (!(error instanceof DispatchCIReportNoRouteError)) throw error;
+      const skipped = {
+        skipped_missing_route: error.route,
+        status: error.status,
+        code: error.code,
+      };
+      return {
+        text: JSON.stringify(skipped),
+        details: { project, ...skipped },
+      };
+    }
+  }
   const observed = optionalString(args, "observed");
   const stored = await client.recordSpecCheckResult(project, {
     commit: stringArg(args, "commit"),

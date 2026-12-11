@@ -33,6 +33,10 @@ name: Docs site
 # each job whose own workflow changed); a merge group that changes it runs every job whole.
 on:
   workflow_call:
+    secrets:
+      dispatch_results:
+        description: Configuration of the existing Dispatch results action.
+        required: false
     inputs:
       upload-pages-artifact:
         description: >-
@@ -180,6 +184,7 @@ jobs:
           # read the go-docs entry restored above (only needed when the site unit runs).
           export-go-env: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == '' }}
       - name: Typecheck the docs site with Bazel
+        id: docs
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['docs'] != null
         uses: ./.github/actions/bazel-test
         with:
@@ -196,6 +201,7 @@ jobs:
       # failing on a package whose license cannot be determined. All of it in the checkout, where
       # the uploads below read it.
       - name: Build the docs site and its screenshots with Bazel
+        id: site
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null
         uses: ./.github/actions/bazel-test
         with:
@@ -207,8 +213,9 @@ jobs:
       # A caller other than ci.yaml (docs-pages.yaml, which deploys the site) lists no unit: it
       # runs both targets whole.
       - name: Typecheck and build the docs site with Bazel for the caller's deploy
+        id: direct-bazel
         if: inputs.ci-ok-changes == ''
-        run: bazel test --config=ci --test_env=HOME --test_env=DATABASE_URL //docs/site:typecheck //docs/site:build
+        run: .github/scripts/bazel-test-direct.sh docs docs deploy --config=ci --test_env=HOME --test_env=DATABASE_URL //docs/site:typecheck //docs/site:build
       # Every shot this run took, on every run and not on a failure alone, with the time
       # elements of each beside it. The pages' images are made rather than committed, so nothing
       # else in this repository can say whether two builds render them the same; and the
@@ -278,6 +285,40 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the docs unit's target observations
+        if: ${{ !cancelled() && steps.docs.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.docs.outputs.results }}
+          unit: docs
+      - name: Report the site unit's target observations
+        if: ${{ !cancelled() && steps.site.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.site.outputs.results }}
+          unit: site
+      - name: Report the direct documentation target observations
+        if: ${{ !cancelled() && steps.direct-bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.direct-bazel.outputs.results }}
+          unit: docs
       # ci.yaml's call only: on a merge-group run whose group this job's own result decides it
       # posts the failing ci-ok at once, and on every other run it posts nothing, the verdict
       # being `.github/workflows/ci.yaml#ci-ok` job's own check run (.github/actions/ci-ok-report says how).

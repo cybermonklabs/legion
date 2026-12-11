@@ -486,11 +486,18 @@ type CheckBlock struct {
 	ArtifactID      string       `json:"artifact_id"`
 	When            string       `json:"when"`
 	CICheck         string       `json:"ci_check,omitempty"`
+	CITarget        string       `json:"ci_target,omitempty"`
 	Subject         string       `json:"subject,omitempty"`
 	Program         string       `json:"program,omitempty"`
 	ComparedWith    []CheckBasis `json:"compared_with"`
 	ComparedNothing string       `json:"compared_nothing,omitempty"`
 	PassStands      PassStands   `json:"pass_stands"`
+}
+
+// CIOwned is the daemon's one ownership predicate. Missing target observations
+// never turn a CI-owned check into a check a role may run or record manually.
+func (check CheckBlock) CIOwned() bool {
+	return strings.TrimSpace(check.CICheck) != "" || strings.TrimSpace(check.CITarget) != ""
 }
 
 // CheckBasis is one commit or branch a check's results are compared with. Kind is CheckBasisNamed

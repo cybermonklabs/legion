@@ -157,7 +157,7 @@ psql_env() {
 #
 #   empty_public_schema "$database_url" || fail "could not empty the database's public schema"
 #
-# Every table, view, routine and type of the public schema goes, and the extensions it holds stay.
+# Every table, view, standalone sequence, routine and type of the public schema goes, and the extensions it holds stay.
 # `vector` is installed by the cluster's master role (0072_embeddings_core.up.sql says so, and
 # takes it as given with `create extension if not exists`), which the role a run connects as need
 # not be, so dropping the schema would leave a database no build can migrate. A Legion pod's test
@@ -169,11 +169,31 @@ empty_public_schema() {
   local reset_sql="do \$\$
 declare object record;
 begin
-  for object in select table_name, table_type from information_schema.tables where table_schema = 'public' loop
-    if object.table_type = 'VIEW' then
-      execute format('drop view if exists public.%I cascade', object.table_name);
+  for object in
+    select c.relname, c.relkind from pg_class c join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relkind in ('r', 'p', 'f', 'v', 'm', 'S')
+      and not exists (
+        select 1 from pg_depend d
+        where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e'
+      )
+      -- A sequence a serial/owned-by column (deptype a) or an identity column (deptype i) owns
+      -- goes with its table; Postgres refuses to drop an identity sequence alone even with cascade.
+      and not (c.relkind = 'S' and exists (
+        select 1 from pg_depend d
+        where d.classid = 'pg_class'::regclass and d.objid = c.oid
+          and d.refclassid = 'pg_class'::regclass and d.deptype in ('a', 'i')
+      ))
+  loop
+    if object.relkind = 'v' then
+      execute format('drop view if exists public.%I cascade', object.relname);
+    elsif object.relkind = 'm' then
+      execute format('drop materialized view if exists public.%I cascade', object.relname);
+    elsif object.relkind = 'S' then
+      execute format('drop sequence if exists public.%I cascade', object.relname);
+    elsif object.relkind = 'f' then
+      execute format('drop foreign table if exists public.%I cascade', object.relname);
     else
-      execute format('drop table if exists public.%I cascade', object.table_name);
+      execute format('drop table if exists public.%I cascade', object.relname);
     end if;
   end loop;
   for object in

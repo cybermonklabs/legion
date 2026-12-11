@@ -488,4 +488,17 @@ check "it names the base and why" \
 check "main is fetched whole: its 1200 commits all read" "$(stays_whole "$dir" "$main_tip")"
 check "the clone is not shallow, and the branch's whole history still reads" "$(stays_whole "$dir" "$two_paths")"
 
+echo "case: optional comparison evidence cannot fail the real base result"
+BAZEL_COMPARISON_FILE=/dev/null/comparison.json pick "$dir" push refs/heads/main "$two_paths" ''
+check "an unwritable observation still answers the first parent" \
+  "$(is "$status/$out" "0/$(git_fixture -C "$dir" rev-parse HEAD^1)")"
+check "the observation failure is a warning" "$(contains "$err" '::warning::.*comparison')"
+
+echo "case: a local abbreviated migration-base is canonicalized before reporting"
+BAZEL_COMPARISON_FILE="$work/comparison.json" \
+  pick "$dir" workflow_dispatch refs/heads/two-paths "$two_paths" "${early:0:12}"
+check "an abbreviated migration-base answers its full commit" "$(is "$status/$out" "0/$early")"
+check "the comparison record holds the full comparison head" \
+  "$(is "$(jq -r .comparison_head "$work/comparison.json")" "$early")"
+
 summary "the base the edited-migrations check compares each run's tree with"

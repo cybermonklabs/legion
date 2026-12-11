@@ -1,0 +1,1 @@
+//packages/envoy:smoke_image

@@ -1,0 +1,7 @@
+//.github/ci/jobs:envoy-client_steps
+//packages/contracts:build
+//packages/envoy-client:build
+//packages/envoy-client:bun_test
+//packages/envoy-client:bun_test_long
+//packages/envoy-client:typecheck
+//packages/envoy/scripts/approve:typecheck

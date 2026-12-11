@@ -13,9 +13,20 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   No label runs every slow suite: before the approval of a change to `packages/envoy/internal/dispatch/store/migrations/**` or `packages/envoy/internal/pgmigrate/**`, add the `lane:<output>` label of each suite the changes job's log says the run held back, and the merge queue runs every other reached suite on the tree that lands.
   `.github/ci-notes/ci.md` says when to take a lane label off.
 
+- A Verification check's `ci_target` selects the Bazel target whose records determine the result, not its reporting job's conclusion.
+  An optional `ci_test` selects one exact reported case, and an optional `ci_config` selects one exact set of declared `--config` flags.
+  A blank or space-only `ci_config` means no selector, so any configuration can supply a pass; a `ci_config` that names `ci`, alone or in a set, is refused, naming the attribute and its value.
+  A nonempty selector names an exact nonempty configuration set; plain reports still carry `configuration: ""` and cannot satisfy a `race` selector.
+  The schema manifest `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and `docs.CICheckRuleIn` in `packages/envoy/internal/dispatch/docs/ci_check.go` define when these attributes can be written and the rules a check with them must meet.
+  To find a target's CI lane, read the job and unit patterns that `bazel/bazel-select.sh units` extracts from the workflows, and match the target against those patterns with the unit's declared configuration flags.
+  Use the `lane:<output>` label for that job when the target needs a slow lane on a pull request, and state the reason in the pull request body.
+  This mapping changes neither target selection nor cache reuse.
+
+- `.github/actions/dispatch-results/README.md` describes target reports, selection snapshots and the report POST's missing-route compatibility rule.
+  A Verification check can instead name a CI job with `ci_check`; `.github/ci-notes/ci.md` says how both work.
+
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: the `lint` job refuses a path with no class, and a ShellCheck error in a shell file the change adds or edits.
   The `quality-report` check lists each standard linter's new and fixed findings on the change and refuses nothing; the repository variable `QUALITY_REPORT=off` turns it off.
-  `.github/ci-notes/ci.md` says how both work.
 
 - A pull request labelled `priority` merges first: the `priority-conflicts` check fails any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue.
   When it names one, wait for that pull request to merge, then merge `main` and resolve the conflict.

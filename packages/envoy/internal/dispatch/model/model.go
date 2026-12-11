@@ -2107,10 +2107,11 @@ const (
 // the check's `ci_check`, though Dispatch read no head there. In a read at a commit that heads no
 // open or merged pull request of the issue, or none in the check's `ci_repo` where it carries one
 // (the case not_derived_at), Commit is that commit and Repo is not set: Dispatch read no check run
-// there. Result is the id of the
-// result the read derived from the run (displaymodel.CheckResult.ID, `ci-run:` and the check run's id), set
-// where the run passed or failed and only there: a reader picks the derived result of a head by
-// this id, never by the words of Line.
+// there. Result is the id of the derived displaymodel.CheckResult, set only for a pass or fail:
+// `ci-run:<check run id>` for a job, or
+// `ci-run:target:<check run id>:<document>:<block>:<repository>:<head>` for a target. The target id
+// names the deciding report's verified check run, qualified by the check and head.
+// Readers pick a head's derived result by this id, never by the words of Line.
 type CheckCI struct {
 	Run    string `json:"run"`
 	State  string `json:"state" enum:"pass,fail,no_result,unread"`
@@ -2120,6 +2121,24 @@ type CheckCI struct {
 	Commit string `json:"commit,omitempty"`
 	Repo   string `json:"repo,omitempty"`
 	Result string `json:"result,omitempty"`
+	// Target and Test identify the Bazel label and optional exact case selector.
+	Target string `json:"target,omitempty"`
+	Test   string `json:"test,omitempty"`
+	// Execution lists the effective records' executed/local-reuse/remote-reuse kinds.
+	Execution []string `json:"execution,omitempty"`
+	// SelectionBase is the immediate explicit nonselection base; SourceCommit is
+	// the terminal commit whose records establish the result.
+	SelectionBase string `json:"selection_base,omitempty"`
+	SourceCommit  string `json:"source_commit,omitempty"`
+	// JobName and JobURL identify the actual reporting job, not the target label.
+	JobName string `json:"job_name,omitempty"`
+	JobURL  string `json:"job_url,omitempty"`
+	// RunID, RunAttempt and CheckRunID retain the deciding report's verified identity.
+	RunID      int64 `json:"run_id,omitempty"`
+	RunAttempt int64 `json:"run_attempt,omitempty"`
+	CheckRunID int64 `json:"check_run_id,omitempty"`
+	// Reports lists the target report ids used as evidence.
+	Reports []string `json:"reports,omitempty"`
 }
 
 // CheckResultEventPayload is the payload of result.recorded, appended on the check's issue: the

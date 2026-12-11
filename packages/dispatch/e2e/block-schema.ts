@@ -1,8 +1,9 @@
 /**
  * The block schema as the store holds it, for the specs that move it under a running server:
  * `e2e/graph-store.e2e.ts` and `e2e/schema-switch.multiprocess.e2e.ts`, which apply a supertag
- * migration, and `e2e/typed-blocks.e2e.ts`, which has the store create `plan_role`
- * (`makeStagedTypeCreatable`).
+ * migration, `e2e/typed-blocks.e2e.ts`, which has the store create `plan_role`
+ * (`makeStagedTypeCreatable`), and `e2e/verification.e2e.ts`, which has it create the target
+ * selectors of a `check` (`makeStagedCheckAttributesCreatable`).
  *
  * A type is data: one `supertag` node per block type and one `attribute` node per attribute it
  * holds, seeded from `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` by migration
@@ -183,14 +184,38 @@ export async function processStartTimes(): Promise<string> {
 }
 
 /** The block type this build reads and does not create yet: blocks.json declares `plan_role`
- *  read from version 13 and created only from version 16, a version above this build's, and
- *  migrations 20261201075933, 20261201081635 and 20261201193844 write those numbers on its type
- *  node, so a write that adds one is refused at this build. */
+ *  read from version 13 and created only from version 17, a version above this build's, and
+ *  migrations 20261201075933, 20261201081635, 20261201193844 and 20261209215000 write those
+ *  numbers on its type node, so a write that adds one is refused at this build. */
 const STAGED_TYPE = "plan_role";
 
 /** What this build's Dispatch says of a write that adds a `plan_role` block to a document that
  *  holds none (`pmdoc.refuseUncreatable`), which an upload route answers 400 INVALID_MARKDOWN. */
 export const STAGED_TYPE_REFUSAL = `this Dispatch build reads typed block "${STAGED_TYPE}" but cannot write it yet`;
+
+/** A node of the store's block schema that holds a creatable_since: a typed block's `supertag`
+ *  node, whose id is the type's name, or an `attribute` node, whose id is `<type>/<attribute>`. */
+interface SchemaNode {
+  readonly kind: "supertag" | "attribute";
+  readonly id: string;
+}
+
+/** Writes each node's `version` as its creatable_since where it holds another one, in one
+ *  statement: the write announces itself (migration 20261109051232's trigger), and the server
+ *  installs the schema the nodes then build. A write that moves nothing announces nothing. */
+async function writeCreatableSince(
+  nodes: readonly (SchemaNode & { readonly version: number })[]
+): Promise<void> {
+  const values = nodes
+    .map(({ id, kind, version }) => `('${kind}', '${id}', ${version}::int)`)
+    .join(", ");
+  await sql(
+    `update graph_nodes n set attributes = jsonb_set(n.attributes, '{creatable_since}', to_jsonb(v.version))
+     from (values ${values}) as v(kind, id, version)
+     where n.kind = v.kind and n.id = v.id
+       and n.attributes->>'creatable_since' is distinct from v.version::text`
+  );
+}
 
 /** The creatable_since `schema` gives `plan_role`, 1 where it names none (as pmdoc's
  *  normalizeVersions reads it), and undefined where it declares no such type. */
@@ -200,7 +225,7 @@ function stagedCreatableSince(schema: BlockSchema): number | undefined {
 }
 
 /** The creatable_since the store ships `plan_role` with: blocks.json's, which migration
- *  20261201193844 writes onto the type's node. */
+ *  20261209215000 writes onto the type's node. */
 export function shippedStagedCreatableSince(): number {
   const since = stagedCreatableSince(shippedSchema);
   if (since === undefined) {
@@ -209,33 +234,108 @@ export function shippedStagedCreatableSince(): number {
   return since;
 }
 
-/** Writes `version` as the creatable_since of `plan_role`'s type node where it is another one, in
- *  one statement: the write announces itself (migration 20261109051232's trigger), and the server
- *  installs the schema the nodes then build. A write that moves nothing announces nothing. */
-async function writeStagedCreatableSince(version: number): Promise<void> {
-  await sql(
-    `update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', to_jsonb(${version}::int))
-     where kind = 'supertag' and id = '${STAGED_TYPE}'
-       and attributes->>'creatable_since' is distinct from '${version}'`
-  );
-}
-
 /** Has the store create `plan_role` from this build's own version, where it ships creatable only
- *  from a later one. This models a store whose manifest creates plan_role at version 15, not a
- *  real version-16 build. A caller then waits for the server to serve it so
- *  (`servedStagedCreatableSince`), and puts it back with `restoreStagedType`. */
+ *  from a later one. This models a store whose manifest creates plan_role at this build's version,
+ *  not a real build of the version that creates it. A caller then waits for the server to serve it
+ *  so (`servedStagedCreatableSince`), and puts it back with `restoreStagedType`. */
 export async function makeStagedTypeCreatable(): Promise<void> {
-  await writeStagedCreatableSince(builtSchemaVersion);
+  await writeCreatableSince([{ id: STAGED_TYPE, kind: "supertag", version: builtSchemaVersion }]);
 }
 
 /** Puts `plan_role` back at the creatable_since the store ships it with. A caller then waits for
  *  the server to serve it so. */
 export async function restoreStagedType(): Promise<void> {
-  await writeStagedCreatableSince(shippedStagedCreatableSince());
+  await writeCreatableSince([
+    { id: STAGED_TYPE, kind: "supertag", version: shippedStagedCreatableSince() },
+  ]);
 }
 
 /** The creatable_since of `plan_role` in the schema the server serves now, 1 where it names none,
  *  and undefined where it serves no such type (`stagedCreatableSince`). */
 export async function servedStagedCreatableSince(): Promise<number | undefined> {
   return stagedCreatableSince(await installedSchema());
+}
+
+/** The attributes of `check` this build reads and does not create yet: blocks.json declares
+ *  `ci_target`, `ci_test` and `ci_config` read from version 16 and created only from version 17, a
+ *  version above this build's, and migration 20261209215000 writes those numbers on each one's
+ *  attribute node, so a write that adds one to a check is refused at this build. */
+const STAGED_CHECK_ATTRIBUTES = ["ci_target", "ci_test", "ci_config"] as const;
+
+type StagedCheckAttribute = (typeof STAGED_CHECK_ATTRIBUTES)[number];
+
+/** The attribute node of each staged attribute of `check`, with `version` as the creatable_since
+ *  `writeCreatableSince` writes on it, read by the attribute's name. */
+function checkAttributeNodes(
+  version: (name: StagedCheckAttribute) => number
+): (SchemaNode & { readonly version: number })[] {
+  return STAGED_CHECK_ATTRIBUTES.map((name): SchemaNode & { readonly version: number } => ({
+    id: `check/${name}`,
+    kind: "attribute",
+    version: version(name),
+  }));
+}
+
+/** The creatable_since `schema` gives each staged attribute of `check`, by its name: 1 where it
+ *  names none (as pmdoc's normalizeVersions reads it), and undefined where it declares no such
+ *  attribute. */
+function checkAttributesCreatableSince(
+  schema: BlockSchema
+): Readonly<Record<StagedCheckAttribute, number | undefined>> {
+  const attributes = schema.types.find((type) => type.name === "check")?.attributes ?? {};
+  const since = (name: StagedCheckAttribute) => {
+    const attribute = attributes[name];
+    return attribute === undefined ? undefined : (attribute.creatable_since ?? 1);
+  };
+  return {
+    ci_config: since("ci_config"),
+    ci_target: since("ci_target"),
+    ci_test: since("ci_test"),
+  };
+}
+
+/** The creatable_since the store ships each staged attribute of `check` with, by its name:
+ *  blocks.json's, which migration 20261209215000 writes onto the attribute's node. */
+export function shippedCheckAttributesCreatableSince(): Readonly<
+  Record<StagedCheckAttribute, number>
+> {
+  const shipped = checkAttributesCreatableSince(shippedSchema);
+  const since = (name: StagedCheckAttribute) => {
+    const value = shipped[name];
+    if (value === undefined) {
+      throw new Error(`blocks.json declares no attribute ${name} of check`);
+    }
+    return value;
+  };
+  return {
+    ci_config: since("ci_config"),
+    ci_target: since("ci_target"),
+    ci_test: since("ci_test"),
+  };
+}
+
+/** Has the store create the staged attributes of `check` from this build's own version, where it
+ *  ships them creatable only from a later one, as `makeStagedTypeCreatable` does for `plan_role`.
+ *  It is this build's version and no lower one: an attribute read from this version is created
+ *  from no version before it, and a server that refuses the schema the nodes build keeps serving
+ *  the one it has (`pmdoc.Install`). A caller then waits for the server to serve them so
+ *  (`servedCheckAttributesCreatableSince`), and puts them back with
+ *  `restoreStagedCheckAttributes`. */
+export async function makeStagedCheckAttributesCreatable(): Promise<void> {
+  await writeCreatableSince(checkAttributeNodes(() => builtSchemaVersion));
+}
+
+/** Puts the staged attributes of `check` back at the creatable_since the store ships them with. A
+ *  caller then waits for the server to serve them so. */
+export async function restoreStagedCheckAttributes(): Promise<void> {
+  const shipped = shippedCheckAttributesCreatableSince();
+  await writeCreatableSince(checkAttributeNodes((name) => shipped[name]));
+}
+
+/** The creatable_since of each staged attribute of `check` in the schema the server serves now, by
+ *  its name (`checkAttributesCreatableSince`). */
+export async function servedCheckAttributesCreatableSince(): Promise<
+  Readonly<Record<StagedCheckAttribute, number | undefined>>
+> {
+  return checkAttributesCreatableSince(await installedSchema());
 }

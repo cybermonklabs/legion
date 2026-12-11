@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Treat Verification checks with ci_target as CI-owned, like checks with ci_check. The
+  production-check workflow excludes them from checks a role runs or records manually,
+  even when target observations are missing.
+time: 2026-12-11T10:38:28Z
+custom:
+  Issue: pr8616

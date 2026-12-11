@@ -21,17 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// results_ci.go answers a check CI proves (validCICheck) on the read of an issue's results. No
-// role records a result for such a check (refuseCheckProvedByCI), and nothing is stored for it
-// either: each read takes the head of each open pull request of the issue
-// (delivery.Attributor.HeadsAttributedTo), or where none is open the merged one that merged last
-// (delivery.NewestPullRequestHead), reads each such commit's check runs from GitHub once, in the
-// repository of that pull request's own row, and derives a result at each from the run its
-// `ci_check` names. A check that names the repository its CI runs in (`ci_repo`) takes those heads
-// from the issue's pull requests in that repository alone, compared without case (R3), and no
-// check run of another repository is read for it. The derived results go through the same
-// comparisonReader a recorded result does, so one rule judges where both kinds stand.
-
 // ciReadDeadline bounds the whole read of the check runs of every head of one results read, the
 // token mints and every page together: the route is read inside a role's turn and inside the
 // reviewer's gate, and a read that runs out is a failed read the next one repairs.
@@ -65,8 +54,8 @@ const ciResultRole = "ci"
 // GitHub App that created the run.
 const ciResultActorKind = "github_app"
 
-// ciResultIDPrefix is what a derived result's id begins with, before the check run's own id, so
-// no derived id can be read as a stored row's uuid.
+// ciResultIDPrefix begins every job- or target-derived result's id, so no derived id can be
+// read as a stored row's uuid.
 const ciResultIDPrefix = "ci-run:"
 
 // ciObservedOutputRunes is how much of the run's output title and summary, taken together, a
@@ -120,52 +109,29 @@ type ciRun struct {
 	appSlug     string
 }
 
-// deriveCIResults answers every check CI proves among checks (validCICheck, its block and whether
-// it holds a recorded result): its `ci` member, the read at the commit the reader named or, where
-// it named none, the read of the newest head (ciAt), and, at each head where the run that decides
-// it passed or failed, the result derived from that run, merged into the results the read loaded
-// for it, newest first (newestResultsFirst). The heads of a check that names no repository in
-// `ci_repo` are the head of each open pull request of the issue, each read in the repository of
-// its own row, or where none is open the merged one that merged last (R4). The heads of a check
-// that names one are taken the same way from the issue's pull requests in that repository alone,
-// compared without case (R3): a head of another repository is no head of the check, and no check
-// run is read there for it. The checks of one scope share their heads (ciHeadSetsOf, ciHeadsOf),
-// and the merged ones are ordered by the read's fill (fillMergeTimes, over fills, the memo
-// listCheckResults made). In a read at a commit a reader named, each head of an open or a merged
-// pull request at that commit, out of the same pull requests (those of the check's repository
-// alone, where it names one) and of a repository and commit not among the heads yet, is read too,
-// so a check CI proves read at a merged pull request's head answers from it. Where Dispatch cannot
-// tell which merged one merged last, it reads no head for that scope, and the `ci` of each of its
-// checks is unread for the case read_failed (ciCaseReadFailed). Where the scope holds no head, the
-// `ci` of each of its checks is the case no_head, and that of a check naming a repository names it
-// as its repo. GitHub is read once for each distinct head of every scope (readCIHeads), so a head
-// two scopes share is read once, and each check is answered at its own heads alone. It answers
-// each check's read at each of its heads, by block id and then by the head's repository and commit
-// (ciHeadKey), which the comparison gives each subject (comparison.ci): two repositories at one
-// commit each read their own runs there, and each derives a result of its own, so a fail in one is
-// never hidden by a pass in the other (R8). At a head where the check's CI job recorded a result
-// of its own for the check, the run would derive the check none (jobAtHead, ciCaseJobRecorded);
-// no row this build reads is such a result, so jobs is nil and every head reads jobAtHeadNone. A
-// head whose read did not end within the one ciReadDeadline of the whole read is unread there
-// alone (readCIHeads). An issue holding no check CI proves asks nothing of the database or of
-// GitHub. issueKey is the route's issue, whose Verification document holds the checks and whose
-// pull request heads they are read at. Only a failed read of Dispatch's own database is an error;
-// whatever GitHub answers is a case of the answer.
+// deriveCIResults implements the CI contract declared by GET /api/v1/issues/{key}/results
+// in route_api_v1_issues_{key}_results+get.go.
+// GitHub failures are CI answers; only failures reading Dispatch's database return errors.
 func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock) (map[string]map[ciHeadKey]*model.CheckCI, error) {
 	var proved []provedCI
 	names := map[string]struct{}{}
 	for index := range checks {
 		if validCICheck(checks[index], len(checks[index].Results) > 0) {
 			attributes := docs.CheckAttributesOfBlock(checks[index])
-			proved = append(proved, provedCI{check: &checks[index], name: attributes.CICheck, repo: attributes.CIRepo, scope: s.ciRepoScopeOf(attributes.CIRepo)})
-			names[attributes.CICheck] = struct{}{}
+			name := attributes.CICheck
+			if attributes.CITarget != "" {
+				name = attributes.CITarget
+			} else {
+				names[name] = struct{}{}
+			}
+			proved = append(proved, provedCI{check: &checks[index], name: name, repo: attributes.CIRepo, scope: s.ciRepoScopeOf(attributes.CIRepo), target: attributes.CITarget})
 		}
 	}
 	if len(proved) == 0 {
 		return nil, nil
 	}
-	// Every case below writes a line, and every line names the run, so the rule its words are kept
-	// by is read before any of them; an issue holding no check CI proves still reads nothing.
+	// Every case writes a pull-request line containing author or report text, so read
+	// its public-word rule first; an issue holding no check CI proves reads nothing.
 	words, err := s.readLineWords(ctx, s.deps.Store.Pool)
 	if err != nil {
 		return nil, err
@@ -179,6 +145,9 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	var heads []delivery.NewestHead
 	readAt := map[ciHeadKey]int{}
 	for _, p := range proved {
+		if p.target != "" {
+			continue
+		}
 		for _, head := range sets[p.scope].heads {
 			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
 			if _, held := readAt[key]; !held {
@@ -209,6 +178,17 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		atHead := make(map[ciHeadKey]*model.CheckCI, len(set.heads))
 		for _, head := range set.heads {
 			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+			if p.target != "" {
+				answer, result, err := s.ciTargetAnswer(ctx, *p.check, head, words)
+				if err != nil {
+					return nil, err
+				}
+				atHead[key] = answer
+				if result != nil {
+					p.check.Results = append(p.check.Results, *result)
+				}
+				continue
+			}
 			read := reads[readAt[key]]
 			job := jobs[p.check.BlockID][key]
 			switch {
@@ -486,16 +466,18 @@ func newerResultFirst(a, b displaymodel.CheckResult) int {
 	return strings.Compare(b.ID, a.ID)
 }
 
-// provedCI is a check CI proves, name, the run its `ci_check` names, and repo, the repository its
-// `ci_repo` names or "" where it names none, each as the rules read it, trimmed
-// (docs.CheckAttributesOfBlock): the block as served keeps `ci_check` and `ci_repo` as written.
+// provedCI is a check CI proves. name is its GitHub job name or Bazel target label; target is
+// that label for a target check and "" for a job check. repo is the repository its `ci_repo`
+// names or "" where it names none. Each selector is normalized as the rules read it
+// (docs.CheckAttributesOfBlock); the served block keeps its spelling, except for blank ci_config.
 // scope is repo's scope (ciRepoScopeOf), the key of the heads it is read at; repo, as the check
 // writes it, is what its `ci` names.
 type provedCI struct {
-	check *displaymodel.CheckBlock
-	name  string
-	repo  string
-	scope string
+	check  *displaymodel.CheckBlock
+	name   string
+	repo   string
+	scope  string
+	target string
 }
 
 // ciRepoScope is the scope of the repository whose heads alone a check is read at and compared
@@ -728,11 +710,18 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 func ciUnconcluded(check displaymodel.CheckBlock, name string, head *delivery.NewestHead, state, ciCase, detail string, words lineWords) *model.CheckCI {
 	ci := &model.CheckCI{
 		Run: name, State: state, Case: ciCase, Detail: detail,
-		Line: fmt.Sprintf("- Check %s (%s): %s has no result (%s)", check.BlockID, check.When, ciRunOfLine(name, words), ciCase),
 	}
 	if head != nil {
 		ci.Commit, ci.Repo = head.HeadSHA, head.Repo
 	}
+	var subject string
+	if attributes := docs.CheckAttributesOfBlock(check); attributes.CITarget != "" {
+		ci.Target, ci.Test = attributes.CITarget, attributes.CITest
+		subject = ciTargetOfLine("Bazel target "+attributes.CITarget, words)
+	} else {
+		subject = ciRunOfLine(name, words)
+	}
+	ci.Line = fmt.Sprintf("- Check %s (%s): %s has no result (%s)", check.BlockID, check.When, subject, ciCase)
 	return ci
 }
 

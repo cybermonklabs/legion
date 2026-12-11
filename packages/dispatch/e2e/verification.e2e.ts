@@ -7,7 +7,6 @@ import {
   editArtifact,
   getArtifactText,
   patchIssue,
-  putIssueRoleHolders,
   putProjectDefaultRepository,
   recordCheckResult,
   retractCheckResult,
@@ -17,57 +16,16 @@ import { fakeGithubCheckRunReads, seedFakeGithub } from "./fake-github-helpers";
 import { sql } from "./psql";
 import { expect, test } from "./test";
 import { asUser } from "./users";
-
-// A result is compared with the head of the pull request Dispatch holds for the check's
-// issue. The browser harness runs with NATS disabled, so no `pull_request` envelope can reach
-// the server to teach it that head; the record route's own read-through does it instead
-// (`readThroughPullRequests`), asking the fake GitHub which pull requests name the result's
-// commit and storing that pull request's head. Re-seeding the fake with a later head and
-// recording another result moves the head exactly as a push does, which is how a row below
-// leaves a result behind at a commit the head has moved past.
-const repository = "acme/widgets";
-const firstHead = "1".repeat(40);
-const secondHead = "2".repeat(40);
-
-/** The spec the checks serve. A `serves` pointer is refused unless it names a block that
- *  exists, so the requirements are written with the issue, before any check points at one. */
-const spec = `:::requirement{#r1}
-Every check of the Verification document is listed.
-:::
-
-:::requirement{#r2}
-A check says whether a pass of it stands.
-:::
-`;
-
-/** The session of each role a result below is recorded as, one session for each role. Dispatch
- *  stores the role the recording session holds on the issue, as the project's Legion daemon
- *  published it, so `seedIssue` gives each session its role before any result is recorded. */
-const tester = { actor: { id: "e2e-tester", kind: "session" as const }, as: "agent" as const };
-const reviewer = { actor: { id: "e2e-reviewer", kind: "session" as const }, as: "agent" as const };
-
-/** Seeds the project and its default repository, the issue and its spec, the sessions that hold
- *  its tester and reviewer roles, and the pull request the results are measured against, whose
- *  head is `head` and whose title attributes it to the issue. */
-async function seedIssue(title: string, head: string) {
-  await createProject({ key: "VER", name: "Verification" });
-  await putProjectDefaultRepository("VER", repository);
-  const issue = await createIssue({ project: "VER", spec, title });
-  await putIssueRoleHolders(issue.key, [
-    { role: "tester", session: tester.actor.id },
-    { role: "reviewer", session: reviewer.actor.id },
-  ]);
-  await seedFakeGithub({
-    [repository]: {
-      commit_pulls: { [head]: [7] },
-      contents: "read",
-      installation_id: 256,
-      pull_requests: "read",
-      pulls: { "7": { head_sha: head, state: "open", title: `${issue.key} the tab` } },
-    },
-  });
-  return issue;
-}
+import {
+  firstHead,
+  repository,
+  reviewer,
+  secondHead,
+  seedIssue,
+  spec,
+  tester,
+} from "./verification";
+import { shipStagedCheckAttributes, targetChecksRow } from "./verification-targets";
 
 // SLOW(>=2s): 2.3 s - a project, its default repository, a pull request in the fake GitHub, a
 // Verification document of three checks and two recorded results, each result's record route
@@ -756,4 +714,20 @@ End.
   } finally {
     await alice.close();
   }
+});
+
+test.describe(() => {
+  test.beforeEach(shipStagedCheckAttributes);
+  test.afterEach(shipStagedCheckAttributes);
+
+  // A check a Bazel target proves reads its result at the pull request's head from the target's
+  // reports, and the tab says where that result came from. Writing a report sends the page no
+  // event, so the page is loaded again after each report, as a reader does; the move of the head
+  // is a recorded result's, whose event the open page hears.
+  // SLOW(>=2s): it waits for the server to install the schema twice, seeds a document of five
+  // checks and three recorded results, and loads the tab three times, one load for each state of
+  // the reports, besides the two reads of the results that recorded results' events start.
+  test("target checks show their current head and provenance", async ({ browser }, testInfo) => {
+    await targetChecksRow(browser, testInfo);
+  });
 });

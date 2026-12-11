@@ -6,6 +6,7 @@ import type {
   CheckResult,
   PassStandsSubject,
 } from "./dispatch-api";
+import { goTrimSpace } from "./go-blank";
 
 // check-results-words.ts holds the words of the state at each head of a check, which
 // `dispatch results` prints on the line of each head and the Verification tab shows in the row of
@@ -34,6 +35,33 @@ export function derivedResult(
     return results.find((result) => result.id.startsWith(CI_RESULT_ID_PREFIX));
   }
   return ci.result === undefined ? undefined : results.find((result) => result.id === ci.result);
+}
+
+/**
+ * A target check's selectors and evidence, for the CLI and web readers. Target and case come
+ * from the derived read; configuration comes from the check, since the read has no configuration
+ * member. An omitted or blank selector adds no words. A base pass names its immediate base and, when
+ * different, its terminal source. Job metadata names the reporting job, never its conclusion.
+ * A job-only read returns undefined and uses the job presentation.
+ */
+export function ciTargetSourceWords(check: CheckBlock): string | undefined {
+  const ci = check.ci;
+  if (ci?.target === undefined) return undefined;
+  const parts = [`${ci.target}${ci.test === undefined ? "" : ` case ${JSON.stringify(ci.test)}`}`];
+  const configuration = check.ci_config === undefined ? undefined : goTrimSpace(check.ci_config);
+  if (configuration) parts.push(`configuration ${configuration}`);
+  if (ci.selection_base !== undefined) parts.push(`selection base ${ci.selection_base}`);
+  if (
+    ci.source_commit !== undefined &&
+    ci.source_commit !== ci.commit &&
+    ci.source_commit !== ci.selection_base
+  ) {
+    parts.push(`terminal source ${ci.source_commit}`);
+  }
+  if (ci.execution?.length) parts.push(ci.execution.join(", "));
+  if (ci.job_name !== undefined) parts.push(`job ${ci.job_name}`);
+  if (ci.job_url !== undefined) parts.push(ci.job_url);
+  return parts.join("; ");
 }
 
 /**

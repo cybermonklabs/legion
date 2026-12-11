@@ -19,7 +19,8 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   bash scripts/e2e/verification-results.sh     # → "verification results e2e: PASS in <n>s", exit 0
 ```
 
-Runs on any Linux host with `go`, `bun`, `curl`, `psql`, `openssl` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker.
+Runs on any Linux host with `go`, `bun`, `curl`, `psql`, `openssl`, `jq` and `python3` with PyYAML — no Docker.
+Python's standard library and libpq serve [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy); PyYAML reads the actual action and captured workflow model.
 It proves `comparisonReader` (`packages/envoy/internal/dispatch/api/results_comparison.go`) and `recordPullRequestHead` (`packages/envoy/internal/dispatch/delivery/pull_request_heads.go`) on the wire:
 the real `envoy-dispatch` records each result and says where its commit stands against the commits and branches its check compares with, and the head a `before_merge` result is compared with moves only because a pull-request event reached the bus.
 Two of its cases prove the rest of that answer:
@@ -33,10 +34,12 @@ Each item below names an input and its default, then what it means.
 - `DATABASE_URL` — required
 
   a scratch PostgreSQL database with `pgvector` available, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer.
-  The run empties its `public` schema with [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, routine and type goes, and the extensions stay.
+  Create a new database owned by this proof before running it, and drop that database after its processes stop.
+  Never pass an inherited shared database or the database named by `OMP_SESSION_SQL_DSN_FILE`.
+  The run empties its `public` schema with [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, standalone sequence, routine and type goes, and the extensions stay.
   In a Legion pod, a database that `createdb` makes on the server `LEGION_TEST_PG_DSN` names holds `vector`, so it serves.
-  The run leaves what it wrote there for inspection.
-  The driver reads it too, as `VERIFICATION_RESULTS_E2E_DATABASE_URL`, for the one fixture no route of Dispatch can write: a stored pull request row of the attribution rule before this build's, since every write of this build stamps the rule it judges by
+  The run leaves its data for inspection.
+  The driver uses `VERIFICATION_RESULTS_E2E_DATABASE_URL` for legacy pull-request attribution, the proof-local staged-attribute override and reads of persisted target/selection evidence.
 
 - `DISPATCH_BIN` — unset
 
@@ -48,6 +51,31 @@ Each item below names an input and its default, then what it means.
   The script reads it before it drops the inherited variables, and refuses a value that is not a readable file.
   The script makes the path absolute, because `dash-refused` runs the command in another directory.
   A negative control names the command of another tree here, with no change to the checkout
+
+- `CI_TARGET_FIXTURES` — `packages/envoy/cmd/ci-report/testdata/recorded-run`
+
+  The hosted capture includes `command.txt`, original event metadata, merge parents, `envoy-client/{bep.json,test-results.jsonl,testlogs}` and the tested source's `graph/graph.jsonl`.
+  `envoy-client/configs.json` is derived from the captured `graph/units.json` declaration (`flags: []`), not a downloaded runner artifact.
+  Its sibling `recorded-selection` holds the genuine selective run's reached files, event/merge identity, base and tested graph.
+  An override replays an independent tester capture in the same layout.
+  An absent or unreadable input fails; it never means an empty invocation.
+  An explicitly empty `test-results.jsonl` and BEP result set can represent an empty invocation.
+
+- `CI_REPORT_BIN` — unset
+
+  A prebuilt real `ci-report`, for a disposable-build negative control or a local run that builds each program under a separate bound.
+  Unset, the script builds this checkout's `packages/envoy/cmd/ci-report`.
+
+- `VERIFICATION_RESULTS_E2E_CASE_FILTER` — unset
+
+  An optional case-name regular expression for a named negative control.
+  The route probe always runs.
+  The driver prints the filter and says that a filtered run is not the full positive proof.
+  Leave it unset for acceptance; a filtered run cannot establish that the original cases still pass.
+  `^(p1-|target-row-|configuration-|relay-row-)` runs the process target/configuration/relay portion alone.
+  Filtering for `target-row-9-missing-named-case` or `target-row-11-legacy-job-only` also runs `p1-genuine-target-report`, whose job/evidence those rows use.
+  `configuration-row-12-reader-before-create-refusals` seeds its own reader fixture and can run alone.
+  A filter that matches no requested case fails setup; the always-run route probe alone does not make that filter pass.
 
 - `VERIFICATION_RESULTS_E2E_DISPATCH_PORT` — `19061`
 
@@ -62,7 +90,8 @@ Each item below names an input and its default, then what it means.
   the fake GitHub's port; refused the same way, and the three must differ
 
 The script drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
-It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on, on a port the kernel picks), the harness's fake Envoy listener (`packages/dispatch/e2e/fake-envoy.ts`), the harness's fake GitHub (`packages/dispatch/e2e/fake-github.ts`, which the server reads as `DISPATCH_GITHUB_API_BASE`), and the server with NATS on, dev sign-in, an insecure cookie, an agent token minted for the run and a throwaway RSA App key, in an environment holding nothing else.
+It starts a NATS of its own, the harness's fake Envoy listener, the ordinary comparison/delivery GitHub fake, a proof-owned Actions API/issuer transport and Dispatch.
+Only Dispatch trusts the proof CA and uses the issuer's CONNECT proxy; all GitHub reads remain on loopback.
 The App key is what makes the delivery intake run at all, and every GitHub call it makes goes to the fake.
 The server presents `packages/dispatch/e2e/fake-listener-account-token` as its identity at the fake listener, which checks no bearer, as `packages/dispatch/e2e/run-server.sh` does, since a Dispatch with no identity refuses every send before it calls the listener.
 The server also runs its delivery reconcile every two seconds, and its first pass as it starts (`DISPATCH_TEST_HOOKS=1`, `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=2s`, `DISPATCH_TEST_RECONCILE_AT_START=1`), in place of the five minutes a deployment runs it at:
@@ -185,8 +214,8 @@ Each item below names a case and how it is driven, then what must hold for it to
   A field that a step did not send reads as the empty string
 
 Every case prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>: <why>`; a summary follows, and any FAIL exits 1.
-The work directory, under `TMPDIR`, holds the binaries and the logs of natsd, the two fakes and the server:
-removed when the run passes, kept (without the binaries) and printed when it fails.
+The work directory under `TMPDIR` holds binaries, process logs and the target proof's runner materializations, raw inputs and sanitized action logs.
+A pass removes it; a failure keeps it without the shell-built binaries, NATS store and executable stand-ins.
 Every process the run started is stopped on any exit.
 
 **Negative control.**
@@ -233,3 +262,171 @@ DATABASE_URL=… [DISPATCH_BIN=<envoy-dispatch>] \
 #   exit 1
 git -C <checkout> worktree remove --force "$TMPDIR/<head tree>"
 ```
+
+## The reset-and-remigrate step
+
+After the driver's cases pass, the script stops `envoy-dispatch` and the run's own role adds a quoted standalone sequence and a materialized view to `public` of the same database.
+It records the installed extensions and the objects they own, then calls [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema`.
+psql must then read no relation of `public` of kind r, p, f, v, m or S that no extension owns, and the same extensions and extension members as before.
+The script starts `envoy-dispatch` again with the same environment on that database and waits for `/healthz`, so the server migrates the emptied schema.
+The migrated schema already holds identity and serial columns, whose sequences go with their tables, and the standalone `merge_window_queue_requests` sequence, which a reset that skips standalone sequences leaves to collide with the next migration (42P07).
+Each check fails as `FAIL reset-and-remigrate: <why>`.
+
+Negative control: a disposable copy of the checkout whose `scripts/e2e/lib/loopback-dsn.sh` is the version before standalone sequences and materialized views were dropped fails this step, while the driver runs one case under `VERIFICATION_RESULTS_E2E_CASE_FILTER`.
+
+## Target reports and configuration selectors
+
+The same driver also runs the actual shell steps of `.github/actions/dispatch-results/action.yml`.
+The fake GitHub API, issuer transport, Git fixture adapter, installed toolchains, workspace install and tailnet join are stand-ins.
+The action runs in proof-owned directories; the Git adapter serves only an explicit known-commit set and exact SHA/path file map.
+For the two hosted captures, that map holds the original immutable `workflow.yaml` bytes at the captured workflow SHA/path.
+Semantic rows use explicitly synthetic SHAs and workflow models; replay run IDs, check-run IDs and refs are fixture context rather than hosted-run records.
+The adapter rejects unknown SHAs, unknown paths, unsupported commands and every fetch, so it cannot change the caller's checkout or reach origin.
+Its boundary checks compare the exact workflow bytes and require those unknown-input reads to fail.
+Those fixture-adapter checks are separate from the reporter and derivation controls below.
+The reporter binary, Dispatch CLI, authenticated HTTP POSTs, database and result derivation are real.
+Each action invocation has its own runner directory and HOME, with an explicit environment.
+Mask commands are removed before logs are saved, and runner tokens and JWTs are redacted.
+No real runner or inherited service credential is used.
+
+`lib/verification-results-actions.ts` reuses `packages/envoy-client/test/fake-github-actions.ts`.
+It gives only the proof's Dispatch process a proof-owned CA and a CONNECT proxy that reaches `token.actions.githubusercontent.com:443` alone.
+The issuer remains GitHub's fixed issuer.
+The process still checks signatures, expiration, its real canonical audience and the existing producer allow-list.
+The reused fake's API-only metadata mode and default push context remain available to its other callers.
+
+The first target comparison uses outputs from hosted run `48337904700`, attempt 1, head `fec63b02f49734b0fcf9d820b8faf4bacf0c2cd3`, tested tree `6e635b0da87f65d49c26903ba7356cf35f47299a`.
+The fixture's `command.txt` records source URLs, download commands, artifact digests and the public BEP projection.
+The logs and XML are genuine runner outputs.
+`configs.json` is derived declared-flag metadata, not a downloaded artifact.
+The captured `graph/units.json` records an empty flag list for the unit at that tested tree; BEP's `started.optionsDescription` names only `--config=ci`.
+The independent oracle reads every result identity, Bazel status, execution kind, tested graph tag and runner case, and compares the persisted reports exactly.
+
+The `changes` invocation replays run `48383605490`'s captured reached files and tested graph through the existing selector's `report_selection` observation code.
+`lib/verification-results-selection.py` supplies the observation's captured external reads.
+Its oracle reads base/tree from original event metadata and independently evaluates unit patterns over the full captured graph.
+It also checks that the unit-pattern union equals the captured CI-test graph, before comparing stored snapshot identity, tags, reached sets and complements.
+The run retained no `plan.json`, `answer.json` or `selection.json`; those replay files are not claimed as original artifacts.
+The replay also runs the current observation code with the `changes` job's own check run, run and attempt.
+It checks the producer in each snapshot, then sends the file unchanged as the `selection-report` relay.
+The replay's workflow fixture appends that relay job to the captured ci.yaml, which predates it; the captured graph and reached-target records remain unchanged.
+An inventoried `docs-site.yaml` / `pull_request` invocation is unadmitted: its actual action stops before token acquisition or reporting, names the event and workflow, and creates neither a report nor a target result.
+
+The remaining rows use deliberate semantic inputs, not genuine-run captures.
+Target rows 1–8 and 10 invoke the action and real CLI; row 9 reads the report/job established by `p1-genuine-target-report`, and row 11 reads that job's legacy check without invoking the action itself.
+The missing-case row uses the genuine successful fixture job and its actual runner log.
+External local and remote reuse are each refused.
+The configuration producer comparison uses the existing declared-flags reader for plain, race and natslive race, and checks the exact stored target and selection sets.
+All twelve configuration rows run: exact race pass, plain-only head, cross-configuration failure dominance, superset refusal, race base pass, plain first base, plain first link, two race links, plain terminal base, plain second link, no selector and reader-before-create refusals.
+Their logs name every row as `ok` or `FAIL`.
+
+Four `relay-row-` cases hold the second part of `v-ci-relay` through the same real reporter, action transport and HTTP Dispatch.
+The GitHub fixture answers `/actions/jobs/{id}` from its registered check-run records, not from the request's words.
+Row 1 stores the snapshot of `changes` in the relay's own run and attempt, and the target it names not selected derives a pass from the base.
+Row 2 refuses reports from `changes` and `lint`, two jobs of ci.yaml other than the relay.
+Row 3 refuses a producer from another run and another attempt of the same run.
+Row 4 refuses a snapshot naming `lint`, and one whose words say `changes` while GitHub's record of its named check run is `lint`.
+Each refusal checks its code and cause in the action's report log, stores no selection rows, and leaves the target without a result.
+Admitting every ci.yaml job, skipping the run/attempt comparison or trusting the snapshot's job words makes the corresponding row fail.
+The first part of `v-ci-relay` still needs a hosted run: the job body references no secret, `changes` keeps `bazel_units` without a `Skip output` line, a routed job runs, and the relay downloads and sends that attempt's snapshot.
+
+Only this proof's database temporarily sets `creatable_since=16` on the three attribute rows `check/ci_target`, `check/ci_test` and `check/ci_config`.
+The driver waits until `GET /api/v1/schema/blocks` serves the override.
+It restores 17 and awaits the served schema before testing the reader-only refusal and in its cleanup.
+It does not set the global staged-creation flag or change `plan_role` or `ci_repo`.
+Pull-request heads arrive through NATS delivery; an unfiltered run also exercises the comparison, refusal and text-flag cases.
+
+### Independent comparator
+
+```sh
+bun scripts/e2e/ci-target-results-compare.ts \
+  --actual <json> --records <directory> --check <block-id> \
+  --target <label> --head <sha> [--test-case <exact-case>]
+bun test scripts/e2e/lib/ci-target-results-compare.test.ts \
+  -t 'compares target provenance and detects a flipped status'
+```
+
+`--actual` is the saved JSON answer of `dispatch api --path '/api/v1/issues/<issue>/results?at=<sha>'`.
+The comparator reads raw result records, BEP identities and summaries, the tested graph and the referenced runner logs/XML directly.
+It takes each result's identity and status from `test-results.jsonl`, and refuses a status unlike BEP's.
+It takes each result's execution kind from BEP alone, as `ci-report` does: `cachedLocally` is `reused-local`, else `executionInfo.cachedRemotely` is `reused-remote`, else `executed`.
+It never reads the execution hint that the capture copies into `test-results.jsonl`, so a stale or missing copy changes no kind.
+It imports no reporter or server outcome builder.
+It checks target, head, verdict, exact case, execution kinds, immediate base, terminal pass and the external-target rule.
+The named test runs this CLI, then flips only the target's raw status in a disposable copy and requires a nonzero status mismatch naming the target and both statuses.
+The highest reporter `check_run_id` wins within each job/unit/declared-configuration group that reports the requested target; a run attempt is not an ordering key, and the manifest has no field for one.
+A newer invocation with no evidence for that target cannot replace its older evidence.
+Equal-newest report inputs are all retained, so a failing input is not silently discarded.
+Within one newest job/unit/declared-configuration group, any failing invocation fails the group, and any incomplete invocation blocks that group's pass.
+An independent complete group may still supply a pass; incomplete groups do not veto other groups.
+A passing group's execution kinds are the union across all its invocations.
+The newest passing group supplies execution provenance.
+Where distinct passing groups tie on check-run ID, the server's report IDs choose the explanation; those IDs are absent from this raw-input manifest, so either tied group's computed execution set is accepted, not a union across groups.
+A failing completed Bazel summary fails even without result rows or with passing result rows, including when its declared configuration does not match the pass selector.
+A summary-only passing report establishes no pass and cannot authorize traversal to a base.
+Failure at the head means `fail`; failure encountered at a base means `no_result`.
+For a named case, each Bazel configuration and configured run must have exactly one terminal passing copy across its complete shard grid.
+The other shards may lack the case; duplicate copies establish no pass, and any failing copy still fails.
+
+A single committed `recorded-run` layout needs no extra manifest.
+For production captures with more than one invocation or a base chain, put `evidence.json` in `--records`:
+
+```json
+{
+  "invocations": [
+    {
+      "commit": "<head-or-base-sha>",
+      "directory": "runs/<capture>",
+      "graph": "graphs/<tested-tree>.jsonl",
+      "job": "<verified-job>",
+      "unit": "<declared-unit>",
+      "check_run_id": 42
+    }
+  ],
+  "selections": [
+    {"path": "selections/<head>.json", "check_run_id": 43},
+    {"path": "selections/<base>.json", "check_run_id": 44}
+  ]
+}
+```
+
+Paths are relative to the manifest, and each invocation has its own raw inputs and declared `configs.json`.
+An invocation that gives `job` and `unit` requires `check_run_id`, the positive check-run ID of the job that reported it, and the comparator refuses an invocation without one rather than read it as 0.
+An invocation that lacks `job` or `unit` is keyed by its directory alone and needs no ID; the default manifest of a single `recorded-run` layout is one such invocation.
+Each selection file is the raw snapshot array, with its commit, base, configuration, universe/tags, reached and not_selected sets.
+Keep those snapshot bytes unchanged.
+The manifest's `check_run_id` is the verified reporting relay's check run, not the snapshot's `producer.check_run_id`, which identifies `changes`.
+Collect it from the relay job's `check_run_url` in `GET /repos/<owner>/<repo>/actions/jobs/<relay-job-id>` for the same workflow run and attempt:
+the final URL component is the check-run ID.
+Retain that job response beside the capture so the reporter identity can be checked.
+Each selection entry requires this ID; a filename, array order or producer ID is no substitute.
+At each commit, only snapshots whose universe names the requested target compete for the newest reporting check-run ID within each configuration.
+Those newest target-containing rows decide selection, bases and graph tags; a newer unrelated snapshot cannot discard the target's older explicit base.
+Equal-newest rows are retained, and conflicting bases establish no pass.
+The newest rows of all configurations can mark the target external even when `ci_config` narrows pass eligibility; stale rows cannot supply tags.
+Include every effective unit/configuration, and the terminal base's evidence.
+The manifest supplies provenance and file locations, never expected verdicts.
+
+### Target and configuration negative controls
+
+Run each control with unchanged raw captures and a disposable source/build copy.
+The case filter includes the genuine-report prerequisite when row 9 or row 11 is selected.
+Use `DISPATCH_BIN` or `CI_REPORT_BIN` to select its real binary; never install a permanent mutation flag.
+Each run must reach the following assertion, fail it and exit nonzero, rather than fail setup or authentication:
+
+| Control | Disposable change | Required failing assertion |
+| --- | --- | --- |
+| N1 | Omit the reporter's external tags | `p1-genuine-target-report`, tagged-target tags |
+| N2 | Derive from the genuine fixture job's successful conclusion | `target-row-9-missing-named-case`, no pass |
+| N3 | Borrow a base without explicit nonselection | `target-row-6-selected-without-report`, no pass |
+| N4 | Ignore external reuse | `target-row-10-external-reuse-and-base`, no pass |
+| C1 | Label the plain producer invocation race | `configuration-producers-plain-race-natslive-race`, persisted plain-report |
+| C2 | Ignore configuration at the head | `configuration-row-2-plain-head-no-pass` |
+| C3 | Drop configuration at the first base | `configuration-row-6-plain-first-base-no-pass` |
+| C4 | Keep configuration at the first base, then drop it | `configuration-row-9-two-links-plain-terminal-no-pass` |
+
+The `E2E proofs` workflow (`e2e.yaml`), with script `verification-results`, runs the unfiltered process proof from its depth-1 checkout.
+The proof uses committed event/merge/runner/graph evidence and synthetic GitHub context, so it needs no checkout history or network.
+That workflow takes only the script input; it does not forward a local `VERIFICATION_RESULTS_E2E_CASE_FILTER`.
+Use the filter on local commands as documented above, not as an implied workflow input.
+A local command that reaches its 180-second bound is not a pass; the full positive proof belongs on the hosted route.

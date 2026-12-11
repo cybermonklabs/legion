@@ -1,0 +1,101 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //packages/envoy-client:bun_test_long
+-----------------------------------------------------------------------------
+$ bun test --timeout 120000 --preload @legion/test-fixtures/row-deadline src/__tests__/dispatch-askgate.test.ts src/__tests__/askgate-record.test.ts src/__tests__/broker-credential-signins.test.ts src/__tests__/dispatch-write-outcomes.test.ts "--reporter=junit" "--reporter-outfile=/home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/sandbox/processwrapper-sandbox/7/execroot/_main/bazel-out/aarch64-fastbuild/testlogs/packages/envoy-client/bun_test_long/test.xml"
+bun test v1.4.4 (38afee6c8)
+
+::group::src/__tests__/broker-credential-signins.test.ts:
+(pass) a person's trade asks under the caller's own session, else the sign-in's name, never AGENT_SECRETS_SESSION [31.94ms]
+(pass) a caller acting as no session and one acting as AGENT_SECRETS_SESSION's session trade apart, whichever calls first [29.89ms]
+(pass) with nobody signed in, a caller acting as no session and one acting as AGENT_SECRETS_SESSION's session both trade the machine under it [25.82ms]
+(pass) a client the factory failed to make is not kept: a store the person corrected is read with no restart [13.91ms]
+(pass) a sign-in the broker refused for good fails every later call in its words, asking nothing and never trading the machine [21.82ms]
+(pass) after a refusal, a new sign-in with a new box key gets a client of its own, which trades with that key [16.69ms]
+(pass) a write whose person signs out between two attempts ends unsettled, presenting nothing as the machine [1047.27ms]
+trade ada@example.com's sign-in on this machine at http://127.0.0.1:39641/v1/oauth/token: HTTP 503: OAUTH_RESPONSE_IS_NOT_CONFORM; trading again in 15 s (1 failed, the first 0 s ago)
+(pass) a new sign-in closes the client it replaces, so a client whose trades were failing trades no more [16020.81ms]
+(pass) a sign-in the issuer has ended is remembered too: no trade at the broker, and no second refresh [10.23ms]
+(pass) a process that turns the person trade off writes Dispatch as the machine where a person signed in, and the same process without it as the person [11.69ms]
+(pass) a sign-in whose token holds approve has no approve route and trades no placeholder [10.03ms]
+(pass) a review and an ask's answer by a sign-in holding approve reach Dispatch with the session's own DPoP headers [12.45ms]
+(pass) a sign-in whose token lacks approve trades the placeholder [10.27ms]
+(pass) against a broker that refuses the placeholder, a review fails, names agent-secrets login --approve, and sends Dispatch nothing [10.32ms]
+(pass) with nobody signed in there is no approve route, and nothing is traded for one [6.82ms]
+
+::endgroup::
+
+::group::src/__tests__/askgate-record.test.ts:
+(pass) processes that bind one session id at the same time each stay an owner of its record [177.49ms]
+(pass) an owner names its pid namespace in its record and in its store's name [6.85ms]
+(pass) a bind removes only a gone owner of its own pid namespace from the record [6.22ms]
+
+::endgroup::
+
+::group::src/__tests__/dispatch-askgate.test.ts:
+(pass) AskGate at the dispatch CLI > a gated write with a live record and no marker is refused before any request, and logged [11.87ms]
+(pass) AskGate at the dispatch CLI > a matching marker lets the write post once, and is consumed [11.55ms]
+(pass) AskGate at the dispatch CLI > a marker is single use: the same call again is refused [8.23ms]
+(pass) AskGate at the dispatch CLI > a marker bound to other arguments is refused and left for the call it was minted for [6.98ms]
+(pass) AskGate at the dispatch CLI > a marker for another argument vector is no marker for this one [7.30ms]
+(pass) AskGate at the dispatch CLI > an argv-only marker, minted for a call no review stands behind, takes any arguments [7.68ms]
+(pass) AskGate at the dispatch CLI > a file the write posts > a --body-file that AskGate reviewed posts once [10.28ms]
+(pass) AskGate at the dispatch CLI > a file the write posts > a --body-file changed after the review is refused with what to do, and nothing posts [6.70ms]
+(pass) AskGate at the dispatch CLI > a file the write posts > a markdown upload by a relative --path that AskGate reviewed posts its bytes once [12.18ms]
+(pass) AskGate at the dispatch CLI > a file the write posts > an upload by --path changed after the review is refused, and nothing posts [8.17ms]
+(pass) AskGate at the dispatch CLI > a file the write posts > an upload by --path sends the bytes the check read, though the file changes before the send [8.39ms]
+(pass) AskGate at the dispatch CLI > a file the write posts > in warn mode a changed file posts with a warning and is logged first [7.35ms]
+(pass) AskGate at the dispatch CLI > a file the write posts > with block not chosen, the default, a changed file posts with its warning [7.92ms]
+(pass) AskGate at the dispatch CLI > a marker that waited an hour behind another call of its message still posts [7.42ms]
+(pass) AskGate at the dispatch CLI > a marker older than the longest tool limit is refused and removed [5.91ms]
+(pass) AskGate at the dispatch CLI > the gate's next mint keeps a marker an hour old, and sweeps one older than the age limit [5.89ms]
+(pass) AskGate at the dispatch CLI > in warn mode a write with no marker is logged first, then posts and warns [7.71ms]
+(pass) AskGate at the dispatch CLI > with block not chosen, the default, a write with no marker posts with its warning and an entry [6.77ms]
+(pass) AskGate at the dispatch CLI > the ledger line of an unmarked write counts the asks it carries, and holds no arguments [7.80ms]
+(pass) AskGate at the dispatch CLI > an unmarked write that opens no ask carries a count of none [6.16ms]
+(pass) AskGate at the dispatch CLI > an unmarked markdown upload counts the ask blocks its own file carries [8.83ms]
+(pass) AskGate at the dispatch CLI > in warn mode a write with no marker whose ledger line cannot be written does not post [5.99ms]
+(pass) AskGate at the dispatch CLI > with no record the write posts and nothing is required [7.43ms]
+(pass) AskGate at the dispatch CLI > a record of a dead process, of a reused pid, of another session or of another host is inert [10.65ms]
+(pass) AskGate at the dispatch CLI > help, a dry run and every ungated command need no marker under a live record [20.96ms]
+(pass) AskGate at the dispatch CLI > an issue with a spec and a markdown upload are gated [10.49ms]
+(pass) AskGate at the dispatch CLI > a name-only upload under a live record posts with no marker [6.60ms]
+(pass) AskGate at the dispatch CLI > the four post corrections are gated, each refused before any request [7.94ms]
+(pass) AskGate at the dispatch CLI > an answer is gated: refused before any request with no marker, and posted once with one [9.03ms]
+(pass) AskGate at the dispatch CLI > a record that cannot be read, or that names a missing store, is a refusal naming the cause [5.89ms]
+(pass) AskGate at the dispatch CLI > pruning keeps an idle session whose record is live, and removes it once the process is gone [6.29ms]
+(pass) AskGate at the dispatch CLI > a record of another pid namespace's process stays live while its process touches its store [8.25ms]
+(pass) AskGate at the dispatch CLI > pruning keeps an idle session whose record names no namespace while its store is there [5.86ms]
+(pass) AskGate at the dispatch CLI > a record whose store another process removed is whole again at the owner's next record write [7.44ms]
+(pass) AskGate at the dispatch entry, across processes > one marker and two concurrent calls of its argv: exactly one posts [141.35ms]
+(pass) AskGate at the dispatch entry, across processes > a child leaves no Bun cache in the row's folder, which is its HOME [108.74ms]
+(pass) AskGate at the dispatch entry, across processes > a gated write from xargs, python3 -c, node -e, bun -e, an alias or a script is refused; with no record it posts [1212.32ms]
+
+::endgroup::
+
+::group::src/__tests__/dispatch-write-outcomes.test.ts:
+(pass) every (state, event) pair goes as the rule says [457.05ms]
+(pass) a replayed handler 403 after a possibly landed answer settles as its refusal [0.21ms]
+(pass) after a gateway page, 403 handler PROJECT_SCOPE fresh exact echo settles as Dispatch's own refusal [0.12ms]
+(pass) after a gateway page, 400 handler CAP_EXCEEDED fresh exact echo for the typed-input fallback reply settles as Dispatch's own refusal [0.04ms]
+(pass) after a gateway page, 409 handler POSSIBLE_DUPLICATE fresh exact echo for the issue candidate list settles as Dispatch's own refusal [0.04ms]
+(pass) after a gateway page, 409 handler TARGET_AMBIGUOUS fresh exact echo for docEdit candidates settles as Dispatch's own refusal [0.03ms]
+(pass) after a gateway page, 422 KEY_REUSED exact echo settles as Dispatch's own refusal [0.03ms]
+(pass) after a gateway page, the callers' stored refusals keep what their callers read [0.19ms]
+(pass) after a gateway page, 409 handler TARGET_AMBIGUOUS with a different key echo leaves the write unsettled [0.08ms]
+(pass) after a gateway page, 422 KEY_REUSED with a different key echo leaves the write unsettled [0.03ms]
+(pass) after a gateway page, 401 handler fresh exact echo leaves the write unsettled [0.04ms]
+(pass) after a gateway page, 403 PROJECT_SCOPE before claim leaves the write unsettled [0.03ms]
+(pass) after a gateway page, 413 REQUEST_TOO_LARGE before claim leaves the write unsettled [0.03ms]
+(pass) after a gateway page, 400 REQUEST_BODY_UNREADABLE before claim leaves the write unsettled [0.03ms]
+(pass) after a gateway page, 403 replay mark naming no key back leaves the write unsettled [0.03ms]
+(pass) after a gateway page, 408 handler REQUEST_TIMEOUT text refusal fresh exact echo leaves the write unsettled [0.08ms]
+(pass) after a gateway page, 429 handler EDIT_QUEUE_FULL text refusal fresh exact echo leaves the write unsettled [0.03ms]
+(pass) after a gateway page, a 400 text refusal echoing the key settles as Dispatch's refusal [0.08ms]
+(pass) every sequence of events up to the client's limits goes as the rule says [3263.01ms]
+
+::endgroup::
+
+ 74 pass
+ 0 fail
+ 332 expect() calls
+Ran 74 tests across 4 files. [23.31s]

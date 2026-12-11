@@ -543,6 +543,7 @@ filegroup(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/cmd/ci-report:__pkg__",  # keep
         "//packages/envoy/cmd/spec-check:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
@@ -954,6 +955,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/checkrunjob:all_files",
         "//packages/envoy/internal/dispatch/cipher:all_files",
         "//packages/envoy/internal/dispatch/cireconcile:all_files",
+        "//packages/envoy/internal/dispatch/citarget:all_files",
         "//packages/envoy/internal/dispatch/cmd/seed-issue-shape:all_files",
         "//packages/envoy/internal/dispatch/config:all_files",
         "//packages/envoy/internal/dispatch/dashboard:all_files",

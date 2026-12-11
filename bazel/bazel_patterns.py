@@ -9,6 +9,7 @@ otherwise than Bazel and the first job do: bazel/bazel-select.sh, bazel/coverage
 .github/scripts/ci_unit_results.py.
 .github/scripts/check-image-trigger-paths.sh takes only its query and path_of, and
 packages/envoy/scripts/database-skips-targets.py only its query and flag_value.
+The result capture adapter, .github/scripts/bazel-target-capture.sh, reads configurations.
 
 BAZEL names the Bazel command (default: bazel).
 """
@@ -117,6 +118,29 @@ def flag_value(args, flag):
         elif arg.startswith(flag + "="):
             value = arg.split("=", 1)[1].replace("$$", "$")
     return value
+
+
+def configurations(args):
+    """The invocation's declared --config set, excluding the common ci wrapper."""
+    found = set()
+    index = 0
+    while index < len(args):
+        argument = args[index]
+        name = None
+        if argument == "--config":
+            index += 1
+            if index == len(args):
+                raise ValueError("--config has no declared name")
+            name = args[index]
+        elif argument.startswith("--config="):
+            name = argument.split("=", 1)[1]
+        if name is not None:
+            if not name or any(character.isspace() for character in name):
+                raise ValueError("a declared --config name is empty or contains whitespace")
+            if name != "ci":
+                found.add(name)
+        index += 1
+    return sorted(found)
 
 
 class Graph:

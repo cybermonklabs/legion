@@ -21,6 +21,7 @@ import type {
   CheckResultRecorded,
   CheckResultRetraction,
   CheckResultRetractionInput,
+  CiReportStored,
   ClaimedIssue,
   Comment,
   CommentRead,
@@ -101,6 +102,7 @@ import type {
   RiskWritten,
   SearchResponse,
   SearchResultKind,
+  SelectionReportInput,
   SessionAnswersResponse,
   SpecCheckResult,
   SpecCheckResultInput,
@@ -110,6 +112,7 @@ import type {
   StatusChangeAnswer,
   StatusChangeInput,
   Suggestions,
+  TargetReportInput,
   UpdateIssueInput,
   Version,
   WhoamiResponse,
@@ -661,6 +664,13 @@ export function isNoRoute(error: unknown): boolean {
 export class DispatchNoRouteError extends DispatchServiceError {
   constructor() {
     super("NOT_FOUND", 404, NO_ROUTE_ROLLING_RELEASE_MESSAGE);
+  }
+}
+
+/** A report POST's own router refusal, with its actual request path and no server origin. */
+export class DispatchCIReportNoRouteError extends DispatchServiceError {
+  constructor(readonly route: string) {
+    super("NOT_FOUND", 404, `Dispatch answered no route for ${route}; no report was written`);
   }
 }
 
@@ -3921,6 +3931,25 @@ export class DispatchClient {
       WRITE_ROWS.recordSpecCheckResult,
       body
     );
+  }
+
+  async recordCIReport(
+    project: string,
+    kind: "ci-targets" | "ci-selections",
+    input: TargetReportInput | SelectionReportInput
+  ): Promise<CiReportStored> {
+    const path = ["api", "v1", "projects", project, kind];
+    try {
+      return await this.#write("POST", path, WRITE_ROWS.recordCIReport, input);
+    } catch (error) {
+      if (error instanceof DispatchServiceError && !error.fromDispatch) throw error;
+      throw this.#refusalOfNoRoute(error, path, () => {
+        const route = isCleanUrl(this.#baseUrl)
+          ? new URL(this.#url(path)).pathname
+          : `/${path.map(encodeURIComponent).join("/")}`;
+        return new DispatchCIReportNoRouteError(`POST ${route}`);
+      });
+    }
   }
 
   /** The key `issueReference` names: itself for a native key, and for an external reference the

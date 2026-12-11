@@ -1,0 +1,27 @@
+{"Action":"start","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go"}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestNested"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestNested","Output":"=== RUN   TestNested\n","OutputType":"frame"}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestNested/passes"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestNested/passes","Output":"=== RUN   TestNested/passes\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestNested/passes","Output":"    cases_test.go:6: an ordinary output line\n"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestNested/passes","Output":"--- PASS: TestNested/passes (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestNested/passes","Elapsed":0}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestNested/skips"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestNested/skips","Output":"=== RUN   TestNested/skips\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestNested/skips","Output":"    cases_test.go:7: deliberate capture skip\n"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestNested/skips","Output":"--- SKIP: TestNested/skips (0.00s)\n","OutputType":"frame"}
+{"Action":"skip","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestNested/skips","Elapsed":0}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestNested/fails"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestNested/fails","Output":"=== RUN   TestNested/fails\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestNested/fails","Output":"    cases_test.go:8: deliberate capture failure\n","OutputType":"error"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestNested/fails","Output":"--- FAIL: TestNested/fails (0.00s)\n","OutputType":"frame"}
+{"Action":"fail","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestNested/fails","Elapsed":0}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestNested","Output":"--- FAIL: TestNested (0.00s)\n","OutputType":"frame"}
+{"Action":"fail","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestNested","Elapsed":0}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestAnother"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestAnother","Output":"=== RUN   TestAnother\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestAnother","Output":"    cases_test.go:11: another terminal pass\n"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestAnother","Output":"--- PASS: TestAnother (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Test":"TestAnother","Elapsed":0}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Output":"FAIL\n","OutputType":"frame"}
+{"Action":"fail","Package":"github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go","Elapsed":0.005}

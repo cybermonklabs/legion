@@ -222,6 +222,8 @@ GET /api/v1/projects/{key}/artifacts/{slug}/summary
 GET /api/v1/projects/{key}/artifacts/{slug}/text
 POST /api/v1/projects/{key}/artifacts/{slug}/versions
 GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}
+POST /api/v1/projects/{key}/ci-selections # append-only CI selection observations (post-freeze, awaiting /api/v2)
+POST /api/v1/projects/{key}/ci-targets # append-only CI target observations (post-freeze, awaiting /api/v2)
 PUT /api/v1/projects/{key}/default-assignee
 PUT /api/v1/projects/{key}/default-repository # #4457, each project has an optional default repository, and Dispatch writes no repository mapping
 PUT /api/v1/projects/{key}/gated-steps

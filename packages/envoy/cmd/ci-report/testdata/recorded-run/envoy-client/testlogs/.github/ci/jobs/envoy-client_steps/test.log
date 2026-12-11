@@ -1,0 +1,4 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //.github/ci/jobs:envoy-client_steps
+-----------------------------------------------------------------------------
+4 action, 3 yaml, 10 shell, 3 python files checked

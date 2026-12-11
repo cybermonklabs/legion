@@ -532,6 +532,28 @@ console.log(JSON.stringify(answers));
       ]);
     }, 120_000);
 
+    test("a target report reaches its ResultsScope handler through the existing grant without reading the index", async () => {
+      const env = running().jobEnv(runAt(commit("a"), 120));
+      const probe = `import { ownIdentityDispatch } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-config.ts"))};
+import { DispatchClient } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-http.ts"))};
+const resolution=ownIdentityDispatch(process.env);
+if(!resolution.enabled) throw new Error(resolution.error);
+const client=new DispatchClient(resolution.url,resolution.credential);
+try {
+ await client.recordCIReport("ACME","ci-targets",{commit:${JSON.stringify(commit("a"))},unit:"checks",configuration:"",invocation:"one",records:[{id:{label:"//example:checks_test",configuration:{id:"cfg"},run:1,shard:1,attempt:1},status:"PASSED",execution:"executed",tags:[],cases:[]}],summaries:[]});
+ console.log(JSON.stringify({stored:true}));
+} catch(error) {
+ console.log(JSON.stringify({status:error.status,code:error.code}));
+}
+`;
+      const answer = await exec(running().jobCommand([process.execPath, "-e", probe]), env);
+      expect({ code: answer.code, errors: answer.stderr, output: answer.stdout.trim() }).toEqual({
+        code: 0,
+        errors: "",
+        output: '{"status":403,"code":"RUN_EVENT_REFUSED"}',
+      });
+    }, 120_000);
+
     // The airlock authenticated the run, and the result entry's person is the broker's
     // configuration: nobody authenticated that person for this write, and that person ran no
     // test (R12). The command prints the stored row into the job's log, which is public for a
