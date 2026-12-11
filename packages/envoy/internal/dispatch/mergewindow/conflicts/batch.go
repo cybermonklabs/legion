@@ -41,7 +41,7 @@ func (b *Batch) ForwardMerges(ctx context.Context, raw ForwardMergeRequest) (For
 		return ForwardMergeResponse{}, err
 	}
 	response := ForwardMergeResponse{Answers: make([]ForwardMergeAnswer, len(req.Pairs))}
-	(*handler)(b).forwardAll(ctx, req, response.Answers)
+	(*handler)(b).forwardAll(ctx, req, func(k int, a ForwardMergeAnswer) { response.Answers[k] = a })
 	return response, ctx.Err()
 }
 

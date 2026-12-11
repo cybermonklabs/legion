@@ -67,10 +67,12 @@ import type { CheckWhen, DeliveryAttemptState, ResultCommitStands } from "@legio
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor } from "../../api/types";
+import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
+import { notSentText } from "../writes/write-words";
 import {
   freeze,
   HELP_LINES,
@@ -202,10 +204,15 @@ export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", {
      *  that was retracted reads the same word for the same reason, and `STATE_WORDS` holds
      *  the two to it. */
     retracted: "Retracted",
-    /** There is a result, and Dispatch cannot tell whether a pass of the check stands - it
-     *  could not read the repository, or could not place the commit a pass was recorded at -
-     *  so the page will not say that it passed. The word says Dispatch cannot tell, which "No
-     *  result" does not: there is a result to tell about. */
+    /** Dispatch cannot tell whether a pass of the check stands, so the page will not say that
+     *  it passed. For a check read at its basis there is a result, and Dispatch could not read
+     *  the repository or could not place the commit a pass was recorded at. For a check that
+     *  reads the current deploy of its program (`statement-rules.ts`'s `liveStanding`), the
+     *  server says it cannot tell with or without a result: there is no deploy of the program,
+     *  no result since its deploy, a program the check leaves unnamed, a deploy at a commit that
+     *  does not hold the merge, or a read that failed. The word says Dispatch cannot tell, which
+     *  "No result" does not: either there is a result to tell about, or what a result is read
+     *  against is not known. */
     unmarked: "Cannot tell",
     /** The payload carries no answer over the check's results at all, which is a server that
      *  does not send `pass_stands` - an older build behind the same load balancer as this
@@ -719,6 +726,16 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   /** What a decision's Change form says when Dispatch refused its send, whatever the server
    *  answered: the reader's words stay in the field, to send again (`DecisionActions.tsx`). */
   change_not_sent: "Could not send the change.",
+  /** What a decision's Change says once it ended without Dispatch's verdict after its request
+   *  went out - the reader stopped it, or a reload ended it - in the page's one sentence: it may
+   *  have been posted, and Send makes a new comment of it, since a Change's Retry is a new
+   *  comment (`DecisionActions.tsx`). */
+  change_not_confirmed:
+    "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment.",
+  /** What a decision's Change a reload ended before any request of it went out says: it was not
+   *  sent, the sentence every write surface says of one (`notSentText`), and no sentence of what
+   *  Retry does after it, as the box at the foot of the outline says its own. */
+  change_interrupted: notSentText(DECISION_ACT_WORDS.stopped.change),
   /** What Left on a row of the Decisions list says, and so does the key that zooms out, since
    *  the list has no level above its rows: the outline's own report for those keys speaks of
    *  the whole issue, which the list is not (`decisions-filter/DecisionsFilterBody.tsx`). */

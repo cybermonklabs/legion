@@ -662,6 +662,7 @@ jobs:
       if: matrix.part == 'merge-window-ci-verdict-agrees-with-the-model-id57ac7084'
       uses: ./.github/actions/bazel-test
       with:
+        workflow: ${{ job.workflow_file_path }}
         job: model-merge-window
         unit: model-merge-window
         command: build
@@ -669,6 +670,7 @@ jobs:
       if: matrix.part == 'merge-window-ci-window-sequence-agrees-with-the-model-id2437a59a'
       uses: ./.github/actions/bazel-test
       with:
+        workflow: ${{ job.workflow_file_path }}
         job: model-merge-window
         unit: sequence-replay
         command: build
@@ -676,6 +678,7 @@ jobs:
       if: matrix.part == 'merge-window-ci-captured-trace-is-accepted-by-the-model-idb2b6b082'
       uses: ./.github/actions/bazel-test
       with:
+        workflow: ${{ job.workflow_file_path }}
         job: model-merge-window
         unit: captured-trace
         command: build
@@ -683,6 +686,7 @@ jobs:
       if: matrix.part == 'merge-window-ci-conflict-only-sample-takes-every-non-order-event-ida52ec5d6'
       uses: ./.github/actions/bazel-test
       with:
+        workflow: ${{ job.workflow_file_path }}
         job: model-merge-window
         unit: sampler-coverage
         command: build
@@ -690,6 +694,7 @@ jobs:
       if: matrix.part == 'merge-window-ci-stack-join-agrees-with-the-model-idb973e34b'
       uses: ./.github/actions/bazel-test
       with:
+        workflow: ${{ job.workflow_file_path }}
         job: model-merge-window
         unit: stack-join-replay
         command: build
@@ -697,6 +702,7 @@ jobs:
       if: matrix.part == 'merge-window-ci-window-cap-tail-and-never-read-agree-with-the-model-id430d352b'
       uses: ./.github/actions/bazel-test
       with:
+        workflow: ${{ job.workflow_file_path }}
         job: model-merge-window
         unit: cap-tail-replay
         command: build
@@ -704,6 +710,7 @@ jobs:
       if: matrix.part == 'merge-window-ci-window-carry-agrees-with-the-model-ide0edf014'
       uses: ./.github/actions/bazel-test
       with:
+        workflow: ${{ job.workflow_file_path }}
         job: model-merge-window
         unit: carry-replay
         command: build
@@ -865,6 +872,7 @@ jobs:
       if: matrix.part == 'merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26'
       uses: ./.github/actions/bazel-test
       with:
+        workflow: ${{ job.workflow_file_path }}
         job: formal-models-deep
         unit: go-verdict-replay
         command: build
@@ -872,6 +880,7 @@ jobs:
       if: matrix.part == 'merge-window-deep-window-sequence-agrees-with-the-model-id26ad8f32'
       uses: ./.github/actions/bazel-test
       with:
+        workflow: ${{ job.workflow_file_path }}
         job: formal-models-deep
         unit: go-sequence-replay
         command: build
@@ -879,6 +888,7 @@ jobs:
       if: matrix.part == 'merge-window-deep-captured-trace-is-accepted-by-the-model-idf70bf417'
       uses: ./.github/actions/bazel-test
       with:
+        workflow: ${{ job.workflow_file_path }}
         job: formal-models-deep
         unit: go-captured-trace
         command: build
@@ -886,6 +896,7 @@ jobs:
       if: matrix.part == 'merge-window-deep-conflict-only-sample-takes-every-non-order-event-id839744d3'
       uses: ./.github/actions/bazel-test
       with:
+        workflow: ${{ job.workflow_file_path }}
         job: formal-models-deep
         unit: go-sampler-coverage
         command: build
@@ -893,6 +904,7 @@ jobs:
       if: matrix.part == 'merge-window-deep-stack-join-agrees-with-the-model-id2995d467'
       uses: ./.github/actions/bazel-test
       with:
+        workflow: ${{ job.workflow_file_path }}
         job: formal-models-deep
         unit: go-stack-join-replay
         command: build
@@ -900,6 +912,7 @@ jobs:
       if: matrix.part == 'merge-window-deep-window-cap-tail-and-never-read-agree-with-the-model-id171df399'
       uses: ./.github/actions/bazel-test
       with:
+        workflow: ${{ job.workflow_file_path }}
         job: formal-models-deep
         unit: go-cap-tail-replay
         command: build
@@ -907,6 +920,7 @@ jobs:
       if: matrix.part == 'merge-window-deep-window-carry-agrees-with-the-model-id3ca09367'
       uses: ./.github/actions/bazel-test
       with:
+        workflow: ${{ job.workflow_file_path }}
         job: formal-models-deep
         unit: go-carry-replay
         command: build

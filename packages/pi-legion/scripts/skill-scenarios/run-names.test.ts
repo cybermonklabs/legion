@@ -1,7 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
-import { rowScenario, runFields, SCORED_SCENARIOS } from "./run-names";
+import { FORWARD_WORLDS, rowScenario, runFields, SCORED_SCENARIOS } from "./run-names";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
 // The CLI row runs run-names.ts as a bun process of its own, a start a loaded machine stretches:
@@ -48,16 +48,32 @@ test("controller-p0 is a scored scenario whose run names carry the model family"
   });
 });
 
-test("separate-pod is a scored scenario whose run names carry each agent kind", () => {
-  expect(SCORED_SCENARIOS).toContain("separate-pod");
-  for (const kind of ["root", "child", "implementer", "tester"])
-    expect(runFields(`separate-pod-${kind}-ctl-4611-3`)).toEqual({
-      scenario: "separate-pod",
-      case: kind,
-      label: "ctl-4611",
-      n: 3,
-    });
-  expect(runFields("separate-pod-reviewer-head-1")?.case).toBeUndefined();
+// Catches: a forward run's name, `<scenario>-<world>-<label>-<n>`, read as another world or label
+// (a world and a control label each hold hyphens), or as no run, which rig.sh's run_name then
+// refuses for every forward run.
+test("forward-only and forward-owner are scored scenarios whose run names carry the world", () => {
+  expect(SCORED_SCENARIOS).toContain("forward-only");
+  expect(SCORED_SCENARIOS).toContain("forward-owner");
+  expect(runFields("forward-only-retro-defect-ctl-main-texts-3")).toEqual({
+    scenario: "forward-only",
+    case: "retro-defect",
+    label: "ctl-main-texts",
+    n: 3,
+  });
+  expect(runFields("forward-owner-request-after-signoff-ctl-accept-return-25")).toEqual({
+    scenario: "forward-owner",
+    case: "request-after-signoff",
+    label: "ctl-accept-return",
+    n: 25,
+  });
+  for (const [scenario, worlds] of Object.entries(FORWARD_WORLDS))
+    for (const world of worlds)
+      expect(runFields(`${scenario}-${world}-ctl-word-tests-1`)).toEqual({
+        scenario,
+        case: world,
+        label: "ctl-word-tests",
+        n: 1,
+      });
 });
 
 // Catches: a name of a scenario of cases that names none read as a run of the scenario

@@ -157,6 +157,8 @@ func newCapTailDriver(t *testing.T, origin *mergewindowtest.Origin, start capTai
 		t.Fatal(err)
 	}
 	h := mergewindowtest.NewHarnessOn(t, storetest.Open(t), origin)
+	// These traces exercise a cap in force; the repository's rules must require the window.
+	h.RequireChecks("ci-ok", mergewindow.CheckRunName)
 	h.Clock = clocktest.New(time.Now().UTC())
 	h.Evaluator.Clock = h.Clock
 	d := &windowDriver{t: t, h: h, base: h.Origin.SHA("main"), conflicts: start.recorded.conflicts,

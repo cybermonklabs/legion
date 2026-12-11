@@ -343,24 +343,30 @@ func TestQuestionsAreTheQuestionsNeededAsks(t *testing.T) {
 	}
 }
 
-// Under a queue cap of 1, with the queue read and empty, two ready pull requests at heads of their
-// own that every other rule frees have one place: the higher-ranked #1 takes it and #2 waits for
-// the cap, on an empty queue capped at 1 with none waiting above it. With 0, no cap, both are free.
+// Under a required merge-window check and a configured cap of 1, two ready pull requests at
+// separate heads have one place in an empty, read queue: the higher-ranked #1 takes it and #2
+// waits. With no configured cap, or without that required check, both remain free.
 func TestJudgeAppliesTheQueueCap(t *testing.T) {
 	t.Parallel()
 	in := record(nil, waiting(1), waiting(2))
 	for _, row := range []struct {
-		name     string
-		queueCap uint
-		second   VerdictKind
-		title    string
-		wait     CapWait
+		name           string
+		queueCap       uint
+		requiresWindow bool
+		second         VerdictKind
+		title          string
+		wait           CapWait
 	}{
-		{"a cap of 1", 1, WaitsForCap, "Waiting for the queue cap: #2 waits for a place in a queue capped at 1", CapWait{Length: 0, Cap: 1, Above: 0, Given: 1, Needed: 1}},
-		{"no cap", 0, Free, freeTitle(2), CapWait{}},
+		{"a cap of 1", 1, true, WaitsForCap, "Waiting for the queue cap: #2 waits for a place in a queue capped at 1", CapWait{Length: 0, Cap: 1, Above: 0, Given: 1, Needed: 1}},
+		{"no cap", 0, true, Free, freeTitle(2), CapWait{}},
+		{"window check not required", 1, false, Free, freeTitle(2), CapWait{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			e := judged(t, in, row.queueCap, answerAll(t, in, row.queueCap, VerdictClean))
+			input := in
+			if row.requiresWindow {
+				input.RequiredChecks = append(slices.Clone(in.RequiredChecks), mergewindow.CheckRunName)
+			}
+			e := judged(t, input, row.queueCap, answerAll(t, input, row.queueCap, VerdictClean))
 			requireVerdict(t, e, 1, Free, freeTitle(1))
 			requireVerdict(t, e, 2, row.second, row.title)
 			if _, v := verdictOf(t, e, 2); !reflect.DeepEqual(v.Wait, row.wait) || v.LowerLayer != 0 || v.Holders != nil {

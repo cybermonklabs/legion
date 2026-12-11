@@ -1,12 +1,12 @@
 ---
 title: Delivery timeline intake and reconcile
 parent: dispatch-deploys
-depends_on: [contracts, envoy-listener, dispatch-github, dispatch-duty, dispatch-events, dispatch-model, dispatch-refs, dispatch-store]
+depends_on: [contracts, clock, envoy-listener, daemon-api, dispatch-checks, dispatch-github, dispatch-duty, dispatch-events, dispatch-graph, dispatch-issues, dispatch-legion, dispatch-model, dispatch-platform, dispatch-refs, dispatch-store, dispatch-text]
 paths: [packages/envoy/internal/dispatch/delivery, packages/envoy/internal/dispatch/mergewindow, packages/envoy/mergewindowreplay, packages/envoy/internal/dispatch/prclose]
 ---
 
 `mergewindowreplay` is the public entry point to the merge window's rules for callers outside the Envoy Go module that hold recorded window facts.
-Its planning and evaluation are pure: `Prepare` builds one snapshot with `BuildSnapshot` and `QueueCaps.Apply` (0 means no cap), and refuses a recorded delivery `Rank` because the snapshot derives it from issue facts.
+Its planning and evaluation are pure: `Prepare` builds one snapshot with `BuildSnapshot` and `QueueCaps.Apply`, which applies a configured cap only when the recorded required checks include `merge-window` (0 means no configured cap), and refuses a recorded delivery `Rank` because the snapshot derives it from issue facts.
 `Prepared.CarryQuestions` exposes the exact ordered, deduplicated carry selection shared with `Evaluator.carry`, including each stacked layer's own base and the live eligibility rules.
 `Prepared.ProveCarry` uses the canonical `ProveCarry` prover with recorded forward-merge answers and GitHub account identities.
 It reads no extra pairs outside that pass's selection, and invents no identities from Git emails.

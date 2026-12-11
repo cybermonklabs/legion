@@ -17,17 +17,11 @@ const (
 	rankOrderCarryVersion = 20261206233626
 )
 
-// rankOrderFiles and rankOrderCarryFiles are the files of each of the two, as the embedded set
-// names them, the forward migration first.
+// rankOrderFiles and rankOrderCarryFiles are the forward migration files of the two, as the
+// embedded set names them.
 var (
-	rankOrderFiles = []string{
-		"migrations/20261201141645_project_rank_order.up.sql",
-		"migrations/20261201141645_project_rank_order.census.sql",
-	}
-	rankOrderCarryFiles = []string{
-		"migrations/20261206233626_project_rank_orders_carry.up.sql",
-		"migrations/20261206233626_project_rank_orders_carry.census.sql",
-	}
+	rankOrderFiles      = []string{"migrations/20261201141645_project_rank_order.up.sql"}
+	rankOrderCarryFiles = []string{"migrations/20261206233626_project_rank_orders_carry.up.sql"}
 )
 
 // rankOrderFirstText is the first text of 20261201141645, which added projects.rank_order, byte for
@@ -271,12 +265,12 @@ func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *test
 	holder := holdLock(t, database, "projects", "exclusive")
 
 	// The runner gives up on a lock wait after pgmigrate.LockTimeout (5 s), or after
-	// pgmigrate.FirstLockTimeout (2 s) for its first lock on a table, and applies a migration up to
-	// pgmigrate.LockTimeoutAttempts (3) times, pausing 2 s and then 4 s between attempts: a
-	// migration that sets no lock_timeout of its own, as neither text of these does, and waits on
-	// projects fails the runner after 12 s at the least. The deadline is below that, so such a
-	// migration fails here on the test's own bound rather than on the runner's, and far above the
-	// time the two migrations take when nothing waits.
+	// pgmigrate.FirstLockTimeout (2 s) for its first lock on a table, and tries a migration again
+	// within pgmigrate.LockTimeoutRetryBudget (3 min), pausing 2 s, 4 s, 8 s and then 10 s between
+	// attempts: a migration that sets no lock_timeout of its own, as neither text of these does,
+	// and waits on projects fails the runner only after more than 2 min 50 s. The deadline is below
+	// that, so such a migration fails here on the test's own bound rather than on the runner's, and
+	// far above the time the two migrations take when nothing waits.
 	const deadline = 10 * time.Second
 	bounded, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()

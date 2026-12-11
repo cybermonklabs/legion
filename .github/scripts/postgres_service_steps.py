@@ -29,8 +29,7 @@ For every Postgres service (a `services:` entry whose key, or whose `image:`, ho
 
 A service the check cannot tell is Postgres by its key or its image is not its business. If
 `.github/scripts/postgres-service-settings.sh --command` cannot be read, that failure is reported
-by name and each job is still held to its read-back step. Its tests are in
-check-workflow-files.test.sh.
+by name and each job is still held to its read-back step.
 """
 import re
 import subprocess

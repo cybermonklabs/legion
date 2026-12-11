@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -70,7 +71,7 @@ func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEach
 		sender.capacity = 1
 		sender.after = func(time.Duration, func()) { parked <- struct{}{} }
 		sender.mu.Unlock()
-		t.Cleanup(func() { stopMentionSender(t, stop, sender) })
+		testcleanup.Add(t, func() { stopMentionSender(t, stop, sender) })
 		c1 := mentionSend{
 			comment: model.Comment{ID: "c1", IssueKey: new("T-1")}, mention: ResolvedMention{Target: "session:s1"},
 			attempt: 1, claimed: time.Now(),
@@ -133,7 +134,7 @@ func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEach
 		lifetime, stop := context.WithCancel(ctx)
 		served := &server{lifetime: lifetime, deps: unreachable}
 		served.mentions = served.startMentionSender()
-		t.Cleanup(func() { stopMentionSender(t, stop, served.mentions) })
+		testcleanup.Add(t, func() { stopMentionSender(t, stop, served.mentions) })
 		late := mentionSend{
 			comment: model.Comment{ID: "late", IssueKey: new("T-2")}, mention: ResolvedMention{Target: "session:s2"},
 			attempt: 1, claimed: time.Now(), heldFor: "s2", heldSince: time.Now().Add(-time.Minute),
