@@ -143,6 +143,249 @@ describe("free-element props", () => {
       ].map((prop, index) => `app/Card.tsx:${7 + index} free-element prop ${prop}`)
     );
   });
+
+  test("Bundler .js imports resolve required project declarations", () => {
+    const result = census({
+      "app/renderer.ts": "export type Renderer = () => React.ReactNode;",
+      "app/Card.tsx": [
+        'import type { Renderer } from "./renderer.js";',
+        "interface CardProps { slot: Renderer }",
+      ].join("\n"),
+    });
+    expect(result.items).toEqual([
+      { rule: "free", file: "app/Card.tsx", line: 2, what: "free-element prop slot" },
+    ]);
+  });
+
+  test("configured paths and workspace exports resolve required project declarations", () => {
+    const result = census({
+      "package.json": JSON.stringify({ private: true, workspaces: ["packages/*"] }),
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: {
+          module: "ESNext",
+          moduleResolution: "Bundler",
+          paths: { "~/*": ["./app/*"] },
+        },
+      }),
+      "packages/kit/package.json": JSON.stringify({
+        name: "@fixture/kit",
+        exports: { "./renderer": { types: "./src/renderer.ts" } },
+      }),
+      "packages/kit/src/renderer.ts": "export type Renderer = () => React.ReactNode;",
+      "app/types.ts": 'export type { Renderer } from "@fixture/kit/renderer";',
+      "app/Card.tsx": [
+        'import type { Renderer as PathRenderer } from "~/types";',
+        'import type { Renderer as WorkspaceRenderer } from "@fixture/kit/renderer";',
+        "interface CardProps {",
+        "  path: PathRenderer;",
+        "  workspace: WorkspaceRenderer;",
+        "}",
+      ].join("\n"),
+    });
+    expect(result.items).toEqual([
+      { rule: "free", file: "app/Card.tsx", line: 4, what: "free-element prop path" },
+      { rule: "free", file: "app/Card.tsx", line: 5, what: "free-element prop workspace" },
+    ]);
+  });
+
+  test("an unread required project declaration fails at its import instead of passing as nonfree", () => {
+    const result = census({
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { paths: { "~/*": ["./app/*"] } },
+      }),
+      "app/data.ts": "export type Present = string;",
+      "app/Card.tsx": [
+        'import type { Renderer } from "./missing.js";',
+        'import type { Absent } from "./data";',
+        'import type { Slot } from "~/missing";',
+        'import type { Data } from "outside-data";',
+        "interface CardProps {",
+        "  first: Renderer;",
+        "  second: Renderer;",
+        "  absent: Absent;",
+        "  path: Slot;",
+        "  data: Data;",
+        "}",
+      ].join("\n"),
+    });
+    expect(result.counts).toEqual({ control: 0, value: 0, free: 3 });
+    expect(result.items).toEqual([
+      {
+        rule: "free",
+        file: "app/Card.tsx",
+        line: 1,
+        what: 'unread required project declaration Renderer from "./missing.js"',
+      },
+      {
+        rule: "free",
+        file: "app/Card.tsx",
+        line: 2,
+        what: 'unread required project declaration Absent from "./data"',
+      },
+      {
+        rule: "free",
+        file: "app/Card.tsx",
+        line: 3,
+        what: 'unread required project declaration Slot from "~/missing"',
+      },
+    ]);
+    expect(formatLintLines(result)[0]).toBe(
+      'app/Card.tsx:1 free unread required project declaration Renderer from "./missing.js"'
+    );
+  });
+
+  test("an unread project declaration used as component props also fails", () => {
+    const result = census({
+      "Card.tsx": [
+        'import type { Options } from "./missing.js";',
+        "function Card(props: Options) { return null }",
+      ].join("\n"),
+    });
+    expect(result.items).toEqual([
+      {
+        rule: "free",
+        file: "Card.tsx",
+        line: 1,
+        what: 'unread required project declaration Options from "./missing.js"',
+      },
+    ]);
+  });
+
+  test("an unread project declaration after a free union member reports its barrel location", () => {
+    const result = census({
+      "types.ts": 'export type { Missing as Renderer } from "./missing.js";',
+      "Card.tsx": [
+        'import type { Renderer } from "./types";',
+        "interface CardProps { slot: React.ReactNode | Renderer }",
+      ].join("\n"),
+    });
+    expect(result.items).toEqual([
+      { rule: "free", file: "Card.tsx", line: 2, what: "free-element prop slot" },
+      {
+        rule: "free",
+        file: "types.ts",
+        line: 1,
+        what: 'unread required project declaration Missing from "./missing.js"',
+      },
+    ]);
+  });
+
+  test("props identity follows a local alias to its original declaration", () => {
+    const result = census({
+      "Card.tsx": [
+        "interface Slots { slot: React.ReactNode; children?: React.ReactNode }",
+        "type CardProps = Slots;",
+        "function Card(props: CardProps) { return <>{props.slot}</> }",
+        "function AnotherCard(props: CardProps) { return <>{props.slot}</> }",
+        "interface Data { ignored: React.ReactNode }",
+      ].join("\n"),
+    });
+    expect(result.items).toEqual([
+      { rule: "free", file: "Card.tsx", line: 1, what: "free-element prop slot" },
+    ]);
+  });
+
+  test("props identity crosses project imports and inherited interfaces once", () => {
+    const result = census({
+      "shared/base.ts": [
+        "export interface Base {",
+        "  badge: React.ReactElement;",
+        "  children?: React.ReactNode;",
+        "}",
+      ].join("\n"),
+      "shared/options.ts": [
+        'import type { Base } from "./base";',
+        "export interface Options extends Base {",
+        "  slot: React.ReactNode;",
+        "}",
+      ].join("\n"),
+      "app/Card.tsx": [
+        'import type { Options } from "../shared/options.js";',
+        "interface CardProps extends Options {}",
+        "type OtherOptions = Options;",
+        "function Card(props: CardProps) { return <>{props.slot}</> }",
+        "function AnotherCard(props: OtherOptions) { return <>{props.badge}</> }",
+      ].join("\n"),
+    });
+    expect(result.items).toEqual([
+      { rule: "free", file: "shared/base.ts", line: 2, what: "free-element prop badge" },
+      { rule: "free", file: "shared/options.ts", line: 3, what: "free-element prop slot" },
+    ]);
+  });
+
+  test("a default-imported project renderer interface is a free prop", () => {
+    const result = census({
+      "renderer.ts": "export default interface Renderer { (): React.ReactNode }",
+      "Card.tsx": [
+        'import Renderer from "./renderer";',
+        "interface CardProps { slot: Renderer }",
+      ].join("\n"),
+    });
+    expect(result.items).toEqual([
+      { rule: "free", file: "Card.tsx", line: 2, what: "free-element prop slot" },
+    ]);
+  });
+
+  test("a React type re-exported under a project barrel name stays free", () => {
+    const result = census({
+      "types.ts": 'export type { ReactNode as Slot } from "react";',
+      "Card.tsx": [
+        'import type { Slot } from "./types";',
+        "interface CardProps { slot: Slot; children?: Slot }",
+      ].join("\n"),
+    });
+    expect(result.items).toEqual([
+      { rule: "free", file: "Card.tsx", line: 2, what: "free-element prop slot" },
+    ]);
+  });
+
+  test.each([
+    "[() => React.ReactNode]",
+    "[draw: () => React.ReactNode]",
+    "[(() => React.ReactNode)?]",
+    "[draw?: () => React.ReactNode]",
+    "[...Array<() => React.ReactNode>]",
+    "[...draw: Array<() => React.ReactNode>]",
+    "readonly [draw: () => React.ReactNode]",
+  ])("a tuple renderer container %s is a free prop", (type) => {
+    const result = census({
+      "Card.tsx": [
+        "interface CardProps {",
+        `  views: ${type};`,
+        `  children?: ${type};`,
+        "  data: [string, number?];",
+        "}",
+      ].join("\n"),
+    });
+    expect(result.items).toEqual([
+      { rule: "free", file: "Card.tsx", line: 2, what: "free-element prop views" },
+    ]);
+  });
+
+  test("local and imported data bindings shadow import-free React type names", () => {
+    const result = census({
+      "data.ts": [
+        'export type ReactNode = "note" | "task";',
+        "export type FC = string;",
+      ].join("\n"),
+      "Card.tsx": [
+        'import type { FC } from "./data";',
+        'import type * as React from "./data";',
+        'type ElementType = "note" | "task";',
+        "type ReactElement = string;",
+        "interface CardProps {",
+        "  kind: ElementType;",
+        "  component: FC;",
+        "  text: ReactElement;",
+        "  value: React.ReactNode;",
+        "  drawn: JSX.Element;",
+        "}",
+      ].join("\n"),
+    });
+    expect(result.items).toEqual([
+      { rule: "free", file: "Card.tsx", line: 10, what: "free-element prop drawn" },
+    ]);
+  });
 });
 
 test("a plain button in an editor module is a control", () => {

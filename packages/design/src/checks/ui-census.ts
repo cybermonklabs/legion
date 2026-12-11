@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import * as ts from "typescript";
 import { alphaSlash, variantsOf } from "./class-strings";
@@ -347,42 +347,72 @@ function inspectHeader(
 }
 
 type TypeDeclaration = ts.TypeAliasDeclaration | ts.InterfaceDeclaration;
+type PropsContainer = TypeDeclaration | ts.TypeNode;
 
-/** What a source file says about type names: the types it declares, the names it imports and
- *  the names it exports under another name or from another module. */
+interface TypeBinding {
+  readonly specifier?: string;
+  readonly name: string;
+  readonly node: ts.Node;
+}
+
+/** A file's explicit bindings take precedence over the import-free React spellings. */
 interface TypeScope {
   readonly file: string;
   readonly declarations: ReadonlyMap<string, TypeDeclaration>;
-  /** Each imported local name: the module it names and the export it takes. */
-  readonly imports: ReadonlyMap<string, { readonly specifier: string; readonly name: string }>;
-  /** Each namespace import's local name, and React's default import, by the module it names. */
-  readonly namespaces: ReadonlyMap<string, string>;
-  /** Each name an export clause exports: the local name or the other module's export it is. */
-  readonly exports: ReadonlyMap<string, { readonly specifier?: string; readonly name: string }>;
-  /** Each module an `export *` passes on. */
-  readonly starExports: readonly string[];
+  readonly opaque: ReadonlySet<string>;
+  readonly imports: ReadonlyMap<string, TypeBinding>;
+  readonly exports: ReadonlyMap<string, TypeBinding>;
+  readonly starExports: readonly TypeBinding[];
 }
 
 function typeScope(source: ts.SourceFile): TypeScope {
   const declarations = new Map<string, TypeDeclaration>();
-  const imports = new Map<string, { specifier: string; name: string }>();
-  const namespaces = new Map<string, string>();
-  const exports = new Map<string, { specifier?: string; name: string }>();
-  const starExports: string[] = [];
+  const opaque = new Set<string>();
+  const imports = new Map<string, TypeBinding>();
+  const exports = new Map<string, TypeBinding>();
+  const starExports: TypeBinding[] = [];
   for (const statement of source.statements) {
     if (ts.isTypeAliasDeclaration(statement) || ts.isInterfaceDeclaration(statement)) {
       if (!declarations.has(statement.name.text)) declarations.set(statement.name.text, statement);
+      if (statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword))
+        exports.set("default", { name: statement.name.text, node: statement });
+    } else if (
+      ts.isClassDeclaration(statement) ||
+      ts.isFunctionDeclaration(statement) ||
+      ts.isEnumDeclaration(statement) ||
+      ts.isModuleDeclaration(statement)
+    ) {
+      if (statement.name) opaque.add(statement.name.text);
+      if (statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword)) {
+        opaque.add("default");
+        exports.set("default", { name: statement.name?.text ?? "default", node: statement });
+      }
+    } else if (ts.isVariableStatement(statement)) {
+      const names = (name: ts.BindingName): void => {
+        if (ts.isIdentifier(name)) opaque.add(name.text);
+        else
+          for (const element of name.elements)
+            if (ts.isBindingElement(element)) names(element.name);
+      };
+      for (const declaration of statement.declarationList.declarations) names(declaration.name);
     } else if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
       const specifier = statement.moduleSpecifier.text;
       const clause = statement.importClause;
-      if (clause?.name && specifier === "react") namespaces.set(clause.name.text, specifier);
+      if (clause?.name)
+        imports.set(clause.name.text, {
+          specifier,
+          name: specifier === "react" ? "*" : "default",
+          node: statement,
+        });
       const bindings = clause?.namedBindings;
-      if (bindings && ts.isNamespaceImport(bindings)) namespaces.set(bindings.name.text, specifier);
+      if (bindings && ts.isNamespaceImport(bindings))
+        imports.set(bindings.name.text, { specifier, name: "*", node: statement });
       if (bindings && ts.isNamedImports(bindings))
         for (const element of bindings.elements)
           imports.set(element.name.text, {
             specifier,
             name: (element.propertyName ?? element.name).text,
+            node: statement,
           });
     } else if (ts.isExportDeclaration(statement)) {
       const specifier =
@@ -390,16 +420,22 @@ function typeScope(source: ts.SourceFile): TypeScope {
           ? statement.moduleSpecifier.text
           : undefined;
       const clause = statement.exportClause;
-      if (!clause && specifier !== undefined) starExports.push(specifier);
+      if (!clause && specifier !== undefined)
+        starExports.push({ specifier, name: "*", node: statement });
+      if (clause && ts.isNamespaceExport(clause))
+        exports.set(clause.name.text, { specifier, name: "*", node: statement });
       if (clause && ts.isNamedExports(clause))
         for (const element of clause.elements)
           exports.set(element.name.text, {
             specifier,
             name: (element.propertyName ?? element.name).text,
+            node: statement,
           });
+    } else if (ts.isExportAssignment(statement) && ts.isIdentifier(statement.expression)) {
+      exports.set("default", { name: statement.expression.text, node: statement });
     }
   }
-  return { file: source.fileName, declarations, imports, namespaces, exports, starExports };
+  return { file: source.fileName, declarations, opaque, imports, exports, starExports };
 }
 
 /** A type name as its parts: `React.JSX.Element` is `React`, `JSX`, `Element`. */
@@ -416,34 +452,161 @@ function nameParts(node: ts.Node): string[] | undefined {
   return undefined;
 }
 
-const MODULE_SUFFIXES = [".ts", ".tsx", ".d.ts", "/index.ts", "/index.tsx"];
+/** Physical paths make a workspace symlink and a scanned declaration share one identity. */
+function physical(path: string): string {
+  return normalized(realpathSync(path));
+}
+
+function pathPattern(pattern: string, name: string): boolean {
+  const star = pattern.indexOf("*");
+  return star === -1
+    ? pattern === name
+    : name.startsWith(pattern.slice(0, star)) && name.endsWith(pattern.slice(star + 1));
+}
 
 /**
- * Whether a prop's type is a free element: a React element or node, a component, or a function
- * that returns one, alone or in a union, intersection, array or type argument. A name is followed
- * to its type alias or interface in the same file, in a relative import or in `@legion/design`,
- * through re-exports, so an alias of `ReactNode` or of a renderer is the type it names. An
- * interface is free when one of its call signatures returns a free element; an object type's
- * members are props of their own, never its own type.
+ * Follows project declarations with TypeScript's module resolver, not a Program or checker.
+ * React exports are terminals. Other third-party types are opaque terminals: their generic
+ * arguments are still inspected, but their dependency declarations are not project source.
+ * An unread required project binding records a failing `free` diagnostic, never a safe answer.
+ * Its import/re-export location and `what` identify the binding; it contributes to `counts.free`
+ * so the existing lint, JSON and command callers fail without a separate diagnostic channel.
  */
-function freeTypeResolver(designSource: string) {
+function freeTypeResolver(
+  designSource: string,
+  report: (node: ts.Node, what: string) => void,
+  counted: (file: string) => boolean
+) {
   const scopes = new Map<string, TypeScope>();
   const answers = new Map<string, boolean>();
-  const moduleFile = (from: string, specifier: string): string | undefined => {
-    const base = specifier.startsWith(".")
-      ? resolve(dirname(from), specifier)
-      : specifier === "@legion/design"
-        ? join(designSource, "index")
-        : specifier.startsWith("@legion/design/")
-          ? join(designSource, specifier.slice("@legion/design/".length))
-          : undefined;
-    if (base === undefined) return undefined;
-    const candidates = /\.tsx?$/.test(base)
-      ? [base]
-      : MODULE_SUFFIXES.map((suffix) => base + suffix);
-    return candidates.find((path) => statSync(path, { throwIfNoEntry: false })?.isFile());
+  const checkedProps = new Set<string>();
+  const configurations = new Map<string, string | undefined>();
+  const settings = new Map<
+    string,
+    { readonly options: ts.CompilerOptions; readonly cache: ts.ModuleResolutionCache }
+  >();
+  const workspaces = new Map<string, ReadonlyMap<string, string>>();
+  const modules = new Map<string, string | null | undefined>();
+  const defaults: ts.CompilerOptions = {
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    jsx: ts.JsxEmit.ReactJSX,
+  };
+  const settingsAt = (file: string) => {
+    const directory = dirname(file);
+    if (!configurations.has(directory))
+      configurations.set(directory, ts.findConfigFile(directory, ts.sys.fileExists));
+    const config = configurations.get(directory);
+    const key = config ?? "";
+    let setting = settings.get(key);
+    if (setting === undefined) {
+      const parsed =
+        config === undefined
+          ? undefined
+          : ts.getParsedCommandLineOfConfigFile(config, {}, {
+              ...ts.sys,
+              // Only resolution options are needed; do not enumerate a compiler program.
+              readDirectory: () => [],
+              onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
+                throw new Error(
+                  `${config}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`
+                );
+              },
+            });
+      const options = { ...defaults, ...parsed?.options };
+      setting = {
+        options,
+        cache: ts.createModuleResolutionCache(directory, (name) => name, options),
+      };
+      settings.set(key, setting);
+    }
+    return setting;
+  };
+  const workspaceAt = (directory: string): ReadonlyMap<string, string> => {
+    const known = workspaces.get(directory);
+    if (known) return known;
+    const manifest = ts.sys.readFile(join(directory, "package.json"));
+    const workspace = manifest === undefined ? undefined : JSON.parse(manifest).workspaces;
+    const entries: unknown = Array.isArray(workspace) ? workspace : workspace?.packages;
+    let packages: ReadonlyMap<string, string>;
+    if (Array.isArray(entries)) {
+      const found = new Map<string, string>();
+      const includes = entries
+        .filter((entry): entry is string => typeof entry === "string")
+        .map((entry) => `${entry}/package.json`);
+      for (const file of includes.length
+        ? ts.sys.readDirectory(directory, [".json"], ["node_modules"], includes)
+        : []) {
+        const text = ts.sys.readFile(file);
+        const name: unknown = text === undefined ? undefined : JSON.parse(text).name;
+        if (typeof name === "string") found.set(name, dirname(file));
+      }
+      packages = found;
+    } else {
+      const parent = dirname(directory);
+      packages = parent === directory ? new Map() : workspaceAt(parent);
+    }
+    workspaces.set(directory, packages);
+    return packages;
+  };
+  const unread = (binding: TypeBinding): undefined => {
+    report(
+      binding.node,
+      `unread required project declaration ${binding.name} from ${JSON.stringify(binding.specifier)}`
+    );
+    return undefined;
+  };
+  /** null is an external dependency; undefined is a project module that could not be read. */
+  const moduleFile = (from: string, binding: TypeBinding): string | null | undefined => {
+    const specifier = binding.specifier;
+    if (specifier === undefined) return undefined;
+    const key = `${from}#${specifier}`;
+    if (modules.has(key)) {
+      const file = modules.get(key);
+      return file === undefined ? unread(binding) : file;
+    }
+    const { options, cache } = settingsAt(from);
+    const design = DESIGN_MODULE.test(specifier);
+    const resolveFrom = design ? join(designSource, "index.ts") : from;
+    const resolveName = design
+      ? specifier === "@legion/design"
+        ? "./index"
+        : `./${specifier.slice("@legion/design/".length)}`
+      : specifier;
+    let resolved = ts.resolveModuleName(resolveName, resolveFrom, options, ts.sys, cache)
+      .resolvedModule;
+    const packageName = specifier.startsWith("@")
+      ? specifier.split("/").slice(0, 2).join("/")
+      : specifier.split("/")[0];
+    const workspace = resolved ? undefined : workspaceAt(dirname(from)).get(packageName);
+    if (workspace) {
+      // Self-name resolution reads a workspace's own exports even in an uninstalled checkout.
+      const own = join(workspace, "index.ts");
+      const setting = settingsAt(own);
+      resolved = ts.resolveModuleName(specifier, own, setting.options, ts.sys, setting.cache)
+        .resolvedModule;
+    }
+    if (resolved) {
+      const file = physical(resolved.resolvedFileName);
+      const result = file.includes("/node_modules/") ? null : file;
+      modules.set(key, result);
+      return result;
+    }
+    const required =
+      design ||
+      specifier.startsWith(".") ||
+      isAbsolute(specifier) ||
+      workspace !== undefined ||
+      Object.keys(options.paths ?? {}).some((pattern) => pathPattern(pattern, specifier));
+    if (!required) {
+      modules.set(key, null);
+      return null;
+    }
+    modules.set(key, undefined);
+    return unread(binding);
   };
   const scopeAt = (file: string): TypeScope => {
+    file = physical(file);
     let scope = scopes.get(file);
     if (scope === undefined) {
       const text = readFileSync(file, "utf8");
@@ -452,36 +615,80 @@ function freeTypeResolver(designSource: string) {
     }
     return scope;
   };
-  type Found = { readonly scope: TypeScope; readonly declaration: TypeDeclaration };
+  type Found =
+    | { readonly kind: "declaration"; readonly scope: TypeScope; readonly declaration: TypeDeclaration }
+    | { readonly kind: "react"; readonly name: string }
+    | { readonly kind: "module"; readonly file: string; readonly binding: TypeBinding }
+    | { readonly kind: "opaque" };
+  const opaque: Found = { kind: "opaque" };
+  const bindingAt = (scope: TypeScope, binding: TypeBinding, visiting: Set<string>): Found | undefined => {
+    if (binding.specifier === undefined) return local(scope, binding.name, visiting);
+    if (binding.specifier === "react") return { kind: "react", name: binding.name };
+    const file = moduleFile(scope.file, binding);
+    if (file === null) return opaque;
+    if (file === undefined) return opaque; // The failed binding already has its diagnostic.
+    if (binding.name === "*") return { kind: "module", file, binding };
+    const found = exported(file, binding.name, visiting);
+    if (found) return found;
+    unread(binding);
+    return opaque;
+  };
   const exported = (file: string, name: string, visiting: Set<string>): Found | undefined => {
     const key = `${file}#export:${name}`;
     if (visiting.has(key)) return undefined;
     visiting.add(key);
     const scope = scopeAt(file);
     const named = scope.exports.get(name);
-    if (named?.specifier !== undefined) {
-      const target = moduleFile(file, named.specifier);
-      return target === undefined ? undefined : exported(target, named.name, visiting);
+    let found = named ? bindingAt(scope, named, visiting) : local(scope, name, visiting);
+    if (!found && !named) {
+      for (const binding of scope.starExports) {
+        if (binding.specifier === "react") {
+          found = freeTypes.has(name) ? { kind: "react", name } : (found ?? opaque);
+        } else {
+          const target = moduleFile(file, binding);
+          if (target === null) found ??= opaque;
+          else if (target !== undefined) {
+            const candidate = exported(target, name, visiting);
+            if (candidate) found = candidate;
+          }
+        }
+        if (found && found.kind !== "opaque") break;
+      }
     }
-    const own = local(scope, named?.name ?? name, visiting);
-    if (own || named) return own;
-    for (const specifier of scope.starExports) {
-      const target = moduleFile(file, specifier);
-      const found = target === undefined ? undefined : exported(target, name, visiting);
-      if (found) return found;
-    }
-    return undefined;
+    visiting.delete(key);
+    return found;
   };
   const local = (scope: TypeScope, name: string, visiting: Set<string>): Found | undefined => {
     const declaration = scope.declarations.get(name);
-    if (declaration) return { scope, declaration };
-    const imported = scope.imports.get(name);
-    const target = imported && moduleFile(scope.file, imported.specifier);
-    return imported && target ? exported(target, imported.name, visiting) : undefined;
+    if (declaration) return { kind: "declaration", scope, declaration };
+    if (scope.opaque.has(name)) return opaque;
+    const binding = scope.imports.get(name);
+    return binding ? bindingAt(scope, binding, visiting) : undefined;
   };
-  /** How many lookups a cycle has cut short: an answer a cut changed may be a false `false`. */
+  const named = (parts: readonly string[], scope: TypeScope): Found | undefined => {
+    const [head, ...rest] = parts;
+    let found = local(scope, head, new Set());
+    for (const member of rest) {
+      if (found?.kind === "module")
+        found =
+          exported(found.file, member, new Set()) ??
+          unread({ ...found.binding, name: member });
+      else if (found?.kind === "react")
+        found = {
+          kind: "react",
+          name: found.name === "*" ? member : `${found.name}.${member}`,
+        };
+      else return found?.kind === "opaque" ? found : undefined;
+    }
+    return found;
+  };
+  /** Do not cache a negative answer if a recursion cut could have changed it. */
   let cuts = 0;
-  const freeDeclaration = ({ scope, declaration }: Found, visiting: Set<string>): boolean => {
+  const freeDeclaration = (
+    scope: TypeScope,
+    declaration: TypeDeclaration,
+    visiting: Set<string>
+  ): boolean => {
     const key = `${scope.file}#${declaration.name.text}`;
     const known = answers.get(key);
     if (known !== undefined) return known;
@@ -491,17 +698,19 @@ function freeTypeResolver(designSource: string) {
     }
     visiting.add(key);
     const cutsBefore = cuts;
-    const answer = ts.isTypeAliasDeclaration(declaration)
-      ? freeIn(declaration.type, scope, visiting)
-      : signaturesFree(declaration.members, scope, visiting) ||
-        (declaration.heritageClauses ?? []).some((clause) =>
-          clause.types.some(
-            (heritage) =>
-              (heritage.typeArguments ?? []).some((argument) =>
-                freeIn(argument, scope, visiting)
-              ) || freeNamed(nameParts(heritage.expression), scope, visiting)
-          )
-        );
+    let answer: boolean;
+    if (ts.isTypeAliasDeclaration(declaration)) {
+      answer = freeIn(declaration.type, scope, visiting);
+    } else {
+      answer = signaturesFree(declaration.members, scope, visiting);
+      for (const clause of declaration.heritageClauses ?? []) {
+        for (const heritage of clause.types) {
+          const argumentsFree = freeAny(heritage.typeArguments ?? [], scope, visiting);
+          const nameFree = freeNamed(nameParts(heritage.expression), scope, visiting);
+          answer = argumentsFree || nameFree || answer;
+        }
+      }
+    }
     visiting.delete(key);
     if (answer || cuts === cutsBefore) answers.set(key, answer);
     return answer;
@@ -510,66 +719,105 @@ function freeTypeResolver(designSource: string) {
     members: ts.NodeArray<ts.TypeElement>,
     scope: TypeScope,
     visiting: Set<string>
-  ): boolean =>
-    members.some(
-      (member) =>
+  ): boolean => {
+    let free = false;
+    for (const member of members) {
+      if (
         (ts.isCallSignatureDeclaration(member) || ts.isConstructSignatureDeclaration(member)) &&
-        member.type !== undefined &&
-        freeIn(member.type, scope, visiting)
-    );
+        member.type !== undefined
+      )
+        free = freeIn(member.type, scope, visiting) || free;
+    }
+    return free;
+  };
   const freeNamed = (
     parts: readonly string[] | undefined,
     scope: TypeScope,
     visiting: Set<string>
   ): boolean => {
-    if (parts === undefined || parts.length === 0) return false;
-    const [head, ...rest] = parts;
-    const namespace = scope.namespaces.get(head);
-    if (head === "React" || namespace === "react") return freeTypes.has(rest.join("."));
-    if (namespace !== undefined) {
-      const target = rest.length === 1 ? moduleFile(scope.file, namespace) : undefined;
-      const found = target === undefined ? undefined : exported(target, rest[0], new Set());
-      return found !== undefined && freeDeclaration(found, visiting);
-    }
-    const imported = scope.imports.get(head);
-    if (imported?.specifier === "react") return rest.length === 0 && freeTypes.has(imported.name);
-    if (freeTypes.has(parts.join("."))) return true;
-    if (rest.length > 0) return false;
-    const found = local(scope, head, new Set());
-    return found !== undefined && freeDeclaration(found, visiting);
+    if (!parts?.length) return false;
+    const found = named(parts, scope);
+    if (found?.kind === "declaration")
+      return freeDeclaration(found.scope, found.declaration, visiting);
+    if (found?.kind === "react") return freeTypes.has(found.name);
+    const head = parts[0];
+    if (
+      scope.declarations.has(head) ||
+      scope.opaque.has(head) ||
+      scope.imports.has(head)
+    )
+      return false;
+    return freeTypes.has((head === "React" ? parts.slice(1) : parts).join("."));
+  };
+  /** Inspect every branch, including one after a renderer, so required imports cannot disappear. */
+  const freeAny = (
+    types: readonly ts.TypeNode[],
+    scope: TypeScope,
+    visiting: Set<string>
+  ): boolean => {
+    let free = false;
+    for (const type of types) free = freeIn(type, scope, visiting) || free;
+    return free;
   };
   const freeIn = (type: ts.TypeNode, scope: TypeScope, visiting: Set<string>): boolean => {
-    if (ts.isParenthesizedTypeNode(type) || ts.isTypeOperatorNode(type))
+    if (
+      ts.isParenthesizedTypeNode(type) ||
+      ts.isTypeOperatorNode(type) ||
+      ts.isOptionalTypeNode(type) ||
+      ts.isRestTypeNode(type) ||
+      ts.isNamedTupleMember(type)
+    )
       return freeIn(type.type, scope, visiting);
     if (ts.isArrayTypeNode(type)) return freeIn(type.elementType, scope, visiting);
+    if (ts.isTupleTypeNode(type))
+      return freeAny(type.elements, scope, visiting);
     if (ts.isUnionTypeNode(type) || ts.isIntersectionTypeNode(type))
-      return type.types.some((member) => freeIn(member, scope, visiting));
+      return freeAny(type.types, scope, visiting);
     if (ts.isFunctionTypeNode(type) || ts.isConstructorTypeNode(type))
       return freeIn(type.type, scope, visiting);
     if (ts.isTypeLiteralNode(type)) return signaturesFree(type.members, scope, visiting);
     if (!ts.isTypeReferenceNode(type)) return false;
-    return (
-      (type.typeArguments ?? []).some((argument) => freeIn(argument, scope, visiting)) ||
-      freeNamed(nameParts(type.typeName), scope, visiting)
-    );
+    const argumentsFree = freeAny(type.typeArguments ?? [], scope, visiting);
+    const nameFree = freeNamed(nameParts(type.typeName), scope, visiting);
+    return argumentsFree || nameFree;
+  };
+  const props = (container: PropsContainer, scope: TypeScope): void => {
+    const key = `${scope.file}:${container.pos}:${container.kind}`;
+    if (checkedProps.has(key)) return;
+    checkedProps.add(key);
+    if (!counted(scope.file)) return;
+    const visit = (node: ts.Node): void => {
+      // Callback argument object types are not props of the enclosing component.
+      if (ts.isParameter(node)) return;
+      if (
+        (ts.isPropertySignature(node) || ts.isMethodSignature(node)) &&
+        node.type &&
+        propertyName(node.name) !== "children" &&
+        freeIn(node.type, scope, new Set())
+      )
+        report(node, `free-element prop ${propertyName(node.name) ?? node.name.getText()}`);
+      ts.forEachChild(node, visit);
+    };
+    visit(container);
+    const follow = (type: ts.TypeNode): void => {
+      if (ts.isParenthesizedTypeNode(type)) follow(type.type);
+      else if (ts.isIntersectionTypeNode(type) || ts.isUnionTypeNode(type))
+        for (const member of type.types) follow(member);
+      else if (ts.isTypeReferenceNode(type)) followName(nameParts(type.typeName));
+    };
+    const followName = (parts: readonly string[] | undefined): void => {
+      const found = parts && named(parts, scope);
+      if (found?.kind === "declaration") props(found.declaration, found.scope);
+    };
+    if (ts.isInterfaceDeclaration(container)) {
+      for (const clause of container.heritageClauses ?? [])
+        for (const heritage of clause.types) followName(nameParts(heritage.expression));
+    } else follow(ts.isTypeAliasDeclaration(container) ? container.type : container);
   };
   return (source: ts.SourceFile) => {
     const scope = typeScope(source);
-    return (type: ts.TypeNode): boolean => freeIn(type, scope, new Set());
+    return (container: PropsContainer): void => props(container, scope);
   };
-}
-
-function componentProps(
-  node: ts.PropertySignature | ts.MethodSignature,
-  propTypes: ReadonlySet<string>
-): boolean {
-  for (let parent: ts.Node | undefined = node.parent; parent; parent = parent.parent) {
-    if (ts.isInterfaceDeclaration(parent) || ts.isTypeAliasDeclaration(parent)) {
-      return /Props$/.test(parent.name.text) || propTypes.has(parent.name.text);
-    }
-    if (ts.isParameter(parent)) return componentName(parent.parent) !== undefined;
-  }
-  return false;
 }
 
 const SAFE_STYLE_VALUE = /^(?:0(?:px)?|auto|none|inherit|transparent|currentColor)$/i;
@@ -836,14 +1084,13 @@ function inspectSource(
   source: ts.SourceFile,
   colors: ReadonlySet<string>,
   record: RecordItem,
-  freeType: (type: ts.TypeNode) => boolean,
+  props: (container: PropsContainer) => void,
   onComponent: (name: string, node: Component, header: boolean, tooltip: boolean) => void
 ): void {
   const design = designImports(source);
   /** Each local name of an `@assistant-ui/react` value import: the export it names, or undefined
    *  for a namespace or default import, whose members are the exports. */
   const assistantImports = new Map<string, string | undefined>();
-  const propTypes = new Set<string>();
   const gather = (node: ts.Node): void => {
     if (
       ts.isImportDeclaration(node) &&
@@ -866,8 +1113,7 @@ function inspectSource(
       (ts.isFunctionDeclaration(node) || ts.isArrowFunction(node) || ts.isFunctionExpression(node))
     ) {
       for (const parameter of node.parameters)
-        if (parameter.type && ts.isTypeReferenceNode(parameter.type))
-          propTypes.add(parameter.type.typeName.getText());
+        if (parameter.type) props(parameter.type);
     }
     if (
       ts.isVariableDeclaration(node) &&
@@ -880,9 +1126,13 @@ function inspectSource(
           : node.initializer && ts.isCallExpression(node.initializer)
             ? node.initializer.typeArguments
             : undefined;
-      for (const argument of typeArgs ?? [])
-        if (ts.isTypeReferenceNode(argument)) propTypes.add(argument.typeName.getText());
+      for (const argument of typeArgs ?? []) props(argument);
     }
+    if (
+      (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) &&
+      /Props$/.test(node.name.text)
+    )
+      props(node);
     ts.forEachChild(node, gather);
   };
   gather(source);
@@ -937,14 +1187,6 @@ function inspectSource(
         }
       }
     }
-    if (
-      (ts.isPropertySignature(node) || ts.isMethodSignature(node)) &&
-      node.type &&
-      propertyName(node.name) !== "children" &&
-      componentProps(node, propTypes) &&
-      freeType(node.type)
-    )
-      record("free", node, `free-element prop ${propertyName(node.name) ?? node.name.getText()}`);
     if (ts.isImportDeclaration(node)) {
       const bindings = node.importClause?.namedBindings;
       const importsPanel =
@@ -1099,10 +1341,10 @@ function allowedCssPart(part: string): boolean {
 
 /** Reports every occurrence, without an application allowlist or a saved count baseline. */
 export function runUiCensus(options: UiCensusOptions): UiCensusResult {
-  const baseDir = resolve(options.baseDir ?? process.cwd());
-  const designSource = normalized(resolve(options.designSourceDir ?? DESIGN_SOURCE));
-  const freeTypeIn = freeTypeResolver(designSource);
-  const designCss = normalized(join(DESIGN_ROOT, "css"));
+  const baseDir = physical(resolve(options.baseDir ?? process.cwd()));
+  const designPath = resolve(options.designSourceDir ?? DESIGN_SOURCE);
+  const designSource = ts.sys.directoryExists(designPath) ? physical(designPath) : normalized(designPath);
+  const designCss = physical(join(DESIGN_ROOT, "css"));
   const stylesheet = options.stylesheet ? resolve(baseDir, options.stylesheet) : undefined;
   let stylesheetSource: string | undefined;
   if (stylesheet) {
@@ -1114,26 +1356,43 @@ export function runUiCensus(options: UiCensusOptions): UiCensusResult {
   }
   const feature = stylesheetSource === undefined ? undefined : featureTheme(stylesheetSource);
   const colors = new Set<string>([...UI_SHEET_COLOR_ROLES, ...(feature?.colors ?? [])]);
+  const counted = (file: string): boolean => {
+    const path = normalized(file);
+    const inDesign =
+      path === designSource ||
+      path.startsWith(`${designSource}/`) ||
+      path === designCss ||
+      path.startsWith(`${designCss}/`);
+    return (
+      /\.(?:tsx?|css)$/.test(path) &&
+      !inDesign &&
+      !/\/packages\/design\/css\//.test(path) &&
+      !/\.(?:test|spec|e2e|coverage)\./.test(path) &&
+      !path.includes("/__tests__/") &&
+      !/fixture[^/]*\.tsx?$/.test(basename(path)) &&
+      !/\/proof-editor\/(?:.*\/)?tests\//.test(path)
+    );
+  };
   const files = [...new Set(options.roots.flatMap((root) => filesUnder(resolve(baseDir, root))))]
-    .filter((file) => {
-      const path = normalized(file);
-      const inDesign =
-        path === designSource ||
-        path.startsWith(`${designSource}/`) ||
-        path === designCss ||
-        path.startsWith(`${designCss}/`);
-      return (
-        /\.(?:tsx?|css)$/.test(path) &&
-        !inDesign &&
-        !/\/packages\/design\/css\//.test(path) &&
-        !/\.(?:test|spec|e2e|coverage)\./.test(path) &&
-        !path.includes("/__tests__/") &&
-        !/fixture[^/]*\.tsx?$/.test(basename(path)) &&
-        !/\/proof-editor\/(?:.*\/)?tests\//.test(path)
-      );
-    })
+    .filter(counted)
     .sort();
   const items: UiCensusItem[] = [];
+  const seen = new Set<string>();
+  const record: RecordItem = (rule, node, what) => {
+    const source = node.getSourceFile();
+    const file = normalized(relative(baseDir, source.fileName));
+    const position = node.getStart(source);
+    const key = `${file}:${rule}:${position}:${what}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    items.push({
+      rule,
+      file,
+      line: source.getLineAndCharacterOfPosition(position).line + 1,
+      what,
+    });
+  };
+  const propsIn = freeTypeResolver(designSource, (node, what) => record("free", node, what), counted);
   const headers = new Map<string, ComponentRef>();
   const tooltips = new Map<string, ComponentRef>();
   const components: {
@@ -1170,25 +1429,12 @@ export function runUiCensus(options: UiCensusOptions): UiCensusResult {
       }
       continue;
     }
-    const source = ts.createSourceFile(absolute, text, ts.ScriptTarget.Latest, true);
-    const seen = new Set<string>();
-    const record: RecordItem = (rule, node, what) => {
-      const position = node.getStart(source);
-      const key = `${rule}:${position}:${what}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      items.push({
-        rule,
-        file,
-        line: source.getLineAndCharacterOfPosition(position).line + 1,
-        what,
-      });
-    };
+    const source = ts.createSourceFile(physical(absolute), text, ts.ScriptTarget.Latest, true);
     inspectSource(
       source,
       colors,
       record,
-      freeTypeIn(source),
+      propsIn(source),
       (component, node, header, tooltip) => {
         const key = `${file}:${component}`;
         const ref = { component, file };
