@@ -96,8 +96,8 @@ type Config struct {
 	// none, and of a task whose block names neither steps nor a sub-owner. Nil takes the steps of
 	// a project that names none.
 	DefaultSteps []plan.Step
-	// FixesCI decides whether the first plan marks a new run to take fixes for failed CI checks.
-	// Nil takes defaultFixesCI. Existing runs keep their stored mark under either setting.
+	// FixesCI decides a run's first fix choice when its first plan is taken.
+	// Nil takes defaultFixesCI. A selected choice is kept under either setting.
 	FixesCI *bool
 	// Deployment is the roles a step may name, each with its type, as the deployment this engine
 	// is given defines them: a stored step takes the type of its role here (planSteps), and a task

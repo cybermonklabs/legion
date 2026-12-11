@@ -286,3 +286,39 @@ func TestTwoVersionsOfAnEarlierOwnerAreBothNamed(t *testing.T) {
 		t.Fatalf("the plan rows of LEGION-209 after its first step = %v, want the default steps alone: both versions of the earlier owner deleted", got)
 	}
 }
+
+// Passing over a plan can delete every task of the current generation. Both first-step
+// replacement and a new owner's registration must transfer its settled choice with the value.
+func TestPassingOverAnEarlierOwnerKeepsTheRunsFixChoice(t *testing.T) {
+	t.Parallel()
+	for _, enabled := range []bool{false, true} {
+		for _, register := range []bool{false, true} {
+			t.Run(fmt.Sprintf("enabled=%t/register=%t", enabled, register), func(t *testing.T) {
+				t.Parallel()
+				pool := migratedPool(t)
+				engine := engineRunningByDefault(t, "implementer", "reviewer")
+				engine.cfg.FixesCI = new(enabled)
+				const key = "LEGION-209"
+				recordedAt(t, pool, key, "LEGION-208")
+				mustTake(t, "the earlier owner's plan", applyFacts(t, pool, engine)(planID(key, 1, 1),
+					ownersPlan(t, key, 1, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
+				firstPlan(t, pool, engine, key)
+				recordedAt(t, pool, key, key)
+				engine = withFixesCI(engine, !enabled)
+				if register {
+					next := ownersPlan(t, key, 1, 2, givenTask(t, "Build the gadget.", "implementer", "reviewer"))
+					next.GivenBy = subArchitect(t, key)
+					mustTake(t, "the new owner's replacement", applyFacts(t, pool, engine)(planID(key, 1, 2), next))
+					if stored := planStandingOf(t, pool, engine, key, 1).plan; stored.FixChoice() != (record.FixChoice{Enabled: enabled, Settled: true}) {
+						t.Fatalf("the new owner's replacement choice = %+v, want settled fixes_ci %t", stored.FixChoice(), enabled)
+					}
+				}
+				firstStep(t, pool, engine, key)
+				stored := planStandingOf(t, pool, engine, key, 1).plan
+				if len(stored.Tasks) != 1 || stored.Tasks[0].FixesCI != enabled || !stored.Tasks[0].FixesSettled {
+					t.Fatalf("the plan after passing over the earlier owner = %+v, want one task with settled fixes_ci %t", stored, enabled)
+				}
+			})
+		}
+	}
+}

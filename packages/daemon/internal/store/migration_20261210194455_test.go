@@ -139,6 +139,7 @@ func fixBesideStepsStore(t *testing.T) *Store {
 	}
 	for _, read := range []struct{ what, query, want string }{
 		{"the existing task's fixes_ci", `select fixes_ci::text from plan_tasks where issue = 'LEGION-208'`, "false"},
+		{"the existing task's settled choice", `select fixes_settled::text from plan_tasks where issue = 'LEGION-208'`, "true"},
 		{"the fixes", `select count(*)::text from task_fixes`, "0"},
 		{"the default of a fix's move_carried", `select column_default from information_schema.columns
 			where table_schema = current_schema() and table_name = 'task_fixes' and column_name = 'move_carried'`, "false"},
@@ -159,7 +160,7 @@ func fixBesideStepsStore(t *testing.T) *Store {
 	for _, row := range fixBesideStepsRowsAfter {
 		queue(row)
 	}
-	exec("mark the task", `update plan_tasks set fixes_ci = true where issue = 'LEGION-208'`)
+	exec("mark the task", `update plan_tasks set fixes_ci = true, fixes_settled = true where issue = 'LEGION-208'`)
 	exec("record the fix", `insert into task_fixes (issue, generation, task, fix, state, check_id, head, place, entry, move_carried, started_at)
 		values ('LEGION-208', 1, 'default', 1, 'running', 'ci/test', $1, 2, 2, true, now())`, fixBesideStepsCommit)
 	exec("record the failure", `insert into ci_failures (issue, generation, task, check_id, head, went_to, fix, at)
@@ -210,11 +211,11 @@ func queuedRows(t *testing.T, store *Store) []fixBesideStepsRow {
 }
 
 // The migration fixBesideStepsVersion adds what a fix beside the other steps of a task is recorded
-// in: plan_tasks.fixes_ci, task_fixes and ci_failures, the fix's check and bindings on step_starts,
-// the fix and the copies of a pending delivery, and the three new outbox kinds. It retains the
-// commit columns that the step-commits migration already supplied. Over a store the release
-// before migrated, it leaves each row as it stands: fixes_ci false, empty fix tables, and every
-// queued row unchanged.
+// in: plan_tasks.fixes_ci and fixes_settled, task_fixes and ci_failures, the fix's check and
+// bindings on step_starts, the fix and copies of a pending delivery, and three new outbox kinds.
+// It retains the commit columns that the step-commits migration already supplied. Over a store
+// the release before migrated, it settles positive-generation tasks off, leaves empty fix
+// tables, and keeps every queued row unchanged.
 //
 // The way back, the last paragraph of the migration's header (migrations.WayBack), run once for
 // each project that shares the database, leaves only rows the release before reads: the frozen
@@ -265,7 +266,7 @@ func TestMigrationFixBesideStepsKeepsEachRowAndItsWayBack(t *testing.T) {
 				[]string{"ci/held/", "default/held/", "escalated/held/escalated"}},
 			{"the columns of this release", `select count(*)::text from information_schema.columns
 				where table_schema = current_schema() and (table_name, column_name) in (('plan_tasks', 'fixes_ci'),
-				('step_starts', 'fix_check'),
+				('plan_tasks', 'fixes_settled'), ('step_starts', 'fix_check'),
 				('step_starts', 'beside_fix'), ('step_starts', 'push_branch'), ('task_fixes', 'move_carried'),
 				('pending_task_deliveries', 'fix'), ('pending_task_deliveries', 'fix_from'), ('pending_task_deliveries', 'move_to'),
 				('pending_task_deliveries', 'fix_branch'))`,
@@ -295,8 +296,8 @@ func TestMigrationFixBesideStepsKeepsEachRowAndItsWayBack(t *testing.T) {
 		if _, err := store.Migrate(ctx); err != nil {
 			t.Fatalf("roll forward after the way back: %v", err)
 		}
-		if got := rowsAsText(t, store, `select fixes_ci::text from plan_tasks where issue = 'LEGION-208' order by task`); !reflect.DeepEqual(got, []string{"false", "false", "false"}) {
-			t.Errorf("the tasks' fixes_ci after the roll forward = %v, want false for every task: the migration applied again", got)
+		if got := rowsAsText(t, store, `select fixes_ci::text || '/' || fixes_settled::text from plan_tasks where issue = 'LEGION-208' order by task`); !reflect.DeepEqual(got, []string{"false/true", "false/true", "false/true"}) {
+			t.Errorf("the tasks' fix choices after the roll forward = %v, want settled off for every existing run: the migration applied again", got)
 		}
 	})
 
@@ -442,4 +443,41 @@ func TestMigrationFixBesideStepsKeepsEachRowAndItsWayBack(t *testing.T) {
 			t.Errorf("the merge forward after the way back without its update names a fix = %v, want true: the marks the update takes off", got)
 		}
 	})
+}
+
+// The upgrade settles every existing positive-generation task off, even an owner's plan
+// waiting before its first step. Generation 0 and rows registered after migration stay
+// unselected. Enabled-but-unselected rows are refused.
+func TestMigrationFixBesideStepsSettlesExistingRunsOnly(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, fixBesideStepsVersion-1)
+	execAll(t, st,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ('LEGION-208', 0, 1, 'owner', 'plan', 'owner', now()),
+				('LEGION-208', 1, 1, 'owner', 'plan', 'owner', now())`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position)
+			values ('LEGION-208', 0, 'preregistered', 1, '', 'waiting', '', 0),
+				('LEGION-208', 1, 'waiting', 1, '', 'waiting', '', 0),
+				('LEGION-208', 1, 'stopped', 1, '', 'stopped', '', 0),
+				('LEGION-208', 1, 'running', 1, '', 'running', 'step', 1)`)
+	if _, err := st.Migrate(t.Context()); err != nil {
+		t.Fatalf("migrate the existing plans: %v", err)
+	}
+	const choices = `select generation::text || '/' || task || '/' || fixes_ci::text || '/' || fixes_settled::text
+		from plan_tasks order by generation, task`
+	if got, want := rowsAsText(t, st, choices), []string{
+		"0/preregistered/false/false", "1/running/false/true", "1/stopped/false/true", "1/waiting/false/true",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the upgraded choices = %v, want %v", got, want)
+	}
+	execAll(t, st, `insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
+		values ('LEGION-208', 1, 'new', 1, '', 'waiting')`)
+	if got := rowsAsText(t, st, `select fixes_ci::text || '/' || fixes_settled::text from plan_tasks where task = 'new'`); !reflect.DeepEqual(got, []string{"false/false"}) {
+		t.Fatalf("a new registration's choice = %v, want disabled and unselected", got)
+	}
+	_, err := st.Pool().Exec(t.Context(), `update plan_tasks set fixes_ci = true where task = 'new'`)
+	if !refusedBy(err, "23514", "plan_tasks_fixes_settled_check") {
+		t.Fatalf("an enabled, unselected task = %v, want plan_tasks_fixes_settled_check to refuse it", err)
+	}
 }

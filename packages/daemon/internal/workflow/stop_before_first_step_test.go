@@ -90,6 +90,47 @@ func TestAStopBeforeTheFirstStepSettlesThePlanAndStopsItsTask(t *testing.T) {
 	})
 }
 
+// A stop before any work settles the fix choice too. Rebuilding with fixes enabled and
+// releasing the hold does not select again when admission starts the same generation.
+func TestAStoppedUnstartedRunKeepsItsFixChoice(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := engineRunningByDefault(t, "implementer", "reviewer")
+	engine.cfg.FixesCI = new(false)
+	root := stepRoot(t, pool, phase.Admitted)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: statesRepo, Number: 42,
+		Branch: "legion/" + root.Key, HeadSHA: fixHead, Failing: []string{}})
+	r := &fixRig{t: t, pool: pool, engine: engine}
+	mustTake(t, "the stop before the first step", r.apply("stop", ownersStop(t, root, plan.DefaultTask)))
+	assertStoppedBeforeItsFirstStep(t, pool, r.engine, root.Key)
+	if task := taskOf(t, pool, r.engine, root.Key); task.FixesCI || !task.FixesSettled {
+		t.Fatalf("the stopped task's fix choice = %+v, want settled false", task)
+	}
+
+	r.restartWithFixesCI(true)
+	mustTake(t, "the replacement engine's boot", r.apply("boot", intake.DaemonBooted{Boot: 1}))
+	mustTake(t, "the person's todo", r.apply("todo", personsTodo(root.Key)))
+	released := issueOf(t, pool, r.engine, root.Key)
+	task := taskOf(t, pool, r.engine, root.Key)
+	if released.Generation != root.Generation || released.Phase != phase.Admitted || released.Hold != nil ||
+		task.State != record.TaskWaiting || task.Place != (record.TaskPlace{}) || task.FixesCI || !task.FixesSettled {
+		t.Fatalf("after the todo the issue = %+v and task = %+v, want generation %d admitted, unheld, waiting at no act with settled false",
+			released, task, root.Generation)
+	}
+
+	firstStep(t, pool, r.engine, root.Key)
+	move(t, pool, r.engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	assertPhase(t, pool, phase.Reviewing)
+	r.fails(fixHead, "k-ci")
+	if after := issueOf(t, pool, r.engine, root.Key); after.Generation != root.Generation {
+		t.Fatalf("after failed CI generation = %d, want the stopped run's generation %d", after.Generation, root.Generation)
+	}
+	if task := taskOf(t, pool, r.engine, root.Key); task.FixesCI {
+		t.Fatal("the stopped run's first step changed fixes_ci to true, want its settled false choice")
+	}
+	r.assertNoFixWork()
+}
+
 // assertStoppedBeforeItsFirstStep fails unless key is held from admitted for its stopped task,
 // which stands stopped at no act in plan rows of key's generation.
 func assertStoppedBeforeItsFirstStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {

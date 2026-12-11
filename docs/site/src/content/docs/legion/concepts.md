@@ -636,8 +636,10 @@ Legion uses GitHub's own review mechanisms rather than labels:
   checks tell nobody twice, and a lingering tree is told nothing at all.
   Automatic CI fixes are off by default for new runs; enabling them is a later, separate
   activation, not part of this release.
-  Each run keeps its stored choice across restarts and replacement tasks: already marked runs
-  still take fixes, and unmarked runs do not acquire them when the default changes.
+  A run chooses once whether to take fixes, when the daemon takes its first plan, including a stop before the first step starts.
+  Releasing that hold, restarting the daemon or replacing a task keeps the choice, whatever the current default.
+  A hand-over keeps the choice with the ongoing run.
+  A fresh run chooses again, even when it copies an earlier run's plan.
   On a task that takes a fix, a check that a CI job runs and that fails at the
   task's head, as Dispatch's state says, is not left to those roles: while the task's
   implementation step runs, the failure goes to that step; after it, Legion starts that step again

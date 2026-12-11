@@ -51,23 +51,25 @@ func planNode(issue record.Issue, w Walk) record.PlanRecord {
 }
 
 // passOverEarlierOwners deletes each plan of issue that only earlier owners gave, before its first
-// step reads its plan, so the walk never takes one, and answers the versions it passed over: the
-// version in force of each generation of which no giver is an architect of the issue's tree now
-// (record.PlansOfEarlierOwners, record.GivenByEarlierOwners), judged through the engine's store,
-// the one a give of a plan before this step judges through too (versionRefusal), so the two read
-// one tree. The rows go in this transaction, so the next first step finds none. An issue with no
-// plan rows, or only its owners', is read and nothing is written.
-func (e *Engine) passOverEarlierOwners(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.PlanVersion, error) {
+// step chooses its plan, so the walk never takes one, and answers the versions it passed over and
+// the surviving plan of the run's generation (stored, as the caller read it). The versions are
+// judged through the engine's store (record.PlansOfEarlierOwners), as a give before the first
+// step judges them too (versionRefusal), so the two read one tree. The rows go in this transaction.
+// An issue with no plan rows, or only its owners', is read and nothing is written.
+func (e *Engine) passOverEarlierOwners(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) ([]record.PlanVersion, *record.StoredPlan, error) {
 	earlier, err := record.PlansOfEarlierOwners(ctx, e.store, tx, issue)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, version := range earlier {
 		if err := e.store.DeletePlan(ctx, tx, issue.Key, version.Generation); err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		if stored != nil && version.Generation == stored.Version.Generation {
+			stored = nil
 		}
 	}
-	return earlier, nil
+	return earlier, stored, nil
 }
 
 // groupOf is the group of issue: the row of its experiment assignments that says how it is done
@@ -160,11 +162,14 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
-	earlier, err := e.passOverEarlierOwners(ctx, tx, issue)
+	// The run's choice of a fix is read before any pass-over deletes its rows, so the rows that
+	// replace them take it again (takeFirstPlan).
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return err
 	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	choice := stored.FixChoice()
+	earlier, stored, err := e.passOverEarlierOwners(ctx, tx, issue, stored)
 	if err != nil {
 		return err
 	}
@@ -175,7 +180,7 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 		// The group's one notice tells the earlier owners' versions with its owner's, so the plans of
 		// earlier owners go to tellNotTaken and none to tellPassedOver, whose text offers register_plan.
-		if err := e.takeFirstPlan(ctx, tx, issue, stored, nil); err != nil {
+		if err := e.takeFirstPlan(ctx, tx, issue, stored, choice, nil); err != nil {
 			return err
 		}
 		return e.tellNotTaken(ctx, tx, issue, group, append(earlier, owners...))
@@ -189,19 +194,22 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 			return err
 		}
 	}
-	return e.takeFirstPlan(ctx, tx, issue, stored, earlier)
+	return e.takeFirstPlan(ctx, tx, issue, stored, choice, earlier)
 }
 
-// takeFirstPlan writes stored, the plan the first step of issue's run walks, at the run's
-// generation, and tells what passed over earlier (tellPassedOver): the project's default steps for
-// none (defaultRows), a plan of another generation carried from its start (CarryPlan without
-// carried), and the generation's own rows kept as they are. With Config.FixesCI enabled, each task
-// of the run then takes a fix (MarkRunFixesCI): a check that a CI job runs and that fails at a
-// task's head starts its first implementation step again beside its other steps. Existing marks
-// are never cleared. It gives no task its branch: each task takes its own at its start
-// (startTaskCopy). planFirstStep and the stop of a task before that step
-// (taskStopped) take the first plan through it.
-func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, earlier []record.PlanVersion) error {
+// takeFirstPlan writes stored at the run's generation and tells what passed over earlier
+// (tellPassedOver): default steps for none, a fresh copy of another generation's plan, or the
+// current generation's rows kept as they are. choice was read before any pass-over deleted those
+// rows, so their replacements keep both its value and settlement bit. Only an unsettled choice
+// reads Config.FixesCI (defaultFixesCI where nil). Settlement records false as well as true,
+// including a stop before the first step, and reentry keeps that choice under either setting.
+// Already selected current-generation rows are kept without calling either writer.
+// MarkRunFixesCI enables and settles; SettleRunFixesCI settles without clearing an enabled mark.
+// Each task takes its branch later at its own start (startTaskCopy).
+func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, choice record.FixChoice, earlier []record.PlanVersion) error {
+	if stored != nil && stored.Version.Generation == issue.Generation && choice.Settled {
+		return e.tellPassedOver(ctx, tx, issue, earlier, stored.Version)
+	}
 	switch {
 	case stored == nil:
 		earlierSteps, err := e.store.PlanStepsOf(ctx, tx, issue.Key)
@@ -226,14 +234,18 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 			return err
 		}
 	}
-	fixesCI := defaultFixesCI
-	if e.cfg.FixesCI != nil {
-		fixesCI = *e.cfg.FixesCI
+	if !choice.Settled {
+		choice.Enabled = defaultFixesCI
+		if e.cfg.FixesCI != nil {
+			choice.Enabled = *e.cfg.FixesCI
+		}
 	}
-	if fixesCI {
+	if choice.Enabled {
 		if err := e.store.MarkRunFixesCI(ctx, tx, issue.Key, issue.Generation); err != nil {
 			return err
 		}
+	} else if err := e.store.SettleRunFixesCI(ctx, tx, issue.Key, issue.Generation); err != nil {
+		return err
 	}
 	return e.tellPassedOver(ctx, tx, issue, earlier, stored.Version)
 }

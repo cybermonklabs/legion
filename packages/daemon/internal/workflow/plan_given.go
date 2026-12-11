@@ -83,9 +83,11 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 // taken changes nothing but the text of the task default and keeps the source default, as the
 // steps it runs are still the project's.
 type givenVersion struct {
-	issue      *record.Issue
-	recorded   bool
-	stored     *record.StoredPlan
+	issue    *record.Issue
+	recorded bool
+	stored   *record.StoredPlan
+	// fixChoice is captured before a pass-over discards stored, so replacement rows keep both facts.
+	fixChoice  record.FixChoice
 	changed    []string
 	textOnly   []string
 	source     string
@@ -270,6 +272,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
 		return nil, err
 	}
+	given.fixChoice = given.stored.FixChoice()
 	if given.stored != nil && given.issue != nil && beforeItsWork(*given.issue) {
 		earlier, err := record.GivenByEarlierOwners(ctx, e.store, tx, given.stored.Version, *given.issue)
 		if err != nil {
@@ -424,18 +427,11 @@ type writtenVersion struct {
 // writeVersion stores fact's version as the version in force, the rows versionRefusal built and
 // named (given, givenRows): each task it leaves as it was, and each running task whose text alone
 // it changes, keeps its steps and where it stands, each other task it changes takes the steps its
-// block now names, and each task it removes is deleted. A task the version adds takes whether its
-// run takes a fix (record.Store.RunFixesCI), read before any task is removed, and a task the
-// generation holds keeps its own (PutPlan). It answers what it read of the version before.
+// block now names, and each task it removes is deleted. A task the version adds takes its run's
+// fix value and settlement bit, read before any task or earlier owner's plan is removed. A task
+// the generation holds keeps its own (PutPlan). It answers what it read of the version before.
 func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) (writtenVersion, error) {
 	version, tasks, steps := given.version, given.tasks, given.steps
-	fixesCI, err := e.store.RunFixesCI(ctx, tx, fact.Issue, fact.Generation)
-	if err != nil {
-		return writtenVersion{}, err
-	}
-	for i := range tasks {
-		tasks[i].FixesCI = fixesCI
-	}
 	var removed []string
 	var written writtenVersion
 	if given.stored != nil {
@@ -694,7 +690,8 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 	for _, task := range fact.Plan.Tasks {
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
 			BlockText: task.Text, Needs: task.Needs, PartOf: task.PartOf, ParentRef: task.ParentRef, OwnerRole: task.Owner, Merges: task.Merges,
-			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
+			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting,
+			FixesCI: given.fixChoice.Enabled, FixesSettled: given.fixChoice.Settled})
 		if !given.writesAnew(task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)
 			continue

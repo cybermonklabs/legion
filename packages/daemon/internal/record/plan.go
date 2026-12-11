@@ -268,10 +268,15 @@ type PlanTask struct {
 	// with the block as it was given, which names none (plan.ChangedTasks).
 	StepsByDefault bool
 	// FixesCI says the task's run takes a fix: a check that a CI job runs and that fails at the
-	// task's head starts its first implementation step again beside the other steps (TaskFix). It
-	// is the run's from its start, so a later version of the plan keeps it (PutPlan), and every
-	// task the upgrade to the release that records fixes finds reads false.
-	FixesCI       bool
+	// task's head starts its first implementation step again beside the other steps (TaskFix). The
+	// run's first plan chooses it once (FixesSettled), and a later version of the plan keeps it
+	// (PutPlan).
+	FixesCI bool
+	// FixesSettled distinguishes a selected-off run from a plan waiting for first selection.
+	// It stays beside FixesCI through replacement and hand-over; a fresh run clears both.
+	// The database refuses enabled-but-unselected rows (plan_tasks_fixes_settled_check).
+	// PutPlan stores an enabled input as selected, even if its input omits FixesSettled.
+	FixesSettled  bool `json:"-"`
 	State         TaskState
 	StoppedReason string
 	Place         TaskPlace
@@ -400,6 +405,28 @@ type StoredPlan struct {
 	Tasks            []PlanTask
 	Steps            map[string][]PlanStep
 	RetroBesideMerge bool
+}
+
+// FixChoice is whether a run takes a fix (Enabled, PlanTask.FixesCI) and whether its first plan
+// chose that (Settled, PlanTask.FixesSettled).
+type FixChoice struct {
+	Enabled bool
+	Settled bool
+}
+
+// FixChoice is the choice the tasks of p hold, read from the rows as loaded, so a caller that
+// deletes or replaces those rows can write the choice on the rows that follow. A nil plan, of a
+// generation with no plan rows, holds none.
+func (p *StoredPlan) FixChoice() FixChoice {
+	var choice FixChoice
+	if p != nil {
+		for i := range p.Tasks {
+			task := &p.Tasks[i]
+			choice.Enabled = choice.Enabled || task.FixesCI
+			choice.Settled = choice.Settled || task.FixesSettled
+		}
+	}
+	return choice
 }
 
 // Task is the plan's one task, the task its run is on whatever that task's state: this release's
@@ -756,7 +783,8 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 // another issue or generation, or a step of a task v does not give, whose step the write would
 // leave beside a task that keeps its own; each refusal is made before anything is written, so the
 // transaction stays usable. A task the generation holds already takes v's text and attributes and
-// keeps where it stands, which the walk writes; a new task is written as given. The steps of each
+// keeps where it stands, which the walk writes, and its fix choice (FixesCI, FixesSettled); a new
+// task is written as given. The steps of each
 // task v gives are replaced by the steps v gives it, each with the name of its agent as it is given
 // (NameAgents names them before this write; PutPlan has no rule of its own). Each name a step of a
 // key but the owner's holds is kept in the lasting record of the names keys held (KeyNames), with
@@ -797,13 +825,13 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 			needs = []string{}
 		}
 		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges,
-			steps_by_default, fixes_ci, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+			steps_by_default, fixes_ci, fixes_settled, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
 			needs = excluded.needs, part_of = excluded.part_of, parent_ref = excluded.parent_ref, owner_role = excluded.owner_role,
 			merges = excluded.merges, steps_by_default = excluded.steps_by_default`,
 			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.PartOf, task.ParentRef, task.OwnerRole, task.Merges,
-			task.StepsByDefault, task.FixesCI, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
+			task.StepsByDefault, task.FixesCI, task.FixesSettled || task.FixesCI, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
 			task.Counts.Pass, task.Counts.Rounds, task.Counts.ConflictRounds, moves, task.Counts.CapTold); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
 		}
@@ -1067,7 +1095,7 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 // another table names no column twice, in the order scanPlanTasks reads them.
 const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.plan_version,
 	plan_tasks.block_text, plan_tasks.needs, plan_tasks.part_of, plan_tasks.parent_ref, plan_tasks.owner_role, plan_tasks.merges,
-	plan_tasks.steps_by_default, plan_tasks.fixes_ci, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
+	plan_tasks.steps_by_default, plan_tasks.fixes_ci, plan_tasks.fixes_settled, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
 	plan_tasks.pass, plan_tasks.rounds, plan_tasks.conflict_rounds, plan_tasks.backward_moves, plan_tasks.cap_told,
 	plan_tasks.branch, plan_tasks.join_conflicts, plan_tasks.hold_reason,
 	plan_tasks.children_wait_start, plan_tasks.children_wait_task, plan_tasks.children_wait_reason, plan_tasks.children_wait_readmission,
@@ -1107,7 +1135,7 @@ type planTaskScan struct {
 func (s *planTaskScan) targets() []any {
 	task := &s.read
 	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs, &task.PartOf, &task.ParentRef,
-		&task.OwnerRole, &task.Merges, &task.StepsByDefault, &task.FixesCI, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
+		&task.OwnerRole, &task.Merges, &task.StepsByDefault, &task.FixesCI, &task.FixesSettled, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
 		&task.Counts.Pass, &task.Counts.Rounds, &task.Counts.ConflictRounds, &s.moves, &task.Counts.CapTold,
 		&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HeldStart.Start, &task.HeldStart.Task, &task.HeldStart.Reason, &s.heldReadmission,
 		&task.StepWait, &task.StepWaitSince, &task.StartReason,
@@ -1266,7 +1294,10 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 // ran before plans goes on as it did; a generation to that holds a plan already is refused. The
 // names keys held (KeyNames) are the issue's in every generation, so the copy keeps them where
 // they stand and writes none.
-// Both copies keep whether each task's run takes a fix (PlanTask.FixesCI).
+// A carried run keeps whether each task's run takes a fix and that its first plan chose it
+// (PlanTask.FixesCI, FixesSettled), since it is the same run. A copy from its start is a new run,
+// so it holds neither, whatever the run copied took, and that run's first plan chooses again
+// (workflow's takeFirstPlan).
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
 	describe := fmt.Sprintf("carry the plan of %s from generation %d to %d", issue, from, to)
 	if from == to {
@@ -1284,17 +1315,17 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		return fmt.Errorf("%s: generation %d holds a plan already", describe, to)
 	}
 	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges,
-		steps_by_default, fixes_ci, state)
-		select issue, $3, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges, steps_by_default, fixes_ci, 'waiting'
+		steps_by_default, state)
+		select issue, $3, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges, steps_by_default, 'waiting'
 		from plan_tasks where issue = $1 and generation = $2`
 	var names []string
 	if carried {
 		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges,
-			steps_by_default, fixes_ci, state, stopped_reason, hold_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves,
+			steps_by_default, fixes_ci, fixes_settled, state, stopped_reason, hold_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves,
 			cap_told, branch, join_conflicts, children_wait_start, children_wait_task, children_wait_reason, children_wait_readmission,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission)
 			select issue, $3, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges, steps_by_default,
-			fixes_ci, state, stopped_reason, hold_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves,
+			fixes_ci, fixes_settled, state, stopped_reason, hold_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves,
 			cap_told, branch, join_conflicts, children_wait_start, children_wait_task, children_wait_reason, children_wait_readmission,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission
 			from plan_tasks where issue = $1 and generation = $2`

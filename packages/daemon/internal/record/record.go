@@ -4625,9 +4625,10 @@ type Store interface {
 	AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, giver claim.Token, at time.Time) (bool, error)
 	// CarryPlan copies the plan of issue at from to to, each version with its givers: with
 	// carried, each task where it stands, with its branch, the needs whose join conflicted, its
-	// held start, its step's wait and what its start kept for after that wait, and every name from
-	// gave a task; without, each task waiting at no act with its counts at 0, no branch, no held
-	// start, no step wait and no kept start. It writes nothing where from has no plan rows.
+	// held start, its step's wait and what its start kept for after that wait, whether its run
+	// takes a fix and that this was chosen, and every name from gave a task; without, each task
+	// waiting at no act with its counts at 0, no branch, no held start, no step wait, no kept start
+	// and no choice of a fix. It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
 	// DeletePlan deletes the plan of issue at generation from its three tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
@@ -4727,8 +4728,11 @@ type Store interface {
 	// time, false after, and refused where the store holds no such failure.
 	TellOwnerOnce(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, check, head string) (bool, error)
 	// MarkRunFixesCI marks every task of the plan of issue at generation as one whose run takes a
-	// fix; a generation with no plan rows has none to mark.
+	// fix, chosen; a generation with no plan rows has none to mark.
 	MarkRunFixesCI(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
+	// SettleRunFixesCI writes that the run of issue at generation chose whether it takes a fix,
+	// and clears no mark.
+	SettleRunFixesCI(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// RunFixesCI says whether a task of the plan of issue at generation takes a fix.
 	RunFixesCI(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
 	// GatesOf is every design gate issue holds, by step: one entry for each step the issue's

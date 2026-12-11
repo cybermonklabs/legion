@@ -33,7 +33,7 @@ func ownersPlan(issue string, generation uint64, version int, givenBy claim.Toke
 	tasks := []PlanTask{{
 		Issue: issue, Generation: generation, Task: "a", PlanVersion: version, BlockText: "Build the widget.",
 		Needs: []string{"b"}, PartOf: "widgets", ParentRef: "dispatch://ACME-1/spec#b-r1", OwnerRole: "architect", Merges: true,
-		StepsByDefault: true, FixesCI: true, State: TaskWaiting,
+		StepsByDefault: true, FixesCI: true, FixesSettled: true, State: TaskWaiting,
 	}}
 	steps := []PlanStep{
 		{Issue: issue, Generation: generation, Task: "a", Position: 1, Role: planStepOne, Type: "implementation", AgentKey: "fast"},
@@ -222,6 +222,7 @@ func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 	freshTask := tasks[0]
 	freshTask.Generation, freshTask.State, freshTask.Place = 2, TaskWaiting, TaskPlace{}
 	freshTask.Counts = ReturnCounts{}
+	freshTask.FixesCI, freshTask.FixesSettled = false, false
 	var freshSteps []PlanStep
 	for _, step := range steps {
 		step.Generation = 2

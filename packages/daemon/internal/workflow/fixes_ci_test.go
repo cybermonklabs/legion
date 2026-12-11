@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -115,14 +116,106 @@ func TestARunningRunOfTheReleaseBeforeKeepsNoFlag(t *testing.T) {
 	}
 }
 
+// Before work starts, replacement, addition and removal must carry both the value and its
+// settled bit. Removing the last old task cannot turn a settled-off choice into a fresh one.
+func TestUnstartedPlanChangesKeepTheSettledFixChoice(t *testing.T) {
+	t.Parallel()
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := engineRunningByDefault(t, "implementer", "reviewer")
+			engine.cfg.FixesCI = new(enabled)
+			root := stepRoot(t, pool, phase.Admitted)
+			r := &fixRig{t: t, pool: pool, engine: engine}
+			mustTake(t, "the stop before work", r.apply("stop", ownersStop(t, root, plan.DefaultTask)))
+			r.restartWithFixesCI(!enabled)
+			for i, block := range []plan.Task{
+				givenTask(t, "Build the widget.", "implementer", "reviewer"),
+				givenTask(t, "Build the widget and its gadget.", "implementer", "reviewer"),
+				keyed(t, "b", "", []string{"implementer", "reviewer"}),
+			} {
+				version := i + 1
+				mustTake(t, "the changed plan", r.apply(planID(root.Key, root.Generation, version),
+					ownersPlan(t, root.Key, root.Generation, version, block)))
+				stored := planStandingOf(t, pool, r.engine, root.Key, root.Generation).plan
+				if len(stored.Tasks) != 1 {
+					t.Fatalf("version %d holds %d tasks, want one", version, len(stored.Tasks))
+				}
+				for _, task := range stored.Tasks {
+					if task.FixesCI != enabled || !task.FixesSettled || task.State != record.TaskWaiting || task.Place.Started() {
+						t.Fatalf("version %d task = %+v, want waiting at no act with settled fixes_ci %t", version, task, enabled)
+					}
+				}
+			}
+			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: statesRepo, Number: 42,
+				Branch: "legion/" + root.Key, HeadSHA: fixHead, Failing: []string{}})
+			firstStep(t, pool, r.engine, root.Key)
+			if task := taskOf(t, pool, r.engine, root.Key); task.Task != "b" || task.FixesCI != enabled {
+				t.Fatalf("the first step's task = %+v, want b with fixes_ci %t", task, enabled)
+			}
+			move(t, pool, r.engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+			r.assertFixAfterCIFailure("b", enabled)
+		})
+	}
+}
+
+// A hand-over retains both facts of its ongoing run. A fresh run clears both facts before its
+// first plan selects, including a previously enabled plan copied under an off configuration.
+func TestAPlanCarryKeepsOnlyTheOngoingRunsFixChoice(t *testing.T) {
+	t.Parallel()
+	for _, enabled := range []bool{false, true} {
+		for _, carried := range []bool{false, true} {
+			t.Run(fmt.Sprintf("enabled=%t/carried=%t", enabled, carried), func(t *testing.T) {
+				t.Parallel()
+				pool := migratedPool(t)
+				engine := engineRunningByDefault(t, "implementer", "reviewer")
+				engine.cfg.FixesCI = new(enabled)
+				root := stepRoot(t, pool, phase.Admitted)
+				mustTake(t, "the owner's plan", applyFacts(t, pool, engine)(planID(root.Key, 1, 1),
+					ownersPlan(t, root.Key, 1, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
+				firstPlan(t, pool, engine, root.Key)
+				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+					return engine.store.CarryPlan(ctx, tx, root.Key, 1, 2, carried)
+				})
+				execSQL(t, pool, `update issues set generation = 2 where key = $1`, root.Key)
+				engine = withFixesCI(engine, !enabled)
+				firstStep(t, pool, engine, root.Key)
+				want := !enabled
+				if carried {
+					want = enabled
+				}
+				if task := taskOf(t, pool, engine, root.Key); task.Generation != 2 || task.FixesCI != want || !task.FixesSettled {
+					t.Fatalf("the copied plan's first task = %+v, want generation 2 with settled fixes_ci %t", task, want)
+				}
+			})
+		}
+	}
+}
+
+// withFixesCI rebuilds the engine with the given first-choice setting and no boot side effects.
+func withFixesCI(engine *Engine, fixesCI bool) *Engine {
+	cfg := engine.cfg
+	cfg.FixesCI = new(fixesCI)
+	return New(engine.store, cfg, engine.log)
+}
+
 // restartWithFixesCI rebuilds the rig's engine with fixesCI against the same database pool and
 // marks the pool for a fresh boot pass.
 func (r *fixRig) restartWithFixesCI(fixesCI bool) {
 	r.t.Helper()
-	cfg := r.engine.cfg
-	cfg.FixesCI = new(fixesCI)
-	r.engine = New(r.engine.store, cfg, r.engine.log)
+	r.engine = withFixesCI(r.engine, fixesCI)
 	rebooted(r.t, r.pool)
+}
+
+// assertNoFixWork checks stored and queued effects without applying another fact.
+func (r *fixRig) assertNoFixWork() {
+	r.t.Helper()
+	assertStrings(r.t, "the fixes", r.fixes(), nil)
+	assertStrings(r.t, "the failures", r.failures(), nil)
+	if reads, starts := r.jobReads(), r.fixStarts(); len(reads) != 0 || len(starts) != 0 {
+		r.t.Fatalf("the unmarked run queued job reads %+v and fix starts %+v, want neither", reads, starts)
+	}
 }
 
 // assertFixAfterCIFailure applies a failed current-head check through intake, then answers its
@@ -132,11 +225,7 @@ func (r *fixRig) assertFixAfterCIFailure(task string, want bool) {
 	r.t.Helper()
 	r.fails(fixHead, "k-ci")
 	if !want {
-		assertStrings(r.t, "the fixes", r.fixes(), nil)
-		assertStrings(r.t, "the failures", r.failures(), nil)
-		if reads, starts := r.jobReads(), r.fixStarts(); len(reads) != 0 || len(starts) != 0 {
-			r.t.Fatalf("the unmarked run queued job reads %+v and fix starts %+v, want neither", reads, starts)
-		}
+		r.assertNoFixWork()
 		return
 	}
 	assertStrings(r.t, "the fixes before the job read", r.fixes(), []string{fixOf(1, "reading", "k-ci")})

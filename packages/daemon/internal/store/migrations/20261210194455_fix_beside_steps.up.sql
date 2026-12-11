@@ -4,8 +4,13 @@
 -- Adds the outbox kinds that read a failed job, tell steps of CI and delete branches beside fixes.
 --
 -- plan_tasks.fixes_ci says the task's run takes a fix when a check that a CI job runs fails at the
--- task's head (record.PlanTask.FixesCI). Every task the upgrade finds belongs to a run that started
--- under the release before, so it reads false, and its issue gets no fix.
+-- task's head (record.PlanTask.FixesCI). fixes_settled says its first plan selected that value,
+-- including false, so a stop before its first step does not select again when that step starts.
+-- New rows and plans waiting at generation 0 start unselected. The upgrade settles each existing
+-- positive-generation row off, including an owner's plan registered before its first step:
+-- those runs take no fix. A later registration inherits its run's value and settlement bit.
+-- The check refuses enabled but unselected rows. A hand-over keeps both facts with the ongoing
+-- run; a copy for a fresh run clears both, and its first plan chooses again.
 -- The task hold's reason also admits fix and ci, alongside the incoming task-held reasons. The
 -- way back takes those two reasons off each task they hold before restoring the earlier reason
 -- check: the task stays held, with no reason, as the release before holds the task of a plain hold.
@@ -96,13 +101,16 @@
 -- alter table step_starts drop column if exists push_branch, drop column if exists beside_fix, drop column if exists fix_check;
 -- drop table if exists ci_failures;
 -- drop table if exists task_fixes;
--- alter table plan_tasks drop column if exists fixes_ci;
+-- alter table plan_tasks drop column if exists fixes_ci, drop column if exists fixes_settled;
 -- alter table plan_tasks drop constraint plan_tasks_hold_reason_check;
 -- alter table plan_tasks add constraint plan_tasks_hold_reason_check check (hold_reason in ('', 'escalated', 'children'));
 -- delete from outbox_kinds where kind in ('fix_job_read', 'ci_news', 'beside_branches_delete');
 -- delete from schema_version where version = 20261210194455;
 -- commit;
-alter table plan_tasks add column fixes_ci boolean not null default false;
+alter table plan_tasks add column fixes_ci boolean not null default false,
+  add column fixes_settled boolean not null default false,
+  add constraint plan_tasks_fixes_settled_check check (not fixes_ci or fixes_settled);
+update plan_tasks set fixes_settled = true where generation > 0;
 alter table plan_tasks drop constraint plan_tasks_hold_reason_check;
 alter table plan_tasks add constraint plan_tasks_hold_reason_check
   check (hold_reason in ('', 'escalated', 'children', 'fix', 'ci'));

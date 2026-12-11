@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -371,37 +372,34 @@ func TestAFixTaskHoldsWhileItsFixRuns(t *testing.T) {
 	}
 }
 
-// Whether a task's run takes a fix is the task's (plan_tasks.fixes_ci), and a copy of the plan to
-// another generation copies it, in both forms: a hand-over that carries the run, and a run again
-// from its start. A task that takes none copies none, which is the control.
+// A hand-over preserves both facts of its ongoing run, including selected-off. A fresh
+// generation clears both before selecting again. An unselected owner plan stays unselected.
 func TestACarriedPlanKeepsFixesCI(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
-	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
-	tasks[0].FixesCI = true
-	none, noneTasks, noneSteps := ownersPlan("LEGION-209", 1, 2, planOwner, planGivenAt)
-	noneTasks[0].FixesCI = false
-	inTx(t, st, func(tx pgx.Tx) {
-		putPlan(t, tx, v, tasks, steps)
-		putPlan(t, tx, none, noneTasks, noneSteps)
-		for _, issue := range []string{planIssue, "LEGION-209"} {
-			must(t, records.CarryPlan(ctx, tx, issue, 1, 2, true))
-			must(t, records.CarryPlan(ctx, tx, issue, 1, 3, false))
-		}
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		for _, tc := range []struct {
-			issue      string
-			generation uint64
-			want       bool
-		}{{planIssue, 2, true}, {planIssue, 3, true}, {"LEGION-209", 2, false}, {"LEGION-209", 3, false}} {
-			plan := readPlan(t, tx, tc.issue, tc.generation)
-			if plan == nil || len(plan.Tasks) != 1 || plan.Tasks[0].FixesCI != tc.want {
-				t.Errorf("the plan of %s copied to generation %d = %+v, want its task's fixes_ci %t", tc.issue, tc.generation, plan, tc.want)
-			}
-		}
-	})
+	for i, choice := range []FixChoice{{}, {Settled: true}, {Enabled: true, Settled: true}} {
+		issue := fmt.Sprintf("LEGION-%d", 208+i)
+		t.Run(fmt.Sprintf("%+v", choice), func(t *testing.T) {
+			v, tasks, steps := ownersPlan(issue, 1, 2, planOwner, planGivenAt)
+			tasks[0].FixesCI, tasks[0].FixesSettled = choice.Enabled, choice.Settled
+			inTx(t, st, func(tx pgx.Tx) {
+				putPlan(t, tx, v, tasks, steps)
+				must(t, records.CarryPlan(ctx, tx, issue, 1, 2, true))
+				must(t, records.CarryPlan(ctx, tx, issue, 1, 3, false))
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				for generation, want := range map[uint64]FixChoice{
+					1: choice, 2: choice, 3: {},
+				} {
+					plan := readPlan(t, tx, issue, generation)
+					if plan == nil || len(plan.Tasks) != 1 || plan.FixChoice() != want {
+						t.Errorf("the plan at generation %d = %+v, want one task with fix choice %+v", generation, plan, want)
+					}
+				}
+			})
+		})
+	}
 }
 
 // Whether a run takes a fix is marked on every task of the run at once (MarkRunFixesCI), and read
@@ -413,11 +411,11 @@ func TestMarkRunFixesCIMarksEveryTaskOfItsRun(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
-	tasks[0].FixesCI = false
+	tasks[0].FixesCI, tasks[0].FixesSettled = false, false
 	second := tasks[0]
 	second.Task, second.Needs = "b", nil
 	other, otherTasks, otherSteps := ownersPlan(planIssue, 2, 2, planOwner, planGivenAt)
-	otherTasks[0].FixesCI = false
+	otherTasks[0].FixesCI, otherTasks[0].FixesSettled = false, false
 	inTx(t, st, func(tx pgx.Tx) {
 		putPlan(t, tx, v, []PlanTask{tasks[0], second}, steps)
 		putPlan(t, tx, other, otherTasks, otherSteps)
@@ -432,8 +430,8 @@ func TestMarkRunFixesCIMarksEveryTaskOfItsRun(t *testing.T) {
 			t.Fatalf("RunFixesCI of the issue's other run = %t, %v; want false", takes, err)
 		}
 		for _, task := range readPlan(t, tx, planIssue, 1).Tasks {
-			if !task.FixesCI {
-				t.Errorf("task %s of the marked run reads fixes_ci false, want every task marked", task.Task)
+			if !task.FixesCI || !task.FixesSettled {
+				t.Errorf("task %s of the marked run has fix choice %+v, want enabled and settled", task.Task, task)
 			}
 		}
 		must(t, records.MarkRunFixesCI(ctx, tx, "LEGION-OLD", 1))
@@ -443,10 +441,9 @@ func TestMarkRunFixesCIMarksEveryTaskOfItsRun(t *testing.T) {
 	})
 }
 
-// A later version of a plan keeps whether each task it gives again takes a fix, since the run
-// decided that at its start: PutPlan's update of a task the generation holds names no fixes_ci. A
-// new task of the later version is written with the value the version gives it, which is the
-// control: the column is written, and the version's other attributes of a kept task are taken.
+// A later version keeps a task's stored value and settlement bit. New tasks take the inputs:
+// an enabled task is stored selected even when its input omits that bit; a plain task stays
+// unselected. The version's other attributes of a kept task are still taken.
 func TestALaterVersionKeepsATasksFixesCI(t *testing.T) {
 	st := migratedStore(t)
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
@@ -455,6 +452,7 @@ func TestALaterVersionKeepsATasksFixesCI(t *testing.T) {
 	later.Version = 3
 	again := tasks[0]
 	again.PlanVersion, again.BlockText, again.FixesCI = 3, "Build the widget, and its gadget.", false
+	again.FixesSettled = false
 	added := PlanTask{Issue: planIssue, Generation: 1, Task: "b", PlanVersion: 3, BlockText: "Test the widget.", State: TaskWaiting, FixesCI: true}
 	plain := PlanTask{Issue: planIssue, Generation: 1, Task: "c", PlanVersion: 3, BlockText: "Ship the widget.", State: TaskWaiting}
 	inTx(t, st, func(tx pgx.Tx) {
@@ -470,11 +468,62 @@ func TestALaterVersionKeepsATasksFixesCI(t *testing.T) {
 		for _, task := range plan.Tasks {
 			byTask[task.Task] = task
 		}
-		if a := byTask["a"]; !a.FixesCI || a.BlockText != again.BlockText {
-			t.Errorf("task a after the later version = %+v, want its text taken and its fixes_ci kept true", a)
+		if a := byTask["a"]; !a.FixesCI || !a.FixesSettled || a.BlockText != again.BlockText {
+			t.Errorf("task a after the later version = %+v, want its text taken and its enabled, settled fix choice kept", a)
 		}
-		if b, c := byTask["b"], byTask["c"]; !b.FixesCI || c.FixesCI {
-			t.Errorf("the new tasks read fixes_ci %t and %t, want true and false as the version gave them", b.FixesCI, c.FixesCI)
+		if b, c := byTask["b"], byTask["c"]; !b.FixesCI || !b.FixesSettled || c.FixesCI || c.FixesSettled {
+			t.Errorf("the new tasks = %+v and %+v, want enabled/settled and disabled/unselected", b, c)
+		}
+	})
+}
+
+// A selected-off value survives PutPlan's conflict update, even when the incoming task asks
+// for true. Settlement changes neither value nor another generation, and is not serialized.
+func TestASettledOffFixChoiceSurvivesALaterVersion(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	ctx := context.Background()
+	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
+	tasks[0].FixesCI, tasks[0].FixesSettled = false, false
+	other, otherTasks, otherSteps := ownersPlan(planIssue, 2, 2, planOwner, planGivenAt)
+	otherTasks[0].FixesCI, otherTasks[0].FixesSettled = false, false
+	inTx(t, st, func(tx pgx.Tx) {
+		putPlan(t, tx, v, tasks, steps)
+		putPlan(t, tx, other, otherTasks, otherSteps)
+		must(t, records.SettleRunFixesCI(ctx, tx, planIssue, 1))
+		later := v
+		later.Version++
+		tasks[0].PlanVersion, tasks[0].FixesCI = later.Version, true
+		putPlan(t, tx, later, tasks, steps)
+		got := readPlan(t, tx, planIssue, 1)
+		if got.FixChoice() != (FixChoice{Settled: true}) {
+			t.Fatalf("the updated task = %+v, want its settled-off choice kept", got.Tasks[0])
+		}
+		if choice := readPlan(t, tx, planIssue, 2).FixChoice(); choice != (FixChoice{}) {
+			t.Fatalf("the other generation's choice = %+v, want unselected", choice)
+		}
+		task := got.Tasks[0]
+		withMarker, err := json.Marshal(task)
+		must(t, err)
+		task.FixesSettled = false
+		withoutMarker, err := json.Marshal(task)
+		must(t, err)
+		if string(withMarker) != string(withoutMarker) {
+			t.Fatalf("the settlement bit changed JSON:\nwith %s\nwithout %s", withMarker, withoutMarker)
+		}
+		must(t, records.MarkRunFixesCI(ctx, tx, planIssue, 1))
+		must(t, records.SettleRunFixesCI(ctx, tx, planIssue, 1))
+		if choice := readPlan(t, tx, planIssue, 1).FixChoice(); choice != (FixChoice{Enabled: true, Settled: true}) {
+			t.Fatalf("settling an enabled run changed its choice to %+v", choice)
+		}
+		must(t, records.SettleRunFixesCI(ctx, tx, "LEGION-OLD", 1))
+		if got := readPlan(t, tx, "LEGION-OLD", 1); got != nil {
+			t.Fatalf("settling a run with no plan created %+v, want no rows", got)
+		}
+		must(t, records.DeletePlan(ctx, tx, planIssue, 1))
+		putPlan(t, tx, v, []PlanTask{{Issue: planIssue, Generation: 1, Task: "fresh", PlanVersion: v.Version, State: TaskWaiting}}, nil)
+		if choice := readPlan(t, tx, planIssue, 1).FixChoice(); choice != (FixChoice{}) {
+			t.Fatalf("deleting the plan left a separate fix choice %+v, want unselected replacement rows", choice)
 		}
 	})
 }

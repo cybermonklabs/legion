@@ -344,13 +344,26 @@ func (s *Postgres) TellOwnerOnce(ctx context.Context, tx pgx.Tx, issue string, g
 	return false, nil
 }
 
-// MarkRunFixesCI marks every task of the plan of issue at generation as one whose run takes a
-// fix (PlanTask.FixesCI). A generation with no plan rows has no task to mark, and nothing is
-// written. A row it matches is a plan's row, which admission reads (RecordsWritten).
+// MarkRunFixesCI enables and settles the fix choice on every task of issue at generation.
+// A generation with no plan rows has no task to mark. A matched row is a plan row, which
+// admission reads (RecordsWritten).
 func (s *Postgres) MarkRunFixesCI(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
-	tag, err := tx.Exec(ctx, `update plan_tasks set fixes_ci = true where issue = $1 and generation = $2`, issue, int64(generation))
+	tag, err := tx.Exec(ctx, `update plan_tasks set fixes_ci = true, fixes_settled = true where issue = $1 and generation = $2`, issue, int64(generation))
 	if err != nil {
 		return fmt.Errorf("mark the run of %s at generation %d to take a fix: %w", issue, generation, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// SettleRunFixesCI settles the stored value on every unselected task of issue at generation.
+// It never clears FixesCI; MarkRunFixesCI remains the enable operation. A generation with no
+// plan rows has no task to settle.
+func (s *Postgres) SettleRunFixesCI(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
+	tag, err := tx.Exec(ctx, `update plan_tasks set fixes_settled = true
+		where issue = $1 and generation = $2 and not fixes_settled`, issue, int64(generation))
+	if err != nil {
+		return fmt.Errorf("settle whether the run of %s at generation %d takes a fix: %w", issue, generation, err)
 	}
 	noteRowsWritten(ctx, tag)
 	return nil

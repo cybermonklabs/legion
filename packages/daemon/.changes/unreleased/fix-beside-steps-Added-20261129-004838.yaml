@@ -1,8 +1,13 @@
 kind: Added
 body: |-
-  Automatic CI fixes are off by default for newly started runs. This release adds the reader;
-  a later, separate activation enables new runs. Runs already marked to take fixes retain that
-  behavior across restarts and replacement tasks, even while the default is off.
+  Automatic CI fixes are off by default for new runs. This release adds the reader;
+  a later, separate activation enables new runs. Each run chooses once when the daemon takes its
+  first plan, including a stop before its first step starts. Releasing that hold in the same
+  generation, restarting, replacing a task or handing over the ongoing run keeps the selected
+  value: off stays off and on stays on, whatever the current default. A fresh run chooses again,
+  even when it copies an earlier plan. The upgrade marks existing positive-generation plans as
+  selected off, including owner plans registered before their first step. Generation-0 plans and
+  registrations before selection start unselected.
   On a marked task, a check that a CI job runs (`ci_check`) and that fails at the task's head
   while a later step runs or waits starts a fix: the daemon reads the failed job from Dispatch,
   then starts the task's first implementation step again in a working copy of its own beside
