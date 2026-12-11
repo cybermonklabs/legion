@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  The `legion-worker` skill's `references/tools.md` lists `zip` among the commands the worker
+  image carries, in its `command -v` line.
+time: 2026-12-10T08:20:37Z
+custom:
+    Issue: pr8630
