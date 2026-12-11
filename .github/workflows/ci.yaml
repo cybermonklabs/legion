@@ -1,14 +1,11 @@
 name: CI
 
-# why: .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs
 
-# why: .github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others
 on:
   pull_request:
     types: [opened, reopened, synchronize]
   merge_group:
     types: [checks_requested]
-  # why: .github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head
   workflow_call:
     secrets:
       LEGION_CACHE_BUCKET:
@@ -19,7 +16,6 @@ on:
         required: false
   workflow_dispatch:
     inputs:
-      # why: .github/ci-notes/ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read
       migration-base:
         description: >-
           The commit main pointed at before the push this run tests: the base every base-reading
@@ -27,7 +23,6 @@ on:
           the base is that ref's merge base with main.
         type: string
         required: false
-      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build
       two-builds-previous:
         description: >-
           A commit or tag in this ref's history: the two-build tests take it as the previous
@@ -35,14 +30,12 @@ on:
           before each one it tags.
         type: string
         required: false
-      # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       audit:
         description: >-
           Run every build, test and lint command in the daily audit mode (--config=audit), as the
           scheduled run does: every action runs again and no result is read from a cache.
         type: boolean
         default: false
-      # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
       formal-models-deep:
         description: Run formal-models at deep depth on the selected branch.
         type: boolean
@@ -51,17 +44,13 @@ on:
         description: Space-separated model IDs for the deep run. Leave empty for every model.
         type: string
         required: false
-  # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   schedule:
     - cron: "37 16 * * *"
 
-# why: .github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
-# why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
 concurrency:
   group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && format('formal-models-deep-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.formal-models-deep }}
 
-# why: .github/ci-notes/ci.md#why-the-routers-permissions-block-is-empty
 permissions: {}
 
 env:
@@ -70,7 +59,6 @@ env:
   GOPROXY: https://proxy.golang.org
   GOTOOLCHAIN: local
 
-  # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   CI_OK_EXEMPT: |
     [
       "cancel-started",
@@ -81,22 +69,18 @@ env:
     ]
 
 jobs:
-  # why: .github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan
   changes:
     name: changes
     if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
     # The copy's 25 minutes, which the ci-images job held for it, and the plan's queries. The
     # earlier 49-configuration plan took 156 s on two shared CPUs, 2 to 5 s per query.
     timeout-minutes: 35
-    # why: .github/ci-notes/ci.md#why-the-changes-job-holds-packages-write
     permissions:
       contents: read
       packages: write # mirror-ci-images.sh's crane copy and mirror-ci-tools.sh's push into ghcr.io
       id-token: write # setup-bazel trades the OIDC token for the remote cache's reader role
     outputs:
-      # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       ref_is_main: ${{ steps.ref.outputs.is_main }}
       # Each matrix's entries, as the plan writes them less their groups: entry, architecture,
       # runs_on, and restores where a group's configuration declares one.
@@ -104,7 +88,6 @@ jobs:
       browser: ${{ steps.plan.outputs.browser }}
       lint: ${{ steps.plan.outputs.lint }}
     steps:
-      # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       - name: Read whether this run's ref is exactly refs/heads/main
         id: ref
         timeout-minutes: 1
@@ -112,7 +95,6 @@ jobs:
       # One commit deep: the base script below fetches only the history its answer needs. A
       # dispatch that names a previous build takes main's whole history and the release tags,
       # which the plan's check of that commit reads.
-      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 3
         with:
@@ -122,14 +104,12 @@ jobs:
       # normalized registry check mode, which its dedicated configuration declares, and
       # //.github/scripts:dispatch_envoy_boundary, which inherits GITHUB_EVENT_NAME; neither changes
       # another target's key.
-      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find the base every base-reading check uses
         id: base
         timeout-minutes: 3
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: .github/scripts/ci-find-base.sh
-      # why: .github/ci-notes/ci.md#what-the-changes-job-copies-and-why-the-order-is-the-point
       - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: ./.github/actions/install-crane
       - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -155,11 +135,8 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
           # Neither the planner nor the cache helpers read host-Go caches.
-          # why: .github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan
           restore-go-caches: 'false'
       # Event policy changes membership alone; base and normalized mode reach the plan as flags.
-      # why: .github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
-      # why: .github/ci-notes/ci.md#the-plan-places-each-shard-label-by-its-cold-seconds
       - name: Plan the required targets for this run into shard, browser and lint jobs
         id: plan
         timeout-minutes: 15
@@ -220,7 +197,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-  # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
   shard:
     name: shard (${{ matrix.entry.entry }})
     needs: changes
@@ -238,7 +214,6 @@ jobs:
       fail-fast: false
       matrix:
         entry: ${{ fromJSON(needs.changes.outputs.shard) }}
-    # why: .github/ci-notes/ci.md#the-services-every-shard-job-starts
     services:
       postgres:
         # PostgreSQL 18 with pgvector and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml).
@@ -267,7 +242,6 @@ jobs:
     # architecture, so it keeps each key (.bazelrc's ci configuration and the configurations'
     # bare --test_env flags name them). The worker image's contract-order stamp varies with the
     # commit: the run step below passes it, and only //packages/daemon:worker_image inherits it.
-    # why: .github/ci-notes/ci.md#the-services-every-shard-job-starts
     env:
       JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait
       LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
@@ -296,7 +270,6 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "$POSTGRES_CONTAINER" postgres
-      # why: .github/ci-notes/ci.md#why-every-shard-job-starts-a-second-postgres
       - name: Start a Postgres that preloads pg_stat_statements
         timeout-minutes: 3
         run: |
@@ -321,7 +294,6 @@ jobs:
       # (tools/moves/registry/registry_test.go). Where a group's git_reads holds stamp, the step
       # then reads the checked-out commit's contract-order stamp, as that step reads it. The step
       # names no configuration. The browser and lint jobs run this step too.
-      # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
       # why: .github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from
       # why: .github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history
       - &git_history
@@ -334,7 +306,6 @@ jobs:
         run: .github/scripts/ci-entry-history.sh
       # The job token for mise's GitHub reads in the tool fallback proofs, at the one path their
       # targets name (.github/ci/jobs/BUILD.bazel), before Bazel runs this entry's tests.
-      # why: .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
       - name: Write the job token where the tool fallback proofs read it
         timeout-minutes: 1
         env:
@@ -349,7 +320,6 @@ jobs:
         id: fuzz-cache
         if: contains(matrix.entry.restores, 'airlock-fuzz')
         run: printf 'path=%s/go-build/fuzz\n' "${XDG_CACHE_HOME:-$HOME/.cache}" >> "$GITHUB_OUTPUT"
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - name: Restore the Go fuzz corpus
         if: contains(matrix.entry.restores, 'airlock-fuzz')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -357,7 +327,6 @@ jobs:
           path: ${{ steps.fuzz-cache.outputs.path }}
           key: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-airlock:${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: 'formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-airlock:'
-      # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
       - name: Run this entry's configuration groups
         env:
           ENTRY: ${{ matrix.entry.entry }}
@@ -385,7 +354,6 @@ jobs:
         run: bash .github/actions/setup-bazel/collect-invocation.sh
       # Of this job's own steps, this one holds the bucket, region and setup-bazel's credential
       # outputs in its env:.
-      # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
       - &daily_comparison
         name: Compare the daily test results with the cache
         if: ${{ always() && (github.event_name == 'schedule' || inputs.audit) }}
@@ -427,7 +395,6 @@ jobs:
           changes: ${{ toJSON(needs.changes) }}
           job-status: ${{ job.status }}
 
-  # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
   browser:
     name: browser (${{ matrix.entry.entry }})
     needs: changes
@@ -464,7 +431,6 @@ jobs:
         with:
           name: shard-plan
           path: ${{ runner.temp }}/shard-plan
-      # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
       - *git_history
       - name: Run this entry's configuration groups
         env:
@@ -514,7 +480,6 @@ jobs:
           changes: ${{ toJSON(needs.changes) }}
           job-status: ${{ job.status }}
 
-  # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
   lint:
     name: lint
     needs: changes
@@ -522,7 +487,6 @@ jobs:
     runs-on: ${{ matrix.entry.runs_on }}
     # Native release actions run in dedicated shard build configurations, outside lint.
     # The quality report ends 3 minutes before this limit (its --job-timeout).
-    # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
     timeout-minutes: 30
     permissions:
       contents: read
@@ -552,7 +516,6 @@ jobs:
         with:
           name: shard-plan
           path: ${{ runner.temp }}/shard-plan
-      # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
       - *git_history
       - name: Run this entry's configuration groups
         env:
@@ -584,19 +547,16 @@ jobs:
       # The quality report's steps, after the targets so the binary its build writes into the
       # checkout is in no target's tree; on a pull request alone, and none of them fails the job.
       # The first puts Bazel's own Bun on PATH, since the report runs a bare `bun`.
-      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       - id: quality-bun-path
         name: Put the Bun Bazel fetched on PATH for the quality report
         if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
         continue-on-error: true
         run: .github/scripts/quality-bun-path.sh
-      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       - id: quality-build
         name: Build the quality report
         if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
         continue-on-error: true
         run: go -C tools/quality/cmd/quality build .
-      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       - id: quality-report
         name: Report each tool's findings on the base and the head
         if: ${{ !cancelled() && steps.quality-build.outcome == 'success' }}
@@ -616,7 +576,6 @@ jobs:
           if-no-files-found: error
       # A failed setup, build, execution or upload overrides any conclusion file. A report that
       # never wrote its conclusion, including one its step limit ended, is posted as failure.
-      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       - name: Post the quality-report check on the pull request's head
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.quality-build.outcome != 'skipped' && github.event.pull_request.head.repo.full_name == github.repository }}
         continue-on-error: true
@@ -671,14 +630,12 @@ jobs:
           changes: ${{ toJSON(needs.changes) }}
           job-status: ${{ job.status }}
 
-  # why: .github/ci-notes/ci.md#the-browser-report-job
   browser-report:
     name: browser-report
     needs: [changes, shard, browser]
     if: ${{ !cancelled() && (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
     # why: .github/ci-notes/dispatch-browser.md#why-the-merge-job-runs-on-arm64
     runs-on: ubuntu-24.04-arm
-    # why: .github/ci-notes/ci.md#the-browser-report-job
     timeout-minutes: 10
     permissions:
       contents: read
@@ -714,7 +671,6 @@ jobs:
           path: ${{ runner.temp }}/results-browser
       # The shard and browser jobs' results are ci-ok's to judge, which needs both; this reads the
       # merged report alone, so the merge gates nothing the targets do not.
-      # why: .github/ci-notes/ci.md#the-browser-report-job
       - name: Merge the browser targets' blob reports and read them
         env:
           AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
@@ -731,7 +687,6 @@ jobs:
         run: bash .github/actions/setup-bazel/collect-invocation.sh
       # The database skips of the arm64 shards' Go tests, counted after the browser report and
       # whatever its outcome, so neither report hides the other.
-      # why: .github/ci-notes/ci.md#the-database-skip-reports
       - name: Download the arm64 shards' results
         if: ${{ !cancelled() }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -804,7 +759,6 @@ jobs:
   # A formal-models-deep dispatch's one job of its own: the formal models at the depth deep, one leg
   # for each selected model, with no Bazel and no Bazel cache. Every other run skips it, and its
   # plan has no target, so shard, browser, lint and browser-report skip on such a dispatch.
-  # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
   formal-models-deep:
     needs: changes
     if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && inputs.formal-models-deep }}
@@ -818,17 +772,15 @@ jobs:
       models: ${{ inputs.formal-models-models }}
 
   # Runs on every run, also when `changes` failed.
-  # why: .github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails
   priority-conflicts:
     name: priority-conflicts
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
+    # arm64.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    # why: .github/ci-notes/ci.md#what-the-priority-conflicts-jobs-scopes-are-for
     permissions:
       contents: read
       pull-requests: read # priority-conflicts.sh's GraphQL read of the open priority pull requests
@@ -853,23 +805,18 @@ jobs:
           changes: ${{ toJSON(needs.changes) }}
           job-status: ${{ job.status }}
 
-  # why: .github/ci-notes/ci.md#the-pr-title-job-what-it-checks-and-why-it-posts-nothing
   pr-title:
-    # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
-    # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
+    # arm64.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    # why: .github/ci-notes/ci.md#what-the-pr-title-jobs-scopes-are-for
     permissions:
       contents: read
       issues: read # check-pr-text.sh reads the pull request's issue comments
       pull-requests: read # the pull request, its reviews and review comments, and each one a merge group lands
     steps:
-      # why: .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
       - name: Refuse a re-run attempt of a merge-group run
         if: ${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}
         env:
@@ -878,8 +825,6 @@ jobs:
           echo "::error::pr-title is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the pull request's text says: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt checks a tree the queue is no longer waiting on."
           exit 1
 
-      # why: .github/ci-notes/ci.md#what-the-pr-title-job-checks-out
-      # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -888,8 +833,6 @@ jobs:
 
       # On a merge group pr-title-check.sh also checks the entries ahead of the group's own; the
       # step fails when any fails.
-      # why: .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
-      # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
         if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
         env:
@@ -897,9 +840,7 @@ jobs:
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
-  # why: .github/ci-notes/ci.md#the-private-names-job-on-a-merge-group
   private-names:
-    # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
     name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
     if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'
     runs-on: ubuntu-24.04-arm
@@ -917,7 +858,6 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
 
-  # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   changelog-fragments:
     name: changelog-fragments
     if: ${{ github.event_name == 'pull_request' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
@@ -936,11 +876,10 @@ jobs:
           base=$(.github/scripts/edited-migrations-base.sh)
           .github/scripts/check-changelog-fragments.py "$base" HEAD
 
-  # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top
   cancel-started:
     name: cancel-started
     if: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
+    # arm64.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -948,7 +887,6 @@ jobs:
     permissions:
       actions: write # cancel-started-act.sh lists this workflow's runs and force-cancels the replaced groups' runs
     steps:
-      # why: .github/ci-notes/ci.md#what-the-cancel-started-job-checks-out
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
@@ -959,9 +897,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: .github/scripts/cancel-started-act.sh
 
-  # why: .github/ci-notes/ci.md#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router
   ci-ok:
-    # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
     name: ${{ github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true') && 'ci-ok (dispatch)' || 'ci-ok' }}
     needs:
       - changes
@@ -972,7 +908,7 @@ jobs:
       - formal-models-deep
       - priority-conflicts
     if: ${{ always() }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
+    # arm64.
     runs-on: ubuntu-24.04-arm
     # The verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the
     # hold does not), with four over for the checkout, the two refusals and the classes' read.
@@ -983,13 +919,11 @@ jobs:
       actions: read # the hold step reads this run's creation time
       checks: write # the verdict step reads this run's check runs, and the reconcile step PATCHes ci-ok
     steps:
-      # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-ok-classessh-and-the-scripts-they-source
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
 
-      # why: .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step
       - name: Refuse a re-run attempt of a merge-group run
         if: ${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}
         env:
@@ -998,7 +932,6 @@ jobs:
           echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the jobs of it did: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt judges a tree the queue is no longer waiting on."
           exit 1
 
-      # why: .github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if
       - name: Read ci-ok's classes off each job's condition
         id: classes
         timeout-minutes: 1
@@ -1006,8 +939,6 @@ jobs:
 
       # A formal-models-deep dispatch holds the jobs its own if: runs to success, and the jobs
       # their if: leaves out of it to a skip; every other run, the other way round.
-      # why: .github/ci-notes/ci.md#needs-is-tojsonneeds-changes-result-and-outputs-with-every-other-jobs-result
-      # why: .github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if
       - name: Judge every job of this run
         id: verdict
         timeout-minutes: 10
@@ -1021,7 +952,6 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: .github/scripts/ci-ok.sh
 
-      # why: .github/ci-notes/ci.md#why-a-failing-verdict-of-a-group-behind-the-front-waits-for-the-front
       - name: Hold a failing verdict until this group is the front of the queue
         if: ${{ !cancelled() && steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1' }}
         timeout-minutes: 175
@@ -1036,7 +966,6 @@ jobs:
           CI_OK_HOLD_RUN_SECONDS: 3330
         run: .github/scripts/ci-ok-hold.sh
 
-      # why: .github/ci-notes/ci.md#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion
       - name: Set every other ci-ok on this head to this job's conclusion
         if: ${{ always() && !(github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true')) && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
         timeout-minutes: 10

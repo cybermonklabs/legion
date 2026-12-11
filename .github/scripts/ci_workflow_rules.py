@@ -216,8 +216,7 @@ def if_spelt(step: dict) -> str:
 # a pull request or in a merge group, whose github.ref is a merge ref or the queue's branch and
 # never the ref the comparison names; on a dispatch, of a branch or a tag, and on a scheduled run,
 # the changes job's ref step, whose shell test does not ignore case as `==` does, is what an if:
-# reads to tell whether the run is of main
-# (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own). Either
+# reads to tell whether the run is of main. Either
 # comparison is read either way round, as a GitHub expression may be written; its strings are
 # single-quoted, a double-quoted one being no expression at all. github.ref_name, and github.ref
 # in anything but such a comparison - startsWith against refs/heads/gh-readonly-queue/, the branch
@@ -335,8 +334,7 @@ def check_push_conditions(documents: dict, problems: list) -> None:
 # job's check run is a passing required check, so the term that saves every other job from a dead
 # group would hand that group the check it merges on, concluded by nothing. Each of those jobs
 # runs on every attempt and refuses an attempt above the first in a step, which fails and makes
-# the check a failure; .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
-# and .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step say so.
+# the check a failure.
 # A MERGE_GROUP_CHECKS job is the exception, held as a merge-group-only job is: its name is an
 # expression that is the required check only where a group's first attempt runs it
 # (workflow_paths.MERGE_GROUP_CHECK_IF), so a skip posts that expression's text and no check of
@@ -741,12 +739,10 @@ def cache_jobs(documents: dict):
 def action_restores(documents: dict) -> dict:
     """Every restore of a composite action of this repository, once for each step of a job of the
     given workflows that uses the action, as family -> [(the workflow, the job, the action, the
-    restore's with: as that call runs it)]: setup-bazel's bazel-repository and bazel-disk for each
-    job that sets Bazel up, and architecture-check's and spec-check's for the steps that run them.
+    restore's with: as that call runs it)].
     In a call's key and paths each `${{ inputs.<name> }}` (INPUT_EXPRESSION) is the value
-    input_values gives that input in the call, and every other expression is kept as text, so lint's
-    call (`job: lint`) restores bazel-disk under `bazel-disk-${{ runner.os }}-${{ runner.arch }}-[lint]`;
-    the family is read from that key. An input that has no such value is left as it is written, for
+    input_values gives that input in the call, and every other expression is kept as text;
+    the family is read from the key. An input that has no such value is left as it is written, for
     check_action_restores to refuse. An action another action uses is not followed."""
     actions = {path.rsplit("/", 1)[0]: (path, action) for path, action in local_actions().items()}
     restores = defaultdict(list)
@@ -853,8 +849,7 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
 
     The key and the paths are held for every other workflow of the directory too: a release
     build (release.yaml's go-daemon, release-envoy-infra.yaml's go-envoy-infra), the nightly
-    browser re-record (go-envoy, and dispatch-browser.yaml's go-browser-binaries and go-envoy-test,
-    which the nightly calls), the results workflow (go-envoy-test) and the fill workflows' own
+    browser re-record (go-envoy), the results workflow (go-envoy-test) and the fill workflows' own
     restores read the entries they fill, and a restore there that drifts from the save misses as
     silently as one of ci.yaml's. A family that a restore of ci.yaml's run or of any other workflow
     of the directory reads is a fill someone reads. A family a composite action restores for a job
@@ -996,8 +991,7 @@ def check_action_restores(saves: list, calls: dict, problems: list) -> None:
     family, the key, its with:), against the calls of composite actions that restore a family
     ci.yaml's run reads (`calls`: family -> action_restores' calls, of ci.yaml's run and of every
     other workflow). Each call is held on its own, by its key and paths as its inputs make them,
-    since calls with other inputs ask for other keys of one family: lint's call of setup-bazel asks
-    for bazel-disk under `...-[lint]`, and a call by another job would ask under that job's id.
+    since calls with other inputs ask for other keys of one family.
 
     A save serves a call whose key it is, or whose key followed by COMMIT_SUFFIX, and must name that
     call's paths. A save that serves no call is refused beside each call no save serves, or beside

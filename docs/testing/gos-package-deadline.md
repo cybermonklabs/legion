@@ -78,7 +78,7 @@ go test -timeout 20m ./internal/dispatch/legion/
 
 A Legion issue pod does not run that whole package either: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
 
-Every package of `packages/daemon` and of `packages/envoy` runs in CI as the `go_test` target Gazelle writes into its `BUILD.bazel` (`<dir>_test`), in each configuration of `.github/ci/configurations.json` whose pattern sets hold that target (`.github/ci-notes/ci.md`, "What the changes job does: the image copy and the shard plan").
+Every package of `packages/daemon` and of `packages/envoy` runs in CI as the `go_test` target Gazelle writes into its `BUILD.bazel` (`<dir>_test`), in each configuration of `.github/ci/configurations.json` whose pattern sets hold that target.
 When you add, remove, rename or move a package of either module, run `bazel run //:gazelle` in the same change.
 A new package needs no other edit:
 the pattern set `daemon-go/legs` holds `//packages/daemon/...` and `envoy-go/legs` holds `//packages/envoy/...`, less what each subtracts with a `-` pattern, and `bazel-shards plan` splits each architecture's targets over its shards, so no list names a package's shard.

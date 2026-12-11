@@ -10,9 +10,8 @@
 #   - tool-fallback-arm-bazel: setup-bazel's two arm64 rows (bazelisk-aarch64 and bazel-aarch64),
 #     proved the same way.
 # Each install action runs whole, as the runner runs it (steps.sh and the Bazel-built
-# tools/cmd/ci-composite command); .github/ci-notes/ci.md#the-arm64-half-of-the-tool-fallback-proof says what
-# this half proves, and .github/ci-notes/ci-job-tool-fallback.md's first lines where a run of these
-# targets departs from the jobs' steps.
+# tools/cmd/ci-composite command); .github/ci-notes/ci-job-tool-fallback.md's first lines say where
+# a run of these targets departs from the jobs' steps.
 #
 # It fetches from GitHub's release assets, ghcr.io and npm on purpose: a member of R13's exception
 # class, a test whose subject is a live fetch, listed so in bazel/fetch/targets.json.

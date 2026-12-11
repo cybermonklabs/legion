@@ -9,6 +9,7 @@ on:
     paths:
       - "packages/envoy/**"
       - "!packages/envoy/infra/**"
+      - "packages/envoy/infra/imageoutput/go.mod"
       - "packages/contracts/**"
       - "packages/dispatch/**"
       - "packages/proof-editor/**"
@@ -205,7 +206,6 @@ jobs:
       - &image_buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # why: .github/ci-notes/ci.md#why-every-buildx-step-skips-the-builders-teardown
           cleanup: false
           # provenance-add-gha=false keeps the GitHub event out of every build's provenance; image=
           # is the driver's default BuildKit image, as copied into ghcr (.github/ci-images.yaml).

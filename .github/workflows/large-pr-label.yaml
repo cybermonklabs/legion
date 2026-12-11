@@ -3,8 +3,7 @@ name: Large PR label
 # Puts the label large-pr on a pull request of 100 changed files or more, or of 10,000 changed
 # lines or more, and takes it off one that shrank, at every push and at every retarget to another
 # base (an `edited` event whose base changed): the size is counted against the base, so a retarget
-# can make a pull request large, or small, with no push
-# (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
+# can make a pull request large, or small, with no push.
 # .github/workflows/large-pr-lanes.yaml reads the label on an approval, whose event carries no
 # size, to decide whether the approval runs the pull request's slow suites.
 #

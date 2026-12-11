@@ -10,9 +10,7 @@ record its step rests on, and the sections stand in the order its steps run. A v
 arithmetic stays beside the value, and a comment inside a step's body stays beside its command, in
 the script that body is in.
 In this text "this job" is a run of a harness, whose steps run as a runner ran the job's
-(`.github/ci/jobs/steps.sh`), each install action whole (`tools/cmd/ci-composite`),
-and .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
-says what the proof is and why it is permanent.
+(`.github/ci/jobs/steps.sh`), each install action whole (`tools/cmd/ci-composite`).
 
 A run of the targets departs from the jobs' steps in these, each because a Bazel test cannot do
 what the step did, or because what the step read is gone:
@@ -32,8 +30,7 @@ what the step did, or because what the step read is gone:
   reaches that step, and ci-composite reads the token, when that step's env reads github.token,
   from the constant path CI_COMPOSITE_GITHUB_TOKEN_FILE names rather than from the runner, so the
   target's key holds the path and never the token; the shard job writes the file before Bazel runs
-  the entry's tests, and off CI there is none and mise reads the API with no token
-  (.github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red);
+  the entry's tests, and off CI there is none and mise reads the API with no token;
 - the machine watch (`.github/scripts/disk_watch.py`), a sampler that gated nothing, and the ci-ok
   report left with the jobs.
 

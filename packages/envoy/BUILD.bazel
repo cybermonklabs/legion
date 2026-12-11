@@ -115,6 +115,7 @@ filegroup(
         "//packages/envoy/infra/gcp:all_files",
         "//packages/envoy/infra/host:all_files",
         "//packages/envoy/infra/host/heldportwrapper:all_files",
+        "//packages/envoy/infra/imageoutput:all_files",
         "//packages/envoy/infra/internal/natschart:all_files",
         "//packages/envoy/infra/internal/providers:all_files",
         "//packages/envoy/infra/internal/pulumitest:all_files",
@@ -343,7 +344,6 @@ filegroup(
         "//packages/envoy/internal/holdrecord:all_files",
         "//packages/envoy/internal/holdrecord/holdrecordtest:all_files",
         "//packages/envoy/internal/id:all_files",
-        "//packages/envoy/internal/imageoutput:all_files",
         "//packages/envoy/internal/integration:all_files",
         "//packages/envoy/internal/kvchunk:all_files",
         "//packages/envoy/internal/kvchunk/kvchunktest:all_files",
@@ -504,6 +504,7 @@ filegroup(
         "//packages/envoy/infra/gcp:context_files",
         "//packages/envoy/infra/host:context_files",
         "//packages/envoy/infra/host/heldportwrapper:context_files",
+        "//packages/envoy/infra/imageoutput:context_files",
         "//packages/envoy/infra/internal/natschart:context_files",
         "//packages/envoy/infra/internal/providers:context_files",
         "//packages/envoy/infra/internal/pulumitest:context_files",
@@ -732,7 +733,6 @@ filegroup(
         "//packages/envoy/internal/holdrecord:context_files",
         "//packages/envoy/internal/holdrecord/holdrecordtest:context_files",
         "//packages/envoy/internal/id:context_files",
-        "//packages/envoy/internal/imageoutput:context_files",
         "//packages/envoy/internal/integration:context_files",
         "//packages/envoy/internal/kvchunk:context_files",
         "//packages/envoy/internal/kvchunk/kvchunktest:context_files",
@@ -874,7 +874,8 @@ exports_files(
 # context through its .dockerignore, this Dockerfile, loaded into the runner's Docker under the
 # job's tag (--test_env=MERGE_WINDOW_IMAGE). The image is published nowhere, so this target is its
 # build. Its data are the Dockerfile, the .dockerignore and each COPY
-# source: the two notices scripts, go.mod and go.sum, and the directories the command's build
+# source: the two notices scripts, go.mod and go.sum, the go.mod of infra/imageoutput, which go.mod
+# replaces with that directory, and the directories the command's build
 # reads, which the command's go_srcs declares (the non-test Go files of each, the files the
 # .dockerignore keeps), so a test file of them reaches no image build and Bazel compiles nothing
 # of the command on the host before Docker compiles it inside the image.
@@ -901,6 +902,7 @@ step_test(
         "go.sum",
         ":merge_window_go_srcs",
         "//:.dockerignore",
+        "//packages/envoy/infra/imageoutput:go.mod",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
         "//tools:go.mod",
@@ -1079,8 +1081,9 @@ go_vet(
 
 # Job envoy-go (unit envoy-go/skips): the vets of the files no CI platform builds (the inventory of
 # those files is tools/bazelci/cmd/bazel-tags, which reads their configured commands). The windows vet
-# compiles the files of `!unix` and of `!linux && !darwin` in these packages, and internal/cmdtest's
-# through cmd/spec-check's tests (cmdtest's own tests read syscall.Stat_t, which windows lacks).
+# compiles the files of `!unix` and of `!linux && !darwin` in these packages, internal/cputest's
+# `windows` CPU-time clocks, and internal/cmdtest's through cmd/spec-check's tests (cmdtest's own
+# tests read syscall.Stat_t, which windows lacks).
 # The freebsd vet compiles cmd/cipher's secret_prompt_other_test.go; a windows vet of cmd/cipher
 # would stop at login_test.go's syscall.Kill. Each is a cross vet with the go of the Go SDK it
 # holds, as go_vet_darwin is.
@@ -1098,6 +1101,7 @@ go_vet(
         "./clitest/",
         "./cmd/spec-check/",
         "./internal/cipher/secretstore/memory/",
+        "./internal/cputest/",
         "./internal/testport/",
         "./listenfd/",
     ],
@@ -1131,6 +1135,82 @@ go_vet(
 # keep
 go_vet_darwin(name = "go_vet_darwin")
 
+# Job envoy-go-build (pattern set envoy-go-build/envoy-go-build): its check of Go formatting, which
+# also holds envoy-infra-build's format check of packages/envoy/infra: `gofmt -l packages/envoy`,
+# from the root of the checkout, with the gofmt of the Go SDK the target holds, first on its PATH
+# (bazel/tools/defs.bzl). gofmt -l exits 0 whatever it lists, so the target fails when the list is
+# not empty, and under -e when gofmt itself fails, such as on a file it cannot parse. The tree
+# holds every Go file under packages/envoy, packages/envoy/infra's among them.
+# keep
+step_test(
+    name = "gofmt",
+    command = [
+        "bash",
+        "-e",
+        "-c",
+        "unformatted=$$(gofmt -l packages/envoy); " +
+        "if [ -n \"$$unformatted\" ]; then " +
+        "echo 'gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:' >&2; " +
+        "echo \"$$unformatted\" >&2; exit 1; fi",
+    ],
+    data = [":tree"],
+    tags = ["no-sandbox"],
+    tools = ["go"],
+)
+
+# Job envoy-go-build (pattern set envoy-go-build/envoy-go-build): its pack of the release's archives
+# (release-envoy-listener.yaml): for each architecture the envoy row of
+# .github/go-release-targets.json lists, the go of the Go SDK the target holds, first on its PATH
+# (bazel/tools/defs.bzl), builds ./cmd/listener for linux with no CGO_ENABLED, as the release does,
+# scripts/go-third-party-notices.sh writes its THIRD_PARTY_NOTICES, and tar packs the two and lists
+# the archive. tar fails on a missing notices file, and the target fails when the row lists no
+# architecture, so it never passes having packed nothing. The archives are the test's outputs
+# ($TEST_UNDECLARED_OUTPUTS_DIR). The go reads this module, the infra module it imports through
+# go.work, the workspace files and the module cache. The notices script runs the checker
+# //tools:go_licenses builds (GO_LICENSES_BIN), never building one of its own, and reads the Go
+# SDK's LICENSE from @release_sdk_notices (GO_SDK_LICENSE_DIR), as //bazel/go:release_notices does.
+# keep
+step_test(
+    name = "pack_envoy_binaries",
+    timeout = "long",
+    command = [
+        "bash",
+        "-eo",
+        "pipefail",
+        "-c",
+        "archs=$$(jq -r '.envoy[]' ../../.github/go-release-targets.json); " +
+        "[ -n \"$$archs\" ] || { echo 'the envoy row of .github/go-release-targets.json lists no architecture' >&2; exit 1; }; " +
+        "for arch in $$archs; do " +
+        "out=\"$$TEST_TMPDIR/envoy-$$arch\"; " +
+        "mkdir -p \"$$out\"; " +
+        "GOOS=linux GOARCH=$$arch go build -buildvcs=false -o \"$$out/envoy-listener\" ./cmd/listener; " +
+        "GOOS=linux GOARCH=$$arch ../../scripts/go-third-party-notices.sh \"$$out/THIRD_PARTY_NOTICES\" ./cmd/listener; " +
+        "tar czf \"$$TEST_UNDECLARED_OUTPUTS_DIR/legion-envoy-$$arch.tar.gz\" -C \"$$out\" envoy-listener THIRD_PARTY_NOTICES; " +
+        "tar tzvf \"$$TEST_UNDECLARED_OUTPUTS_DIR/legion-envoy-$$arch.tar.gz\"; " +
+        "done",
+    ],
+    data = [
+        ":tree",
+        "//:.github/go-release-targets.json",
+        "//:go_work",
+        "//scripts:go-third-party-notices.sh",
+        "//tools:go_licenses",
+        "@release_sdk_notices//:notices",
+    ],
+    directory = "packages/envoy",
+    env = {
+        "GO_LICENSES_BIN": "$(rlocationpath //tools:go_licenses)",
+        "GO_SDK_LICENSE_DIR": "$(rlocationpath @release_sdk_notices//:notices)",
+        "LEGION_TOOL_DIRS": "GO_SDK_LICENSE_DIR",
+        "LEGION_TOOL_FILES": "GO_LICENSES_BIN",
+    },
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = ["go"],
+)
+
 # The Go binaries the Dispatch browser suite's stacks run, and the connection-limit command whose
 # number each browser target holds its fixed DISPATCH_E2E_PG_CONNECTIONS to: //packages/dispatch's
 # :e2e_binaries copies them under the names the suite's scripts exec, and each browser target
@@ -1153,8 +1233,7 @@ filegroup(
 # natsd and the listener, under the names packages/envoy-client/test/envoy-stack.ts and
 # packages/pi-envoy/scripts/smoke-role-takeover.sh start them by, in one directory: the
 # envoy_stack tool of bazel/tools/defs.bzl, whose LEGION_ENVOY_STACK_BIN names it, so each suite
-# that holds it starts the two and builds neither beside rows that read real clocks
-# (.github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack).
+# that holds it starts the two and builds neither beside rows that read real clocks.
 # keep
 genrule(
     name = "envoy_stack_binaries",
@@ -1629,7 +1708,6 @@ go_srcs(
         "//packages/envoy/internal/holdrecord",
         "//packages/envoy/internal/holdrecord/holdrecordtest",
         "//packages/envoy/internal/id",
-        "//packages/envoy/internal/imageoutput",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvchunk/kvchunktest",
         "//packages/envoy/internal/kvwatch",
@@ -1995,7 +2073,6 @@ filegroup(
         "//packages/envoy/internal/holdrecord:go_files",
         "//packages/envoy/internal/holdrecord/holdrecordtest:go_files",
         "//packages/envoy/internal/id:go_files",
-        "//packages/envoy/internal/imageoutput:go_files",
         "//packages/envoy/internal/integration:go_files",
         "//packages/envoy/internal/kvchunk:go_files",
         "//packages/envoy/internal/kvchunk/kvchunktest:go_files",

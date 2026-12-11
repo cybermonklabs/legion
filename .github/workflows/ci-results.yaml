@@ -30,7 +30,6 @@ name: CI results
 # caller to that and to the rest, letter by letter: their triggers, the call, the order and the
 # `if:` of each reporting step, the artifact's name, path and retention, the runner of each job, the
 # one cache save, and the lines that run the checks.
-# why: .github/ci-notes/ci.md#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input
 on:
   workflow_call:
     inputs:
@@ -90,7 +89,6 @@ jobs:
           cache: false
       # go-envoy-test, the envoy module's test binaries, which ci-caches.yaml fills on main. Restore
       # only: rule 19 (c) admits no save in this file but formal-models' fuzz corpus.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -195,7 +193,6 @@ jobs:
           cache: false
       # go-envoy-test, the envoy module's test binaries, which ci-caches.yaml fills on main. Restore
       # only: rule 19 (c) admits no save in this file but formal-models' fuzz corpus.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -252,7 +249,6 @@ jobs:
       # depths, for a run one of whose models fuzzes. The key holds the run and its attempt, which
       # no entry holds yet, so the restore reads the newest entry of the prefix, and its log names
       # that entry's key and size.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: fuzz-restore
         if: steps.select.outputs.fuzz == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

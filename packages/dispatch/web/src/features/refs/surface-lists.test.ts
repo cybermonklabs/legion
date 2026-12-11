@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   DISPATCH_READING_SURFACES,
   DISPATCH_WRITING_BOXES,
@@ -2951,38 +2951,59 @@ function block(source: string, opening: RegExp, close: string): string {
 /**
  * The package files the reference rows' targets hold in their `data`, read from `REFERENCE_BUILD`:
  * the shard legs' list names the `full` lane and holds `:e2e_data` for every leg, with no `if` in
- * it, and that list holds `:all_files`, which is every file of the package (`glob(["**"])`). A
- * chain the reading cannot follow reads as no data, so the guard row below fails rather than this
- * passing over nothing.
+ * it, and `:e2e_data`'s `srcs` opens with a `glob` of the package's own files, whose patterns and
+ * `exclude` are lists of plain strings. A chain or a glob the reading cannot follow reads as no
+ * data, so the guard row below fails rather than this passing over nothing.
  */
-function referenceData(): { readonly globs: readonly Bun.Glob[] } {
+function referenceData(): {
+  readonly globs: readonly Bun.Glob[];
+  readonly excludes: readonly Bun.Glob[];
+} {
+  const none = { globs: [], excludes: [] };
   let source = "";
   try {
     source = readFileSync(join(REPO_ROOT, REFERENCE_BUILD), "utf8");
   } catch {
-    return { globs: [] };
+    return none;
   }
   const legs = block(source, /^\[\n {4}step_test\(\n {8}name = "e2e_%s_shard_%d" %/mu, "\n]");
   const data = block(source, /^ {4}name = "e2e_data",$/mu, "\n)");
-  const everyFile = block(source, /^ {4}name = "all_files",$/mu, "\n)");
   const legsData = /\n {8}data = \[\n([^\]]*)\n {8}\],/u.exec(legs)?.[1] ?? "";
+  const globCall = /\n {4}srcs = glob\(\s*\[([^\]]*)\],?(?:\s*exclude = \[([^\]]*)\],?)?\s*\)/u;
+  const srcs = globCall.exec(data);
+  // Each item of a list is one string with no quote or escape in it; anything else is unread.
+  const strings = (list: string): string[] | undefined => {
+    const items = list
+      .split(",")
+      .map((item) => item.trim())
+      .filter((item) => item !== "");
+    return items.every((item) => /^"[^"\\]*"$/u.test(item))
+      ? items.map((item) => item.slice(1, -1))
+      : undefined;
+  };
+  const patterns = strings(srcs?.[1] ?? "") ?? [];
+  const excludes = strings(srcs?.[2] ?? "");
   if (
     !legs.includes('"full",') ||
     !legsData.includes('":e2e_data"') ||
     /\bif\b/u.test(legsData) ||
-    !data.includes('":all_files"') ||
-    !/srcs = glob\(\["\*\*"\]\)/u.test(everyFile)
+    patterns.length === 0 ||
+    excludes === undefined
   ) {
-    return { globs: [] };
+    return none;
   }
-  return { globs: [new Bun.Glob("packages/dispatch/**")] };
+  const inPackage = (pattern: string) => new Bun.Glob(`${dirname(REFERENCE_BUILD)}/${pattern}`);
+  return { globs: patterns.map(inPackage), excludes: excludes.map(inPackage) };
 }
 
 const REFERENCE_DATA = referenceData();
 
 /** Whether a pull request that changes `file` starts the reference rows. */
 function inReferenceData(file: string): boolean {
-  return REFERENCE_DATA.globs.some((pattern) => pattern.match(file));
+  return (
+    REFERENCE_DATA.globs.some((pattern) => pattern.match(file)) &&
+    !REFERENCE_DATA.excludes.some((pattern) => pattern.match(file))
+  );
 }
 
 /** The file, or the file and the list it is missing from: a failure a person can act on

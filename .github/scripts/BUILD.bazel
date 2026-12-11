@@ -1150,7 +1150,7 @@ step_test(
 )
 
 # The lint configuration's checks over this repository's own tree, each a step of the lint job
-# before the job ran targets alone (.github/ci-notes/ci.md#what-the-lint-job-runs). Each is
+# before the job ran targets alone. Each is
 # manual, so it runs where a pattern of the lint configuration names it and in no wildcard run, and
 # holds as data every file it reads: the whole tree (//:tree) where it walks the tree or asks git
 # for every tracked file, which it then reads in the checkout, outside the sandbox; else the files
@@ -1440,8 +1440,7 @@ step_test(
 )
 
 # "Dispatch reaches Envoy through public packages": lint's boundary step, with the same
-# golangci-lint pin and commands, run from packages/envoy
-# (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
+# golangci-lint pin and commands, run from packages/envoy.
 # The tool builds from the pinned module's own tree, found as forced-order.sh finds nats-server's
 # (`go list -m`, which may fetch version metadata, then `go mod download` on a cold cache), with its go.mod and
 # go.sum read-only. `go install <package>@<version>` would also look up the module's latest version
@@ -1461,7 +1460,7 @@ step_test(
 # records each of those commands' statuses and fails at its end when any failed; the version
 # read, the build and the mode script fail it at once.
 # Its data is the list of what the target reads, with a comment on each entry whose name does not
-# say why, and the ci.md section above says why it reads them. prove runs golangci-lint over two
+# say why. prove runs golangci-lint over two
 # scratch trees before the lint itself, so the target takes the long timeout.
 step_test(
     name = "dispatch_envoy_boundary",
@@ -1556,7 +1555,7 @@ harness_test(
 )
 
 # "Check every tracked path has a quality class": git reads each tracked path's class off the root
-# .gitattributes (.github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate).
+# .gitattributes.
 step_test(
     name = "quality_class_check",
     command = [
@@ -1734,10 +1733,11 @@ step_test(
 )
 
 # Job ci-filters, the third check: no command or self-starting test binary links
-# testcontainers-go, by go list over the envoy and daemon modules of the checkout (the script finds
-# the repository from its own path), with the go of the Go SDK the target holds, first on its PATH
-# (bazel/tools/defs.bzl), and the module cache go fills as it needs, so it runs in the checkout.
+# testcontainers-go, by go list over the envoy, daemon and infra/imageoutput modules of the
+# checkout (the script finds the repository from its own path), with the go of the Go SDK the
+# target holds, first on its PATH (bazel/tools/defs.bzl), and the module cache go fills as it needs.
 # Not testcontainers_links_test, which is its harness's target (job test).
+# //packages/envoy:tree includes infra/imageoutput's sources, and //:go_work its module files.
 harness_test(
     name = "testcontainers_links",
     src = "testcontainers_links.py",
@@ -1887,6 +1887,7 @@ exports_files(
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
+        "//packages/envoy/infra/imageoutput:__pkg__",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:__pkg__",
         "//packages/envoy/internal/tests3:__pkg__",
         "//packages/pi-legion:__pkg__",

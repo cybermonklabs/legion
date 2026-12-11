@@ -38,8 +38,7 @@ _TEST_DATA = _PACK_DATA + [
 # its own (tmux first on PATH), and refuse on GitHub Actions without them; the target holds both
 # (bazel/tools/defs.bzl). Four of them (card-delivery, live-stop, session-surface, tmux-place)
 # deliver through the job's NATS service at LEGION_TEST_NATS_URL, which this target's
-# configuration in .github/ci/configurations.json, x86-64, passes as a fixed --test_env value
-# (.github/ci-notes/ci.md#the-services-every-shard-job-starts). The Docker row talks to the
+# configuration in .github/ci/configurations.json, x86-64, passes as a fixed --test_env value. The Docker row talks to the
 # runner's Docker daemon, so the target runs outside the sandbox, as every target that uses Docker
 # does.
 # route-answers.ts reads the OpenAPI document assembled from the committed entries.

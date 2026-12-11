@@ -771,9 +771,8 @@ tools:
     mirror_member: ""
 
   # bazel-remote, the cache server .github/actions/setup-bazel starts in each job that reads the
-  # remote cache, on 127.0.0.1, with no upload of its own: Bazel reads the cache through it
-  # (.github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads). The release ships bare
-  # binaries, no archive. The digest is the one GitHub records for this release asset.
+  # remote cache, on 127.0.0.1, with no upload of its own: Bazel reads the cache through it.
+  # The release ships bare binaries, no archive. The digest is the one GitHub records for this release asset.
   - name: bazel-remote
     version: 2.6.4
     digest: 6a6b64666c2238ec6b49b7b29f5e41e4149de09417a0028897c9bffe40376876

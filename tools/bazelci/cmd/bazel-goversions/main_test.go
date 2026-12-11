@@ -88,8 +88,7 @@ func TestAReplacementIsComparedByItsVersion(t *testing.T) {
 	}
 }
 
-// `bazel mod show_repo @com_github_gorilla_websocket` shows the held replacement
-// (.github/ci-notes/ci.md, "The gorilla/websocket hold").
+// `bazel mod show_repo @com_github_gorilla_websocket` shows the held replacement.
 func TestBazelResolvesTheHeldWebsocket(t *testing.T) {
 	got := parseShowRepoFixture(t)["github.com/gorilla/websocket"]
 	if want := (version{Path: "github.com/gorilla/websocket", Version: heldWebsocket}); got != want {

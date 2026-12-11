@@ -9,7 +9,7 @@
 # The range runs from main's commit under the group to the group's head. The queue builds each
 # group on the head of the group ahead of it, so the range holds the group's own pull request and
 # every entry ahead of it that has not merged yet, which the queue lands with this group when this
-# group passes (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Main's commit
+# group passes. Main's commit
 # under the group is what .github/scripts/edited-migrations-base.sh prints for a merge group, after
 # it fetches main into the repository. That run is bounded at `base_seconds` (below), 180 seconds,
 # so a fetch that hangs fails the caller's check by name and leaves its job the rest of its time.

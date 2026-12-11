@@ -10,8 +10,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/internal/pulumitest",
     visibility = ["//packages/envoy/infra:__subpackages__"],
     deps = [
+        "//packages/envoy/infra/imageoutput",
         "//packages/envoy/infra/provider",
-        "//packages/envoy/internal/imageoutput",
         "//packages/envoy/testcheckout",
         "@com_github_blang_semver//:semver",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",

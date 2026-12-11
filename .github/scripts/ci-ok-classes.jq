@@ -10,8 +10,7 @@
 #                 success there (ci-ok.sh);
 #   deep_run      each such job whose `if:` holds no `!inputs.formal-models-deep`, and each whose
 #                 `if:` holds inputs.formal-models-deep: the jobs ci-ok holds to success on a
-#                 formal-models-deep dispatch, which runs the formal models alone at the depth deep
-#                 (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth);
+#                 formal-models-deep dispatch, which runs the formal models alone at the depth deep;
 #   deep_only     those deep_run names and always_run does not, run on such a dispatch alone, which
 #                 ci-ok holds to a skip on every other run;
 #   not_deep      those always_run names and deep_run does not, the jobs of the shard plan, which

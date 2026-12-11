@@ -13,7 +13,7 @@ bazel/test-inventory.sh                                            # check every
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
 `ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` on every run and fails on drift.
-CI runs each target under `--config=ci`, which reads a test's result back from the remote cache that `.github/actions/setup-bazel` starts where a run already passed the same inputs, so a test whose inputs a change does not reach is served and not run (`.github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads`).
+CI runs each target under `--config=ci`, which reads a test's result back from the remote cache that `.github/actions/setup-bazel` starts where a run already passed the same inputs, so a test whose inputs a change does not reach is served and not run.
 `--config=ci --config=audit` disables remote and disk result reads and cached test results.
 CI's `bazel-shards run --audit` also synchronously cleans the same output base before each required-work invocation, clearing same-job action state without deleting fetched repositories or toolchain caches.
 The driver applies its audit overrides after configuration flags; its driver and collector executables are staged outside the cleaned outputs.

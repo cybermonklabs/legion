@@ -45,8 +45,7 @@ test --test_output=errors
 # (bep.json) and its compact execution log (execution-log.binpb.zst) into one directory of the job:
 # .github/actions/setup-bazel makes that directory and writes the two `build:ci` lines that name it
 # into ~/.bazelrc, since Bazel creates neither file's directory and refuses to start an invocation
-# whose execution log it cannot open
-# (.github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads).
+# whose execution log it cannot open.
 build:ci --verbose_failures
 # CI refuses a MODULE.bazel.lock that its Bazel command would rewrite: the committed lock is the
 # one every run leaves, on x86-64 and arm64 alike (each module extension's entry in it is

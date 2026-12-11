@@ -48,6 +48,8 @@ jobs:
             /packages/envoy/go.sum
             /packages/envoy/infra/go.mod
             /packages/envoy/infra/go.sum
+            /packages/envoy/infra/imageoutput/go.mod
+            /packages/envoy/infra/imageoutput/go.sum
             /tools/go.mod
             /tools/go.sum
             /tools/bazelci

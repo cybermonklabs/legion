@@ -476,13 +476,10 @@ def runs(holder, evaluator, where):
 
 SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor"}
 # The checks main's ruleset requires, by check run name: the one list every checker reads them
-# from (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs, the
-# sentence "Main's ruleset requires ci-ok and pr-title"). private-names joins the ruleset once its
-# pull_request_target workflow reports it.
+# from. private-names joins the ruleset once its pull_request_target workflow reports it.
 REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
 # The required checks ci.yaml posts on a merge group, each mapped to the workflow whose job of the
-# check's own id posts it on a pull request's head
-# (.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). Each one's ci.yaml job runs where
+# check's own id posts it on a pull request's head. Each one's ci.yaml job runs where
 # MERGE_GROUP_CHECK_JOB_IF holds, on a group's first attempt (MERGE_GROUP_CHECK_IF) and on a
 # scheduled run (SCHEDULE_IF), and carries the name merge_group_check_name gives it, which is the
 # check where MERGE_GROUP_CHECK_IF holds and `<check> (schedule)` on a scheduled run: GitHub

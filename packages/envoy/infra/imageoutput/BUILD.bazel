@@ -1,0 +1,63 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:host.bzl", "go_vet")  # keep
+
+go_library(
+    name = "imageoutput",
+    srcs = ["imageoutput.go"],
+    importpath = "github.com/sjawhar/envoy/infra/imageoutput",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/testcheckout"],
+)
+
+go_test(
+    name = "imageoutput_test",
+    srcs = [
+        "imageoutput_test.go",
+        "test_executables_test.go",
+    ],
+    embed = [":imageoutput"],
+    deps = [
+        "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testexec",
+    ],
+)
+
+# The module's Darwin vet runs in Envoy's existing required Darwin configuration with the same
+# platform, tag-set reader and timeout. The module has one package: all_files holds its source and
+# module metadata, and Envoy's tree holds the helpers its library and tests import.
+# keep
+go_vet(
+    name = "go_vet_darwin",
+    timeout = "long",
+    packages = ["./..."],
+    goos = "darwin",
+    goarch = "arm64",
+    tag_lines = ["python3", "../../../../.github/scripts/go_build_tags.py", ".", "darwin", "arm64"],
+    data = [
+        ":all_files",
+        "//.github/scripts:go_build_tags.py",
+        "//:go_work",
+        "//packages/envoy:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = ["go"],
+)
+
+# The module files a host go reads, for //:go_work (bazel/go/srcs.bzl), and the go.mod that the
+# merge window image's build copies before it builds packages/envoy in module mode, for that image
+# target (//packages/envoy:merge_window_image).
+# keep
+exports_files(
+    [
+        "go.mod",
+        "go.sum",
+    ],
+    visibility = [
+        "//:__pkg__",
+        "//packages/envoy:__pkg__",
+    ],
+)

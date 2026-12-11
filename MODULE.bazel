@@ -6,8 +6,9 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_go", version = "0.65.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
 
-# Go: the SDK of go.work's go line, and one version of each Go module for the four modules of the
-# root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
+# Go: the SDK of go.work's go line, and one version of each Go module for the five modules of the
+# root workspace (packages/daemon, packages/envoy, packages/envoy/infra,
+# packages/envoy/infra/imageoutput and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
 # Resolve the existing host SDK through rules_go's published binding, not its generated name.

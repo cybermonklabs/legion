@@ -134,6 +134,7 @@ env:
     packages/envoy/roleholder/
     packages/envoy/sessiontiming/ packages/envoy/steprecord/ packages/envoy/subjectforms/ packages/envoy/tlstimeout/
     packages/envoy/go.mod packages/envoy/go.sum packages/envoy/infra/go.mod packages/envoy/infra/go.sum
+    packages/envoy/infra/imageoutput/go.mod packages/envoy/infra/imageoutput/go.sum
     tools/go.mod tools/go.sum go.work go.work.sum
     scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh .github/go-release-targets.json
     .github/legion-release-stamps.json

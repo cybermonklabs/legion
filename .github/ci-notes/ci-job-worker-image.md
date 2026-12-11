@@ -13,7 +13,7 @@ It is no held-back suite: no `lane:` label, no other label and no approval adds 
 A merge group, the daily schedule, a `workflow_dispatch` run and a local plan with no event request it with every other configured target; a formal-models-deep dispatch requests no target at all.
 The set keeps its configuration's flags in every run that requests it, so its keys do not change with the event.
 Where a run already passed the same inputs, the remote cache serves a merge group the targets' results; otherwise the merge group builds the image.
-The daily schedule runs them again in audit mode, which reads no result from a cache (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
+The daily schedule runs them again in audit mode, which reads no result from a cache.
 
 The image target runs the build of `packages/daemon/docker/worker.Dockerfile` with no output, and the Dockerfile's last step runs `legion probe-image` on the image it built, so a pass of the target is a probed image.
 The probe runs the image's own `legion`, both Oh My Pi plugins and the Claude lane.
@@ -23,7 +23,7 @@ Main's image is `release.yaml`'s: its call of worker-image.yaml builds and probe
 Why the merge group.
 The merge group tests the tree that lands: its commit is the one main gets when the group merges.
 A pull request's head is not that tree, and a later push replaces it, so a build on each push of a pull request was waste.
-The approval run of a large pull request (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head) tests a pull request's head too: it requests every held-back suite, and an image build there would be one more that no merge waits for.
+The approval run of a large pull request tests a pull request's head too: it requests every held-back suite, and an image build there would be one more that no merge waits for.
 
 Why a field of the set, and no held-back suite.
 A `lane:` label enables a held-back suite on a pull request, and a trusted approval requests every held-back suite.
@@ -100,7 +100,7 @@ The value is the shard job's (`.github/workflows/ci.yaml#shard`), from its step 
 `x86-64-worker-image` declares `"git_reads": ["order", "stamp"]` (`.github/ci/configurations.json#x86-64-worker-image`), and the plan copies the field into each of its groups.
 The checkout is one commit deep, so where the plan's groups of the job's entry have `order` in their `git_reads`, or run `bazel/go/contract-order-status.sh` as their workspace status command (`x86-64-stamped`), the step fetches the checked-out commit's history and main's, with no blob, as worker-image.yaml's contract_order step does (the section above).
 `x86-64-stamped` needs that history for its own stamp (.github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history).
-The same step fetches the base that other configurations read (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries).
+The same step fetches the base that other configurations read.
 Only where the groups have `stamp` in their `git_reads` does the step then run `scripts/daemon-contract-order.sh --stamp` over that commit, refuse an empty stamp and write it; it writes no stamp for any other entry.
 `x86-64-stamped` reads the order through its workspace status command, not through this output, so a stamp written for it would reach no target.
 The step has no pre-cutover branch: ci.yaml runs from the commit it checks out, and that commit holds the order script.

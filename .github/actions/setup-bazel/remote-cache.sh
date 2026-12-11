@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # setup-bazel's reader decision and owned processes.
-# why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
 # decide writes read=true/false to GITHUB_OUTPUT. start takes the verified bazel-remote binary and
 # its version, and starts it reading the bucket over HTTPS, straight from S3. stop ends it.
 set -euo pipefail
@@ -160,7 +159,6 @@ start() {
   fi
   # bazel-remote's S3 client sends each request over HTTPS to the host it builds from the endpoint
   # (minio-go's dual-stack host for an Amazon endpoint), with no proxy between.
-  # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
   # Never print its log: its startup lines name the bucket.
   BAZEL_REMOTE_S3_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID" \
     BAZEL_REMOTE_S3_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY" \

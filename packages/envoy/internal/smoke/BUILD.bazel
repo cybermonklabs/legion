@@ -23,11 +23,11 @@ go_test(
     ],  # keep
     tools = ["go"],
     deps = [
+        "//packages/envoy/infra/imageoutput",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/imageoutput",
         "//packages/envoy/internal/testnats",
         "@com_github_docker_docker//api/types/container",
         "@com_github_nats_io_nats_go//:nats_go",

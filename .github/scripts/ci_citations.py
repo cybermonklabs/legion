@@ -4,7 +4,7 @@ shape there.
 
 A citation names what it means inside a file, never a line of it: a line number names whatever
 line a later edit moves there, and nothing reads a citation of a file the citing change does not
-touch (.github/ci-notes/ci.md#a-citation-names-a-symbol-never-a-line). So a citation is one
+touch. So a citation is one
 exact token on one line: a backtick, the path of a tracked file from the repository root as git
 ls-files prints it (no ./ and no leading /), a hash, a name, a backtick. This docstring's own two
 are `.github/workflows/ci.yaml#changes` and `.github/scripts/ci_citations.py#held`. Several

@@ -252,6 +252,12 @@ require (
 
 replace github.com/sjawhar/envoy => ../envoy
 
+// packages/envoy/go.mod requires github.com/sjawhar/envoy/infra/imageoutput, a module published
+// nowhere, and replaces it with its directory; that replace acts only where envoy is a main module.
+// So a build of the daemon with no workspace resolves it to the same directory, and its module list
+// names no version the proxy would be asked for. The daemon links no package of it.
+replace github.com/sjawhar/envoy/infra/imageoutput => ../envoy/infra/imageoutput
+
 // A replace acts only in a main module: the root go.work applies packages/envoy/go.mod's to the
 // daemon, but a build of the daemon module on its own (GOWORK=off) reads only this one. Keep it
 // equal to envoy's: the root go.work refuses conflicting replacements of ygo, and overriding in
@@ -260,5 +266,5 @@ replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.17
 
 // github.com/gorilla/websocket at the ygo fork's version, as the root go.work holds it, for a build
 // of this module with no workspace; its k8s.io/client-go requires a later one.
-// .github/ci-notes/ci.md, "The gorilla/websocket hold", says why and when it ends.
+// With the later one ygo's closing handshake ends on a reset; the hold ends when the fork fixes it.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4

@@ -52,7 +52,7 @@ concurrency:
   # its run id (a called workflow's `github` context is its caller's), as ci.yaml's own group
   # does: keyed on github.sha, it would share main's tip's group with the bypass check's dispatch
   # there, and GitHub cancels a pending run of a group when another is queued in it, whatever
-  # cancel-in-progress says (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
+  # cancel-in-progress says.
   group: ci-image-build-${{ inputs.dockerfile }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -205,7 +205,6 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # why: .github/ci-notes/ci.md#why-every-buildx-step-skips-the-builders-teardown
           cleanup: false
           # Disable staging GitHub's event payload in the BuildKit provenance predicate.
           driver-opts: |

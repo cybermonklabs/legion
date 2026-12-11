@@ -1,15 +1,14 @@
 # Notes for the cache fills
 
 The derivations and the history behind `.github/workflows/ci-caches.yaml`, the workflow that fills the Actions caches ci.yaml's jobs and the release, results and nightly workflows restore.
-A `# why:` line of that file that names this file names the section here that holds the derivation or the record its text rests on;
-its other `# why:` lines name sections of `.github/ci-notes/ci.md`.
+A `# why:` line of that file that names this file names the section here that holds the derivation or the record its text rests on.
 A derivation or a history of ci-caches.yaml comes here, and the workflow keeps a line or two beside the value or the step it is about, with a `# why:` line that names the section.
 Its longer comment blocks moved here when it neared the 64,000 bytes .github/scripts/check-workflow-files.sh holds each workflow file to.
 
 ## Why a workflow of its own fills the caches, on a push to main
 
 ci-caches.yaml fills the Actions caches ci.yaml's jobs restore, so a pull request or a merge group finds them warm.
-ci.yaml runs on no push to main: the queue tests every change on the tree it lands as, so a run on a push to main would only test that tree again (.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says it).
+ci.yaml runs on no push to main: the queue tests every change on the tree it lands as, so a run on a push to main would only test that tree again.
 No step of that workflow saves a cache entry any more, and the actions it calls save only in a dispatched or a scheduled run, so the caches it restores need a filler of their own, and ci-caches.yaml is it.
 
 Why the filler runs on a push: a run reads the cache scope of its own branch and that of the default branch, and only an event that writes the default branch's scope - a push to main among them - leaves an entry every later run can read.
@@ -53,7 +52,7 @@ The refill-superseded, bazel-superseded and input-fills-superseded jobs alone ta
 
 Two Go families, each filled by a job of its own on ubuntu-24.04 and on ubuntu-24.04-arm and keyed on the runner's architecture and on the Go version packages/envoy/go.mod names:
 go-envoy (the listener and natsd), which `.github/workflows/dispatch-browser-nightly.yaml#re-record` restores, and go-envoy-test (the test binary of every package of the envoy module, with go-envoy's objects), which `.github/workflows/ci-results.yaml#go-checks` restores.
-No job of ci.yaml restores either: its jobs build and test through Bazel, whose own caches and the remote cache hold what they compile (.github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads).
+No job of ci.yaml restores either: its jobs build and test through Bazel, whose own caches and the remote cache hold what they compile.
 Both readers run on ubuntu-24.04, so no job reads the entries the arm64 legs save.
 
 The go-notices family is retired: no workflow fills it, and no job restores it.
@@ -337,7 +336,7 @@ Both restore and save name the path `$(go env GOCACHE)/fuzz`, read with GOCACHE 
 on the arm64 runner, `/home/runner/.cache/go-build/fuzz`.
 
 ci.yaml's shard job restores the airlock's prefix before Bazel runs, and saves nothing, on each entry whose restores name `airlock-fuzz`:
-the configuration `arm64-formal-models-airlock` holds `//tests/models:airlock_ci_test` alone and declares that restore, so the plan carries it into the one arm64 entry that holds the target, and no other entry restores a corpus that none of its targets reads (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries).
+the configuration `arm64-formal-models-airlock` holds `//tests/models:airlock_ci_test` alone and declares that restore, so the plan carries it into the one arm64 entry that holds the target, and no other entry restores a corpus that none of its targets reads.
 The steps name no configuration, and the key, its prefix and the path are the deep legs'.
 actions/cache hashes the `path` input's text into an entry's version, so the step names the same text, `${XDG_CACHE_HOME:-$HOME/.cache}/go-build/fuzz`, which setup-bazel's GOCACHE (`/tmp/legion-bazel/gocache`) leaves as it is.
 `//tests/models:airlock_ci_test` holds the restored corpus through @airlock_fuzz_corpus (bazel/go/fuzz_corpus.bzl), which copies each input of `.../fuzz/github.com/sjawhar/envoy/internal/cipher/proxyrules/FuzzAirlock` in, so the corpus is an input of the target and a cached result is keyed on the corpus it ran with.
@@ -348,8 +347,7 @@ The rule returns no repository metadata that marks it reproducible, so the repos
 
 ci-results.yaml's job formal-models restores its family `models-fuzz-corpus-<os>-<arch>-` at both
 depths, where a model fuzzes, and saves it at the depth deep alone: the schedule's save is main's,
-and a branch's deep call saves to that branch's cache scope, which main does not read
-(.github/ci-notes/ci.md#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input).
+and a branch's deep call saves to that branch's cache scope, which main does not read.
 
 Nothing prunes either family.
 GitHub evicts an entry no run has read for 7 days, and a restore reads only the newest entry of a prefix, so a family holds about a week of entries for each ref that saves.
@@ -366,7 +364,7 @@ Every job on a platform resolves its external repositories from the same `MODULE
 A job whose build needs an external repository the shared entry lacks downloads it.
 
 No job's disk cache is restored or filled any more.
-The fill saved one for each job and architecture, `bazel-disk-<os>-<arch>-[<job>]-<sha>`, built with no test by a `bazel` job of 48 legs, and a job restored its own; a job now reads the remote cache instead, and its disk cache, `$RUNNER_TEMP/bazel-new`, starts empty and holds what the job's own actions make, of which each invocation's cache artifact keeps what its run's scope takes, for the upload job to copy to the bucket (`.github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads`).
+The fill saved one for each job and architecture, `bazel-disk-<os>-<arch>-[<job>]-<sha>`, built with no test by a `bazel` job of 48 legs, and a job restored its own; a job now reads the remote cache instead, and its disk cache, `$RUNNER_TEMP/bazel-new`, starts empty and holds what the job's own actions make, of which each invocation's cache artifact keeps what its run's scope takes, for the upload job to copy to the bucket.
 The `bazel` job left this workflow with the restore, and the `bazel-disk-*` entries a fill saved before then are deleted by hand on each ref once that change has merged.
 
 `bazel-units` runs `bazel/cache-fill.sh platforms` (one `(os, arch, runner)` leg per distinct OS and architecture across the jobs the workflows declare units for and `changes`).
@@ -385,7 +383,7 @@ the images and settings of the services a job starts are the fixed strings `LEGI
 the runner image's programs are the hash `LEGION_RUNNER_TOOLS`, which `.github/actions/setup-bazel` writes;
 and a configuration's own `--test_env` values, such as the image digest a browser leg starts, are in its flags.
 No hash of a workflow file enters a key, so an edit to `ci.yaml` that changes none of these keeps every result.
-A target that fetches at its own run time is in `bazel/fetch/targets.json`, whose marker lets the upstream outage drill force it to run ([The Bazel input fills](#the-bazel-input-fills)), and the daily audit runs every action again with no cache read and compares what it gets with what the cache holds (`.github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads`).
+A target that fetches at its own run time is in `bazel/fetch/targets.json`, whose marker lets the upstream outage drill force it to run ([The Bazel input fills](#the-bazel-input-fills)), and the daily audit runs every action again with no cache read and compares what it gets with what the cache holds.
 
 A reused result's logs are the earlier execution's, not this job's: `bazel-cache ran` reports each result as `ran`, `served`, `disk` or `local`, and `docs/testing/which-tests-a-ci-job-ran.md` says how to tell a test that ran in this job from a reused pass.
 A reused result keeps its undeclared outputs: on a local hit and on a disk-cache hit in a new output base, Bazel 8.9.0 lists `test.outputs/<file>` among the result's `testActionOutput` and writes it under the target's testlogs directory, and a served result's testlogs reach the runner through setup-bazel's remote download of them, so a pack target's tarballs are under `test.outputs` whether the result ran or was reused.

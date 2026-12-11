@@ -52,9 +52,7 @@ description: >-
   Where the role's trust admits no run on the ref, it prints
   `::warning::setup-bazel: no remote cache: <why>`, naming the ref, and signs in to nothing; where
   the reader is not asked for, it prints `setup-bazel: no remote cache: <why>`. Either way every
-  target the job asks for runs
-  (.github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads says why each part is what it
-  is). Every host go uses the SDK Bazel fetched for go.work's go line, through PATH and GOROOT.
+  target the job asks for runs. Every host go uses the SDK Bazel fetched for go.work's go line, through PATH and GOROOT.
 inputs:
   job:
     description: >-
@@ -220,7 +218,6 @@ runs:
         # compact execution log into one directory, replacing the last invocation's: the step that
         # runs an invocation reads the two before the next one. Bazel 8.9.0 creates neither file's
         # directory, and fails the invocation on the log's, so it is made here.
-        # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
         mkdir -p "$RUNNER_TEMP/bazel-invocation"
         {
           echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
@@ -260,7 +257,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/legion-bazel/gomodcache
-        key: go-modules-${{ runner.os }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum', 'packages/envoy/scripts/dispatch-previous-build-commit.txt', 'packages/envoy/scripts/dispatch-first-rollout-commit.txt', 'packages/envoy/scripts/forced-order.sum', 'packages/envoy/infra/gcp/clusteredhub_live_test.go', 'tools/quality/internal/tools/golangci.go') }}
+        key: go-modules-${{ runner.os }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'packages/envoy/infra/imageoutput/go.mod', 'packages/envoy/infra/imageoutput/go.sum', 'tools/go.mod', 'tools/go.sum', 'packages/envoy/scripts/dispatch-previous-build-commit.txt', 'packages/envoy/scripts/dispatch-first-rollout-commit.txt', 'packages/envoy/scripts/forced-order.sum', 'packages/envoy/infra/gcp/clusteredhub_live_test.go', 'tools/quality/internal/tools/golangci.go') }}
         restore-keys: go-modules-${{ runner.os }}-
 
     # Bun's install cache that MODULE.bazel's bun_install and each release build read
@@ -284,7 +281,6 @@ runs:
     # into each invocation's build events, which the job uploads, so every Bazel command of a job
     # runs without ACTIONS_ID_TOKEN_REQUEST_TOKEN and ACTIONS_ID_TOKEN_REQUEST_URL, which the
     # runner sets in every step of a job granted id-token: write to hand it its OIDC token.
-    # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
     - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false'
       name: Put the Go SDK Bazel fetched on PATH
       shell: bash
@@ -306,7 +302,6 @@ runs:
     # absence, and the last prints a warning that names the ref. This step and the start step
     # below are the only ones that receive the bucket; the region reaches the sign-in between them
     # as well.
-    # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
     - id: remote-cache
       name: Decide whether this job reads the remote cache
       shell: bash
@@ -352,7 +347,6 @@ runs:
     # step from this action's outputs, which pass them on.
     # A sign-in that fails, on a run decide found the trust admits, fails the job: it is a fault of
     # the cache's setup to fix, unlike R20's outage, where the bucket does not answer.
-    # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
     - if: steps.remote-cache.outputs.read == 'true'
       id: aws
       name: Assume the cache reader role with the job's OIDC token

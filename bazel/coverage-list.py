@@ -135,8 +135,7 @@ when any test is MISSING.
 
 Both lists read the checkout at --root (default: the root this script is in), which is the head the
 comparison is about. BAZEL names the Bazel command (default: bazel). Its harness is
-bazel/coverage-list.test.sh; how to run it on a scheduled run is in
-.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip.
+bazel/coverage-list.test.sh.
 """
 
 import argparse

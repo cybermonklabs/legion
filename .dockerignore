@@ -44,6 +44,13 @@ packages/envoy/deploy/
 # On main, release.yaml's push paths match it (packages/envoy/**), and every release.yaml run on
 # main builds the worker image.
 packages/envoy/infra/
+# Except the go.mod of the image archive module below it, packages/envoy/infra/imageoutput: the
+# envoy module requires that module and replaces it with its directory, so a go command that loads
+# packages/envoy's module graph reads that file (packages/envoy/docker/Dockerfile and
+# merge-window.Dockerfile, and packages/daemon/docker/worker.Dockerfile, copy it). The file alone
+# is named, since the line above leaves out every file under infra, and no source of the module is
+# in the context.
+!packages/envoy/infra/imageoutput/go.mod
 
 # Every package's changelog fragments, which no build reads: a pull request writes its changelog
 # entry as a fragment under packages/<pkg>/.changes/unreleased/, where it stays, and the release

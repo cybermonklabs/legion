@@ -39,8 +39,7 @@
  *     of one fingerprint for a new one at the same total fails. Without it, `--update-baseline`
  *     would record a new copy and the scan would pass it. The base is `--base <rev>` where given;
  *     in CI it is CI_BASE_SHA, the commit the changes job found with
- *     .github/scripts/edited-migrations-base.sh and wrote into the shard plan
- *     (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). It is a declared test input,
+ *     .github/scripts/edited-migrations-base.sh and wrote into the shard plan. It is a declared test input,
  *     so the ratchet's key follows it, and this gate reads no event or event file. A local run
  *     without CI_BASE_SHA uses `git merge-base HEAD origin/main`. A base commit the checkout
  *     lacks is fetched from origin, one commit deep in a shallow checkout and without blobs.

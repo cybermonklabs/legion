@@ -70,7 +70,10 @@ const gate = hostGate({
 beforeAll(() => {
   if (gate.missing) return;
   mkdirSync(join(dir, "bin"));
-  for (const [name, binary] of [["natsd", natsd], ["loopbackhost", loopbackhost]] as const) {
+  for (const [name, binary] of [
+    ["natsd", natsd],
+    ["loopbackhost", loopbackhost],
+  ] as const) {
     const build = Bun.spawnSync(["go", "build", "-o", binary, `./internal/testnats/cmd/${name}`], {
       cwd: envoy,
       stdout: "pipe",
@@ -189,7 +192,9 @@ function release({ host, owner }: { host: string; owner: number }): void {
     stderr: "pipe",
   });
   if (result.exitCode !== 0) {
-    throw new Error(`release ${host} for ${owner}: ${result.stdout.toString()}${result.stderr.toString()}`);
+    throw new Error(
+      `release ${host} for ${owner}: ${result.stdout.toString()}${result.stderr.toString()}`
+    );
   }
 }
 

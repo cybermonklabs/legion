@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/sjawhar/envoy/internal/imageoutput"
+	"github.com/sjawhar/envoy/infra/imageoutput"
 )
 
 func main() {

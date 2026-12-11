@@ -7,10 +7,10 @@ Each `# why:` line of `.github/workflows/dispatch-browser.yaml` names the sectio
 
 Every browser row of the Dispatch suite runs in a Bazel test target of `packages/dispatch/BUILD.bazel`, and no job step runs a row, starts a store or installs a tool for it.
 The full lane's targets are the shard legs `e2e_full_shard_1` to `_<n>`, as many as `packages/dispatch/BUILD.bazel#_SHARDS` says (#where-the-leg-count-is-written-and-how-it-was-chosen), the four alone legs `e2e_chromium_alone`, `e2e_chromium_bus`, `e2e_firefox_alone` and `e2e_webkit_alone`, and `e2e_multiprocess`, `e2e_embedder` and `e2e_visual`.
-`ci.yaml` requests these full-lane targets on merge groups, full dispatches, schedules, trusted large-PR approvals and pull requests carrying `lane:dispatch_browser`; an ordinary pull request holds them back but for `e2e_embedder`, which the fast `dispatch-browser-pr/embedder` set requests on every run (`.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request`).
+`ci.yaml` requests these full-lane targets on merge groups, full dispatches, schedules, trusted large-PR approvals and pull requests carrying `lane:dispatch_browser`; an ordinary pull request holds them back but for `e2e_embedder`, which the fast `dispatch-browser-pr/embedder` set requests on every run.
 The fast `dispatch-browser-pr/ask-card` set also requests `e2e_ask_card` on every run, in the existing `browser-embedder` configuration.
 It uses that configuration's pinned Postgres image and connection limit, the same prebuilt stack and runner tools, and target-local reports.
-The remote cache decides which requested targets run: the x86-64 shard entries hold the shard legs, the `browser` matrix holds only the requested browser entries (all four for the full suite, only `embedder` for an ordinary pull request), and `browser-report` merges what the targets that ran wrote (`.github/ci-notes/ci.md#the-browser-report-job`).
+The remote cache decides which requested targets run: the x86-64 shard entries hold the shard legs, the `browser` matrix holds only the requested browser entries (all four for the full suite, only `embedder` for an ordinary pull request), and `browser-report` merges what the targets that ran wrote.
 `.github/workflows/dispatch-browser.yaml`, which `dispatch-browser-nightly.yaml` calls, requests the full lane's targets and the fast ask-card target every night with the same configuration flags.
 The pull-request lane and the references lane have no targets, since the full lane holds every one of their rows (the plan of dispatch://INFRA-7803, departure 6).
 Their arms stay in `.github/scripts/dispatch-browser-shard-suite.sh`, and no target runs them: `packages/dispatch/web/src/__tests__/reference-lane.ts` reads them for the tests that hold the pull-request lane's `@pr` budget and the references lane's spec files.
@@ -211,7 +211,7 @@ So the report takes, for each target, the blob report of the highest attempt, pr
 
 ## Why the merge job runs on arm64
 
-arm64, for the reason .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 gives (INFRA-4222).
+This job runs on arm64.
 The report runs `playwright merge-reports`, which starts no browser, and two scripts over jq, with the Bun Bazel fetched for the runner's machine.
 At busy hours the x64 pool held the 35-second merge job for about 35 minutes (run 44126172228 on 2026-11-17), and it holds every browser run's report.
 
@@ -237,7 +237,7 @@ It runs those targets as `ci.yaml`'s full runs do, with the flags of their confi
 - `merge`, on arm64, which runs the report over every leg's kept test logs (#the-report-of-a-runs-browser-targets) and uploads it.
 
 Its jobs read no remote cache (the cache's reader identity admits `ci.yaml`'s runs alone), so every target runs, as a nightly of the full lane should.
-A scheduled run is held to no bar (`.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip`).
+A scheduled run is held to no bar.
 The leg jobs' 60 minutes and the merge job's 15 are bounds on a cold build of the binaries and the dashboard and a leg's rows.
 The `legs` job keeps its five-minute bound for its sparse checkout, Go setup and matrix preparation.
 Its complete cold duration on the hosted ARM runner must be measured; a local helper run does not measure that job.

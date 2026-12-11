@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Collect the planner, shard driver's or report merger's own Bazel invocation after it ends.
 # Group invocations are collected by bazel-shards itself, before another group replaces outputs.
-# why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
 set -euo pipefail
 
 case "$RUNNER_ARCH" in

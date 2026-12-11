@@ -26,6 +26,7 @@ require (
 	github.com/pulumi/pulumi-tailscale/sdk v0.29.2
 	github.com/pulumi/pulumi/sdk/v3 v3.268.0
 	github.com/sjawhar/envoy v0.0.0
+	github.com/sjawhar/envoy/infra/imageoutput v0.0.0
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/net v0.62.0
 	golang.org/x/oauth2 v0.38.0
@@ -224,7 +225,11 @@ require (
 
 replace github.com/sjawhar/envoy => ../
 
+// The native image archive transfer internal/pulumitest imports, a module of its own published
+// nowhere (packages/envoy/go.mod, the comment above its replace of it).
+replace github.com/sjawhar/envoy/infra/imageoutput => ./imageoutput
+
 // github.com/gorilla/websocket at the ygo fork's version, as the root go.work holds it, for this
-// module's builds with no workspace (the heldport wrapper image's). .github/ci-notes/ci.md, "The
-// gorilla/websocket hold", says why and when it ends.
+// module's builds with no workspace (the heldport wrapper image's). A later one makes ygo's closing
+// handshake end on a reset; the hold ends when the fork fixes it.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4

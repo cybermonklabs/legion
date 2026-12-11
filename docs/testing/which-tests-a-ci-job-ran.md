@@ -1,6 +1,6 @@
 # Which tests a CI job ran
 
-Each shard, browser and lint job of `ci.yaml` runs `bazel-shards run` over its entry of the shard plan: one `bazel test --config=ci` or `bazel build --config=ci` for each configuration group of the entry (`.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries`).
+Each shard, browser and lint job of `ci.yaml` runs `bazel-shards run` over its entry of the shard plan: one `bazel test --config=ci` or `bazel build --config=ci` for each configuration group of the entry.
 `.bazelrc`'s ci configuration sets `GO_TEST_WRAP_TESTV=1`, so `rules_go` runs each Go test with `-test.v=test2json` and writes the target's JUnit `test.xml`.
 After each command the job collects the invocation with `bep.Bundle`, and at its end it uploads the artifact `bazel-results-<job>-<attempt>` (`tools/bazelci/bep/artifact.go` gives the layout).
 `<job>` is `changes`, `browser-report`, or the matrix job and its entry, as in `shard-arm64-1`, `browser-alone` and `lint-lint`; `<attempt>` is the run's attempt, and a re-run of failed jobs uploads theirs under the next attempt's number.

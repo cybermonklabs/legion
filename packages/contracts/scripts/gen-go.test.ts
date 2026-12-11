@@ -68,7 +68,14 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
     const blocks = "packages/envoy/internal/dispatch/pmdoc/schema/blocks.json";
     mkdirSync(dirname(join(root, blocks)), { recursive: true });
     cpSync(join(repoRoot, blocks), join(root, blocks));
+    // The stage's install, which the copy leaves out as its .dockerignore does: the root's
+    // node_modules and contracts' own, whose links reach the package's dependencies (zod, uuid).
     symlinkSync(join(repoRoot, "node_modules"), join(root, "node_modules"), "dir");
+    symlinkSync(
+      resolve(import.meta.dir, "../node_modules"),
+      join(packageDir, "node_modules"),
+      "dir"
+    );
     const bin = join(root, "bin");
     mkdirSync(bin);
     symlinkSync(process.execPath, join(bin, "bun"));

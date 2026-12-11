@@ -2,8 +2,7 @@
 # edited-migrations-base picks the base a run's tree lands onto, fetches it into the checkout, and
 # prints its sha. actions/checkout leaves the tree one commit deep, and each caller reads the base's
 # files with git, so it fetches before they run. ci.yaml's changes job runs it once for the whole
-# run and writes the commit it prints into the shard plan as ci_base_sha
-# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against); every base-reading target of
+# run and writes the commit it prints into the shard plan as ci_base_sha; every base-reading target of
 # the shard and lint jobs reads that commit as CI_BASE_SHA, which its configuration passes with
 # --test_env=CI_BASE_SHA. Targets that need its fetch can use this script's keyed mode (below).
 # ci.yaml's changelog-fragments job runs it for check-changelog-fragments.py, and merge-group-entries.sh
@@ -19,8 +18,7 @@
 #     first parent would check the group's own entry alone; from main a group checks every entry
 #     ahead of it too, so a group that passes has checked every entry it lands. With the queue's
 #     `HEADGREEN` grouping, the queue merges the entries ahead of a passing group whose own groups
-#     failed, and this is what makes that safe
-#     (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Once the group ahead has
+#     failed, and this is what makes that safe. Once the group ahead has
 #     merged, main's tip is that group's head, and that is the base.
 #   * a workflow_dispatch that names migration-base: that commit. The bypass check
 #     (main-bypass-check.yaml) dispatches ci.yaml at main's tip after a push the queue never

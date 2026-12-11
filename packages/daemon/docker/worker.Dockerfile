@@ -694,10 +694,15 @@ ENV GOMODCACHE=/gomodcache
 COPY go.work go.work.sum ./
 COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
+# go.work uses packages/envoy/infra/imageoutput, the image archive module, whose go.mod alone the
+# context keeps: packages/envoy/go.mod requires that module and replaces it with its directory, so
+# every go command here reads that go.mod, and the module stays in this stage's go.work. No stage
+# compiles a package of it.
+COPY packages/envoy/infra/imageoutput/go.mod packages/envoy/infra/imageoutput/
 # go.work also uses packages/envoy/infra and tools, which no stage of this image copies or
 # compiles (.dockerignore leaves infra out of the context): the stage drops them from its go.work,
 # since a go command refuses a work file whose module it cannot read. The two still build with the
-# versions the four-module workspace resolves: the test job's .github/scripts/check-go-work-sum.sh
+# versions the five-module workspace resolves: the test job's .github/scripts/check-go-work-sum.sh
 # fails when go work sync would change any module's go.mod, so each go.mod holds that resolution.
 RUN --mount=type=bind,from=release-go,source=/release-go,target=/usr/local/bin/release-go \
     release-go workspace-edit /src/go.work
@@ -741,8 +746,8 @@ WORKDIR /src/packages/daemon
 # build when one's license cannot be determined. Each binary's notices are read in the directory
 # the go stage builds it in, `legion` in packages/daemon and `agent-secrets` in packages/envoy,
 # both under the root go.work this image copies, so each list names the module versions its binary
-# links (github.com/gorilla/websocket among them at the version that go.work's replace holds:
-# .github/ci-notes/ci.md, "The gorilla/websocket hold").
+# links (github.com/gorilla/websocket among them at the version that go.work's replace holds, the
+# one the pinned ygo fork requires).
 # go-licenses comes built from the go-licenses stage, at the path go-third-party-notices.sh
 # installs it to, so the script finds it and builds it no second time. A stage of its own, so the
 # compile waits for neither the tool nor this step.

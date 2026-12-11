@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/docker/docker/api/types/container"
-	"github.com/sjawhar/envoy/internal/imageoutput"
+	"github.com/sjawhar/envoy/infra/imageoutput"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"

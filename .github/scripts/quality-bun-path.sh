@@ -7,7 +7,6 @@
 # The file is read under the output base, where the fetch puts it: cquery names it
 # external/<repository>/bun, and the execution root's external/ holds only the repositories of the
 # last command that ran actions, so after any other Bazel command it has no @bun.
-# why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
 set -euo pipefail
 
 # No OIDC request variable in these Bazel commands' client environment (setup-bazel's Go SDK step).

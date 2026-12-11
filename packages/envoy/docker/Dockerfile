@@ -118,12 +118,16 @@ COPY tools/go.mod tools/go.sum /usr/local/share/legion-go-licenses/
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
 RUN go-third-party-notices.sh --install
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
+# go.mod requires the image archive module and replaces it with ./infra/imageoutput, whose go.mod
+# the download reads with the module graph; no package this image compiles imports it.
+COPY packages/envoy/infra/imageoutput/go.mod ./infra/imageoutput/go.mod
 RUN go mod download
 
 # The whole module, so a binary that imports a new package of it builds here with no edit to this
 # file, as the worker image's `COPY packages/envoy packages/envoy` builds agent-secrets. The root
 # .dockerignore leaves out what no image compiles: test files, internal/integration,
-# internal/smoke, deploy, infra (the envoy-infra module) and the changelog fragments.
+# internal/smoke, deploy, infra (the envoy-infra module, all of it but the go.mod copied above) and
+# the changelog fragments.
 COPY packages/envoy ./
 # The Go contracts files are generated from packages/contracts/schemas; never
 # trust the copy checked into the tree over a fresh regeneration.

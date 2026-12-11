@@ -45,7 +45,7 @@
 #    that changes no record (its bytes alone) is refused too, since it names no entry to correct.
 #
 # The base is the commit the change is compared with. In CI it is CI_BASE_SHA, the commit the run
-# is measured against (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against): on a pull
+# is measured against: on a pull
 # request the base its merge commit was made on, on a merge group the group's base.
 # //.github/scripts:check_daemon_api_contract, a target of the lint configuration, hands it this
 # check as DAEMON_API_CONTRACT_BASE, and the target's key follows it.

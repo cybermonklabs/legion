@@ -36,8 +36,11 @@ COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /
 RUN go-third-party-notices.sh --install
 
 # The packages the worker compiles, and nothing else of the module: the command, the conflict
-# method and the log handler, each importing the standard library alone.
+# method and the log handler, each importing the standard library alone. go.mod requires the image
+# archive module and replaces it with ./infra/imageoutput, so its go.mod comes too, for the module
+# graph; the worker compiles nothing of it.
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
+COPY packages/envoy/infra/imageoutput/go.mod ./infra/imageoutput/go.mod
 COPY packages/envoy/cmd/merge-window ./cmd/merge-window
 COPY packages/envoy/internal/dispatch/mergewindow/conflicts ./internal/dispatch/mergewindow/conflicts
 COPY packages/envoy/internal/logging ./internal/logging

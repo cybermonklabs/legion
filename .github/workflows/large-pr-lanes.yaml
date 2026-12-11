@@ -2,7 +2,6 @@ name: Large PR lanes
 
 # A trusted approval of a large pull request requests every configured target but the worker
 # image's, slow suites included, once at that head before the merge queue.
-# why: .github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head
 #
 # The approval is the trigger: a review is made with the reviewer's own token (an App's or a
 # person's), so its event starts this workflow, where an event made with GITHUB_TOKEN would start
@@ -29,8 +28,7 @@ name: Large PR lanes
 # lets any signed-in account approve one of its pull requests; without this term any account could
 # start these runs, a three-hour hold and every slow suite, as often as it liked. An App's
 # approvals carry author_association CONTRIBUTOR, as does any account with one merged commit, so
-# the association alone cannot admit the reviewer Legion uses
-# (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
+# the association alone cannot admit the reviewer Legion uses.
 # That condition is written in ci-ok's `name:`, in its `if:` and in `lead`'s `if:`.
 # The three must be one text, and rule 9 of .github/scripts/check-workflow-files.sh holds them
 # equal: a `lead` that admitted an approval ci-ok did not would run every suite with no ci-ok
@@ -53,8 +51,7 @@ name: Large PR lanes
 #
 # No concurrency group, on a job or the run: no approval-time run is ever cancelled. A cancelled
 # or failed ci-ok an older approval's run left on a head stays beside the newer run's, and GitHub's
-# rollup reads FAILURE
-# (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
+# rollup reads FAILURE.
 # A run whose verdict was a flake is re-run once it has ended (`gh run rerun <run> --failed`;
 # GitHub refuses a run still running), which replaces its check runs. A run that followed it does
 # not take that new verdict: it concluded on the first verdict it saw. So re-run the run that ran
@@ -70,10 +67,8 @@ jobs:
   ci-ok:
     # GitHub leaves a skipped job's name unevaluated, so a review that tests nothing leaves the
     # text of this expression on the head, not a skipped ci-ok, which GitHub and every reader by
-    # name would count as a pass
-    # (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own). The
-    # name repeats the job's whole condition, so it is ci-ok only where the job runs even if
-    # GitHub did evaluate it.
+    # name would count as a pass. The name repeats the job's whole condition, so it is ci-ok
+    # only where the job runs even if GitHub did evaluate it.
     name: ${{ github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') && 'ci-ok' || 'large-pr-lanes (not run)' }}
     if: ${{ github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') }}
     runs-on: ubuntu-24.04-arm

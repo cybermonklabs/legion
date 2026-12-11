@@ -18,6 +18,10 @@ only one of them would otherwise publish no image, so no pin could name it.
 .github/scripts/check-image-trigger-paths.sh fails the build when this list misses a file the image
 build reads. The envoy-infra plugin's module (packages/envoy/infra) is no input of the image or of
 this release's binaries, and release-envoy-infra.yaml releases it.
+One file under it is an input: packages/envoy/infra/imageoutput/go.mod, the go.mod of the image
+archive module, which packages/envoy/go.mod requires and replaces with its directory, so each build
+of the module reads it, the images' builds among them, though nothing this release compiles imports
+that module.
 
 ## Why only the newest waiting push builds, and why a dispatch is never replaced
 
@@ -416,7 +420,7 @@ release's files.
 
 The two-build tests run beside the release that packages/envoy/scripts/dispatch-previous-build-commit.txt
 pins, its commit and the sha256 of GitHub's archive of it, and Bazel builds that release from that
-archive (.github/ci-notes/ci.md, "The two-build tests"), so the release this run tagged becomes the
+archive, so the release this run tagged becomes the
 previous build only once the pin names it. The pin step does what a pin needs from history, which
 this job's checkout holds: the release is no older than legion-envoy-v30.11.0, it is the newest
 release in its own history, and main's pin is in its history, so a pin never moves back and a

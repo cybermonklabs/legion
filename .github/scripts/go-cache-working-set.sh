@@ -42,7 +42,7 @@
 #          five days, plus mtimeInterval) so Go's own trim, which can run at the end of any go
 #          command of the build, deletes none of them; then writes its mark, a minute old. One
 #          pair per fill job: no job fills two families, so no restore lands on another build's
-#          files (.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names).
+#          files.
 #   end    deletes every entry the build did not mark or write: an `-a` or `-d` file or directory
 #          in one of the 256 two-hex directories whose time is not newer than the mark, unless a
 #          kept action file names it as its output (a miss whose output another action already

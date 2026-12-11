@@ -749,6 +749,8 @@ filegroup(
         ":e2e/package_fields",
         ":package_fields",
         "//packages/proof-editor:srcs",
+        # The harness takes its port keepers' socket root from @legion/test-fixtures/socket-root.
+        "//packages/test-fixtures:srcs",
     ],
     visibility = ["//visibility:public"],
 )

@@ -724,7 +724,7 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 		dismissedBefore bool
 	}
 	var rows []ownWriteRow
-	for _, row := range ownDismissInventory(f) {
+	for _, row := range ownDismissInventory() {
 		if row.drive == nil {
 			continue
 		}
@@ -732,7 +732,7 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 		if row.dismisses {
 			want = "inbox_dismissed=1"
 		}
-		rows = append(rows, ownWriteRow{name: row.name, drive: row.drive, want: want})
+		rows = append(rows, ownWriteRow{name: row.name, drive: func(t *testing.T) ownWrite { return row.drive(t, f) }, want: want})
 	}
 	rows = append(rows,
 		ownWriteRow{name: "reply under an Agent row whose root holds no unread reply", want: "inbox_dismissed=1",

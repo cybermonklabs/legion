@@ -67,7 +67,7 @@ jobs:
       # Go version and module-file hash, computed before Go can add a checksum.
       # A miss can restore an older entry for the same Go version. Extraction fetches
       # the modules that entry lacks.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - name: Restore the Go module cache
         id: gomod
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -8,10 +8,8 @@
 # file alone, so once main holds no error, the changed files are the whole set that can hold a new
 # one. When the class lists no tracked file it fails UNKNOWN: an edit of .gitattributes that leaves
 # the class empty would leave this nothing to read and a pass.
-# (.github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate)
 #
-# The base is the commit the run is measured against, CI_BASE_SHA
-# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), which
+# The base is the commit the run is measured against, CI_BASE_SHA, which
 # //.github/scripts:shellcheck_check passes. Where the checkout lacks it (a checkout one commit
 # deep), it is fetched from origin, one commit deep and without blobs: the diff of two trees needs
 # no blob.

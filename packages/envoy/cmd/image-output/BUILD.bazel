@@ -5,7 +5,7 @@ go_library(
     srcs = ["main.go"],
     importpath = "github.com/sjawhar/envoy/cmd/image-output",
     visibility = ["//visibility:private"],
-    deps = ["//packages/envoy/internal/imageoutput"],
+    deps = ["//packages/envoy/infra/imageoutput"],
 )
 
 go_binary(

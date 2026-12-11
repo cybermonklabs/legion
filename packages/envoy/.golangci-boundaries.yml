@@ -4,9 +4,8 @@
 #
 #   golangci-lint run -c .golangci-boundaries.yml $(go run ./cmd/dispatch-modules patterns)
 #
-# Any finding fails the step, and with it the lint job (.github/ci-notes/ci.md, "Dispatch reaches
-# Envoy through public packages"). The root .golangci.yml is the quality report's, which only
-# reports; this file is the one that blocks.
+# Any finding fails the step, and with it the lint job. The root .golangci.yml is the quality
+# report's, which only reports; this file is the one that blocks.
 #
 # It holds two rule sets.
 #

@@ -3,8 +3,7 @@
 # and places each architecture's shard labels over its shard entries by these seconds, longest
 # first; a label with no row costs its configuration's median row, or its architecture's where the
 # configuration has none. The package doc of tools/bazelci/cmd/bazel-shards gives the file's
-# shape, and .github/ci-notes/ci.md#the-plan-places-each-shard-label-by-its-cold-seconds the
-# derivation in full.
+# shape.
 #
 # Read from recorded runs alone, with no run started for it: run 47736009707 (#7520's head
 # 4e46160e, cold: every cache read in it was refused), and #6877's runs 47738906071 and

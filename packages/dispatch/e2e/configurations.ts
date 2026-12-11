@@ -326,6 +326,7 @@ export const clockProjectNames: readonly string[] = [
 export const clockSpecNames: readonly string[] = [
   "agent-workspace-budget",
   "agent-workspace-timing",
+  "conversation-large",
   "heavy-bodies",
   "inbox-dismissed-timing",
   "nested-directive",

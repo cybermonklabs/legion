@@ -180,12 +180,43 @@ check "does not read into the nested module's subtree" \
 check "counts the module's own command" \
   "$(contains "$out" '^nestedmod: 1 of 1 binaries link no testcontainers-go')"
 
-echo "case: a module with no main package has not passed"
+echo "case: a module with no main package passes when its self-starting test binary is clean"
+module "$work" selfstart
+gofile "$work/selfstart/lib/lib.go" 'package lib'
+gofile "$work/selfstart/lib/lib_test.go" 'package lib' '' \
+  'import (' '	"os"' '	"os/exec"' '	"testing"' ')' '' \
+  'func TestStartsItself(t *testing.T) { _ = exec.Command(os.Args[0], "-test.run=^$").Run() }'
+run_check selfstart
+check "exits 0" "$(is "$status" 0)"
+check "lists the self-starting test binary" \
+  "$(contains "$out" '^  example.com/selfstart/lib: selfstart/lib/lib_test.go:9$')"
+check "counts no command and one self-starting test binary" \
+  "$(contains "$out" '^selfstart: 1 of 1 binaries link no testcontainers-go (0 commands, 1 self-starting test binaries)$')"
+check "prints no error" "$(is "$(contains "$out" '::error::')" false)"
+
+echo "case: a module with no main package refuses a self-starting test binary linked to the stand-in"
+module "$work" selfstartlinked
+gofile "$work/selfstartlinked/lib/lib.go" 'package lib'
+gofile "$work/selfstartlinked/internal/testpg/testpg.go" 'package testpg' '' \
+  'import testcontainers "github.com/testcontainers/testcontainers-go"' '' \
+  'func Count() int { return testcontainers.Processes }'
+gofile "$work/selfstartlinked/lib/lib_test.go" 'package lib' '' \
+  'import (' '	"os"' '	"os/exec"' '	"testing"' '' \
+  '	"example.com/selfstartlinked/internal/testpg"' ')' '' \
+  'func TestStartsItself(t *testing.T) { _ = exec.Command(os.Args[0], "-test.run=^$").Run(); _ = testpg.Count() }'
+run_check selfstartlinked
+check "exits 1" "$(is "$status" 1)"
+check "names the self-starting test binary and its import chain" \
+  "$(contains "$out" '^::error::selfstartlinked: the test binary of example.com/selfstartlinked/lib links testcontainers-go, and it starts itself (selfstartlinked/lib/lib_test.go:11). The import chain: example.com/selfstartlinked/lib.test -> example.com/selfstartlinked/lib (with its test files) -> example.com/selfstartlinked/internal/testpg -> github.com/testcontainers/testcontainers-go$')"
+check "counts no command and one refused self-starting test binary" \
+  "$(contains "$out" '^selfstartlinked: 0 of 1 binaries link no testcontainers-go (0 commands, 1 self-starting test binaries)$')"
+
+echo "case: a module with no command or self-starting test binary has not passed"
 module "$work" nomain
 gofile "$work/nomain/lib/lib.go" 'package lib'
+gofile "$work/nomain/lib/lib_test.go" 'package lib' '' 'import "testing"' '' 'func TestLibrary(t *testing.T) {}'
 run_check nomain
 check "exits 1" "$(is "$status" 1)"
-check "says nothing was checked" "$(contains "$out" '^::error::nomain: .*holds no main package, so this check saw no binary there: nothing was checked$')"
 
 echo "case: a package go cannot list fails the check, with go's own reason"
 shapes "$work" broken

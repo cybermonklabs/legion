@@ -10,7 +10,7 @@ exports_files(
 )
 
 # Job test: coverage-list.py, which compares the tests a run ran with the tests the head's targets
-# hold (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip): each
+# hold: each
 # shape of a run's record, the lines of the first daily run's logs and records that only a log
 # shows (testdata/coverage-list/daily: a go test without -json, forced-order.sh's odatrace runs, a
 # Lake library, a Bun file with no test case, a shell harness a step runs by its path), the head's

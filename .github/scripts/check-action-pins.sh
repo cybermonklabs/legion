@@ -38,7 +38,6 @@
 # Missing cleanup, true and other values, including no and off, are refused.
 # A refusal names the workflow job. An aliased step is checked in every job that runs it.
 # A pass counts the buildx steps checked and adds no buildx clause when there are none.
-# why: .github/ci-notes/ci.md#why-every-buildx-step-skips-the-builders-teardown
 #
 # Scope: every workflow (.github/workflows/*.yml, *.yaml) and every composite action
 # (**/action.yml, **/action.yaml), read as YAML, every step's `uses:` and every job's `uses:`

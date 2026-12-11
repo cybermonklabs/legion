@@ -1546,9 +1546,7 @@ SERVICE_IMAGE_IF = re.compile(
 )
 
 # ci.yaml's shard job starts its second Postgres in a step, not as a service: a `docker run` that
-# publishes the container's port 5432 on the host's 5433
-# (.github/ci-notes/ci.md#why-every-shard-job-starts-a-second-postgres). Its settings are the
-# words after the image.
+# publishes the container's port 5432 on the host's 5433. Its settings are the words after the image.
 PG_STAT_SERVER = "postgres-5433"
 PUBLISHES_5433 = re.compile(r"(?<!\S)(?:-p|--publish)[\s=](?:\S*:)?5433:5432(?:/tcp)?(?!\S)")
 

@@ -1,5 +1,6 @@
-# The held-port image's build reads the infra workspace's two modules, packages/envoy and the
-# envoy-infra module under it, nothing else of the repository root it takes as its context. It
+# The held-port image's build copies three modules: packages/envoy, packages/envoy/infra and
+# packages/envoy/infra/imageoutput. The wrapper imports no imageoutput package, but the other
+# modules' replacements require its go.mod. It reads nothing else of the repository root. It
 # leaves out what the root .dockerignore leaves out of packages/envoy but infra, which this build
 # compiles: test files, internal/integration, internal/smoke, deploy, the changelog fragments and
 # build output.

@@ -1,8 +1,7 @@
 """Bazel target patterns, read as Bazel's command line reads them, the pattern sets of
 .github/ci/configurations.json, and `bazel query`.
 
-A pattern set's patterns (a leading - subtracting:
-.github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan) are read left to
+A pattern set's patterns (a leading - subtracting) are read left to
 right, as `bazel test <patterns>` reads them, so `//a/... -//a/b/... //a/b:c_test`
 holds //a/b:c_test. Every script that reads them reads them here, so none comes to read a set
 otherwise than Bazel and bazel-shards do: bazel/coverage-list.py reads the sets through

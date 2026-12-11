@@ -96,6 +96,16 @@ var envoySupportList = []supportListEntry{
 		reason: "The NATS auth hub fixture for packages/daemon's tests.",
 	},
 	{
+		kind:   entryTestSupport,
+		entry:  "cmd/cipher/builds",
+		reason: "The cross-platform and backend-omission builds of agent-secrets that cmd/cipher's tests run.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "cmd/cipherd/builds",
+		reason: "The tagged broker and client builds that cmd/cipherd's tests run.",
+	},
+	{
 		kind:   entryNamedMain,
 		entry:  "cmd/dispatch-seed",
 		reason: "Seeds a measurement database.",
@@ -129,6 +139,16 @@ var envoySupportList = []supportListEntry{
 		kind:   entryNamedMain,
 		entry:  "internal/dispatch/legionfacts/independent/cmd",
 		reason: "Runs the independent check of stored Legion facts against production's database after a deploy.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "cmd/cipher/builds/describe",
+		reason: "Prints cmd/cipher/builds' commands through cmdtest.Describe for the host_builds target of cmd/cipher's tests.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "cmd/cipherd/builds/describe",
+		reason: "Prints cmd/cipherd/builds' commands through cmdtest.Describe for the host_builds target of cmd/cipherd's tests.",
 	},
 	{
 		kind:   entryKeptImport,

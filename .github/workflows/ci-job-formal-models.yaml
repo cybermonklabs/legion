@@ -3,7 +3,6 @@ name: CI job formal-models
 # The formal models at the depth deep, which ci.yaml's formal-models-deep job calls on a dispatch
 # with formal-models-deep=true alone. Each model's leg at the depth ci is a Bazel target of
 # //tests/models, which every other run requests.
-# why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
 on:
   workflow_call:
     inputs:
@@ -84,11 +83,9 @@ jobs:
       fail-fast: false
       matrix:
         model: ${{ fromJSON(needs.formal-models.outputs.models) }}
-    # why: .github/ci-notes/ci.md#what-formal-models-runs
     timeout-minutes: 350
     env:
       JOB_TIMEOUT_MINUTES: 350
-    # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
     concurrency:
       group: ${{ format('formal-models-deep-{0}:{1}', github.ref, matrix.model.id) }}
       cancel-in-progress: false
@@ -145,7 +142,6 @@ jobs:
       # airlock-v2:). The key's run and attempt, which no entry holds yet, let a failed-only rerun
       # save under a key of its own.
       # why: .github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - name: Restore the Go fuzz corpus
         id: fuzz-restore
         if: matrix.model.fuzz

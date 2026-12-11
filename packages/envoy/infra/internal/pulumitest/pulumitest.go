@@ -18,7 +18,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/imageoutput"
+	"github.com/sjawhar/envoy/infra/imageoutput"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 

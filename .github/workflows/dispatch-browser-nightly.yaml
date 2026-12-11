@@ -4,8 +4,7 @@ name: Dispatch browser nightly
 # recordings. ci.yaml calls neither this file nor the workflow it calls. It requests the full
 # lane's targets on merge groups, ordinary full dispatches and the scheduled audit; an ordinary
 # pull request keeps embedder and needs lane:dispatch_browser to request the held-back suite.
-# A trusted large-PR approval also requests the held-back suites
-# (.github/ci-notes/ci.md#the-browser-suites-targets-in-this-router).
+# A trusted large-PR approval also requests the held-back suites.
 # The former pull-request and references lanes have no targets. This separate nightly runs the
 # full lane's shard legs, four alone legs, multiprocess, embedder and visual legs on main's tip
 # every night with no remote cache reader (.github/workflows/dispatch-browser.yaml, which holds
@@ -139,7 +138,7 @@ jobs:
           cache: false
       # Restored only: the harness builds the Dispatch server, which this job needs and no job
       # of this family saves a cache for.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

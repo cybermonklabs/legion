@@ -13,7 +13,8 @@ out of the package that brings testcontainers in (internal/cipher/ciphertest/pod
 precedent, split from the cipher rig so requestseed would not link storetest's testpg), or drop
 the import.
 
-What it checks, per Go module (packages/envoy and packages/daemon unless others are named):
+What it checks, per Go module (packages/envoy, packages/daemon and
+packages/envoy/infra/imageoutput unless others are named):
 
   * every main package of `go list ./...`, and every main package in a testdata directory of the
     module, which `./...` does not list but a test can build and start (the daemon's
@@ -37,9 +38,9 @@ check. Every self-starting test binary it finds is printed, so the set is read, 
 For each binary that links testcontainers it prints an error naming the binary, why it is
 checked (a command, or the file and line that starts it), and the shortest import chain from it
 to the first testcontainers package, so a reader knows which import to move. It exits 1 then,
-and also when a module has no main package at all, since a module that offers nothing to check
-has not passed, and when a go command fails, since a closure go could not list is unknown. It
-exits 0 when every binary it found is clean, and 2 on a usage error.
+and also when a module has no command or self-starting test binary, since a module that offers
+nothing to check has not passed, and when a go command fails, since a closure go could not list
+is unknown. It exits 0 when every binary it found is clean, and 2 on a usage error.
 
 Usage: testcontainers_links.py [MODULE_DIR ...], each directory as your shell reads it.
 Go modules are downloaded as `go list` needs them, so it runs where the module cache can fill.
@@ -56,7 +57,11 @@ from pathlib import Path
 
 import go_build_tags
 REPO = Path(__file__).resolve().parents[2]
-DEFAULT_MODULES = [REPO / "packages" / "envoy", REPO / "packages" / "daemon"]
+DEFAULT_MODULES = [
+    REPO / "packages" / "envoy",
+    REPO / "packages" / "daemon",
+    REPO / "packages" / "envoy" / "infra" / "imageoutput",
+]
 FORBIDDEN = "github.com/testcontainers/"
 SELF_START = re.compile(r"\bos\.Args\[0\]|\bos\.Executable\(|\btestenv\.Executable\(")
 BARE_TAG = re.compile(r"^[A-Za-z0-9_.]+$")
@@ -251,12 +256,11 @@ def check_module(module: Path) -> Report:
                 raise Refusal(f"go list cannot load {p['ImportPath']}, a testdata directory of the module: {error}")
             if p.get("Name") == "main":
                 mains.append(p["ImportPath"])
-    if not mains:
-        raise Refusal("the module holds no main package, so this check saw no binary there: nothing was checked")
 
-    edges = graph(module, *mains)
-    for main in mains:
-        report.binaries.append(Binary(main, edges, f"the command {main}", "a command pays the init at every start"))
+    if mains:
+        edges = graph(module, *mains)
+        for main in mains:
+            report.binaries.append(Binary(main, edges, f"the command {main}", "a command pays the init at every start"))
 
     report.self_starts = self_starting_tests(packages)
     by_tags = {}
@@ -268,6 +272,9 @@ def check_module(module: Path) -> Report:
             build = f" built with -tags {tags}" if tags else ""
             report.binaries.append(Binary(start.package + ".test", test_edges, f"the test binary of {start.package}{build}",
                                           f"it starts itself ({start.evidence})"))
+
+    if not report.binaries:
+        raise Refusal("the module holds no command or self-starting test binary, so nothing was checked")
 
     for binary in report.binaries:
         chain = chain_to_forbidden(binary.edges, binary.root)

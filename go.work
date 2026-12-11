@@ -4,6 +4,7 @@ use (
 	./packages/daemon
 	./packages/envoy
 	./packages/envoy/infra
+	./packages/envoy/infra/imageoutput
 	./tools
 )
 
@@ -12,5 +13,5 @@ use (
 // a later one, which the version selection would take, and with it ygo's closing handshake ends
 // on a reset. Bazel's go_deps reads this replace too. The go.mod of each module that reaches
 // websocket carries the same line, for a build with no workspace.
-// .github/ci-notes/ci.md, "The gorilla/websocket hold", says where it holds and when it ends.
+// The hold ends when a ygo fork release fixes that handshake; then remove it here and in each go.mod.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4

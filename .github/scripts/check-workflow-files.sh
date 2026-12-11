@@ -24,10 +24,8 @@
 #      workflow file, counting every tree of nested calls. This check follows only the calls to
 #      this repository's own workflows (`./.github/workflows/…`) and counts a call to another
 #      repository's workflow as one call. That limit keeps four below GitHub's cap for a surprise.
-#      ci.yaml calls one: each of its jobs runs its Bazel targets itself
-#      (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs), but
-#      formal-models-deep, which calls ci-job-formal-models.yaml on a formal-models-deep dispatch
-#      (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth);
+#      ci.yaml calls one: each of its jobs runs its Bazel targets itself, but
+#      formal-models-deep, which calls ci-job-formal-models.yaml on a formal-models-deep dispatch;
 #   6. a job whose `env:`, or one of whose steps' `env:`, sets JOB_TIMEOUT_MINUTES to anything but
 #      the job's timeout-minutes (GitHub's default of 360 where the job sets none), and a step whose
 #      `env:` sets STEP_TIMEOUT_MINUTES to anything but that step's own timeout-minutes.

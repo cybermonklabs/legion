@@ -293,6 +293,7 @@
             "-//packages/envoy/internal/cipher/natscallout:natscallout_alone_test",
             "-//packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test",
             "-//packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test",
+            "-//packages/envoy/cmd/dispatch:openapi_check",
             "-//packages/envoy/internal/dispatch/pmdoc:pmdoc_race_build",
             "-//packages/envoy/internal/dispatch/specform:specform_race_build",
             "-//packages/envoy/cmd/dispatch:dispatch_benchdb_build",
@@ -578,6 +579,7 @@
           "from": "envoy-infra-build/envoy-infra-build",
           "patterns": [
             "//packages/envoy/infra/...",
+            "-//packages/envoy/infra/imageoutput:go_vet_darwin",
             "-//packages/envoy/infra/internal/textcheck:all",
             "-//packages/envoy/infra/scripts:all",
             "//packages/envoy/infra/scripts:quoted_path_control_test",
@@ -1165,7 +1167,10 @@
       "pattern_sets": [
         {
           "from": "envoy-go-build/vet-darwin",
-          "patterns": ["//packages/envoy:go_vet_darwin"]
+          "patterns": [
+            "//packages/envoy:go_vet_darwin",
+            "//packages/envoy/infra/imageoutput:go_vet_darwin"
+          ]
         }
       ]
     },
@@ -1208,6 +1213,10 @@
             "//packages/contracts:check_go",
             "//packages/envoy/internal/dispatch/pmdoc/gen:check",
             "//packages/envoy/internal/dispatch/pmdoc/gen:typecheck",
+            "//packages/envoy:pack_envoy_binaries",
+            "//packages/envoy:gofmt",
+            "//packages/envoy/cmd/dispatch:openapi_check",
+            "//packages/envoy/cmd/spec-check:guard_repository",
             "//.github/actions/architecture-check:action_run",
             "//.github/actions/spec-check:action_run",
             "//.github/ci/jobs:envoy-go-build_steps"

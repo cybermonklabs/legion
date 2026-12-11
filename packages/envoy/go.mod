@@ -50,6 +50,7 @@ require (
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
 	github.com/reearth/ygo v1.49.5
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
+	github.com/sjawhar/envoy/infra/imageoutput v0.0.0
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
 	github.com/swaggest/jsonschema-go v0.3.78
@@ -199,5 +200,12 @@ replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.17
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the
 // workspace; this line holds it for a build with no workspace: the server image
 // (docker/Dockerfile copies no root go.work) and .github/scripts/build-envoy-command.sh's GOWORK=off
-// builds. .github/ci-notes/ci.md, "The gorilla/websocket hold", says why and when it ends.
+// builds. The hold ends when a ygo fork release fixes the closing handshake for the later version.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+
+// The native image archive transfer that cmd/image-output and internal/smoke import drives docker on
+// the host, so it is a module of its own under infra/: no package of this module drives a container
+// runtime (internal/textcheck/container_runtime_test.go). It is published nowhere: every build reads
+// it from the checkout, and each build with no workspace (the server and merge window images) copies
+// its go.mod to ./infra/imageoutput first.
+replace github.com/sjawhar/envoy/infra/imageoutput => ./infra/imageoutput

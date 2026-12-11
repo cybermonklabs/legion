@@ -26,7 +26,7 @@ CI runs it in the `envoy-go-race-docs` pattern set, under `--config=race`:
 `GODEBUG=checkfinalizers=1` is in the `env` of the package's `go_test`, `docs_test` (`packages/envoy/internal/dispatch/docs/BUILD.bazel`), each `go_test_part` of the package takes that `env` unless it gives its own (`bazel/go/defs.bzl`), and `docs_alone_test`, which gives its own, writes the variable again, so one run of the package's tests serves both detectors.
 The same `env` reaches the package's targets in two plain pattern sets of `envoy-go` for what the race build leaves out or shrinks:
 `envoy-go/race-impossible` for the memory bounds, the render storms, the upload past the decode cap and the settlement past ygo's default queue, and `envoy-go/alone` for the xid window rows.
-Full runs request both, while ordinary pull requests hold them back unless `lane:envoy_go` enables them, and the remote cache serves each where a run of `main`'s code already tested its inputs (`.github/ci-notes/ci.md`, "A lane label turns on one slow suite on a pull request").
+Full runs request both, while ordinary pull requests hold them back unless `lane:envoy_go` enables them, and the remote cache serves each where a run of `main`'s code already tested its inputs.
 
 The race run streams the test binary's own output (`go test -json`) and so carries a second check Go's detector does not make:
 the package's `TestMain` prints `docs: <built> services built, <alive> still alive after <duration>` once the tests have run, and the line after it names each test that built a service still alive at the end of the run.

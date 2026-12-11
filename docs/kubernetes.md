@@ -1079,7 +1079,7 @@ No other workflow of this repository calls it, so no pull request or merge group
 Builds of one commit share one concurrency group, and no run cancels a build that has started; the build job's comment in `worker-image.yaml` says when a newer run replaces one that waits.
 
 CI checks the build as the image target `//packages/daemon:worker_image`: the same build (the context, the Dockerfile, the platform, the build arguments, and the pins `bazel-pins` prints) with no output.
-With the job's step files, `//.github/ci/jobs:worker-image_steps`, it is the pattern set `worker-image/worker-image` of the `x86-64-worker-image` configuration in `.github/ci/configurations.json`, which a `shard` job of `ci.yaml` runs when the run's plan requests it; the remote cache decides whether a requested target runs (`.github/ci-notes/ci.md` lists the request rules and the cache contract).
+With the job's step files, `//.github/ci/jobs:worker-image_steps`, it is the pattern set `worker-image/worker-image` of the `x86-64-worker-image` configuration in `.github/ci/configurations.json`, which a `shard` job of `ci.yaml` runs when the run's plan requests it; the remote cache decides whether a requested target runs.
 The Dockerfile's last step runs `legion probe-image`, so the target builds and probes the image, and it pushes and attests nothing.
 The files the image builds from are every context source `worker.Dockerfile` copies:
 the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
@@ -1109,7 +1109,7 @@ Pulling and running the published image locally is fine.
 Read a failed build's log before you run it again.
 A dispatched or `release.yaml` build that failed for a cause outside the change, such as a lost runner (`docs/testing.md`, "A CI job that failed with no log at all") or a download that still failed after its retries, is re-run once with `gh run rerun <run-id> --failed`;
 a failure the change caused needs a fix and a new build.
-A merge group's image target is never run again: a re-run attempt of a merge-group run skips its `shard` jobs (`github.run_attempt == '1'`), and the queue tests the change again only in a new group (`.github/ci-notes/ci.md`, "Why a re-run attempt of a merge-group run is refused in a step").
+A merge group's image target is never run again: a re-run attempt of a merge-group run skips its `shard` jobs (`github.run_attempt == '1'`), and the queue tests the change again only in a new group.
 In a `release.yaml` run, `--failed` keeps the build jobs' recorded outputs, and a failed `publish` reruns whole, each step safe to repeat:
 npm reuses a published version, the tag step accepts its own tag, the push to `main` pushes nothing once `main` holds that version, and the release step reuses a published release.
 A whole-run rerun of `release.yaml`, or a `workflow_dispatch` of it while main's tip still carries a `legion-v` tag, re-executes `legion_build`, which reads that tag and decides the same version (`release-push.sh version` releases again a tag that names the run's commit;
@@ -3429,6 +3429,7 @@ The release moves a recorded issue's repository onto the one Dispatch resolves t
 While GitHub does not answer them, nothing waits on the record, and the daemon reads the issue again until GitHub answers.
 Each pair is present or absent together, and an issue no correction has reached and nothing waits on carries none of the four.
 The issue's `pullRequest` is read beside them and takes no new key: a correction moves the issue's record alone, so `pullRequest.repo` is the repository the pull request was opened on, and an issue whose `repo` and `pullRequest.repo` name two repositories has open work on a repository it has left, which the daemon applies no GitHub event of to the issue any more.
+From the release of migration `20261204192929_pull_requests_by_repository_and_number`, the state serves such a pull request in no view, neither as the issue's `pullRequest` nor in its `pullRequests`, and the issue's next task names it.
 A caller below that entry's number is served every issue with the four stripped (`withoutRepositoryCorrection`), so a pod of the release before this one reads the state as it always did.
 The daemon places a plugin that states its contract in the `Legion-Plugin-Contract` header by that contract, as every plugin from contract 193 on does, and one that states none by the claims of its pod.
 

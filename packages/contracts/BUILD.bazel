@@ -574,13 +574,15 @@ filegroup(
     ],
 )
 
-# The committed OpenAPI entries read by the API tests and envoy-go-build's openapi --check.
+# The committed OpenAPI entries read by the API tests and envoy-go-build's openapi --check, whose
+# target is //packages/envoy/cmd/dispatch:openapi_check.
 # keep
 filegroup(
     name = "files_schemas_dispatch_openapiany_all",
     srcs = glob(["schemas/dispatch-openapi*/**"]),
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )

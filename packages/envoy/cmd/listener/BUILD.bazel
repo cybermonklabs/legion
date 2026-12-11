@@ -289,6 +289,7 @@ go_test(
         "role_handoff_leader_only_test.go",
         "role_handoff_session_copy_behind_test.go",
         "role_keep_claim_test.go",
+        "role_keep_end_confirm_test.go",
         "role_keep_for_test.go",
         "role_keep_frames_test.go",
         "role_keep_handover_test.go",

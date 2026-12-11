@@ -179,7 +179,6 @@ option '-m'
 # shellcheck disable=SC3044 # caller is this script's function, not bash's builtin
 caller 'kubectl cp' '-xmf - -C DIR' 'packages/daemon/internal/runtime/sandbox/live_lifecycle_test.go'
 elsewhere 'packages/envoy/loadtest/cluster/cluster.sh' 'the tar of its runner pod, which runs debian:bookworm-slim'
-elsewhere '.github/workflows/ci-job-daemon-go.yaml' 'the tar of the GitHub runner host, through dpkg-deb --extract'
 mkdir old
 printf 'old\n' > old/f
 touch -t 200109090146.40 old/f
@@ -202,6 +201,9 @@ caller 'dpkg-deb -x' '-x -p -f - --warning=no-timestamp' 'scripts/e2e/pack-memor
 caller 'dpkg-deb -x' '-x -p -f - --warning=no-timestamp' 'docs/site/media/broker/README.md'
 # shellcheck disable=SC3044 # caller is this script's function, not bash's builtin
 caller 'dpkg-deb -x' '-x -p -f - --warning=no-timestamp' 'packages/daemon/internal/ompsessions/testdata/pg16-statement-log.jsonl'
+elsewhere '.github/docker/browser.Dockerfile' 'the tar of its textsearch-build stage, mcr.microsoft.com/playwright:v1.64.1-noble, through dpkg-deb --extract'
+elsewhere '.github/pgvector-textsearch/pgvector-textsearch.Dockerfile' 'the tar of its builder stage, docker.io/pgvector/pgvector, through dpkg-deb --extract'
+elsewhere '.github/ci-notes/browser-image-publish.md' 'the tar of the textsearch-build stage of .github/docker/browser.Dockerfile, which it describes, through dpkg-deb --extract'
 future=$(($(date +%s) + 400 * 86400))
 t --mtime="@$future" -cf future.tar -C src a.txt || fail "tar --mtime=@$future -cf exited $?"
 mkdir quiet loud
