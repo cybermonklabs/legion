@@ -2,11 +2,15 @@ import { expect, test } from "bun:test";
 
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import {
+  oneProcessCiRuns,
+  oneProcessCiScenarios,
   oneShapeControls,
   ordersOf,
   type ProducerSpec,
   producers,
   realStackControls,
+  reportCiRuns,
+  reportRuns,
   twoProcessCiCases,
   twoProcessCiControls,
   type WitnessCase,
@@ -14,6 +18,7 @@ import {
   witnessCases,
   witnessControls,
 } from "../witness/cases";
+import { mainResults } from "../witness/expectations";
 import { expectationOf, expected, netChange } from "../witness/judge";
 import { knownLoss } from "../witness/known-losses";
 import { placementOf } from "../witness/placement";
@@ -340,7 +345,7 @@ test("the drag's step puts Intro in a new cell before B1's cell, never into B1's
 });
 
 test("outside witness mode the controls cover exactly one seed shape of each class", () => {
-  const wanted: Readonly<Record<WitnessClass, string>> = {
+  const wanted: Readonly<Partial<Record<WitnessClass, string>>> = {
     "api-delete": "witness-L-plain-bullet-list-only",
     "cell-producers": "witness-T-header-delete-type",
     "list-items": "witness-L-checked-bullet-list-only",
@@ -351,7 +356,10 @@ test("outside witness mode the controls cover exactly one seed shape of each cla
     (Object.keys(wanted) as WitnessClass[]).sort()
   );
   expect(oneShapeControls).toEqual(
-    witnessControls.filter((entry) => entry.seed === wanted[entry.className])
+    witnessControls.filter(
+      (entry) =>
+        entry.seed === wanted[entry.className] && !SCENARIOS.includes(entry.control?.of ?? "")
+    )
   );
   for (const entry of oneShapeControls) {
     expect(entry.line).toBe(6);
@@ -360,7 +368,7 @@ test("outside witness mode the controls cover exactly one seed shape of each cla
   }
 });
 
-test("outside witness mode two processes run two one-shape controls of each class and one loss-free case of each class that has one", () => {
+test("outside witness mode two processes keep two one-shape controls and a loss-free case of each class, with representative fixes across the relay", () => {
   const firstWriterAlone = ["A-alone", "api-alone"];
   const wholeContainerDelete = ["delete-item-node", "delete-table", "delete-list-whole"];
   const classes = [...new Set(oneShapeControls.map((entry) => entry.className))];
@@ -377,15 +385,8 @@ test("outside witness mode two processes run two one-shape controls of each clas
     });
   }
 
-  expect(twoProcessCiCases.map((run) => [run.case.id, run.order])).toEqual([
-    ["C-enter", "a-first"],
-    ["A-plain-type-p2", "api-while-held"],
-    ["T-drag-empty-type", "a-first"],
-    ["L-plain-ordered-list-only", "a-first"],
-    ["K-tab", "a-first"],
-  ]);
   const lossFree = witnessCases.filter((entry) => !knownLoss.has(entry.id));
-  expect(twoProcessCiCases.map((run) => run.case.className).sort()).toEqual(
+  expect([...new Set(twoProcessCiCases.map((run) => run.case.className))].sort()).toEqual(
     [...new Set(lossFree.map((entry) => entry.className))].sort()
   );
   for (const run of twoProcessCiCases) {
@@ -398,7 +399,56 @@ test("outside witness mode two processes run two one-shape controls of each clas
       order: ordersOf(run.case, 2).includes(run.order),
     };
     expect(actual).toEqual({ expected: "no loss", id, inTable: true, known: false, order: true });
+    const first = twoProcessCiCases.find((each) => each.case.className === run.case.className);
+    if (run !== first) {
+      const baseline = mainResults.get(`${run.case.id} ${run.order} 2`);
+      expect(baseline, `${id} ${run.order} has a measured two-process regression`).toBeDefined();
+      expect((baseline?.lost.length ?? 0) > 0 || baseline?.doubled === true).toBe(true);
+    }
   }
+});
+
+test("outside witness mode one process keeps every original case and order, then a bounded selection of variants", () => {
+  const original = witnessCases.filter(({ id }) => !SCENARIOS.includes(id));
+  const runs = original.flatMap((entry) =>
+    ordersOf(entry, 1).map((order) => ({ case: entry, order }))
+  );
+  expect(oneProcessCiRuns.slice(0, runs.length)).toEqual(runs);
+  expect(oneProcessCiRuns.slice(runs.length)).toEqual([...oneProcessCiScenarios]);
+  expect(oneProcessCiScenarios.length).toBeGreaterThan(0);
+  expect(oneProcessCiScenarios.length).toBeLessThan(SCENARIOS.length);
+  for (const run of oneProcessCiScenarios) {
+    expect(SCENARIOS).toContain(run.case.id);
+    expect(ordersOf(run.case, 1)).toContain(run.order);
+    expect(knownLoss.has(run.case.id)).toBe(false);
+  }
+});
+
+test("report runs use corpus seeds, supported producers and exact placements, outside the generic loss rows", () => {
+  for (const run of reportRuns) {
+    const entry = run.case;
+    expect(entry.fixture, entry.id).toEqual(expectationOf(fixture(entry.seed).pm_json));
+    expect(ordersOf(entry, 2), entry.id).toContain(run.order);
+    expect(entry.placement?.[run.order], entry.id).toBeDefined();
+    for (const step of [...(entry.before ?? []), ...entry.steps, ...(entry.after ?? [])]) {
+      for (const name of step.producers) {
+        expect<readonly string[]>(producers[name].makes).toContain(step.edit.kind);
+      }
+    }
+    if (run.report === undefined) {
+      expect(witnessCases).toContain(entry);
+    } else {
+      expect(witnessCases).not.toContain(entry);
+      expect(run.report.writer).toBe("B");
+      expect(run.report.element.length).toBeGreaterThan(0);
+      if (run.report.case === "alignment-fallback") {
+        expect(run.report.lengths).toEqual([1_000, 2_001]);
+      }
+    }
+  }
+  expect(reportCiRuns.length).toBeGreaterThan(0);
+  expect(reportCiRuns.length).toBeLessThan(reportRuns.length);
+  for (const run of reportCiRuns) expect(reportRuns).toContain(run);
 });
 
 test("real-stack control words are new and pairwise distinct, so seed sync cannot satisfy them", () => {

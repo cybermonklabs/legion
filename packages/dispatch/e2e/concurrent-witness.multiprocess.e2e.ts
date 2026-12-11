@@ -1,8 +1,9 @@
 /** @stack real page A and page B edit through separate pinned Dispatch processes sharing
  *  Postgres. Raw room observers and the document lock prove the order; stored trees, HTTP reads,
- *  reloaded writers and fresh readers measure what survived on each process. The file runs only
- *  in a run that names it, `DISPATCH_E2E_TWO_PROCESS_WITNESS=1` or witness mode
- *  (e2e/playwright.config.ts), which CI's multiprocess-witness job does. */
+ *  reloaded writers and fresh readers measure what survived on each process. The deliberate-delete
+ *  report rows (`witness c-report:<name>`) also read the real RUM SDK's actions from the proxy's
+ *  receiver. The file runs only in a run that names it, `DISPATCH_E2E_TWO_PROCESS_WITNESS=1` or
+ *  witness mode (e2e/playwright.config.ts), which CI's multiprocess-witness job does. */
 
 import { baseUrl } from "./api";
 import { harnessProcessCount } from "./harness-processes";
@@ -11,6 +12,8 @@ import {
   type CaseOrder,
   ordersOf,
   realStackControls,
+  reportCiRuns,
+  reportRuns,
   twoProcessCiCases,
   twoProcessCiControls,
   witnessCases,
@@ -18,6 +21,7 @@ import {
 } from "./witness/cases";
 import { crossBuildRun, witnessTitle } from "./witness/expectations";
 import { knownLoss } from "./witness/known-losses";
+import { quietRow, reportRestriction, reportRow } from "./witness/report-rows";
 import { witnessMode, witnessRow, witnessTimeout } from "./witness/rows";
 import { topologiesOf } from "./witness/run-plan";
 import { runStackControl } from "./witness/stack-controls";
@@ -76,6 +80,25 @@ for (const { case: witnessCase, order } of caseRuns) {
     test(witnessTitle(witnessCase, order, 2, "rollback"), async ({ browser }, testInfo) => {
       test.setTimeout(witnessTimeout + 60_000);
       await witnessRow({ browser, testInfo }, witnessCase, order, 2, "rollback");
+    });
+  }
+}
+
+// The deliberate-delete report check (e2e/witness/report-rows.ts). Outside witness mode this file
+// runs two of its rows with tracking on (`reportCiRuns`); witness mode runs every run, and each
+// that reports once more with the SDK's consent taken away. A run the harness serves no RUM
+// fixture to skips each row, naming why (`reportRestriction`).
+for (const run of witnessMode ? reportRuns : reportCiRuns) {
+  const trackings: readonly ("on" | "off")[] =
+    witnessMode && run.report !== undefined ? ["on", "off"] : ["on"];
+  for (const tracking of trackings) {
+    const title = `witness c-report:${run.name}${tracking === "off" ? " @tracking-off" : ""}`;
+    // SLOW(>=2s): a witness run on two processes, then the receiver read once the proxy is quiet.
+    test(title, async ({ browser }, testInfo) => {
+      test.setTimeout(witnessTimeout + 60_000);
+      test.skip(reportRestriction !== undefined, reportRestriction ?? "");
+      if (run.report === undefined) await quietRow({ browser, testInfo }, run);
+      else await reportRow({ browser, testInfo }, run, tracking);
     });
   }
 }
