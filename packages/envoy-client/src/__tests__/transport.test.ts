@@ -1341,6 +1341,49 @@ describe("EnvoyClient", () => {
     expect(paths).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder", "/v1/roles/set-if-holder"]);
   });
 
+  test.each(["ses_predecessor", ""])(
+    "outer 503 retries retain the first predecessor %s",
+    async (first) => {
+      const sent: Array<{ path: string; predecessor: string | undefined }> = [];
+      const retryState = { conditioned: false, legacy: false };
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: async (input, init) => {
+          const request = new Request(input, init);
+          const body = (await request.json()) as { previous_session_id?: string };
+          sent.push({ path: new URL(request.url).pathname, predecessor: body.previous_session_id });
+          if (sent.length === 1) throw new Error("connection reset");
+          if (sent.length === 2)
+            return Response.json({ error: "service starting" }, { status: 503 });
+          return Response.json(
+            { error: "held", role: "controller", holder: "ses_third" },
+            { status: 409 }
+          );
+        },
+      });
+      const input = {
+        sessionID: "ses_worker",
+        role: "controller",
+        retryUnansweredConditionally: true,
+        retryState,
+      };
+      await expect(client.setRole({ ...input, previousSessionID: first })).rejects.toBeInstanceOf(
+        EnvoyApiError
+      );
+      expect(await client.setRole({ ...input, previousSessionID: "ses_third" })).toMatchObject({
+        claimed: false,
+        holder: "ses_third",
+        conditioned: true,
+      });
+      const predecessor = first || undefined;
+      expect(sent).toEqual([
+        { path: "/v1/roles/set", predecessor },
+        { path: "/v1/roles/set-if-holder", predecessor },
+        { path: "/v1/roles/set-if-holder", predecessor },
+      ]);
+    }
+  );
+
   test("unanswered claims stop at the thirty-second retry budget", async () => {
     let calls = 0;
     const started = performance.now();

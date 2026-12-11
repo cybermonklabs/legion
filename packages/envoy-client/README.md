@@ -661,10 +661,11 @@ says about the claim, each a sentence its caller logs, such as a handover of the
 it did not make and why, and `[]` when it sent none, as every answer of a listener from before
 the field is.
 `setRole` can opt into `retryUnansweredConditionally`: the first claim keeps its normal rules, and
-a retry after an unanswered attempt requires the role to be unheld or held by the same session.
+a retry after an unanswered attempt requires the role to be unheld or held by the same session
+or the predecessor named by the first claim.
 The client retries connection failures for up to 30 seconds, starting with a 250 ms wait and
 doubling it to at most two seconds. A conditional 503 is returned to the caller unchanged.
-`retryState` preserves the conditional decision across an outer retry.
+`retryState` preserves the first claim's predecessor and the conditional decision across outer retries.
 An older listener answers the conditional route 405, so the client resumes its normal legacy
 retry rules. An older listener cannot prevent a legacy retry from taking a role another session
 claimed after the unanswered attempt.

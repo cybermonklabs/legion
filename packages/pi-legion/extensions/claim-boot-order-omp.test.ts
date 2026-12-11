@@ -181,6 +181,7 @@ async function startWorker(options: {
   readonly resetFirst?: boolean;
   readonly takeover?: boolean;
   readonly predecessor?: string;
+  readonly resetBeforeWrite?: boolean;
   readonly conditional503?: boolean;
 }): Promise<Worker> {
   const { binary, nats } = setup();
@@ -319,7 +320,12 @@ async function startWorker(options: {
     if (url.pathname === "/v1/roles/set" || url.pathname === "/v1/roles/set-if-holder") {
       claimCount++;
       claimPaths.push(url.pathname);
-      if (url.pathname === "/v1/roles/set-if-holder" && roleHolder !== "" && roleHolder !== sid) {
+      if (
+        url.pathname === "/v1/roles/set-if-holder" &&
+        roleHolder !== "" &&
+        roleHolder !== sid &&
+        roleHolder !== body.previous_session_id
+      ) {
         return Response.json(
           { error: "role held", role: CLAIM_TOKEN, holder: roleHolder },
           { status: 409 }
@@ -328,8 +334,15 @@ async function startWorker(options: {
       if (options.conditional503 && claimCount === 2) {
         return Response.json({ error: "service starting" }, { status: 503 });
       }
-      if (options.resetFirst && claimCount <= 2) {
-        roleHolder = options.takeover && claimCount === 1 ? "ses_other" : sid;
+      if (
+        (options.resetFirst && claimCount <= 2) ||
+        (options.resetBeforeWrite && claimCount === 1)
+      ) {
+        if (!options.resetBeforeWrite) {
+          roleHolder = options.takeover && claimCount === 1 ? "ses_other" : sid;
+        } else if (options.takeover) {
+          roleHolder = "ses_other";
+        }
         return new Response(
           new ReadableStream({
             start(controller) {
@@ -625,6 +638,34 @@ test.skipIf(skip)(
     expect(worker.claimCount()).toBe(1);
     expect(worker.holder()).not.toBe("ses_predecessor");
     process.kill(worker.pid, 0);
+  },
+  COLD_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "a lost first claim retries while its predecessor still holds the role",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const worker = await startWorker({
+      boundMs: 0,
+      predecessor: "ses_predecessor",
+      resetBeforeWrite: true,
+    });
+    await worker.roleClaimedAt();
+    expect(worker.claimPaths()).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder"]);
+    expect(worker.holder()).not.toBe("");
+    expect(worker.holder()).not.toBe("ses_predecessor");
+    process.kill(worker.pid, 0);
+
+    const contested = await startWorker({
+      boundMs: 0,
+      predecessor: "ses_predecessor",
+      resetBeforeWrite: true,
+      takeover: true,
+    });
+    expect(await contested.exited).toBe(1);
+    expect(contested.claimPaths()).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder"]);
+    expect(contested.holder()).toBe("ses_other");
   },
   COLD_PANE_GUARD_MS
 );

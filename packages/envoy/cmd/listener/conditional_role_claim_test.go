@@ -542,3 +542,30 @@ func TestConditionalClaimDoesNotReportSuccessFromStaleReplicaAfterLostWrite(t *t
 		t.Fatalf("leader holder = %q, %v, want %q", leader.HolderSessionID, err, other)
 	}
 }
+
+func TestConditionalRetryAcceptsPredecessorButRefusesAThirdSession(t *testing.T) {
+	t.Parallel()
+	const role, predecessor, claimant, third = "conditional-predecessor", "ses_predecessor", "ses_claimant", "ses_third"
+	rig := newConditionalClaimRig(t, predecessor, claimant, third)
+	hard := func(session string) *httptest.ResponseRecorder {
+		return rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q}`, session, role))
+	}
+	if answer := hard(predecessor); answer.Code != http.StatusOK {
+		t.Fatalf("predecessor claim: %d %s", answer.Code, answer.Body.String())
+	}
+	retry := fmt.Sprintf(`{"session_id":%q,"role":%q,"if_holder_session_id":%q,"previous_session_id":%q}`, claimant, role, claimant, predecessor)
+	answer := rig.claim(retry)
+	if answer.Code != http.StatusOK || rig.holder(role) != claimant {
+		t.Fatalf("retry while predecessor holds role: %d %s, holder %q; want claimant", answer.Code, answer.Body.String(), rig.holder(role))
+	}
+	if answer := hard(third); answer.Code != http.StatusOK {
+		t.Fatalf("third session claim: %d %s", answer.Code, answer.Body.String())
+	}
+	answer = rig.claim(retry)
+	if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), `"holder":"ses_third"`) {
+		t.Fatalf("retry while third session holds role: %d %s, want 409 naming third", answer.Code, answer.Body.String())
+	}
+	if got := rig.holder(role); got != third {
+		t.Fatalf("holder after refusal: %q, want %q", got, third)
+	}
+}

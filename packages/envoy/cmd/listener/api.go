@@ -2704,7 +2704,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			// the revision of the record the route decided on, which it reads again
 			// and decides again once where that record moved in between.
 			IfClaimRevision *uint64 `json:"if_claim_revision"`
-			// If set, the role must be unheld or held by this session.
+			// The conditional route accepts an unheld role, this session, or its named predecessor.
 			IfHolderSessionID json.RawMessage `json:"if_holder_session_id"`
 			// The client instance of the process making this claim: the id its plugin
 			// minted at its own start, the same one its registration carries
@@ -3023,7 +3023,11 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					writeStoreError(ctx, w, readErr, http.StatusServiceUnavailable)
 					return
 				}
-				if standing.HolderSessionID != "" && standing.HolderSessionID != body.SessionID {
+				// The predecessor is supplied by the caller, not authenticated here. A worker
+				// keeps the registration's predecessor fixed across retries. The condition
+				// prevents that worker from taking a third session's role by mistake; a caller
+				// can already make an unconditional set through the original route.
+				if standing.HolderSessionID != "" && standing.HolderSessionID != body.SessionID && standing.HolderSessionID != replaced {
 					scope := edgeScopeOf(r, nil)
 					named, namedErr := scope.namesHolderConfirmed(ctx, d.sessions, standing.HolderSessionID)
 					if namedErr != nil {

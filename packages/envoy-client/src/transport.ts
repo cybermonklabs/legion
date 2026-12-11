@@ -697,7 +697,12 @@ export type PublishInput = (AgentSourceInput | HumanSourceInput) &
   };
 
 /** State kept by one worker boot across outer 503 retries. */
-export type RoleClaimRetryState = { conditioned: boolean; legacy: boolean };
+export type RoleClaimRetryState = {
+  conditioned: boolean;
+  legacy: boolean;
+  /** The predecessor, including absence, is fixed by the first claim. */
+  previousSessionID?: string;
+};
 
 export type SetRoleInput = {
   readonly sessionID: string;
@@ -1725,7 +1730,20 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       // predecessor is still decided by the instance id each side's registry
       // entry carries (`SubscribeInput.clientInstanceID`).
       const soft = input.soft === true;
-      const previous = input.previousSessionID ?? "";
+      const retryState: RoleClaimRetryState = input.retryState ?? {
+        conditioned: false,
+        legacy: false,
+      };
+      if (
+        input.retryUnansweredConditionally === true &&
+        retryState.previousSessionID === undefined
+      ) {
+        retryState.previousSessionID = input.previousSessionID ?? "";
+      }
+      const previous =
+        input.retryUnansweredConditionally === true
+          ? (retryState.previousSessionID ?? "")
+          : (input.previousSessionID ?? "");
       const body: {
         session_id: string;
         role: string;
@@ -1741,7 +1759,6 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           ? {}
           : { client_instance_id: input.clientInstanceID }),
       };
-      const retryState = input.retryState ?? { conditioned: false, legacy: false };
       let conditioned = retryState.conditioned;
       let raw: string;
       try {
