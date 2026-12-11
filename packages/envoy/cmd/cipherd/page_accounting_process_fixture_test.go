@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -26,6 +27,65 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
+
+// Direct clients and capture use the stack's database without pgxpool-only keys
+// or TLS. Keep every other query pair's bytes, since pgx reads '+' literally.
+func pageAccountingDSN(t testing.TB, dsn string) string {
+	t.Helper()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("invalid owned broker database URL")
+	}
+	// Leave other hosts unchanged so capture still refuses non-loopback targets.
+	if u.Hostname() == "localhost" {
+		host := "127.0.0.1"
+		if port := u.Port(); port != "" {
+			host = net.JoinHostPort(host, port)
+		}
+		u.Host = host
+	}
+	var kept []string
+	for _, pair := range strings.Split(u.RawQuery, "&") {
+		key, _, _ := strings.Cut(pair, "=")
+		key, _ = url.PathUnescape(key)
+		if pair != "" && !strings.HasPrefix(key, "pool_") && key != "sslmode" {
+			kept = append(kept, pair)
+		}
+	}
+	u.RawQuery = strings.Join(append(kept, "sslmode=disable"), "&")
+	return u.String()
+}
+
+func TestPageAccountingDSN(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, host, want string
+	}{
+		{"localhost_port", "localhost:5433", "127.0.0.1:5433"},
+		{"localhost_default_port", "localhost", "127.0.0.1"},
+		{"loopback_ipv4", "127.0.0.2:5433", "127.0.0.2:5433"},
+		{"loopback_ipv6", "[::1]:5433", "[::1]:5433"},
+		{"non_loopback_dns", "postgres.internal.example:5433", "postgres.internal.example:5433"},
+		{"non_loopback_ipv4", "192.0.2.10:5433", "192.0.2.10:5433"},
+		{"non_loopback_ipv6", "[2001:db8::10]:5433", "[2001:db8::10]:5433"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const retained = "application_name=page-accounting&options=-c%20statement_timeout%3D5000"
+			dsn := "postgres://broker:password@" + row.host + "/owned?" + retained + "&pool_max_conns=4&pool_max_conns=8&pool_min_conns=1&pool_max_conn_lifetime=1m&po%6Fl_future_setting=1&sslmode=require"
+			want := "postgres://broker:password@" + row.want + "/owned?" + retained + "&sslmode=disable"
+			if got := pageAccountingDSN(t, dsn); got != want {
+				t.Fatalf("normalized fixture DSN=%q want %q", got, want)
+			}
+		})
+	}
+	t.Run("default_sslmode", func(t *testing.T) {
+		const dsn = "postgres://broker@localhost/owned"
+		const want = "postgres://broker@127.0.0.1/owned?sslmode=disable"
+		if got := pageAccountingDSN(t, dsn); got != want {
+			t.Fatalf("normalized fixture DSN=%q want %q", got, want)
+		}
+	})
+}
 
 var pageAccountingRelations = []string{"pending_memberships", "pending_membership_generations", "credential_requests", "requests", "request_secrets", "enrollments", "launcher_credentials", "credential_request_events", "credential_request_dismissals", "grants"}
 

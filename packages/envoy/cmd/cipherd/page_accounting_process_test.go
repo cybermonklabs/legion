@@ -92,14 +92,15 @@ func TestCipherdPageAccountingProcess(t *testing.T) {
 		t.Fatal("cannot pause owned source broker")
 	}
 	t.Cleanup(func() { _ = original.Signal(syscall.SIGCONT) })
-	db := membershipConnect(t, stack.brokerEnv["BROKER_DATABASE_URL"])
+	dsn := pageAccountingDSN(t, stack.brokerEnv["BROKER_DATABASE_URL"])
+	db := membershipConnect(t, dsn)
 	var version string
 	if db.QueryRow(t.Context(), "show server_version").Scan(&version) != nil || !strings.HasPrefix(version, "18.") {
 		t.Fatal("page accounting requires PostgreSQL 18")
 	}
 	e.write(t, map[string]any{"kind": "postgres", "version": version})
 	access := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{"PRIV": {Visibility: "private", Owner: "carol@example.com"}}, map[string]string{"alice@example.com": "full", "ada@example.com": "full", "carol@example.com": "full", "hidden-viewer@example.com": "full", "boundary-viewer@example.com": "full", "terminal-viewer@example.com": "full", "queue-viewer@example.com": "full", "restricted-viewer@example.com": "restricted", wiredMember: "full", wiredOutsider: "full"})
-	s := &pageAccountingSuite{e: e, stack: stack, db: db, inputs: inputs, out: out, access: access, pods: pods, pod: pod, public: stack.exports["AGENT_SECRETS_URL"], dsn: stack.brokerEnv["BROKER_DATABASE_URL"]}
+	s := &pageAccountingSuite{e: e, stack: stack, db: db, inputs: inputs, out: out, access: access, pods: pods, pod: pod, public: stack.exports["AGENT_SECRETS_URL"], dsn: dsn}
 	s.configure(t)
 	s.source(t)
 	s.corpus(t)

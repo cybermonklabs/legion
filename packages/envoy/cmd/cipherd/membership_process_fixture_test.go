@@ -232,18 +232,14 @@ func membershipTemplate(t *testing.T, e *membershipEvidence, inputs, admin strin
 	start := time.Now()
 	dsn := testdb.DatabaseOn(t, admin, "", "membership_template")
 	db := membershipConnect(t, dsn)
-	cmd := exec.Command(filepath.Join(inputs, "bin/baseline-broker"), "migrate")
-	cmd.Env = append(pendingEnv(t), "BROKER_DATABASE_URL="+dsn)
-	if err := cmd.Run(); err != nil {
-		t.Fatal("compatible release could not initialize its own schema")
-	}
+	profiles := membershipBodyConfig(t, f)
+	// This compatible release migrates on server boot, not through a subcommand.
+	p := membershipStartBroker(t, f, filepath.Join(inputs, "bin/baseline-broker"), dsn, public.URL, "BROKER_PROFILES_FILE="+profiles)
 	var present bool
 	if db.QueryRow(t.Context(), `select to_regclass('pending_memberships') is not null`).Scan(&present) != nil || present {
 		t.Fatal("baseline must be an actual pre-membership release")
 	}
 	membershipSQL(t, db, `create table membership_process_roles(role_name name primary key)`)
-	profiles := membershipBodyConfig(t, f)
-	p := membershipStartBroker(t, f, filepath.Join(inputs, "bin/baseline-broker"), dsn, public.URL, "BROKER_PROFILES_FILE="+profiles)
 	public.route(t, p)
 	pods := f.pods(t, public.URL)
 	launch := pods.LogIn(approvalLauncherService, approvalLauncherAccount)
