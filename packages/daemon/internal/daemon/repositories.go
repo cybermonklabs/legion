@@ -918,7 +918,7 @@ func (w *workflowRuntime) rereadBadAnswers(ctx context.Context) {
 	reread, recheck, _ := w.repositories.badLive()
 	branches := w.onceRecordedBranches(ctx)
 	eachRepository(reread, func(repo ghrepo.Repository) { _, _ = w.prepareLive(ctx, repo, branches) })
-	eachRepository(recheck, func(served ghrepo.Repository) { w.checkWebhookAppOn(ctx, served) })
+	eachRepository(recheck, func(served ghrepo.Repository) { _, _ = w.checkWebhookAppOn(ctx, served) })
 	if w.backfillPending.Load() {
 		w.backfillLater(ctx)
 	}
@@ -1230,7 +1230,7 @@ func (w *workflowRuntime) refreshLive(ctx context.Context) error {
 		}
 		return err
 	}
-	eachRepository(w.repositories.uncheckedLive(before), func(repo ghrepo.Repository) { w.checkWebhookAppOn(ctx, repo) })
+	eachRepository(w.repositories.uncheckedLive(before), func(repo ghrepo.Repository) { _, _ = w.checkWebhookAppOn(ctx, repo) })
 	return nil
 }
 

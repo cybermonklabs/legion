@@ -143,10 +143,9 @@ on a `webhook App missing on <repo>: <reason>` line, and `--json` lists it with 
 `repositories.withoutWebhookApp`: the App is not installed, `the webhook App check failed:
 <error>` (Dispatch holds no App key, `GITHUB_APP_UNCONFIGURED`, or its read of GitHub failed,
 `GITHUB_UNREADABLE`), or `this Dispatch does not answer the webhook App check` (a Dispatch older
-than the check).
-The check never prevents ordinary repository admission and never fails the boot.
-It reads only the App's installation, so a repository whose events come through a repository webhook is listed too.
-Install the Envoy App on the repository: the daemon asks Dispatch again with the other bad
+than the check). The check never leaves a repository out and never fails the boot. It reads only
+the App's installation, so a repository whose events come through a repository webhook is listed
+too. Install the Envoy App on the repository: the daemon asks Dispatch again with the other bad
 answers, 30 seconds doubling to 10 minutes, and names the repository no more once Dispatch answers
 that the App is installed.
 
@@ -223,7 +222,7 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
   in its own repository: a link that went while the daemon was down is removed, a link that came
   is recorded, and a linked pull request that merged meanwhile is applied as its merge.
   A failed webhook App lookup is an incomplete linked-pull-request read, not an unserved refusal.
-  The boot queues that read in the durable outbox, including for a link refused on an earlier read, and the outbox retries failures on its existing backoff.
+  The boot queues that read in the durable outbox, including for a link saved as unserved or unreadable, and the outbox retries failures on its existing backoff.
   Once the lookup answers that the App is installed, the next retry records eligible pull requests and clears their saved refusals without link edits or another restart.
   A confirmed missing App or a Dispatch older than the webhook-check route remains a deterministic unserved refusal, checked again at a later boot or a change of the issue's links.
   A merge made before the current run remains excluded.

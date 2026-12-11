@@ -45,7 +45,7 @@ const linkedDeploy = "acme/deploy"
 
 // linkedPull is one pull request of linkedGitHub: its repository, number, head branch, base, head
 // commit and state; merged says GitHub merged it; conflicting that it conflicts with its base.
-// Optional timestamps override the existing fixture's updated_at and name the merge.
+// updatedAt, when set, replaces the default updated_at; mergedAt, when set, is GitHub's merged_at.
 type linkedPull struct {
 	repo, branch, base, head, state string
 	number                          int
@@ -210,6 +210,10 @@ type linkedWebhookAnswer struct {
 	failure      *dispatch.Error
 }
 
+func linkedBrokerUnavailable() *dispatch.Error {
+	return &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "BROKER_UNAVAILABLE", Message: "the broker is unavailable"}
+}
+
 // linkDetails is Dispatch's detail of each issue it holds, with its external links, and its
 // webhook App answers by repository. A sequence advances at each lookup and keeps its last answer;
 // a repository with no sequence answers installed.
@@ -332,7 +336,7 @@ func (r *linkedRig) told() []ghrepo.Repository {
 // hands it (attach).
 func (r *linkedRig) outbox() *outbox {
 	return &outbox{log: slog.New(slog.NewJSONHandler(r.logs, nil)), pool: r.pool, records: r.w.records, dispatchProject: "CAPTURE", tokens: roleTokens{},
-		githubAPI: r.github.url, repositories: r.w.repositories, handlers: r.w.handlers, now: r.clock.Now, clock: r.clock,
+		githubAPI: r.github.url, repositories: r.w.repositories, handlers: r.w.handlers, now: r.clock.Now,
 		readPullRequest: r.w.readPullRequest, applyMergeability: r.w.applyMergeability, mergeStateWait: r.w.mergeStateWait,
 		queueMergeStateFollow: r.w.queueMergeStateFollow, readLinkedPullRequest: r.w.readLinkedPullRequest, linkHead: r.w.setLinkHead}
 }
@@ -1354,8 +1358,7 @@ func TestLinkedWebhookBootRetriesSavedRefusalsUntilLookupRecovers(t *testing.T) 
 			mergedAt: start.Add(time.Minute), updatedAt: start.Add(time.Minute)},
 	}
 	github.mu.Unlock()
-	rig.dispatch.answerWebhook(linkedDeploy, linkedWebhookAnswer{failure: &dispatch.Error{
-		Status: http.StatusServiceUnavailable, Code: "BROKER_UNAVAILABLE", Message: "the broker is unavailable"}})
+	rig.dispatch.answerWebhook(linkedDeploy, linkedWebhookAnswer{failure: linkedBrokerUnavailable()})
 
 	boot := rig.applyWebhookBoot(t)
 	if len(boot.Issues["CAPTURE-1"].Links) != 2 || len(boot.Reads) != 0 {
@@ -1441,6 +1444,10 @@ func TestLinkedWebhookBootRetriesSavedRefusalsUntilLookupRecovers(t *testing.T) 
 	if issue := linkedIssue(t, rig.pool, "CAPTURE-1"); issue.Phase != phase.Implementing || issue.Generation != 1 || issue.Status != "in_progress" {
 		t.Errorf("issue after recovery = %+v, want the same implementing run", issue)
 	}
+	project, err := claim.ProjectToken("CAPTURE")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		run, err := rig.w.records.RunRetro(ctx, tx, "CAPTURE-1", 1)
 		if err != nil {
@@ -1449,7 +1456,7 @@ func TestLinkedWebhookBootRetriesSavedRefusalsUntilLookupRecovers(t *testing.T) 
 		if run == nil || !run.StartedAt.Equal(start) {
 			t.Errorf("run after recovery = %+v, want its original start at %s", run, start)
 		}
-		lifecycle, found, err := rig.w.records.TreeLifecycle(ctx, tx, "capture", "CAPTURE-1")
+		lifecycle, found, err := rig.w.records.TreeLifecycle(ctx, tx, project, "CAPTURE-1")
 		if err == nil && (!found || lifecycle.Epoch != 1 || !lifecycle.OpenUnderWorkflow()) {
 			t.Errorf("lifecycle after recovery = %+v, found %t; want its original open epoch", lifecycle, found)
 		}
@@ -1461,8 +1468,8 @@ func TestLinkedWebhookBootRetriesSavedRefusalsUntilLookupRecovers(t *testing.T) 
 
 func TestLinkedWebhookFailedLookupLeavesFreshLinkUnread(t *testing.T) {
 	t.Parallel()
-	for _, failure := range []dispatch.Error{
-		{Status: http.StatusServiceUnavailable, Code: "BROKER_UNAVAILABLE", Message: "the broker is unavailable"},
+	for _, failure := range []*dispatch.Error{
+		linkedBrokerUnavailable(),
 		{Status: http.StatusBadGateway, Code: "GITHUB_UNREADABLE", Message: "GitHub did not answer"},
 	} {
 		t.Run(failure.Code, func(t *testing.T) {
@@ -1470,7 +1477,7 @@ func TestLinkedWebhookFailedLookupLeavesFreshLinkUnread(t *testing.T) {
 			github := newLinkedGitHub(t, linkedPull{repo: linkedDeploy, number: 86, branch: "fix/deploy", base: "main", head: "linked-head", state: "open"})
 			rig := newLinkedRig(t, isolatedOutboxPool(t), github)
 			rig.seedWebhookIssue(t, 86)
-			rig.dispatch.answerWebhook(linkedDeploy, linkedWebhookAnswer{failure: &failure})
+			rig.dispatch.answerWebhook(linkedDeploy, linkedWebhookAnswer{failure: failure})
 			read := record.PullRequestLinkRead{Repo: linkedDeploy, Number: 86}
 			err := rig.outbox().pullRequestLinkRead(t.Context(), mustOutboxRow(t, "CAPTURE-1", read, rig.clock.Now()), read)
 			var refused *dispatch.Error
@@ -1499,7 +1506,7 @@ func TestLinkedWebhookBootDoesNotMemoizeFailedLookupForSameRepository(t *testing
 	rig := newLinkedRig(t, isolatedOutboxPool(t), github)
 	rig.seedWebhookIssue(t, 86, 87)
 	rig.dispatch.answerWebhook(linkedDeploy,
-		linkedWebhookAnswer{failure: &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "BROKER_UNAVAILABLE", Message: "the broker is unavailable"}},
+		linkedWebhookAnswer{failure: linkedBrokerUnavailable()},
 		linkedWebhookAnswer{})
 	boot := rig.applyWebhookBoot(t)
 	if len(boot.Reads) != 1 || boot.Reads[0].Number != 87 || boot.Reads[0].State != record.PullRequestOpen {
@@ -1591,8 +1598,7 @@ func TestLinkedWebhookRecoveryKeepsEarlierRunMergeExcluded(t *testing.T) {
 	github.pulls = []linkedPull{{repo: linkedDeploy, number: 86, branch: "fix/earlier", base: "main", head: "earlier-head", state: "closed", merged: true,
 		mergedAt: start.Add(-time.Minute), updatedAt: rig.clock.Now()}}
 	github.mu.Unlock()
-	rig.dispatch.answerWebhook(linkedDeploy, linkedWebhookAnswer{failure: &dispatch.Error{
-		Status: http.StatusServiceUnavailable, Code: "BROKER_UNAVAILABLE", Message: "the broker is unavailable"}})
+	rig.dispatch.answerWebhook(linkedDeploy, linkedWebhookAnswer{failure: linkedBrokerUnavailable()})
 	rig.applyWebhookBoot(t)
 	if reads := rig.webhookReads(t); len(reads) != 1 {
 		t.Fatalf("earlier-run link after failed boot lookup = %+v, want its durable retry", reads)

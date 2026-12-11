@@ -1,9 +1,9 @@
 kind: Fixed
 body: |-
   Retry linked pull-request reads when Dispatch's webhook App lookup fails, including
-  saved refusals found at boot. Once the lookup recovers, durable retries record eligible
+  links saved as unserved or unreadable at boot. Once the lookup recovers, durable retries record eligible
   pull requests without link edits or another restart. Confirmed missing Apps and older
   Dispatch routes remain deterministic refusals; ordinary repository admission is unchanged.
 time: 2026-12-11T09:41:45Z
 custom:
-    Issue: linked-webhook-retry
+    Issue: pr8928
