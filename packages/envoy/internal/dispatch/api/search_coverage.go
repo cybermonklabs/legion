@@ -4,16 +4,20 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// searchCoverageReaderSQL is whether the viewer bound at $1 may read every project there is: the
+// one reader the coverage report, which counts the items of every project, can answer.
+var searchCoverageReaderSQL = `select ` + access.EveryProjectClause("$1")
 
 // searchCoverage answers GET /api/v1/search/coverage and GET /api/v2/search-coverage: how much of
 // what meaning search ranks has a current vector from the embedder search embeds its queries with,
 // and how many items each kind search covers nothing of holds (embedqueue.Coverage), read in one
-// statement from the counts the writes keep, so every number reads one snapshot. It reads on the
-// request store, under the caller's viewer, so it counts the items of the projects the caller sees,
-// and those of no project only for an open caller. The identity is
+// statement from the counts the writes keep, so every number reads one snapshot. The identity is
 // Deps.Embedder's, the client cmd/dispatch builds and never wraps for search, so it is the identity
 // search filters candidates by; with no embedder configured it is empty, the report's identity,
 // place and model are null and nothing counts as current.
@@ -28,15 +32,41 @@ import (
 // (embedqueue's coverageDeltaBound) it answers 503 SEARCH_COVERAGE_FOLD_BEHIND. Each tells a caller
 // to ask again later rather than read a failure; every other error answers as the handler's errors
 // do.
+//
+// The report counts the items of every project, and a count holds what a private project holds,
+// so it is answered only to a caller that may read every project now (callerViewer,
+// searchCoverageReaderSQL). Any other caller is answered 404 NOT_FOUND, as a read nobody holds,
+// before any count is read. While no project is private, a caller such as a restricted member or
+// a login with no people row is refused if it cannot see every public project.
 func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	viewer, present := store.ViewerFrom(r.Context())
+	if !present {
+		var err error
+		viewer, err = s.callerViewer(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	var everyProject bool
+	if err := s.deps.System.Pool.QueryRow(r.Context(), searchCoverageReaderSQL, access.VisibilityArgument(viewer)).Scan(&everyProject); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !everyProject {
+		writeError(w, r, apicode.NotFound,
+			"no search coverage report is this credential's to read: the report counts the items of every project, and this credential may not read every project")
 		return
 	}
 	identity := ""
 	if s.deps.Embedder != nil {
 		identity = s.deps.Embedder.Identity()
 	}
-	report, err := embedqueue.Coverage(r.Context(), s.deps.Store, identity)
+	// Counts still use the request store under the caller's viewer.
+	report, err := embedqueue.Coverage(store.WithViewer(r.Context(), viewer), s.deps.Store, identity)
 	switch {
 	case errors.Is(err, embedqueue.ErrCoverageTimedOut):
 		s.writeHandlerError(w, r, errorf(apicode.SearchCoverageTimeout,

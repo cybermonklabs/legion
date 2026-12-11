@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -448,13 +449,26 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			t.Errorf("%s counts %d comments for bob, want its %d", open.issue, bobs.CommentCount, comments)
 		}
 	})
+	coverageFor := func(t *testing.T, login string) model.SearchCoverage {
+		t.Helper()
+		identity := ""
+		if w.deps.Embedder != nil {
+			identity = w.deps.Embedder.Identity()
+		}
+		ctx := store.WithViewer(context.Background(), personViewer(t, w.database, login))
+		report, err := embedqueue.Coverage(ctx, w.deps.Store, identity)
+		if err != nil {
+			t.Fatalf("%s's request-store search coverage: %v", login, err)
+		}
+		return report
+	}
 	// The search coverage counters (class PC, store.RowSecurityProjectCounters): the counts are kept by
-	// project, and the route sums the rows its caller's row security passes. Each reader's totals,
-	// its issues' items and its document versions are held to those of the projects it sees,
+	// project, and the request store sums the rows its caller's row security passes. Each reader's
+	// totals, its issues' items and its document versions are held to those of the projects it sees,
 	// counted from their rows as the owner: alice, who sees every project, reads HUSH's and VEIL's;
 	// bob, who sees OPEN and LIST, reads none of them; lena, a limited member HUSH's list names
 	// through her group, reads HUSH's alone. The two open viewers also read the items of no project
-	// ('').
+	// (''). Both HTTP routes admit alice and refuse bob and lena before reading these counts.
 	t.Run("search_coverage_totals_count_only_the_projects_the_viewer_sees", func(t *testing.T) {
 		ctx := context.Background()
 		fillCoverageCounts(t, w.database)
@@ -476,7 +490,26 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 				reader.projects, windowKinds).Scan(&issues, &windows, &versions); err != nil {
 				t.Fatalf("count the items of %v: %v", reader.projects, err)
 			}
-			report := decodeBody[model.SearchCoverage](t, w.asOK(t, reader.login, http.MethodGet, "/api/v1/search/coverage", nil, http.StatusOK))
+			report := coverageFor(t, reader.login)
+			for _, target := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
+				if reader.login != rlsOwner {
+					refused := w.asOK(t, reader.login, http.MethodGet, target, nil, http.StatusNotFound)
+					if code, _ := refusalOf(t, refused); code != "NOT_FOUND" {
+						t.Errorf("%s's %s answered %s, want 404 NOT_FOUND", reader.login, target, refused.Body.String())
+					}
+					continue
+				}
+				httpReport := decodeBody[model.SearchCoverage](t, w.asOK(t, reader.login, http.MethodGet, target, nil, http.StatusOK))
+				if httpReport.Total.Items != issues+windows || httpReport.Kinds.Issue.Items != issues {
+					t.Errorf("%s's %s totals %d items, %d of them issues, want the %d of %q, %d of them issues",
+						reader.login, target, httpReport.Total.Items, httpReport.Kinds.Issue.Items, issues+windows, reader.projects, issues)
+				}
+				for _, kind := range httpReport.NotIndexed {
+					if kind.Kind == "document_version" && kind.Items != versions {
+						t.Errorf("%s's %s counts %d document versions, want the %d of %q", reader.login, target, kind.Items, versions, reader.projects)
+					}
+				}
+			}
 			if report.Total.Items != issues+windows || report.Kinds.Issue.Items != issues {
 				t.Errorf("%s's search coverage totals %d items, %d of them issues, want the %d of %q, %d of them issues",
 					reader.login, report.Total.Items, report.Kinds.Issue.Items, issues+windows, reader.projects, issues)
@@ -502,7 +535,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		fillCoverageCounts(t, w.database)
 		messageBlocks := func(login string) int64 {
 			t.Helper()
-			return decodeBody[model.SearchCoverage](t, w.asOK(t, login, http.MethodGet, "/api/v1/search/coverage", nil, http.StatusOK)).Kinds.MessageBlock.Items
+			return coverageFor(t, login).Kinds.MessageBlock.Items
 		}
 		bobsBefore, lenasBefore := messageBlocks(rlsMember), messageBlocks(rlsGrouped)
 		var message string

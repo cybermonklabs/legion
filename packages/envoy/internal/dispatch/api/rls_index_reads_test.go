@@ -875,25 +875,25 @@ var indexDisposition = map[string]indexUse{
 	"embeddings_cosine": {group: "B", readers: []indexReader{
 		{at: "api/search_as_of.go searchAsOfMeaningBody's document and comment arms, through server.runMeaningSearch at a cut", form: indexFormKept, explain: &indexExplain{
 			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: groupISearchAtACutStatement(true),
-			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel), viewer: groupAViewer}},
+			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit, viewer: groupAViewer}, queryVector(), groupAModel), viewer: groupAViewer}},
 	}},
 	"embeddings_cosine_issue": {group: "B", readers: []indexReader{
 		{at: "api/search.go searchMeaningIssueArm, through server.runMeaningSearch", form: indexFormKept, explain: &indexExplain{
 			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: searchQueryMeaning,
-			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel), viewer: groupAViewer}},
+			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit, viewer: groupAViewer}, queryVector(), groupAModel), viewer: groupAViewer}},
 	}},
 	"embeddings_cosine_ask_part": {group: "B", readers: []indexReader{
 		{at: "api/search.go buildSearchMeaningBody's ask arm, through server.runMeaningSearch", form: indexFormKept, explain: &indexExplain{
 			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: searchQueryMeaning,
-			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel), viewer: groupAViewer}},
+			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit, viewer: groupAViewer}, queryVector(), groupAModel), viewer: groupAViewer}},
 		{at: "api/related_other_projects.go server.relatedOtherProjects", form: indexFormKept, explain: &indexExplain{
 			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: relatedOtherProjectsSQL,
-			arguments: []any{embed.Literal(queryVector()), "OTHER", groupAModel, searchMeaningFloor, contracts.SearchKindDepth}, viewer: groupAViewer}},
+			arguments: relatedOtherProjectsArguments(queryVector(), "OTHER", groupAModel, groupAViewer), viewer: groupAViewer}},
 	}},
 	"embeddings_cosine_message_block": {group: "B", readers: []indexReader{
 		{at: "api/search.go buildSearchMeaningBody's message arm, through server.runMeaningSearch", form: indexFormKept, explain: &indexExplain{
 			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: searchQueryMeaning,
-			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel), viewer: groupAViewer}},
+			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit, viewer: groupAViewer}, queryVector(), groupAModel), viewer: groupAViewer}},
 	}},
 
 	// C: uuid-to-text casts. Every read compares the table's typed column itself, the id read as a
@@ -1508,7 +1508,7 @@ var (
 	groupASince = time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
 	// groupASearchArguments bind search's keyword statement, of the present and at a cut, for
 	// groupAWord over every project, as runKeywordSearch binds them.
-	groupASearchArguments = searchQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit})
+	groupASearchArguments = searchQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit, viewer: groupAViewer})
 	// groupASearchAtACut is search's keyword statement at groupACut as the store sends it.
 	groupASearchAtACut = inventoryAtCut(searchAsOfQuery(store.TextVersions{Cut: groupACut}, false, searchKinds(0)), groupACut)
 	// groupALaterVersionAtACut is groupASearchAtACut over groupALaterVersionRows, with the later
@@ -1533,9 +1533,9 @@ var (
 	// groupAWord, excluding nothing.
 	groupAProbeArguments = []any{groupAProject, []string{groupAWord}, "", (*string)(nil)}
 	// groupARelatedArguments bind relatedKeywordQuery as relatedSearch binds it for GINX and
-	// groupAWord, the acting credential last.
+	// groupAWord, the acting credential and then the caller's viewer last.
 	groupARelatedArguments = []any{groupAQuery, groupAProject, suggestionSearchDepth, groupAWord, headlineOptions, 0,
-		contracts.SearchKindDepth, searchFusionK, []string{groupAWord}, []float64{2.5}, refs.VisibilityArg(model.Actor{})}
+		contracts.SearchKindDepth, searchFusionK, []string{groupAWord}, []float64{2.5}, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(groupAViewer)}
 	// groupADuplicateArguments bind duplicateScoreQuery as the near-copy gate binds it for a new
 	// issue of GINX titled with groupAWord.
 	groupADuplicateArguments = []any{groupAProject, []string{groupAWord}, []float64{2.5}, []string{}, 0.5,
@@ -2057,7 +2057,7 @@ var groupIPendingSubscriptionRemoval = &indexExplain{fixture: groupIPendingSubsc
 // indexDisposition that reads this plan searches only the part of it its read is in (judgedIn).
 var groupISearchAtACut = &indexExplain{viewer: groupCViewer, fixture: groupISearchAtACutFixture,
 	statement: groupISearchAtACutStatement(false),
-	arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel)}
+	arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit, viewer: groupCViewer}, queryVector(), groupAModel)}
 
 // groupISearchAtACutSince is groupISearchAtACut for a search that narrows by updated_since
 // (groupASince, before every fixture row), which reads each post kind whole too. The message arm
@@ -2072,7 +2072,7 @@ var groupISearchAtACut = &indexExplain{viewer: groupCViewer, fixture: groupISear
 // (CTE meaning_message_walk), which holds the arm's item map and its filter.
 var groupISearchAtACutSince = &indexExplain{viewer: groupCViewer, fixture: groupISearchAtACutFixture,
 	statement: groupISearchAtACutStatement(false),
-	arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, since: &groupASince, limit: searchDefaultLimit}, queryVector(), groupAModel)}
+	arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, since: &groupASince, limit: searchDefaultLimit, viewer: groupCViewer}, queryVector(), groupAModel)}
 
 // groupISearchAtACutStatement is search's meaning statement at groupACut as the store sends it,
 // for a search that ranks each post kind first (ranksFirst) or for one that reads them whole.

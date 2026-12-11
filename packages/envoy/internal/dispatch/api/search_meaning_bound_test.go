@@ -516,9 +516,10 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	// The check searched by meaning on this server, before the bound on its statement was
 	// shortened.
 	asked := asPerson(t, srv, "alice")
+	viewer, _ := store.ViewerFrom(asked)
 	var healthy *model.Suggestions
 	testwait.Returns(t, "the check before the bound was shortened", func() {
-		healthy = srv.relatedCheck(asked, relatedInput{project: "MBOUND", text: text})
+		healthy = srv.relatedCheck(asked, relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(viewer)})
 	})
 	if healthy.Search != "meaning_and_keywords" || healthy.SearchNote != "" {
 		t.Fatalf("suggestions = %+v before the bound was shortened, want found by meaning and keywords", healthy)
@@ -528,7 +529,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	release := holdMeaningStatements(t, database)
 	var suggestions *model.Suggestions
 	testwait.Returns(t, "the check whose meaning statement the server ends", func() {
-		suggestions = srv.relatedCheck(asked, relatedInput{project: "MBOUND", text: text})
+		suggestions = srv.relatedCheck(asked, relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(viewer)})
 	})
 	release()
 	if suggestions.Outcome != "found" || suggestions.Search != "keywords_only" ||
@@ -845,7 +846,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			answeredBy = ", answered by its keyword statement"
 		}
 		if set == searchNoKind {
-			every := searchParameters{text: "lighthouse", kinds: set, limit: searchDefaultLimit}
+			every := searchParameters{text: "lighthouse", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
 			keywords, scoped, joined := every, every, every
 			keywords.keywordsOnly, scoped.project, joined.author = true, "BOUND", "alice"
 			name := fmt.Sprintf("set %d, every kind left out, which no request names", set)
@@ -1375,7 +1376,7 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 	for set := range searchKinds(sets) {
 		name := func(of reading) string { return fmt.Sprintf("set %d, %s", set, of.name) }
 		if set == searchNoKind {
-			every := searchParameters{text: "lighthouse", kinds: set, limit: searchDefaultLimit}
+			every := searchParameters{text: "lighthouse", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
 			keywords, keywordsWhole, meaningWhole, scoped, scopedWhole := every, every, every, every, every
 			keywords.keywordsOnly = true
 			keywordsWhole.keywordsOnly, keywordsWhole.author = true, "alice"

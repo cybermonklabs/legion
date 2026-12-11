@@ -803,7 +803,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 	longestStatus := slices.MaxFunc(model.IssueStatuses, func(a, b string) int { return len(a) - len(b) })
 	parameters := searchParameters{text: exact, projects: projects, numberProject: "NUMBERPROJ", status: longestStatus,
-		author: author, since: &from, until: &to, kinds: kinds, limit: searchMaxLimit}
+		author: author, since: &from, until: &to, kinds: kinds, limit: searchMaxLimit, viewer: everyProjectViewer}
 	// 50 results of the longest kind, each under a uuid id, with a long title and a long snippet.
 	answered := displaymodel.SearchResponse{Results: make([]displaymodel.SearchResult, searchMaxLimit), Total: searchMaxLimit, Limit: searchMaxLimit}
 	for index := range answered.Results {
@@ -875,7 +875,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	long := threeByte(2 * contracts.SearchQueryMax)
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	asking.Header.Set("User-Agent", agent)
-	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"})(asPerson(t, served, "alice"), long); err != nil {
+	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))(asPerson(t, served, "alice"), long); err != nil {
 		t.Fatalf("the answerer's search of %d units: %v", itemblocks.Units16(long), err)
 	}
 	served.detached.Wait()
@@ -1049,7 +1049,7 @@ func TestASearchRecordIsStoredForWordsAColumnCannotStore(t *testing.T) {
 		t.Errorf("the refused route search stored %d records, want none: %+v", len(routed), routed)
 	}
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
-	search := served.goingSearch(searchorigin.ForAnswerRun(asking), "WORDS", model.Actor{Kind: "user", ID: "alice"})
+	search := served.goingSearch(searchorigin.ForAnswerRun(asking), "WORDS", model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))
 	// The answer run reads under its asker's viewer, alice's here.
 	asAlice := asPerson(t, served, "alice")
 	for _, row := range []struct{ name, start, rest string }{
