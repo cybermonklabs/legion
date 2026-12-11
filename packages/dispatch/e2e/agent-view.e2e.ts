@@ -1011,8 +1011,8 @@ test("a picture pasted into the live view and one dropped on it upload to the se
 test("a session that has published nothing renders as empty, not as a conversation", async ({
   browser,
 }) => {
-  // A session of its own. It answers the relay with no history, which is what a live session
-  // that has not spoken yet is.
+  // It answers the relay with no history, which is what a live session that has not spoken
+  // yet is.
   const sessionID = "01a0e0c1-0000-7000-8000-00000000beef";
   await setAgentStreamResponder(sessionID, true);
   const context = await asUser(browser, "alice");

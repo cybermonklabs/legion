@@ -26,8 +26,7 @@ import { asUser } from "./users";
 const MODELS = ["anthropic/model-a", "anthropic/model-b", "openai/model-c"];
 const LEVELS = ["auto", "low", "medium", "high"];
 
-/** A live session of the row's own. The numbers follow `agent-view-settings.e2e.ts`'s rows,
- *  which use 1 to 10. */
+/** The numbers follow `agent-view-settings.e2e.ts`'s rows, which use 1 to 10. */
 function liveSession(row: number): FakeSession {
   return {
     capabilities: ["aside", "btw", "steer"],
