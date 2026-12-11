@@ -112,9 +112,9 @@ function selectedInputRange(
   )
     return null;
   let text = true;
-  newState.doc.nodesBetween(from, to, (node) => {
-    if (node.isInline && !node.isText) text = false;
-    return true;
+  $from.parent.nodesBetween($from.parentOffset, to - $from.start(), (node) => {
+    if (!node.isText) text = false;
+    return false;
   });
   return text ? { by: input.by, from, to } : null;
 }

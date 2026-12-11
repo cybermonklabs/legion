@@ -1372,14 +1372,13 @@ interface SelectionInputRead {
  * composition set through the updates `how` then committed. Reads and attaches the live text,
  * blocks, bold marks, authorship and caret after each update and after the commit, and the saved
  * Markdown. One Undo after an inserted text must restore the original document and its marks.
- * Answers the final live read and Markdown, for a comparison with typed keys over the same range.
  */
 async function expectSelectionInput(
   page: Page,
   place: SelectedInputPlace,
   words: string,
   how: "insert" | "keys" | readonly string[]
-): Promise<{ live: SelectionInputRead; markdown: string }> {
+): Promise<void> {
   const issue = await createIssue({
     project: "CORE",
     spec: place.seed,
@@ -1391,7 +1390,7 @@ async function expectSelectionInput(
   const reads: { label: string; live: SelectionInputRead }[] = [];
   let markdown = before;
   let events: [string, string][] = [];
-  const read = async (label: string, text: string, bold = false): Promise<SelectionInputRead> => {
+  const read = async (label: string, text: string, bold = false): Promise<void> => {
     const paragraph = place.left + text + place.right;
     const at = place.left.length + text.length;
     let live: SelectionInputRead | undefined;
@@ -1421,8 +1420,6 @@ async function expectSelectionInput(
     } finally {
       if (live !== undefined) reads.push({ label, live });
     }
-    if (live === undefined) throw new Error("the input left no live reading");
-    return live;
   };
   try {
     expect(before, "the saved seed").toBe(place.seed);
@@ -1449,7 +1446,7 @@ async function expectSelectionInput(
       await cdp.send("Input.insertText", { text: words });
       events = await compositions();
     }
-    const live = await read("after the input commits", text, bold);
+    await read("after the input commits", text, bold);
     const paragraph = place.left + text + place.right;
     const expected = bold ? "**Zed**\n" : `${paragraph.replace(/\*/g, "\\*")}\n`;
     await expect
@@ -1474,7 +1471,6 @@ async function expectSelectionInput(
       await expect.poll(() => documentTexts(editor.locator("strong"))).toEqual([]);
       await expect.poll(saved, "one Undo restores the saved document").toBe(before);
     }
-    return { live, markdown };
   } finally {
     await test.info().attach("selection input.json", {
       body: JSON.stringify({ before, events, how, markdown, reads, words }, null, 2),
@@ -1494,13 +1490,11 @@ for (const place of INSERTED_PLACES) {
       page,
     }) => {
       await createProject({ key: "CORE", name: "Core" });
-      const inserted = await expectSelectionInput(page, place, words, "insert");
+      await expectSelectionInput(page, place, words, "insert");
       // The first key over the whole document has its own unmarked path, which this insert must
-      // not copy. Across paragraphs, both the live document and saved Markdown equal the keys'.
-      if (place.left !== "") {
-        const keys = await expectSelectionInput(page, place, words, "keys");
-        expect(inserted).toEqual(keys);
-      }
+      // not copy. Across paragraphs, the same keys typed one by one must leave the live document
+      // and saved Markdown this insert left, which each call holds to the same expectation.
+      if (place.left !== "") await expectSelectionInput(page, place, words, "keys");
     });
   }
 }
