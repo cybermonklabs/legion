@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "workflowstore",
     srcs = [
+        "acceptance.go",
         "plans.go",
         "read.go",
         "workflowstore.go",
