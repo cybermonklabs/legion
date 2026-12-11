@@ -13,4 +13,4 @@ body: >-
   repeat and bound is unchanged.
 time: 2026-12-11T07:27:58Z
 custom:
-    Issue: queued-merger-native-inputs
+    Issue: pr8899
