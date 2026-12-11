@@ -1,10 +1,10 @@
 --- a/tests/models/merge-window/merge_window.qnt
 +++ b/tests/models/merge-window/merge_window.qnt
-@@ -490,7 +490,5 @@
+@@ -531,7 +531,5 @@
      val headHolders = if (best == 2) PRS.filter(q => atBest.exists(m => own.get(m).holders.contains(q))) else Set()
      val headUnread = if (best == 1) atBest.map(m => own.get(m).unread).flatten() else Set()
 -    val shared = if (faults.perMember or tops == Set()) own
--      else own.keys().mapBy(n => if (f.prs.get(n).queued or subjectUnread(f, cx.cs, n)) own.get(n)
+-      else own.keys().mapBy(n => if (f.prs.get(n).queued or subjectUnread(f, cx, n)) own.get(n)
 -        else { ...own.get(n), kind: headKind, holders: headHolders, unread: headUnread })
 +    val shared = own
      val members = if (wholeRepoKind(f, faults) != "") own else shared

@@ -12,7 +12,7 @@ Each step has a matching node in `.dispatch/spec/models.yaml`.
 Each part name ends with an opaque digest word, `id` and eight hexadecimal digits, so no ID word reads as a position and no name holds a double dash.
 So no part's name followed by a dash starts another part's check IDs, and the outcome census selects exactly that part's declarations.
 
-Fast rows are the 43 matrix legs of `model-merge-window`, each with a five-minute job deadline including setup and compilation.
+Fast rows are the 44 matrix legs of `model-merge-window`, each with a five-minute job deadline including setup and compilation.
 The job's name is `model-merge-window (${{ matrix.part }})`, so each leg's check run is `model-merge-window / model-merge-window (<part>)`.
 Go commands run Bazel, restore its compiled-action cache, and append an explicit `-test.run` selector.
 A Go step reads the target's `test.xml` and `test.log` from the `testResult` event of its own invocation's Build Event Protocol file, because `.bazelrc` writes no `bazel-testlogs` link in the workspace.
@@ -32,7 +32,7 @@ It reads `job_steps_test.data` from `.github/ci/jobs/BUILD.bazel`, rather than a
 The inputs must hold each Go comparison's tree and each code path that a registered fault changes.
 No fast passing time is claimed here.
 
-The 46 deep GitHub legs are the `route: github` rows of the native step file, each with its own limit: 350 minutes for a property, fault or Go leg, and 15 minutes for a typecheck or model-test leg.
+The 48 deep GitHub legs are the `route: github` rows of the native step file, each with its own limit: 350 minutes for a property, fault or Go leg, and 15 minutes for a typecheck or model-test leg.
 `formal-models-deep` adds them to its matrix only when its `models` input is empty or names merge-window.
 Deep GitHub legs retain 50,000 samples of 30 steps, new printed seeds, and the 6,300-second simulation bound.
 Deep exhaustive rows retain their original row boundaries, component proofs, baselines, fault matrices, heaps, workers and cumulative bounds.
@@ -184,6 +184,8 @@ A completed sample that finds no trace shows nothing about whether one exists, a
 | `faults[26] entry-collapses-race-at-ci -> properties[38] noRaceInOneTransitionAtCi` | ci/simulate | `merge-window-ci-no-race-in-one-transition-at-ci-id5803390e` | `check-merge-window-ci-no-race-in-one-transition-at-ci-id5803390e-fault-entry-collapses-race-at-ci` | `main=merge_window_checks.qnt, module=merge_window_checks, init=init, step=step, backend=rust, samples=2000, max-steps=15, seed=6540` | heap=-, workers=1, 600s | `check-merge-window-ci-no-race-in-one-transition-at-ci-id5803390e-no-race-in-one-transition-at-ci` |
 | `properties[39] capRespectedAtCi` | ci/simulate | `merge-window-ci-cap-respected-at-ci-id6e045565` | `check-merge-window-ci-cap-respected-at-ci-id6e045565-cap-respected-at-ci` | `main=merge_window_checks.qnt, module=merge_window_checks, init=init, step=step, backend=rust, samples=2000, max-steps=15, seed=6540` | heap=-, workers=1, 600s |  |
 | `faults[49] no-cap-at-ci -> properties[39] capRespectedAtCi` | ci/simulate | `merge-window-ci-cap-respected-at-ci-id6e045565` | `check-merge-window-ci-cap-respected-at-ci-id6e045565-fault-no-cap-at-ci` | `main=merge_window_checks.qnt, module=merge_window_checks, init=init, step=step, backend=rust, samples=2000, max-steps=15, seed=6540` | heap=-, workers=1, 600s | `check-merge-window-ci-cap-respected-at-ci-id6e045565-cap-respected-at-ci` |
+| Added cap property | ci/simulate | `merge-window-ci-cap-applicability-at-ci-id957d10ab` | `check-merge-window-ci-cap-applicability-at-ci-id957d10ab-cap-applicability-at-ci` | `main=merge_window_checks.qnt, module=merge_window_checks, init=init, step=step, backend=rust, samples=2000, max-steps=15, seed=6540` | heap=-, workers=1, 600s; whole leg 5m | |
+| Added `cap-while-optional-at-ci` | ci/simulate | `merge-window-ci-cap-applicability-at-ci-id957d10ab` | `check-merge-window-ci-cap-applicability-at-ci-id957d10ab-fault-cap-while-optional-at-ci` | `main=merge_window_checks.qnt, module=merge_window_checks, init=init, step=step, backend=rust, samples=2000, max-steps=15, seed=6540` | heap=-, workers=1, 600s; whole leg 5m | `check-merge-window-ci-cap-applicability-at-ci-id957d10ab-cap-applicability-at-ci` |
 | `properties[40] capByRankAtCi` | ci/simulate | `merge-window-ci-cap-by-rank-at-ci-idbc22f755` | `check-merge-window-ci-cap-by-rank-at-ci-idbc22f755-cap-by-rank-at-ci` | `main=merge_window_checks.qnt, module=merge_window_checks, init=init, step=step, backend=rust, samples=2000, max-steps=15, seed=6540` | heap=-, workers=1, 600s |  |
 | `faults[50] cap-lowest-first-at-ci -> properties[40] capByRankAtCi` | ci/simulate | `merge-window-ci-cap-by-rank-at-ci-idbc22f755` | `check-merge-window-ci-cap-by-rank-at-ci-idbc22f755-fault-cap-lowest-first-at-ci` | `main=merge_window_checks.qnt, module=merge_window_checks, init=init, step=step, backend=rust, samples=2000, max-steps=15, seed=6540` | heap=-, workers=1, 600s | `check-merge-window-ci-cap-by-rank-at-ci-idbc22f755-cap-by-rank-at-ci` |
 | `properties[41] giveWayOnlyPastReadGapAtCi` | ci/simulate | `merge-window-ci-give-way-only-past-read-gap-at-ci-id3235481c` | `check-merge-window-ci-give-way-only-past-read-gap-at-ci-id3235481c-give-way-only-past-read-gap-at-ci` | `main=merge_window_checks.qnt, module=merge_window_checks, init=init, step=step, backend=rust, samples=2000, max-steps=15, seed=6540` | heap=-, workers=1, 600s |  |
@@ -249,6 +251,9 @@ A completed sample that finds no trace shows nothing about whether one exists, a
 | `properties[9] capRespected` | deep/simulate | `merge-window-deep-cap-respected-idb35c85ad` | `check-merge-window-deep-cap-respected-idb35c85ad-cap-respected` | `main=merge_window_checks.qnt, module=merge_window_full, init=init, step=step, backend=rust, samples=50000, max-steps=30, seed=new, printed` | heap=-, workers=1, 6300s |  |
 | `properties[9] capRespected` | deep/simulate | `merge-window-deep-cap-respected-fault-no-cap-id48e263ac` | `check-merge-window-deep-cap-respected-fault-no-cap-id48e263ac-baseline-cap-respected` | `main=merge_window_checks.qnt, module=merge_window_full, init=init, step=step, backend=rust, samples=50000, max-steps=30, seed=new, printed` | heap=-, workers=1, 6300s |  |
 | `faults[39] no-cap -> properties[9] capRespected` | deep/simulate | `merge-window-deep-cap-respected-fault-no-cap-id48e263ac` | `check-merge-window-deep-cap-respected-fault-no-cap-id48e263ac-fault-no-cap` | `main=merge_window_checks.qnt, module=merge_window_full, init=init, step=step, backend=rust, samples=50000, max-steps=30, seed=new, printed` | heap=-, workers=1, 6300s | `check-merge-window-deep-cap-respected-fault-no-cap-id48e263ac-baseline-cap-respected` |
+| Added cap property | deep/simulate | `merge-window-deep-cap-applicability-id43f893a1` | `check-merge-window-deep-cap-applicability-id43f893a1-cap-applicability` | `main=merge_window_checks.qnt, module=merge_window_full, init=init, step=step, backend=rust, samples=50000, max-steps=30, seed=new, printed` | heap=-, workers=1, 6300s; whole leg 350m | |
+| Added cap fault baseline | deep/simulate | `merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf` | `check-merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf-baseline-cap-applicability` | `main=merge_window_checks.qnt, module=merge_window_full, init=init, step=step, backend=rust, samples=50000, max-steps=30, seed=new, printed` | heap=-, workers=1, 6300s; whole leg 350m | |
+| Added `cap-while-optional` | deep/simulate | `merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf` | `check-merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf-fault-cap-while-optional` | `main=merge_window_checks.qnt, module=merge_window_full, init=init, step=step, backend=rust, samples=50000, max-steps=30, seed=new, printed` | heap=-, workers=1, 6300s; whole leg 350m | `check-merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf-baseline-cap-applicability` |
 | `properties[10] capByRank` | deep/simulate | `merge-window-deep-cap-by-rank-ide3a61923` | `check-merge-window-deep-cap-by-rank-ide3a61923-cap-by-rank` | `main=merge_window_checks.qnt, module=merge_window_full, init=init, step=step, backend=rust, samples=50000, max-steps=30, seed=new, printed` | heap=-, workers=1, 6300s |  |
 | `properties[10] capByRank` | deep/simulate | `merge-window-deep-cap-by-rank-fault-cap-lowest-first-id1894665d` | `check-merge-window-deep-cap-by-rank-fault-cap-lowest-first-id1894665d-baseline-cap-by-rank` | `main=merge_window_checks.qnt, module=merge_window_full, init=init, step=step, backend=rust, samples=50000, max-steps=30, seed=new, printed` | heap=-, workers=1, 6300s |  |
 | `faults[40] cap-lowest-first -> properties[10] capByRank` | deep/simulate | `merge-window-deep-cap-by-rank-fault-cap-lowest-first-id1894665d` | `check-merge-window-deep-cap-by-rank-fault-cap-lowest-first-id1894665d-fault-cap-lowest-first` | `main=merge_window_checks.qnt, module=merge_window_full, init=init, step=step, backend=rust, samples=50000, max-steps=30, seed=new, printed` | heap=-, workers=1, 6300s | `check-merge-window-deep-cap-by-rank-fault-cap-lowest-first-id1894665d-baseline-cap-by-rank` |
@@ -4184,6 +4189,36 @@ bash .github/scripts/quint-check.sh tlc violation tests/models/merge-window/merg
 
 ```bash
 bash .github/scripts/quint-check.sh verify hold tests/models/merge-window/merge_window_deep.qnt holdersInvariantStepRemoveTail --main merge_window_deep --init holdersInit --step stepRemoveTail --steps 1 --heap 200G --timeout 13680
+```
+
+### check-merge-window-ci-cap-applicability-at-ci-id957d10ab-cap-applicability-at-ci
+
+```bash
+bash .github/scripts/quint-check.sh hold tests/models/merge-window/merge_window_checks.qnt --main merge_window_checks --init init --step step --samples 2000 --steps 15 --timeout 600 --seed 6540 capApplicabilityAtCi
+```
+
+### check-merge-window-ci-cap-applicability-at-ci-id957d10ab-fault-cap-while-optional-at-ci
+
+```bash
+python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/cap-while-optional.patch -- bash -e -o pipefail -c 'bash .github/scripts/quint-check.sh violate tests/models/merge-window/merge_window_checks.qnt --main merge_window_checks --init init --step step --samples 2000 --steps 15 --timeout 600 --seed 6540 capApplicabilityAtCi'
+```
+
+### check-merge-window-deep-cap-applicability-id43f893a1-cap-applicability
+
+```bash
+bash .github/scripts/quint-check.sh hold tests/models/merge-window/merge_window_checks.qnt --main merge_window_full --init init --step step --samples 50000 --steps 30 --timeout 6300 capApplicability
+```
+
+### check-merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf-baseline-cap-applicability
+
+```bash
+bash .github/scripts/quint-check.sh hold tests/models/merge-window/merge_window_checks.qnt --main merge_window_full --init init --step step --samples 50000 --steps 30 --timeout 6300 capApplicability
+```
+
+### check-merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf-fault-cap-while-optional
+
+```bash
+python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/cap-while-optional.patch -- bash -e -o pipefail -c 'bash .github/scripts/quint-check.sh violate tests/models/merge-window/merge_window_checks.qnt --main merge_window_full --init init --step step --samples 50000 --steps 30 --timeout 6300 capApplicability'
 ```
 
 ## Reporting checked commits

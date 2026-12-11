@@ -441,6 +441,26 @@ func TestModelDecoderBoundaries(t *testing.T) {
 			t.Fatal("snapshot omitted #1")
 		})
 	}
+	for _, required := range []bool{false, true} {
+		t.Run("configured-cap-required-"+map[bool]string{false: "false", true: "true"}[required], func(t *testing.T) {
+			r := maps.Clone(facts)
+			r["queueCap"], r["windowRequired"] = big.NewInt(1), required
+			d := &modelDecoder{}
+			f := d.facts(r, "facts")
+			if d.err != nil {
+				t.Fatal(d.err)
+			}
+			s, err := modelSnapshot(f)
+			want := 0
+			if required {
+				want = 1
+			}
+			if err != nil || f.queueCap != 1 || f.windowRequired != required || s.QueueCap != want ||
+				slices.Contains(s.RequiredChecks, mergewindow.CheckRunName) != required {
+				t.Fatalf("configured cap 1, required %t: decoded %+v, snapshot %+v, error %v", required, f, s, err)
+			}
+		})
+	}
 	for name, change := range map[string]func(modelreplay.Record){
 		"unknown-field":                func(r modelreplay.Record) { r["newFact"] = true },
 		"missing-field":                func(r modelreplay.Record) { delete(r, "conflicts") },
@@ -676,6 +696,9 @@ func TestModelSavedRaceSchema(t *testing.T) {
 		if s.taken != want[i] || s.raceEntry != (i == 2) {
 			t.Fatalf("saved race state %d: step %+v, race %t", i, s.taken, s.raceEntry)
 		}
+		if !s.facts.windowRequired || !s.recorded.windowRequired || s.facts.queueCap != 0 || s.recorded.queueCap != 0 {
+			t.Errorf("saved race state %d changed its required, uncapped configuration", i)
+		}
 		if i == 0 {
 			posts = s.posts
 		} else if !reflect.DeepEqual(posts, s.posts) {
@@ -691,6 +714,18 @@ func TestModelSavedRaceSchema(t *testing.T) {
 		state := raw.Vars[vars.state].(modelreplay.Record)
 		if d.flag(state["badEntry"], "badEntry") {
 			t.Errorf("saved race state %d reports a current-post violation", i)
+		}
+		if d.flag(state["capStarted"], "capStarted") || d.flag(state["tailPending"], "tailPending") {
+			t.Errorf("saved race state %d acquired an enforcement or tail operation", i)
+		}
+		gateCount := -1
+		for _, entry := range d.entries(state["counts"], "counts") {
+			if d.text(entry.Key, "counts key") == "window-required" {
+				gateCount = d.integer(entry.Value, "counts.window-required")
+			}
+		}
+		if gateCount != 0 {
+			t.Errorf("saved race state %d has window-required count %d, want 0", i, gateCount)
 		}
 		if tcount := d.integer(raw.Vars["transitions"], "transitions"); tcount != i {
 			t.Errorf("saved race state %d has %d transitions", i, tcount)

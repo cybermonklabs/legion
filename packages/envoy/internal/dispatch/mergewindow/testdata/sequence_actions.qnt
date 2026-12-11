@@ -31,7 +31,7 @@ module windowActions {
   // code's rank and the model's order #3 below #2 alike, with either comparator: priority first,
   // then board rank within one project, the code's, gives every pair of the start the order the model's one board
   // order gives, and no issue blocks another.
-  pure val capturedStart: W::Facts = { ...W::initialFacts,
+  pure val capturedStart: W::Facts = { ...W::initialFacts, windowRequired: false,
     prs: W::initialFacts.prs.setBy(3, p => { ...p, rank: { ...p.rank, project: "A", boardRank: "V" } }) }
   // The start at facts f, with no step taken.
   action initAt(f: W::Facts): bool = all {

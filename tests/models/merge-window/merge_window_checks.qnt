@@ -1,5 +1,5 @@
 /// The models pipeline's two modules. The simulator samples `merge_window_full`, the full
-/// model; TLC checks every state of `merge_window_checks`, fifteen fixtures chosen at init. Each module names the
+/// model; TLC checks every state of `merge_window_checks`, sixteen fixtures chosen at init. Each module names the
 /// properties of `merge_window`, so both tools check one text, and each counts
 /// transitions, saturating at 3, to bound the race's length from both sides: no behavior races in one transition,
 /// and one races in two.
@@ -29,6 +29,7 @@ module merge_window_full {
   val queuedConflictNeverFree = W::queuedConflictNeverFree
   val capRespected = W::capRespected
   val capByRank = W::capByRank
+  val capApplicability = W::capApplicability
   val giveWayOnlyPastReadGap = W::giveWayOnlyPastReadGap
   val noRace = W::noRace
   val noRaceInOneTransition = transitions >= 2 or W::noRace
@@ -42,7 +43,7 @@ module merge_window_full {
   val someGaveWay = W::someGaveWay
 }
 
-/// TLC's fixtures. Each behavior starts in one of fifteen fixed states, chosen at init, and has one environment action
+/// TLC's fixtures. Each behavior starts in one of sixteen fixed states, chosen at init, and has one environment action
 /// (that fixture's), with the system's actions, the queue and the one lost event. They do not hold every action of
 /// R5: TLC finishes no slice of the full environment at the ci setting (README, "TLC, the full environment"), so
 /// those actions are checked by the simulator only. Each fixture exists for a property or a planted fault that the
@@ -56,7 +57,7 @@ module merge_window_checks {
   var transitions: int
   pure val SLICES = Set("close-holder", "failed-holder", "shared-head", "unread-issue", "top-ready", "stack-run", "stack-rank",
     "stack-unready", "shared-layer", "cap-full", "cap-rank", "give-way", "cap-tail",
-    "base-conflict", "resolved-merge")
+    "base-conflict", "resolved-merge", "cap-optional")
   pure val STACK_SLICES = Set("stack-run", "stack-rank", "stack-unready", "shared-layer")
   pure val CAP_GAP_SLICES = Set("cap-full", "cap-rank", "give-way", "cap-tail")
   // Only 2 can enter, and 2 holds 4: staleBecomesCurrent, holderEventuallyReleased, the race, own-push-only and
@@ -137,6 +138,8 @@ module merge_window_checks {
   // R26 with one free place: the same, at a cap of 2. 4 (board B) takes the place and 3 (board U) waits;
   // cap-lowest-first gives the place to 3 (capByRank). The environment removes 1, which frees a place for each.
   pure val capRankFacts = { ...capFullFacts, queueCap: 2 }
+  // Same full queue, but an optional check: every non-cap rule remains and the cap has no effect.
+  pure val capOptionalFacts = { ...capFullFacts, windowRequired: false }
   // R8: the initial state, where 2 holds 4. The environment passes read gaps: past the second the window gives way,
   // and 4's head, which it would otherwise hold, passes (someGaveWay); early-give-way gives way at the first
   // (giveWayOnlyPastReadGap). The reconcile's complete read holds 4 again.
@@ -162,11 +165,12 @@ module merge_window_checks {
     else if (s == "top-ready") topReadyFacts else if (s == "stack-run") stackRunFacts
     else if (s == "stack-rank" or s == "stack-unready") stackRankFacts else if (s == "shared-layer") sharedLayerFacts
     else if (s == "cap-full") capFullFacts else if (s == "cap-rank") capRankFacts
+    else if (s == "cap-optional") capOptionalFacts
     else if (s == "give-way") giveWayFacts else if (s == "cap-tail") capTailFacts
     else if (s == "base-conflict") baseConflictFacts else if (s == "resolved-merge") resolvedMergeFacts
     else closeHolderFacts
   pure def queueOf(s: str): List[int] =
-    if (s == "cap-full" or s == "cap-rank") List(1)
+    if (s == "cap-full" or s == "cap-rank" or s == "cap-optional") List(1)
     else if (s == "cap-tail") List(1, 2, 3) else List()
   pure def groupsOf(s: str): List[W::Group] = if (s == "cap-tail") List({ members: List(1), result: "building" }) else List()
   pure def startOf(s: str): W::State = { ...W::startState(factsOf(s), queueOf(s)), groups: groupsOf(s) }
@@ -198,6 +202,7 @@ module merge_window_checks {
       all { envSlice == "cap-full" or envSlice == "cap-rank", W::removeByPerson(1, d) },
       all { envSlice == "give-way", W::readGap },
       all { envSlice == "cap-tail", W::configureCap(1) },
+      all { envSlice == "cap-optional", W::changeWindowRequired(not(W::state.facts.windowRequired)) },
       all { envSlice == "base-conflict", W::changeBaseConflict(2, false, d) },
       all { envSlice == "resolved-merge", W::approve(2, d) },
     }
@@ -221,6 +226,7 @@ module merge_window_checks {
   val queuedConflictNeverFree = W::queuedConflictNeverFree
   val capRespected = W::capRespected
   val capByRank = W::capByRank
+  val capApplicability = W::capApplicability
   val giveWayOnlyPastReadGap = W::giveWayOnlyPastReadGap
   val noRace = W::noRace
   val noRaceInOneTransition = transitions >= 2 or W::noRace
@@ -257,6 +263,7 @@ module merge_window_checks {
   val noRaceInOneTransitionAtCi = noRaceInOneTransition
   val capRespectedAtCi = capRespected
   val capByRankAtCi = capByRank
+  val capApplicabilityAtCi = capApplicability
   val giveWayOnlyPastReadGapAtCi = giveWayOnlyPastReadGap
   val noRaceAtCi = noRace
   val noRaceInTwoTransitionsAtCi = noRaceInTwoTransitions
@@ -284,7 +291,7 @@ module merge_window_checks {
   temporal holderEventuallyReleasedOnStacks = holderEventuallyReleased
   temporal readyReachesQueueOnStacks = readyReachesQueue
   temporal topReachesQueueOnStacks = topReachesQueue
-  // `<p>OnFixtures`: the fifteen fixtures from `init`, the starts of the original `ci-states.txt` rows and of the
+  // `<p>OnFixtures`: the sixteen fixtures from `init`, the starts of the original `ci-states.txt` rows and of the
   // original faults' observation matrices ("Fault co-violations"), with the four of the queue cap and the read gap
   // and the two readiness fixtures, which the `deep` depth checks here.
   val entryRespectsCurrentOnFixtures = entryRespectsCurrent

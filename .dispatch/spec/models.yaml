@@ -10840,3 +10840,92 @@ procedure_text:
   - The build row keeps its cumulative 13680-second bound, 200G heap and 8 workers across Jobs and checkpoint continuations.
 failing_example:
   - A model change under which holders invariant step remove tail fails in a behavior that this check reaches.
+---
+type: check
+id: merge-window-ci-cap-applicability-at-ci-id957d10ab-cap-applicability-at-ci
+serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: merge-window merge-window-ci-cap-applicability-at-ci-id957d10ab-cap-applicability-at-ci
+  job: model-merge-window / model-merge-window
+claim: Optional merge-window checks cause no cap verdict or tail dequeue in the sampled fixtures.
+procedure_text:
+  - The native executor runs capApplicabilityAtCi on merge_window_checks with init and step, completing 2000 samples of 15 steps at seed 6540 within 600 seconds.
+  - Current optional posts must equal the non-cap rules' verdicts, and the queue-transition monitor forbids optional tail removals.
+  - A clean sample is not a proof. A timeout, undecided checker, missing result or unfinished run gives no pass.
+  - The whole matrix leg, including setup and compilation, retains its five-minute deadline.
+failing_example:
+  - A configured cap holds a free head while the base does not require merge-window.
+---
+type: check
+id: merge-window-ci-cap-applicability-at-ci-id957d10ab-fault-cap-while-optional-at-ci
+serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: merge-window merge-window-ci-cap-applicability-at-ci-id957d10ab-fault-cap-while-optional-at-ci
+  job: model-merge-window / model-merge-window
+claim: The planted cap-while-optional fault violates capApplicabilityAtCi.
+procedure_text:
+  - After this row's full unpatched capApplicabilityAtCi baseline passes in this run, the executor applies faults/cap-while-optional.patch and runs the same selectors with violate.
+  - It must find the required counterexample within 2000 samples of at most 15 steps, seed 6540 and 600 seconds. The patch is reverted afterward.
+  - A completed sample without a trace, missing baseline, undecided checker, timeout or unfinished result gives no pass.
+  - The whole matrix leg, including setup and compilation, retains its five-minute deadline.
+failing_example:
+  - The property ignores optional cap verdicts, allowing the fault to escape.
+---
+type: check
+id: merge-window-deep-cap-applicability-id43f893a1-cap-applicability
+serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: merge-window merge-window-deep-cap-applicability-id43f893a1-cap-applicability
+  job: formal-models-deep / formal-models-deep
+claim: Optional merge-window checks cause no cap verdict or tail dequeue in the full model's sampled behaviors.
+procedure_text:
+  - The native executor runs capApplicability on merge_window_full with init and step, completing 50000 samples of 30 steps within 6300 seconds at a new printed seed.
+  - Current optional posts must equal the non-cap rules' verdicts, and the queue-transition monitor forbids optional tail removals.
+  - A clean sample is not a proof. A timeout, undecided checker, missing result or unfinished run gives no pass.
+  - The hosted deep leg retains its 350-minute bound and never holds a merge.
+failing_example:
+  - A configured cap holds a free head while the base does not require merge-window.
+---
+type: check
+id: merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf-baseline-cap-applicability
+serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: merge-window merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf-baseline-cap-applicability
+  job: formal-models-deep / formal-models-deep
+claim: The full unpatched capApplicability sample passes in this row before its fault applies.
+procedure_text:
+  - The native executor runs capApplicability on merge_window_full with init and step, completing 50000 samples of 30 steps within 6300 seconds at a new printed seed.
+  - A clean sample is not a proof. A timeout, undecided checker, missing result or unfinished run gives no pass.
+  - Only this row and run's baseline supplies the fault's prerequisite. The hosted leg retains its 350-minute bound.
+failing_example:
+  - A failed or incomplete baseline is accepted as a prerequisite for the fault.
+---
+type: check
+id: merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf-fault-cap-while-optional
+serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: merge-window merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf-fault-cap-while-optional
+  job: formal-models-deep / formal-models-deep
+claim: The planted cap-while-optional fault violates capApplicability in the full model.
+procedure_text:
+  - After this row's full unpatched capApplicability baseline passes in this run, the executor applies faults/cap-while-optional.patch and runs the same selectors with violate.
+  - It must find the required counterexample within 50000 samples of at most 30 steps and 6300 seconds at a new printed seed. The patch is reverted afterward.
+  - A completed sample without a trace, missing baseline, undecided checker, timeout or unfinished result gives no pass.
+  - The hosted deep leg retains its 350-minute bound and never holds a merge.
+failing_example:
+  - The property ignores optional cap verdicts, allowing the fault to escape.

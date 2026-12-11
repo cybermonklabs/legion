@@ -17,6 +17,8 @@ module capTailActions {
         boardRank: Map(1 -> "B", 2 -> "U", 3 -> "V", 4 -> "a").get(n) } }
     }) }
   pure val neverRead: W::Facts = { ...start, everRead: false }
+  // #3 stays free at a full optional cap, while #4 is still held by #1's rank and queued stay.
+  pure val optional: W::Facts = { ...start, windowRequired: false, conflicts: Set((4, 1)) }
   action initAt(f: W::Facts): bool = all {
     W::state' = W::startState(f, List()), taken' = started, phase' = 0,
   }
@@ -26,6 +28,7 @@ module capTailActions {
     taken' = t,
     any {
       all { t.kind == "configureCap", W::configureCap(t.n) },
+      all { t.kind == "changeWindowRequired", W::changeWindowRequired(t.n == 1) },
       all { t.kind == "readGap", W::readGap },
       all { t.kind == "removeTail", W::removeTail },
       all { t.kind == "build", W::build },
@@ -46,6 +49,7 @@ module capTailActions {
     phase' = phase,
     any {
       { nondet n = W::CAPS.oneOf() take({ ...started, kind: "configureCap", n: n }) },
+      { nondet required = Set(0, 1).oneOf() take({ ...started, kind: "changeWindowRequired", n: required }) },
       take({ ...started, kind: "readGap" }),
       all { W::state.facts.readAge == 0, take({ ...started, kind: "removeTail" }) },
       all { W::state.facts.readAge == 0, take({ ...started, kind: "build" }) },

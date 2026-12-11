@@ -9,11 +9,11 @@
 module merge_window_fast_starts {
   /// merge_window_fast_holder: W::startState(failedHolderFacts, List()).
   pure val failedHolderStart = {
-    badEntry: false, badWindowExit: false,
+    badEntry: false, badWindowExit: false, capStarted: false,
     counts: Map(
       "approve" -> 0, "base-conflict" -> 0, "blocking" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "dismiss" -> 0,
       "gap" -> 0, "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "person" -> 0,
-      "push" -> 0, "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
+      "push" -> 0, "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0, "window-required" -> 0
     ),
     entered: false,
     facts: {
@@ -40,7 +40,7 @@ module merge_window_fast_starts {
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         }
       ),
-      queueCap: 0, readAge: 0, unreadConflicts: Set()
+      queueCap: 0, readAge: 0, unreadConflicts: Set(), windowRequired: true
     },
     freed: false, groups: List(), landed: Set(), lastExit: { actor: "none", cause: "none", members: Set() },
     ownPush: Set(), pending: Set(2, 4),
@@ -70,7 +70,7 @@ module merge_window_fast_starts {
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set(), windowRequired: true
         },
         head: 2, present: true,
         verdict: {
@@ -108,7 +108,7 @@ module merge_window_fast_starts {
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set(), windowRequired: true
         },
         head: 4, present: true,
         verdict: {
@@ -147,18 +147,18 @@ module merge_window_fast_starts {
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         }
       ),
-      queueCap: 0, readAge: 0, unreadConflicts: Set()
+      queueCap: 0, readAge: 0, unreadConflicts: Set(), windowRequired: true
     },
     stackLanded: false, tailPending: false, wasHeld: Set()
   }
 
   /// merge_window_fast_top: W::startState(sharedHeadFacts, List()).
   pure val sharedHeadStart = {
-    badEntry: false, badWindowExit: false,
+    badEntry: false, badWindowExit: false, capStarted: false,
     counts: Map(
       "approve" -> 0, "base-conflict" -> 0, "blocking" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "dismiss" -> 0,
       "gap" -> 0, "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "person" -> 0,
-      "push" -> 0, "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
+      "push" -> 0, "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0, "window-required" -> 0
     ),
     entered: false,
     facts: {
@@ -195,7 +195,7 @@ module merge_window_fast_starts {
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         }
       ),
-      queueCap: 0, readAge: 0, unreadConflicts: Set()
+      queueCap: 0, readAge: 0, unreadConflicts: Set(), windowRequired: true
     },
     freed: false, groups: List(), landed: Set(), lastExit: { actor: "none", cause: "none", members: Set() },
     ownPush: Set(), pending: Set(2, 3, 4),
@@ -235,7 +235,7 @@ module merge_window_fast_starts {
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set(), windowRequired: true
         },
         head: 2, present: true,
         verdict: {
@@ -287,7 +287,7 @@ module merge_window_fast_starts {
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set(), windowRequired: true
         },
         head: 3, present: true,
         verdict: {
@@ -335,7 +335,7 @@ module merge_window_fast_starts {
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set(), windowRequired: true
         },
         head: 4, present: false, verdict: { members: Map(), passes: true }
       }
@@ -375,18 +375,18 @@ module merge_window_fast_starts {
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         }
       ),
-      queueCap: 0, readAge: 0, unreadConflicts: Set()
+      queueCap: 0, readAge: 0, unreadConflicts: Set(), windowRequired: true
     },
     stackLanded: false, tailPending: false, wasHeld: Set()
   }
 
   /// merge_window_fast_top: W::startState(stackRankFacts, List()).
   pure val stackRankStart = {
-    badEntry: false, badWindowExit: false,
+    badEntry: false, badWindowExit: false, capStarted: false,
     counts: Map(
       "approve" -> 0, "base-conflict" -> 0, "blocking" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "dismiss" -> 0,
       "gap" -> 0, "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "person" -> 0,
-      "push" -> 0, "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
+      "push" -> 0, "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0, "window-required" -> 0
     ),
     entered: false,
     facts: {
@@ -423,7 +423,7 @@ module merge_window_fast_starts {
           resolvedFrom: Set(), stack: 1, stackKnown: true, status: "open", unread: Set()
         }
       ),
-      queueCap: 0, readAge: 0, unreadConflicts: Set()
+      queueCap: 0, readAge: 0, unreadConflicts: Set(), windowRequired: true
     },
     freed: false, groups: List(), landed: Set(), lastExit: { actor: "none", cause: "none", members: Set() },
     ownPush: Set(), pending: Set(2, 3, 4),
@@ -463,7 +463,7 @@ module merge_window_fast_starts {
               resolvedFrom: Set(), stack: 1, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set(), windowRequired: true
         },
         head: 2, present: true,
         verdict: {
@@ -511,7 +511,7 @@ module merge_window_fast_starts {
               resolvedFrom: Set(), stack: 1, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set(), windowRequired: true
         },
         head: 3, present: true,
         verdict: {
@@ -559,7 +559,7 @@ module merge_window_fast_starts {
               resolvedFrom: Set(), stack: 1, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set(), windowRequired: true
         },
         head: 4, present: true,
         verdict: {
@@ -608,18 +608,18 @@ module merge_window_fast_starts {
           resolvedFrom: Set(), stack: 1, stackKnown: true, status: "open", unread: Set()
         }
       ),
-      queueCap: 0, readAge: 0, unreadConflicts: Set()
+      queueCap: 0, readAge: 0, unreadConflicts: Set(), windowRequired: true
     },
     stackLanded: false, tailPending: false, wasHeld: Set()
   }
 
   /// merge_window_fast_top: W::startState(sharedLayerFacts, List()).
   pure val sharedLayerStart = {
-    badEntry: false, badWindowExit: false,
+    badEntry: false, badWindowExit: false, capStarted: false,
     counts: Map(
       "approve" -> 0, "base-conflict" -> 0, "blocking" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "dismiss" -> 0,
       "gap" -> 0, "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "person" -> 0,
-      "push" -> 0, "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
+      "push" -> 0, "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0, "window-required" -> 0
     ),
     entered: false,
     facts: {
@@ -656,7 +656,7 @@ module merge_window_fast_starts {
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         }
       ),
-      queueCap: 0, readAge: 0, unreadConflicts: Set()
+      queueCap: 0, readAge: 0, unreadConflicts: Set(), windowRequired: true
     },
     freed: false, groups: List(), landed: Set(), lastExit: { actor: "none", cause: "none", members: Set() },
     ownPush: Set(), pending: Set(2, 3, 4),
@@ -696,7 +696,7 @@ module merge_window_fast_starts {
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set(), windowRequired: true
         },
         head: 2, present: true,
         verdict: {
@@ -744,7 +744,7 @@ module merge_window_fast_starts {
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set(), windowRequired: true
         },
         head: 3, present: false, verdict: { members: Map(), passes: true }
       },
@@ -783,7 +783,7 @@ module merge_window_fast_starts {
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set(), windowRequired: true
         },
         head: 4, present: true,
         verdict: {
@@ -836,7 +836,7 @@ module merge_window_fast_starts {
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         }
       ),
-      queueCap: 0, readAge: 0, unreadConflicts: Set()
+      queueCap: 0, readAge: 0, unreadConflicts: Set(), windowRequired: true
     },
     stackLanded: false, tailPending: false, wasHeld: Set()
   }

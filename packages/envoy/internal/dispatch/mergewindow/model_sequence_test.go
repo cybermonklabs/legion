@@ -586,6 +586,9 @@ func (r *queueRefresh) preserved(prev modelFacts) error {
 func newWindowDriver(t *testing.T, origin *mergewindowtest.Origin, start sequenceState) *windowDriver {
 	t.Helper()
 	h := mergewindowtest.NewHarnessOn(t, storetest.Open(t), origin)
+	if start.facts.windowRequired {
+		h.SetRequiredChecksForRead(modelRequired, mergewindow.CheckRunName)
+	}
 	d := &windowDriver{t: t, h: h, base: h.Origin.SHA("main"), conflicts: start.recorded.conflicts, issues: map[string]string{},
 		numbers: map[string]int{}, heads: map[int]int{}, ranks: map[int]modelRank{}}
 	if err := startable(start); err != nil {
@@ -1009,6 +1012,9 @@ func (d *windowDriver) compareRecords(s mergewindow.Snapshot, recorded, github m
 	}
 	if s.BaseSHA != d.base || recorded.base != 0 {
 		return fmt.Errorf("the base is %s, and the model's is base %d (the replay's base 0 is %s)", s.BaseSHA, recorded.base, d.base)
+	}
+	if slices.Contains(s.RequiredChecks, mergewindow.CheckRunName) != recorded.windowRequired {
+		return fmt.Errorf("required checks %v, model windowRequired=%t", s.RequiredChecks, recorded.windowRequired)
 	}
 	code := map[int]mergewindow.PullRequest{}
 	for _, p := range s.PullRequests {
