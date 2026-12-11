@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const Stream = "ENVOY_NOTIFICATIONS"
@@ -82,7 +83,7 @@ const (
 	// dispatch://INFRA-557 and dispatch://INFRA-6344 will, so that every listener pod of a machine
 	// shares that state. Like LastSeenBucket it is in no ListenerBuckets list: its grant is
 	// narrower than KVWrite (natsgrant.ListenerState).
-	ListenerStateBucket = "envoy_listener"
+	ListenerStateBucket = topology.ListenerStateBucket
 	// LastSeenBucket is for each session's last-seen record (LastSeenPrefix). No listener of this
 	// build opens it yet; the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will, so
 	// that every listener pod of the fleet gives one last_seen for a lapsed session. It is a bucket

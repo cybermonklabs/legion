@@ -1,0 +1,114 @@
+package refs
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
+)
+
+// The current blocks are read as a set rather than by a primary-key probe per link.
+func TestIssueCountReadsCommentBlocksAsASet(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedInOneTransaction(t, ctx, database.Pool, "comment block set", []struct{ what, statement string }{
+		{"project", `insert into projects (key,name,default_assignee) values ('IBLOCK','IBLOCK','alice')`},
+		{"issues", `insert into issues (key,project_key,number,title,created_by,rank) values ('IBLOCK-1','IBLOCK',1,'Target','{"kind":"user","id":"alice"}','U'), ('IBLOCK-2','IBLOCK',2,'Source','{"kind":"user","id":"alice"}','U')`},
+		{"comments", `insert into comments (issue_key,author,body) select 'IBLOCK-2','{"kind":"user","id":"alice"}','Comment '||n from generate_series(1,3001) n`},
+		{"blocks", `insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
+			select c.id,'b',c.id::text||'#b',1,'paragraph','sha','excerpt',1,now() from comments c where c.issue_key='IBLOCK-2'`},
+		{"noise blocks", `insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
+			select c.id,'noise'||n,c.id::text||'#noise'||n,n+1,'paragraph','sha','excerpt',1,now() from (select id from comments where issue_key='IBLOCK-2' order by id limit 1) c cross join generate_series(1,30000) n`},
+		{"unrelated blocks in a citing comment", `insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
+			select c.id,'other'||n,c.id::text||'#other'||n,n+1,'paragraph','sha','excerpt',1,now() from (select id from comments where issue_key='IBLOCK-2' order by id offset 1 limit 1) c cross join generate_series(1,10000) n`},
+		{"many sparse citing comments", `insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
+			select c.id,'sparse'||n,c.id::text||'#sparse'||n,n+1,'paragraph','sha','excerpt',1,now()
+			from (select id from comments where issue_key='IBLOCK-2' order by id offset 1 limit 100) c cross join generate_series(1,1000) n`},
+		{"links", `insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind)
+			select c.id,'b',c.id::text||'#b','issue','IBLOCK-1','mentions' from comments c where c.issue_key='IBLOCK-2' and c.id <> (select id from comments where issue_key='IBLOCK-2' order by id limit 1)`},
+		{"noise links", `insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind)
+			select c.id,'noise'||n,c.id::text||'#noise'||n,'issue','NOISE-'||n,'mentions' from (select id from comments where issue_key='IBLOCK-2' order by id limit 1) c cross join generate_series(1,10000) n`},
+	})
+	if _, err := database.Pool.Exec(ctx, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
+		t.Fatal(err)
+	}
+	reader := model.Actor{Kind: "user", ID: "alice"}
+	counts, err := BacklinkCounts(ctx, database.Pool, reader, "issue", []string{"IBLOCK-1"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts["IBLOCK-1"] != 3000 {
+		t.Fatalf("got %d backlinks, want 3000", counts["IBLOCK-1"])
+	}
+	statement, args, err := backlinkCountStatement(ctx, reader, "issue", []string{"IBLOCK-1"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	seen, _ := VisibilityArg(reader).([]byte)
+	types := []string{"text", "text[]", "jsonb"}
+	literals := []string{`'IBLOCK-1'::text`, textArrayLiteral(nodeKinds), `'` + string(seen) + `'::jsonb`}
+	target := backlinkTarget{kind: "issue", one: true}
+	newArm := issueCommentBlockArm(target, "")
+	oldArm := `select r.to_id from (
+		with links as materialized (
+			select r.to_id, r.comment_id, r.block_id, r.from_node from comment_block_refs r
+			where r.to_kind = 'issue' and r.to_id = $1
+		)
+		select r.to_id from links r join comment_blocks b
+			on b.comment_id = r.comment_id and b.block_id = r.block_id
+		where b.position is not null and ` + issueCommentBlockVisibility() + `
+	) r`
+	if strings.Count(statement, newArm) != 1 {
+		t.Fatal("missing set-based comment arm")
+	}
+	control := strings.Replace(statement, newArm, oldArm, 1)
+	var controlID string
+	var controlCount int
+	if err := database.Pool.QueryRow(ctx, control, args...).Scan(&controlID, &controlCount); err != nil {
+		t.Fatal(err)
+	}
+	if controlID != "IBLOCK-1" || controlCount != 3000 {
+		t.Fatalf("control counted %s: %d, want IBLOCK-1: 3000", controlID, controlCount)
+	}
+	controlBlocks, _ := planBuffers(t, ctx, conn, database.Pool, "generic", "comment_blocks_control", control, types, literals, args...)
+	t.Logf("old comment block control: %.0f shared buffers", controlBlocks)
+	if controlBlocks <= 8000 {
+		t.Errorf("old comment block control touched %.0f buffers, within bound", controlBlocks)
+	}
+	blocks, plan := planBuffers(t, ctx, conn, database.Pool, "generic", "comment_blocks_cost", statement, types, literals, args...)
+	foundCurrent := false
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.SubplanName == "CTE current_blocks" {
+			foundCurrent = true
+			if node.Rows*node.Loops > 3000 {
+				t.Errorf("the current-block set materialized %.0f rows for 3000 links", node.Rows*node.Loops)
+			}
+		}
+	}
+	var blocksExamined float64
+	for _, scan := range explaintest.ScanReads(t, plan) {
+		if scan.Relation == "comment_blocks" && scan.Node.Type != "Bitmap Index Scan" {
+			blocksExamined += scan.RowsRead
+		}
+	}
+	t.Logf("comment blocks examined: %.0f", blocksExamined)
+	if blocksExamined == 0 || blocksExamined > 10000 {
+		t.Errorf("examined %.0f comment blocks for 3000 links, want 1 to 10000", blocksExamined)
+	}
+	if !foundCurrent {
+		t.Error("the plan contains no current_blocks CTE to measure")
+	}
+	t.Logf("comment block count: %.0f shared buffers", blocks)
+	if blocks > 8000 {
+		t.Errorf("comment block count touched %.0f shared buffers, want <= 8000: %s", blocks, plan)
+	}
+}
