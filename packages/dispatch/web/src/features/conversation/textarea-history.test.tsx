@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: an input method's composition, a drag and drop, and the browser's own Undo, Redo and edits have no user-event form, so those rows dispatch the events the browser sends for them.
+// biome-ignore lint/style/noRestrictedImports: an input method's composition, a drag and drop, a focus with no blur before it, and the browser's own Undo, Redo and edits have no user-event form, so those rows dispatch the events the browser sends for them.
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, type RefObject, useCallback, useRef, useState } from "react";
@@ -259,6 +259,62 @@ test("a change of focus ends the typed run", async () => {
   expect(box().value).toBe("ab");
   await user.keyboard(UNDO);
   expect(box().value).toBe("");
+});
+
+// A commit that moves the box's node blurs it in Chromium, and React focuses it again before the
+// commit ends: the reader's focus never left the box.
+test("a blur whose focus comes back to the box in the same task does not end the typed run", async () => {
+  const user = userEvent.setup();
+  render(<Page />);
+  const field = box();
+  await user.click(field);
+  await user.keyboard("ab");
+  act(() => {
+    field.blur();
+    field.focus();
+  });
+  await user.keyboard("cd");
+  expect(field.value).toBe("abcd");
+
+  await user.keyboard(UNDO);
+  expect(field.value).toBe("");
+});
+
+// A commit that re-inserts the box can focus it again with no blur before it: the reader's focus
+// never left the box.
+test("a focus of the box while it holds the focus does not end the typed run", async () => {
+  const user = userEvent.setup();
+  render(<Page />);
+  const field = box();
+  await user.click(field);
+  await user.keyboard("ab");
+  expect(field).toHaveFocus();
+  fireEvent.focus(field);
+  await user.keyboard("cd");
+  expect(field.value).toBe("abcd");
+
+  await user.keyboard(UNDO);
+  expect(field.value).toBe("");
+});
+
+test("a focus that comes back to the box from another control in the task of its blur ends the typed run", async () => {
+  const user = userEvent.setup();
+  render(<Page />);
+  const field = box();
+  await user.click(field);
+  await user.keyboard("ab");
+  act(() => {
+    field.blur();
+    screen.getByRole("button", { name: "Elsewhere" }).focus();
+    field.focus();
+  });
+  await user.keyboard("cd");
+  expect(field.value).toBe("abcd");
+
+  await user.keyboard(UNDO);
+  expect(field.value).toBe("ab");
+  await user.keyboard(UNDO);
+  expect(field.value).toBe("");
 });
 
 test("a paste is one undo step of its own between two typed runs", async () => {

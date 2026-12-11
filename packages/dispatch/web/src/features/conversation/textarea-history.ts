@@ -216,6 +216,9 @@ class BoxHistory {
   private composition: number | undefined;
   /** The drop under way in the box, from its `drop` to the next event that is none of its own. */
   private drop: Drop | undefined;
+  /** The box holds the reader's focus: it took the focus, and no blur since has left the focus
+   *  elsewhere (`blurred`, `focus`). */
+  private focused: boolean;
   /** Where the reader last left the selection, read at each key, pointer release and focus and
    *  after each change: what the undo of a host's write that came with no `input` puts back, and
    *  of an input whose `beforeinput` the browser did not send. */
@@ -230,6 +233,7 @@ class BoxHistory {
     const at = selectionOf(node);
     this.changed = at;
     this.rest = at;
+    this.focused = node.ownerDocument.activeElement === node;
     const shared = draft === undefined ? undefined : sharedModels.get(draft);
     this.model = shared ?? { boxes: new Set(), history: new TextHistory(node.value, at) };
     if (draft !== undefined && shared === undefined) sharedModels.set(draft, this.model);
@@ -481,11 +485,36 @@ class BoxHistory {
     if (this.drop?.recorded !== true) this.model.history.close();
   };
 
+  /** A blur that names the element the focus goes to is a change of focus. One that names none is
+   *  a change of focus once its task ends with the focus elsewhere: a commit that moves or
+   *  re-inserts the box's node blurs it so, and React focuses it again before the commit ends
+   *  (`restoreSelection`), so the reader's focus never left the box and the typed run goes on.
+   *  The check runs before any later event the box hears. */
+  private readonly blurred = (event: Event) => {
+    if (event instanceof FocusEvent && event.relatedTarget !== null) {
+      this.focused = false;
+      this.focusMoved();
+      return;
+    }
+    queueMicrotask(() => {
+      if (this.node.ownerDocument.activeElement === this.node) return;
+      this.focused = false;
+      this.focusMoved();
+    });
+  };
+
   /** The focus a drop gives a box can come after the browser changed its text and before the
-   *  change's `input`, so a change seen here while a drop is under way joins the drop's step. */
-  private readonly focus = () => {
+   *  change's `input`, so a change seen here while a drop is under way joins the drop's step. A
+   *  focus is a change of focus where the box had left the focus, or where it names the element
+   *  the focus comes from. A focus that comes while the box still holds the focus and names no
+   *  such element is none: the one React gives the box back in the task of its blur (`blurred`),
+   *  or one an engine gives a box a commit re-inserted with no blur before it. */
+  private readonly focus = (event: Event) => {
     this.look(this.drop);
-    this.focusMoved();
+    if (!this.focused || (event instanceof FocusEvent && event.relatedTarget !== null)) {
+      this.focusMoved();
+    }
+    this.focused = true;
     this.rest = selectionOf(this.node);
   };
 
@@ -500,7 +529,7 @@ class BoxHistory {
 
   private readonly listeners: readonly (readonly [string, (event: Event) => void])[] = [
     ["beforeinput", this.beforeInput],
-    ["blur", this.focusMoved],
+    ["blur", this.blurred],
     ["compositionend", this.compositionEnd],
     ["compositionstart", this.compositionStart],
     ["drop", this.dropped],
