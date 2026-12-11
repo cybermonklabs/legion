@@ -14,10 +14,10 @@ probed image. Its `if:` is
 `github.event_name == 'merge_group' && github.run_attempt == '1' && needs.changes.outputs.worker_image == 'true'`:
 it runs on the first attempt of a merge group whose change reaches the build, and on no other run.
 It needs `changes` alone, and no job but `ci-ok` needs it, so the build runs beside the suites and
-adds nothing to a group's wait but its own time. The `worker_image` output stays Bazel's answer
-(`bazel/bazel-select.sh`: true when the change reaches the job's unit, the image target
-`//packages/daemon:worker_image` or the job's step files `//.github/ci/jobs:worker-image_steps`),
-behind the every-job term every output carries.
+adds nothing to a group's wait but its own time.
+The `worker_image` output is true when Bazel reaches the job's unit: the image target
+`//packages/daemon:worker_image` or the job's step files `//.github/ci/jobs:worker-image_steps`.
+A scheduled run or a dispatch of main selects every job regardless of graph reach.
 
 The final probe runs the image's own `legion`, both Oh My Pi plugins and the Claude lane.
 A change that breaks any of them fails its merge group instead of merging.
@@ -35,7 +35,7 @@ Why an event term in the job's `if:`, and not an output that is false on a pull 
 narrowed output is refused by check-image-trigger-paths.sh for a job whose called workflow
 publishes an image, and worker-image.yaml publishes: `release.yaml` calls it to push main's image,
 and a dispatch of it pushes a branch's. It would also build on the daily run and on a dispatch of
-main or with every-job, whose every-job term sets the output true whatever changed, and on the
+main, which select every job whatever changed, and on the
 large pull request's approval run
 (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head), whose
 event is pull_request_review and whose output is the tool's answer: three builds no merge waits
@@ -71,7 +71,7 @@ whatever their change, and so does a dispatch that selects as a pull request: it
 EVENT is `pull_request` (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request), never
 `merge_group`. The daily run, every job a merge group can run
 (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), skips it too,
-as it did while the job ran on pull requests: its every-job term sets the output true, and the
+as it did while the job ran on pull requests: the changes job selects every job, and the
 event term holds the job back. Main's image comes from `release.yaml`'s call of worker-image.yaml,
 which builds and probes the image on each push to main whose paths reach the build, or keeps the
 image its commit's tag already names

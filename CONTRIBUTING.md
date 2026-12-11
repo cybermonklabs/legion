@@ -13,6 +13,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   No label runs every slow suite: before the approval of a change to `packages/envoy/internal/dispatch/store/migrations/**` or `packages/envoy/internal/pgmigrate/**`, add the `lane:<output>` label of each suite the changes job's log says the run held back, and the merge queue runs every other reached suite on the tree that lands.
   `.github/ci-notes/ci.md` says when to take a lane label off.
 
+- A manual run of `ci.yaml` off `main` names one job: `gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f job=<id>`.
+  Use the job id from `ci.yaml`.
+  The run starts that job and its prerequisites, with no unrelated jobs.
+  For the full browser lane, use `-f job=dispatch-browser`.
+  A branch dispatch of `dispatch-browser-nightly.yaml` runs `re-record` but skips the full browser lane.
+
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: the `lint` job refuses a path with no class, and a ShellCheck error in a shell file the change adds or edits.
   The `quality-report` check lists each standard linter's new and fixed findings on the change and refuses nothing; the repository variable `QUALITY_REPORT=off` turns it off.
   `.github/ci-notes/ci.md` says how both work.

@@ -1,7 +1,7 @@
 name: Dispatch browser nightly
 
-# Two jobs on a schedule: the full browser lane, and the re-record of the stubbed layer's
-# recordings. ci.yaml calls the same workflow twice: its dispatch-browser-pr job runs the
+# A scheduled run starts the full browser lane and re-records the stubbed layer's recordings.
+# ci.yaml calls the same workflow twice: its dispatch-browser-pr job runs the
 # pull-request lane on a pull request, the rows a pull request is held to, and its
 # dispatch-browser job runs the full lane - all eight parallel projects, the three `-alone` ones,
 # the three stub ones and the two-process job - in the merge queue, so the merge group runs it on
@@ -23,7 +23,8 @@ name: Dispatch browser nightly
 # this file and of the workflow it calls, never a pull request's (e2e.yaml's head comment states
 # the same of its own nightly). A change to either is proven before main by ci.yaml's two
 # callers of it: the pull-request lane on the pull request that makes it, and the full lane in the
-# merge group that lands it. It runs here only once it is on main.
+# merge group that lands it. A branch dispatch runs re-record but skips the full lane.
+# For that lane, use `gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f job=dispatch-browser`.
 
 on:
   schedule:
@@ -40,20 +41,36 @@ on:
     - cron: "41 13 * * *"
   workflow_dispatch:
 
-# One nightly at a time. A run that overran into the next night would otherwise run beside the
-# new one on the same runners; `cancel-in-progress: false` queues the new run instead of killing
-# the old one, so neither night's report is lost.
+# Scheduled runs share one group. A manual run shares a group only with manual runs of its ref,
+# never with a scheduled run, even for a branch named Main or a manual run of main.
+# why: .github/ci-notes/dispatch-browser.md#the-suite-its-two-lanes-and-the-budget-rule-every-job-follows
 concurrency:
-  group: dispatch-browser-nightly
+  group: dispatch-browser-nightly-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
-# The default for a job of this workflow that declares none. The one job below declares its own,
-# which is what reaches the workflow it calls.
+# The default for a job of this workflow that declares none. The calling job below declares its
+# own, which is what reaches the workflow it calls.
 permissions:
   contents: read
   actions: read
 
 jobs:
+  # why: .github/ci-notes/dispatch-browser.md#the-suite-its-two-lanes-and-the-budget-rule-every-job-follows
+  main-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      is_main: ${{ steps.ref.outputs.is_main }}
+    steps:
+      - id: ref
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            echo is_main=true >> "$GITHUB_OUTPUT"
+          else
+            echo is_main=false >> "$GITHUB_OUTPUT"
+            echo '::notice::The full browser lane runs on main only. To run it on a branch: gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f job=dispatch-browser'
+          fi
   # A calling job that declares no `permissions:` hands the called workflow the default
   # GITHUB_TOKEN permissions, not this file's block (GitHub's reusable-workflow reference,
   # "Supported keywords for jobs that call a reusable workflow"), so what dispatch-browser.yaml's
@@ -69,6 +86,8 @@ jobs:
   # packages/dispatch/e2e/tools/shard-weights.ts reads the merged report of both, by the artifact
   # name `dispatch-browser-report-1`.
   dispatch-browser:
+    needs: main-only
+    if: needs.main-only.outputs.is_main == 'true'
     permissions:
       contents: read
       actions: read
@@ -97,7 +116,7 @@ jobs:
   # This file already stands on main with both triggers, so `gh workflow run
   # dispatch-browser-nightly.yaml --ref <branch>` runs the branch's own copy of this job.
   #
-  # Both crons start both jobs, since a schedule starts a workflow and not a job, so the 13:41
+  # Both crons start all jobs, since a schedule starts a workflow and not a job, so the 13:41
   # run also runs the full lane. That is a second full lane a day on a repository whose nightly
   # is one, which is the price of keeping this job dispatchable before its own merge; it is the
   # same runners for the same ten minutes, and `concurrency` keeps it from overlapping the

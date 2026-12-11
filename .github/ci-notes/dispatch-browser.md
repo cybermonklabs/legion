@@ -15,7 +15,7 @@ Every browser job of the Dispatch suite, in one place. ci.yaml calls it from two
 with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request, and
 dispatch-browser with the full lane in the merge queue, on a dispatched run and on a pull request
 labelled `lane:dispatch_browser`; the nightly workflow calls it with
-the full lane, under the job id dispatch-browser. Each caller passes its own id as `job`, which
+the full lane on main only, under the job id dispatch-browser. Each caller passes its own id as `job`, which
 GitHub puts before every job name of this file (`dispatch-browser-pr / shard-share (1)`) and which
 starts every artifact name, so two callers of one run share no artifact. Separate jobs build the
 Go binaries and the dashboard. The rows run on the shards, the three `-alone` projects, the
@@ -30,6 +30,26 @@ The merge queue, a labelled pull request, a workflow_dispatch and the nightly ru
 each of which has the wall time for them. The reference rows are a preview on a pull request that
 gates nothing; the pull-request lane's own legs run them after their rows
 ([their section](#the-third-lane-references)).
+
+A manual run of `ci.yaml` off `main` names one job with `-f job=<id>`.
+For the full browser lane, run `gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f job=dispatch-browser`.
+The run starts that job and its prerequisites, with no unrelated jobs.
+The job id comes from `ci.yaml`, not the reusable workflow's `lane` input.
+
+A branch dispatch of `dispatch-browser-nightly.yaml` runs `re-record` but no job of the full browser lane.
+Its `main-only` job writes `is_main` after the shell comparison `[ "$GITHUB_REF" = refs/heads/main ]`.
+GitHub expression comparisons ignore case, so an expression would also admit a branch named `Main`.
+Only `dispatch-browser` needs the guard and its true output.
+`re-record` stays independent, so its conclusion decides the branch run's conclusion.
+The guard needs no checkout or token permissions and has a two-minute budget, the rule's floor.
+
+The nightly's concurrency group is `dispatch-browser-nightly-${{ github.event_name }}-${{ github.ref }}` with `cancel-in-progress: false`.
+GitHub compares group names without regard to case and keeps one running run and one pending run per group.
+A newer run replaces the pending run even when cancellation is off.
+Including the event separates every manual dispatch from the scheduled runs, including a dispatch of `Main` or `main`.
+The two crons still share the scheduled group on main.
+A new run in that group waits for the running one rather than cancelling it.
+A manual run of main uses a separate group and can overlap a scheduled run.
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include
@@ -211,8 +231,8 @@ DISPATCH_E2E_ISSUER_BIN and run-broker.sh's DISPATCH_E2E_BROKER_BIN_DIR).
 It carries no `if:` of its own, as no job of a reusable workflow needs one: the caller has
 already decided the call. ci.yaml's two callers hold the `dispatch_browser` and
 `dispatch_browser_pr` outputs and the merge-group attempt term, and the
-nightly calls this file unconditionally, so a condition here could only hold back a run its
-caller had asked for.
+nightly calls this file only after its exact-main guard passes, so a condition here could only
+hold back a run its caller had asked for.
 
 ## Binaries budget
 
