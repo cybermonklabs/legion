@@ -20,6 +20,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// blockReadBacksCounted is the count a test installs over every read-back of a document-level
+// block this package makes (blockReadBacks.of, pmdoc.ReadBackBlock), as documentRenders is the
+// record over its renders: the block an edit lands in can hold the whole document's text, so an
+// edit costs what its read-backs cost. Outside a test it is nil, and a read-back loads it and does
+// nothing else. One test at a time holds it, and clears it in a cleanup.
+var blockReadBacksCounted atomic.Pointer[atomic.Int64]
+
+// countBlockReadBack counts one read-back of a document-level block on the count a test installed.
+func countBlockReadBack() {
+	if count := blockReadBacksCounted.Load(); count != nil {
+		count.Add(1)
+	}
+}
+
 // InjectSchemaInvalidForTest writes the malformed element a crafted client can persist. It is
 // mounted only through Dispatch's test-hook route.
 func (s *Service) InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error {

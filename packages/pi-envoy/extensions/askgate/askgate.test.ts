@@ -6266,93 +6266,127 @@ describe("data routing", () => {
     expect(g.calls).toHaveLength(0);
     expect(g.entries).toMatchObject([{ outcome: "skipped", reason: "primary on no model" }]);
   });
-  // The gate's rule is the account, not the provider id: on a machine whose direct Anthropic
-  // login and whose gateway bill one account, a session on either must be reviewed by the gate
-  // model on the other, and nothing may change where no one declares such a pair.
-  const GATEWAY = { provider: "model-gateway", id: "claude-fable-5-1" };
-  const DIRECT = { provider: "anthropic", id: "claude-opus-5" };
+  // The gate's rule is the account, not the provider id: on a machine whose gateway serves Claude
+  // under the built-in `anthropic` and GPT under the built-in `openai`, on one key, a session on
+  // either must be reviewed by the gate model on the other, and nothing may change where no one
+  // declares such a pair.
+  const GATE = { provider: "anthropic", id: "claude-fable-5-1" };
+  const SIBLING = { provider: "openai", id: "gpt-6.1-sol" };
+  const ONE_KEY = ["anthropic", "openai"];
+  /** A model on another account: the Codex subscription. */
+  const CODEX = { provider: "openai-codex", id: "gpt-5.5" };
+  /** The gate model's calls: `provider` fails each one and every other provider answers allow. */
+  function refusedOn(provider: string, asked: string[]) {
+    return async (req: CompleteRequest): Promise<Completion> => {
+      const model = req.model as GateModel;
+      asked.push(`${model.provider}/${model.id}`);
+      return model.provider === provider
+        ? { text: "", error: "503 from the provider" }
+        : { text: '{"decision":"allow"}' };
+    };
+  }
   test("a session on a provider the machine declares to share the gate model's account is reviewed", async () => {
     enterRow();
     const g = bind({
-      roles: { askgate: GATEWAY },
-      primary: DIRECT,
-      sharedAccounts: ["anthropic", "model-gateway"],
+      roles: { askgate: GATE },
+      primary: SIBLING,
+      sharedAccounts: ONE_KEY,
     });
     const result = await g.device("t1", "dispatch_comment", COMMENT);
     expect(result?.block).toBeUndefined();
-    expect(g.calls.map((call) => call.model)).toEqual([GATEWAY]);
+    expect(g.calls.map((call) => call.model)).toEqual([GATE]);
     expect(g.entries).toMatchObject([
-      { decision: "allow", outcome: "verdict", model: "model-gateway/claude-fable-5-1" },
+      { decision: "allow", outcome: "verdict", model: "anthropic/claude-fable-5-1" },
     ]);
   });
   test("a declaration that names only one of the two providers decides nothing", async () => {
     enterRow();
     const g = bind({
-      roles: { askgate: GATEWAY },
-      primary: DIRECT,
-      sharedAccounts: ["model-gateway"],
+      roles: { askgate: GATE },
+      primary: SIBLING,
+      sharedAccounts: ["anthropic"],
     });
     await g.device("t1", "dispatch_comment", COMMENT);
     expect(g.calls).toHaveLength(0);
-    expect(g.entries).toMatchObject([{ outcome: "skipped", reason: "primary on anthropic" }]);
+    expect(g.entries).toMatchObject([{ outcome: "skipped", reason: "primary on openai" }]);
   });
   test("with the declaration absent, a session on the gate model's own provider is reviewed as before", async () => {
     enterRow();
-    const g = bind({ roles: { askgate: GATEWAY }, primary: GATEWAY });
+    const g = bind({ roles: { askgate: GATE }, primary: GATE });
     await g.device("t1", "dispatch_comment", COMMENT);
-    expect(g.calls.map((call) => call.model)).toEqual([GATEWAY]);
+    expect(g.calls.map((call) => call.model)).toEqual([GATE]);
   });
   test("a fallback is asked on the declared account and never off it", async () => {
     enterRow();
     const asked: string[] = [];
     const g = bind({
-      roles: { askgate: GATEWAY },
-      primary: DIRECT,
-      sharedAccounts: ["anthropic", "model-gateway"],
+      roles: { askgate: GATE },
+      primary: SIBLING,
+      sharedAccounts: ONE_KEY,
       // The foreign model sits BETWEEN the two of the account, so a chain that stopped at the
       // first answer could not hide a filter that let it through.
-      fallbacks: [{ provider: "openai", id: "gpt-5.5" }, DIRECT],
-      complete: async (req) => {
-        const model = req.model as GateModel;
-        asked.push(`${model.provider}/${model.id}`);
-        return model.provider === "model-gateway"
-          ? { text: "", error: "503 from the provider" }
-          : { text: '{"decision":"allow"}' };
-      },
+      fallbacks: [CODEX, SIBLING],
+      complete: refusedOn("anthropic", asked),
     });
     await g.device("t1", "dispatch_comment", COMMENT);
-    expect(asked).toEqual(["model-gateway/claude-fable-5-1", "anthropic/claude-opus-5"]);
+    expect(asked).toEqual(["anthropic/claude-fable-5-1", "openai/gpt-6.1-sol"]);
   });
   // The regression a declaration must never cause: a profile that bills another account keeps
-  // its own gate model and is never reviewed by, or failed over to, the declared account's.
-  test("a profile on its own account is reviewed by its own gate model while another account's pair is declared", async () => {
+  // its own gate model and is never reviewed by, or failed over to, the declared account's. Both
+  // profiles here name the built-in `anthropic`, each with its own key, so no provider id tells
+  // their accounts apart: the profile does. The gate reads the declaration from omp's operator
+  // layers alone (askgate.ts), and a launcher gives each profile its own local overlay, so each
+  // bind below stands for one profile's process, with what that profile's overlay declares: the
+  // default profile its pair, and the `pbc` profile nothing.
+  test("a profile on its own account is reviewed by its own gate model while another profile's pair is declared", async () => {
     enterRow();
-    const PBC = { provider: "pbc-gateway", id: "claude-fable-5-1" };
+    const personalAsked: string[] = [];
+    const personal = bind({
+      roles: { askgate: GATE },
+      primary: { provider: "anthropic", id: "claude-opus-5-5" },
+      sharedAccounts: ONE_KEY,
+      fallbacks: [SIBLING],
+      complete: refusedOn("anthropic", personalAsked),
+    });
+    await personal.device("t1", "dispatch_comment", COMMENT);
+    // The default profile's gate fails over onto its declared account: the chain is live.
+    expect(personalAsked).toEqual(["anthropic/claude-fable-5-1", "openai/gpt-6.1-sol"]);
+    const pbcAsked: string[] = [];
+    const pbc = bind({
+      roles: { askgate: { provider: "anthropic", id: "pbc/claude-fable-5-1" } },
+      primary: { provider: "anthropic", id: "pbc/claude-opus-5-5" },
+      fallbacks: [SIBLING],
+      complete: refusedOn("anthropic", pbcAsked),
+    });
+    await pbc.device("t2", "dispatch_comment", COMMENT);
+    expect(pbcAsked).toEqual(["anthropic/pbc/claude-fable-5-1"]);
+  });
+  // The same regression inside one profile: a session whose account is off the declared pair
+  // keeps its own gate model. Neither the pair's models in its chain are asked, nor its own
+  // model id on the pair's account (the gateway serves `gpt-5.5` under `openai` too).
+  test("a gate model off the declared pair never fails over onto the pair", async () => {
+    enterRow();
     const asked: string[] = [];
     const g = bind({
-      roles: { askgate: PBC },
-      primary: { provider: "pbc-gateway", id: "claude-opus-5-5" },
-      sharedAccounts: ["anthropic", "model-gateway"],
-      fallbacks: [GATEWAY, DIRECT],
-      complete: async (req) => {
-        const model = req.model as GateModel;
-        asked.push(`${model.provider}/${model.id}`);
-        return { text: "", error: "503 from the provider" };
-      },
+      roles: { askgate: CODEX },
+      primary: CODEX,
+      sharedAccounts: ONE_KEY,
+      fallbacks: [GATE, { provider: "openai", id: "gpt-5.5" }],
+      complete: refusedOn("openai-codex", asked),
     });
     await g.device("t1", "dispatch_comment", COMMENT);
-    expect(asked).toEqual(["pbc-gateway/claude-fable-5-1"]);
+    expect(asked).toEqual(["openai-codex/gpt-5.5"]);
   });
   test("a session on another account is skipped while a declaration that does not name it stands", async () => {
     enterRow();
     const g = bind({
-      roles: { askgate: GATEWAY },
-      primary: { provider: "pbc-gateway", id: "claude-opus-5-5" },
-      sharedAccounts: ["anthropic", "model-gateway"],
+      roles: { askgate: GATE },
+      primary: CODEX,
+      sharedAccounts: ONE_KEY,
     });
     await g.device("t1", "dispatch_comment", COMMENT);
     expect(g.calls).toHaveLength(0);
-    expect(g.entries).toMatchObject([{ outcome: "skipped", reason: "primary on pbc-gateway" }]);
+    expect(g.entries).toMatchObject([{ outcome: "skipped", reason: "primary on openai-codex" }]);
   });
 });
 
@@ -6744,14 +6778,14 @@ describe("askgate.ts, the entry", () => {
   }
   // The one setting the entry declares on omp's registry. A machine writes it in its own config
   // layer, so the entry must read today's value at the call rather than the one it bound with.
-  const DEVBOX_GATE = { provider: "model-gateway", id: "claude-fable-5-1" };
-  const DEVBOX_PRIMARY = { provider: "anthropic", id: "claude-opus-5" };
+  const DEVBOX_GATE = { provider: "anthropic", id: "claude-fable-5-1" };
+  const DEVBOX_PRIMARY = { provider: "openai", id: "gpt-6.1-sol" };
   test("a session reviewed only because omp's config declares the two providers one account", async () => {
     enterRow();
     const unset = await gateOnce({}, { roles: { askgate: DEVBOX_GATE }, primary: DEVBOX_PRIMARY });
-    expect(unset.entries).toMatchObject([{ outcome: "skipped", reason: "primary on anthropic" }]);
+    expect(unset.entries).toMatchObject([{ outcome: "skipped", reason: "primary on openai" }]);
     stillOn(rowCheck(), "the shared-account setting");
-    sharedAccountSetting = ["anthropic", "model-gateway"];
+    sharedAccountSetting = ["anthropic", "openai"];
     const declared = await gateOnce(
       {},
       { roles: { askgate: DEVBOX_GATE }, primary: DEVBOX_PRIMARY }
@@ -6761,10 +6795,10 @@ describe("askgate.ts, the entry", () => {
   test("one bound gate reads the declaration again at each call, not the value it bound with", async () => {
     enterRow();
     const bound = await gateOnce({}, { roles: { askgate: DEVBOX_GATE }, primary: DEVBOX_PRIMARY });
-    expect(bound.entries).toMatchObject([{ outcome: "skipped", reason: "primary on anthropic" }]);
+    expect(bound.entries).toMatchObject([{ outcome: "skipped", reason: "primary on openai" }]);
     // No new binding: the same handler, after the machine's config changed under it.
     stillOn(rowCheck(), "the shared-account setting");
-    sharedAccountSetting = ["anthropic", "model-gateway"];
+    sharedAccountSetting = ["anthropic", "openai"];
     await bound.again("t2");
     expect(bound.entries[1]).toMatchObject({ decision: "allow", outcome: "verdict" });
   });
@@ -6776,20 +6810,20 @@ describe("askgate.ts, the entry", () => {
     const authority = mergedSettings.grantAuthority;
     try {
       Reflect.deleteProperty(mergedSettings, "grantAuthority");
-      sharedAccountSetting = ["anthropic", "model-gateway"];
+      sharedAccountSetting = ["anthropic", "openai"];
       const none = await gateOnce({}, { roles: { askgate: DEVBOX_GATE }, primary: DEVBOX_PRIMARY });
-      expect(none.entries).toMatchObject([{ outcome: "skipped", reason: "primary on anthropic" }]);
+      expect(none.entries).toMatchObject([{ outcome: "skipped", reason: "primary on openai" }]);
     } finally {
       if (ownRow()) mergedSettings.grantAuthority = authority;
     }
   });
   test("a value that is not a list of provider ids declares nothing, a list with a non-string in it too", async () => {
     enterRow();
-    sharedAccountSetting = "anthropic,model-gateway";
+    sharedAccountSetting = "anthropic,openai";
     const text = await gateOnce({}, { roles: { askgate: DEVBOX_GATE }, primary: DEVBOX_PRIMARY });
     expect(text.entries).toMatchObject([{ outcome: "skipped" }]);
     stillOn(rowCheck(), "the shared-account setting");
-    sharedAccountSetting = ["anthropic", "model-gateway", 42];
+    sharedAccountSetting = ["anthropic", "openai", 42];
     const mixed = await gateOnce({}, { roles: { askgate: DEVBOX_GATE }, primary: DEVBOX_PRIMARY });
     expect(mixed.entries).toMatchObject([{ outcome: "skipped" }]);
   });
@@ -6797,16 +6831,16 @@ describe("askgate.ts, the entry", () => {
   // there must not be able to send that agent's transcript to another account's model.
   test("a declaration in a repository's settings, which the agent can write, decides nothing", async () => {
     enterRow();
-    projectSharedAccountSetting = ["anthropic", "model-gateway"];
+    projectSharedAccountSetting = ["anthropic", "openai"];
     const project = await gateOnce(
       {},
       { roles: { askgate: DEVBOX_GATE }, primary: DEVBOX_PRIMARY }
     );
-    expect(project.entries).toMatchObject([{ outcome: "skipped", reason: "primary on anthropic" }]);
+    expect(project.entries).toMatchObject([{ outcome: "skipped", reason: "primary on openai" }]);
   });
   test("a second bind in one process reuses the registered setting instead of failing on it", async () => {
     enterRow();
-    sharedAccountSetting = ["anthropic", "model-gateway"];
+    sharedAccountSetting = ["anthropic", "openai"];
     await gateOnce({}, { roles: { askgate: DEVBOX_GATE }, primary: DEVBOX_PRIMARY });
     const again = await gateOnce({}, { roles: { askgate: DEVBOX_GATE }, primary: DEVBOX_PRIMARY });
     expect(again.entries).toMatchObject([{ decision: "allow", outcome: "verdict" }]);
