@@ -8,6 +8,7 @@ import type {
   BlockTypeSchema,
 } from "@legion/contracts";
 import { PARENT_ATTRIBUTE } from "@legion/contracts";
+import { MINUTES_ATTRIBUTE_MAX } from "@legion/contracts/dispatch-api-limits";
 import {
   type DOMOutputSpec,
   DOMParser,
@@ -23,11 +24,6 @@ import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
 import { lineFeedText, lineNumber } from "./line-feeds.js";
-import {
-  minutesAttributeText,
-  parseMinutesAttribute,
-  validateMinutesAttribute,
-} from "./minutes-attribute.js";
 import { paragraphLineReader } from "./paragraph-lines.js";
 import { markdownSource } from "./typed-block-drawing.js";
 
@@ -189,7 +185,7 @@ export function validateBlockSchema(schema: BlockSchema): void {
         );
       }
       if (attribute.kind === "minutes" && attribute.default !== undefined) {
-        validateMinutesAttribute(type.name, name, attribute.default);
+        minutesValue(type.name, name, attribute.default);
       }
       if (attribute.targets !== undefined && attribute.kind !== "block[]") {
         throw new Error(
@@ -240,6 +236,25 @@ export function typedBlockContent(type: BlockTypeSchema, admitted: readonly stri
   return [type.content, ...admitted.map((name) => `${name}*`)].join(" ");
 }
 
+/**
+ * `value` as a `minutes` attribute holds it: a whole number of minutes from 1 to
+ * `MINUTES_ATTRIBUTE_MAX`, as pmdoc's validateAttributeValue holds it; any other value is refused
+ * in the words pmdoc refuses it with.
+ */
+export function minutesValue(typeName: string, name: string, value: unknown): number {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < 1 ||
+    value > MINUTES_ATTRIBUTE_MAX
+  ) {
+    throw new Error(
+      `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a whole number of minutes from 1 to ${MINUTES_ATTRIBUTE_MAX}`
+    );
+  }
+  return value;
+}
+
 function parseAttribute(
   typeName: string,
   name: string,
@@ -266,7 +281,9 @@ function parseAttribute(
         );
       return value === "true";
     case "minutes":
-      return parseMinutesAttribute(typeName, name, value);
+      // A base-10 integer, digits alone, as pmdoc reads it with strconv.ParseUint: no sign, unit,
+      // fraction or space.
+      return minutesValue(typeName, name, /^[0-9]+$/.test(value) ? Number(value) : Number.NaN);
     case "enum":
       if (!attribute.choices?.includes(value)) {
         throw new Error(
@@ -378,7 +395,7 @@ function attributeText(
   attribute: BlockAttributeSchema,
   value: unknown
 ): string {
-  if (attribute.kind === "minutes") return minutesAttributeText(typeName, name, value);
+  if (attribute.kind === "minutes") return String(minutesValue(typeName, name, value));
   if (attribute.kind === "string[]") return JSON.stringify(value);
   if (attribute.kind === "block[]") return (value as readonly string[]).join(" ");
   return String(value);

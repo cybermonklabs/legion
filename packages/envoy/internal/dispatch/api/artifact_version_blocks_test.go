@@ -651,22 +651,85 @@ func requireCommittedFixture(t *testing.T, dir, name string, answer []byte, same
 	}
 }
 
-// A version read lists each metadata attribute in the route's canonical text
-// form; the document engine stores duration as whole minutes.
+// Each read that lists a typed block's attributes gives a task's size as the JSON number of whole
+// minutes the plan document spells (size="90"), and every other attribute as a JSON string: GET
+// /api/v1/artifacts/{id}/blocks, GET /api/v1/artifacts/{id}/versions/{n}?blocks=true, and /api/v2's
+// version and document reads with include=blocks. This build, at block schema version 16, reads
+// size from version 16 and creates it only from 18 (pmdoc/schema/blocks.json), so the upload is
+// first refused, 400 INVALID_MARKDOWN, saying this build reads the attribute but cannot write it
+// yet. The same server then takes the upload once the process creates what its manifest stages
+// (pmdoc.CreateStagedForTest), as the build that creates size would, and still refuses a size that
+// is no whole number of minutes from 1 to 10000, the unit form among them.
 func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the hook that lets the second upload create size is process-wide.
+	const lists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;]\""
+	planText := func(size string) string {
+		return ":::plan_task{#task size=\"" + size + "\"" + lists + "}\nBody.\n:::\n"
+	}
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
-	const markdown = ":::plan_task{#task size=\"1h30m\" skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;]\"}\nBody.\n:::\n"
-	plan := createIssueDocument(t, handler, issue.Key, "plan.md", markdown)
-	version := readVersionBlocks(t, handler, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true")
-	block := onlyBlock(t, version, "plan_task")
-	attributes := blockAttributes(block)
-	for name, want := range map[string]any{
-		"size": "90m", "skills": `["developing-ci"]`, "docs": `["README.md"]`,
+	refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": planText("90")})
+	expectRefusal(t, "the upload of a plan whose task carries a size, at this build", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "size" of typed block "plan_task" but cannot write it yet`)
+
+	testcleanup.Add(t, pmdoc.CreateStagedForTest())
+	for _, size := range []string{"90m", "1h30m", "30s", "1.5", "-1", "+5", "0", "10001"} {
+		refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": planText(size)})
+		expectRefusal(t, "the upload of a task of size "+size, refused, http.StatusBadRequest, "INVALID_MARKDOWN", "must be a whole number of minutes from 1 to 10000")
+	}
+	plan := createIssueDocument(t, handler, issue.Key, "plan.md", planText("90"))
+	want := map[string]string{"size": `90`, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
+	for _, target := range []string{
+		"/api/v1/artifacts/" + plan.ID + "/blocks",
+		"/api/v1/artifacts/" + plan.ID + "/versions/1?blocks=true",
+		"/api/v2/artifacts/" + plan.ID + "/versions/1?include=blocks",
+		"/api/v2/artifacts/" + plan.ID + "?include=blocks",
 	} {
-		if !reflect.DeepEqual(attributes[name], want) {
-			t.Errorf("version 1 task %s = %#v, want %#v", name, attributes[name], want)
+		if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
+			t.Errorf("GET %s lists the task's attributes %v, want %v", target, got, want)
 		}
 	}
+}
+
+// servedTaskAttributes is each attribute of the one plan_task block the answer to GET target
+// lists, by its name, as the raw JSON of its value. The answer is a list of blocks, or an object
+// whose blocks member is one.
+func servedTaskAttributes(t *testing.T, handler http.Handler, target string) map[string]string {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+	}
+	type servedBlock struct {
+		Type       string `json:"type"`
+		Attributes []struct {
+			Name  string          `json:"name"`
+			Value json.RawMessage `json:"value"`
+		} `json:"attributes"`
+	}
+	body := response.Body.Bytes()
+	var blocks []servedBlock
+	if err := json.Unmarshal(body, &blocks); err != nil {
+		var wrapped struct {
+			Blocks *[]servedBlock `json:"blocks"`
+		}
+		if err := json.Unmarshal(body, &wrapped); err != nil || wrapped.Blocks == nil {
+			t.Fatalf("GET %s answers %s, which lists no blocks: %v", target, body, err)
+		}
+		blocks = *wrapped.Blocks
+	}
+	attributes := map[string]string{}
+	tasks := 0
+	for _, block := range blocks {
+		if block.Type != "plan_task" {
+			continue
+		}
+		tasks++
+		for _, attribute := range block.Attributes {
+			attributes[attribute.Name] = string(attribute.Value)
+		}
+	}
+	if tasks != 1 {
+		t.Fatalf("GET %s lists %d plan_task blocks, want one: %s", target, tasks, body)
+	}
+	return attributes
 }

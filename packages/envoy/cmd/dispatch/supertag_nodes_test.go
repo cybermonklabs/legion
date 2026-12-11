@@ -287,6 +287,49 @@ func TestThePlanTaskBumpInstallsFromTheStore(t *testing.T) {
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }
 
+const (
+	planTaskSizeCreatableMigration = 20261212000635
+	// The newest migration before this one.
+	releaseBeforePlanTaskSizeCreatable = 20261211035406
+)
+
+// TestThePlanTaskSizeCreatableMoveInstallsFromTheStore migrates the release before, whose store
+// creates plan_task's size from 16 as 20261210181500 wrote it, then applies the migration that
+// moves its creatable_since to 18, and compares the block schema with blocks.json, which reads
+// size from 16 and creates it from 18. The store of the release before is the control: it builds a
+// schema that creates size from 16, and without the migration schemaDrift reports plan_task/size.
+func TestThePlanTaskSizeCreatableMoveInstallsFromTheStore(t *testing.T) {
+	t.Parallel()
+	database := openAtTheBackfill(t)
+	ctx := context.Background()
+	pool := database.Pool
+
+	writeRowsBeforeTheStore(t, ctx, pool)
+	runTheBackfill(t, ctx, database)
+	backfilled := backfilledRows(t, ctx, pool)
+	if err := database.MigrateThrough(ctx, releaseBeforePlanTaskSizeCreatable); err != nil {
+		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanTaskSizeCreatable, err)
+	}
+	before, err := schemanodes.Read(ctx, pool)
+	if err != nil {
+		t.Fatalf("build the schema of the release before from its nodes: %v", err)
+	}
+	var size pmdoc.BlockAttributeSchema
+	for _, typ := range before.Types {
+		if typ.Name == "plan_task" {
+			size, _ = typ.Attributes.Lookup("size")
+		}
+	}
+	if size.Since != 16 || size.CreatableSince != 16 {
+		t.Fatalf("the store of the release before holds plan_task's size at since %d and creatable_since %d, want both 16", size.Since, size.CreatableSince)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply %d and the migrations after it over the release before: %v", planTaskSizeCreatableMigration, err)
+	}
+
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
+}
+
 // backfillComments is how many comments writeRowsBeforeTheStore writes, each a node and its tuples
 // once the backfill states them.
 const backfillComments = 20

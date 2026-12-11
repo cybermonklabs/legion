@@ -156,7 +156,9 @@ export async function ownerWalkIssues(
   );
 }
 
-/** One text read supplies both the Markdown and its canonical block ranges and decoded attributes. */
+/** One text read supplies both the Markdown and its canonical block ranges and decoded attributes.
+ *  A `minutes` attribute's value, a task's size, comes as the JSON number of whole minutes and is
+ *  held as its decimal text. */
 const TextWithBlocks = z.looseObject({
   markdown: z.string(),
   blocks: z.array(
@@ -165,7 +167,20 @@ const TextWithBlocks = z.looseObject({
       type: z.string(),
       from: z.number().int(),
       to: z.number().int(),
-      attributes: z.array(z.looseObject({ name: z.string(), value: z.string() })).optional(),
+      attributes: z
+        .array(
+          z.looseObject({
+            name: z.string(),
+            value: z.union([
+              z.string(),
+              z
+                .number()
+                .int()
+                .transform((minutes) => String(minutes)),
+            ]),
+          })
+        )
+        .optional(),
     })
   ),
 });

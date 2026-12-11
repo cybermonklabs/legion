@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -318,7 +319,7 @@ func validateAttributeValue(typeName, name string, attr BlockAttributeSchema, va
 		}
 	case BlockAttributeMinutes:
 		if _, ok := minutesAttributeValue(value); !ok {
-			return fmt.Errorf("attribute %q must be a non-negative safe whole number of minutes", name)
+			return fmt.Errorf("attribute %q %s", name, minutesAttributeRule)
 		}
 	case BlockAttributeEnum:
 		text, ok := value.(string)
@@ -434,49 +435,24 @@ func validateBlockPointerValues(values []string) error {
 	return nil
 }
 
-// Minutes use the integer domain JavaScript can hold exactly, including zero. coreNumber also
-// reads the numeric representations JSON and Yjs give back; neither changes the minute count.
-const maxWholeMinutes = 9_007_199_254_740_991
+// A `minutes` attribute holds a whole number of minutes from 1 to contracts.MinutesAttributeMax,
+// the one bound the editor's block-schema.ts holds too. The read of a written value
+// (parseTypedAttributeValue), the check of a held one (validateAttributeValue) and the writer
+// (encodeTypedAttribute) each refuse a value outside it.
+//
+// minutesAttributeRule is what a refusal of a `minutes` value says the value must be, in the words
+// the editor's block-schema.ts refuses one with.
+var minutesAttributeRule = fmt.Sprintf("must be a whole number of minutes from 1 to %d", contracts.MinutesAttributeMax)
 
+// minutesAttributeValue is value as a `minutes` attribute holds it: a whole number of minutes from
+// 1 to contracts.MinutesAttributeMax. coreNumber also reads the numeric representations JSON and
+// Yjs give back; none of them changes the count.
 func minutesAttributeValue(value any) (float64, bool) {
 	n, ok := coreNumber(value)
-	if !ok || !(n >= 0 && n <= maxWholeMinutes && math.Trunc(n) == n) {
+	if !ok || !(n >= 1 && n <= contracts.MinutesAttributeMax && math.Trunc(n) == n) {
 		return 0, false
 	}
-	if n == 0 {
-		return 0, true // Normalize negative zero as JavaScript's written form does.
-	}
 	return n, true
-}
-
-var minutesAttributePattern = regexp.MustCompile(`^(?:([0-9]+)h)?(?:([0-9]+)m)?$`)
-
-// parseMinutesAttributeValue is the one reader of written minutes: hours, minutes, or both,
-// without signs, spaces, fractions or days. The editor's minutes-attribute.ts uses the same grammar.
-func parseMinutesAttributeValue(name, raw string) (float64, error) {
-	if raw == "" || !minutesAttributePattern.MatchString(raw) {
-		return 0, fmt.Errorf("attribute %q must use whole hours and minutes (45m, 2h or 1h30m)", name)
-	}
-	hours, minutes, hasHours := strings.Cut(raw, "h")
-	if !hasHours {
-		minutes, hours = hours, ""
-	}
-	var total uint64
-	for index, digits := range [2]string{hours, strings.TrimSuffix(minutes, "m")} {
-		if digits == "" {
-			continue
-		}
-		scale := uint64(1)
-		if index == 0 {
-			scale = 60
-		}
-		part, err := strconv.ParseUint(digits, 10, 53)
-		if err != nil || part > (maxWholeMinutes-total)/scale {
-			return 0, fmt.Errorf("attribute %q exceeds the safe whole-minute range", name)
-		}
-		total += part * scale
-	}
-	return float64(total), nil
 }
 
 func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, raw any) (any, error) {
@@ -497,7 +473,13 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 		}
 		return value, nil
 	case BlockAttributeMinutes:
-		return parseMinutesAttributeValue(name, text)
+		// A base-10 integer with no sign: strconv.ParseUint refuses a sign, a fraction, a unit and a
+		// space, and the bound refuses zero and more than contracts.MinutesAttributeMax.
+		minutes, err := strconv.ParseUint(text, 10, 64)
+		if err != nil || minutes < 1 || minutes > contracts.MinutesAttributeMax {
+			return nil, fmt.Errorf("attribute %q %s", name, minutesAttributeRule)
+		}
+		return float64(minutes), nil
 	case BlockAttributeStringList:
 		var value []string
 		if err := json.Unmarshal([]byte(text), &value); err != nil {
@@ -739,12 +721,10 @@ func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchem
 	case BlockAttributeMinutes:
 		minutes, ok := minutesAttributeValue(value)
 		if !ok {
-			return "", fmt.Errorf("%w: typed block %q attribute %q must be a non-negative safe whole number of minutes", ErrSchema, blockType, name)
+			return "", fmt.Errorf("%w: typed block %q attribute %q %s", ErrSchema, blockType, name, minutesAttributeRule)
 		}
-		var buffer [17]byte // 16 safe-integer digits and the minute suffix.
-		encoded := strconv.AppendUint(buffer[:0], uint64(minutes), 10)
-		encoded = append(encoded, 'm')
-		return string(encoded), nil
+		// The plain decimal integer, with no unit, as the parse reads it back.
+		return strconv.FormatUint(uint64(minutes), 10), nil
 	case BlockAttributeStringList:
 		items, ok := stringSlice(value)
 		if !ok {

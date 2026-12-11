@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -1094,14 +1095,13 @@ func TestAnEnumAttributeWhoseChoicesANewerStoreAllAddsIsNotInstalled(t *testing.
 	}
 }
 
-// Metadata is created by this release, not a later writer. A build of the
-// preceding manifest cannot read or write any of the three attributes.
+// Skills and docs are created by this release, not a later writer. A build of the preceding
+// manifest cannot read or write either.
 func TestPlanTaskSkillsAndDocsAreLists(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at version 15.
 	for _, row := range []struct {
 		name, value string
 	}{
-		{"size", "45m"},
 		{"skills", "[&#x22;developing-ci&#x22;]"},
 		{"docs", "[&#x22;README.md&#x22;,&#x22;docs/testing.md&#x22;]"},
 	} {
@@ -1129,13 +1129,105 @@ func TestPlanTaskSkillsAndDocsAreLists(t *testing.T) {
 	}
 }
 
+// planTaskSizeCreatableSince is the version from which a build creates plan_task's size: the
+// version that creates check's branches, which no build of this manifest reaches.
+const planTaskSizeCreatableSince = 18
+
+// plan_task's size is read from version 16, N, and created only from planTaskSizeCreatableSince:
+// the build that raises the manifest to that version writes it, and no build before it does. This
+// build, at 16, reads a task that holds a size and edits beside it, and refuses a write that adds
+// one, saying it cannot write it yet, as a build of 17 does; a build of 15 declares no size and
+// reads a document that holds one as an element it does not know (requireReadFromAndWrittenFrom);
+// a build of 18 writes it, as the number the plan document spells.
+func TestPlanTaskSizeIsReadAt16AndCreatedLater(t *testing.T) {
+	// Not parallel: it installs the process-wide manifest at several versions.
+	const markdown = ":::plan_task{#task size=\"90\"}\nBody.\n:::\n"
+	size := Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}
+	if version := SchemaVersion(); version >= planTaskSizeCreatableSince {
+		t.Fatalf("this build's manifest is at version %d, which creates size", version)
+	}
+	refusal := "this Dispatch build reads " + size.String() + " but cannot write it yet"
+	if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+		t.Errorf("this build creating size = %v, want ErrSchema saying %q", err, refusal)
+	}
+	requireReadFromAndWrittenFrom(t, size, 16, planTaskSizeCreatableSince, markdown, "More.\n")
+	restore, err := UseManifestForTest(manifestAsOf(t, planTaskSizeCreatableSince))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+	written, err := ParseForWrite(markdown, nil)
+	if err != nil {
+		t.Fatalf("a build at version %d creating size: %v", planTaskSizeCreatableSince, err)
+	}
+	if got := written.Children[0].Attrs.Block["size"]; got != float64(90) {
+		t.Errorf("a build at version %d holds size %v (%T), want the number 90", planTaskSizeCreatableSince, got, got)
+	}
+}
+
+// A plan task's size is a whole number of minutes from 1 to 10,000, written as a base-10 integer
+// (size="90") and held as the number. This build reads it, and refuses in a read every other
+// spelling, the unit form a version-16 build of the release before wrote among them. The round
+// trips through JSON, Yjs and Markdown write the size, so they run as the build at
+// planTaskSizeCreatableSince, which creates it.
 func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it installs the process-wide manifest at planTaskSizeCreatableSince.
 	const lists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;,&#x22;docs/testing.md&#x22;]\""
-	for _, row := range minutesTestCorpus(t).Valid {
-		written, minutes := row.Written, row.Minutes
+	for name, values := range map[string][]string{
+		"size":   minutesInvalid,
+		"skills": {"not-json", "[1]", "{}", "[&#x22;skill&#x22;,false]"},
+		"docs":   {"not-json", "[1]", "{}"},
+	} {
+		for _, value := range values {
+			if name == "size" {
+				// Character references carry a line ending through the directive reader.
+				value = escapeDirectiveAttribute(value)
+			}
+			markdown := ":::plan_task{#task " + name + "=\"" + value + "\"}\nBody.\n:::\n"
+			if _, err := Parse(markdown); !errors.Is(err, ErrSchema) {
+				t.Errorf("reading %s=%q = %v, want ErrSchema", name, value, err)
+			}
+		}
+	}
+	for _, row := range minutesValid {
+		tree, err := Parse(":::plan_task{#task size=\"" + row.written + "\"" + lists + "}\nBody.\n:::\n")
+		if err != nil {
+			t.Fatalf("this build reading size=%q: %v", row.written, err)
+		}
+		if got := tree.Children[0].Attrs.Block["size"]; got != row.minutes {
+			t.Errorf("this build reads size=%q as %v (%T), want the number %v", row.written, got, got, row.minutes)
+		}
+	}
+	plain, err := Parse(":::plan_task{#task}\nBody.\n:::\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size := plain.Children[0].Attrs.Block["size"]; size != nil {
+		t.Errorf("omitted size = %#v, want absent", size)
+	}
+	rendered, err := Render(plain)
+	if err != nil || strings.Contains(rendered, "size=") {
+		t.Errorf("omitted size rendered as %q: %v", rendered, err)
+	}
+	empty, err := Parse(":::plan_task{#task skills=\"[]\" docs=\"[]\"}\nBody.\n:::\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"skills", "docs"} {
+		if values, ok := empty.Children[0].Attrs.Block[name].([]string); !ok || len(values) != 0 {
+			t.Errorf("empty %s = %#v, want an empty string list", name, empty.Children[0].Attrs.Block[name])
+		}
+	}
+
+	restore, err := UseManifestForTest(manifestAsOf(t, planTaskSizeCreatableSince))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+	for _, row := range minutesValid {
+		written, minutes := row.written, row.minutes
 		t.Run(written, func(t *testing.T) {
-			tree, err := Parse(":::plan_task{#task size=\"" + written + "\"" + lists + "}\nBody.\n:::\n")
+			tree, err := ParseForWrite(":::plan_task{#task size=\""+written+"\""+lists+"}\nBody.\n:::\n", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1174,42 +1266,13 @@ func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if spelled := fmt.Sprintf(" size=\"%.0f\" ", minutes); !strings.Contains(rendered, spelled) {
+				t.Errorf("rendered %q, want it to spell the size as%s", rendered, spelled)
+			}
 			back, err = Parse(rendered)
 			if err != nil || !tree.Equal(back) || back.Children[0].ID() != "task" {
 				t.Fatalf("metadata markdown round trip lost content, attributes or the task id: %v", err)
 			}
 		})
-	}
-	plain, err := Parse(":::plan_task{#task}\nBody.\n:::\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if size := plain.Children[0].Attrs.Block["size"]; size != nil {
-		t.Errorf("omitted size = %#v, want absent", size)
-	}
-	rendered, err := Render(plain)
-	if err != nil || strings.Contains(rendered, "size=") {
-		t.Errorf("omitted size rendered as %q: %v", rendered, err)
-	}
-	for name, values := range map[string][]string{
-		"size":   minutesTestCorpus(t).Invalid,
-		"skills": {"not-json", "[1]", "{}", "[&#x22;skill&#x22;,false]"},
-		"docs":   {"not-json", "[1]", "{}"},
-	} {
-		for _, value := range values {
-			markdown := ":::plan_task{#task " + name + "=\"" + value + "\"}\nBody.\n:::\n"
-			if _, err := Parse(markdown); !errors.Is(err, ErrSchema) {
-				t.Errorf("reading %s=%q = %v, want ErrSchema", name, value, err)
-			}
-		}
-	}
-	empty, err := Parse(":::plan_task{#task skills=\"[]\" docs=\"[]\"}\nBody.\n:::\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"skills", "docs"} {
-		if values, ok := empty.Children[0].Attrs.Block[name].([]string); !ok || len(values) != 0 {
-			t.Errorf("empty %s = %#v, want an empty string list", name, empty.Children[0].Attrs.Block[name])
-		}
 	}
 }

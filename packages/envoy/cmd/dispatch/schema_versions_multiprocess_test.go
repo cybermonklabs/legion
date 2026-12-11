@@ -30,13 +30,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const taskMetadataWriter = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
+const (
+	taskMetadataWriter  = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
+	sizeCreatableWriter = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-18"}`
+)
 
 // requireTreeSchemaVersions checks the versions this tree's own declarations name: the decision
 // group (decision, reading, their attributes and choices, and ask's shaped), read from 12 and
-// created from 15, and plan_task's size, skills and docs, read and created from 16. Elements this
-// tree does not declare, such as plan_role or check's ci_repo, belong to other changes, and their
-// versions are not counted; a fourth distinct version among this tree's own declarations fails.
+// created from 15, plan_task's skills and docs, read and created from 16, and its size, read from
+// 16. Elements this tree does not declare, such as plan_role or check's ci_repo, belong to other
+// changes, and their versions are not counted, nor is size's creatable_since, 18, the version of
+// the raise that creates check's branches and size with them; a fourth distinct version among this
+// tree's own declarations fails.
 func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 	t.Helper()
 	types := map[string]pmdoc.BlockTypeSchema{}
@@ -70,17 +75,22 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 		t.Fatal("the schema does not declare ask.shaped")
 	}
 	add(shaped.Since, shaped.CreatableSince)
-	for _, name := range []string{"size", "skills", "docs"} {
+	for name, creates := range map[string]int{"size": 18, "skills": 16, "docs": 16} {
 		attr, declared := types["plan_task"].Attributes.Lookup(name)
 		if !declared {
 			t.Fatalf("the schema does not declare plan_task.%s", name)
 		}
+		if attr.Since != 16 || attr.CreatableSince != creates {
+			t.Errorf("plan_task.%s is read/created at %d/%d, want 16/%d", name, attr.Since, attr.CreatableSince, creates)
+		}
+		if name == "size" {
+			// Only the version that reads it is this tree's.
+			add(attr.Since, attr.Since)
+			continue
+		}
 		add(attr.Since, attr.CreatableSince)
 		for _, versions := range attr.ChoiceVersions {
 			add(versions.Since, versions.CreatableSince)
-		}
-		if attr.Since != 16 || attr.CreatableSince != 16 {
-			t.Errorf("plan_task.%s is read/created at %d/%d, want 16/16", name, attr.Since, attr.CreatableSince)
 		}
 	}
 	versions := make([]int, 0, len(owned))
@@ -112,8 +122,10 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, taskMetadataWriter); err != nil {
-		t.Fatal(err)
+	for _, writer := range []string{taskMetadataWriter, sizeCreatableWriter} {
+		if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, writer); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := tx.Exec(ctx, `delete from graph_nodes where made_by = $1::jsonb`, taskMetadataWriter); err != nil {
 		t.Fatal(err)
@@ -374,9 +386,11 @@ func (p *dispatchProcess) openSchemaPage(t *testing.T, artifactID string, page s
 	return peer, scope
 }
 
+// writeTaskMetadata appends a task that names skills and docs, which version 16 reads and creates
+// and version 15 does not read. It names no size, which no build of 16 creates.
 func writeTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
 	t.Helper()
-	appendMarkdown(t, page, ":::plan_task{#"+id+" size=\"45m\" skills=\"[]\" docs=\"[]\"}\nMetadata the stale process cannot read.\n:::\n")
+	appendMarkdown(t, page, ":::plan_task{#"+id+" skills=\"[]\" docs=\"[]\"}\nMetadata the stale process cannot read.\n:::\n")
 }
 
 func awaitSchemaFleet(t *testing.T, database *store.Store, version, creatable int) {
@@ -455,17 +469,21 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		t.Fatalf("before the bump new page is %s, want readonly", scope)
 	}
 	hold.hold()
-	migration, err := store.MigrationText(planTaskMetadataMigration)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The migration that writes the task's metadata, and the one after it that moves size's
+	// creatable_since to 18, commit together, so each process installs the file's schema at once.
 	tx, err := pair.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, migration); err != nil {
-		t.Fatal(err)
+	for _, version := range []int{planTaskMetadataMigration, planTaskSizeCreatableMigration} {
+		migration, err := store.MigrationText(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, migration); err != nil {
+			t.Fatalf("apply schema migration %d: %v", version, err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)

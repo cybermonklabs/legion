@@ -1,9 +1,11 @@
 kind: Added
 body: |-
   Typed blocks support the generic `minutes` attribute kind through Markdown, JSON and Yjs.
-  Values are whole non-negative minutes in JavaScript's safe integer range; written hours and
-  minutes normalize to total minutes followed by `m`. Days, bare numbers and invalid numeric
-  values are refused. No deployed block declaration, schema version or store migration changes.
+  Values are whole minutes from 1 to 10000 (`contracts.MinutesAttributeMax`), written as a
+  base-10 integer and read with the standard integer parser; a unit such as `90m` or `1h30m`,
+  a fraction, a sign, zero and more than 10000 are refused, in a read and in a write. Each API
+  read that lists a typed block's attributes gives a `minutes` value as a JSON number. No
+  deployed block declaration, schema version or store migration changes.
 time: 2026-12-09T05:50:11Z
 custom:
   Issue: pr8364

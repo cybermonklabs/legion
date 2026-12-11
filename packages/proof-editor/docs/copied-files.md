@@ -266,11 +266,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 76. `src/block-schema.ts` exports `unsupportedDirectiveReason`, the refusal of a paragraph line that `rejectUnsupportedDirectiveSyntax` throws, so that the Markdown writer's escape (`./directive-like-lines`, Legion's own) decides which lines a reader refuses through the reader's own grammar, at no directive around a line.
 
-77. The generic `minutes` attribute kind, with its parser, numeric validator and canonical writer in legion's own `src/minutes-attribute.ts`.
-    In `src/block-schema.ts`: `parseAttribute` delegates the kind to that module, the typed-value union admits numbers, `validateBlockSchema` checks numeric defaults, and `attributeText` takes the type and attribute names and delegates minutes for both Markdown and DOM output.
-    In `src/typed-block-commands.ts`: `TypedBlockAttributeValue` admits numbers and `validateValue` delegates the kind to the same numeric validator.
-    `src/tests/block-schema.test.ts` drives a fixture schema through parsing, editing, JSON, Yjs, Markdown and the DOM copy rules, including zero defaults and refused values.
-    Its written-value corpus is `packages/contracts/fixtures/minutes-attribute-values.json`, shared with Go's behavior tests.
+77. The generic `minutes` attribute kind: a whole number of minutes from 1 to `MINUTES_ATTRIBUTE_MAX`, which `src/block-schema.ts` imports from `@legion/contracts/dispatch-api-limits`, the bound pmdoc holds as `contracts.MinutesAttributeMax`.
+    In `src/block-schema.ts`: the exported `minutesValue` refuses any other value in pmdoc's words, `parseAttribute` reads the written value as a base-10 integer, ASCII digits alone, then `Number`, through it, the typed-value union admits numbers, `validateBlockSchema` checks numeric defaults through it, and `attributeText` takes the type and attribute names and writes the plain integer through it, for both Markdown and DOM output.
+    In `src/typed-block-commands.ts`: `TypedBlockAttributeValue` admits numbers and `validateValue` checks the kind through `minutesValue`.
+    `src/tests/block-schema.test.ts` drives a fixture schema through parsing, editing, JSON, Yjs, Markdown and the DOM copy rules, with numeric defaults, an explicit value over a default, and refused values, from rows Go's behaviour tests hold too (`pmdoc/typed_blocks_test.go`).
 
 78. `src/lib.ts` installs `cellLineWidthsPlugin` from `./cell-line-widths-plugin`, with a comment naming `./cell-line-widths.ts`: a hidden box at the end of each table cell holds the cell's one-line width for the host's table rules, written into the box's own DOM, so no transaction redraws the view.
 

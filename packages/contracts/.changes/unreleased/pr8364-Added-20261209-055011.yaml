@@ -1,9 +1,12 @@
 kind: Added
 body: |-
-  The generic block attribute kind `minutes` stores a non-negative safe integer minute count.
-  Its written forms include `45m`, `2h` and `1h30m`; writers normalize them to total minutes
-  followed by `m`. Numeric defaults include zero. This adds no deployed block attribute and
-  changes no block-schema version.
+  The generic block attribute kind `minutes` holds a whole number of minutes from 1 to
+  `MINUTES_ATTRIBUTE_MAX` (10000), which `dispatch-api-limits.ts` exports and the Go
+  generator emits as `contracts.MinutesAttributeMax`. Its written form is a base-10 integer
+  (`90`), and writers write the plain integer; a unit, a fraction, a sign, zero and more than
+  the bound are refused. The OpenAPI `BlockAttributeValue` declares `value` as a string or an
+  integer: a `minutes` attribute's value is the JSON number of minutes. This adds no deployed
+  block attribute and changes no block-schema version.
 time: 2026-12-09T05:50:11Z
 custom:
   Issue: pr8364

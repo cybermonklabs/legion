@@ -261,9 +261,7 @@ go_test(
         "-test.skip",
         anchored(WEB_FIXTURE),
     ],  # keep
-    data = glob(["testdata/**"]) + [
-        "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
-    ],
+    data = glob(["testdata/**"]),
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
@@ -273,6 +271,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/internal/alonetest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/model",

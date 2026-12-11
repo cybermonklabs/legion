@@ -156,7 +156,7 @@
         "size": {
           "kind": "minutes",
           "since": 16,
-          "creatable_since": 16
+          "creatable_since": 18
         },
         "skills": {
           "kind": "string[]",

@@ -126,12 +126,17 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		!slices.Equal(merges.Choices, []string{"true", "false"}) || merges.Since != 11 || merges.CreatableSince != 12 {
 		t.Fatalf("plan_task attribute merges = %+v (declared %v), want an enum of true and false, read from version 11 and created from 12", merges, declared)
 	}
-	for name, kind := range map[string]pmdoc.BlockAttributeKind{
-		"size": pmdoc.BlockAttributeMinutes, "skills": pmdoc.BlockAttributeStringList, "docs": pmdoc.BlockAttributeStringList,
+	// plan_task's skills and docs are read and created from 16; its size is read from 16 and
+	// created only from 18, the version that creates check's branches, so this build at 16 reads a
+	// task's size and refuses a write that adds one.
+	for name, want := range map[string]pmdoc.BlockAttributeSchema{
+		"size":   {Kind: pmdoc.BlockAttributeMinutes, Since: 16, CreatableSince: 18},
+		"skills": {Kind: pmdoc.BlockAttributeStringList, Since: 16, CreatableSince: 16},
+		"docs":   {Kind: pmdoc.BlockAttributeStringList, Since: 16, CreatableSince: 16},
 	} {
 		attribute, declared := served.Types[3].Attributes.Lookup(name)
-		if !declared || attribute.Kind != kind || attribute.Since != 16 || attribute.CreatableSince != 16 {
-			t.Errorf("plan_task attribute %s = %+v (declared %v), want %s read and created from 16", name, attribute, declared, kind)
+		if !declared || attribute.Kind != want.Kind || attribute.Since != want.Since || attribute.CreatableSince != want.CreatableSince {
+			t.Errorf("plan_task attribute %s = %+v (declared %v), want %s read from %d and created from %d", name, attribute, declared, want.Kind, want.Since, want.CreatableSince)
 		}
 	}
 

@@ -1,8 +1,11 @@
 kind: Added
 body: |-
-  Block schema version 16 reads and creates three optional plan task values: `size`, a duration
-  written as `45m`, `2h` or `1h30m` and stored as whole minutes; `skills`, a list of
-  skill names; and `docs`, a list of repository paths. An omitted size stays absent.
+  Block schema version 16 reads three optional plan task values: `skills`, a list of skill
+  names, and `docs`, a list of repository paths, which it creates; and `size`, the task's
+  estimate, a whole number of minutes written as a base-10 integer (`size="90"`), held as the
+  number and given by each API read of a block's attributes as a JSON number. A build of 16
+  or 17 reads `size` and creates none: `size` is created from 18, the version that creates
+  `check.branches`. An omitted size stays absent.
   During the roll from 15 to 16, every document editor is read-only on every process
   until every process runs 16; a later roll between builds of 16 adds no such freeze.
   After a rollback to 15, a page loaded at 16 stays read-only until it is reloaded, and a
@@ -11,7 +14,9 @@ body: |-
   `plan_role` and `check.ci_repo` remain readable and cannot be created until 17.
   Migration `20261210181500_graph_supertags_plan_task_size_skills_docs` adds the
   attribute nodes and tuples, raises all eight block supertags to version 16 and
-  preserves their other fields, including `ask.waits_on_person`.
+  preserves their other fields, including `ask.waits_on_person`; migration
+  `20261212000635_graph_supertags_plan_task_size_creatable_18` then moves the
+  `creatable_since` of `size` from 16 to 18 and changes nothing else.
 time: 2026-12-10T18:15:00Z
 custom:
     Issue: pr8725
