@@ -1,5 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { newDpopKey } from "@legion/cipher-client/dpop";
@@ -905,11 +912,74 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
   }
 );
 
+function a4Record(phase: string, details: Record<string, unknown> = {}): void {
+  console.log(`A4_OBSERVATION ${JSON.stringify({ phase, at: Date.now(), ...details })}`);
+}
+
+function a4IOError(error: unknown) {
+  const io = error as NodeJS.ErrnoException;
+  return { code: io.code ?? null, path: io.path ?? null, syscall: io.syscall ?? null };
+}
+
+function a4GroupMembers(group: number) {
+  const members = [];
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      const stat = readFileSync(`/proc/${entry}/stat`, "utf8");
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      const actualGroup = Number(fields[2]);
+      if (actualGroup !== group) continue;
+      members.push({
+        pid: Number(entry),
+        parent: Number(fields[1]),
+        group: actualGroup,
+        state: fields[0],
+        start: fields[19],
+        gatedScript: readFileSync(`/proc/${entry}/cmdline`, "utf8").split("\0")[2] === GATED,
+      });
+    } catch (error) {
+      const { code } = a4IOError(error);
+      if (code !== "ENOENT" && code !== "ESRCH") throw error;
+    }
+  }
+  return members.sort((a, b) => a.pid - b.pid);
+}
+
 // A4. A result grant ends with the time the broker gave it, and the proxy carries none of its
 // writes after that: the next write is refused at the CONNECT, by the broker that took it, and
 // Dispatch hears nothing of it. A stack of its own, whose grants last three seconds.
 describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy's use", () => {
   let stack: CIResultsStack | undefined;
+  let a4Original: Error | undefined;
+  let a4MovedGate: { gate: string; heldGate: string } | undefined;
+
+  function injectA4(first: string, pid: number, gate: string): void {
+    a4Record("first-exit", { pid, first });
+    if (first !== "0") {
+      throw new Error("A4 observation prerequisite: the first real result write did not exit 0");
+    }
+    const before = a4GroupMembers(pid);
+    a4Record("group-before-injection", { group: pid, members: before });
+    if (!before.some((member) => member.pid === pid && member.state !== "Z" && member.state !== "X")) {
+      throw new Error("A4 observation prerequisite: the real producer is not live in its own group");
+    }
+    if (
+      !before.some(
+        (member) =>
+          member.pid !== pid && member.state !== "Z" && member.state !== "X" && member.gatedScript
+      )
+    ) {
+      throw new Error("A4 observation prerequisite: the real gated shell descendant is not live");
+    }
+    // Move only this row's gate: the shell still polls the absent original go path.
+    const heldGate = `${gate}.negative-held`;
+    renameSync(gate, heldGate);
+    a4MovedGate = { gate, heldGate };
+    a4Original = new Error("A4_NEGATIVE_ORIGINAL_BODY_ERROR_after_first_exit");
+    a4Record("injected", { pid, group: pid, first, gate, go: join(gate, "go"), heldGate });
+    throw a4Original;
+  }
 
   beforeAll(async () => {
     writeProbeSpec(specFiles);
@@ -917,9 +987,10 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
   }, 600_000);
   afterAll(async () => {
     await stack?.stop();
+    if (stack !== undefined) a4Record("stack-stopped");
   }, 60_000);
 
-  test("A4: an ended grant ends the proxy's use", async () => {
+  async function a4Body(): Promise<void> {
     useRowGuard(180_000);
     if (stack === undefined) throw new Error("the CI results stack did not start");
     const live = stack;
@@ -960,6 +1031,7 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
       const first = await until("gated child to write first.exit", () =>
         existsSync(firstExit) ? readFileSync(firstExit, "utf8").trim() : ""
       );
+      injectA4(first, child.pid, gate);
       const storedFirst = (await live.results(at)).length;
       // The grant's three seconds run from the exchange, before the first write: four seconds after
       // that write ended, the grant has ended on the brokers' clock. Real time is the thing under
@@ -1025,6 +1097,11 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
       try {
         if (!existsSync(go)) writeFileSync(go, "");
       } catch (error) {
+        a4Record("release-failed", {
+          ...a4IOError(error),
+          gateAbsent: !existsSync(gate),
+          goAbsent: !existsSync(go),
+        });
         cleanupErrors.push(error);
       }
       // End only this command's group, including descendants holding its output open, and close
@@ -1034,7 +1111,27 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
       } catch (error) {
         cleanupErrors.push(error);
       }
-      const [, ...drained] = await stepEnded;
+      const outcomes = await stepEnded;
+      const [, ...drained] = outcomes;
+      a4Record("drained", {
+        pid: child.pid,
+        statuses: {
+          command: outcomes[0].status,
+          stdout: outcomes[1].status,
+          stderr: outcomes[2].status,
+          exited: outcomes[3].status,
+        },
+        commandCode: outcomes[0].status === "fulfilled" ? outcomes[0].value.code : null,
+        exitedValue: outcomes[3].status === "fulfilled" ? outcomes[3].value : null,
+        code: child.exitCode,
+        signal: child.signalCode,
+      });
+      try {
+        a4Record("remaining-group", { group: child.pid, members: a4GroupMembers(child.pid) });
+      } catch (error) {
+        cleanupErrors.push(error);
+        a4Record("remaining-group-scan-failed", a4IOError(error));
+      }
       for (const result of drained) {
         if (result.status === "rejected") cleanupErrors.push(result.reason);
       }
@@ -1048,5 +1145,42 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
       }
     }
     if (cleanupError !== undefined) throw cleanupError;
+  }
+
+  test("A4: an ended grant ends the proxy's use", async () => {
+    const startedAt = Date.now();
+    let failure: { error: unknown } | undefined;
+    try {
+      await a4Body();
+    } catch (error) {
+      failure = { error };
+    }
+    // Restore the gate only after the body, its cleanup and any cleanupError throw have settled.
+    if (a4MovedGate !== undefined) {
+      const { gate, heldGate } = a4MovedGate;
+      try {
+        renameSync(heldGate, gate);
+        a4Record("gate-restored", {
+          gate,
+          heldGate,
+          restored: existsSync(gate) && !existsSync(heldGate),
+        });
+      } catch (error) {
+        a4Record("gate-restore-failed", { gate, heldGate, ...a4IOError(error) });
+        if (failure === undefined) {
+          failure = { error };
+        } else {
+          console.error("A4 gate restoration also failed while the row's error propagates:", error);
+        }
+      }
+    }
+    if (failure !== undefined) {
+      a4Record("row-error", {
+        sameOriginal: a4Original !== undefined && failure.error === a4Original,
+        originalMessage: a4Original?.message ?? null,
+        elapsedMs: Date.now() - startedAt,
+      });
+      throw failure.error;
+    }
   }, 180_000);
 });
