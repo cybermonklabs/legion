@@ -16,7 +16,6 @@ go_test(
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/logging",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mcpbridge",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
