@@ -1,5 +1,5 @@
 kind: Fixed
-body: Role claims can require the role to be unheld or held by the requesting session, without overwriting another holder.
+body: Role claims can require the role to be unheld or held by the requesting session. Unconditional claims read the leader so a lagging replica cannot cause repeated write conflicts.
 time: 2026-12-11T12:47:47.488789982Z
 custom:
     Issue: pr8959

@@ -408,6 +408,38 @@ func TestHolderConditionalClaimReadsTheLeaderBeforeRefusing(t *testing.T) {
 	const role, previous, current = "holder-copy-behind", "ses_old_holder", "ses_current_holder"
 	rig := newConditionalClaimRig(t, previous, current)
 	claim := func(session string) *httptest.ResponseRecorder {
+		return rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q,"client_instance_id":"same-process"}`, session, role))
+	}
+	if answer := claim(previous); answer.Code != http.StatusOK {
+		t.Fatalf("previous claim: %d %s", answer.Code, answer.Body.String())
+	}
+	stale, err := rig.roleKV.Get(role)
+	if err != nil {
+		t.Fatalf("read previous claim: %v", err)
+	}
+	if answer := claim(current); answer.Code != http.StatusOK {
+		t.Fatalf("current claim: %d %s", answer.Code, answer.Body.String())
+	}
+	base := registryRoleKV(t, rig.registry)
+	setRegistryRoleKV(t, rig.registry, staleRoleKV{KeyValue: base, role: role, stale: stale})
+	t.Cleanup(func() { setRegistryRoleKV(t, rig.registry, base) })
+	direct, err := rig.registry.RoleClaim(context.Background(), role)
+	if err != nil || direct.HolderSessionID != previous {
+		t.Fatalf("UNKNOWN: direct read returned %q, %v, want stale %q", direct.HolderSessionID, err, previous)
+	}
+	for _, soft := range []bool{false, true} {
+		answer := rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q,"if_holder_session_id":%q,"client_instance_id":"same-process","soft":%t}`, current, role, current, soft))
+		if answer.Code != http.StatusOK {
+			t.Fatalf("current holder's conditional retry (soft=%t) behind stale replica: %d %s, want 200", soft, answer.Code, answer.Body.String())
+		}
+	}
+}
+
+func TestHardRoleClaimWritesWhenReplicaLags(t *testing.T) {
+	t.Parallel()
+	const role, previous, current, replacement = "hard-copy-behind", "ses_hard_old", "ses_hard_current", "ses_hard_new"
+	rig := newConditionalClaimRig(t, previous, current, replacement)
+	claim := func(session string) *httptest.ResponseRecorder {
 		return rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q}`, session, role))
 	}
 	if answer := claim(previous); answer.Code != http.StatusOK {
@@ -427,8 +459,11 @@ func TestHolderConditionalClaimReadsTheLeaderBeforeRefusing(t *testing.T) {
 	if err != nil || direct.HolderSessionID != previous {
 		t.Fatalf("UNKNOWN: direct read returned %q, %v, want stale %q", direct.HolderSessionID, err, previous)
 	}
-	answer := rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q,"if_holder_session_id":%q}`, current, role, current))
-	if answer.Code != http.StatusOK {
-		t.Fatalf("current holder's retry behind stale replica: %d %s, want 200", answer.Code, answer.Body.String())
+	if answer := claim(replacement); answer.Code != http.StatusOK {
+		t.Fatalf("hard claim behind stale replica: %d %s, want 200", answer.Code, answer.Body.String())
+	}
+	leader, err := rig.registry.RoleClaimFromLeader(context.Background(), role)
+	if err != nil || leader.HolderSessionID != replacement {
+		t.Fatalf("leader holder = %q, %v, want %q", leader.HolderSessionID, err, replacement)
 	}
 }
