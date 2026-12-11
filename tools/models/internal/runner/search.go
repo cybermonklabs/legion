@@ -413,7 +413,9 @@ func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 		}
 		return nil
 	}
-	checks := slices.DeleteFunc(slices.Clone(st.props), func(p manifest.Property) bool { return !p.ChecksStage("exhaustive") })
+	// DIAGNOSTIC (INFRA-8376, never merged): the exhaustive stage checks the witnesses alone; each hold
+	// is checked by simulation only, and its planted faults are searched exhaustively without it.
+	checks := slices.DeleteFunc(slices.Clone(st.props), func(p manifest.Property) bool { return !p.ChecksStage("exhaustive") || p.Kind == "hold" })
 	needs := func(p manifest.Property) (<-chan struct{}, func() bool) {
 		if !st.simulationDecides(p) {
 			return nil, nil
@@ -441,6 +443,13 @@ func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-
 			continue
 		}
 		ready[f.Name] = st.decided(p)
+		if f.Stage == "exhaustive" {
+			// DIAGNOSTIC (INFRA-8376, never merged): an exhaustive fault search reads no row of its
+			// property here, so it starts as soon as the pool has room for it.
+			now := make(chan struct{})
+			close(now)
+			ready[f.Name] = now
+		}
 		tasks[f.Name] = func(ctx context.Context) []faultCheck {
 			simulated, exhaustive := st.base.row("simulate", p.Name), st.base.row("exhaustive", p.Name)
 			if st.tlc != nil && p.ChecksStage("exhaustive") && st.settledInSimulation(p) {

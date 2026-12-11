@@ -154,7 +154,9 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 	}
 	var tree string
 	for _, q := range searches {
-		if !q.unavailable() && q.base.Status == verdict.Pass && limitDetail(ctx, "") == "" {
+		// DIAGNOSTIC (INFRA-8376, never merged): an exhaustive fault search runs without waiting for
+		// its unpatched property to pass, which this branch's exhaustive stage no longer checks.
+		if !q.unavailable() && (q.base.Status == verdict.Pass || q.tlc()) && limitDetail(ctx, "") == "" {
 			var err error
 			tree, err = s.faultTree(ctx, m, f, treeOptions{})
 			if err != nil {
@@ -181,7 +183,7 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 		case limitDetail(ctx, "") != "":
 			row = q.row(p.Name, "fault", f.Timeout, noResult(limitDetail(ctx, "")))
 			row.Fault = f.Name
-		case q.unavailable() || q.base.Status == verdict.Pass:
+		case q.unavailable() || q.base.Status == verdict.Pass || q.tlc():
 			row, used = measure(ctx, func(ctx context.Context) report.Row {
 				return q.one(ctx, tree, p, "fault", f, !q.tlc() && f.Stage != "simulate")
 			})

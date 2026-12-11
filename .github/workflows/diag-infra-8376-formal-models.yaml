@@ -1,0 +1,13 @@
+# DIAGNOSTIC (INFRA-8376, never merged): runs the formal-models job for ci-fold alone, at the ci
+# depth with --enforce-limit, on the runner CI uses, at each push of this one diagnostic branch.
+name: diag INFRA-8376 formal-models ci-fold
+on:
+  push:
+    branches: ["legion/INFRA-8376.diag-ungated-faults"]
+jobs:
+  formal-models:
+    uses: ./.github/workflows/ci-job-formal-models.yaml
+    with:
+      ci-ok-changes: "{}"
+      depth: ci
+      models: ci-fold
