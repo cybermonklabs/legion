@@ -15,6 +15,7 @@ go_library(
         "embedding_project_key_fill.go",
         "fill_progress.go",
         "github_read_attempts.go",
+        "issue_dependencies.go",
         "issue_resolved_fill.go",
         "issue_sessions_fill.go",
         "large_arguments.go",

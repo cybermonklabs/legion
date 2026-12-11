@@ -41,9 +41,9 @@ type trackedLeases interface {
 // package's testHookLockNamespace, "HOOK", taken only under
 // DISPATCH_TEST_HOOKS), a person's marks' (the api package's personMarksLockNamespace, "MARK"),
 // a conditional edit's admission's
-// (docs.conditionalEditQueueLockNamespace), the issue dependencies' (api's
-// lockProjectIssueDependencies), the deployment's own issue dependencies' (api's
-// lockDeploymentIssueDependencies) and the boot's repository rename pass's
+// (docs.conditionalEditQueueLockNamespace), the issue dependencies'
+// (store.LockProjectIssueDependencies), the deployment's own issue dependencies'
+// (store.LockDeploymentIssueDependencies) and the boot's repository rename pass's
 // (store.repoRenameLockNamespace, "RNAM"), each a first key of its own, so a lease's second key,
 // its name's hashtext, separates the leases from each other and from nothing else.
 const leaseNamespace int32 = 0x4C4F4F50

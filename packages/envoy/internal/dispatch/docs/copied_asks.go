@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // copiedAskSources finds the ask each block of blocks was copied from, keyed by block id, among the
@@ -240,15 +241,15 @@ const projectCopiesLock = `select pg_advisory_xact_lock($1, hashtext($2))`
 // testHookLockNamespace, "HOOK", taken only under DISPATCH_TEST_HOOKS), a person's marks (the
 // api package's personMarksLockNamespace, "MARK") and the boot's repository rename pass
 // (store.repoRenameLockNamespace, "RNAM"), and with the hashtext of a name by the
-// issue-dependency locks (api's lockProjectIssueDependencies and the deployment's own,
-// lockDeploymentIssueDependencies); no two of those first keys are equal.
+// issue-dependency locks (store.LockProjectIssueDependencies and the deployment's own,
+// store.LockDeploymentIssueDependencies); no two of those first keys are equal.
 const copiedAsksLockNamespace int32 = 0x434F5059
 
 // lockProjectCopies serialises, for a project document, its project's copy bookkeeping: a
 // settlement's copy-source read (copiedAskSources), and the owed copies a settlement's retraction
 // or restoration, a source's answer or resolution, or the boot's restoration marks (owedCopiesOf).
 // A caller holding several projects' documents takes their locks in ascending lock id order and
-// then by key (ProjectsInLockOrder), all through owedCopiesOf, as the boot's restoration does
+// then by key (store.ProjectsInLockOrder), all through owedCopiesOf, as the boot's restoration does
 // (RestoreDecidedWordings): Postgres waits on the id, and key order breaks under a hash collision,
 // where two project sets can take the same two ids in opposite orders. Without the lock two copies
 // of one retracted ask settling at once would each find no source and each open an ask.
@@ -271,10 +272,9 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // which each process marks itself as one a hook call must reach, a person's marks' (the api
 // package's personMarksLockNamespace), under which one person's writes of several mark rows take
 // turns, a conditional edit's admission's (conditionalEditQueueLockNamespace), the issue
-// dependencies' (api's
-// lockProjectIssueDependencies, hashtext('dispatch-issue-dependencies')), the one dependency lock
-// that is no project's, which every dependency write takes last (api's
-// lockDeploymentIssueDependencies, hashtext('dispatch-issue-dependencies-deployment')), and the
+// dependencies' (store.LockProjectIssueDependencies, hashtext('dispatch-issue-dependencies')),
+// the one dependency lock that is no project's, which every dependency write takes last
+// (store.LockDeploymentIssueDependencies, hashtext('dispatch-issue-dependencies-deployment')), and the
 // boot's repository rename pass's (store.repoRenameLockNamespace), so a copy lock cannot collide
 // with any of those. hashtext is 32 bits wide, so two projects can still share the second key.
 // They then take turns on their copy bookkeeping and on nothing else, and
@@ -401,7 +401,7 @@ func owedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]
 }
 
 // lockedCopiesOf takes the copy lock of every project among documents' owners (lockProjectCopies),
-// first and in ProjectsInLockOrder's order - ascending hashtext of the key, the id the lock
+// first and in store.ProjectsInLockOrder's order - ascending hashtext of the key, the id the lock
 // waits on, then the key - so two holders of several never wait on each other in a cycle, even
 // when keys collide in hashtext (key order would then take the same two ids in opposite orders;
 // colliding keys take the same id twice in a row, harmless because an advisory lock is re-entrant
@@ -420,7 +420,7 @@ func lockedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) (
 			projects = append(projects, document.owner.Project)
 		}
 	}
-	ordered, err := ProjectsInLockOrder(ctx, tx, projects)
+	ordered, err := store.ProjectsInLockOrder(ctx, tx, projects)
 	if err != nil {
 		return nil, err
 	}
@@ -439,27 +439,6 @@ func lockedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) (
 	}
 	slices.Sort(copies)
 	return slices.Compact(copies), nil
-}
-
-// ProjectsInLockOrder returns each of projects once, ordered by hashtext of the key and then by
-// key. It is the one order every caller holding several projects' locks takes them in: the copy
-// lock (lockProjectCopies, whose second key is that hashtext) and the API's dependency lock
-// (lockProjectIssueDependencies in package api, whose id is the same hashtext). Postgres computes
-// the order so it is hashtext's own; ties break by key so two colliding keys sit next to each
-// other.
-func ProjectsInLockOrder(ctx context.Context, tx pgx.Tx, projects []string) ([]string, error) {
-	if len(projects) == 0 {
-		return nil, nil
-	}
-	rows, err := tx.Query(ctx, `select p from unnest($1::text[]) as p group by p order by hashtext(p), p`, projects)
-	if err != nil {
-		return nil, fmt.Errorf("read project lock order: %w", err)
-	}
-	ordered, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read project lock order: %w", err)
-	}
-	return ordered, nil
 }
 
 // copiesOf reads the other documents of document's owner holding the block of one of its asks with

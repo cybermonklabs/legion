@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -143,61 +142,11 @@ func legionManagedStatusOfRow(ctx context.Context, tx pgx.Tx, key, project strin
 	return managed, nil
 }
 
-// lockProjectIssueDependencies serializes blocker and parent changes before any owner, row or rank
-// lock. The two-key namespace is separate from Dispatch's one-key rank, document and event locks.
-// It is the one statement of a project's dependency lock: lockIssueDependencyWrite takes each
-// project's lock through it, and its id is hashtext of the project key, so a caller holding
-// several takes them in docs.ProjectsInLockOrder's order.
-func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `
-		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
-	`, project); err != nil {
-		return fmt.Errorf("lock project issue dependencies: %w", err)
-	}
-	return nil
-}
-
-// lockDeploymentIssueDependencies is the one dependency lock that is not a project's, and the
-// last dependency lock every dependency write takes. Every writer of this build takes it
-// exclusively, so no two dependency walks of this build ever run at once and no ring can be
-// closed by two writes of this build that each walk a graph the other is changing — whatever
-// projects their components touch, and with nothing read before a lock deciding it. What it
-// costs is that dependency writes — a blocked_by write and a reparent — serialize across the
-// deployment rather than per project; every other write takes neither this lock nor a project's.
-//
-// It serializes every dependency write only while one build serves: a server of the build
-// before this one takes only its own project's dependency lock and never this one. The
-// deployment this repository describes holds that, because gcp:Dispatch rolls the app
-// Deployment with the Recreate strategy at one replica (infra/gcp/dispatch.go,
-// dispatchStrategyFor, minDispatchReplicas), so the old pod stops before the new one starts. A
-// deployment that serves two builds at once — a rolling update above one replica — must not
-// serve a build before this one beside it, since such a writer shares no lock with a writer of
-// this build across three projects.
-//
-// The project locks are kept for two reasons. Beside the exclusive deployment lock they decide
-// nothing among writers of this build; what they still do is fence a writer of an earlier
-// build, which holds only its project's lock, on every project this write names (its own and
-// each target's), so even with two builds serving only a ring through a project this write does
-// not name could close. And the test gates use them: a caller that holds a project's dependency
-// lock fences that project's dependency writes
-// (TestDependencyWaitDoesNotHoldIssueRankOrNumberLocks, issue_dependencies_test.go).
-//
-// The key is its own name rather than lockProjectIssueDependencies' namespace with a literal
-// second key, so a project whose key happens to hash to that literal cannot collide with it.
-func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `
-		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
-	`); err != nil {
-		return fmt.Errorf("lock deployment issue dependencies: %w", err)
-	}
-	return nil
-}
-
 // lockIssueDependencyWrite takes the dependency locks a blocker or parent write needs, in the one
 // order every such write takes them: the project lock of the issue's own project and of each
-// project a target or the parent of this write belongs to, each through lockProjectIssueDependencies in
-// docs.ProjectsInLockOrder's order (ascending lock id, then key), and then the deployment-wide
-// dependency lock (lockDeploymentIssueDependencies). Every other lock of the write follows: its
+// project a target or the parent of this write belongs to, each through store.LockProjectIssueDependencies in
+// store.ProjectsInLockOrder's order (ascending lock id, then key), and then the deployment-wide
+// dependency lock (store.LockDeploymentIssueDependencies). Every other lock of the write follows: its
 // owner locks and its rank-allocation lock, and its row locks in its write phase. Its reads are
 // plain and its locks are advisory transaction locks, so none of it assigns the transaction an id
 // (INFRA-636): it is the first step of the write's read phase. project is the issue's own project,
@@ -241,16 +190,16 @@ func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller st
 	for _, target := range foreign {
 		projects = append(projects, target.project)
 	}
-	ordered, err := docs.ProjectsInLockOrder(ctx, tx, projects)
+	ordered, err := store.ProjectsInLockOrder(ctx, tx, projects)
 	if err != nil {
 		return err
 	}
 	for _, p := range ordered {
-		if err := lockProjectIssueDependencies(ctx, tx, p); err != nil {
+		if err := store.LockProjectIssueDependencies(ctx, tx, p); err != nil {
 			return err
 		}
 	}
-	return lockDeploymentIssueDependencies(ctx, tx)
+	return store.LockDeploymentIssueDependencies(ctx, tx)
 }
 
 // foreignDependencyTargets is the parent ("" for none) and every blocked_by target of targets
