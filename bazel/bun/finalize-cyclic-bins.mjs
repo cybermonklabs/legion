@@ -1,7 +1,9 @@
-// Usage: bun finalize-peer-bins.mjs INSTALL_ROOT
-// Only the creator of a fresh frozen install runs this pass. Bun can attempt a cyclic
-// peer's bins before its files exist; once installation ends, the resolved package links
-// and bin metadata suffice to finish those links without resolving dependencies again.
+// Usage: bun finalize-cyclic-bins.mjs INSTALL_ROOT
+// Only the creator of a fresh frozen install runs this pass. In a dependency cycle, Bun can
+// link an owner's bins for a dependency before that dependency's files exist, and then leaves
+// the link out (oven-sh/bun#30209), on either side of the cycle. Once installation ends, the
+// resolved package links and bin metadata suffice to finish those links without resolving
+// dependencies again.
 import {
   lstatSync,
   mkdirSync,
@@ -121,26 +123,30 @@ function finalize(root) {
     });
   }
 
-  // Validate every proposed addition before writing any of them. Other bins, including
-  // non-cyclic peers' bins and missing bins of ordinary dependencies, stay untouched.
+  // Validate every proposed addition before writing any of them. The bins of a dependency
+  // outside a cycle with its owner stay untouched, missing or not.
   const additions = [];
   for (const node of nodes.values()) {
     const metadata = manifest(node.owner);
+    const names = new Set();
+    for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
+      for (const name of Object.keys(metadata[field] ?? {})) names.add(name);
+    }
     const commands = new Set();
-    for (const name of Object.keys(metadata.peerDependencies ?? {}).sort()) {
-      const peer = node.packages.find((pkg) => pkg.name === name);
-      // An absent peer, including an optional peer, supplies no resolved bin.
-      // This pass never chooses or installs a package for it.
-      if (!peer || !peer.link) continue;
-      const peerBins = bins(peer);
-      if (!peerBins.length) continue;
-      if (!peer.node) {
+    for (const name of [...names].sort()) {
+      const dependency = node.packages.find((pkg) => pkg.name === name);
+      // An absent dependency, such as an optional one or a peer left out, supplies no
+      // resolved bin. This pass never chooses or installs a package for it.
+      if (!dependency?.link) continue;
+      const dependencyBins = bins(dependency);
+      if (!dependencyBins.length) continue;
+      if (!dependency.node) {
         throw new Error(
-          `${peer.path}: resolved peer with bins is outside the isolated store; cannot determine its cycle`
+          `${dependency.path}: resolved dependency with bins is outside the isolated store; cannot determine its cycle`
         );
       }
-      if (!reaches(peer.node, node)) continue;
-      for (const { command } of peerBins) commands.add(command);
+      if (!reaches(dependency.node, node)) continue;
+      for (const { command } of dependencyBins) commands.add(command);
     }
     if (!commands.size) continue;
 
@@ -150,8 +156,8 @@ function finalize(root) {
       throw new Error(`${binDirectory}: expected a directory, refusing to follow or replace it`);
     }
     const candidates = new Map();
-    // Own and ordinary dependency bins can collide with a peer's bin too. Include
-    // them as evidence, never as additional repair targets or a precedence policy.
+    // The owner's and its other dependencies' bins can collide with a cyclic dependency's
+    // bin. Include them as evidence, never as additional repair targets or a precedence policy.
     for (const pkg of node.packages) {
       for (const { command, target } of bins(pkg)) {
         if (!commands.has(command)) continue;
@@ -190,15 +196,18 @@ function finalize(root) {
   for (const { binDirectory, link, target } of additions) {
     mkdirSync(binDirectory, { recursive: true });
     symlinkSync(target, link);
-    console.error(`finalize-peer-bins: added ${relative(root, link)} -> ${target}`);
+    console.error(`finalize-cyclic-bins: added ${relative(root, link)} -> ${target}`);
   }
-  console.error(`finalize-peer-bins: added ${additions.length} missing cyclic peer bin link(s)`);
+  console.error(
+    `finalize-cyclic-bins: added ${additions.length} missing cyclic dependency bin link(s)`
+  );
 }
 
 try {
-  if (process.argv.length !== 3) throw new Error("usage: bun finalize-peer-bins.mjs INSTALL_ROOT");
+  if (process.argv.length !== 3)
+    throw new Error("usage: bun finalize-cyclic-bins.mjs INSTALL_ROOT");
   finalize(resolve(process.argv[2]));
 } catch (error) {
-  console.error(`finalize-peer-bins: ${error.message}`);
+  console.error(`finalize-cyclic-bins: ${error.message}`);
   process.exitCode = 1;
 }

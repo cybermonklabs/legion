@@ -1,6 +1,6 @@
 exports_files(
     [
-        "finalize-peer-bins.mjs",
+        "finalize-cyclic-bins.mjs",
         "runner.sh",
     ],
     visibility = ["//visibility:public"],
