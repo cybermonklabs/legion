@@ -1996,13 +1996,19 @@ function pressOnThePage(view: EditorView): void {
 /** A paste or a cut of a menu, which reaches the editable with no key, through its capture
  *  listeners and ProseMirror's own, its clipboard holding `text` as plain text. Where no handler
  *  takes it, the browser's own edit is applied as ProseMirror reads it: a pasted `text` put in at
- *  the caret (`typeText`), or the selection taken out. */
-function clipboardOnThePage(view: EditorView, type: "cut" | "paste", text = ""): ClipboardEvent {
+ *  the caret (`typeText`), or the selection taken out; with `native` false, as for an event a
+ *  page's script sends, which the browser makes no edit for, nothing is. */
+function clipboardOnThePage(
+  view: EditorView,
+  type: "cut" | "paste",
+  text = "",
+  native = true
+): ClipboardEvent {
   const clipboardData = new window.DataTransfer();
   if (text) clipboardData.setData("text/plain", text);
   const event = new window.ClipboardEvent(type, { bubbles: true, cancelable: true, clipboardData });
   withDomGlobals(DOM_GLOBALS, () => view.dom.dispatchEvent(event));
-  if (event.defaultPrevented) return event;
+  if (event.defaultPrevented || !native) return event;
   if (type === "paste") typeText(view, text);
   else view.dispatch(view.state.tr.deleteSelection());
   return event;
@@ -2239,6 +2245,136 @@ for (const undo of ["local", "shared"] as const) {
     );
   });
 
+  // The key after a click acts where the click put the caret, at either end of the text the
+  // composition's own steps put in and inside it too: a caret inside that text goes to the same
+  // offset of the committed text, where the text the composition shows is the committed text. The
+  // rows fail where the edges count as inside the composition, or a caret inside it is left after
+  // the committed text, which puts x after More (`Alpha Zed⏎MorexBravo`).
+  for (const [where, clicked, typed] of [
+    ["right before the composed text", 0, "Alpha xZed⏎MoreBravo"],
+    ["between Zed and the line break", "Zed".length, "Alpha Zedx⏎MoreBravo"],
+  ] as const) {
+    test(`under ${undo} Undo, after a click ${where} of a dropped composition of Zed\\nMore, the key commits it and x goes in at the clicked caret`, async () => {
+      await withMarksEditor(
+        TWO_PARAGRAPHS,
+        async ({ view }) => {
+          placeCaret(view, before(view.state.doc, "Bravo"));
+          composeOnThePage(view, "compositionstart");
+          growAt(view, view.state.selection.from, ["Zed", "Zed\nMore"]);
+          pressOnThePage(view);
+          placeCaret(view, before(view.state.doc, "Zed") + clicked);
+          keyOnThePage(view, "x", 88);
+          expect(blocks(view.state.doc), "the key commits the composition first").toEqual(
+            withCharlie("Alpha Zed⏎MoreBravo")
+          );
+          typeOnThePage(view, "x");
+          await endOfTask();
+          expect(blocks(view.state.doc)).toEqual(withCharlie(typed));
+        },
+        { undo }
+      );
+    });
+  }
+
+  // Where the text the composition shows is not the committed text, as reads Chromium doubled as
+  // it started the composition again (`Alpha Zed`, `MoreZed`, `MoresBravo`), no place in it is one
+  // of the committed text's: a caret clicked inside it goes after the committed text.
+  test(`under ${undo} Undo, after a click inside the doubled reads of a composition Chromium started again, the key commits it and x goes in after the committed text`, async () => {
+    await withMarksEditor(
+      TWO_PARAGRAPHS,
+      async ({ view }) => {
+        const caret = before(view.state.doc, "Bravo");
+        placeCaret(view, caret);
+        composeOnThePage(view, "compositionstart");
+        growAt(view, caret, ["Zed", "Zed\nMore"]);
+        startedAgain(view, "Zed\nMores", before(view.state.doc, "More") + "More".length);
+        pressOnThePage(view);
+        placeCaret(view, before(view.state.doc, "MoreZed") + 2);
+        keyOnThePage(view, "x", 88);
+        typeOnThePage(view, "x");
+        await endOfTask();
+        expect(blocks(view.state.doc)).toEqual(withCharlie("Alpha Zed⏎MoresxBravo"));
+      },
+      { undo }
+    );
+  });
+
+  // Chromium starts a growing composition again after its line break, and a real Chromium run
+  // read it as `Alpha Zed`, `MoreZed` and `MoresBravo`. A click in Bravo stops ProseMirror's
+  // composing, and the input method's next composition commits the dropped one first, at its
+  // compositionstart. The new composition goes where the click put the caret, `Bra|vo`. The
+  // control clicks right after the composed text, where Qu then goes. The row fails where the
+  // commit leaves the caret after the committed text, which puts Qu before Bravo whatever the click.
+  for (const [where, clicked, done] of [
+    ["inside Bravo", "Bra".length, "Alpha Zed⏎MoresBraQuvo"],
+    ["right after the composed text", 0, "Alpha Zed⏎MoresQuBravo"],
+  ] as const) {
+    test(`under ${undo} Undo, a new composition after a click ${where} goes in at the clicked caret, after the composition Chromium started again is committed first, and each text stands once`, async () => {
+      await withMarksEditor(
+        TWO_PARAGRAPHS,
+        async ({ view }) => {
+          const caret = before(view.state.doc, "Bravo");
+          placeCaret(view, caret);
+          composeOnThePage(view, "compositionstart");
+          growAt(view, caret, ["Zed", "Zed\nMore"]);
+          startedAgain(view, "Zed\nMores", before(view.state.doc, "More") + "More".length);
+          expect(blocks(view.state.doc), "Chromium's reads").toEqual([
+            ["paragraph", "Alpha Zed"],
+            ["paragraph", "MoreZed"],
+            ["paragraph", "MoresBravo"],
+            ["paragraph", "Charlie"],
+          ]);
+          pressOnThePage(view);
+          placeCaret(view, before(view.state.doc, "Bravo") + clicked);
+          composeOnThePage(view, "compositionstart");
+          expect(blocks(view.state.doc), "the dropped composition is committed first").toEqual(
+            withCharlie("Alpha Zed⏎MoresBravo")
+          );
+          const at = before(view.state.doc, "Bravo") + clicked;
+          expect(view.state.selection.head, "the caret stays where the click put it").toBe(at);
+          growAt(view, at, ["Q", "Qu"]);
+          composeOnThePage(view, "compositionend", "Qu");
+          await endOfTask();
+          expect(blocks(view.state.doc)).toEqual(withCharlie(done));
+        },
+        { undo }
+      );
+    });
+  }
+
+  // Another person's change made while the composition was dropped, here Bob's Q after Charlie,
+  // is no part of the text the composition shows. A click inside Charlie is outside that text, and
+  // x goes in there. The row fails where the least range that differs from the document before the
+  // composition, which runs from the composition to Bob's Q, is taken as the composition's: the
+  // click then counts as inside it, and x goes in after More.
+  test(`under ${undo} Undo in two editors, after a click inside Charlie, where another person typed Q while a composition of Zed\\nMore was dropped, the key commits it and x goes in at the clicked caret`, async () => {
+    await withTwoEditors(
+      TWO_PARAGRAPHS,
+      async ({ alice, bob, sync }) => {
+        placeCaret(alice, before(alice.state.doc, "Bravo"));
+        composeOnThePage(alice, "compositionstart");
+        growAt(alice, alice.state.selection.from, ["Zed", "Zed\nMore"]);
+        sync();
+        typeKeys(bob, before(bob.state.doc, "Charlie") + "Charlie".length, "Q");
+        sync();
+        pressOnThePage(alice);
+        placeCaret(alice, before(alice.state.doc, "Charlie") + "Cha".length);
+        keyOnThePage(alice, "x", 88);
+        typeOnThePage(alice, "x");
+        await endOfTask();
+        sync();
+        for (const view of [alice, bob]) {
+          expect(blocks(view.state.doc)).toEqual([
+            ["paragraph", "Alpha Zed⏎MoreBravo"],
+            ["paragraph", "ChaxrlieQ"],
+          ]);
+        }
+        expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+      },
+      { awareness: true, undo }
+    );
+  });
+
   // The composition replaces the selection it began over, as a commit does, before x is typed.
   // The Escape after x is the editor's own: no dropped composition is left for it to cancel.
   test(`under ${undo} Undo, a dropped composition over Bravo commits the selection before x is typed`, async () => {
@@ -2387,49 +2523,205 @@ for (const undo of ["local", "shared"] as const) {
   }
 }
 
-// A menu's Paste or Cut, and a drag from another window, reach the editable with no key. Each
-// commits a dropped composition first and then acts as with no composition: ProseMirror pastes
-// itself once it composes no more, cuts the selection the page holds, and drops on the repaired
-// document, here before its first block (`dropOnThePage`). The rows fail where the act is read
-// into the composition, whose repair takes it back: the pasted or dropped Kilo is lost, or the cut
-// arl comes back.
+// A paste event while ProseMirror still composes a composition Chromium holds, as a page's script
+// sends one, commits nothing: ProseMirror leaves a paste to the browser while it composes, and the
+// browser makes no edit for such an event. Chromium then commits the composition itself, with its
+// compositionend, or, as a real Chromium run showed once a commit first had ended the plugin's
+// recording, as a plain insert of its text. The composed text stands once. The rows fail where
+// the paste commits the composition first: ProseMirror then pastes Kilo, and the plain insert puts
+// the composed text in a second time.
 for (const undo of ["local", "shared"] as const) {
-  for (const act of ["paste", "cut", "drop"] as const) {
-    test(`under ${undo} Undo, a ${act} with no key commits a dropped composition first, and its change stays`, async () => {
+  for (const [commit, chromiumCommits] of [
+    [
+      "its compositionend",
+      (view: EditorView) => composeOnThePage(view, "compositionend", "Zed\nMore"),
+    ],
+    ["a plain insert", (view: EditorView) => typeOnThePage(view, "Zed\nMore")],
+  ] as const) {
+    test(`under ${undo} Undo, a paste event while ProseMirror composes a composition of Zed\\nMore that Chromium holds commits nothing, and Chromium's commit with ${commit} puts the composed text in once`, async () => {
       await withMarksEditor(
         TWO_PARAGRAPHS,
-        async ({ view }) => {
+        async (editor) => {
+          const { view } = editor;
           const caret = before(view.state.doc, "Bravo");
           placeCaret(view, caret);
           composeOnThePage(view, "compositionstart");
           growAt(view, caret, ["Zed", "Zed\nMore"]);
-          if (act === "paste") clipboardOnThePage(view, "paste", "Kilo");
-          else if (act === "drop")
-            dropOnThePage(view, "Kilo", () => before(view.state.doc, "Bravo"));
+          const reads = view.state.doc;
+          const paste = clipboardOnThePage(view, "paste", "Kilo", false);
+          expect(paste.defaultPrevented, "ProseMirror leaves the paste to the browser").toBe(false);
+          expect(view.composing, "ProseMirror still composes").toBe(true);
+          expect(view.state.doc.eq(reads), "the paste commits nothing").toBe(true);
+          chromiumCommits(view);
+          await endOfTask();
+          undoesTo(editor, undo, withCharlie("Alpha Zed⏎MoreBravo"), [withCharlie("Alpha Bravo")]);
+        },
+        { undo }
+      );
+    });
+  }
+}
+
+// A press during a composition Chromium still holds stops ProseMirror's composing, and a paste, a
+// cut or a drop with no key after it, as a context menu's Paste after its right-click, commits
+// nothing: its change goes in as a write of the host's does, apart from the composition's reads,
+// as an Undo step of its own. Chromium then commits the composition as a plain insert of its text,
+// which the plugin repairs once, keeping the act's change. Undo takes back the composed text, then
+// the act. The rows fail where the act commits the composition first, which ends the recording,
+// so that Chromium's insert puts the composed text in a second time, or where the act's change is
+// read into the composition, whose repair takes it back: Kilo is lost, or arl comes back.
+for (const undo of ["local", "shared"] as const) {
+  for (const act of ["paste", "cut", "drop"] as const) {
+    test(`under ${undo} Undo, a ${act} after a press on a composition of Zed\\nMore that Chromium holds commits nothing, and Chromium's plain insert of the composed text puts it in once and keeps the ${act}`, async () => {
+      await withMarksEditor(
+        TWO_PARAGRAPHS,
+        async (editor) => {
+          const { view } = editor;
+          const caret = before(view.state.doc, "Bravo");
+          placeCaret(view, caret);
+          composeOnThePage(view, "compositionstart");
+          growAt(view, caret, ["Zed", "Zed\nMore"]);
+          pressOnThePage(view);
+          expect(view.composing, "the press stops ProseMirror's composing").toBe(false);
+          const charlie = before(view.state.doc, "Charlie");
+          if (act === "paste") {
+            placeCaret(view, charlie + "Cha".length);
+            clipboardOnThePage(view, "paste", "Kilo");
+          } else if (act === "drop") dropOnThePage(view, "Kilo", () => charlie);
           else {
-            const charlie = before(view.state.doc, "Charlie");
             const { doc } = view.state;
             view.dispatch(
               view.state.tr.setSelection(TextSelection.create(doc, charlie + 2, charlie + 5))
             );
             clipboardOnThePage(view, "cut");
           }
-          expect(view.composing, "the act ends the composition first").toBe(false);
-          composeOnThePage(view, "compositionend", "Zed\nMore");
-          await endOfTask();
-          const done = withCharlie("Alpha Zed⏎MoreBravo");
-          expect(blocks(view.state.doc)).toEqual(
+          const [above, charlieAfter] =
             act === "paste"
-              ? withCharlie("Alpha Zed⏎MoreKiloBravo")
+              ? [[], ["paragraph", "ChaKilorlie"]]
               : act === "drop"
-                ? [["paragraph", "Kilo"], ...done]
-                : [done[0], ["paragraph", "Chie"]]
+                ? [[["paragraph", "Kilo"]], ["paragraph", "Charlie"]]
+                : [[], ["paragraph", "Chie"]];
+          expect(outline(view.state.doc), "the act commits nothing").toEqual([
+            ...above,
+            ["paragraph", "Alpha Zed"],
+            ["paragraph", "MoreBravo"],
+            charlieAfter,
+          ]);
+          expect(typeOnThePage(view, "Zed\nMore").defaultPrevented, "the commit is prevented").toBe(
+            true
+          );
+          await endOfTask();
+          undoesTo(
+            editor,
+            undo,
+            [...above, ["paragraph", "Alpha Zed⏎MoreBravo"], charlieAfter],
+            [[...above, ["paragraph", "Alpha Bravo"], charlieAfter], withCharlie("Alpha Bravo")]
           );
         },
         { undo }
       );
     });
   }
+}
+
+// A press after Chromium dropped a composition, then a paste: the paste commits nothing, and its
+// Kilo goes in at the caret, apart from the composition's reads, which stay until the key after it
+// commits the composition, once. The repair keeps Kilo where it was pasted, and the key acts at the
+// caret after it, as with no composition. The row fails where the paste commits the composition
+// first, or where Kilo is read into the composition, whose repair at the key takes it back.
+for (const undo of ["local", "shared"] as const) {
+  test(`under ${undo} Undo, a paste after a press on a composition of Zed\\nMore that Chromium dropped commits nothing, and the key after it commits the composition once and acts after the pasted Kilo`, async () => {
+    await withMarksEditor(
+      TWO_PARAGRAPHS,
+      async ({ view }) => {
+        const caret = before(view.state.doc, "Bravo");
+        placeCaret(view, caret);
+        composeOnThePage(view, "compositionstart");
+        growAt(view, caret, ["Zed", "Zed\nMore"]);
+        pressOnThePage(view);
+        placeCaret(view, before(view.state.doc, "Charlie") + "Cha".length);
+        clipboardOnThePage(view, "paste", "Kilo");
+        expect(blocks(view.state.doc), "the paste commits nothing").toEqual([
+          ["paragraph", "Alpha Zed"],
+          ["paragraph", "MoreBravo"],
+          ["paragraph", "ChaKilorlie"],
+        ]);
+        keyOnThePage(view, "x", 88);
+        expect(blocks(view.state.doc), "the key commits the composition first").toEqual([
+          ["paragraph", "Alpha Zed⏎MoreBravo"],
+          ["paragraph", "ChaKilorlie"],
+        ]);
+        typeOnThePage(view, "x");
+        await endOfTask();
+        expect(blocks(view.state.doc)).toEqual([
+          ["paragraph", "Alpha Zed⏎MoreBravo"],
+          ["paragraph", "ChaKiloxrlie"],
+        ]);
+      },
+      { undo }
+    );
+  });
+}
+
+/** The editable losing focus: its `blur`, through its own listeners, ProseMirror's among them. */
+function blurOnThePage(view: EditorView): void {
+  view.dom.dispatchEvent(new window.FocusEvent("blur"));
+}
+
+// A press after Chromium dropped a composition, with no key after it, leaves the composition's
+// reads split until an act commits it; the editable losing focus commits it, a task after the
+// blur, with its last update, and leaves the caret where the press put it. The row fails where the
+// blur commits nothing, which leaves `Alpha Zed` and `MoreBravo` apart.
+for (const undo of ["local", "shared"] as const) {
+  test(`under ${undo} Undo, a composition of Zed\\nMore that Chromium dropped is committed once as the editor loses focus after a press in Charlie, and the caret stays in Charlie`, async () => {
+    await withMarksEditor(
+      TWO_PARAGRAPHS,
+      async (editor) => {
+        const { view } = editor;
+        const caret = before(view.state.doc, "Bravo");
+        placeCaret(view, caret);
+        composeOnThePage(view, "compositionstart");
+        growAt(view, caret, ["Zed", "Zed\nMore"]);
+        pressOnThePage(view);
+        placeCaret(view, before(view.state.doc, "Charlie") + "Cha".length);
+        blurOnThePage(view);
+        await endOfTask();
+        expect(blocks(view.state.doc)).toEqual(withCharlie("Alpha Zed⏎MoreBravo"));
+        expect(view.state.selection.head, "the caret stays where the press put it").toBe(
+          before(view.state.doc, "Charlie") + "Cha".length
+        );
+        undoesTo(editor, undo, withCharlie("Alpha Zed⏎MoreBravo"), [withCharlie("Alpha Bravo")]);
+      },
+      { undo }
+    );
+  });
+}
+
+// The browser gives a composition it still holds its compositionend as the editable loses focus.
+// The plugin looks a task after the blur, finds that end, and commits nothing itself: the end's
+// repair puts the composed text in once. The row fails where the blur commits the composition in
+// its own task, before the browser's end.
+for (const undo of ["local", "shared"] as const) {
+  test(`under ${undo} Undo, a composition of Zed\\nMore that Chromium holds after a press, ended by the browser's compositionend as the editor loses focus, goes in once, and the blur commits nothing early`, async () => {
+    await withMarksEditor(
+      TWO_PARAGRAPHS,
+      async (editor) => {
+        const { view } = editor;
+        const caret = before(view.state.doc, "Bravo");
+        placeCaret(view, caret);
+        composeOnThePage(view, "compositionstart");
+        growAt(view, caret, ["Zed", "Zed\nMore"]);
+        pressOnThePage(view);
+        const reads = view.state.doc;
+        blurOnThePage(view);
+        expect(view.state.doc.eq(reads), "the blur commits nothing in its own task").toBe(true);
+        composeOnThePage(view, "compositionend", "Zed\nMore");
+        await endOfTask();
+        undoesTo(editor, undo, withCharlie("Alpha Zed⏎MoreBravo"), [withCharlie("Alpha Bravo")]);
+      },
+      { undo }
+    );
+  });
 }
 
 // The commit of a dropped composition that held a line break carries its line break. A plain
@@ -2461,6 +2753,48 @@ for (const undo of ["local", "shared"] as const) {
       { undo }
     );
   });
+}
+
+// A text inserted with no keydown, as dictation or an emoji picker sends it, during a dropped
+// composition that held a line break comes with no key that ended the composition: once the
+// composition is committed, it goes in through the input rules, as the same insert a task later
+// does, so a whole `**Zed**` after the composed `Zed\nMore ` is a bold Zed, and `ok` stays plain
+// text. The rows fail where the insert runs no rule, which leaves a literal `**Zed**`.
+for (const undo of ["local", "shared"] as const) {
+  for (const [words, put, marked] of [
+    ["**Zed**", "Zed", ["strong"]],
+    ["ok", "ok", []],
+  ] as const) {
+    test(`under ${undo} Undo, ${words} inserted with no keydown while a composition of Zed\\nMore is dropped goes in after the committed composition through the input rules`, async () => {
+      await withMarksEditor(
+        insideAParagraph.seed,
+        async ({ view }) => {
+          const caret = before(view.state.doc, "Bravo");
+          placeCaret(view, caret);
+          composeOnThePage(view, "compositionstart");
+          growAt(view, caret, ["Zed", "Zed\nMore "]);
+          typeOnThePage(view, words);
+          expect(view.composing, "the insert ends the composition first").toBe(false);
+          await endOfTask();
+          const { doc } = view.state;
+          expect(blocks(doc)).toEqual([["paragraph", `Alpha Zed⏎More ${put}Bravo`]]);
+          const at = before(doc, "More ") + "More ".length;
+          const names = new Set<string>();
+          doc.nodesBetween(at, at + put.length, (node) => {
+            for (const mark of node.marks)
+              if (mark.type.name !== "proofAuthored") names.add(mark.type.name);
+          });
+          expect([...names], `the marks on the inserted ${put}`).toEqual([...marked]);
+          const composed = before(doc, "Zed");
+          expect(
+            doc.rangeHasMark(composed, composed + "Zed".length, doc.type.schema.marks.strong),
+            "the composed Zed stays plain"
+          ).toBe(false);
+        },
+        { undo }
+      );
+    });
+  }
 }
 
 // The key that commits a dropped composition runs no input rule on its own insert, which comes in
@@ -3783,6 +4117,63 @@ for (const undo of ["local", "shared"] as const) {
         });
       }
     }
+  }
+}
+
+/** The position inside the first paragraph of the first callout of `doc`, at its start. */
+function insideTheCallout(doc: Node): number {
+  let found: number | undefined;
+  doc.descendants((node, pos) => {
+    if (found !== undefined) return false;
+    if (node.type.name === "callout") found = pos + 2;
+    return true;
+  });
+  if (found === undefined) throw new Error("the document holds no callout");
+  return found;
+}
+
+// A collaborator can type inside the block a host write put in while a composition is open, here
+// Bob's Q in the callout's paragraph. The repair takes the callout back with the reads and puts it
+// in again; it takes the callout back around Q, so Q stays in the callout's paragraph, once, in
+// both editors. Under shared Undo the callout put in again is its own step, which holds the host's
+// content alone: the first Undo takes back the composed text, and the next the callout, which
+// leaves Q where the callout stood. Under local Undo the row reads the repaired document alone:
+// that history's Undo of the callout takes Q with it, as it did when the repair put Q before the
+// callout. The rows fail where Q goes back in where the callout began, before it (`Alpha Q`, then
+// an empty callout), or where the callout's step takes Q with it.
+for (const undo of ["local", "shared"] as const) {
+  for (const { grow, name, words } of CALLOUT_SHAPES) {
+    test(`under ${undo} Undo in two editors, a composition of ${name} that Chromium starts again after the host inserts a callout at its caret, committed while another person types Q in the callout, keeps Q in the callout once${undo === "shared" ? ", and Undo takes back the text, then the host's callout alone" : ""}`, async () => {
+      await withTwoEditors(
+        insideAParagraph.seed,
+        async ({ alice, aliceHandle, bob, sync }) => {
+          composeAroundACallout(alice, aliceHandle, (caret) => grow(alice, caret), words);
+          sync();
+          typeKeys(bob, insideTheCallout(bob.state.doc), "Q");
+          sync();
+          composeOnThePage(alice, "compositionend", words);
+          // Waits for the repair, which runs in the `setTimeout` the end sets.
+          await endOfTask();
+          sync();
+          const alpha = ["paragraph", "Alpha "];
+          const callout = ["callout", "Q"];
+          const done = [alpha, callout, ["paragraph", `${words.replace("\n", "⏎")}Bravo`]];
+          for (const view of [alice, bob]) {
+            expect(outline(view.state.doc), "the repaired document").toEqual(done);
+            expect(view.state.doc.textContent.match(/Q/g), "Q stands once").toHaveLength(1);
+          }
+          expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+          if (undo === "local") return;
+          undoesInBoth(
+            { alice, bob, sync },
+            done,
+            [[alpha, callout, ["paragraph", "Bravo"]], [["paragraph", "Alpha QBravo"]]],
+            "the repaired document"
+          );
+        },
+        { awareness: true, blockSchema: serverBlockSchema, undo }
+      );
+    });
   }
 }
 
