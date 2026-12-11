@@ -152,9 +152,9 @@ type refusalSites struct {
 	seen map[[refusalDepth]uintptr]struct{}
 }
 
-// refusalDepth is how many frames of a refused call's stack, from the guard outwards, make up its
-// key. The frames nearest the guard — the guarded method, pgx's wrapper, a forwarder the compiler
-// keeps whole — are the same program counters on every path through them; the frames beyond them
+// refusalDepth is how many frames of a diagnostic's calling stack make up its key. The frames
+// nearest the diagnostic — the guarded method, pgx's wrapper, a forwarder the compiler keeps whole
+// — are the same program counters on every path through them; the frames beyond them
 // are the ones that tell the paths into the pool apart, so two stacks that differ only beyond this
 // depth share one line.
 const refusalDepth = 32
@@ -190,6 +190,7 @@ func (p *Pool) logWroteNothing(stack *[refusalDepth]uintptr) {
 	p.wroteNothing.logWroteNothing(p.logger(), stack)
 }
 
+// logWroteNothing logs the first no-write commit at each calling stack in sites.
 func (sites *refusalSites) logWroteNothing(logger *slog.Logger, stack *[refusalDepth]uintptr) {
 	sites.Lock()
 	_, seen := sites.seen[*stack]

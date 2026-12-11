@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"log/slog"
 	"runtime"
 	"strings"
@@ -166,9 +167,28 @@ func TestASeenNoWriteStackAllocatesNothing(t *testing.T) {
 func TestANonPoolTransactionThatWroteNothingIsLogged(t *testing.T) {
 	// Not parallel: it installs the default logger used for a raw pgx pool.
 	var output testlog.Buffer
-	old := slog.Default()
+	old, writer, flags := slog.Default(), log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
-	t.Cleanup(func() { slog.SetDefault(old) })
+	t.Cleanup(func() {
+		slog.SetDefault(old)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+		nonPoolNoWriteSites.Lock()
+		defer nonPoolNoWriteSites.Unlock()
+		for stack := range nonPoolNoWriteSites.seen {
+			frames := runtime.CallersFrames(stack[:])
+			for {
+				frame, more := frames.Next()
+				if strings.HasSuffix(frame.Function, ".TestANonPoolTransactionThatWroteNothingIsLogged") {
+					delete(nonPoolNoWriteSites.seen, stack)
+					break
+				}
+				if !more {
+					break
+				}
+			}
+		}
+	})
 	raw := migratedStore(t).Pool().pool
 	if err := Transact(context.Background(), raw, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, "select 1")
@@ -179,4 +199,22 @@ func TestANonPoolTransactionThatWroteNothingIsLogged(t *testing.T) {
 	if !strings.Contains(output.String(), "committed without writing") {
 		t.Fatalf("raw pool transaction has no warning: %s", output.String())
 	}
+}
+
+func TestNonPoolTransactionRestoresTheDefaultLogger(t *testing.T) {
+	// Not parallel: the default logger and log output are process-wide.
+	previous, writer, flags := slog.Default(), log.Writer(), log.Flags()
+	var later testlog.Buffer
+	log.SetOutput(&later)
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	})
+	t.Run("non-pool transaction", TestANonPoolTransactionThatWroteNothingIsLogged)
+	slog.Warn("later default logger warning")
+	if !strings.Contains(later.String(), "later default logger warning") {
+		t.Fatalf("a later warning did not reach the original log output: %q", later.String())
+	}
+	t.Logf("later warning reached the restored logger: %s", later.String())
 }
