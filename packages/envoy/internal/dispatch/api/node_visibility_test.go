@@ -75,7 +75,7 @@ func privateNodeReader() model.Actor { return model.Actor{Kind: "user", ID: "bob
 const privateBlockID = "private"
 
 // sharedCommentLength is how many characters of the public comment's id the private comment's id
-// starts with too: eight hex digits, a hyphen and four more, a short id text.IsIDPrefix reads.
+// starts with too: eight hex digits, a hyphen and four more, a short id mentions.IsIDPrefix reads.
 const sharedCommentLength = len("01234567-89ab")
 
 // sharedCommentPrefix is the short id the public comment's id and the private comment's start
