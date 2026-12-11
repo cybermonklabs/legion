@@ -8,6 +8,7 @@
  */
 import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
 import type { RecordResponse } from "../web/src/api/types";
+import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 
 import { plannerSession, setInterests, setLiveSessions, setSessionSendStatus } from "./agents";
 import {
@@ -28,6 +29,7 @@ import {
   snoozeAsk,
   syncArchitectureSource,
 } from "./api";
+import { openAskRecipients } from "./ask-card";
 import { blockId } from "./editor";
 import {
   expiredCredentialRequest,
@@ -55,6 +57,7 @@ import {
 } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { withIssuePage } from "./issue-page-option";
+import { keptAges } from "./keyed-writes";
 import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
@@ -716,11 +719,11 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
     }
     await page.goto("/");
     const card = await askCard(page, ask.id);
-    const recipients = card.getByRole("region", { name: "Recipients" });
+    // The Reaches list is in the popover the chevron beside the asker's name opens.
+    const recipients = await openAskRecipients(card);
     await expect(recipients, `${label}: the recipient and asker are listed`).toContainText(
       "Reaches 2"
     );
-    await button(recipients, /^Reaches/).press("Enter");
     const source = follow
       ? recipients.getByRole("listitem").filter({ has: page.locator(`[title="${recipient}"]`) })
       : recipients.getByRole("list", { name: "Via issue subscription" });
@@ -815,7 +818,7 @@ for (const scope of [
   });
 }
 
-for (const label of ["Keep", "Send change"] as const) {
+for (const label of ["Keep", "Send change", "Kept Send change"] as const) {
   // SLOW(>=2s): Write the decision into the spec, wait for its read, and draw the review card.
   test(`Decision ${label} keeps keyboard focus during its write`, async ({ page }) => {
     const issue = await seedIssue(
@@ -863,13 +866,63 @@ for (const label of ["Keep", "Send change"] as const) {
       await button(waiting, "Change").press("Enter");
       const composer = page.getByRole("form", { name: "Change Store notices in a table" });
       await composer.getByRole("textbox").fill("Measure the file store first.");
-      await checkPress(
-        button(composer, label),
-        label,
-        /Sending/,
-        "POST",
-        issueURL(issue.key, "/comments")
-      );
+      if (label === "Send change") {
+        await checkPress(
+          button(composer, label),
+          label,
+          /Sending/,
+          "POST",
+          issueURL(issue.key, "/comments")
+        );
+      } else {
+        // Let the page keep its real request, but lose every attempt at the connection. Once
+        // its own clock passes the resume window, a reload offers the kept note's Send rather
+        // than automatically making the old write again.
+        await page.clock.install();
+        const comments = issueURL(issue.key, "/comments");
+        let attempts = 0;
+        const disconnected = async (route: Route) => {
+          if (route.request().method() !== "POST") return route.fallback();
+          attempts += 1;
+          await route.abort("internetdisconnected");
+        };
+        await page.route(comments, disconnected);
+        page.on("dialog", (dialog) => void dialog.accept());
+        await button(composer, "Send change").press("Enter");
+        await expect.poll(() => attempts).toBeGreaterThan(0);
+        await page.clock.fastForward(KEPT_SEND_RESUME_MS + 1_000);
+        await expect
+          .poll(() => keptAges(page))
+          .toEqual([{ age: expect.any(Number), status: "late" }]);
+        expect((await keptAges(page))[0]?.age).toBeGreaterThan(KEPT_SEND_RESUME_MS);
+        await page.reload();
+        const keptSend = button(waiting, "Send change");
+        await expect(keptSend).toBeVisible();
+        await expect(composer).toHaveCount(0);
+        await page.unroute(comments, disconnected);
+
+        const read = await holdRequests(
+          page,
+          "GET",
+          new RegExp(`/api/v1/artifacts/${artifact}/text$`)
+        );
+        const write = await holdRequests(page, "POST", comments);
+        try {
+          const original = await captureControl(keptSend, label);
+          await pressHeld(page, keptSend, read, { label, busy: /Sending/ });
+          expect(write.count(), "the kept Change waits for its anchor read").toBe(0);
+          await read.release();
+          await expect.poll(write.count).toBe(1);
+          await expect.poll(() => original.evaluate((node) => node.isConnected)).toBe(false);
+          await expect(button(waiting, "Change"), "removal hands focus back to Change").toBeFocused();
+          await write.release();
+          await expect(composer).toHaveCount(0);
+          await expect(button(waiting, "Change"), "the answer leaves focus on Change").toBeFocused();
+        } finally {
+          await read.release();
+          await write.release();
+        }
+      }
     }
   });
 }
