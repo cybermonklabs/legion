@@ -64,7 +64,10 @@ spec:
       initContainers:
         - name: postgres
           restartPolicy: Always
-          image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 # CI's Postgres: the copy of pgvector/pgvector (.github/ci-images.yaml)
+          # CI's Postgres: pgvector with pg_textsearch preloaded, the pgvector-textsearch row of
+          # .github/ci-images.yaml. Dispatch's migrations create the pg_textsearch extension, so the
+          # plain pgvector image cannot migrate a test database.
+          image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
           # CI's command line, setting for setting (.github/scripts/postgres-service-settings.sh,
           # which every Postgres service's `command:` is held to, and the envoy-go legs' service in
           # .github/workflows/ci-job-envoy-go.yaml). max_connections is
