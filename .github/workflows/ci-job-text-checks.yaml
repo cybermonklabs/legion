@@ -35,8 +35,7 @@ name: CI job text-checks
 # router.
 #
 # The same unit runs query_census_test: the complete query-census.sh driver against committed
-# fixture repositories and body files, with a passing census and diagnostics for a missing client
-# and a repeated scalar key.
+# fixture repositories and body files.
 #
 # packages/envoy/infra is bound in the root go.work beside packages/daemon, packages/envoy and
 # tools, so all three modules' text checks run from the root workspace.
@@ -191,7 +190,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The comparison has its own runner and Bazel unit, never an extra step of text-checks.
+  # The comparison has its own runner and Bazel unit.
   # why: .github/ci-notes/ci.md#the-dispatch-api-comparison-runs-in-its-own-job
   dispatch-api-base:
     name: dispatch-api-base-share
@@ -214,7 +213,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # bazel/cache-fill.sh discovers this unit and its basebuild configuration from this file.
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  CI compares both versions of Dispatch's API with the OpenAPI documents served
+  by the commit a change builds on in the dedicated dispatch-api-base job, so
+  an unlisted route or field removal fails the required ci-ok check. The
+  basebuild comparison reads only the named baseline from the checkout under
+  Bazel. The API guides also describe repeated scalar keys and the legacy
+  search route's repeated kind values.
+time: 2026-12-09T02:21:02Z
+custom:
+  Issue: pr8924

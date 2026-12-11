@@ -148,7 +148,7 @@ bun_test(
 )
 
 # The whole query census driver over committed fixture repositories and bodies, not a standing
-# census of this checkout's clients. text-checks runs its pass and two diagnostic-failure cases.
+# census of this checkout's clients. text-checks runs the harness.
 harness_test(
     name = "query_census_test",
     size = "small",

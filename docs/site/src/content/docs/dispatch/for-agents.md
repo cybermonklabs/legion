@@ -542,7 +542,6 @@ On `/api/v2` every list answers `{items, total, limit, offset}`.
 A query key the route does not declare, named once, is refused `400 QUERY_KEY_UNKNOWN`.
 The refusal names the key and every key the route declares, so a misspelt filter is never read as no filter.
 A query key named more than once is refused `400 INVALID_QUERY`, naming the key, unless the route declares it a list.
-Where a route answers `as_of` from the query, a repeated `as_of` is refused `400 INVALID_AS_OF` instead.
 Every write takes an `Idempotency-Key`.
 `GET /api/v2/delivery/measures`, `GET /api/v2/delivery/pipeline`,
 `GET /api/v2/delivery/timeline`, `GET` and `PUT /api/v2/settings/delivery`,

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Export the split OpenAPI reader to Dispatch's Bazel fixture test without adding
-  the generated API documents to that test's inputs. The census driver uses the
-  real reader in its passing, missing-client and repeated-scalar cases.
-time: 2026-12-09T02:39:25Z
-custom:
-  Issue: pr8223

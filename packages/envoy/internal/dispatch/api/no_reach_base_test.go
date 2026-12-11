@@ -24,14 +24,16 @@ import (
 //
 // The fork point is the commit BASELINE_SHA names (testbaseline.Commit): `git merge-base
 // origin/main HEAD` for a branch that lands on main, the parent's head for a child stacked on it.
-// What it served is the OpenAPI document it committed (OpenAPIDocumentPath), which is the render
-// of its route table: a document that differs from its render fails declaredShapesUnchanged at
-// the commit that wrote it. This build's side is the render of its own table, taken now, so
-// nothing committed beside this test can stand in for what the table answers. A route of the
-// fork point that this table no longer serves fails here, and so does a schema, a field or a
-// query parameter it no longer declares, a field that is no longer required, and any of them
-// whose shape moved. A route, a schema or a field added since the fork point is no regression
-// and is not read.
+// What it served is each OpenAPI document it committed (openAPIDocumentPathOf), the render
+// of that version's route table: a document that differs from its render fails
+// declaredShapesUnchanged at the commit that wrote it. This build's side is the render of its
+// own table, taken now, so nothing committed beside this test can stand in for what the table
+// answers. A route of the fork point that this table no longer serves fails here, and so does a
+// schema, a field or a query parameter it no longer declares, a field that is no longer required,
+// and any of them whose shape moved. A route, a schema or a field added since the fork point is
+// no regression and is not read.
+// Only an exact apiRetirements entry permits an operation or field removal; it never excuses
+// a change to anything that remains.
 //
 // Three moves are no regression. One is a field that now names the values it takes, as an `enum`
 // over the type it had, where the fork point named none, in a schema this build answers and never
@@ -53,67 +55,234 @@ import (
 // that does not hold the named commit (a shallow clone, an archive) has nothing to read, which is
 // the reason cmd/dispatch's older-build test reads its base the same way. CI's dispatch-api-base
 // job runs every API test basebuild adds in api_basebuild_test, with BASELINE_SHA set to its
-// run's base. cmd/dispatch's other basebuild tests remain named host runs.
+// run's base.
 func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)
 	commit := testbaseline.Commit(t)
-	base := decodeServedDocument(t, "the fork point's document", baselineOpenAPI(t, root, commit))
-	rendered := renderOpenAPI(t, apiV1)
-	now := decodeServedDocument(t, "this build's render", rendered)
-	t.Logf("the fork point is %s: %d paths and %d schemas, against %d paths and %d schemas now",
-		commit, len(base.paths), len(base.schemas), len(now.paths), len(now.schemas))
-	if len(base.paths) < 100 || len(base.schemas) < 100 {
-		t.Fatalf("the fork point's document holds %d paths and %d schemas, which is too few to be the document",
-			len(base.paths), len(base.schemas))
-	}
-
 	table := map[string]bool{}
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		table[strings.ToLower(route.Method)+" "+route.Pattern] = true
 	}
-	for path, operations := range base.paths {
-		for method, served := range operations {
-			name := strings.ToUpper(method) + " " + path
-			if !table[method+" "+path] {
-				t.Errorf("%s was a route of the fork point's table and is no route of this one", name)
+	for _, version := range openAPIVersions {
+		t.Run(fmt.Sprintf("api/v%d", version), func(t *testing.T) {
+			base := decodeServedDocument(t, "the fork point's document", baselineOpenAPI(t, root, commit, version))
+			rendered := renderOpenAPI(t, version)
+			now := decodeServedDocument(t, "this build's render", rendered)
+			t.Logf("the fork point is %s: %d paths and %d schemas, against %d paths and %d schemas now",
+				commit, len(base.paths), len(base.schemas), len(now.paths), len(now.schemas))
+			if len(base.paths) < 100 || len(base.schemas) < 100 {
+				t.Fatalf("the fork point's document holds %d paths and %d schemas, which is too few to be the document",
+					len(base.paths), len(base.schemas))
 			}
-			answered, held := now.paths[path][method]
-			if !held {
-				t.Errorf("%s was served at the fork point and this build's document declares no such operation", name)
-				continue
+			failures, allowances := compareServedDocuments(t, version, base, now, table, requestSchemas(t, rendered), apiRetirements)
+			for _, allowance := range allowances {
+				t.Log(allowance)
 			}
-			failures, widenings := compareParameters(t, name, served.parameters, answered.parameters)
 			for _, failure := range failures {
 				t.Error(failure)
 			}
-			for _, widening := range widenings {
-				t.Log(widening)
+		})
+	}
+}
+
+// compareServedDocuments compares one version's operations and schemas, allowing only the
+// exact removals apiRetirements lists and the three compatible shape changes described above.
+func compareServedDocuments(t *testing.T, version apiVersion, base, now servedDocument, table, requested map[string]bool, retirements apiRetirementList) (failures, allowances []string) {
+	t.Helper()
+	for path, operations := range base.paths {
+		for method, served := range operations {
+			name := strings.ToUpper(method) + " " + path
+			answered, held := now.paths[path][method]
+			mounted := table[method+" "+path]
+			if !held && !mounted && retirements.permits(apiRetirementTarget{version: version, operation: name}) {
+				continue
 			}
+			if !mounted {
+				failures = append(failures, fmt.Sprintf("%s was a route of the fork point's table and is no route of this one", name))
+			}
+			if !held {
+				failures = append(failures, fmt.Sprintf("%s was served at the fork point and this build's document declares no such operation", name))
+				continue
+			}
+			parameterFailures, widenings := compareParameters(t, name, served.parameters, answered.parameters)
+			failures = append(failures, parameterFailures...)
+			allowances = append(allowances, widenings...)
 			if served.body != answered.body {
-				t.Errorf("%s took the body %s at the fork point and takes %s now", name, served.body, answered.body)
+				failures = append(failures, fmt.Sprintf("%s took the body %s at the fork point and takes %s now", name, served.body, answered.body))
 			}
 			for status, shape := range served.responses {
 				current, declared := answered.responses[status]
 				if !declared {
-					t.Errorf("%s answered %s at the fork point and declares no such answer now", name, status)
+					failures = append(failures, fmt.Sprintf("%s answered %s at the fork point and declares no such answer now", name, status))
 					continue
 				}
 				switch failure, narrowing := compareAnswer(name, status, shape, current); {
 				case failure != "":
-					t.Error(failure)
+					failures = append(failures, failure)
 				case narrowing != "":
-					t.Log(narrowing)
+					allowances = append(allowances, narrowing)
 				}
 			}
 		}
 	}
-	failures, narrowings := compareSchemas(t, base, now, requestSchemas(t, rendered))
-	for _, narrowing := range narrowings {
-		t.Log(narrowing)
-	}
-	for _, failure := range failures {
-		t.Error(failure)
+	schemaFailures, narrowings := compareSchemas(t, version, base, now, requested, retirements)
+	failures = append(failures, schemaFailures...)
+	allowances = append(allowances, narrowings...)
+	return failures, allowances
+}
+
+// The retirement entries below belong only to the fixture. Every case uses the same operation,
+// table and schema comparison as the history-backed test.
+func TestAPIRetirementsPermitOnlyTheExactListedRemoval(t *testing.T) {
+	t.Parallel()
+	for _, version := range openAPIVersions {
+		t.Run(fmt.Sprintf("api/v%d", version), func(t *testing.T) {
+			document := []byte(fmt.Sprintf(`{
+				"paths": {
+					"/api/v%[1]d/widgets": {
+						"get": {
+							"parameters": [{"in":"query","name":"q","schema":{"type":"string"}}],
+							"responses": {"200":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Widget"}}}}}
+						},
+						"post": {
+							"requestBody": {"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Widget"}}}},
+							"responses": {"201":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Widget"}}}}}
+						}
+					},
+					"/api/v%[1]d/widgets/{id}": {"get":{"responses":{"200":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Other"}}}}}}}
+				},
+				"components": {"schemas": {
+					"Widget": {"type":"object","properties":{"old":{"type":"string"},"sibling":{"type":"string"}},"required":["old","sibling"]},
+					"Other": {"type":"object","properties":{"old":{"type":"string"}},"required":["old"]}
+				}}
+			}`, version))
+			base := decodeServedDocument(t, "the fixture baseline", document)
+			requested := requestSchemas(t, document)
+			path := fmt.Sprintf("/api/v%d/widgets", version)
+			adjacent := path + "/{id}"
+			listedOperation := apiRetirementTarget{version: version, operation: "GET " + path}
+			listedField := apiRetirementTarget{version: version, schema: "Widget", field: "old"}
+			list := func(target apiRetirementTarget) apiRetirementList {
+				return apiRetirementList{target: {
+					requirement: "the fixture's API retirement requirement",
+					check:       "TestAPIRetirementsPermitOnlyTheExactListedRemoval",
+				}}
+			}
+			otherVersion := apiV1
+			if version == apiV1 {
+				otherVersion = apiV2
+			}
+			wrongOperationVersion, wrongFieldVersion := listedOperation, listedField
+			wrongOperationVersion.version, wrongFieldVersion.version = otherVersion, otherVersion
+			removeOperation := func(method, path string) func(servedDocument, map[string]bool) {
+				return func(now servedDocument, table map[string]bool) {
+					delete(now.paths[path], method)
+					delete(table, method+" "+path)
+				}
+			}
+			removeField := func(schema, field string) func(servedDocument, map[string]bool) {
+				return func(now servedDocument, _ map[string]bool) {
+					current := now.schemas[schema]
+					delete(current.properties, field)
+					current.required = slices.DeleteFunc(current.required, func(name string) bool { return name == field })
+					now.schemas[schema] = current
+				}
+			}
+			missingOperation := func(method, path string) []string {
+				name := strings.ToUpper(method) + " " + path
+				return []string{
+					name + " was a route of the fork point's table and is no route of this one",
+					name + " was served at the fork point and this build's document declares no such operation",
+				}
+			}
+			missingField := func(schema, field string) []string {
+				return []string{
+					schema + "." + field + " was a field at the fork point and has disappeared",
+					schema + "." + field + " was required at the fork point and is required no longer",
+				}
+			}
+			for _, row := range []struct {
+				name        string
+				retirements apiRetirementList
+				move        func(servedDocument, map[string]bool)
+				failures    []string
+			}{
+				{name: "unchanged"},
+				{name: "listed operation", retirements: list(listedOperation), move: removeOperation("get", path)},
+				{name: "unlisted operation", move: removeOperation("get", path), failures: missingOperation("get", path)},
+				{name: "another method", retirements: list(listedOperation), move: removeOperation("post", path), failures: missingOperation("post", path)},
+				{name: "adjacent path", retirements: list(listedOperation), move: removeOperation("get", adjacent), failures: missingOperation("get", adjacent)},
+				{name: "another operation version", retirements: list(wrongOperationVersion), move: removeOperation("get", path), failures: missingOperation("get", path)},
+				{name: "listed and sibling operations", retirements: list(listedOperation), move: func(now servedDocument, table map[string]bool) {
+					removeOperation("get", path)(now, table)
+					removeOperation("post", path)(now, table)
+				}, failures: missingOperation("post", path)},
+				{name: "listed operation still documented", retirements: list(listedOperation), move: func(_ servedDocument, table map[string]bool) {
+					delete(table, "get "+path)
+				}, failures: missingOperation("get", path)[:1]},
+				{name: "listed operation still served", retirements: list(listedOperation), move: func(now servedDocument, _ map[string]bool) {
+					delete(now.paths[path], "get")
+				}, failures: missingOperation("get", path)[1:]},
+				{name: "surviving operation body", retirements: list(listedOperation), move: func(now servedDocument, _ map[string]bool) {
+					current := now.paths[path]["get"]
+					current.body = `{"type":"string"}`
+					now.paths[path]["get"] = current
+				}, failures: []string{"GET " + path + " took the body none at the fork point and takes "}},
+				{name: "surviving operation parameter", retirements: list(listedOperation), move: func(now servedDocument, _ map[string]bool) {
+					delete(now.paths[path]["get"].parameters, "query q")
+				}, failures: []string{"GET " + path + " took the parameter query q at the fork point and takes it no longer"}},
+				{name: "surviving operation response", retirements: list(listedOperation), move: func(now servedDocument, _ map[string]bool) {
+					delete(now.paths[path]["get"].responses, "200")
+				}, failures: []string{"GET " + path + " answered 200 at the fork point and declares no such answer now"}},
+				{name: "listed required field", retirements: list(listedField), move: removeField("Widget", "old")},
+				{name: "unlisted field", move: removeField("Widget", "old"), failures: missingField("Widget", "old")},
+				{name: "sibling field", retirements: list(listedField), move: removeField("Widget", "sibling"), failures: missingField("Widget", "sibling")},
+				{name: "same field in another schema", retirements: list(listedField), move: removeField("Other", "old"), failures: missingField("Other", "old")},
+				{name: "another field version", retirements: list(wrongFieldVersion), move: removeField("Widget", "old"), failures: missingField("Widget", "old")},
+				{name: "listed and sibling fields", retirements: list(listedField), move: func(now servedDocument, table map[string]bool) {
+					removeField("Widget", "old")(now, table)
+					removeField("Widget", "sibling")(now, table)
+				}, failures: missingField("Widget", "sibling")},
+				{name: "surviving field shape", retirements: list(listedField), move: func(now servedDocument, _ map[string]bool) {
+					now.schemas["Widget"].properties["old"] = `{"type":"integer"}`
+				}, failures: []string{`Widget.old was {"type":"string"} at the fork point and is {"type":"integer"} now`}},
+				{name: "surviving field requiredness", retirements: list(listedField), move: func(now servedDocument, _ map[string]bool) {
+					current := now.schemas["Widget"]
+					current.required = []string{"sibling"}
+					now.schemas["Widget"] = current
+				}, failures: []string{"Widget.old was required at the fork point and is required no longer"}},
+				{name: "whole schema", retirements: list(listedField), move: func(now servedDocument, _ map[string]bool) {
+					delete(now.schemas, "Widget")
+				}, failures: []string{"the schema Widget was declared at the fork point and is declared no longer"}},
+				{name: "operation entry cannot retire a field", retirements: list(listedOperation), move: removeField("Widget", "old"), failures: missingField("Widget", "old")},
+				{name: "field entry cannot retire an operation", retirements: list(listedField), move: removeOperation("get", path), failures: missingOperation("get", path)},
+				{name: "missing requirement", retirements: apiRetirementList{listedField: {check: "the proving check"}}, move: removeField("Widget", "old"), failures: missingField("Widget", "old")},
+				{name: "missing check", retirements: apiRetirementList{listedField: {requirement: "the retirement requirement"}}, move: removeField("Widget", "old"), failures: missingField("Widget", "old")},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					now := decodeServedDocument(t, "the fixture build", document)
+					table := map[string]bool{}
+					for path, operations := range base.paths {
+						for method := range operations {
+							table[method+" "+path] = true
+						}
+					}
+					if row.move != nil {
+						row.move(now, table)
+					}
+					failures, allowances := compareServedDocuments(t, version, base, now, table, requested, row.retirements)
+					if len(failures) != len(row.failures) || len(allowances) != 0 {
+						t.Fatalf("failures %v, allowances %v; want failures %v and no shape allowances", failures, allowances, row.failures)
+					}
+					for _, want := range row.failures {
+						if !slices.ContainsFunc(failures, func(failure string) bool { return strings.HasPrefix(failure, want) }) {
+							t.Errorf("failures %v do not name %q", failures, want)
+						}
+					}
+				})
+			}
+		})
 	}
 }
 
@@ -280,7 +449,7 @@ func TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne(t *testing.T) {
 		}
 		return decodeServedDocument(t, what, raw)
 	}
-	failures, narrowings := compareSchemas(t, encode("the fork point", before), encode("this build", after), requested)
+	failures, narrowings := compareSchemas(t, apiV1, encode("the fork point", before), encode("this build", after), requested, nil)
 	for _, narrowing := range narrowings {
 		t.Log(narrowing)
 	}
@@ -486,7 +655,7 @@ func TestAScalarQueryParameterWidensToAListAndNoOtherParameterMoves(t *testing.T
 // field: a failure for each schema, field or requirement that is gone and each shape that moved,
 // and apart from them each narrowing, a field of a schema no request takes (requested names
 // those a request does) whose shape is the fork point's with an enum added (narrowedToEnum).
-func compareSchemas(t *testing.T, base, now servedDocument, requested map[string]bool) (failures, narrowings []string) {
+func compareSchemas(t *testing.T, version apiVersion, base, now servedDocument, requested map[string]bool, retirements apiRetirementList) (failures, narrowings []string) {
 	t.Helper()
 	for _, name := range slices.Sorted(maps.Keys(base.schemas)) {
 		declared := base.schemas[name]
@@ -501,6 +670,9 @@ func compareSchemas(t *testing.T, base, now servedDocument, requested map[string
 		for _, field := range slices.Sorted(maps.Keys(declared.properties)) {
 			shape := declared.properties[field]
 			current, kept := answered.properties[field]
+			if !kept && retirements.permits(apiRetirementTarget{version: version, schema: name, field: field}) {
+				continue
+			}
 			switch {
 			case !kept:
 				failures = append(failures, fmt.Sprintf("%s.%s was a field at the fork point and has disappeared", name, field))
@@ -515,6 +687,9 @@ func compareSchemas(t *testing.T, base, now servedDocument, requested map[string
 			}
 		}
 		for _, field := range declared.required {
+			if _, kept := answered.properties[field]; !kept && retirements.permits(apiRetirementTarget{version: version, schema: name, field: field}) {
+				continue
+			}
 			if !slices.Contains(answered.required, field) {
 				failures = append(failures, fmt.Sprintf("%s.%s was required at the fork point and is required no longer", name, field))
 			}
@@ -615,13 +790,14 @@ func requestSchemas(t *testing.T, document []byte) map[string]bool {
 	return reached
 }
 
-func baselineOpenAPI(t *testing.T, root, commit string) []byte {
+func baselineOpenAPI(t *testing.T, root, commit string, version apiVersion) []byte {
 	t.Helper()
+	path := openAPIDocumentPathOf(version)
 	// Releases before the entry layout keep a complete document.
-	if gitOutput(t, root, "ls-tree", "--name-only", commit, "--", OpenAPIDocumentPath) != "" {
-		return []byte(gitOutput(t, root, "show", commit+":"+OpenAPIDocumentPath))
+	if gitOutput(t, root, "ls-tree", "--name-only", commit, "--", path) != "" {
+		return []byte(gitOutput(t, root, "show", commit+":"+path))
 	}
-	directory := openapifiles.Directory(OpenAPIDocumentPath)
+	directory := openapifiles.Directory(path)
 	archive := tar.NewReader(strings.NewReader(gitOutput(t, root, "archive", commit, "--", directory)))
 	files := map[string][]byte{}
 	for {

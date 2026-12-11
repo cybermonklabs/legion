@@ -3303,31 +3303,21 @@ every change for the whole-tree tests, which is why the job is kept this cheap
 (`.github/workflows/ci-job-text-checks.yaml`'s header).
 
 The same unit also runs `//packages/dispatch:query_census_test`, which executes the complete `e2e/acceptance/query-census.sh` driver in committed fixture repositories.
-Its committed body files exercise a passing census, a missing client and a repeated scalar query key; each case checks the exit status and the driver's message.
 The target declares the driver, the fixtures, its shared shell helpers, the Bun pin and the real split-document reader.
 It reads the fixtures' OpenAPI entries, not this checkout's API documents.
 
 ## The Dispatch API comparison runs in its own job
 
-`text-checks` and `dispatch-api-base` share `.github/workflows/ci-job-text-checks.yaml` through its `job` input to stay within the reusable-workflow cap.
-Each has its own runner job, and only the matching job runs.
-`dispatch-api-base` waits only for `changes` and runs beside text-checks and envoy-go-build.
-Its `dispatch-api-base/api-base` unit runs `//packages/envoy/internal/dispatch/api:api_basebuild_test` under `--config=basebuild`, plus its own step-input target.
-Its derived filter selects all API tests that `basebuild` adds, including `TestNoRouteOrFieldTheForkPointServedIsGone`.
-It runs no untagged API tests or cmd/dispatch basebuild tools.
-It starts no service and installs no Bun dependencies.
+`dispatch-api-base` has an independent runner so the comparison's measured ~217 seconds and history fetch do not add to the broadly selected `text-checks` path.
+The two jobs share a reusable-workflow file to stay within the reusable-workflow-file cap; extracting their steps from `ci.yaml` keeps that caller below its 64,000-byte bound.
 
 The base step uses `.github/scripts/edited-migrations-base.sh`, the same base rule as the changes job (#the-commit-a-change-is-measured-against), and passes its fetched commit as `BASELINE_SHA`.
-The comparison renders this build's route table and reads that commit's OpenAPI document through git in the checkout, not Bazel's runfiles tree.
+The comparison renders both versions of this build's route table and reads that commit's OpenAPI documents through git in the checkout, not Bazel's runfiles tree.
 An unset or unreadable named baseline fails the test; no other baseline replaces it.
 The target holds the committed OpenAPI entries in its data so a generated-contract change reaches it, without module-wide or whole-tree data.
 Its checkout and history reads make it an external test: Bazel reuses compiled outputs, never an earlier verdict over history.
 
-The existing Bazel selector reads the unit from its workflow, and `changes.outputs.dispatch_api_base` selects its caller on pull requests and merge groups.
-A failed changes job runs the unit whole through the normal bazel-test fallback.
-The daily full run includes it without selection.
-The job uses `setup-bazel`'s shared repository cache and its job-keyed disk cache; `bazel/cache-fill.sh` discovers the unit and its basebuild configuration for main's build-only cache fill.
-Its final `ci-ok-report` step reports a failing merge-group verdict immediately, and `ci-ok.needs` includes it, so the required check rejects a selected comparison that failed, was skipped, was cancelled or produced no result.
+An API removal must add its exact versioned operation or schema field to `packages/envoy/internal/dispatch/api/api_retirements_test.go` in the same change, with the public requirement authorizing it and its proving check; the comparison accepts only that removal, and the entry may go once the baseline no longer holds its target.
 
 ## The race lane: what it runs, why it is three jobs, and what is not in it
 
