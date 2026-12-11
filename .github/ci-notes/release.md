@@ -136,6 +136,8 @@ No check verifies that `LEGION_VERSION_ARGS` covers the carry's source files.
 When the carry build gains an input, add it to that list by hand.
 `.github/ci-notes/ci-job-worker-image.md`, "Why the worker image reads the tools module", records the exclusions, what is not an input, the checks of the image target and release push paths, and the carry's dependency and embed reading.
 
+The push paths name the tools module files separately because tools is the one module go.work uses outside their other patterns (packages/envoy/** includes packages/envoy/infra).
+
 ## Why GOPROXY falls through to direct
 
 A `|` between proxy entries makes a go command fall through to the next source after ANY error,
@@ -186,6 +188,7 @@ committed: a Go module carries no version file, so the tag alone records the ver
 `legion version` names it. Only main releases one: a workflow_dispatch from another branch skips
 this job, and the worker image job, worker_image, then publishes that commit's sha- tag alone, as it does
 for any branch.
+A workflow_dispatch on main runs this job as a push does.
 
 legion_build versions, builds and smoke-tests the archives and hands them to publish as an
 artifact. It runs the module's code and every third-party module it links, so it holds no write
@@ -221,6 +224,7 @@ merge order before dependency code runs. The build links that stamp into the arc
 The smoke test checks the version, commit and linked plugins, then checks the contract
 count and every entry's number and slug against the stamp. An unstamped archive reports
 `order id`; the smoke test requires `order stamped`, even with no entries.
+The push paths include both daemon API contract scripts: legion_build reads the stamp, pi_legion_build the number, and the worker image both.
 
 ## What the legion build writes and why it is static
 
@@ -232,6 +236,11 @@ strips that one directory, leaving the binary. THIRD_PARTY_NOTICES is the licens
 Go module that target's binary compiles in (scripts/go-third-party-notices.sh, run with the
 build's own GOOS, GOARCH and CGO_ENABLED), and fails the build when one cannot be determined.
 publish writes SHA256SUMS over the archives it accepts.
+
+The push paths cover the notices each artifact ships: the bundles', the Go binaries' and the worker image's, and the Go archives' target list.
+
+The build restores ci.yaml's go-daemon cache and never saves it; .github/workflows/ci-caches.yaml fills that family on a push to main.
+.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names explains the restore's placement.
 
 ## What legion_names checks
 
@@ -245,6 +254,8 @@ The Envoy Oh My Pi plugin, @sjawhar/pi-envoy. pi_envoy_build versions it, instal
 workspace and packs it (the dependencies' code, so no write scope and no secret), and hands the
 tarball to publish, which publishes those bytes to npm, tags the release and creates the
 GitHub release. Nothing is committed: the tag records the version.
+
+pi_legion_build builds and publishes the Legion Oh My Pi plugin, @sjawhar/pi-legion, in the same way.
 
 ## Why only main publishes a plugin
 
@@ -318,6 +329,8 @@ plugin twice into scratch directories outside the checkout, compares the two byt
 byte and packs it into the tar `release-push.sh check-built` then checks member by member.
 The private-name check of the build is claude_envoy_names's, below.
 
+The package tracks neither output directory; release-push.sh extract-built puts the checked build where `bun pm pack` finds it.
+
 ## What the Claude plugin's pack step puts in the tarball
 
 package.json's "files" decides what is packed, not git, so the build's two directories go
@@ -386,6 +399,9 @@ committed: `release-push.sh tag` tags $GITHUB_SHA itself, which main already hol
 `tagged` finds a tag only on HEAD. So no package's steps move main, and a re-run of this job
 reads the same tags its first attempt pushed.
 
+The checkout supplies release-push.sh and all tags, which legion's existing-tag check reads, and leaves no credential in the checkout.
+Each artifact goes under the runner's temporary directory, outside the checkout, so no package's reset of the checkout removes it and no git command sees it.
+
 ## Why the publish job holds each of its scopes
 
 contents: write creates the GitHub releases (`release-push.sh release`, in each "Create GitHub release" step); id-token: write
@@ -405,6 +421,7 @@ sjawhar-pi-legion-1.2.3.tgz); release-push.sh handed refuses a version that is n
 an artifact that is not exactly that one regular file, and prints the tag. The "pi-envoy: Publish to npm" and "pi-envoy: Create GitHub release" steps
 take the name's stem and spell the `.tgz` themselves, so each reads as the publish of a
 tarball (check-release-credentials.sh allows `npm publish` of nothing else).
+The tarball is never repacked here, so no package script (prepack) runs in the publish job.
 
 ## Why the deploy key reaches the Envoy plugin's tag push alone
 
