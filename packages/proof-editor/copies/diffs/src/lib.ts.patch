@@ -129,7 +129,6 @@
 +import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 +import type { Awareness } from "y-protocols/awareness";
 +import type * as Y from "yjs";
-+import { annotationCodeSpanHandlers } from "./annotation-code-spans";
 +import { relaxAskContentCheck } from "./ask-content";
 +import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 +import { authoredTrackerPlugin } from "./authored-tracker";
@@ -169,7 +168,7 @@
  import { configureDispatchLinks } from "./dispatch-links";
 +import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 +import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
-+import { dispatchMarkPlugins } from "./dispatch-marks";
++import { dispatchMarkHandler, dispatchMarkPlugins } from "./dispatch-marks";
 +import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 +import type { BlockMark, ChangeDecorations } from "./display-decorations";
 +import { type DocumentJSON, documentFromJSON } from "./document-json";
@@ -215,6 +214,7 @@
 +  type ProsemirrorMapping,
 +  readThePage,
 +} from "./progressive-build";
++import { proofMarkHandler } from "./proof-mark-writer";
 +import { recordMarkHistoryPlugin } from "./record-mark-history";
 +import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
 +import {
@@ -926,7 +926,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +885,111 @@ export async function createProofEditor(
+@@ -304,49 +885,113 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -996,9 +996,9 @@
          ...prev,
          handlers: {
            ...(prev.handlers ?? {}),
--          proofMark: proofMarkHandler,
--          dispatchMark: dispatchMarkHandler,
-+          ...annotationCodeSpanHandlers,
++          // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
+           proofMark: proofMarkHandler,
+           dispatchMark: dispatchMarkHandler,
 +          // A hard break keeps its line ending before inline HTML, and after a backslash is two
 +          // spaces and a line ending, as the Go renderer writes it (./hard-break-before-html.ts).
 +          ...hardBreakHandlers,
@@ -1051,7 +1051,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +997,218 @@ export async function createProofEditor(
+@@ -354,91 +999,218 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1313,7 +1313,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1218,147 @@ export async function createProofEditor(
+@@ -448,16 +1220,147 @@ export async function createProofEditor(
        }
        return null;
      },

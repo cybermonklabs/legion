@@ -19,13 +19,14 @@ import remarkParse from "remark-parse";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import remarkStringify from "remark-stringify";
 import { unified } from "unified";
-import { annotationCodeSpanHandlers } from "./annotation-code-spans.js";
 import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
+import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 import { hardBreakHandlers } from "./hard-break-before-html.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
+import { proofMarkHandler } from "./proof-mark-writer.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
 import { remarkWithoutEmptyTexts } from "./without-empty-texts.js";
@@ -189,7 +190,9 @@ export async function createHeadlessProof(
   const serializeProcessor = applySerializerRemarkPlugins(unified())
     .use(remarkStringify, {
       handlers: {
-        ...annotationCodeSpanHandlers,
+        // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
+        proofMark: proofMarkHandler,
+        dispatchMark: dispatchMarkHandler,
         // A hard break keeps its line ending before inline HTML, and after a backslash is two
         // spaces and a line ending, as the Go renderer writes it (./hard-break-before-html.ts).
         ...hardBreakHandlers,

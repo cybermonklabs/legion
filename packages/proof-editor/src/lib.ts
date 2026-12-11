@@ -95,7 +95,6 @@ import { unified } from "unified";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
-import { annotationCodeSpanHandlers } from "./annotation-code-spans";
 import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
@@ -125,7 +124,7 @@ import {
 import { configureDispatchLinks } from "./dispatch-links";
 import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
-import { dispatchMarkPlugins } from "./dispatch-marks";
+import { dispatchMarkHandler, dispatchMarkPlugins } from "./dispatch-marks";
 import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
@@ -171,6 +170,7 @@ import {
   type ProsemirrorMapping,
   readThePage,
 } from "./progressive-build";
+import { proofMarkHandler } from "./proof-mark-writer";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
 import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
 import {
@@ -945,7 +945,9 @@ async function theConstruction(
         ...prev,
         handlers: {
           ...(prev.handlers ?? {}),
-          ...annotationCodeSpanHandlers,
+          // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
+          proofMark: proofMarkHandler,
+          dispatchMark: dispatchMarkHandler,
           // A hard break keeps its line ending before inline HTML, and after a backslash is two
           // spaces and a line ending, as the Go renderer writes it (./hard-break-before-html.ts).
           ...hardBreakHandlers,

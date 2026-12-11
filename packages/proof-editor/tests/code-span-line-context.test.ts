@@ -20,13 +20,14 @@ import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import remarkStringify from "remark-stringify";
 import { unified } from "unified";
-import { annotationCodeSpanHandlers } from "../src/annotation-code-spans";
+import { dispatchMarkHandler } from "../src/dispatch-marks";
 import {
   type DocumentJSON,
   type DocumentMarkJSON,
   documentFromJSON,
 } from "../src/document-json.js";
 import { createHeadlessProof } from "../src/lib-headless.js";
+import { proofMarkHandler } from "../src/proof-mark-writer";
 import { serverBlockSchema } from "./block-schema-fixture";
 
 /**
@@ -269,7 +270,7 @@ for (const { mark, node } of annotations) {
     };
     const before = JSON.stringify(tree);
     const writer = unified().use(remarkStringify, {
-      handlers: annotationCodeSpanHandlers,
+      handlers: { proofMark: proofMarkHandler, dispatchMark: dispatchMarkHandler },
     } as RemarkStringifyOptions);
     const written = writer.stringify(tree as never);
     expect(writer.stringify(tree as never)).toBe(written);

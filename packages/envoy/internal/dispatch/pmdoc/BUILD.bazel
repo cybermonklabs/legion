@@ -68,6 +68,7 @@ go_library(
         "raw_html.go",
         "read.go",
         "readback.go",
+        "readback_stored.go",
         "references.go",
         "refusals.go",
         "removal.go",
@@ -78,9 +79,11 @@ go_library(
         "render_scope.go",
         "render_table.go",
         "retype.go",
+        "run_segments.go",
         "run_spellings.go",
         "schema.go",
         "schema_generated.go",
+        "settle_derived.go",
         "source_lines.go",
         "splice.go",
         "table.go",
@@ -147,6 +150,7 @@ go_test(
         "code_span_opening_fence_test.go",
         "code_span_padding_test.go",
         "code_span_paragraph_escape_test.go",
+        "code_span_stored_text_test.go",
         "code_span_task_item_test.go",
         "code_span_typed_container_test.go",
         "code_span_typed_depth_test.go",
@@ -178,6 +182,7 @@ go_test(
         "engine_answers_test.go",
         "escape_test.go",
         "fenced_code_test.go",
+        "final_resorts_test.go",
         "find_marks_bench_test.go",
         "find_marks_test.go",
         "find_plain_test.go",
@@ -237,9 +242,11 @@ go_test(
         "render_test.go",
         "render_written_test.go",
         "renderer_version_test.go",
+        "run_segments_test.go",
         "scattered_replace_bench_test.go",
         "schema_order_test.go",
         "schema_test.go",
+        "span_escape_test.go",
         "strikethrough_test.go",
         "strip_anchor_marks_test.go",
         "sublist_opening_with_a_block_test.go",
@@ -417,9 +424,10 @@ filegroup(
 # the schema files, the fixture table for tests/live-headless-parity.test.ts, the hard-break
 # grid for tests/hard-break-before-html.test.ts, the directive-like text table for
 # tests/directive-like-text.test.ts, the paragraph line verdicts table for
-# tests/paragraph-line-verdicts.test.ts, the code-span rows both writers are held to for
-# tests/code-span-lines.test.ts and tests/code-span-line-context.test.ts, and the two typed-depth
-# documents tests/code-span-typed-depth.test.ts writes.
+# tests/paragraph-line-verdicts.test.ts, the span escape table for tests/span-escape.test.ts, the
+# code-span rows both writers are held to for tests/code-span-lines.test.ts and
+# tests/code-span-line-context.test.ts, and the two typed-depth documents
+# tests/code-span-typed-depth.test.ts writes.
 # keep
 filegroup(
     name = "reads_proof_editor",
@@ -432,20 +440,25 @@ filegroup(
         "testdata/fixtures.json",
         "testdata/hard-break-before-html-grid.json",
         "testdata/paragraph-line-verdicts.json",
+        "testdata/span-escape.json",
     ],
     visibility = ["//packages/proof-editor:__pkg__"],
 )
 
 # The files the Bun tests of //packages/dispatch read by relative path or import, named in their
 # data: the block schema the web app imports, the fixture table, and the display corpus
-# e2e/stored-text-reading.e2e.ts reads when the harness lane's Playwright listing loads it.
+# e2e/stored-text-reading.e2e.ts and the span escape table e2e/span-escape.e2e.ts read when the
+# harness lane's Playwright listing loads them.
 # keep
 filegroup(
     name = "reads_dispatch",
     srcs = glob([
         "schema/**",
         "testdata/corpus-display/**",
-    ]) + ["testdata/fixtures.json"],
+    ]) + [
+        "testdata/fixtures.json",
+        "testdata/span-escape.json",
+    ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
