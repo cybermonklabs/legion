@@ -8,5 +8,6 @@ body: |-
   tree requirement counts apply the same visibility and proposed-state rules
   to their serving blocks, so hidden checks and plan tasks no longer raise
   coverage totals.
+time: 2026-12-11T04:51:16Z
 custom:
-  Issue: dispatch-tree-scopes
+  Issue: pr8775

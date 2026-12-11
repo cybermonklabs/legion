@@ -520,5 +520,3 @@ func TestNodeReadTreeScopesKeepRU2Answers(t *testing.T) {
 		})
 	}
 }
-
-// Descendant Plan integration waits for RU3's head, which serves view=plan.
