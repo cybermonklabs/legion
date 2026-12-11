@@ -1,6 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { realClock } from "../../__tests__/fake-clock";
@@ -238,14 +238,9 @@ test("a Dispatch sign-in shows its asked scopes and sends the ticked subset", as
     await user.click(screen.getByRole("button", { name: "Look up" }));
 
     const person = (await screen.findByRole("checkbox", {
-      name: "Act as you",
+      name: "Dispatch actions",
     })) as HTMLInputElement;
     expect(person.checked).toBe(true);
-    expect(
-      screen.getByText(
-        "Whatever is ticked, approving lets this session or tool write in Dispatch and work on Envoy as its own session within your projects, and it reads no secret; Act as you adds acting as you."
-      )
-    ).toBeDefined();
 
     await user.click(person);
     await user.click(screen.getByRole("button", { name: "Approve" }));
@@ -279,7 +274,7 @@ test("an approved Dispatch sign-in names the scopes Approve sent, not the ones i
     await user.click(screen.getByLabelText("Code shown on the machine"));
     await user.paste("abcd1234");
     await user.click(screen.getByRole("button", { name: "Look up" }));
-    await user.click(await screen.findByRole("checkbox", { name: "Act as you" }));
+    await user.click(await screen.findByRole("checkbox", { name: "Dispatch actions" }));
     await user.click(screen.getByRole("button", { name: "Approve" }));
 
     expect(
@@ -315,7 +310,7 @@ test("an approved Dispatch sign-in with a reason names it beside its host", asyn
 
     expect(
       await screen.findByText(
-        "Approved. worker-7.example.com (the release tool) is signed in to Dispatch with Act as you."
+        "Approved. worker-7.example.com (the release tool) is signed in to Dispatch with Dispatch actions."
       )
     ).toBeDefined();
   } finally {
@@ -345,7 +340,7 @@ test("an approval still out keeps the scopes its press sent, whatever the boxes 
     await user.click(screen.getByLabelText("Code shown on the machine"));
     await user.paste("abcd1234");
     await user.click(screen.getByRole("button", { name: "Look up" }));
-    const person = await screen.findByRole("checkbox", { name: "Act as you" });
+    const person = await screen.findByRole("checkbox", { name: "Dispatch actions" });
     await user.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() =>
       expect(approveCredentialRecord).toHaveBeenCalledWith(
@@ -362,7 +357,7 @@ test("an approval still out keeps the scopes its press sent, whatever the boxes 
 
     expect(
       await screen.findByText(
-        "Approved. worker-7.example.com is signed in to Dispatch with Act as you."
+        "Approved. worker-7.example.com is signed in to Dispatch with Dispatch actions."
       )
     ).toBeDefined();
     expect(approveCredentialRecord).toHaveBeenCalledTimes(1);
@@ -377,52 +372,57 @@ test("an approval still out keeps the scopes its press sent, whatever the boxes 
 // A broker newer than this page may take a scope the page has no words for. The page draws the
 // word as itself, unticked, so the person never approves a scope the page did not show them; the
 // ticks start from the scopes it draws in its own words, and Approve sends only ticked boxes.
-test("a Dispatch sign-in's unknown scope shows as its word, unticked, and is sent only once ticked", async () => {
-  const user = userEvent.setup();
-  const record = machineRecord({ dispatch_scopes: ["person", "triage"] });
-  const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
-  const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
-    credential_id: "cred-9",
-    state: "approved",
-  });
+test.each([false, true])(
+  "a Dispatch sign-in's unknown scope shows as its word, unticked, and is sent only once ticked (ticked: %s)",
+  async (tickUnknown) => {
+    const user = userEvent.setup();
+    const record = machineRecord({ dispatch_scopes: ["person", "triage"] });
+    const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+    const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
+      credential_id: "cred-9",
+      state: "approved",
+    });
 
-  try {
-    renderPage();
-    await user.click(screen.getByLabelText("Code shown on the machine"));
-    await user.paste("abcd1234");
-    await user.click(screen.getByRole("button", { name: "Look up" }));
+    try {
+      renderPage();
+      await user.click(screen.getByLabelText("Code shown on the machine"));
+      await user.paste("abcd1234");
+      await user.click(screen.getByRole("button", { name: "Look up" }));
 
-    const person = (await screen.findByRole("checkbox", {
-      name: "Act as you",
-    })) as HTMLInputElement;
-    const triage = screen.getByRole("checkbox", { name: "triage" }) as HTMLInputElement;
-    expect(person.checked).toBe(true);
-    expect(triage.checked).toBe(false);
-    expect(
-      screen.getByText("This page does not know what this scope allows: tick it only if you do.")
-    ).toBeDefined();
+      const person = (await screen.findByRole("checkbox", {
+        name: "Dispatch actions",
+      })) as HTMLInputElement;
+      const triage = screen.getByRole("checkbox", { name: "triage" }) as HTMLInputElement;
+      expect(person.checked).toBe(true);
+      expect(triage.checked).toBe(false);
+      expect(
+        screen.getByText("This page does not know what this scope allows: tick it only if you do.")
+      ).toBeDefined();
 
-    await user.click(screen.getByRole("button", { name: "Approve" }));
-    await waitFor(() =>
-      expect(approveCredentialRecord).toHaveBeenCalledWith(
-        "req-2",
-        { code: "ABCD-1234", scopes: ["person"] },
-        keyedAttempt
-      )
-    );
-    expect(
-      await screen.findByText(
-        "Approved. worker-7.example.com is signed in to Dispatch with Act as you."
-      )
-    ).toBeDefined();
-  } finally {
-    cleanup();
-    lookupMachineCredential.mockRestore();
-    getMachineLogins.mockRestore();
-    approveCredentialRecord.mockRestore();
+      if (tickUnknown) await user.click(triage);
+      expect(triage.checked).toBe(tickUnknown);
+      await user.click(screen.getByRole("button", { name: "Approve" }));
+      await waitFor(() =>
+        expect(approveCredentialRecord).toHaveBeenCalledWith(
+          "req-2",
+          { code: "ABCD-1234", scopes: tickUnknown ? ["person", "triage"] : ["person"] },
+          keyedAttempt
+        )
+      );
+      expect(
+        await screen.findByText(
+          `Approved. worker-7.example.com is signed in to Dispatch with Dispatch actions${tickUnknown ? ", triage" : ""}.`
+        )
+      ).toBeDefined();
+    } finally {
+      cleanup();
+      lookupMachineCredential.mockRestore();
+      getMachineLogins.mockRestore();
+      approveCredentialRecord.mockRestore();
+    }
   }
-});
+);
 
 // p0 lets the session make work P0, setting P0 or moving, clearing or filing work under a P0
 // issue, which the person gives one sign-in only by ticking it
@@ -446,7 +446,7 @@ test("a Dispatch sign-in asking for p0 draws it unticked, and Approve without ti
     await user.click(screen.getByRole("button", { name: "Look up" }));
 
     const p0 = (await screen.findByRole("checkbox", { name: "Set P0" })) as HTMLInputElement;
-    const person = screen.getByRole("checkbox", { name: "Act as you" }) as HTMLInputElement;
+    const person = screen.getByRole("checkbox", { name: "Dispatch actions" }) as HTMLInputElement;
     expect(p0.checked).toBe(false);
     expect(person.checked).toBe(true);
     expect(
@@ -463,7 +463,7 @@ test("a Dispatch sign-in asking for p0 draws it unticked, and Approve without ti
     );
     expect(
       await screen.findByText(
-        "Approved. worker-7.example.com is signed in to Dispatch with Act as you."
+        "Approved. worker-7.example.com is signed in to Dispatch with Dispatch actions."
       )
     ).toBeDefined();
   } finally {
@@ -474,7 +474,81 @@ test("a Dispatch sign-in asking for p0 draws it unticked, and Approve without ti
   }
 });
 
-// The control of the row above: the same sign-in, with the person ticking p0, sends it.
+test("a Dispatch sign-in explains the ten granular actions, starts p0 clear, and submits person and p0", async () => {
+  const user = userEvent.setup();
+  const record = machineRecord({ dispatch_scopes: ["person", "p0"] });
+  const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
+    credential_id: "cred-9",
+    state: "approved",
+  });
+  const actionMeanings = [
+    "Read your Inbox, your answers, your replies, your reviews and the credential requests that wait on you, and keep your read marks, pins, snoozes and dismissals.",
+    "Answer and decline asks as you, give an ask to another person, reword or follow another session's ask, ask what an ask's words mean, and have an ask reworded.",
+    "Send direct messages and broadcasts to sessions as you, read any session's direct conversations, watch a session's live view, stop a session's turn, and correct and delete your own messages.",
+    "Read a person's page, read and set each project's default assignee, turn off a project's proven sessions, and remove a project's spec source or move it to another branch.",
+    "Remove another session's subscription to an issue or a document.",
+    "Rebuild a document's history, settle or move any proposal, remove a lens, finding, risk or constraint, and remove or retype an answered ask's block.",
+    "Correct and delete your own comments.",
+    "List your credential grants, machine logins, sign-ins, credential capabilities and personal tokens.",
+    "Take an issue's claim from a live holder, and release another holder's claim.",
+    "Retract a check result that another session recorded.",
+  ];
+
+  try {
+    renderPage();
+    await user.click(screen.getByLabelText("Code shown on the machine"));
+    await user.paste("abcd1234");
+    await user.click(screen.getByRole("button", { name: "Look up" }));
+
+    const consent = await screen.findByRole("group", { name: "What this session or tool may do" });
+    expect(
+      within(consent)
+        .getAllByRole("checkbox")
+        .map((choice) => choice.closest("label")?.textContent)
+    ).toEqual(["Dispatch actions", "Set P0"]);
+    const person = within(consent).getByRole("checkbox", { name: "Dispatch actions" });
+    const p0 = within(consent).getByRole("checkbox", { name: "Set P0" });
+    expect(person).toBeChecked();
+    expect(p0).not.toBeChecked();
+    expect(
+      within(person.closest("label")?.parentElement as HTMLElement).getByText(
+        actionMeanings.join(" ")
+      )
+    ).toBeInTheDocument();
+    expect(
+      within(p0.closest("label")?.parentElement as HTMLElement).getByText(
+        "Makes work P0: sets P0, or moves, clears or files work under a P0 issue."
+      )
+    ).toBeInTheDocument();
+    expect(approveCredentialRecord).not.toHaveBeenCalled();
+
+    await user.click(p0);
+    expect(p0).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() =>
+      expect(approveCredentialRecord).toHaveBeenCalledWith(
+        "req-2",
+        { code: "ABCD-1234", scopes: ["person", "p0"] },
+        keyedAttempt
+      )
+    );
+    expect(approveCredentialRecord).toHaveBeenCalledTimes(1);
+    expect(
+      await screen.findByText(
+        "Approved. worker-7.example.com is signed in to Dispatch with Dispatch actions, Set P0."
+      )
+    ).toBeInTheDocument();
+  } finally {
+    cleanup();
+    lookupMachineCredential.mockRestore();
+    getMachineLogins.mockRestore();
+    approveCredentialRecord.mockRestore();
+  }
+});
+
+// Ticking p0 also sends it when the broker lists p0 before person in the request.
 test("a Dispatch sign-in's p0, once its person ticks it, is sent with the approval", async () => {
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["p0", "person"] });
@@ -505,7 +579,7 @@ test("a Dispatch sign-in's p0, once its person ticks it, is sent with the approv
     );
     expect(
       await screen.findByText(
-        "Approved. worker-7.example.com is signed in to Dispatch with Act as you, Set P0."
+        "Approved. worker-7.example.com is signed in to Dispatch with Dispatch actions, Set P0."
       )
     ).toBeDefined();
   } finally {
@@ -518,8 +592,7 @@ test("a Dispatch sign-in's p0, once its person ticks it, is sent with the approv
 
 // A sign-in that asked for no scope says so, in place of an empty set of boxes, and says only what
 // an approval lets it do: it writes and works on Envoy as its own session. With no box to tick, it
-// says nothing of what is ticked and nothing of Act as you; the sign-in that asks for person
-// ("a Dispatch sign-in shows its asked scopes and sends the ticked subset") keeps those words.
+// says nothing of what is ticked; the sign-in that asks for person has its choices tested above.
 test("a Dispatch sign-in that asks for no scope says so, and only what approving it allows", async () => {
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: [] });
@@ -540,7 +613,6 @@ test("a Dispatch sign-in that asks for no scope says so, and only what approving
       )
     ).toBeDefined();
     expect(screen.queryByText(/Whatever is ticked/)).toBeNull();
-    expect(screen.queryByText(/Act as you/)).toBeNull();
   } finally {
     cleanup();
     lookupMachineCredential.mockRestore();
@@ -568,7 +640,7 @@ test("a Dispatch sign-in looked up once approved names what it asked for, not wh
 
     expect(
       await screen.findByText(
-        "Approved. worker-7.example.com is signed in to Dispatch. It asked for Act as you; Machine logins below names the scopes approved."
+        "Approved. worker-7.example.com is signed in to Dispatch. It asked for Dispatch actions; Machine logins below names the scopes approved."
       )
     ).toBeDefined();
   } finally {
