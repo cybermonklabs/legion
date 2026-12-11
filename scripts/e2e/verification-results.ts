@@ -760,7 +760,7 @@ function summarise(stopped?: string): never {
 // repository does not hold. What each commit is for stands at its own declaration above, which
 // is the one list of them.
 //
-// Commit-pulls starts empty so legacy result cases learn heads only from envelopes.
+// Commit-pulls starts empty so the result cases learn heads only from envelopes.
 // The read-through cases add their own answers. Reseeds preserve every earlier PR and mapping,
 // including the sweep repository, because the fake's fixture route replaces its entire map.
 
@@ -2043,7 +2043,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
   if (
     envelopes.some((envelope) => (liveReads[`/repos/${repo}/pulls/${envelope.number}`] ?? 0) !== 0)
   ) {
-    return "a complete GitHub refresh satisfied a legacy live-envelope attribution assertion";
+    return "a single-PR GitHub read answered an envelope that the live intake attributes alone";
   }
 
   // The child's own pull request answers for the child's checks and for none of the parent's.
@@ -2826,33 +2826,33 @@ await runCase("k-attribution-move-explains-text", async () => {
       note(`FAIL canonical write path ${failure}`);
     }
   }
-  // Retained events intentionally have no reason. Insert one historical payload, never use it
-  // as evidence that a real writer emitted a new move, and read it through both actual readers.
-  const legacy = await seedIssue(
+  // A retained event carries no reason. Insert one such payload, never use it as evidence that a
+  // real writer emitted a new move, and read it through both actual readers.
+  const retainedIssue = await seedIssue(
     "VRF",
     "The retained attribution event",
-    checkFor("legacy", "An older event still reads.")
+    checkFor("retained", "An event without a reason decodes and renders.")
   );
   const payload = {
     repo,
     number: 399,
     url: `https://github.com/${repo}/pull/399`,
     from: null,
-    to: legacy,
+    to: retainedIssue,
     source: "title_body",
   };
   await sql(`with bumped as (
-    update issues set last_seq = last_seq + 1, last_event_at = now() where key = '${legacy}' returning key, last_seq
+    update issues set last_seq = last_seq + 1, last_event_at = now() where key = '${retainedIssue}' returning key, last_seq
   ) insert into events (issue_key, seq, type, actor, payload, notify, published_at)
     select key, last_seq, 'issue.pull_request_attribution_changed',
       '{"kind":"system","id":"delivery-attribution"}'::jsonb, ${sqlText(JSON.stringify(payload))}::jsonb, false, now() from bumped`);
-  const retained = await movePayloads(legacy, 399);
-  const printed = await readCommand(legacy);
+  const retained = await movePayloads(retainedIssue, 399);
+  const printed = await readCommand(retainedIssue);
   if (
     retained.length !== 1 ||
     retained[0]?.reason !== undefined ||
     !printed.includes(
-      `Pull request ${repo}#399 moved from no issue to ${legacy}, decided by title_body`
+      `Pull request ${repo}#399 moved from no issue to ${retainedIssue}, decided by title_body`
     )
   ) {
     failures.push("retained event without reason did not decode and render");

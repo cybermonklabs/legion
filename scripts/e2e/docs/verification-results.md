@@ -96,7 +96,7 @@ Setup waits for the delivery intake to bind its durable consumer, without a `del
 The consumer starts at the stream's next message, so no case publishes an envelope before the bind.
 `acme/verification-live`'s `commits` names every commit a case records at, since the record route asks GitHub whether the repository holds a result's commit and refuses one it does not; the one commit it names nowhere is what the refusal case drives.
 `commit_pulls` starts empty:
-legacy cases still learn heads only from envelopes, while the new read-through cases seed a mapping for their own fixed head.
+the result cases learn heads only from envelopes, while the read-through triggers of `k-attribution-move-explains-text` seed a mapping for their own fixed head.
 Reseeding retains earlier PRs, commit-pulls mappings and all three repositories.
 Known PRs answer the paginated `/pulls/{number}/commits` route with their messages, or `200 []` when none were seeded.
 The single-PR and commit-pulls routes return the same complete object, including `html_url`, `user.login`, labels and timestamps.
@@ -347,7 +347,7 @@ DATABASE_URL="$SCRATCH_DATABASE_URL" DISPATCH_BIN="$TMPDIR/envoy-dispatch-head" 
   P0, its standing result, and every sweep link and its own canonical PR must stay.
   The case prints the mapped metadata, six input lists, complete stored head/delivery rows, event payloads, canonical issue PRs and result answers.
   Failures accumulate across both shapes, so a merge-base run reports both wrong owners, their incorrect events and lost P0 selection instead of stopping at the first mismatch.
-  None of these three cases gates its owner/event assertions on an attribution-rule version; the legacy case keeps its existing version assertions.
+  None of these three cases gates its owner/event assertions on an attribution-rule version; `k-attribution-what-decides-a-pull-request-issue` is the case that asserts the stored rule version.
 
 ### Canonical writer and trigger inventory
 
@@ -417,7 +417,7 @@ go -C "$TMPDIR/<control-source>/packages/envoy" build \
 
 Apply these exact source mutations in separate head copies:
 
-- `trailer-prose-first`: in `delivery/attribution.go`, move `rankTitleBodyMention` before `rankBodyTrailer` in the rank constants and make the numeric ranks in `attributionCandidates` match that order.
+- `trailer-prose-first`: in `delivery/attribution.go`, move `rankTitleBodyMention` before `rankBodyTrailer` in the rank constants, which the arms of `attributionCandidates` take their ranks from.
   The title/body mention arm must precede the body's trailer arm while all other eligibility and stop rules stay.
   The explicit case must fail on the wrong B owner or lost A result, not setup or version.
 
