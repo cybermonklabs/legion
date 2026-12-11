@@ -58,17 +58,21 @@
 # harness, naming the text, when the text it is to change is not in the file exactly once.
 #
 # It holds the worker-image job across the events ci.yaml runs on and the tool's answers for its
-# unit. On a merge group the workflow it calls runs its build and its report step, not its attest,
-# and its Bazel steps only where the answer lists the job's unit. Each row is one run: the tool's
-# answer for worker_image, the output the changes job computes from it, whether the job's own if:
-# runs it (ci_router_outputs.py --ci-jobs), and
+# unit. On a merge group the workflow it calls runs its build and its report step, not its attest
+# or its proof-values step, and its Bazel steps only where the answer lists the job's unit. On the
+# scheduled run and a dispatch whose audit mode is not none it runs no build step, no Record digest
+# and no attest, and runs its proof-values step and both Bazel steps whatever the answer lists.
+# Each row is one run: the tool's answer for worker_image, the output the changes job computes from
+# it, whether the job's own if: runs it (ci_router_outputs.py --ci-jobs), and
 # ci-ok.sh's verdict over that run as the ci-ok job reaches it: the EVENT ci.yaml's verdict step
 # hands it, the classes ci-ok-classes.sh reads off ci.yaml, under the names the verdict step hands
 # them by, changes' outputs as computed, worker-image's result as its if: gave it, and success for
 # every other job ci-ok needs, so the verdict turns on worker-image alone. A merge group whose
 # change reaches the image's target runs the job, and ci-ok fails a skip or a failure of it there;
-# every other run, a dispatch that selects as a pull request among them, skips it, and ci-ok
-# passes. One case holds that the job's if: skips it on that merge group's second attempt, and one
+# the scheduled run and a dispatch whose audit mode is not none run it whatever the answer, and
+# ci-ok passes its success and fails its failure there; every other run, a dispatch of main and a
+# dispatch that selects as a pull request among them, skips it, and ci-ok passes. One case holds
+# that the job's if: skips it on that merge group's second attempt, and one
 # reads ci.yaml for the job's needs: changes alone, and no job but ci-ok needing it.
 #
 # Browser preview and all three CI image jobs read the existing graph answer. Unrelated changes skip
@@ -1364,7 +1368,7 @@ for job in bazel-disk-superseded changelog-fragments dispatch-browser-pr; do
   check "$job starts on the dispatch naming []" "$(is "$(value "$jobs" "$job")" true)"
   check "  and not on the same dispatch without it" "$(is "$(value "$(outputs "${plain_args[@]}" --ci-jobs)" "$job")" false)"
 done
-check "worker-image, which a merge group alone runs, starts on neither the dispatch nor the pull request" \
+check "worker-image, which runs on no pull request, starts on neither the dispatch nor the pull request" \
   "$(is "$(value "$jobs" worker-image)/$(value "$(outputs --event pull_request --ci-jobs)" worker-image)" false/false)"
 refs=$(steps_of "$ci" dispatch-browser-pr "${args[@]}" --verdict "$units")
 check "dispatch-browser-pr's legs run the reference rows the answer lists" \
@@ -1518,9 +1522,27 @@ check "on a merge group, worker-image's build runs and its attest does not" \
   "$(is "$(jobs_of "$ci" worker-image --event merge_group | tr '\n' ' ')" "build=true attest=false ")"
 check "  its report step runs" \
   "$(is "$(running "$(steps_of "$ci" worker-image --event merge_group)" | grep -c '^Report ci-ok when this job decides a merge-group run$' || true)" 1)"
+check "  its build step runs, and its proof-values step and Record digest do not" \
+  "$(is "$(steps_of "$ci" worker-image --event merge_group | grep -e '^Build and push=' -e '^Resolve the worker image' -e '^Record digest=' | tr '\n' ' ')" "Build and push=true Record digest=false Resolve the worker image's declared build values=false ")"
 image_unit='bazel_units={"worker-image": {"worker-image": [1]}}'
 check "  and its Bazel steps run where the answer lists its unit, and on no other" \
   "$(is "$(running "$(steps_of "$ci" worker-image --event merge_group --verdict "$image_unit")" | grep -c -e '^Set up Bazel$' -e '^Build the image target with Bazel$' || true)/$(running "$(steps_of "$ci" worker-image --event merge_group)" | grep -c -e '^Set up Bazel$' -e '^Build the image target with Bazel$' || true)" 2/0)"
+
+echo "case: on the scheduled run and an audit dispatch, worker-image builds its target with Bazel and publishes nothing"
+# The build step, which pushes off a merge group, and Record digest and attest, which publish,
+# skip; the proof-values step and both Bazel steps run, though the answer lists no unit of the job.
+audit_daily='audit={"mode":"daily","values":{}}'
+for run in "schedule" "workflow_dispatch|refs/heads/feature|$audit_daily" "workflow_dispatch|refs/heads/main|${audit_daily/daily/network}"; do
+  IFS='|' read -r event ref input <<<"$run"
+  args=(--event "$event" --verdicts false)
+  [ -z "$ref" ] || args+=(--ref "$ref" --input "$input")
+  label="$event${ref:+ of $ref naming $input}"
+  check "$label: no build step, no Record digest and no attest" \
+    "$(is "$(steps_of "$ci" worker-image "${args[@]}" | grep -e '^Build and push=' -e '^Record digest=' | tr '\n' ' ')/$(jobs_of "$ci" worker-image "${args[@]}" | tr '\n' ' ')" \
+      "Build and push=false Record digest=false /build=true attest=false ")"
+  check "$label:   and its proof-values step and both Bazel steps run" \
+    "$(is "$(running "$(steps_of "$ci" worker-image "${args[@]}")" | grep -c -e '^Resolve the worker image' -e '^Set up Bazel$' -e '^Build the image target with Bazel$' || true)" 3)"
+done
 
 echo "case: worker-image needs changes alone, and no job but ci-ok needs it"
 # The image job stands beside the suites: it waits for nothing but changes, and no work job waits
@@ -1536,7 +1558,7 @@ print(" ".join(needs("worker-image")) + "|" + " ".join(sorted(job for job in job
 check "worker-image needs changes alone" "$(is "${needs_facts%%|*}" changes)"
 check "no job but ci-ok needs worker-image" "$(is "${needs_facts#*|}" ci-ok)"
 
-echo "case: the worker-image job runs on a merge group whose change reaches its target, and ci-ok holds it there alone"
+echo "case: the worker-image job runs on a merge group whose change reaches its target, the scheduled run and an audit dispatch, and ci-ok selects it on the merge group alone"
 # <event>|<ref, or - for the event's own>|<an input, or ->|<the tool's answer for worker_image, or -
 # where every job is selected>|<worker_image's output>|<whether the job's if: runs it>|<the results
 # of worker-image ci-ok must fail, beside the one the if: gives>
@@ -1546,10 +1568,13 @@ image_rows=(
   "pull_request|-|-|true|true|false|"
   "pull_request|-|-|false|false|false|"
   "pull_request_review|-|-|true|true|false|"
-  "schedule|-|-|-|true|false|"
+  "schedule|-|-|-|true|true|"
   "workflow_dispatch|refs/heads/main|-|-|true|false|"
   "workflow_dispatch|refs/heads/feature|-|true|true|false|"
   "workflow_dispatch|refs/heads/feature|as-pull-request-labels=[]|true|true|false|"
+  'workflow_dispatch|refs/heads/feature|audit={"mode":"daily","values":{}}|false|false|true|'
+  'workflow_dispatch|refs/heads/main|audit={"mode":"network","values":{}}|-|true|true|'
+  'workflow_dispatch|refs/heads/feature|audit={"mode":"none","values":{}}|true|true|false|'
 )
 # The EVENT of the row that names as-pull-request-labels, which the check after the rows reads.
 as_pr_event=
@@ -1578,7 +1603,7 @@ for row in "${image_rows[@]}"; do
   check "$label: the job's if: $([ "$want_runs" = true ] && echo runs it || echo skips it)" \
     "$(is "$image_runs" "$want_runs")"
   row_event=$(verdict_event "$event" "$got_json")
-  [ "$input" = - ] || as_pr_event=$row_event
+  [[ $input != as-pull-request-labels=* ]] || as_pr_event=$row_event
   image_result=skipped
   [ "$image_runs" != true ] || image_result=success
   image_verdict "$row_event" "$got_json" "$image_result"
@@ -1596,6 +1621,20 @@ for row in "${image_rows[@]}"; do
   done
 done
 check "a dispatch naming as-pull-request-labels is handed EVENT pull_request" "$(is "$as_pr_event" pull_request)"
+
+echo "case: ci-ok fails a failure of worker-image on the scheduled run and on an audit dispatch, which do not select it"
+# There ci-ok's merge-group-only class reads the job as not selected, so ci-ok accepts its success
+# or its skip and fails any other result, as it does for every job changes did not select.
+for run in "schedule|-" "workflow_dispatch|$audit_daily"; do
+  IFS='|' read -r event input <<<"$run"
+  args=(--event "$event" --verdicts false)
+  [ "$input" = - ] || args+=(--ref refs/heads/feature --input "$input")
+  got_json=$(outputs_json "$ci" "$("$script_dir/ci_router_outputs.py" "$ci" "${args[@]}")")
+  image_verdict "$(verdict_event "$event" "$got_json")" "$got_json" failure
+  check "$event: ci-ok fails with worker-image failure" "$(is "$verdict_status" 1)"
+  check "$event:   its ::error:: naming worker-image" \
+    "$(contains "$verdict_out" '^::error::worker-image ended failure; a job changes did not select must succeed or be skipped')"
+done
 
 echo "case: the worker-image job does not run on a merge group's second attempt"
 # A re-run attempt hands the job changes' outputs again, so the job's run_attempt term alone holds
@@ -1829,4 +1868,4 @@ for unit in ask-card embedder; do
   done
 done
 
-summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target alone"
+summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target, and on the scheduled run and an audit dispatch, where it builds its target with Bazel and publishes nothing"

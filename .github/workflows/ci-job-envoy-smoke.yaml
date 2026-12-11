@@ -52,10 +52,10 @@ jobs:
       # clean up, and its image would be one more registry pull a test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
       # The listener image the smoke test runs, built by //packages/envoy:smoke_image below.
-      ENVOY_SMOKE_IMAGE: legion-envoy-smoke:${{ github.sha }}
+      ENVOY_SMOKE_IMAGE: ${{ github.event.inputs.audit && fromJSON(github.event.inputs.audit).values.ENVOY_SMOKE_IMAGE || format('legion-envoy-smoke:{0}', github.sha) }}
       # The image envoy-infra's live tests run, built on top of ENVOY_SMOKE_IMAGE by
       # //packages/envoy/infra/host/heldportwrapper:heldport_image below.
-      ENVOY_SMOKE_HELD_PORT_IMAGE: legion-envoy-smoke-heldport:${{ github.sha }}
+      ENVOY_SMOKE_HELD_PORT_IMAGE: ${{ github.event.inputs.audit && fromJSON(github.event.inputs.audit).values.ENVOY_SMOKE_HELD_PORT_IMAGE || format('legion-envoy-smoke-heldport:{0}', github.sha) }}
       BAZEL_UNIT: envoy-smoke/smoke-image
       BAZEL_TARGETS: >-
         //packages/envoy:smoke_image

@@ -478,8 +478,9 @@ group can run, whole and with no Bazel selection, so any test selection missed s
 tip within a day: it is the audit of Bazel selection, and a job it fails that the merge groups
 before it skipped points at a missing dependency or `data` input in that target's `BUILD.bazel`.
 What it does not run: cancel-started, which cancels the runs of the groups the queue replaced,
-while a scheduled run replaces none, and worker-image, which runs on a merge group's first attempt
-alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
+while a scheduled run replaces none. It runs worker-image too, whose Bazel steps build the image
+target and publish nothing
+(.github/ci-notes/ci-job-worker-image.md#the-daily-run-and-an-audit-dispatch-build-the-image-target-and-publish-nothing).
 
 Its hour, 16:37 UTC, and the reading it rests on: 2,564 merge-group runs of ci.yaml were created in
 one week before this trigger was added (`gh api
@@ -656,7 +657,7 @@ So such a dispatch does what that pull request's run does:
 
 - it holds back each slow suite whose `lane:<output>` label the list does not carry (#how-a-slow-suite-is-held-back-on-a-pull-request);
 
-- it starts the jobs only a pull request runs exactly where that pull request would: `dispatch-browser-pr`, whose legs run the reference rows the answer lists, and `changelog-fragments`, which reads the fragments added since the base the changes job found; `worker-image`, which runs on a merge group's first attempt alone, starts on neither (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only);
+- it starts the jobs only a pull request runs exactly where that pull request would: `dispatch-browser-pr`, whose legs run the reference rows the answer lists, and `changelog-fragments`, which reads the fragments added since the base the changes job found; `worker-image`, which runs on no pull request, starts on neither (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only);
 
 - it runs lint's pull-request steps against that base (the daemon API contract check, the ShellCheck of the changed shell files and the quality report), and daemon-go's pull-request fuzz and property counts;
 
@@ -700,6 +701,18 @@ An unknown runner, cache input or build configuration that the reader needs is r
 A restore whose family is wholly runtime-selected remains unread when no literal family or known matrix value identifies it.
 The cache rules use expanded restores and saves for the family census, key comparison and path comparison alike, without evaluating event gates or changed-target selection.
 
+## A dispatch that carries an audit request
+
+The dispatch input `audit` holds one JSON object, `{"mode": "none", "values": {}}`, whose mode is `none`, `daily` or `network`; an empty input reads as mode `none` with no values.
+A called workflow's `github` context is its caller's, so each job that reads the request reads `github.event.inputs.audit`, and this file forwards it to no called workflow.
+`.github/actions/proof-values` refuses the job when the input is not one JSON object, holds a key but `mode` and `values`, names another mode, or names a value outside the nine image proof values its step lists.
+It exports `SOURCE_DATE_EPOCH` and `DISPATCH_BUILD`: the request's value, else the checked-out commit's timestamp and full id.
+Each of the other seven is set by the env line of the step or job that reads it today, which reads the request's value first and keeps the run's own where the request names none.
+
+A mode other than `none` starts the worker-image job on that dispatch, of any branch: its Bazel steps build the image target, and the call publishes no image and no attestation (.github/ci-notes/ci-job-worker-image.md#the-daily-run-and-an-audit-dispatch-build-the-image-target-and-publish-nothing).
+That job's own proof-values step runs before its Bazel steps, so a mode the action does not know fails the run rather than running it as an ordinary dispatch.
+Every other job selects as the same dispatch without the input does.
+`.github/scripts/ci-router-outputs.test.sh` holds the worker-image job on a dispatch with each mode.
 
 ## A dispatch that names a previous build runs the two-build job alone
 
@@ -1570,8 +1583,8 @@ test the event, read at this head: dispatch-two-builds-same runs on both
 its `if:` the draft term alone, and it gates nothing (CI_OK_EXEMPT); the daemon API contract
 step of lint runs on a pull request and on a merge group (ci-job-lint.yaml), and
 dispatch-browser-pr, whose legs run the reference rows, on a pull request, so an approval's run
-skips both, and each ran at the same head on that head's push run; worker-image runs on a
-merge group alone, so an approval's run skips it where a merge group runs it
+skips both, and each ran at the same head on that head's push run; worker-image runs on no
+pull request's run, so an approval's run skips it where a merge group runs it
 (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only); ci-ok's step "Refuse a
 draft pull request" runs on a draft's run alone, and an approval's run is of a pull request that
 is no draft, so it skips that step as a merge group does; cancel-started, ci-ok's steps "Refuse a
@@ -2380,6 +2393,7 @@ Re-run every job in that case.
 
 The complete native script harnesses and Bun suites of `scripts/` run on every admitted call.
 The caller retains the `lane:test` PR policy, but no path or graph result selects a subset.
+The changes job's `test` output is that native fallback admission: event and lane policy only, never the graph's answer.
 The two clock-sensitive harnesses and the pool's own harness run first on the step's shell.
 Every other native shell harness is queued through `harness-pool.sh`; the final wait judges all of them.
 The cancellation harnesses retain their full current commands and case tables.
@@ -3804,7 +3818,7 @@ says the same): its workflow-level block, which applies to the build (packages: 
 actions: read and checks: write of its ci-ok-report step, and attestations: read for its kept
 step's read of the image's attestations), and the id-token and attestations: write of the block
 its `attest` job declares for itself. A merge-group run skips `attest`,
-whose `if:` requires `github.event_name != 'merge_group'`
+whose `if:` requires an empty `ci-ok-changes`, which this job never passes
 (.github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing), and,
 passing no `attest_digest`, leaves it empty, so the build job runs.
 

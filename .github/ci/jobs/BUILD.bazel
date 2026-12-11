@@ -1402,6 +1402,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_proof_values",
         ":action_setup_bazel",
         "//:.github/workflows/worker-image.yaml",
         "//.github/scripts:repo-paths.sh",

@@ -767,6 +767,51 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "but gh's three for attestations none of which passes the terms, or on a failed labels "
         "read, so a read it cannot make never reads as an image to keep.",
     ),
+    (
+        ".github/workflows/worker-image.yaml",
+        "build",
+        "github.event_name == 'merge_group' || inputs.ci-ok-changes == ''",
+        "the term reads the run's event and the ci-ok-changes input. Only ci.yaml's worker-image "
+        "job passes that input, always as toJSON(needs.changes), so it is never empty there; "
+        "release.yaml's two calls pass none and a dispatch of this workflow declares none, so it "
+        "is empty there, or null, which GitHub compares equal to ''. The term is therefore false "
+        "only on ci.yaml's call on a run that is no merge group: the daily scheduled run on main "
+        "and a dispatch whose audit mode is not none, the only other runs that job's if: admits. "
+        "Neither is a push, pull_request or merge_group run, so no trigger owes the build there, "
+        "and the call publishes nothing there: the push input, the Record digest step and the "
+        "attest job need the same empty input. The build is replaced there rather than skipped: "
+        "the job's Bazel steps build //packages/daemon:worker_image, whose data hold every input "
+        "of this build, on the job's builder. On every run a trigger owes the build the term is "
+        "true, ci.yaml's merge group by its event and release.yaml's push to main by its empty "
+        "input, so what the trigger exists to guarantee, that a change to a build input builds "
+        "and probes the image, holds wherever it held before. The other gate is ci.yaml's "
+        "worker-image job's if:, whose filters clause is the changes job's Bazel answer "
+        "worker_image on a merge group, and which starts the call on no pull request's run.",
+    ),
+    (
+        ".github/workflows/ci.yaml",
+        "worker-image",
+        "github.event_name == 'merge_group' && github.run_attempt == '1' || github.event_name == "
+        "'schedule' || github.event_name == 'workflow_dispatch' && fromJSON(inputs.audit || "
+        "'{\"mode\":\"none\"}').mode != 'none'",
+        "the term reads the run's event, its attempt and the mode of the dispatch input audit: it "
+        "is true on a merge group's first attempt, on the daily scheduled run, which GitHub starts "
+        "on main alone, and on a dispatch whose audit mode is not none, where the called "
+        "workflow's proof-values step refuses a mode other than daily or network before its Bazel "
+        "steps run. Of the runs a trigger owes the build, it is false only on a pull_request run "
+        "and on a merge group's re-run attempt. A pull request's run builds no image: the merge "
+        "group builds and probes the tree that lands, and a pull request's head is not that tree. "
+        "A re-run attempt runs on the commit its first attempt built, and every job but ci-ok and "
+        "pr-title skips it (.github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries). "
+        "So wherever the term is false, the group's first attempt builds what the trigger "
+        "guarantees, as under the event and attempt terms the job's if: held before. The other "
+        "gate is the conjunct beside the term, read as it always was: its filters clause is the "
+        "changes job's Bazel answer worker_image, so on a merge group every change to an input of "
+        "the build still starts it, and its one other term, github.event_name != 'merge_group', "
+        "only widens the call to the scheduled run and the audit dispatch, which publish nothing: "
+        "worker-image.yaml's Build and push needs a merge group or an empty ci-ok-changes, and "
+        "its Record digest and attest job an empty one, which this job never passes.",
+    ),
 ]
 gate_excusals: list[str] = []
 gate_matches: dict[tuple[str, str, str, str], set[str]] = {}

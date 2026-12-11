@@ -642,6 +642,21 @@ check "no output selects a job whose if: tests a second one, or tests its one fo
 check "a job two outputs gate, or one tested for not 'true', is in no class, its outputs named" \
   "$(is "$(jq -c .unclassified <<<"$classes")" '{"beside":["full","preview"],"alone":["preview"],"two":["a","b"]}')"
 
+echo "case: a job whose if: also admits the scheduled run and an audit dispatch is still merge group only"
+# The worker-image job's shape: its merge_group arm beside the other runs' arms in one conjunct,
+# and its one output beside `github.event_name != 'merge_group'`, which only widens to those runs,
+# in the other. The output still selects it, and the merge_group term still marks it, so ci-ok
+# reads it as selected on a merge group alone.
+cat > "$work/classes.yaml" <<'YAML'
+jobs:
+  image:
+    if: (github.event_name == 'merge_group' && github.run_attempt == '1' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && fromJSON(inputs.audit || '{"mode":"none"}').mode != 'none') && (needs.changes.outputs.image == 'true' || github.event_name != 'merge_group')
+YAML
+classes=$("$script_dir/ci-ok-classes.sh" "$work/classes.yaml")
+check "maps the job to its one output" "$(is "$(jq -c .selected_by <<<"$classes")" '{"image":"image"}')"
+check "  names it merge group only" "$(is "$(jq -c .merge_group_only <<<"$classes")" '["image"]')"
+check "  and in no other class" "$(is "$(jq -c '[.pull_request_only, .always_run, .unclassified]' <<<"$classes")" '[[],[],{}]')"
+
 echo "case: the real ci.yaml's jobs, each in exactly one class"
 real_workflow="$script_dir/../workflows/ci.yaml"
 classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")

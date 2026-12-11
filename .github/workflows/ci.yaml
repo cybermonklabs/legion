@@ -59,6 +59,14 @@ on:
         type: choice
         options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
         default: default
+      # why: .github/ci-notes/ci.md#a-dispatch-that-carries-an-audit-request
+      audit:
+        description: >-
+          One JSON object, {"mode": "none", "values": {}}. Mode daily or network also builds the
+          worker image target with Bazel and publishes nothing; values holds image proof values
+          that replace the run's own. Empty is mode none.
+        type: string
+        required: false
   workflow_call:
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   schedule:
@@ -71,7 +79,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.formal-models-deep }}
 
 # why: .github/ci-notes/ci.md#why-the-routers-permissions-block-holds-those-two-scopes
-permissions:
+permissions: &read-report
   contents: read
   actions: read
   checks: write
@@ -98,7 +106,6 @@ jobs:
     outputs:
       # why: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
       typecheck: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.typecheck }}
-      # Native fallback admission: event and lane policy only, never the graph's answer.
       test: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:test')) && 'true' || 'false' }}
       # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
       tooling_checks: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.tooling_checks }}
@@ -211,8 +218,6 @@ jobs:
           echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
           echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"
           [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
-      # Main's objects, one commit deep, as a push to main left them: the checkout then fetches only
-      # what this run's commit adds to them.
       # why: .github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 3
@@ -390,10 +395,7 @@ jobs:
     needs: [changes, ci-images]
     if: ${{ !cancelled() && needs.changes.outputs.tool_fallback == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-the-tool-fallback-job-needs-no-packages-scope
-    permissions: &read-report
-      contents: read
-      actions: read
-      checks: write
+    permissions: *read-report
     uses: ./.github/workflows/ci-job-tool-fallback.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -880,7 +882,7 @@ jobs:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only
   worker-image:
     needs: changes
-    if: github.event_name == 'merge_group' && github.run_attempt == '1' && needs.changes.outputs.worker_image == 'true'
+    if: (github.event_name == 'merge_group' && github.run_attempt == '1' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && fromJSON(inputs.audit || '{"mode":"none"}').mode != 'none') && (needs.changes.outputs.worker_image == 'true' || github.event_name != 'merge_group')
     uses: ./.github/workflows/worker-image.yaml
     # why: .github/ci-notes/ci.md#why-the-worker-image-job-grants-every-scope-the-called-workflow-declares
     permissions:
