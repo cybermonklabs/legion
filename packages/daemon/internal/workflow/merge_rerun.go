@@ -99,9 +99,10 @@ func (e *Engine) openBesideMerge(ctx context.Context, tx pgx.Tx, s TaskScope) (r
 
 // besideMergeRunStands says whether run, an open run at a step place of s's task that does not
 // stand there, is the run of a step that runs again beside the task's merge (record.MergeRerunRun):
-// its place on its task's walk alone does not end it, and the end rule reads it as over where the
-// fact named its end, as for any run where its issue stands in another generation or its tree's root
-// lingers (runOverByStanding). It reads the run's row only where s's task stands at its merge.
+// its place on its task's walk does not end it, and the fact that ends it ends it at once
+// (endBesideMergeRun), so the end rule reads it as over only where its issue stands in another
+// generation or its tree's root lingers (runOverByStanding). It reads the run's row only where s's
+// task stands at its merge.
 func (e *Engine) besideMergeRunStands(ctx context.Context, tx pgx.Tx, s TaskScope, run runAt) (bool, error) {
 	if run.place.Kind != record.PlaceStep || !standsAtMerge(s) {
 		return false, nil
@@ -117,7 +118,9 @@ func (e *Engine) besideMergeRunStands(ctx context.Context, tx pgx.Tx, s TaskScop
 // endBesideMergeRun names end as the end of the run of step, a step of issue's task that runs again
 // beside the task's merge, and ends that run now (settleRuns, as a start's settle ends the run of its
 // place), so every read of the task's runs later in this fact reads it ended: the derive that starts
-// the next step or releases the merger reads it so.
+// the next step or releases the merger reads it so. The name stays for the fact's settle, which so
+// reads the issue (SettleFact, factRuns.named) and derives it (settleAttestations, settleMergeRerun);
+// it ends no later run of the same step (runOverByStanding).
 func (e *Engine) endBesideMergeRun(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, end StepEnd) error {
 	if err := e.nameEnd(ctx, issue, step, end); err != nil {
 		return err
@@ -284,7 +287,8 @@ func mergeRerunHeldRefusal(issue record.Issue, task string, hold record.MergeRer
 }
 
 // settleMergeRerunOf is settleMergeRerun on task of the issue keyed key, each read again in tx: the
-// derive after a run again passed, and after the authorship read of its start.
+// derive after the authorship read of a start of a run again (besideMergeAuthorRead), and of each
+// task settleMergeRerunsOf reads.
 func (e *Engine) settleMergeRerunOf(ctx context.Context, tx pgx.Tx, key, task string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -501,8 +505,9 @@ func (e *Engine) besideMergeAgentBusy(ctx context.Context, tx pgx.Tx, rs TaskSco
 
 // mergeRerunPassed is the pass of rs's step, a step that runs again beside its task's merge, on
 // trigger, with handoff, the row of its report (transition): its run ends passed with that report
-// now (endBesideMergeRun), no task moves and no return is counted, and the derive runs the next
-// step whose pass is stale at the head, or releases the merger (settleMergeRerunOf).
+// now (endBesideMergeRun), and no task moves and no return is counted. The fact's settle, which
+// reads the issue for the end this names, runs the next step whose pass is stale at the head, or
+// releases the merger (settleAttestations, settleMergeRerun), once the pass's attestation is written.
 func (e *Engine) mergeRerunPassed(ctx context.Context, tx pgx.Tx, rs TaskScope, trigger TriggerKind, handoff record.PhaseRow) error {
 	step, ok := standingStep(rs)
 	if !ok {
@@ -513,7 +518,7 @@ func (e *Engine) mergeRerunPassed(ctx context.Context, tx pgx.Tx, rs TaskScope, 
 	}
 	e.logOnCommit(ctx, "workflow: a step that ran again beside its merge passed", "issue", rs.issue.Key, "task", rs.walk.Task,
 		"place", placeWords(rs.walk.Place), "head", rs.rerun.Head)
-	return e.settleMergeRerunOf(ctx, tx, rs.issue.Key, rs.walk.Task)
+	return nil
 }
 
 // returnBesideMerge is the failure of rs's step, a step that runs again beside its task's merge, on

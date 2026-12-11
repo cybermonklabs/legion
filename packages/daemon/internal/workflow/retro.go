@@ -508,9 +508,9 @@ func retroWalk(w Walk) Walk {
 // step among its running steps, so the readers of a completion of that step (handoff's stepIsOf,
 // intake.EntryFence) read it worked. It is flagged (TaskScope.rerun), and no write of the task's
 // place, standing or hold takes it (besideMergeRefusal: putScope, moveTask, arrive, holdTask,
-// stopTask, scopeAgain): the task's stored place stays its merge, and the issue's phase merging. A
-// move the run's report makes reads the task at its merge again (mergeRerunPassed,
-// returnBesideMerge).
+// stopTask, scopeAgain): the task's stored place stays its merge, and the issue's phase merging.
+// The run's pass moves no task, and the fact's settle derives the task at its merge
+// (mergeRerunPassed); its failure reads the task at its merge again (returnBesideMerge).
 func mergeRerunScope(s TaskScope, place record.TaskPlace, rerun record.RunRerun, run record.StepRef) TaskScope {
 	s.walk.Place, s.walk.State = place, record.TaskRunning
 	s.walk.HoldOriginUnknown = false

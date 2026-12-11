@@ -371,6 +371,13 @@ func taskRoleRun(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task str
 // producer; these workflow tests keep its entry, attempt, source-head and current-PR fences.
 func proveTaskHead(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, id string) {
 	t.Helper()
+	proveTaskHeadAs(t, pool, engine, key, id, "verified-head-"+id)
+}
+
+// proveTaskHeadAs is proveTaskHead applied under the fact id event: a later proof of a task's head,
+// once its work changed after an earlier proof, is another fact, which the same id would replay.
+func proveTaskHeadAs(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, id, event string) {
+	t.Helper()
 	var fact intake.TaskJoined
 	onTask(t, pool, engine, key, id, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 		task, _ := s.plan.TaskOf(id)
@@ -393,7 +400,7 @@ func proveTaskHead(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, id str
 		fact.Inputs["head:"+id] = task.JoinedHead
 		return nil
 	})
-	mustTake(t, "verified final head of "+id, applyFactsRaw(t, pool, engine)("verified-head-"+id, fact))
+	mustTake(t, "verified final head of "+id, applyFactsRaw(t, pool, engine)(event, fact))
 }
 
 type attestationFixture struct {

@@ -212,10 +212,12 @@ func TestAReplayAndABootStartNoSecondRunBesideTheMerge(t *testing.T) {
 // merge. A later new head holds it again and releases it once more.
 //
 // Fault: a pass beside the merge after which the next stale step never runs, so the merger waits
-// for good. Control, in merge_rerun.go's mergeRerunPassed:
-// old: return e.settleMergeRerunOf(ctx, tx, rs.issue.Key, rs.walk.Task)
-// new: return nil
-// The first check fails with "after the tester passed a again at fixed-a, the checker has the runs again ...".
+// for good. The fact of the pass names the end of the run (endBesideMergeRun), so its settle reads
+// the issue and derives the next step there. Control, in attestation.go's settleAttestations:
+// old: if err := e.settleMergeRerun(ctx, tx, *issue, stored, task, evidence); err != nil {
+// new: if err := error(nil); err != nil {
+// The derive also starts the first run, so the check fails at the first start, with "task a's
+// tester had 0 queued starts to take, want one".
 func TestStaleStepsRunAgainBesideTheMergeInOrderAndThenReleaseTheMergerOnce(t *testing.T) {
 	t.Parallel()
 	f := besideMergeWalk(t)
@@ -261,11 +263,17 @@ func TestStaleStepsRunAgainBesideTheMergeInOrderAndThenReleaseTheMergerOnce(t *t
 // RERUN_ENDED, the step runs again at the new head, and a pass of that run at a head it pushed is
 // refused RERUN_COMMIT_PUSHED and left unspent.
 //
-// Fault: a late report of the ended run refused for its entry alone, with no word that the run
-// ended. Control, in engine.go's handoff:
-// old: refusal != nil && !endedBeside {
-// new: refusal != nil {
+// Faults and controls. A late report of the ended run refused for its entry alone, with no word
+// that the run ended; in engine.go's handoff:
+// old: endedBeside, err := e.store.Processed(ctx, tx, rerunEndedSource, besideMergeEndedKey(rerunEndedKey(ref)))
+// new: endedBeside, err := false, error(nil)
 // The check fails with "the late report of the run a new head ended = ...: want it refused RERUN_ENDED".
+// And the end named for the ended run, which is of its step's place, read as the end of the run
+// the new head starts at that place in the same fact; in run_end.go's runOverByStanding:
+// old: if !besides {
+// new: if _, named := runs.ends[run]; !besides || named {
+// The check fails with "after the newer head, a has the runs again [...]: want the run at fixed-a
+// ended and one open at fixed-a-2".
 func TestANewHeadDuringARunBesideTheMergeEndsItAndRefusesItsLateReport(t *testing.T) {
 	t.Parallel()
 	f := besideMergeWalk(t)
@@ -299,7 +307,8 @@ func TestANewHeadDuringARunBesideTheMergeEndsItAndRefusesItsLateReport(t *testin
 // engine.go's transition:
 // old: if s.rerun != nil && !returnsWork(trigger) {
 // new: if false {
-// The pass fails with "a's tester passing a again beside its merge = ...: want it taken".
+// The pass is taken and moves a off its merge onto its checker's step, so the check fails with
+// "after the tester passed again, LEGION-208 stands in step, want merging".
 func TestAPassBesideTheMergeKeepsTheTaskThereAndAFailureSendsItBackOnce(t *testing.T) {
 	t.Parallel()
 	f := besideMergeWalk(t)
@@ -338,7 +347,9 @@ func TestAPassBesideTheMergeKeepsTheTaskThereAndAFailureSendsItBackOnce(t *testi
 	mustTake(t, "a's tester passing repaired-a", apply("tested-again", attestsAt(f, claim.RoleTester, "tester", "pass", "repaired-a", "repaired-a", "a-tested-again")))
 	deliverStart(t, f.pool, f.issue.Key, "a", "checker")
 	mustTake(t, "a's checker passing repaired-a", apply("checked-again", attestsAt(f, "checker", "checker", "pass", "repaired-a", "repaired-a", "a-checked-again")))
-	proveTaskHead(t, f.pool, f.engine, f.issue.Key, "a")
+	// The fixture proved a's head at head-a under proveTaskHead's own fact id; this proof of
+	// repaired-a is a later fact, under an id of its own.
+	proveTaskHeadAs(t, f.pool, f.engine, f.issue.Key, "a", "verified-head-a-repaired")
 	if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.Place.Kind != record.PlaceMerge || a.Counts.Pass != 1 {
 		t.Fatalf("once the rework passed, a stands %+v: want it back at its merge with the one return", a)
 	}
@@ -545,7 +556,9 @@ func besideMergeTesterImplemented(t *testing.T, f *attestationFixture) {
 // step that waits. Control, in authorship.go's waitForAuthor:
 // old: if s.rerun == nil {
 // new: if true {
-// The first check fails with "while its authorship read is owed, a stands ...: want no wait of its step".
+// The wait makes the merger's step one no start runs, so the new head's own fact fails where its
+// settle sends the waiting task through a start at its merge, which raises the merger's entry, with
+// "ApplyFact fixed-a: raise the merger's entry on LEGION-208: task "a" stands at no step a start runs".
 func TestAnAuthorshipReadBesideTheMergeStartsAFreshAgentWithNoWait(t *testing.T) {
 	t.Parallel()
 	f := besideMergeWalk(t)

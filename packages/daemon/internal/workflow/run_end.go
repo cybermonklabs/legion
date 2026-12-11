@@ -599,9 +599,13 @@ func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, runs *factRuns, run run
 // generation, or the task of run stands at another place on the walk of its run, read on the scope
 // of that task on stored, the plan of run's generation (scopeOrNoPlan), or its tree's root lingers
 // and run is no merge that can still land in that linger. A run of a step of a task that runs
-// again beside the task's merge (record.MergeRerunRun) may stand at a different place from its
-// task until the fact names its end (nameEnd). That place exception bypasses no generation or
-// tree-linger fence: only the run of the merge itself can remain open to let a merge land.
+// again beside the task's merge (record.MergeRerunRun) stands at a different place from its task,
+// which stands at its merge, and that place alone does not end it: the fact that ends it ends it at
+// once (endBesideMergeRun, as a start's settle ends the run of its place). A name of the end of its
+// place (nameEnd) does not end it either, since a name is of a place and not of one run: a run of
+// the same step that a new head starts later in the same fact is open. That place exception
+// bypasses no generation or tree-linger fence: only the run of the merge itself can remain open to
+// let a merge land.
 func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRuns, run runAt, now record.Issue, stored *record.StoredPlan,
 	read issueReader) (bool, error) {
 	if now.Generation != run.generation {
@@ -616,7 +620,7 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 		if err != nil {
 			return false, err
 		}
-		if _, named := runs.ends[run]; !besides || named {
+		if !besides {
 			return true, nil
 		}
 	}
