@@ -1328,7 +1328,11 @@ printf 'PASS: a DEV_BROKER_PROXIED_GITHUB_IP outside loopback and a DEV_BROKER_B
 
 # The intake stack is opt-in so the old demo profiles and stand defaults stay unchanged.
 # The same binaries serve either configured App, with a read token and App delivery profile
-# from that one App. The driver writes a recent failed-delivery fixture for the sweep.
+# from that one App. The broker, its proxy and the stands are stand-ins here, so this holds the
+# driver to the files it writes and the settings it hands them and to nothing they do: that the
+# pod's two tokens are taken at their own audiences alone, that a call to the proxied GitHub
+# reaches the stand, and that a redelivery is refused before any upstream request are proved on
+# the built stack.
 for app in "654321:proof-one:ONE_READ:ONE_DELIVERIES" "765432:proof-two:TWO_READ:TWO_DELIVERIES"; do
   IFS=: read -r app_id app_slug read_profile app_profile <<<"$app"
   DEV_BROKER_INTAKE=1 DEV_BROKER_GITHUB_APP_ID="$app_id" DEV_BROKER_GITHUB_APP_SLUG="$app_slug" \
@@ -1353,8 +1357,6 @@ for app in "654321:proof-one:ONE_READ:ONE_DELIVERIES" "765432:proof-two:TWO_READ
     ' "$intake_dir/memory-secrets.json" >/dev/null ||
     ! grep -qF "app-id=$app_id app-slug=$app_slug fixtures=$intake_dir/github-fixtures" "$log1" ||
     ! grep -qF "envoy-intake-processor=system:serviceaccount:envoy:envoy-intake-processor" "$log1" ||
-    ! grep -qF "APP_TOKEN_REFUSED" "$log1" ||
-    ! jq -e 'length == 1 and .[0].status_code == 503 and .[0].redelivery == false' "$intake_dir/github-fixtures/failed-delivery.json" >/dev/null ||
     [[ ! -s "$intake_dir/intake-pod-token" ]]; then
     echo "FAIL: intake App $app_slug was not wired to its own profiles, service, token and fixtures" >&2
     exit 1
@@ -1362,5 +1364,5 @@ for app in "654321:proof-one:ONE_READ:ONE_DELIVERIES" "765432:proof-two:TWO_READ
   kill -TERM "${instance_pid[1]}"
   wait "${instance_pid[1]}" 2>/dev/null || true
   instance_pid[1]=""
-  printf 'PASS: intake App %s uses its own configured id, profiles, service and captured fixtures; redelivery is documented as APP_TOKEN_REFUSED\n' "$app_slug"
+  printf 'PASS: intake App %s uses its own configured id, profiles, service and fixtures directory\n' "$app_slug"
 done

@@ -56,8 +56,9 @@
 # A github-app secret with an uppercase name is served only through a profile: with none, the
 # broker refuses its own name (github-app-by-name). The profiles file (profiles.json in WORK_DIR,
 # BROKER_PROFILES_FILE) names six profiles, declares the namespace demo and declares one kind,
-# github: the one host api.github.test, GET and HEAD alone, the token in Authorization, and the
-# way mint, which is how a github-app secret's credential goes into a call (policy.WayOf).
+# github: the one host api.github.test (api.github.com under DEV_BROKER_INTAKE, below), GET and
+# HEAD alone, the token in Authorization, and the way mint, which is how a github-app secret's
+# credential goes into a call (policy.WayOf).
 # DEMO_GITHUB_APP is a profile of its own name whose release is the JSON of installations
 # (value: installations). DEMO_GITHUB_APP_PROXIED is the source of two: DEMO_GITHUB_READ and
 # DEMO_GITHUB_ADMIN_READ, each the one account's bare token (value: token) behind the github kind,
@@ -72,7 +73,7 @@
 # github.demo.push and github.demo.write): each is the one account's bare token with the word's
 # permissions. The file names one profile of it, github.demo.app, whose github block has
 # value: app, the App's own JSON Web Token, which the proxy puts into a GET or a HEAD under /app
-# on the host BROKER_AIRLOCK_TEST_GITHUB_API_HOST names (api.github.test here). The broker asks
+# on the host BROKER_AIRLOCK_TEST_GITHUB_API_HOST names (the kind's one host). The broker asks
 # GitHub for each profile's and each word's permissions cut to what the installation holds, and
 # names what the cut left out in the release and in its log. The stored secrets of no type are
 # named by no profile and carry no proxy tag, and are served by their own names, as before.
@@ -94,9 +95,15 @@
 # (BROKER_AIRLOCK_TEST_DIAL_ALLOW) and that it is the GitHub API host, the one host the App's own
 # token goes to (BROKER_AIRLOCK_TEST_GITHUB_API_HOST). Binding port 443 needs a machine that lets
 # this user bind it, so the stack leaves it out unless asked, and a call through the proxy to
-# api.github.test is then refused, since the name resolves nowhere. github-profile-check.sh sets
-# it, and sets DEV_BROKER_GITHUB_PERMISSIONS: what the App's installations hold, as one or more
-# space-separated <owner>=<permission>:<level>[,<permission>:<level>...], which the stands take as
+# api.github.test is then refused, since the name resolves nowhere. Under DEV_BROKER_INTAKE the
+# kind's host is api.github.com instead, a name every resolver answers with GitHub's own address,
+# so there the broker is always told where the stand is: at DEV_BROKER_PROXIED_GITHUB_IP's port
+# 443 when it is set, and otherwise at the github-tls stand's own loopback port, which a
+# BROKER_AIRLOCK_TEST_RESOLVE entry of the form <host>=<address>:<port> makes the proxy dial in
+# place of the 443 the CONNECT names. No call through the proxy to that host reaches GitHub.
+# github-profile-check.sh sets it, and sets DEV_BROKER_GITHUB_PERMISSIONS: what the App's
+# installations hold, as one or more space-separated
+# <owner>=<permission>:<level>[,<permission>:<level>...], which the stands take as
 # --installation-permissions. DEV_BROKER_BROKER_BIN names a broker binary this script starts in
 # place of building one, which is how a check's control swaps the broker. A binary from before the
 # namespaces list reads no file that declares it (its profiles check refuses the member), so the
@@ -105,21 +112,32 @@
 # github.demo.app, the profile of the App's own token.
 #
 # DEV_BROKER_INTAKE=1 adds the registered service envoy-intake-processor at
-# system:serviceaccount:envoy:envoy-intake-processor, its projected token, and two proxied profiles
-# from one App: DEV_BROKER_INTAKE_READ_PROFILE (INTAKE_GITHUB_READ) and
-# DEV_BROKER_INTAKE_APP_PROFILE (INTAKE_GITHUB_DELIVERIES). DEV_BROKER_GITHUB_APP_ID (123456) and
+# system:serviceaccount:envoy:envoy-intake-processor and the two projected tokens of its one pod:
+# intake-pod-token, for the broker's own audience, which the processor reads as
+# AGENT_SECRETS_POD_TOKEN_FILE and enrols with, and intake-exchange-token, for the exchange's
+# audience, which it reads as AGENT_SECRETS_MACHINE_TOKEN_FILE (AGENT_SECRETS_MACHINE_IDENTITY
+# kubernetes) and trades. BROKER_EXCHANGE_ACCOUNTS lists that account as
+# <account>===envoy-intake-processor, an entry that names no person and no project and fixes the
+# session: the token its pod trades for names the account itself as its service, under that
+# session, and the pod needs no registration, so this script makes none. Intake also adds two
+# proxied profiles from one App, DEV_BROKER_INTAKE_READ_PROFILE (INTAKE_GITHUB_READ) and
+# DEV_BROKER_INTAKE_APP_PROFILE (INTAKE_GITHUB_DELIVERIES), and serves the proxied GitHub under
+# api.github.com, the host the processor calls (above). DEV_BROKER_GITHUB_APP_ID (123456) and
 # DEV_BROKER_GITHUB_APP_SLUG (unspecified) select that same App for the stand and both profiles.
 # Its intake installation is DEV_BROKER_INTAKE_GITHUB_OWNER (cybermonklabs) at
 # DEV_BROKER_INTAKE_GITHUB_INSTALLATION (10). DEV_BROKER_GITHUB_FIXTURES_DIR names a directory
-# whose routes.json maps methods, paths and optional query parameters to captured response files.
-# With intake enabled and no directory, this script writes one reusing intake's captured CI-head
-# responses and a constructed recent failed delivery derived from its documented delivery page.
+# whose routes.json maps methods, paths and optional query parameters to response files. With
+# intake enabled and no directory, this script writes one: intake's captured CI-head answers,
+# GitHub's own answers for heads of cybermonklabs/legion served as captured under routes of the
+# configured owner's legion, and one failed delivery it constructs, dated when the stack starts,
+# from the delivery page built from GitHub's REST reference page, which is no capture.
 # The GitHub calls URL records only methods, paths, outcomes and App/installation identities.
 # This checkout's App entry uses today's value: app form. The real broker refuses a redelivery
 # POST with APP_TOKEN_REFUSED before any upstream request: GET/HEAD under /app alone carry an App
 # JWT. No profile allow row lifts that rule. A merged webhook-delivery operation-set implementation
 # must be integrated using its actual syntax before the success branch of the proof can run.
-# Intake is a memory-stack option; the normal demo and the real-store mode remain unchanged.
+# Intake is a memory-stack option; the normal demo and the real-store mode remain unchanged, and
+# the banner prints intake's exports only for a stack that has it.
 #
 # The broker's approval routes, and its introspection route, take the calling service's own
 # Kubernetes ServiceAccount token (BROKER_API_ACCOUNTS, verified against BROKER_K8S_OIDC_ISSUER),
@@ -341,8 +359,13 @@ GITHUB_CASE_OTHER_OWNER="Ada"
 GITHUB_CASE_OTHER_INSTALLATION=9
 # The one host of the github kind, which the two proxied profiles are served behind and the
 # github-tls stand's certificate carries: a .test name no resolver answers, so the proxy reaches it
-# only where the broker is told where it is (DEV_BROKER_PROXIED_GITHUB_IP, the header).
+# only where the broker is told where it is (DEV_BROKER_PROXIED_GITHUB_IP, the header). Under
+# DEV_BROKER_INTAKE it is api.github.com, the host the processor calls
+# (internal/intake/github.APIBase), which the broker is then always told is the stand (below).
 GITHUB_PROXIED_HOST="api.github.test"
+if [[ "${DEV_BROKER_INTAKE:-0}" = 1 ]]; then
+  GITHUB_PROXIED_HOST="api.github.com"
+fi
 # The kind's name, which is the value of the proxy tag on the secret those two profiles are
 # served from.
 GITHUB_KIND="github"
@@ -382,20 +405,27 @@ SERVICE="legion-daemon"
 EXCHANGE_PROJECT="EXAMPLE"
 # The session name this stack's pod is registered for, the one it exchanges under.
 EXCHANGE_SESSION="example-worker-session"
+# Intake's pod (the header): its service, its account, the session its exchange entry fixes, and
+# its two token files, which are one pod's as the example worker's two are.
 INTAKE_SERVICE="envoy-intake-processor"
 INTAKE_ACCOUNT="system:serviceaccount:envoy:envoy-intake-processor"
-INTAKE_TOKEN_FILE="$WORK_DIR/intake-pod-token"
+INTAKE_SESSION="envoy-intake-processor"
+INTAKE_POD_TOKEN_FILE="$WORK_DIR/intake-pod-token"
+INTAKE_EXCHANGE_TOKEN_FILE="$WORK_DIR/intake-exchange-token"
 INTAKE_OWNER="${DEV_BROKER_INTAKE_GITHUB_OWNER:-cybermonklabs}"
 INTAKE_INSTALLATION="${DEV_BROKER_INTAKE_GITHUB_INSTALLATION:-10}"
 INTAKE_READ_PROFILE="${DEV_BROKER_INTAKE_READ_PROFILE:-INTAKE_GITHUB_READ}"
 INTAKE_APP_PROFILE="${DEV_BROKER_INTAKE_APP_PROFILE:-INTAKE_GITHUB_DELIVERIES}"
 SERVICE_LOGINS="$SERVICE=$REGISTRAR_ACCOUNT"
 SERVICES="$SERVICE=$EXCHANGE_ACCOUNT"
+EXCHANGE_ACCOUNTS="$EXCHANGE_ACCOUNT=$EXCHANGE_PROJECT=$APPROVER_LOGIN"
 INTAKE_ISSUER_ARGS=()
 if [[ "${DEV_BROKER_INTAKE:-0}" = 1 ]]; then
   SERVICE_LOGINS+=" $INTAKE_SERVICE=$INTAKE_ACCOUNT"
   SERVICES+=" $INTAKE_SERVICE=$INTAKE_ACCOUNT"
-  INTAKE_ISSUER_ARGS=(--token "$BROKER_AUDIENCE=$INTAKE_ACCOUNT=$INTAKE_TOKEN_FILE")
+  EXCHANGE_ACCOUNTS+=" $INTAKE_ACCOUNT===$INTAKE_SESSION"
+  INTAKE_ISSUER_ARGS=(--token "$BROKER_AUDIENCE=$INTAKE_ACCOUNT=$INTAKE_POD_TOKEN_FILE"
+    --token "$EXCHANGE_AUDIENCE=$INTAKE_ACCOUNT=$INTAKE_EXCHANGE_TOKEN_FILE")
 fi
 # The read entry (see the header), named as BROKER_EXCHANGE_READ_ACCOUNTS' own example in
 # internal/cipher/config names it. Its account is a pod account of its own, so dev-oidc-issuer
@@ -529,7 +559,7 @@ for entry in broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=d
     cp "$DEV_BROKER_BROKER_BIN" "$BROKER_BIN"
     continue
   fi
-  ( cd "$ENVOY_DIR" && GOMAXPROCS="${GOMAXPROCS:-2}" GOGC="${GOGC:-50}" GOTOOLCHAIN=go1.27.3 go build -p 1 -o "$BIN_DIR/${entry%%=*}" "./cmd/${entry#*=}" )
+  ( cd "$ENVOY_DIR" && GOTOOLCHAIN=go1.27.3 go build -o "$BIN_DIR/${entry%%=*}" "./cmd/${entry#*=}" )
 done
 # The end of the build, which github-profile-check.sh waits for under a bound of its own: on a
 # cold build cache the six builds take far longer than the start of what they built.
@@ -573,14 +603,23 @@ GITHUB_FIXTURES_DIR="${DEV_BROKER_GITHUB_FIXTURES_DIR:-}"
 if [[ "${DEV_BROKER_INTAKE:-0}" = 1 && -z "$GITHUB_FIXTURES_DIR" ]]; then
   GITHUB_FIXTURES_DIR="$WORK_DIR/github-fixtures"
   mkdir -p "$GITHUB_FIXTURES_DIR"
-  # Keep the capture itself unchanged. This constructed failure has the reference page's
-  # original-delivery shape, this installation's id, and a time inside the sweep's three-day keep.
+  # The one response this script constructs. internal/intake/sweep/testdata/app-deliveries-1.json
+  # is built from GitHub's REST reference page and captured from no App (its .source.md), and it
+  # stays unchanged: this failure takes that page's original delivery (.[1], id 12345678, the id
+  # the POST route below names) with this installation's id, a 503 failure and a time inside the
+  # sweep's three-day keep.
   jq --arg at "$(date -u +%FT%TZ)" --argjson installation "$INTAKE_INSTALLATION" \
     '[.[1] | .delivered_at = $at | .installation_id = $installation
       | .status = "Invalid HTTP Response: 503" | .status_code = 503]' \
     "$ENVOY_DIR/internal/intake/sweep/testdata/app-deliveries-1.json" \
     >"$GITHUB_FIXTURES_DIR/failed-delivery.json"
-  jq -n --arg captures "$ENVOY_DIR/internal/intake/github/testdata" \
+  # The routes. The CI-head answers are captures, GitHub's own answers for heads of
+  # cybermonklabs/legion (internal/intake/github/testdata/*.source.md), each served as captured.
+  # Their routes take the configured owner (DEV_BROKER_INTAKE_GITHUB_OWNER), so the processor's
+  # reads of <owner>/legion find them, while their bodies still name cybermonklabs/legion. The
+  # second page's route is the one the first page's captured Link names, under GitHub's
+  # repository id. The redelivery's 202 is built from the reference page too (attempts-202.txt).
+  jq -n --arg captures "$ENVOY_DIR/internal/intake/github/testdata" --arg owner "$INTAKE_OWNER" \
     --arg attempts "$ENVOY_DIR/internal/intake/sweep/testdata/attempts-202.txt" '
     [{method:"GET", path:"/app/hook/deliveries", file:"failed-delivery.json"},
      {method:"POST", path:"/app/hook/deliveries/12345678/attempts", file:$attempts}]
@@ -588,7 +627,7 @@ if [[ "${DEV_BROKER_INTAKE:-0}" = 1 && -z "$GITHUB_FIXTURES_DIR" ]]; then
          {prefix:"head-merged", sha:"1fd857bf3fa19f73c0aa61a2ac7b0a46a3c0294b"},
          {prefix:"head-two-pages", sha:"8aef1e2f9b9ff40615df2ab3e08c6da8276f681f"}][]) as $head
        | ["check-runs","check-suites","status","statuses"][] as $route
-       | {method:"GET", path:("/repos/cybermonklabs/legion/commits/"+$head.sha+"/"+$route),
+       | {method:"GET", path:("/repos/"+$owner+"/legion/commits/"+$head.sha+"/"+$route),
           file:($captures+"/"+$head.prefix+"-"+$route
             +(if $head.prefix == "head-two-pages" and $route == "check-runs" then "-page-1" else "" end)+".txt")}]
     + [{method:"GET", path:"/repositories/1146927990/commits/8aef1e2f9b9ff40615df2ab3e08c6da8276f681f/check-runs",
@@ -629,6 +668,7 @@ stand() { jq -r "$1" "$STANDS_JSON"; }
 GITHUB_URL="$(stand '.stands.github.url')"
 GITHUB_RECORDS_URL="$(stand '.stands.github.records_url')"
 GITHUB_TLS_RECORDS_URL="$(stand '.stands["github-tls"].records_url')"
+GITHUB_TLS_ADDRESS="$(stand '.stands["github-tls"].address')"
 GITHUB_PROXIED_URL="https://$GITHUB_PROXIED_HOST"
 GITHUB_ANSWER_URL="$(stand .github_answer_url)"
 GITHUB_APP_ID="$(stand .github_app_id)"
@@ -762,7 +802,7 @@ echo "dev-broker: starting dev-oidc-issuer..." >&2
   --token "$EXCHANGE_AUDIENCE=$JOB_ACCOUNT=$JOB_TOKEN_FILE" \
   --token "$BROKER_AUDIENCE=$EXCHANGE_ACCOUNT=$POD_TOKEN_FILE" \
   --token "$BROKER_AUDIENCE=$REGISTRAR_ACCOUNT=$REGISTRAR_TOKEN_FILE" \
-  "${INTAKE_ISSUER_ARGS[@]}" \
+  "${INTAKE_ISSUER_ARGS[@]+"${INTAKE_ISSUER_ARGS[@]}"}" \
   --code-flow "$SIGNIN_CLIENT_ID=$SIGNIN_SECRET_FILE=http://127.0.0.1/signin/callback" \
   --sign-in-as "$APPROVER_LOGIN" \
   --actions-token "$JOB_REPOSITORY=$JOB_WORKFLOW=$JOB_REF=$ACTIONS_REQUEST_TOKEN_FILE" \
@@ -834,11 +874,18 @@ if [ "$SECRETS_STORE" != "memory" ]; then
   PUBLIC_URL="$API_FRONT_URL"
 fi
 # Where the proxy finds the github-tls stand, and that it may dial it there although it is a
-# loopback address, when the stands bound it on port 443 (the header); empty is neither.
+# loopback address (the header): with DEV_BROKER_PROXIED_GITHUB_IP, that address, whose port 443
+# the stands bound. Under DEV_BROKER_INTAKE without it, the kind's host is api.github.com, which a
+# resolver answers with GitHub's own address, so the entry names the stand's own loopback address
+# and port, which the proxy dials in place of the 443 the CONNECT named, and that host is never
+# resolved. Empty is neither, and api.github.test then resolves nowhere.
 GITHUB_RESOLVE=""
 GITHUB_DIAL_ALLOW=""
 if [ -n "${DEV_BROKER_PROXIED_GITHUB_IP:-}" ]; then
   GITHUB_RESOLVE="$GITHUB_PROXIED_HOST=$DEV_BROKER_PROXIED_GITHUB_IP"
+  GITHUB_DIAL_ALLOW="$GITHUB_PROXIED_HOST:443"
+elif [[ "${DEV_BROKER_INTAKE:-0}" = 1 ]]; then
+  GITHUB_RESOLVE="$GITHUB_PROXIED_HOST=$GITHUB_TLS_ADDRESS"
   GITHUB_DIAL_ALLOW="$GITHUB_PROXIED_HOST:443"
 fi
 # The airlock's test settings are a local run's, which a start on a real store may not set; with
@@ -887,7 +934,7 @@ BROKER_SIGNIN_CLIENT_ID="$SIGNIN_CLIENT_ID" \
 BROKER_SIGNIN_CLIENT_SECRET_FILE="$SIGNIN_SECRET_FILE" \
 BROKER_SIGNIN_DOMAIN="$SIGNIN_DOMAIN" \
 BROKER_EXCHANGE_K8S_AUDIENCE="$EXCHANGE_AUDIENCE" \
-BROKER_EXCHANGE_ACCOUNTS="$EXCHANGE_ACCOUNT=$EXCHANGE_PROJECT=$APPROVER_LOGIN" \
+BROKER_EXCHANGE_ACCOUNTS="$EXCHANGE_ACCOUNTS" \
 BROKER_EXCHANGE_READ_ACCOUNTS="$READ_ACCOUNT=$READ_SERVICE=$READ_SESSION" \
 BROKER_EXCHANGE_JOB_ACCOUNTS="$JOB_ACCOUNT=$EXCHANGE_PROJECT=$JOB_SESSION" \
 BROKER_EXCHANGE_JOB_WORKFLOWS="$JOB_REPOSITORY=$JOB_WORKFLOW=$JOB_REF=public=$WORKFLOW_SESSION" \
@@ -1013,24 +1060,41 @@ if ! curl -sf -X POST "${PUBLIC_URL}/v1/oauth/exchange/pod-sessions" \
 fi
 echo "dev-broker: registered the exchange pod to write under $EXCHANGE_SESSION" >&2
 
-# Two banner lines that depend on a setting, worded here: bash reads a quote inside a ${...}
+# The banner lines that depend on a setting, worded here: bash reads a quote inside a ${...}
 # of a here-document as unclosed.
 PROXIED_GITHUB_WHERE="nowhere, since DEV_BROKER_PROXIED_GITHUB_IP is unset"
 if [ -n "${DEV_BROKER_PROXIED_GITHUB_IP:-}" ]; then
   PROXIED_GITHUB_WHERE="at $DEV_BROKER_PROXIED_GITHUB_IP:443"
+elif [[ "${DEV_BROKER_INTAKE:-0}" = 1 ]]; then
+  PROXIED_GITHUB_WHERE="at $GITHUB_TLS_ADDRESS, the stand's own port, which BROKER_AIRLOCK_TEST_RESOLVE names in place of 443"
 fi
 GITHUB_HOLDS="the stand's own map for each installation"
 if [ -n "${DEV_BROKER_GITHUB_PERMISSIONS:-}" ]; then
   GITHUB_HOLDS="$DEV_BROKER_GITHUB_PERMISSIONS"
 fi
-INTAKE_POD_UID=""
+# Intake's part of the banner, which a stack without intake prints none of: its exports, and its
+# pod's two token files beside the setting of the processor that reads each. The banner stays one
+# here-document, written at once, since what reads it waits for its ready line and then takes
+# every export. So each part is worded here, and begins with the line break that ends the banner
+# line before it.
+INTAKE_EXPORTS=""
+INTAKE_TOKENS=""
 if [[ "${DEV_BROKER_INTAKE:-0}" = 1 ]]; then
-  INTAKE_POD_UID="$(sed -n "s#^dev-oidc-issuer: ${INTAKE_TOKEN_FILE} holds .* (pod \(.*\))\$#\1#p" "$ISSUER_LOG" | head -n1)"
+  INTAKE_POD_UID="$(sed -n "s#^dev-oidc-issuer: ${INTAKE_POD_TOKEN_FILE} holds .* (pod \(.*\))\$#\1#p" "$ISSUER_LOG" | head -n1)"
   if [[ -z "$INTAKE_POD_UID" ]]; then
     echo "dev-broker: issuer logged no intake pod uid" >&2
     exit 1
   fi
-  echo "dev-broker: intake App redelivery policy: POST is refused APP_TOKEN_REFUSED before upstream (this checkout's App-token rule)" >&2
+  INTAKE_EXPORTS="
+  export DEV_BROKER_INTAKE_SERVICE=$INTAKE_SERVICE
+  export DEV_BROKER_INTAKE_POD_UID=$INTAKE_POD_UID
+  export DEV_BROKER_INTAKE_POD_TOKEN_FILE=$INTAKE_POD_TOKEN_FILE
+  export DEV_BROKER_INTAKE_EXCHANGE_TOKEN_FILE=$INTAKE_EXCHANGE_TOKEN_FILE
+  export DEV_BROKER_INTAKE_READ_PROFILE=$INTAKE_READ_PROFILE
+  export DEV_BROKER_INTAKE_APP_PROFILE=$INTAKE_APP_PROFILE"
+  INTAKE_TOKENS="
+  intake pod token:    $INTAKE_POD_TOKEN_FILE  ($INTAKE_ACCOUNT's pod $INTAKE_POD_UID, audience $BROKER_AUDIENCE: the processor's AGENT_SECRETS_POD_TOKEN_FILE, with which it enrols as the registered service $INTAKE_SERVICE)
+  intake exchange token: $INTAKE_EXCHANGE_TOKEN_FILE  (the same pod, audience $EXCHANGE_AUDIENCE: the processor's AGENT_SECRETS_MACHINE_TOKEN_FILE, which AGENT_SECRETS_MACHINE_IDENTITY=kubernetes trades; BROKER_EXCHANGE_ACCOUNTS lists $INTAKE_ACCOUNT===$INTAKE_SESSION, so it exchanges under $INTAKE_SESSION for a token naming that account as its service, no person and no project, and the pod is registered for no session)"
 fi
 
 cat <<EOF
@@ -1068,13 +1132,8 @@ dev-broker: ready.
   export DEV_BROKER_GITHUB_APP_ID=$GITHUB_APP_ID
   export DEV_BROKER_GITHUB_APP_SLUG=$GITHUB_APP_SLUG
   export DEV_BROKER_GITHUB_CALLS_URL=$GITHUB_CALLS_URL
-  export DEV_BROKER_INTAKE_TOKEN_FILE=$INTAKE_TOKEN_FILE
-  export DEV_BROKER_INTAKE_POD_UID=$INTAKE_POD_UID
-  export DEV_BROKER_INTAKE_SERVICE=$INTAKE_SERVICE
-  export DEV_BROKER_INTAKE_READ_PROFILE=$INTAKE_READ_PROFILE
-  export DEV_BROKER_INTAKE_APP_PROFILE=$INTAKE_APP_PROFILE
   export DEV_BROKER_PROFILES_FILE=$PROFILES_FILE
-  export DEV_BROKER_PROXY_URL=$PROXY_URL
+  export DEV_BROKER_PROXY_URL=$PROXY_URL$INTAKE_EXPORTS
   export PATH=$BIN_DIR:\$PATH
 
   binaries:            $BIN_DIR  (broker, dev-oidc-issuer, dev-airlock-stands, agent-secrets, agent-secrets-helper, agent-secrets-devrelay)
@@ -1095,7 +1154,7 @@ dev-broker: ready.
   actions request token: $ACTIONS_REQUEST_TOKEN_FILE  (ACTIONS_ID_TOKEN_REQUEST_TOKEN of that run)
   github audience:     $WORKFLOW_AUDIENCE  (BROKER_EXCHANGE_GITHUB_AUDIENCE, the AGENT_SECRETS_MACHINE_AUDIENCE that run asks for; BROKER_EXCHANGE_JOB_WORKFLOWS lists it, and its token exchanges under $WORKFLOW_SESSION for one of the project scope public that names $JOB_WORKFLOW_RUN as its service and no person)
   registrar token:     $REGISTRAR_TOKEN_FILE  ($REGISTRAR_ACCOUNT, the service login "$SERVICE", listed to register $EXCHANGE_ACCOUNT's pods: BROKER_POD_REGISTRARS=$REGISTRAR_ACCOUNT=$EXCHANGE_ACCOUNT)
-  registered service:  $SERVICE  (BROKER_SERVICE_LOGINS=$REGISTRAR_ACCOUNT, BROKER_SERVICES=$EXCHANGE_ACCOUNT)
+  registered service:  $SERVICE  (BROKER_SERVICE_LOGINS=$REGISTRAR_ACCOUNT, BROKER_SERVICES=$EXCHANGE_ACCOUNT)$INTAKE_TOKENS
   github stand:        $GITHUB_URL  (BROKER_AIRLOCK_TEST_GITHUB_API_BASE; plain http, since the broker's minter trusts this host's own roots and nothing else)
   github records:      $GITHUB_RECORDS_URL  (GET: every call that stand was sent, as JSON)
   proxied github:      $GITHUB_PROXIED_URL  (the github-tls stand, the same GitHub over TLS, which a command reaches through the proxy: $PROXIED_GITHUB_WHERE; its calls at $GITHUB_TLS_RECORDS_URL)
@@ -1147,8 +1206,8 @@ dev-broker: ready.
       sh -c 'printf "Authorization: Bearer %s" "\$$GITHUB_READ_PROFILE" | curl -fsS -H @- $GITHUB_PROXIED_URL/repos/$GITHUB_OWNER/proofs'
 
   The last one holds a placeholder in \$$GITHUB_READ_PROFILE, for which the proxy puts the token in the
-  request, and it reaches the GitHub stand only where DEV_BROKER_PROXIED_GITHUB_IP gave that
-  stand port 443 of a loopback address.
+  request, and it reaches the GitHub stand only where the broker's proxy is told where that
+  stand is, which here is $PROXIED_GITHUB_WHERE.
 
   To approve a pending request for DEMO_API_KEY, open the approve_url agent-secrets prints for
   it (${PUBLIC_URL}/approve/<record>) in a browser: the broker sends you to sign in at

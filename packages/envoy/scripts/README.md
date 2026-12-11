@@ -196,6 +196,8 @@ It waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
 The image's temporary setup server can answer on the Unix socket while Postgres's TCP port, which the broker connects to, remains closed.
 
 `dev-broker.test.sh` uses stand-in `docker`, `psql`, `go` and `curl` commands.
+It checks the files the script writes and the settings it gives each process.
+It does not check what the broker, its proxy or the stands do with them: the stack built from the checkout proves that, intake's two tokens, its proxied GitHub calls and its refused redelivery included.
 CI runs this harness in `.github/workflows/ci-job-envoy-go-checks.yaml`.
 
 ## dev-airlock.sh
