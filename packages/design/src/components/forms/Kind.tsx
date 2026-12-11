@@ -29,9 +29,7 @@ export function Kind({ value, className }: KindProps) {
     ? kindPaths[value.kind]
     : "M3 2h10v12H3V2Zm3 4h4M6 9h4";
   return (
-    <span
-      className={["inline-flex items-center gap-1", className].filter(Boolean).join(" ")}
-    >
+    <span className={["inline-flex items-center gap-1", className].filter(Boolean).join(" ")}>
       <svg
         aria-hidden="true"
         data-kind-mark={Object.hasOwn(kindPaths, value.kind) ? value.kind : "unknown"}

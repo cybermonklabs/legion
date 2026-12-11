@@ -39,9 +39,7 @@ export function IssueLink({ issueKey, title, status, className, ...props }: Issu
     >
       {status && <Status value={status} compact />}
       {status && " "}
-      <span className="tabular-nums font-medium">{issueKey}</span>
-      {" "}
-      <span>{title}</span>
+      <span className="tabular-nums font-medium">{issueKey}</span> <span>{title}</span>
     </Link>
   );
 }
@@ -53,15 +51,19 @@ export type PullRequestLinkProps = Omit<LinkProps, "children" | "title"> & {
 };
 
 /** One link containing the repository and pull-request number, then its title. */
-export function PullRequestLink({ repo, number, title, className, ...props }: PullRequestLinkProps) {
+export function PullRequestLink({
+  repo,
+  number,
+  title,
+  className,
+  ...props
+}: PullRequestLinkProps) {
   return (
     <Link
       {...props}
       className={["inline-flex items-center gap-1", className].filter(Boolean).join(" ")}
     >
-      <span className="tabular-nums font-medium">{`${repo}#${number}`}</span>
-      {" "}
-      <span>{title}</span>
+      <span className="tabular-nums font-medium">{`${repo}#${number}`}</span> <span>{title}</span>
     </Link>
   );
 }

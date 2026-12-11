@@ -15,7 +15,6 @@ export function Time({
   focusableWhenNoTooltips = true,
   className,
   tabIndex,
-  "aria-label": ariaLabel,
   ...props
 }: TimeProps) {
   const tooltips = useTooltips();
@@ -28,9 +27,9 @@ export function Time({
           .filter(Boolean)
           .join(" ")}
         tabIndex={tabIndex ?? (tooltips || focusableWhenNoTooltips ? 0 : undefined)}
-        aria-label={tooltips ? ariaLabel : `${value.relative} (${value.full})`}
       >
         {value.relative}
+        {!tooltips && <span className="sr-only">{` (${value.full})`}</span>}
       </time>
     </Tooltip>
   );

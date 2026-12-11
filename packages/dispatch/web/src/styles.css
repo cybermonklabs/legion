@@ -473,6 +473,8 @@ html:has([data-issue-page]) {
 
 /* biome-ignore lint/correctness/noInvalidPositionAtImportRule: Tailwind expands this import in place to preserve cascade order. */
 @import "@legion/design/css/controls.css";
+/* biome-ignore lint/correctness/noInvalidPositionAtImportRule: Tailwind expands this import in place to preserve cascade order. */
+@import "@legion/design/css/compositions.css";
 
 @media (any-pointer: coarse) {
   /* The first Inbox row's checkbox label reaches one pixel into the phone bar. */

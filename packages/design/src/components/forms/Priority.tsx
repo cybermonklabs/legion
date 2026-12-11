@@ -7,7 +7,8 @@ export interface PriorityProps {
 
 /** The priority mark, its level and, when inherited, the source key; urgency remains separate. */
 export function Priority({ value, className }: PriorityProps) {
-  const tone = value.level === 0 ? "text-danger" : value.level === 1 ? "text-text" : "text-text-muted";
+  const tone =
+    value.level === 0 ? "text-danger" : value.level === 1 ? "text-text" : "text-text-muted";
   return (
     <span
       className={["inline-flex items-center gap-1 type-meta tabular-nums", tone, className]

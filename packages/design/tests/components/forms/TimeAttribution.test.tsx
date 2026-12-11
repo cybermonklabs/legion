@@ -111,10 +111,10 @@ test("a tooltip-free surface keeps full time keyboard-accessible without a popup
       </SurfaceProvider>
     );
     try {
-      const trigger = screen.getByText(time.relative);
+      const trigger = view.container.querySelector("time");
+      if (!trigger) throw new Error("expected time element");
       expect(trigger).toHaveAttribute("tabindex", "0");
-      expect(trigger).toHaveAttribute("aria-label", `${time.relative} (${time.full})`);
-      expect(trigger).toHaveAccessibleName(`${time.relative} (${time.full})`);
+      expect(trigger.textContent).toBe(`${time.relative} (${time.full})`);
       expect(trigger).not.toHaveAttribute("aria-describedby");
       await user.hover(trigger);
       await tick(400);
@@ -129,24 +129,30 @@ test("a tooltip-free surface keeps full time keyboard-accessible without a popup
     }
   }));
 
-test.each([true, false])("a tooltip-free Time honors focusableWhenNoTooltips=%s and retains its full name", (focusable) => {
-  const view = render(
-    <SurfaceProvider looks={tooltipFreeLooks}>
-      <Time value={time} focusableWhenNoTooltips={focusable} />
-    </SurfaceProvider>
-  );
-  try {
-    const trigger = screen.getByText(time.relative);
-    expect(trigger).toHaveAccessibleName(`${time.relative} (${time.full})`);
-    if (focusable) expect(trigger).toHaveAttribute("tabindex", "0");
-    else expect(trigger).not.toHaveAttribute("tabindex");
-  } finally {
-    view.unmount();
+test.each([true, false])(
+  "a tooltip-free Time honors focusableWhenNoTooltips=%s and retains its full name",
+  (focusable) => {
+    const view = render(
+      <SurfaceProvider looks={tooltipFreeLooks}>
+        <Time value={time} focusableWhenNoTooltips={focusable} />
+      </SurfaceProvider>
+    );
+    try {
+      const trigger = view.container.querySelector("time");
+      if (!trigger) throw new Error("expected time element");
+      expect(trigger.textContent).toBe(`${time.relative} (${time.full})`);
+      if (focusable) expect(trigger).toHaveAttribute("tabindex", "0");
+      else expect(trigger).not.toHaveAttribute("tabindex");
+    } finally {
+      view.unmount();
+    }
   }
-});
+);
 
 test("Time leaves a missing machine date absent and preserves a host's explicit tab stop", () => {
-  const view = render(<Time value={{ relative: "Yesterday", full: "10 December 2026" }} tabIndex={-1} />);
+  const view = render(
+    <Time value={{ relative: "Yesterday", full: "10 December 2026" }} tabIndex={-1} />
+  );
   try {
     const trigger = screen.getByText("Yesterday");
     expect(trigger).not.toHaveAttribute("datetime");
@@ -156,31 +162,40 @@ test("Time leaves a missing machine date absent and preserves a host's explicit 
   }
 });
 
-test.each(["Deleted by", "Moved by", undefined])("Attribution draws prefix %s, person and time on one line without a header", (prefix) => {
-  const view = render(
-    <Attribution prefix={prefix} person={{ kind: "person", name: "Alice" }} time={time} />
-  );
-  try {
-    const line = view.container.firstElementChild;
-    expect(line?.tagName).toBe("SPAN");
-    expect(line).toHaveClass("inline-flex", "items-center", "gap-1", "type-meta", "text-text-muted");
-    expect(line).toHaveClass("whitespace-nowrap");
-    expect(line).not.toHaveClass("flex-wrap");
-    if (prefix) expect(screen.getByText(prefix)).toBeVisible();
-    expect(screen.getByText("Alice")).toBeVisible();
-    expect(screen.getByText("·")).toHaveAttribute("aria-hidden", "true");
-    expect(screen.getByText(time.relative).tagName).toBe("TIME");
-    expect(view.container.querySelector("header")).toBeNull();
-    expect(view.container.querySelectorAll("time")).toHaveLength(1);
-    const children = Array.from(line?.children ?? []);
-    expect(children).toHaveLength(prefix ? 4 : 3);
-    expect(children[prefix ? 1 : 0]).toContainElement(screen.getByText("Alice"));
-    expect(children.at(-2)).toBe(screen.getByText("·"));
-    expect(children.at(-1)).toBe(screen.getByText(time.relative));
-  } finally {
-    view.unmount();
+test.each(["Deleted by", "Moved by", undefined])(
+  "Attribution draws prefix %s, person and time on one line without a header",
+  (prefix) => {
+    const view = render(
+      <Attribution prefix={prefix} person={{ kind: "person", name: "Alice" }} time={time} />
+    );
+    try {
+      const line = view.container.firstElementChild;
+      expect(line?.tagName).toBe("SPAN");
+      expect(line).toHaveClass(
+        "inline-flex",
+        "items-center",
+        "gap-1",
+        "type-meta",
+        "text-text-muted"
+      );
+      expect(line).toHaveClass("whitespace-nowrap");
+      expect(line).not.toHaveClass("flex-wrap");
+      if (prefix) expect(screen.getByText(prefix)).toBeVisible();
+      expect(screen.getByText("Alice")).toBeVisible();
+      expect(screen.getByText("·")).toHaveAttribute("aria-hidden", "true");
+      expect(screen.getByText(time.relative).tagName).toBe("TIME");
+      expect(view.container.querySelector("header")).toBeNull();
+      expect(view.container.querySelectorAll("time")).toHaveLength(1);
+      const children = Array.from(line?.children ?? []);
+      expect(children).toHaveLength(prefix ? 4 : 3);
+      expect(children[prefix ? 1 : 0]).toContainElement(screen.getByText("Alice"));
+      expect(children.at(-2)).toBe(screen.getByText("·"));
+      expect(children.at(-1)).toBe(screen.getByText(time.relative));
+    } finally {
+      view.unmount();
+    }
   }
-});
+);
 
 test("Attribution keeps missing authors explicit on a tooltip-free surface", () => {
   const view = render(
@@ -190,7 +205,9 @@ test("Attribution keeps missing authors explicit on a tooltip-free surface", () 
   );
   try {
     expect(screen.getByText("Author unknown")).toBeVisible();
-    expect(screen.getByText(time.relative)).toHaveAccessibleName(`${time.relative} (${time.full})`);
+    expect(view.container.querySelector("time")?.textContent).toBe(
+      `${time.relative} (${time.full})`
+    );
     expect(view.container.querySelector("header")).toBeNull();
   } finally {
     view.unmount();

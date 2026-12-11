@@ -1,0 +1,144 @@
+/* The card header and the item row (sheet v4, "The card header's named places" and "How the
+   seven issue views use the language"). Each reads the inline size of the frame it is given, its
+   container, never the window. */
+
+/* The card header: seven named places on two lines in a frame of 32 rem or more, and on four
+   lines below it. An empty place keeps its cell, and the status place keeps 40 px by 180 px. */
+.design-card-header-frame {
+  container-type: inline-size;
+  container-name: card-header;
+}
+
+.design-card-header {
+  display: grid;
+  grid-template-columns: auto auto minmax(var(--size-status-place-min-width), 1fr) auto;
+  grid-template-areas:
+    "issue urgency urgency kind"
+    "who time status actions";
+  align-items: start;
+  row-gap: var(--space-2);
+  column-gap: var(--space-2);
+  padding-block: var(--space-3);
+  padding-inline: var(--size-content-edge);
+}
+
+@container card-header (width < 32rem) {
+  .design-card-header {
+    grid-template-columns: minmax(var(--size-status-place-min-width), 1fr) auto;
+    grid-template-areas:
+      "issue kind"
+      "urgency urgency"
+      "who time"
+      "status actions";
+    padding-inline: var(--size-content-edge-narrow);
+  }
+}
+
+.design-card-header-issue {
+  grid-area: issue;
+  min-width: 0;
+}
+
+.design-card-header-urgency {
+  grid-area: urgency;
+  min-width: 0;
+}
+
+.design-card-header-kind {
+  grid-area: kind;
+  justify-self: end;
+}
+
+.design-card-header-who {
+  grid-area: who;
+  min-width: 0;
+}
+
+.design-card-header-time {
+  grid-area: time;
+}
+
+.design-card-header-status {
+  grid-area: status;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: flex-start;
+  row-gap: var(--space-2);
+  min-height: var(--size-status-place-height);
+  min-width: var(--size-status-place-min-width);
+}
+
+/* Each subplace keeps its slot when empty; only words that stand after other words take a gap. */
+.design-card-header-subplace:not(:empty) ~ .design-card-header-subplace:not(:empty) {
+  margin-inline-start: var(--space-2);
+}
+
+.design-card-header-actions {
+  grid-area: actions;
+  justify-self: end;
+}
+
+/* The item row: the fold, a 16 px mark, 8 px, then the words, with the status place, the
+   attribution and the actions at the first line's right end. Below a 900 px frame (D11) the
+   status and the attribution stand on reserved lines of their own under the words. */
+.design-row-frame {
+  container-type: inline-size;
+  container-name: item-row;
+}
+
+.design-row {
+  display: grid;
+  grid-template-columns:
+    auto var(--size-mark) minmax(0, 1fr) var(--size-status-place-min-width)
+    auto auto;
+  grid-template-areas:
+    "fold mark words status attribution actions"
+    ". . context context context context";
+  align-items: start;
+  column-gap: var(--space-2);
+}
+
+@container item-row (width < 900px) {
+  .design-row {
+    grid-template-columns: auto var(--size-mark) minmax(0, 1fr) auto;
+    grid-template-areas:
+      "fold mark words words"
+      ". . status status"
+      ". . attribution actions"
+      ". . context context";
+  }
+}
+
+.design-row-fold {
+  grid-area: fold;
+}
+
+.design-row-mark {
+  grid-area: mark;
+}
+
+.design-row-words {
+  grid-area: words;
+  min-width: 0;
+}
+
+.design-row-status {
+  grid-area: status;
+  min-width: 0;
+}
+
+.design-row-attribution {
+  grid-area: attribution;
+  min-width: 0;
+}
+
+.design-row-actions {
+  grid-area: actions;
+  justify-self: end;
+}
+
+.design-row-context {
+  grid-area: context;
+  min-width: 0;
+}

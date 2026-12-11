@@ -7,6 +7,32 @@ import {
   topLevelBlocks,
   withoutComments,
 } from "@legion/design/checks/css-source";
+import { Button } from "@legion/design/components/Button";
+import { CARD_HEADER_PLACES, CardHeader } from "@legion/design/components/CardHeader";
+import { Field } from "@legion/design/components/Field";
+import { FoundationChip } from "@legion/design/components/FoundationChip";
+import { Attribution } from "@legion/design/components/forms/Attribution";
+import { Kind } from "@legion/design/components/forms/Kind";
+import { IssueLink, Link } from "@legion/design/components/forms/Link";
+import { Person } from "@legion/design/components/forms/Person";
+import { Priority, Urgency } from "@legion/design/components/forms/Priority";
+import { Status } from "@legion/design/components/forms/Status";
+import { Time } from "@legion/design/components/forms/Time";
+import {
+  BUTTON_BASE_CLASS,
+  buttonClassName,
+  CHIP_CLASS,
+  DIALOG_BACKDROP_CLASS,
+  DIALOG_FRAME_CLASS,
+  FIELD_ERROR_INPUT_CLASS,
+  FIELD_ERROR_TEXT_CLASS,
+  FIELD_INPUT_CLASS,
+  FIELD_LABEL_CLASS,
+  LIST_ROW_CLASS,
+  MENU_ITEM_CLASS,
+  MENU_LIST_CLASS,
+  POPUP_SURFACE_CLASS,
+} from "@legion/design/components/recipes";
 import { CONTRAST_CHECKS, THEME_COLORS } from "@legion/design/theme/classes";
 import { contrastRatio, oklchToSrgb8 } from "@legion/design/theme/contrast";
 import * as palette from "@legion/design/theme/palette";
@@ -22,6 +48,8 @@ import {
   SPACE_SCALE,
   TEXT_STYLES,
 } from "@legion/design/theme/tokens";
+import { render, screen, within } from "@testing-library/react";
+import { createElement } from "react";
 
 const css = readFileSync(new URL("../../css/tokens.css", import.meta.url), "utf8");
 const blocks = topLevelBlocks(withoutComments(css));
@@ -420,3 +448,377 @@ test.each(SCHEME_PAIRS)(
     });
   }
 );
+
+/** The class names of a recipe or an element, one by one. */
+function classesOf(className: string | null | undefined): string[] {
+  return (className ?? "").split(/\s+/).filter(Boolean);
+}
+
+const TIME = {
+  relative: "42 min ago",
+  full: "11 December 2026, 09:30 UTC",
+  dateTime: "2026-12-11T09:30:00Z",
+} as const;
+
+describe("sheet forms: the seven forms, with Time and Attribution", () => {
+  test("Field: a 12 px label, a 14 px value on the input boundary, danger on refusal", () => {
+    expect(TEXT_STYLES["type-meta"].fontSize).toBe(12);
+    expect(TEXT_STYLES["type-body"].fontSize).toBe(14);
+    expect(classesOf(FIELD_LABEL_CLASS)).toContain("type-meta");
+    expect(classesOf(FIELD_INPUT_CLASS)).toEqual(
+      expect.arrayContaining(["type-body", "rounded-control", "border", "border-border-strong"])
+    );
+    expect(classesOf(FIELD_ERROR_INPUT_CLASS)).toEqual(["border-danger"]);
+    expect(classesOf(FIELD_ERROR_TEXT_CLASS)).toEqual(["type-meta", "text-danger"]);
+    const view = render(
+      createElement(Field, { label: "Assignee", readOnly: true, value: "No one" })
+    );
+    try {
+      expect(screen.getByText("Assignee").className).toBe(FIELD_LABEL_CLASS);
+      expect(screen.getByText("No one")).toHaveClass("type-body", "select-text");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("Status: a distinct 16 px state mark with its word, or the named mark alone", () => {
+    expect(SIZES.mark).toBe(16);
+    const view = render(createElement(Status, { value: { domain: "issue", state: "done" } }));
+    try {
+      const mark = view.container.querySelector("svg");
+      expect(mark).toHaveClass("size-4");
+      expect(mark).toHaveAttribute("aria-hidden", "true");
+      expect(mark).toHaveAttribute("stroke-width", String(SIZES.markStroke));
+      expect(screen.getByText("Done")).toBeVisible();
+      view.rerender(
+        createElement(Status, { value: { domain: "issue", state: "done" }, compact: true })
+      );
+      expect(screen.getByRole("img", { name: "Done" })).toHaveClass("size-4");
+      view.rerender(
+        createElement(Status, { value: { domain: "issue", state: "parked", word: "Parked" } })
+      );
+      expect(screen.getByText("Parked")).toBeVisible();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test('Priority: "P0" to "P3" or "No priority", and urgency a separate word', () => {
+    const view = render(createElement(Priority, { value: { level: 0 } }));
+    try {
+      for (const [level, word] of [
+        [0, "P0"],
+        [1, "P1"],
+        [2, "P2"],
+        [3, "P3"],
+        [null, "No priority"],
+      ] as const) {
+        view.rerender(createElement(Priority, { value: { level } }));
+        expect(screen.getByText(word)).toBeVisible();
+      }
+      view.rerender(createElement(Priority, { value: { level: 2, inheritedFrom: "INFRA-1196" } }));
+      expect(screen.getByText("(INFRA-1196)")).toBeVisible();
+      for (const [urgency, word, colour] of [
+        ["blocking", "Blocking", "text-danger"],
+        ["high", "High", "text-text"],
+        ["medium", "Medium", "text-text-muted"],
+        ["low", "Low", "text-text-muted"],
+      ] as const) {
+        view.rerender(createElement(Urgency, { value: urgency }));
+        expect(screen.getByText(word)).toHaveClass("type-meta", colour);
+      }
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("Person: a round 20 px avatar for a person, a square 6 px one for an agent", () => {
+    expect([SIZES.avatar, CORNER_RADII.control]).toEqual([20, 6]);
+    expect(cssValue("--size-avatar")).toBe("20px");
+    const view = render(createElement(Person, { value: { kind: "person", name: "Ada" } }));
+    try {
+      expect(view.container.querySelector('[aria-hidden="true"]')).toHaveClass(
+        "size-[var(--size-avatar)]",
+        "rounded-full"
+      );
+      expect(screen.getByText("Ada")).toBeVisible();
+      view.rerender(createElement(Person, { value: { kind: "agent", name: "Legion" } }));
+      expect(view.container.querySelector('[aria-hidden="true"]')).toHaveClass(
+        "size-[var(--size-avatar)]",
+        "rounded-control"
+      );
+      view.rerender(createElement(Person, { value: { kind: "unknown" } }));
+      expect(screen.getByText("Author unknown")).toBeVisible();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("Kind: one neutral 16 px mark and its 12 px word at weight 600", () => {
+    expect(TEXT_STYLES["type-meta"].weights).toContain(600);
+    const view = render(createElement(Kind, { value: { kind: "question", word: "Question" } }));
+    try {
+      expect(view.container.querySelector("svg")).toHaveClass("size-4", "text-text-muted");
+      expect(screen.getByText("Question")).toHaveClass(
+        "type-meta",
+        "font-semibold",
+        "text-text-muted"
+      );
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("Link: accent text, underlined in prose; an issue's key and title in one link", () => {
+    const view = render(createElement(Link, { href: "/docs", prose: true }, "the guide"));
+    try {
+      expect(screen.getByRole("link", { name: "the guide" })).toHaveClass(
+        "text-accent",
+        "underline"
+      );
+      view.rerender(createElement(Link, { href: "/docs" }, "the guide"));
+      expect(screen.getByRole("link", { name: "the guide" })).toHaveClass(
+        "text-accent",
+        "no-underline",
+        "hover:underline",
+        "focus-visible:underline"
+      );
+      view.rerender(
+        createElement(IssueLink, { href: "/issues/INFRA-1196", issueKey: "INFRA-1196", title: "T" })
+      );
+      expect(screen.getAllByRole("link")).toHaveLength(1);
+      expect(screen.getByRole("link")).toHaveTextContent("INFRA-1196 T");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("Button: primary, secondary or ghost, 28 / 36 px tall, with a 6 px corner", () => {
+    expect([SIZES.controlFine, SIZES.controlCoarse]).toEqual([28, 36]);
+    expect(cssValue("--size-control-fine")).toBe("28px");
+    expect(cssValue("--size-control-coarse")).toBe("36px");
+    expect(cssValue("--radius-control")).toBe("6px");
+    expect(classesOf(BUTTON_BASE_CLASS)).toEqual(
+      expect.arrayContaining([
+        "rounded-control",
+        "type-body",
+        "min-h-[var(--size-control-fine)]",
+        "pointer-coarse:min-h-[var(--size-control-coarse)]",
+      ])
+    );
+    expect(classesOf(buttonClassName({ variant: "primary" }))).toEqual(
+      expect.arrayContaining(["bg-primary", "text-on-primary"])
+    );
+    expect(classesOf(buttonClassName({ variant: "secondary" }))).toEqual(
+      expect.arrayContaining(["bg-surface", "text-text", "border-border-strong"])
+    );
+    expect(classesOf(buttonClassName({ variant: "ghost" }))).toEqual(
+      expect.arrayContaining(["text-text", "hover:bg-surface-hover"])
+    );
+  });
+
+  test("Time: how long ago in 12 px tabular figures, the full date as its tooltip", () => {
+    const view = render(createElement(Time, { value: TIME }));
+    try {
+      const moment = screen.getByText(TIME.relative);
+      expect(moment.tagName).toBe("TIME");
+      expect(moment).toHaveClass("tabular-nums", "type-meta", "text-text-muted");
+      expect(moment).toHaveAttribute("datetime", TIME.dateTime);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("Attribution: a person and a time on one 12 px line, with no header", () => {
+    const view = render(
+      createElement(Attribution, {
+        prefix: "Moved by",
+        person: { kind: "person", name: "Ada" },
+        time: TIME,
+      })
+    );
+    try {
+      const line = view.container.firstElementChild;
+      expect(line).toHaveClass("type-meta", "whitespace-nowrap", "text-text-muted");
+      expect(line).toHaveTextContent("Moved by");
+      expect(within(line as HTMLElement).getByText("Ada")).toBeVisible();
+      expect(view.container.querySelector("header")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+});
+
+const compositions = readFileSync(new URL("../../css/compositions.css", import.meta.url), "utf8");
+const compositionBlocks = topLevelBlocks(withoutComments(compositions));
+
+function compositionRule(prelude: string, scope = compositionBlocks): Record<string, string> {
+  const found = scope.filter((block) => block.prelude === prelude);
+  expect(found).toHaveLength(1);
+  return Object.fromEntries(
+    ruleDeclarations(found[0]?.body ?? "").map(({ property, value }) => [property, value])
+  );
+}
+
+/** The cells of each line of a `grid-template-areas` value. */
+function areaCells(value: string | undefined): string[][] {
+  return [...(value ?? "").matchAll(/"([^"]*)"/g)].map(([, line]) =>
+    (line ?? "").trim().split(/\s+/)
+  );
+}
+
+/** The list-row form a menu item and a list row share. */
+const LIST_ROW_FORM = ["rounded-control", "px-2", "py-1", "type-body", "text-text"];
+
+describe("sheet controls: the eight controls of root R82", () => {
+  test("Button: the shared recipe at the common size and corner", () => {
+    const view = render(createElement(Button, null, "Save"));
+    try {
+      const button = screen.getByRole("button", { name: "Save" });
+      expect(button.className).toBe(buttonClassName({ variant: "secondary" }));
+      expect(classesOf(button.className)).toEqual(
+        expect.arrayContaining(classesOf(BUTTON_BASE_CLASS))
+      );
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("Chip: the label form, a full radius at type-meta", () => {
+    expect(CORNER_RADII.full).toBe(9999);
+    expect(cssValue("--radius-full")).toBe("9999px");
+    expect(classesOf(CHIP_CLASS)).toEqual(expect.arrayContaining(["rounded-full", "type-meta"]));
+    const view = render(createElement(FoundationChip, { children: "Blocked" }));
+    try {
+      expect(screen.getByText("Blocked")).toHaveClass("rounded-full", "type-meta");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("Menu: the popup surface with list-row items", () => {
+    expect(classesOf(MENU_LIST_CLASS)).toEqual(
+      expect.arrayContaining(classesOf(POPUP_SURFACE_CLASS))
+    );
+    expect(classesOf(MENU_ITEM_CLASS)).toEqual(expect.arrayContaining(LIST_ROW_FORM));
+    expect(classesOf(MENU_ITEM_CLASS)).toEqual(
+      expect.arrayContaining(["hover:bg-surface-hover", "data-[highlighted]:bg-surface-hover"])
+    );
+  });
+
+  test("Dialog: the popup surface and an 8 px card corner, over the modal layer", () => {
+    expect(cssValue("--radius-card")).toBe("8px");
+    expect(LAYERS.modal).toBe(500);
+    expect(classesOf(DIALOG_FRAME_CLASS)).toEqual(
+      expect.arrayContaining([
+        "rounded-card",
+        "border",
+        "border-border",
+        "bg-surface",
+        "shadow-[var(--shadow-popup)]",
+      ])
+    );
+    expect(classesOf(DIALOG_BACKDROP_CLASS)).toContain("z-modal");
+  });
+
+  test("Popover: the surface, a 1 px border, one shadow and an 8 px corner", () => {
+    expect(POPUP_SHAPE).toMatchObject({ surface: "surface", border: "border", borderWidth: 1 });
+    expect(classesOf(POPUP_SURFACE_CLASS)).toEqual(
+      expect.arrayContaining([
+        `bg-${POPUP_SHAPE.surface}`,
+        "border",
+        `border-${POPUP_SHAPE.border}`,
+        "rounded-card",
+        "shadow-[var(--shadow-popup)]",
+      ])
+    );
+  });
+
+  test("Field: a label, an edit box and the refusal's danger boundary and word", () => {
+    const view = render(
+      createElement(Field, { label: "Title", error: "Too long", defaultValue: "A title" })
+    );
+    try {
+      const box = screen.getByRole("textbox", { name: "Title" });
+      expect(box).toHaveAttribute("aria-invalid", "true");
+      expect(box).toHaveClass("border-danger", "type-body", "rounded-control");
+      expect(box).not.toHaveClass("border-border-strong");
+      expect(screen.getByText("Too long")).toHaveClass("type-meta", "text-danger");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("List: the list-row form at type-body with the control corner", () => {
+    expect(classesOf(LIST_ROW_CLASS)).toEqual(expect.arrayContaining(LIST_ROW_FORM));
+    expect(classesOf(LIST_ROW_CLASS)).toEqual(
+      expect.arrayContaining(["hover:bg-surface-hover", "data-[highlighted]:bg-surface-hover"])
+    );
+  });
+
+  test("CardHeader: 12 px above and below, an 8 px line gap and a 16 px content edge", () => {
+    expect([SPACE_SCALE[3], SPACE_SCALE[2], SIZES.contentEdge]).toEqual([12, 8, 16]);
+    expect(SIZES.contentEdgeNarrow).toBe(12);
+    const head = compositionRule(".design-card-header");
+    expect(head["padding-block"]).toBe("var(--space-3)");
+    expect(head["row-gap"]).toBe("var(--space-2)");
+    expect(head["padding-inline"]).toBe("var(--size-content-edge)");
+    const view = render(createElement(CardHeader));
+    try {
+      const places = [...view.container.querySelectorAll("[data-place]")];
+      const names = places.map((place) => place.getAttribute("data-place"));
+      expect(names).toEqual([...CARD_HEADER_PLACES]);
+    } finally {
+      view.unmount();
+    }
+  });
+});
+
+/** The head's lines of places, each a list of cells: at 32 rem or more, and below it. */
+function headerAreas(): { wide: string[][]; narrow: string[][] } {
+  const narrowBlock = compositionBlocks.find(
+    ({ prelude }) => prelude === "@container card-header (width < 32rem)"
+  );
+  const inNarrow = topLevelBlocks(narrowBlock?.body ?? "");
+  return {
+    wide: areaCells(compositionRule(".design-card-header")["grid-template-areas"]),
+    narrow: areaCells(compositionRule(".design-card-header", inNarrow)["grid-template-areas"]),
+  };
+}
+
+describe("sheet card header: the seven places", () => {
+  test.each([
+    ["issue", "first, at the content edge of the first line", 0, 0, false],
+    ["urgency", "after issue, on the first line", 0, 1, false],
+    ["kind", "the first line's right end", 0, 0, true],
+    ["who", "first on the second line", 1, 2, false],
+    ["time", "after who, on its line", 1, 2, false],
+    ["status", "after time, 40 px tall and at least 180 px wide", 1, 3, false],
+    ["actions", "the second line's right end", 1, 3, true],
+  ] as const)("place %s: %s", (place, _where, wideLine, narrowLine, rightEnd) => {
+    const { wide, narrow } = headerAreas();
+    const own = compositionRule(`.design-card-header-${place}`);
+    expect(CARD_HEADER_PLACES).toContain(place);
+    expect(own["grid-area"]).toBe(place);
+    expect(wide.findIndex((cells) => cells.includes(place))).toBe(wideLine);
+    expect(narrow.findIndex((cells) => cells.includes(place))).toBe(narrowLine);
+    expect(wide[wideLine]?.at(-1) === place).toBe(rightEnd);
+    expect<string | undefined>(own["justify-self"]).toBe(rightEnd ? "end" : undefined);
+  });
+
+  test("the places stand in the sheet's order on both arrangements", () => {
+    const { wide, narrow } = headerAreas();
+    const order = (lines: string[][]) => [...new Set(lines.flat())];
+    expect(order(wide)).toEqual(["issue", "urgency", "kind", "who", "time", "status", "actions"]);
+    expect([...CARD_HEADER_PLACES]).toEqual([
+      "issue",
+      "urgency",
+      "kind",
+      "who",
+      "time",
+      "status",
+      "actions",
+    ]);
+    expect(order(narrow)).toEqual(["issue", "kind", "urgency", "who", "time", "status", "actions"]);
+  });
+});

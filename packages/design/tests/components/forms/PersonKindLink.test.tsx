@@ -15,7 +15,7 @@ import { FOCUS_RING_CLASS } from "@legion/design/components/recipes";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
-import { Link as RouterLink, MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Link as RouterLink } from "react-router-dom";
 
 test("the forms barrel reuses the foundation Field controls and Button", () => {
   expect(FormButton).toBe(Button);
@@ -24,18 +24,21 @@ test("the forms barrel reuses the foundation Field controls and Button", () => {
   expect(FormFieldControl).toBe(FieldControl);
 });
 
-test.each(["person", "role"] as const)("a %s has a round, avatar-sized uppercase initial", (kind) => {
-  const view = render(<Person value={{ kind, name: "alice" }} />);
-  try {
-    expect(screen.getByText("alice")).toBeVisible();
-    const avatar = screen.getByText("A");
-    expect(avatar).toHaveClass("rounded-full", "size-[var(--size-avatar)]");
-    expect(avatar).not.toHaveClass("rounded-control");
-    expect(avatar).toHaveAttribute("aria-hidden", "true");
-  } finally {
-    view.unmount();
+test.each(["person", "role"] as const)(
+  "a %s has a round, avatar-sized uppercase initial",
+  (kind) => {
+    const view = render(<Person value={{ kind, name: "alice" }} />);
+    try {
+      expect(screen.getByText("alice")).toBeVisible();
+      const avatar = screen.getByText("A");
+      expect(avatar).toHaveClass("rounded-full", "size-[var(--size-avatar)]");
+      expect(avatar).not.toHaveClass("rounded-control");
+      expect(avatar).toHaveAttribute("aria-hidden", "true");
+    } finally {
+      view.unmount();
+    }
   }
-});
+);
 
 test("a person's photo stays inside the round avatar without repeating their name", () => {
   const view = render(
@@ -72,20 +75,25 @@ test.each([
   { kind: "person" },
   { kind: "person", name: "   " },
   { kind: "agent", name: "" },
-] satisfies PersonValue[])("missing attribution $kind/$name remains explicit and neutral", (value) => {
-  const view = render(<Person value={value} />);
-  try {
-    expect(screen.getByText("Author unknown")).toBeVisible();
-    expect(screen.getByText("?")).toHaveClass("rounded-full", "text-text-muted");
-    expect(screen.queryByText("Unattributed")).not.toBeInTheDocument();
-  } finally {
-    view.unmount();
+] satisfies PersonValue[])(
+  "missing attribution $kind/$name remains explicit and neutral",
+  (value) => {
+    const view = render(<Person value={value} />);
+    try {
+      expect(screen.getByText("Author unknown")).toBeVisible();
+      expect(screen.getByText("?")).toHaveClass("rounded-full", "text-text-muted");
+      expect(screen.queryByText("Unattributed")).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
   }
-});
+);
 
 test("the optional live status follows the name as a compact named mark", () => {
   const view = render(
-    <Person value={{ kind: "agent", name: "builder", status: { domain: "agent", state: "running" } }} />
+    <Person
+      value={{ kind: "agent", name: "builder", status: { domain: "agent", state: "running" } }}
+    />
   );
   try {
     const mark = screen.getByRole("img", { name: "Running" });
@@ -98,14 +106,30 @@ test("the optional live status follows the name as a compact named mark", () => 
 });
 
 const kindNames = [
-  "issue", "document", "image", "file", "question", "approval", "ask", "comment",
-  "message", "decision", "statement", "check", "step", "thread", "component", "future-kind",
+  "issue",
+  "document",
+  "image",
+  "file",
+  "question",
+  "approval",
+  "ask",
+  "comment",
+  "message",
+  "decision",
+  "statement",
+  "check",
+  "step",
+  "thread",
+  "component",
+  "future-kind",
 ] as const;
 
 test("each kind and its fallback has a distinct neutral shape and a small semibold word", () => {
   const view = render(
     <div>
-      {kindNames.map((kind) => <Kind key={kind} value={{ kind, word: kind }} />)}
+      {kindNames.map((kind) => (
+        <Kind key={kind} value={{ kind, word: kind }} />
+      ))}
     </div>
   );
   try {
@@ -118,8 +142,12 @@ test("each kind and its fallback has a distinct neutral shape and a small semibo
       expect(mark).toHaveClass("size-4", "text-text-muted");
       expect(mark).toHaveAttribute("aria-hidden", "true");
       expect(mark).toHaveAttribute("viewBox", "0 0 16 16");
-      expect([...mark.classList].filter((name) => name.startsWith("text-"))).toEqual(["text-text-muted"]);
-      expect([...word.classList].filter((name) => name.startsWith("text-"))).toEqual(["text-text-muted"]);
+      expect([...mark.classList].filter((name) => name.startsWith("text-"))).toEqual([
+        "text-text-muted",
+      ]);
+      expect([...word.classList].filter((name) => name.startsWith("text-"))).toEqual([
+        "text-text-muted",
+      ]);
       expect(shapes.has(mark.innerHTML)).toBe(false);
       shapes.add(mark.innerHTML);
     }
@@ -129,22 +157,29 @@ test("each kind and its fallback has a distinct neutral shape and a small semibo
   }
 });
 
-test.each([false, true])("prose=%s selects the link underline treatment and keeps the focus ring", (prose) => {
-  const view = render(<Link href="/issues/TEST-1" prose={prose}>An issue</Link>);
-  try {
-    const link = screen.getByRole("link", { name: "An issue" });
-    expect(link).toHaveClass("text-accent", ...FOCUS_RING_CLASS.split(" "));
-    if (prose) {
-      expect(link).toHaveClass("underline");
-      expect(link).not.toHaveClass("no-underline");
-    } else {
-      expect(link).toHaveClass("no-underline", "hover:underline", "focus-visible:underline");
-      expect(link).not.toHaveClass("underline");
+test.each([false, true])(
+  "prose=%s selects the link underline treatment and keeps the focus ring",
+  (prose) => {
+    const view = render(
+      <Link href="/issues/TEST-1" prose={prose}>
+        An issue
+      </Link>
+    );
+    try {
+      const link = screen.getByRole("link", { name: "An issue" });
+      expect(link).toHaveClass("text-accent", ...FOCUS_RING_CLASS.split(" "));
+      if (prose) {
+        expect(link).toHaveClass("underline");
+        expect(link).not.toHaveClass("no-underline");
+      } else {
+        expect(link).toHaveClass("no-underline", "hover:underline", "focus-visible:underline");
+        expect(link).not.toHaveClass("underline");
+      }
+    } finally {
+      view.unmount();
     }
-  } finally {
-    view.unmount();
   }
-});
+);
 
 test("native anchor attributes, reader presses and refs pass through Link", async () => {
   const pressed = mock();
@@ -166,7 +201,7 @@ test("native anchor attributes, reader presses and refs pass through Link", asyn
   );
   try {
     const link = screen.getByRole("link", { name: "Open destination" });
-    expect(ref.current).toBe(link);
+    expect<HTMLElement | null>(ref.current).toBe(link);
     expect(link).toHaveAttribute("href", "#destination");
     expect(link).toHaveAttribute("rel", "bookmark");
     await user.click(link);
@@ -197,36 +232,39 @@ test("a host can render Link with its own router while retaining the link treatm
   }
 });
 
-test.each([false, true])("IssueLink has one anchor containing the key and title, status=%s", (status) => {
-  const view = render(
-    <IssueLink
-      href="/issues/TEST-3"
-      issueKey="TEST-3"
-      title="One whole issue link"
-      status={status ? { domain: "issue", state: "in_progress" } : undefined}
-    />
-  );
-  try {
-    expect(view.container.querySelectorAll("a")).toHaveLength(1);
-    const link = screen.getByRole("link");
-    expect(link).toHaveTextContent("TEST-3");
-    expect(link).toHaveTextContent("One whole issue link");
-    expect(link).toHaveAccessibleName(
-      `${status ? "In progress " : ""}TEST-3 One whole issue link`
+test.each([false, true])(
+  "IssueLink has one anchor containing the key and title, status=%s",
+  (status) => {
+    const view = render(
+      <IssueLink
+        href="/issues/TEST-3"
+        issueKey="TEST-3"
+        title="One whole issue link"
+        status={status ? { domain: "issue", state: "in_progress" } : undefined}
+      />
     );
-    expect(link).toContainElement(screen.getByText("TEST-3"));
-    expect(link).toContainElement(screen.getByText("One whole issue link"));
-    expect(screen.getByText("TEST-3")).toHaveClass("tabular-nums", "font-medium");
-    if (status) {
-      expect(link).toContainElement(screen.getByRole("img", { name: "In progress" }));
-      expect(screen.queryByText("In progress")).not.toBeInTheDocument();
-    } else {
-      expect(screen.queryByRole("img")).not.toBeInTheDocument();
+    try {
+      expect(view.container.querySelectorAll("a")).toHaveLength(1);
+      const link = screen.getByRole("link");
+      expect(link).toHaveTextContent("TEST-3");
+      expect(link).toHaveTextContent("One whole issue link");
+      expect(link).toHaveAccessibleName(
+        `${status ? "In progress " : ""}TEST-3 One whole issue link`
+      );
+      expect(link).toContainElement(screen.getByText("TEST-3"));
+      expect(link).toContainElement(screen.getByText("One whole issue link"));
+      expect(screen.getByText("TEST-3")).toHaveClass("tabular-nums", "font-medium");
+      if (status) {
+        expect(link).toContainElement(screen.getByRole("img", { name: "In progress" }));
+        expect(screen.queryByText("In progress")).not.toBeInTheDocument();
+      } else {
+        expect(screen.queryByRole("img")).not.toBeInTheDocument();
+      }
+    } finally {
+      view.unmount();
     }
-  } finally {
-    view.unmount();
   }
-});
+);
 
 test("PullRequestLink has one anchor containing repository, number and title", () => {
   const view = render(

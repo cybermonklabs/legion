@@ -1,0 +1,326 @@
+import { Button, type ButtonVariant } from "./Button";
+import { Kind } from "./forms/Kind";
+import { IssueLink, Link } from "./forms/Link";
+import { Person } from "./forms/Person";
+import { Priority, Urgency } from "./forms/Priority";
+import { Status } from "./forms/Status";
+import { Time } from "./forms/Time";
+import type { KindValue, PersonValue, PriorityValue, StatusValue, TimeValue } from "./forms/types";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./Menu";
+import { Popover, PopoverPopup, PopoverTrigger } from "./Popover";
+
+/** The sheet's seven places, in its order. */
+export const CARD_HEADER_PLACES = [
+  "issue",
+  "urgency",
+  "kind",
+  "who",
+  "time",
+  "status",
+  "actions",
+] as const;
+
+export type CardHeaderPlace = (typeof CARD_HEADER_PLACES)[number];
+
+/** The issue as one link (status, key and title), or an item's own kind and words. */
+export type CardHeaderIssue =
+  | {
+      readonly kind: "issue";
+      readonly status?: StatusValue;
+      readonly issueKey: string;
+      readonly title: string;
+      readonly href: string;
+    }
+  | {
+      readonly kind: "item";
+      readonly itemKind?: KindValue;
+      readonly title: string;
+      readonly href?: string;
+    };
+
+/** Who made the item, and "to" whom it is asked of. */
+export interface CardHeaderWho {
+  readonly author: PersonValue;
+  readonly to?: readonly PersonValue[];
+}
+
+export type CardHeaderStatusTone = "muted" | "attention" | "progress" | "success" | "danger";
+
+/** A button act: the foundation Button, with its pending, refused and held states. `glyph` is
+ *  the path data of a 16 px stroke glyph; an icon-only act keeps `label` as its name. */
+export interface CardHeaderButtonAction {
+  readonly kind: "button";
+  readonly id: string;
+  readonly label: string;
+  readonly variant?: ButtonVariant;
+  readonly iconOnly?: boolean;
+  readonly glyph?: string;
+  readonly pending?: boolean;
+  readonly refused?: string | boolean;
+  readonly held?: string | boolean;
+  readonly onPress: () => void;
+}
+
+export interface CardHeaderMenuItem {
+  readonly id: string;
+  readonly label: string;
+  readonly disabled?: boolean;
+  readonly onSelect: () => void;
+}
+
+/** The "⋯" menu: the foundation Menu, named by `label`. */
+export interface CardHeaderMenuAction {
+  readonly kind: "menu";
+  readonly id: string;
+  readonly label: string;
+  readonly items: readonly CardHeaderMenuItem[];
+  readonly held?: boolean;
+  readonly keepSelection?: boolean;
+}
+
+export type CardHeaderAction = CardHeaderButtonAction | CardHeaderMenuAction;
+
+/** The words of one status subplace. A long failure or refusal stays readable through its own
+ *  disclosure (`detail`), and a recovery is a foundation button (`action`). */
+export interface CardHeaderStatusMessage {
+  readonly word: string;
+  readonly tone?: CardHeaderStatusTone;
+  readonly detail?: string;
+  readonly action?: CardHeaderButtonAction;
+}
+
+/** The status place's three subplaces: the record state, the wording or rewrite state, and the
+ *  write state. Independent facts stand side by side. */
+export interface CardHeaderStatus {
+  readonly record?: StatusValue | CardHeaderStatusMessage;
+  readonly wording?: CardHeaderStatusMessage;
+  readonly write?: CardHeaderStatusMessage;
+}
+
+export interface CardHeaderProps {
+  readonly issue?: CardHeaderIssue;
+  readonly urgency?: PriorityValue;
+  readonly kind?: KindValue;
+  readonly who?: CardHeaderWho;
+  readonly time?: TimeValue;
+  readonly status?: CardHeaderStatus;
+  readonly actions?: readonly CardHeaderAction[];
+  readonly className?: string;
+  readonly "data-testid"?: string;
+}
+
+const SUBPLACE_CLASS = "design-card-header-subplace inline-flex min-w-0 items-center gap-1";
+
+const TONE_CLASS: Readonly<Record<CardHeaderStatusTone, string>> = {
+  muted: "text-text-muted",
+  attention: "text-attention",
+  progress: "text-progress",
+  success: "text-success",
+  danger: "text-danger",
+};
+
+function Glyph({ path }: { path: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      className="size-4 shrink-0"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d={path} />
+    </svg>
+  );
+}
+
+const MORE_GLYPH = "M3.5 8h.1M8 8h.1M12.5 8h.1";
+const DETAIL_GLYPH = "M8 14a6 6 0 1 0 0-12 6 6 0 0 0 0 12ZM8 7.5V11M8 5v.1";
+
+function ButtonAct({ action }: { action: CardHeaderButtonAction }) {
+  const shared = {
+    variant: action.variant ?? "ghost",
+    pending: action.pending,
+    refused: action.refused,
+    held: action.held,
+    onPress: action.onPress,
+  };
+  if (action.iconOnly && action.glyph !== undefined)
+    return (
+      <Button {...shared} iconOnly aria-label={action.label}>
+        <Glyph path={action.glyph} />
+      </Button>
+    );
+  return (
+    <Button {...shared}>
+      {action.glyph !== undefined && <Glyph path={action.glyph} />}
+      {action.label}
+    </Button>
+  );
+}
+
+function MenuAct({ action }: { action: CardHeaderMenuAction }) {
+  return (
+    <Menu held={action.held}>
+      <MenuTrigger keepSelection={action.keepSelection} aria-label={action.label}>
+        <Glyph path={MORE_GLYPH} />
+      </MenuTrigger>
+      <MenuPopup aria-label={action.label}>
+        {action.items.map((item) => (
+          <MenuItem key={item.id} disabled={item.disabled} onClick={item.onSelect}>
+            {item.label}
+          </MenuItem>
+        ))}
+      </MenuPopup>
+    </Menu>
+  );
+}
+
+/** The foundation's acts, in the order given: each a Button or the Menu, nothing else. */
+export function HeaderActions({ actions }: { readonly actions: readonly CardHeaderAction[] }) {
+  return (
+    <>
+      {actions.map((action) =>
+        action.kind === "menu" ? (
+          <MenuAct key={action.id} action={action} />
+        ) : (
+          <ButtonAct key={action.id} action={action} />
+        )
+      )}
+    </>
+  );
+}
+
+/** One status subplace's words, its disclosure and its recovery, in its tone. */
+export function HeaderStatusMessage({ message }: { readonly message: CardHeaderStatusMessage }) {
+  return (
+    <>
+      <span className={`type-meta ${TONE_CLASS[message.tone ?? "muted"]}`}>{message.word}</span>
+      {message.detail !== undefined && (
+        <Popover>
+          <PopoverTrigger aria-label={`Details: ${message.word}`}>
+            <Glyph path={DETAIL_GLYPH} />
+          </PopoverTrigger>
+          <PopoverPopup aria-label={message.word} className="max-w-80">
+            <p className="type-meta">{message.detail}</p>
+          </PopoverPopup>
+        </Popover>
+      )}
+      {message.action !== undefined && <ButtonAct action={message.action} />}
+    </>
+  );
+}
+
+function IssuePlace({ issue }: { issue: CardHeaderIssue }) {
+  if (issue.kind === "issue")
+    return (
+      <IssueLink
+        href={issue.href}
+        issueKey={issue.issueKey}
+        title={issue.title}
+        status={issue.status}
+      />
+    );
+  return (
+    <span className="inline-flex min-w-0 items-center gap-2">
+      {issue.itemKind !== undefined && <Kind value={issue.itemKind} />}
+      {issue.href !== undefined ? (
+        <Link href={issue.href}>{issue.title}</Link>
+      ) : (
+        <span className="font-medium text-text">{issue.title}</span>
+      )}
+    </span>
+  );
+}
+
+function WhoPlace({ who }: { who: CardHeaderWho }) {
+  return (
+    <>
+      <Person value={who.author} />
+      {who.to !== undefined && who.to.length > 0 && (
+        <span className="flex flex-wrap items-center gap-1 ps-[var(--size-indent)]">
+          <span className="type-meta text-text-muted">to</span>
+          {who.to.map((person, index) => (
+            <Person key={`${person.kind}-${person.name ?? "unknown"}-${index}`} value={person} />
+          ))}
+        </span>
+      )}
+    </>
+  );
+}
+
+function RecordSubplace({ record }: { record: StatusValue | CardHeaderStatusMessage }) {
+  return "domain" in record ? <Status value={record} /> : <HeaderStatusMessage message={record} />;
+}
+
+/**
+ * A card's or an item's header, from the sheet's seven places and no other part. Groups, in
+ * order: `issue`, `urgency` and `kind` (the first line's right end) on the first line; `who`,
+ * `time`, `status` and `actions` (the second line's right end) on the second. Below a 32 rem
+ * frame the groups take four lines: `issue` and `kind`, `urgency`, `who` and `time`, then
+ * `status` and `actions`. Every place keeps its cell when empty, and the status place keeps 40 by
+ * 180 px with its three subplaces, so a change of state replaces words in place and moves no
+ * other place.
+ */
+export function CardHeader({
+  issue,
+  urgency,
+  kind,
+  who,
+  time,
+  status,
+  actions,
+  className,
+  "data-testid": testId,
+}: CardHeaderProps) {
+  return (
+    <header
+      className={["design-card-header-frame", className].filter(Boolean).join(" ")}
+      data-testid={testId}
+    >
+      <div className="design-card-header type-body">
+        <div className="design-card-header-issue" data-place="issue">
+          {issue !== undefined && <IssuePlace issue={issue} />}
+        </div>
+        <div
+          className="design-card-header-urgency flex flex-wrap items-center gap-2"
+          data-place="urgency"
+        >
+          {urgency !== undefined && <Priority value={urgency} />}
+          {urgency?.urgency !== undefined && <Urgency value={urgency.urgency} />}
+        </div>
+        <div className="design-card-header-kind" data-place="kind">
+          {kind !== undefined && <Kind value={kind} />}
+        </div>
+        <div className="design-card-header-who flex flex-col gap-1" data-place="who">
+          {who !== undefined && <WhoPlace who={who} />}
+        </div>
+        <div className="design-card-header-time" data-place="time">
+          {time !== undefined && <Time value={time} />}
+        </div>
+        <div
+          className="design-card-header-status min-h-[var(--size-status-place-height)] min-w-[var(--size-status-place-min-width)]"
+          data-place="status"
+        >
+          <span className={SUBPLACE_CLASS} data-status-subplace="record">
+            {status?.record !== undefined && <RecordSubplace record={status.record} />}
+          </span>
+          <span className={SUBPLACE_CLASS} data-status-subplace="wording">
+            {status?.wording !== undefined && <HeaderStatusMessage message={status.wording} />}
+          </span>
+          <span className={SUBPLACE_CLASS} data-status-subplace="write">
+            {status?.write !== undefined && <HeaderStatusMessage message={status.write} />}
+          </span>
+        </div>
+        <div
+          className="design-card-header-actions flex flex-wrap items-center gap-2"
+          data-place="actions"
+        >
+          {actions !== undefined && <HeaderActions actions={actions} />}
+        </div>
+      </div>
+    </header>
+  );
+}

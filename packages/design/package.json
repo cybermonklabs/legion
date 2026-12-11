@@ -5,6 +5,21 @@
   "type": "module",
   "private": true,
   "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "bun": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./components/CardHeader": {
+      "types": "./src/components/CardHeader.tsx",
+      "bun": "./src/components/CardHeader.tsx",
+      "default": "./src/components/CardHeader.tsx"
+    },
+    "./components/Row": {
+      "types": "./src/components/Row.tsx",
+      "bun": "./src/components/Row.tsx",
+      "default": "./src/components/Row.tsx"
+    },
     "./components/forms": {
       "types": "./src/components/forms/index.ts",
       "bun": "./src/components/forms/index.ts",
@@ -235,6 +250,7 @@
     "./css/tokens.css": "./css/tokens.css",
     "./css/base.css": "./css/base.css",
     "./css/controls.css": "./css/controls.css",
+    "./css/compositions.css": "./css/compositions.css",
     "./css/theme.css": "./css/theme.css",
     "./components/Pager": {
       "types": "./src/components/Pager.tsx",
