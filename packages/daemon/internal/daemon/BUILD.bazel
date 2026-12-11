@@ -867,6 +867,7 @@ go_test(
         "sub_architect_catch_up_test.go",
         "sub_architect_live_test.go",
         "supervision_test.go",
+        "supervisor_create_lock_linux_test.go",
         "supervisor_eviction_test.go",
         "supervisor_memory_daemon_test.go",
         "supervisor_memory_test.go",
