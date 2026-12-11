@@ -443,6 +443,24 @@
 // first, the hook returns 503 SLOW_WRITE_CUT_OFF and the handler does not run.
 // An invalid body returns 400.
 //
+// POST /api/v1/writes/_test/conflicts arms a write conflict on the current process.
+//
+// The body {method, path, sqlstate, attempts, transaction, place, statement} selects an exact
+// request path, SQLSTATE 40001 or 40P01, and one attempt from 1 through 3 or "every".
+// The transaction defaults to 1. Before-statement faults also name their SQL fragment.
+// It returns 201 with {"id": "<case id>"}.
+//
+// DELETE /api/v1/writes/_test/conflicts/{id} clears that process's case and returns 204.
+//
+// GET /api/v1/writes/_test/attempts?method=&path= reads that process's finished handler attempts.
+//
+// It returns {"attempts": [...]} with each attempt's refusals, launches and room recovery times.
+//
+// POST /api/v1/artifacts/_test/recovery-holds delays a failed room eviction on this process.
+//
+// The body {artifact_id, delay_ms} sets the delay, up to the keyed handler's limit.
+// Zero clears an unused hold. A successful change returns 204.
+//
 // POST /api/v1/settings/new-issue/_test overrides the new issue settings on this process.
 //
 // The body {label, session} replaces the environment settings returned by GET

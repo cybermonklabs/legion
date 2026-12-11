@@ -195,7 +195,7 @@ func readBinaryWriteAttempts(t *testing.T, process *dispatchProcess, method, pat
 	var answer struct {
 		Attempts []binaryWriteAttempt `json:"attempts"`
 	}
-	body := process.call(t, http.MethodGet, "/_test/write-attempts?"+query.Encode(), "", http.StatusOK)
+	body := process.call(t, http.MethodGet, "/api/v1/writes/_test/attempts?"+query.Encode(), "", http.StatusOK)
 	if err := json.Unmarshal(body, &answer); err != nil {
 		t.Fatalf("decode attempts for %s %s: %v: %s", method, path, err, body)
 	}

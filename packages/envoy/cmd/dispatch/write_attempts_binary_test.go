@@ -499,7 +499,7 @@ func armBinaryConflict(t *testing.T, process *dispatchProcess, method, path, sta
 	body := encodedBody(t, map[string]any{
 		"method": method, "path": path, "sqlstate": state, "attempts": attempts, "transaction": tx, "place": place,
 	})
-	answer := process.call(t, http.MethodPost, "/_test/write-conflicts", body, http.StatusCreated)
+	answer := process.call(t, http.MethodPost, "/api/v1/writes/_test/conflicts", body, http.StatusCreated)
 	var armed struct {
 		ID string `json:"id"`
 	}
@@ -512,7 +512,7 @@ func armBinaryConflict(t *testing.T, process *dispatchProcess, method, path, sta
 
 func clearBinaryConflict(t *testing.T, process *dispatchProcess, id string) {
 	t.Helper()
-	process.call(t, http.MethodDelete, "/_test/write-conflicts/"+id, "", http.StatusNoContent)
+	process.call(t, http.MethodDelete, "/api/v1/writes/_test/conflicts/"+id, "", http.StatusNoContent)
 }
 
 func requireRetriedBinaryWrite(t *testing.T, process *dispatchProcess, method, path, state, place, fault string, status int) []binaryWriteAttempt {

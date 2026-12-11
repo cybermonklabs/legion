@@ -15,15 +15,13 @@ import (
 )
 
 // browserWrites is every route the server mounts beside the API's table that serves a write,
-// and why it takes no Idempotency-Key: browser routes and private test hooks.
+// and why it takes no Idempotency-Key.
 var browserWrites = map[string]string{
-	"POST /auth/logout":               "the sign-out resolves its caller and refuses one it cannot, and a second run revokes nothing more",
-	"POST /api/csp-reports":           "a browser's CSP violation report writes nothing as anyone, only a log line and a count",
-	"POST /api/v2/rum/forward":        "the browser posts RUM batches to a fixed intake; it changes no Dispatch state",
-	"POST /_test/write-conflicts":     "this private test hook edits only its process's fault cases",
-	"POST /_test/room-recovery-holds": "this private test hook delays only its process's room recovery",
-	githubapi.Prefix:                  "the GitHub proxy answers every method but GET 405 and writes nothing",
-	"/":                               "the dashboard's files are read and never written",
+	"POST /auth/logout":        "the sign-out resolves its caller and refuses one it cannot, and a second run revokes nothing more",
+	"POST /api/csp-reports":    "a browser's CSP violation report writes nothing as anyone, only a log line and a count",
+	"POST /api/v2/rum/forward": "the browser posts RUM batches to a fixed intake; it changes no Dispatch state",
+	githubapi.Prefix:           "the GitHub proxy answers every method but GET 405 and writes nothing",
+	"/":                        "the dashboard's files are read and never written",
 }
 
 // mounted records the routes that the server mounts.

@@ -30,7 +30,7 @@ import (
 
 func armTestConflict(t *testing.T, handler http.Handler, method, path, sqlstate string, attempts any, place store.ConflictPlace, transaction int, statement string) string {
 	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodPost, "/_test/write-conflicts", map[string]any{
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/writes/_test/conflicts", map[string]any{
 		"method": method, "path": path, "sqlstate": sqlstate, "attempts": attempts,
 		"place": place, "transaction": transaction, "statement": statement,
 	}, "alice")
@@ -49,7 +49,7 @@ func armTestConflict(t *testing.T, handler http.Handler, method, path, sqlstate 
 func readTestAttempts(t *testing.T, handler http.Handler, method, path string) []writeAttemptTrace {
 	t.Helper()
 	query := url.Values{"method": {method}, "path": {path}}
-	response := dispatchRequest(t, handler, http.MethodGet, "/_test/write-attempts?"+query.Encode(), nil, "alice")
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/writes/_test/attempts?"+query.Encode(), nil, "alice")
 	if response.Code != 200 {
 		t.Fatalf("read attempts: %d %s", response.Code, response.Body.String())
 	}
@@ -470,7 +470,7 @@ func TestTheConflictHookFailsTheTransactionItNames(t *testing.T) {
 	if !slices.Equal(rows, []string{"first"}) {
 		t.Fatalf("committed rows = %v, want first alone", rows)
 	}
-	if clear := dispatchRequest(t, handler, http.MethodDelete, "/_test/write-conflicts/"+id, nil, "alice"); clear.Code != 204 {
+	if clear := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/writes/_test/conflicts/"+id, nil, "alice"); clear.Code != 204 {
 		t.Fatalf("clear conflict: %d %s", clear.Code, clear.Body.String())
 	}
 	if reply := dispatchRequest(t, handler, http.MethodPost, path, nil, "alice"); reply.Code != 204 {
@@ -491,7 +491,7 @@ func TestAFailedAttemptsLedgerAndSlotAreReleasedBeforeTheNextJoins(t *testing.T)
 	connectBrowserPeer(t, deps.Docs.(*docs.Service), document)
 	path := "/api/v1/artifacts/" + document + "/edits"
 	id := armTestConflict(t, handler, http.MethodPost, path, "40001", 1, store.CommitConflict, 1, "")
-	hold := dispatchRequest(t, handler, http.MethodPost, "/_test/room-recovery-holds", map[string]any{"artifact_id": document, "delay_ms": 50}, "alice")
+	hold := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/_test/recovery-holds", map[string]any{"artifact_id": document, "delay_ms": 50}, "alice")
 	if hold.Code != 204 {
 		t.Fatalf("hold room recovery: %d %s", hold.Code, hold.Body.String())
 	}

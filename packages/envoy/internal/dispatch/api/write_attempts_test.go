@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -161,40 +162,61 @@ func TestTheWriteAttemptMetricsCountByRoute(t *testing.T) {
 	check(3, 1)
 }
 
-func TestTheConflictHookIsInNoPublicContract(t *testing.T) {
+func TestTheConflictHooksAreTestHooks(t *testing.T) {
 	t.Parallel()
-	paths := []string{"/_test/write-conflicts", "/_test/write-attempts", "/_test/room-recovery-holds"}
-	for _, version := range []apiVersion{apiV1, apiV2} {
-		rendered, _ := readOpenAPI(t, version)
-		for _, path := range paths {
-			if strings.Contains(string(rendered), path) {
-				t.Errorf("OpenAPI version %v lists %s", version, path)
-			}
-		}
+	hooks := []string{
+		"POST /api/v1/writes/_test/conflicts",
+		"DELETE /api/v1/writes/_test/conflicts/{id}",
+		"GET /api/v1/writes/_test/attempts",
+		"POST /api/v1/artifacts/_test/recovery-holds",
 	}
 	for _, enabled := range []bool{false, true} {
 		mux := http.NewServeMux()
 		lifetime, cancel := context.WithCancel(t.Context())
 		s := register(mux, lifetime, Deps{TestHooksEnabled: enabled, Identity: identity.HeaderIdentity{People: unrecordedPeople{}}})
 		testcleanup.Add(t, func() { cancel(); s.waitBackground() })
-		for _, index := range []string{"/api/v1", "/api/v2"} {
+		for _, version := range []apiVersion{apiV1, apiV2} {
+			index := versionPrefix(version)
 			response := httptest.NewRecorder()
 			mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, index, nil))
-			if response.Code != 200 {
+			if response.Code != http.StatusOK {
 				t.Fatalf("index %s: %d %s", index, response.Code, response.Body.String())
 			}
-			for _, path := range paths {
-				if strings.Contains(response.Body.String(), path) {
-					t.Errorf("index %s lists %s with hooks enabled=%t", index, path, enabled)
-				}
+			var body struct {
+				Routes []routeIndexEntry `json:"routes"`
+				Items  []routeIndexEntry `json:"items"`
 			}
-		}
-		for _, route := range []string{"POST /_test/write-conflicts", "DELETE /_test/write-conflicts/example", "GET /_test/write-attempts", "POST /_test/room-recovery-holds"} {
-			method, path, _ := strings.Cut(route, " ")
-			response := httptest.NewRecorder()
-			mux.ServeHTTP(response, httptest.NewRequest(method, path, nil))
-			if (!enabled && response.Code != 404) || (enabled && response.Code != 401) {
-				t.Errorf("%s with hooks enabled=%t: %d %s", route, enabled, response.Code, response.Body.String())
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			entries := body.Routes
+			if version == apiV2 {
+				entries = body.Items
+			}
+			listed := make(map[string]bool, len(entries))
+			for _, entry := range entries {
+				listed[entry.Method+" "+entry.Path] = true
+			}
+			for _, name := range hooks {
+				method, path, _ := strings.Cut(name, " ")
+				if version == apiV2 {
+					path = testHookV2Pattern(path)
+				}
+				if listed[method+" "+path] != enabled {
+					t.Errorf("index %s lists %s %s=%t with hooks enabled=%t",
+						index, method, path, listed[method+" "+path], enabled)
+				}
+				requestPath := strings.ReplaceAll(path, "{id}", "example")
+				refused := httptest.NewRecorder()
+				mux.ServeHTTP(refused, httptest.NewRequest(method, requestPath, nil))
+				want := http.StatusNotFound
+				if enabled {
+					want = http.StatusUnauthorized
+				}
+				if refused.Code != want {
+					t.Errorf("%s %s with hooks enabled=%t: %d %s, want %d",
+						method, requestPath, enabled, refused.Code, refused.Body.String(), want)
+				}
 			}
 		}
 	}

@@ -40,7 +40,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	const prepared = "meaning_value_aware_cache"
-	if _, err := tx.Conn().Prepare(ctx, prepared, searchQueryMeaningScoped); err != nil {
+	if _, err := store.InnerConnForTest(tx).Prepare(ctx, prepared, searchQueryMeaningScoped); err != nil {
 		t.Fatal(err)
 	}
 	vector := embed.Literal(queryVector())

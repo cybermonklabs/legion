@@ -1068,7 +1068,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
 	if deps.TestHooksEnabled {
-		s.mountWriteConflictHooks(mux)
+		s.conflictHook = &writeConflictHook{attempts: make(map[string][]writeAttemptTrace)}
 	}
 	return s
 }

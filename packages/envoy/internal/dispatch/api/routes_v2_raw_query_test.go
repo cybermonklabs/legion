@@ -36,7 +36,6 @@ var rawQueryReaders = map[string]string{
 		"which keeps its /api/v1 rules",
 	"api.server.serveLiveSocket": "GET /ws/live, no /api/v2 route: a browser sets no header on a websocket, so a page names " +
 		"its build in the one query parameter web_build (contracts.LiveSocketWebBuildParam), which retiredBuild reads",
-	"api.server.readWriteAttempts": "GET /_test/write-attempts is a private test hook mounted outside the route table, not a /api/v2 handler",
 }
 
 // v1OnlyWriters are the response writers of package api that only a /api/v1 route's chain wraps an

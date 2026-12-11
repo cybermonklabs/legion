@@ -218,7 +218,7 @@ On `/api/v2`, the token may call the caller-introspection routes (below) and the
 A successor that takes several operations by the body's `state` takes the token for the states the list's entries name: `PUT /api/v2/credential-requests/{id}/state` for `approved` and `denied` and not `dismissed`, `PUT /api/v2/asks/{id}/state` for `answered` and not `resolved`, `retracted` or `declined`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` for `kept`.
 Any other state such a route declares is `403 APPROVE_ONLY_TOKEN` once the decoder has read the body within the route's bound: after the route's scope, login, project and session checks, and before the authority gate's rules, the keyed layer and the handler (`gateApproveOnlyStates`).
 A state the route does not declare is the decoder's `400 STATE_INVALID`.
-The `/api/v2` document lists the `403` on the operations the token may not call whole but not on those of the delivery and Legion rows of the INFRA-979 tree or of the test hooks: their reads list no refusal codes, and their writes list only `WRITE_CONFLICT: 503`, with `PROJECT_SCOPE` beside it on a project-scoped `/api/v2` test-hook write.
+The `/api/v2` document lists the `403` on the operations the token may not call whole but those of the delivery and Legion rows of the INFRA-979 tree and of the test hooks, which list no refusal codes.
 The list is compiled against the route table once, as the table is built (`applyApprovePolicy`), and the table's rows carry what it admits.
 A table the list does not map onto is refused when it is built, so Dispatch does not start: an entry that names a route the table does not mount or names a route twice, a successor that is missing, deleted or not mounted, a state the successor does not declare or a state for a successor that takes none, a state for a successor the decoder does not read, where no state check holds the token, and no state for a successor that takes several operations by state.
 Every other route of the table, and `GET /ws/live`, answers it `403 APPROVE_ONLY_TOKEN` (`contracts.DispatchApproveOnlyToken`, generated from `packages/contracts`) with no `WWW-Authenticate` challenge (`refuseLimitedToken`), before the route's scopes and everything else it does.
@@ -6656,15 +6656,6 @@ A request that names a model the list does not hold is refused `400 TEST_MODEL_R
 
 ## Keyed writes
 
-A write handler that answers a serialization failure or a deadlock runs again only if it made nothing durable, launched no detached work, and has not sent any of its answer.
-An attempt holds up to 1 MiB of its answer before it starts sending it.
-This limit is separate from how much of the final answer the idempotency key stores.
-The server waits for any document rooms failed by the handler to recover before it runs the handler again.
-After three attempts, if that wait cannot finish within the request's time limit, or if the client has left, the server gives `503 WRITE_CONFLICT` with `Retry-After: 1` and `Cache-Control: no-store`.
-A request whose client left is logged as `499` and is still answered, so a client that half-closed its side and still reads gets the `503` rather than an empty `200`.
-A keyed request keeps one claim across these attempts and retains only a prior holder's recovery point or commit mark if it answers `WRITE_CONFLICT`.
-The server counts retries and `WRITE_CONFLICT` answers by method and route pattern in `envoy_dispatch_write_attempts_retried_total` and `envoy_dispatch_write_conflicts_total`.
-
 A keyed write takes an optional `Idempotency-Key` request header naming the intent behind the write, the same on every retry of it and new for every new one (the IETF `Idempotency-Key` draft; Google AIP-155).
 A route declared with `NoRequestKey` bypasses the keyed layer (`keyedMethod`, `internal/dispatch/api/request_keys.go`).
 The dashboard mints one per press and the `dispatch` CLI one per command's write, and both retry under it by one rule (`retriesUnderKey` in `@legion/contracts`):
@@ -6680,7 +6671,7 @@ A key is 1 to 128 letters, digits, `.`, `_`, `:` and `-`, bare or double-quoted,
 a person's canonical login (from the dashboard or through a personal token), a CI job's run for its results token (`ci-run:<repository>#<check run>`, since the person its result entry names sent nothing), a service token's subject, or the shared agent token.
 Dispatch keeps each key's answer for 24 hours (`request_keys`, migration `0137`; the maintenance sweep deletes older rows, Background loops above).
 
-A keyed write's attempt finishes on the server whatever its client does; only a new attempt after a conflict needs the client still there (above).
+A keyed write finishes on the server whatever its client does.
 Its handler runs with the client's cancellation taken off, bounded at ten minutes (past which its work rolls back and the key is released, as for a 5xx) and counted in the server's background wait, so a shutdown lets it finish within its 30 s stop grace;
 one still running past that dies with the process, and the lease handover below takes its key over once its lease lapses.
 While it runs it renews its key's 60 s lease every 20 s, until its ten minutes are up, so a client that gave up and asks again is answered `409 KEY_IN_FLIGHT` for as long as the first run lives, then that run's stored answer;
@@ -6871,9 +6862,7 @@ Each item below names a field of the line, then what it holds.
   A request that its client closed before the answer (a page that navigated away, a search the bar replaced) and that failed for that reason is logged as `499`, nginx's status for it, and no `ERROR` line calls it a server fault; it is still answered the error it met, which reaches the client only where the client half-closed and still reads.
   A client that gave up waiting closes the same way, so a `499` also covers a request the web page abandoned at its 30-second deadline, one a proxy timed out, and one whose commit the close interrupted with its outcome unknown: its `elapsed_ms` tells a slow request (about `30000` for the page) from a page that moved on.
   A cancel that Dispatch made itself (a handler's own deadline or context) is still a `500` with its `msg="dispatch: API handler failed"` line.
-  A keyed write (`Idempotency-Key`, Keyed writes above) runs each attempt to its end whatever its client does, so its line keeps the status the write answered, except in the case the next sentence names.
-  When an attempt ends in a conflict that PostgreSQL returned to it, with nothing durable made and none of its answer sent, and its client has left by then (before the conflict or during the wait after it), no new attempt starts: the write, keyed or not, is logged as `499` and still answered `503 WRITE_CONFLICT`.
-  An attempt that ends in such a conflict after it made something durable, or started sending its answer, keeps the handler's own answer and status whatever its client did.
+  A keyed write (`Idempotency-Key`, Keyed writes above) runs to its end whatever its client does, so its line keeps the status the write answered.
 
 - `elapsed_ms`
 
@@ -7766,17 +7755,6 @@ Each item below names a status and code, then its meaning.
   The message names the `ETag` the body holds now, and nothing is written; `GET /api/v2/comments/{id}/body` gives that body.
 
 ## Tests
-
-Private write-attempt hooks are mounted only with `DISPATCH_TEST_HOOKS=1` and accept a cookie, trusted header or bearer.
-They appear in neither API index nor OpenAPI document.
-`POST /_test/write-conflicts` takes `{method, path, sqlstate, attempts, transaction, place, statement}` and answers `201 {"id": "..."}`.
-`path` must match exactly, `sqlstate` is `40001` or `40P01`, and `attempts` is a number from 1 through 3 or `"every"`.
-The transaction number defaults to 1.
-For `before_statement`, give the SQL fragment `statement`.
-`DELETE /_test/write-conflicts/{id}` clears an armed case without removing its trace and answers `204`.
-`GET /_test/write-attempts?method=&path=` answers `{"attempts": [...]}` with each finished handler run on this process and its PostgreSQL refusals, launches and room recovery times.
-`POST /_test/room-recovery-holds` takes `{artifact_id, delay_ms}` and delays the next failed eviction of that room on this process; zero clears an unused hold.
-It answers `204` once the hold is set or cleared.
 
 ```sh
 cd packages/envoy

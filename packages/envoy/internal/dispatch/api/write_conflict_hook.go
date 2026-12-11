@@ -33,6 +33,19 @@ type writeConflictInput struct {
 	Statement   string              `json:"statement"`
 }
 
+type writeConflictArmed struct {
+	ID string `json:"id"`
+}
+
+type writeAttemptsAnswer struct {
+	Attempts []writeAttemptTrace `json:"attempts"`
+}
+
+type roomRecoveryHoldInput struct {
+	ArtifactID string `json:"artifact_id"`
+	DelayMS    int64  `json:"delay_ms"`
+}
+
 type writeConflictCase struct {
 	id      string
 	route   string
@@ -56,22 +69,10 @@ type writeAttemptTrace struct {
 	DurableReasons      []string             `json:"durable_reasons,omitempty"`
 }
 
-func (s *server) mountWriteConflictHooks(mux RouteMux) {
-	s.conflictHook = &writeConflictHook{attempts: make(map[string][]writeAttemptTrace)}
-	mount := func(pattern string, h http.HandlerFunc) {
-		mux.HandleFunc(pattern, s.decideBrokerToken(routeContext(func(w http.ResponseWriter, r *http.Request) {
-			if s.requireAuthenticated(w, r) {
-				h(w, r)
-			}
-		})))
-	}
-	mount("POST /_test/write-conflicts", s.armWriteConflict)
-	mount("DELETE /_test/write-conflicts/{id}", s.clearWriteConflict)
-	mount("GET /_test/write-attempts", s.readWriteAttempts)
-	mount("POST /_test/room-recovery-holds", s.holdRoomRecovery)
-}
-
 func (s *server) armWriteConflict(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	var input writeConflictInput
 	if err := decodeJSONTestHook(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -96,12 +97,13 @@ func (s *server) armWriteConflict(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	h.cases = append(h.cases, c)
 	h.mu.Unlock()
-	WriteJSON(w, http.StatusCreated, struct {
-		ID string `json:"id"`
-	}{ID: c.id})
+	WriteJSON(w, http.StatusCreated, writeConflictArmed{ID: c.id})
 }
 
 func (s *server) clearWriteConflict(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	id := r.PathValue("id")
 	h := s.conflictHook
 	h.mu.Lock()
@@ -111,6 +113,9 @@ func (s *server) clearWriteConflict(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readWriteAttempts(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	query := r.URL.Query()
 	method, path := query.Get("method"), query.Get("path")
 	if !writeMethod(method) || !strings.HasPrefix(path, "/") {
@@ -122,16 +127,14 @@ func (s *server) readWriteAttempts(w http.ResponseWriter, r *http.Request) {
 	attempts := append([]writeAttemptTrace{}, h.attempts[method+" "+path]...)
 	h.mu.Unlock()
 	slices.SortStableFunc(attempts, func(a, b writeAttemptTrace) int { return a.StartedAt.Compare(b.StartedAt) })
-	WriteJSON(w, http.StatusOK, struct {
-		Attempts []writeAttemptTrace `json:"attempts"`
-	}{Attempts: attempts})
+	WriteJSON(w, http.StatusOK, writeAttemptsAnswer{Attempts: attempts})
 }
 
 func (s *server) holdRoomRecovery(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		ArtifactID string `json:"artifact_id"`
-		DelayMS    int64  `json:"delay_ms"`
+	if !s.requireAuthenticated(w, r) {
+		return
 	}
+	var input roomRecoveryHoldInput
 	if err := decodeJSONTestHook(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
