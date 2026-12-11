@@ -125,8 +125,12 @@ export async function expectPlainRun(
   expect(run.readings).toEqual([at("abcZe"), at("abc"), at("")]);
 }
 
-/** One play of the row of `box` and `door`: the door and the query until the list shows their
- *  rows, End, then `Z`, which empties the list, and `e`, undone once. */
+/** One play of the row of `box` and `door`: the door, the query and `Z` until the list says it
+ *  is empty, Backspace until it shows the door's rows again, End, then `Z`, which empties the
+ *  list, and `e`, undone once. The first `Z` leaves the empty answer in the page's search cache,
+ *  so the list draws its note after the second `Z` once the keystroke's debounce has passed, with
+ *  no search round trip: a search the server answers slowly would otherwise put the note, and
+ *  `e` behind it, past a run's pause from `Z`. */
 export function throughEmptiedList(
   box: ListBox,
   door: "[[" | "@" | "#"
@@ -135,29 +139,30 @@ export function throughEmptiedList(
   return async (page) => {
     const field = await listBox(page, box);
     const list = refPicker(page);
+    const rows = () => expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS[door]);
+    const empty = list.filter({
+      has: page.getByTestId("ref-picker-empty"),
+      hasNot: page.getByRole("option"),
+    });
     const run = await typeThroughList(field, [
-      {
-        keys: typed,
-        until: () => expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS[door]),
-      },
+      { keys: `${typed}Z`, until: () => expect(empty).toBeVisible() },
+      { by: "press", keys: "Backspace", until: rows },
       { by: "press", keys: "End" },
       {
         keys: "Z",
         // The note in place of the last row, read in one look so the wait between `Z` and `e`
         // costs one round trip once the page shows it.
-        until: () =>
-          settled((within) =>
-            expect(
-              list.filter({
-                has: page.getByTestId("ref-picker-empty"),
-                hasNot: page.getByRole("option"),
-              })
-            ).toBeVisible(within)
-          ),
+        until: () => settled((within) => expect(empty).toBeVisible(within)),
       },
       { keys: "e" },
     ]);
-    expect(run.steps).toEqual([at(typed), at(typed), at(`${typed}Z`), at(`${typed}Ze`)]);
+    expect(run.steps).toEqual([
+      at(`${typed}Z`),
+      at(typed),
+      at(typed),
+      at(`${typed}Z`),
+      at(`${typed}Ze`),
+    ]);
     return run;
   };
 }

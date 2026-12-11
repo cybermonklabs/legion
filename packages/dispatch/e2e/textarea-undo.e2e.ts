@@ -568,13 +568,13 @@ for (const box of ["comment", "agent live composer"] as const) {
     // A key that filters the list's last row out takes the row off the page and draws the note in
     // its place. End ends the first typed run, and `Ze` is one across the note, in a play whose `Z`
     // and `e` came within a run's pause (`withinRunPause`). Native textarea editing and undo.
-    // SLOW(>=2s): opens the box's page, types until its list empties, and undoes once, in up to
-    // three plays.
+    // SLOW(>=2s): opens the box's page, types until its list empties, deletes back to its rows,
+    // types until it empties again, and undoes once, in up to three plays.
     test(`${box}: a typed run through a ${door} list that empties is one undo step @webkit @firefox`, async ({
       browser,
       page,
     }) => {
-      const run = await withinRunPause(browser, page, [[2, 3]], throughEmptiedList(box, door));
+      const run = await withinRunPause(browser, page, [[3, 4]], throughEmptiedList(box, door));
       expect(run.readings).toEqual([at(`${typed}Ze`), at(typed)]);
     });
   }
