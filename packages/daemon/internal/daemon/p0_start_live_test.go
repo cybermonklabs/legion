@@ -1,8 +1,8 @@
-// The booted-daemon proof of the P0 start and of the P0 bound set live: check c-bound-boot of
-// dispatch://INFRA-5636, and booted evidence for its C1, C2 and C4. A P0 issue starts at once while
-// the regular cap is full, the bound legion.yaml gives decides the first admission pass, and a bound
-// the operator or the controller sets to a number, sets to none or clears decides the next pass,
-// with no restart.
+// The booted-daemon proof of P0 starts and of changes to the P0 bound while the daemon runs.
+// A P0 issue starts at the next admission pass even while the regular cap is full, within one
+// rest and one pass of its event. The bound legion.yaml gives decides the first admission pass.
+// A change by the operator or the controller, to a number, to none or back to legion.yaml's
+// bound, decides its own fact's pass, with no restart.
 //
 // It boots the whole daemon through this package's own whole-daemon harness (startDaemonLogging,
 // which calls run as `legion start` does) on a real Postgres and JetStream, from the configuration
@@ -94,8 +94,9 @@ type p0StartLive struct {
 
 // TestAP0IssueStartsAtAFullCapAndTheBoundChangesLive drives the steps of the proof against one
 // booted daemon, in the order each step's state follows from the last: an ordinary root fills the
-// cap of 1; an explicit P0 root starts beside it at its own event's pass; an inherited P0 root
-// waits first in the line at legion.yaml's bound of 1 from its own first pass; the operator's route
+// cap of 1; an explicit P0 root starts beside it at the next admission pass, within one rest and
+// one pass of its event; an inherited P0 root waits first in the line at legion.yaml's bound of 1
+// from its first admission pass; the operator's route
 // sets 2, which starts it at the change's pass, sets none, which starts a third P0 root held at 2,
 // and clears, which returns to the configured 1, holds a fourth and stops none; and the
 // controller's route makes the same three changes, each deciding the next pass. Every change is
@@ -415,9 +416,9 @@ func (r *p0StartLive) change(path string, body any, operator bool) api.P0BoundVi
 	return view
 }
 
-// Step a. An ordinary root, at its own P2, takes the cap's one slot at its own event's pass, as
-// any root does, and the state gives its two priorities and no P0 holder, under legion.yaml's
-// bound with no live value.
+// Step a. An ordinary root, at its own P2, takes the cap's one slot in the next admission pass,
+// within one rest and one pass of its event, and the state gives its two priorities and no P0
+// holder, under legion.yaml's bound with no live value.
 func (r *p0StartLive) ordinaryRootFillsTheCap() {
 	t := r.t
 	r.ordinary = r.handOver(1, "", p0StartOwnP2)
@@ -434,10 +435,10 @@ func (r *p0StartLive) ordinaryRootFillsTheCap() {
 	r.startedAt = state.Daemon.StartedAt
 }
 
-// Step b. An explicit P0 root, its own priority 0 and Dispatch's resolved 0, starts at once at its
-// own event's pass, though the ordinary root fills the cap: the cap counts the holders that are not
-// P0, so `admission.p0Holders` is 1 beside the full cap, and the start is logged with the issue,
-// both holder counts and the cap.
+// Step b. An explicit P0 root, its own priority 0 and Dispatch's resolved 0, starts in the next
+// admission pass, within one rest and one pass of its event, though the ordinary root fills the
+// cap: the cap counts the holders that are not P0, so `admission.p0Holders` is 1 beside the full
+// cap, and the start is logged with the issue, both holder counts and the cap.
 func (r *p0StartLive) explicitP0StartsAtTheFullCap() {
 	r.explicit = r.handOver(2, "", p0StartOwnP0)
 	state := r.waitForState(r.explicit+" holding a slot beside the full cap", func(state api.State) bool {

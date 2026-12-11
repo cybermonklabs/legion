@@ -149,6 +149,9 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 			if _, err := intake.ApplyFact(context.Background(), counted, "dispatch", tc.name, tc.fact, handlers...); err != nil {
 				t.Fatalf("apply %s with %d slots held: %v", tc.name, held, err)
 			}
+			// The fact owes its pass (Apply's pass rule), so the count is the fact's and the owed
+			// pass's, which runs on the same counted pool.
+			settleOwedPasses(t, counted, admission)
 			if reads.live == 0 {
 				t.Fatalf("apply %s with %d slots held: the fact ran no admission pass, so its count measures no pass", tc.name, held)
 			}

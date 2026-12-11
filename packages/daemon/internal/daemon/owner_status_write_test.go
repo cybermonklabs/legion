@@ -235,6 +235,7 @@ func (r *ownerMoveRig) catchUp() {
 		if err != nil || result.Refusal != nil {
 			r.t.Fatalf("apply event %d (%s of %s by %s) = %+v, %v", entry.seq, entry.typ, entry.status, entry.actor.Name(), result.Refusal, err)
 		}
+		settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 		r.applied = entry.seq
 	}
 }

@@ -151,6 +151,7 @@ func bootingRepositoryRig(t *testing.T, installs *installations, opts ...func(*w
 // its first job has kept GitHub's answer for both anchors' repositories.
 func startRefresher(t *testing.T, w *workflowRuntime) {
 	t.Helper()
+	startFixtureOwedPasses(t, w)
 	running, stop := context.WithCancel(context.Background())
 	refreshed := make(chan struct{})
 	go func() { w.refreshRepositories(running); close(refreshed) }()
@@ -905,6 +906,7 @@ func applyTodo(t *testing.T, w *workflowRuntime, engine *workflow.Engine, admiss
 	if _, err := intake.ApplyFact(context.Background(), w.pool, "test", fmt.Sprintf("%s-todo-%d", key, seq), prepared, engine, admission); err != nil {
 		t.Fatal(err)
 	}
+	settleOwedPasses(t, w.pool, engine, admission)
 }
 
 // show makes Dispatch show each of issues as it is, in its row of the issue and in the project's
@@ -951,6 +953,7 @@ func applyEvent(t *testing.T, w *workflowRuntime, issue dispatch.Issue, prepared
 	if _, err := intake.ApplyFact(context.Background(), w.pool, "test", fmt.Sprintf("%s-%s-%d", issue.Key, issue.Status, issue.LastSeq), prepared, w.handlers...); err != nil {
 		t.Fatal(err)
 	}
+	settleOwedPasses(t, w.pool, w.handlers...)
 }
 
 // issue is a Dispatch issue key on repo in status, labelled for Legion when handed, under parent

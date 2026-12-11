@@ -1181,7 +1181,7 @@ func TestCapturedDispatchTodoEventAdmitsAndProjectsActiveSlot(t *testing.T) {
 		t.Fatalf("publish captured Dispatch event: %v", err)
 	}
 	testwait.Eventually(t, "captured event admission", func() bool {
-		drainRank(t, pool, admission)
+		settleAdmission(t, pool, admission)
 		tx, err := pool.Begin(context.Background())
 		if err != nil {
 			return false

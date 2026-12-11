@@ -625,8 +625,25 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	if marks.readmission == nil && begun.StepWaitFrom == phase.Admitted {
 		marks.readmission = s.issue.Readmitted()
 	}
-	return e.started(ctx, tx, s, role, sent, entry, marks)
+	if err := e.started(ctx, tx, s, role, sent, entry, marks); err != nil {
+		return err
+	}
+	if started, _ := ctx.Value(completionStartKey{}).(*completionStart); started != nil &&
+		started.issue == s.issue.Key && started.task == s.walk.Task && started.role == "" {
+		started.role = role
+	}
+	return nil
 }
+
+// completionStart records only the next worker of the task a handoff completes. A start reaches
+// it after queuing the worker's task, never on a wait or on the architect's separate revival.
+type completionStart struct {
+	issue string
+	task  string
+	role  claim.Role
+}
+
+type completionStartKey struct{}
 
 // startTaskOf is what a start of a step (Engine.start) begun tells the worker of issue, s's copy,
 // at the standing at, which the start reads itself (standingPart): the task begun holds as written

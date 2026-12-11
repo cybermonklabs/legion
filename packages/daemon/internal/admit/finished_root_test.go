@@ -151,6 +151,7 @@ func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) 
 		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: finishedRoot}}}, engine, admission); err != nil || result.Refusal != nil {
 		t.Fatalf("read %s's checks = %+v, %v", finishedRoot, result.Refusal, err)
 	}
+	settleOwedPasses(t, pool, admission)
 	if got := issue(t, pool, finishedRoot); got.Phase != phase.Done || !got.Lingers() {
 		t.Fatalf("the root at the read after its last child left = %#v, want it done and lingering", got)
 	}
