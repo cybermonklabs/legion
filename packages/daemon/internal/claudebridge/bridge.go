@@ -175,8 +175,8 @@ type bridge struct {
 	// while it waited for a read to load the snapshot has the number of the read under way, or of
 	// the next where none is, and a later delivery of it is refused at the end of a read that fails,
 	// or at its own bound, too (reconciled, expireQueue); a person's Send refused so has
-	// math.MaxUint64, which no read reaches: the bridge never wrote it, and never writes it
-	// afterwards.
+	// math.MaxUint64, which no read reaches, and so has the legacy UUID it names: the bridge never
+	// wrote the Send, and never writes a line of either UUID afterwards.
 	retryRead   <-chan time.Time
 	readFailure error
 	unread      map[string]uint64
@@ -657,8 +657,10 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // its own answers it taken, a line of its own queued ahead of the exact line has it refused as
 // already waiting beside that line, and otherwise the exact line, which came first, has claimed its
 // UUID, so it is superseded. An exact line refused at its bound before the snapshot loaded has
-// claimed nothing, though: the snapshot decides the line as though that exact line had never come
-// (superseded).
+// claimed nothing, though: where it names no Dispatch message, the snapshot decides the line as
+// though that exact line had never come (superseded), and where it is a person's Send, its legacy
+// UUID stays refused with it, so the line is taken where a row of its own is and is otherwise
+// refused as that Send was, never written (expireQueue).
 func (b *bridge) deliver(d delivery) {
 	if d.uuid != "" {
 		if b.native != nil {

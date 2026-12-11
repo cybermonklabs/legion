@@ -260,6 +260,15 @@ func TestTheTranscriptsRowsDecideBetweenAnExactLineAndAnOlderClientsLine(t *test
 // of the exact UUID answers the exact line taken and supersedes the older client's line queued
 // before it. A first read that fails decides neither line and counts neither written: both wait,
 // and the read rereadDelay later on the bridge's clock decides them as the first row does.
+//
+// Where the reads fail until the exact line's bound, that line, a person's Send, is given up: it
+// is refused transcript_unread, unwritten, and the bridge never writes the older client's line of
+// the same Send queued behind it either. The read that succeeds before that line's own bound finds
+// no row of it, so it is refused transcript_unread too, and Claude Code is written neither line. A
+// resumed session's bridge asks its clock for an initialize bound first, so the clock runs the
+// second read's timer at rereadDelay, the initialize bound and then the exact line's bound at
+// rereadDelay + 2*unreadBound, and the third read's timer, which the second read's failure set,
+// rereadDelay later, before the older client's line's bound.
 func TestBeforeTheFirstReadNoOrderWritesAnExactLineBesideAnOlderClientsLine(t *testing.T) {
 	t.Run("the older client's line first", func(t *testing.T) {
 		r := newRig(t, "-p", "--resume", sessionID)
@@ -339,6 +348,34 @@ func TestBeforeTheFirstReadNoOrderWritesAnExactLineBesideAnOlderClientsLine(t *t
 		r.expect("agent_end", nil)
 		r.quiet()
 		r.messageWrites(1, 0)
+	})
+	t.Run("the exact line is given up at its bound", func(t *testing.T) {
+		clock := &stopClock{}
+		r := newRigOn(t, clock, "-p", "--resume", sessionID)
+		held := r.holdTranscriptIn("held")
+		exact := r.dialInbox()
+		exact.attemptLine("exact", exactUUID, dispatchUUID, "say the message")
+		reading := r.transcriptRead(held)
+		r.logged("Envoy delivery exact waits")
+		old := r.dialInbox()
+		old.attemptLine("old", dispatchUUID, "", "say the message")
+		r.waitsForTheSnapshot("old")
+		finishTranscript(t, reading, "{not a native row\n")
+		r.logged("the read of the native transcript failed")
+		clock.raise(rereadDelay)
+		r.readFails(held, 2)
+		exact.noAnswer()
+		old.noAnswer()
+		clock.raise(rereadDelay + 2*unreadBound)
+		exact.neverWritten("exact")
+		old.noAnswer()
+		clock.raise(2*rereadDelay + 2*unreadBound)
+		r.readSucceeds(held, "", 1)
+		old.neverWritten("old")
+		// That refusal starts a read too, which frees nothing the line is refused for.
+		r.readSucceeds(held, "", 2)
+		r.quiet()
+		r.messageWrites(0, 0)
 	})
 }
 

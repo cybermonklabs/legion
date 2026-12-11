@@ -250,15 +250,13 @@ func (b *bridge) awaitsRead() bool {
 		b.native == nil && slices.ContainsFunc(b.queue, func(d delivery) bool { return d.uuid != "" })
 }
 
-// boundReads starts the bound of each delivery of ds with a native UUID that has none: ds are the
-// deliveries a step ended without their echo (result), each of which waits for a read of the
-// transcript from now, in unechoed or in the stop that holds it. They share one timer of the
-// bridge's clock. A stop that hands one on at its own bound leaves it its bound (abandonStop,
-// awaitUnechoed).
+// boundReads starts the bound of each delivery of ds with a native UUID: ds are the deliveries a
+// step ended without their echo (result), each of which waits for a read of the transcript from
+// now, in unechoed or in the stop that holds it. They share one timer of the bridge's clock.
 func (b *bridge) boundReads(ds []delivery) {
 	var bound <-chan time.Time
 	for i := range ds {
-		if ds[i].uuid == "" || ds[i].readBound != nil {
+		if ds[i].uuid == "" {
 			continue
 		}
 		if bound == nil {
@@ -365,14 +363,20 @@ func (b *bridge) queueBound() <-chan time.Time {
 // (delivery.message) is given up: its answer, codeTranscriptUnread, says the bridge never wrote
 // it and proves no write, and the bridge never writes a line of its UUID afterwards, since
 // claude-envoy then counts the Send unknown and the person may send it again: the UUID stays
-// refused for the bridge's life, freed by no read (unread). Any other delivery is refused so that
-// Envoy delivers it again, and the bridge keeps it, owed no other answer, in unechoed to be
-// written once (delivery.rewrite): the first read that succeeds takes it where its row is and has
-// it written behind the queue where none is (answerUnechoed), the read under way included. Until
-// then each later delivery of its UUID waits in the queue, and a read that fails, or its own
-// bound, refuses it the same way, unwritten. Envoy gives the frame up after a few refusals, so
-// only the bridge can still write it. A delivery behind it that needs no snapshot goes on
-// (sendable). An exact line refused here has claimed nothing (superseded).
+// refused for the bridge's life, freed by no read (unread). So does the legacy UUID the Send
+// names, where it is an exact line (delivery.legacy): an older client's line of that UUID is a
+// line of the same Send, so one queued behind it, or one that comes later, is taken where the
+// snapshot records its own row and is otherwise refused the same way, never written
+// (answeredNatively). The Send does not claim that UUID instead (claimLegacy), since a read that
+// fails would then supersede the queued line before a snapshot could show its row
+// (supersedeQueued). Any other delivery is refused so that Envoy delivers it again, and the bridge
+// keeps it, owed no other answer, in unechoed to be written once (delivery.rewrite): the first
+// read that succeeds takes it where its row is and has it written behind the queue where none is
+// (answerUnechoed), the read under way included. Until then each later delivery of its UUID waits
+// in the queue, and a read that fails, or its own bound, refuses it the same way, unwritten. Envoy
+// gives the frame up after a few refusals, so only the bridge can still write it. A delivery
+// behind it that needs no snapshot goes on (sendable). An exact line refused here has claimed
+// nothing (superseded).
 func (b *bridge) expireQueue() {
 	bound := b.queueBound()
 	if bound == nil {
@@ -395,6 +399,9 @@ func (b *bridge) expireQueue() {
 		if d.message != "" {
 			b.log.Printf("Envoy delivery %s is given up: the bridge never wrote it, and never writes it", d.id)
 			b.unread[d.uuid] = math.MaxUint64
+			if d.legacy != "" {
+				b.unread[d.legacy] = math.MaxUint64
+			}
 			return true
 		}
 		b.log.Printf("Envoy delivery %s waits on, owed no answer, for a read of the native transcript that succeeds, which has it written where Claude Code did not write it", d.id)
@@ -584,13 +591,16 @@ func (b *bridge) legacyWrite(m string, earlier []delivery) string {
 // came before the first snapshot loaded claimed it, or was refused, as the read that loaded it
 // ended, before any line behind it was decided (reconciled). So a line of uuid that came after an
 // exact line is superseded, and the exact line, which came first, is never left beside a write of
-// uuid. An exact line refused at its bound before a read loaded the snapshot (expireQueue) is the
-// one exception: it left the queue having claimed nothing, so a line of uuid queued behind it
-// meanwhile is decided as though that exact line had never come. That exact line is still never
-// left beside a write of uuid: a person's Send refused so is never written (unread), and any other
-// comes back, kept to be written, behind the queue the read that loads the snapshot decides
-// (answerUnechoed), where a line of uuid that the snapshot records, that the bridge wrote or that
-// waits ahead of it keeps it unwritten (legacyWrite).
+// uuid. An exact line that names no Dispatch message, refused at its bound before a read loaded
+// the snapshot (expireQueue), is the one exception: it left the queue having claimed nothing, so
+// a line of uuid queued behind it meanwhile is decided as though that exact line had never come.
+// That exact line is still never left beside a write of uuid: it comes back, kept to be written,
+// behind the queue the read that loads the snapshot decides (answerUnechoed), where a line of uuid
+// that the snapshot records, that the bridge wrote or that waits ahead of it keeps it unwritten
+// (legacyWrite). A person's Send refused at that bound claimed nothing either, and superseded is
+// not asked about uuid after it: uuid stays refused with that Send for the bridge's life (unread),
+// which holds uuid itself, so a line of uuid is taken where the snapshot records its own row and
+// is otherwise refused as that Send was, never written.
 func (b *bridge) superseded(uuid string) string {
 	if _, claimed := b.claimed[uuid]; claimed {
 		return "an attempt's line named " + uuid + " as its legacy UUID first"

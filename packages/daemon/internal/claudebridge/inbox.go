@@ -68,9 +68,10 @@ const (
 	// codeSuperseded answers a line with no legacy UUID of its own that another attempt of its
 	// message came before: an exact line claimed its UUID as its legacy UUID (claimLegacy), as one
 	// queued before a read of the transcript first succeeds does once that read ends, unless it is
-	// refused at its bound first, which claims nothing, or the transcript records another
-	// attempt's row of the same message (superseded). It is never written, since that attempt's
-	// line writes the message, and the answer proves no write.
+	// refused at its bound first, which claims nothing and, where it is a person's Send, leaves the
+	// line to codeTranscriptUnread, or the transcript records another attempt's row of the same
+	// message (superseded). It is never written, since that attempt's line writes the message, and
+	// the answer proves no write.
 	codeSuperseded = "superseded"
 	// codeTranscriptUnread answers a person's Send, a line that names its Dispatch message, that
 	// the bridge wrote to Claude Code and whose step ended without its echo, where no read of the
@@ -79,8 +80,9 @@ const (
 	// until a read that started after that step's end succeeds: whether Claude Code wrote it is
 	// unknown. It is not written again, and the answer proves no write. It also answers a person's
 	// Send that waited unreadBound from its arrival for a read to load the snapshot, which the
-	// bridge never wrote, and each later person's Send of its UUID (expireQueue): its reason says
-	// the bridge never wrote it, and the bridge never writes it afterwards.
+	// bridge never wrote, and each later person's Send of its UUID or of the legacy UUID it names
+	// (expireQueue): its reason says the bridge never wrote it, and the bridge never writes it
+	// afterwards.
 	codeTranscriptUnread = "transcript_unread"
 )
 

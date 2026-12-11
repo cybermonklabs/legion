@@ -122,9 +122,13 @@
 // of its own uuid already waits, which it joins or is refused beside as before. So is such a line
 // that comes while an exact line naming its UUID waits for the transcript's first read, and one
 // that waits unsent in the queue when an exact line claims its UUID. An exact line refused at its
-// 30 s bound before a read succeeds claims nothing, though: the first read that succeeds then
-// decides an older client's line of its legacy UUID queued meanwhile as though the exact line had
-// never come. Claims last the bridge's life; across a restart the transcript decides. An attempt's
+// 30 s bound before a read succeeds claims nothing, though. Where it names no Dispatch
+// message, the first read that succeeds then decides an older client's line of its legacy
+// UUID queued meanwhile as though the exact line had never come. Where it is a person's Send,
+// its legacy UUID stays refused with it for the bridge's life: an older client's line of it,
+// queued meanwhile or later, is answered taken where the transcript records its own row, and
+// otherwise gets ok:false and code:"transcript_unread", as that Send did, and is never written.
+// Claims last the bridge's life; across a restart the transcript decides. An attempt's
 // uuid is the message's legacy UUID with its low 31 bits XORed with the attempt's number, every
 // other bit kept, so a line that names no legacy_uuid, where the transcript records a row equal to
 // its uuid in all but those 31 bits, another attempt's row of the same message, is superseded too.
