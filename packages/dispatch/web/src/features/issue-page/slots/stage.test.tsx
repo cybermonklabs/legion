@@ -14,7 +14,7 @@ import {
 } from "../../../__tests__/first-screen-timing";
 import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
-import type { ArtifactBlock, IssueDetails } from "../../../api/types";
+import type { ArtifactBlock } from "../../../api/types";
 import { FRAME_WAIT_MS } from "../../../components/after-components";
 import {
   identifyBrowserUser,
@@ -23,24 +23,21 @@ import {
 } from "../../../lib/browser-timings";
 import { TIMING_MARK } from "../../../lib/timing-contract";
 import { KEY } from "../../decision-card/decision-fixture";
-import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
-import { parseIssuePath } from "../../refs/page-routes";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import { framesByHand, type HeldFrames, waitInAct } from "../outline-fixtures";
 import { CONTROL_LABELS, PRESET_NAMES } from "../page-words";
 import { FailedReadLine } from "./failed-read-line";
-import { ProvidersSlot } from "./providers";
+import { SLOT_FILLED, VIEW_SLOTS, type ViewSlotProps, ViewStage } from "./stage";
 import {
-  SLOT_FILLED,
-  StageSlot,
-  VIEW_SLOTS,
-  type ViewSlotProps,
-  type ViewSlots,
-  ViewStage,
-} from "./stage";
-import { AppProviders, drawAtBrowserEntry, drawnSlot, REFUSED, stubReads } from "./stage-fixtures";
-import { ViewRowSlot } from "./view-row";
+  AppProviders,
+  drawAtBrowserEntry,
+  drawnSlot,
+  REFUSED,
+  stubReads,
+  stubViewRowReads,
+  ViewRowAndStage,
+} from "./stage-fixtures";
 
 /**
  * Where the focus lands when the page opens at a view's address, which the tester found landing
@@ -497,66 +494,6 @@ test("a switch's destination mounts with its stage's effects in the task that mo
     for (const read of reads) read.mockRestore();
   }
 });
-
-/** The page's view row and stage at the address the router holds, under the page's own
- *  providers, as the page's root draws them (`IssueOutlinePage.tsx`), with the route read from the
- *  address at each draw. Like the shell and every other reader of the address, the root draws
- *  again whenever the address changes, and it logs the address of each of its draws to `located`.
- *  The stage draws `views`. */
-function ViewRowAndStage({
-  issue,
-  located,
-  views,
-}: {
-  readonly issue: IssueDetails;
-  readonly located: string[];
-  readonly views: ViewSlots;
-}): ReactNode {
-  const { pathname, search } = useLocation();
-  located.push(pathname);
-  const route = parseIssuePath(pathname, search);
-  if (route === undefined) throw new Error(`${pathname} names no route`);
-  return (
-    <ProvidersSlot issue={issue} route={route}>
-      <ViewRowSlot issue={issue} route={route} />
-      <StageSlot issue={issue} route={route} views={views} />
-    </ProvidersSlot>
-  );
-}
-
-/** The reads, the replies read and the desktop viewport the view row and the stage draw from at
- *  Spec, stubbed; answers what puts each back, in the reverse order. */
-function stubViewRowReads(): () => void {
-  const reads = stubReads();
-  let restoreReplies: (() => void) | undefined;
-  let restoreViewport: (() => void) | undefined;
-  const restore = () => {
-    try {
-      restoreViewport?.();
-    } finally {
-      try {
-        restoreReplies?.();
-      } finally {
-        for (const read of reads) read.mockRestore();
-      }
-    }
-  };
-  try {
-    const replies = spyOn(api, "listMyReplies").mockResolvedValue({
-      as_of: "2026-10-12T00:00:00Z",
-      limit: 0,
-      offset: 0,
-      rows: [],
-      total: 0,
-    });
-    restoreReplies = () => replies.mockRestore();
-    restoreViewport = stubViewport(DESKTOP_WIDTH);
-    return restore;
-  } catch (error) {
-    restore();
-    throw error;
-  }
-}
 
 /** Draws the page's view row and stage at Spec's address (`ViewRowAndStage`) at 1440 px, where
  *  the row draws its seven toggles, over reads that answer nothing, with the frames held by hand

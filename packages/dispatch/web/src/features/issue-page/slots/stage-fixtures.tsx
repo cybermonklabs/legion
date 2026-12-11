@@ -16,6 +16,7 @@ import { ApiError, api } from "../../../api/client";
 import type { IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
 import { MarginProvider } from "../../margin/margin-context";
+import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
 import { parseIssuePath } from "../../refs/page-routes";
 import { ReferenceNamesProvider } from "../../refs/reference-names";
 import { KeymapProvider } from "../../shell/KeymapProvider";
@@ -60,24 +61,82 @@ interface StageViews {
 interface StageProps extends StageViews {
   readonly held: { navigate?: NavigateFunction };
   readonly issue: IssueDetails;
-  readonly viewRow?: boolean;
 }
 
 /** The page's stage at the address the router holds, under the page's own providers, as the
  *  page's root draws it (`IssueOutlinePage.tsx`): the route read from the address at every
  *  render, and the slots `filled` and `views` give where the case gives them. `held.navigate`
- *  moves the router, as a press of a view's control does. `viewRow` draws those controls too. */
-export function AddressedStage({ filled, held, issue, viewRow, views }: StageProps): ReactNode {
+ *  moves the router, as a press of a view's control does. */
+export function AddressedStage({ filled, held, issue, views }: StageProps): ReactNode {
   const { pathname, search } = useLocation();
   held.navigate = useNavigate();
   const route = parseIssuePath(pathname, search);
   if (route === undefined) throw new Error(`${pathname} names no route`);
   return (
     <ProvidersSlot issue={issue} route={route}>
-      {viewRow && <ViewRowSlot issue={issue} route={route} />}
       <StageSlot filled={filled} issue={issue} route={route} views={views} />
     </ProvidersSlot>
   );
+}
+
+/** The page's view row and stage at the address the router holds, under the page's own
+ *  providers, as the page's root draws them (`IssueOutlinePage.tsx`), with the route read from the
+ *  address at each draw. Like the shell and every other reader of the address, the root draws
+ *  again whenever the address changes. It logs each draw's address to `located` when supplied.
+ *  The stage draws `views`. */
+export function ViewRowAndStage({
+  issue,
+  located,
+  views,
+}: {
+  readonly issue: IssueDetails;
+  readonly located?: string[];
+  readonly views?: ViewSlots;
+}): ReactNode {
+  const { pathname, search } = useLocation();
+  located?.push(pathname);
+  const route = parseIssuePath(pathname, search);
+  if (route === undefined) throw new Error(`${pathname} names no route`);
+  return (
+    <ProvidersSlot issue={issue} route={route}>
+      <ViewRowSlot issue={issue} route={route} />
+      <StageSlot issue={issue} route={route} views={views} />
+    </ProvidersSlot>
+  );
+}
+
+/** The stage reads, replies read and desktop viewport the view row and stage draw from, stubbed.
+ *  Answers what puts each back in reverse order. `reads` supplies the stage stubs instead of
+ *  installing them. Pass `[]` to leave a caller's stage reads installed. */
+export function stubViewRowReads(reads: { mockRestore(): void }[] = stubReads()): () => void {
+  let restoreReplies: (() => void) | undefined;
+  let restoreViewport: (() => void) | undefined;
+  const restore = () => {
+    try {
+      restoreViewport?.();
+    } finally {
+      try {
+        restoreReplies?.();
+      } finally {
+        for (const read of reads) read.mockRestore();
+      }
+    }
+  };
+  try {
+    const replies = spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: "2026-10-12T00:00:00Z",
+      limit: 0,
+      offset: 0,
+      rows: [],
+      total: 0,
+    });
+    restoreReplies = () => replies.mockRestore();
+    restoreViewport = stubViewport(DESKTOP_WIDTH);
+    return restore;
+  } catch (error) {
+    restore();
+    throw error;
+  }
 }
 
 /** What the app provides above the page, around `children`: the query client, here `client`,

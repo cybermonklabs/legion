@@ -9,7 +9,6 @@ import { afterFrameAndTasks, nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import type { ArtifactBlock, Ask, Comment, IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
-import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
 import { artifact, issueDetails, SPEC_SLUG, specRef } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import { framesByHand, TWO_THREADS, waitInAct } from "../outline-fixtures";
@@ -32,6 +31,8 @@ import {
   retryTakesFocus,
   rowTakesFocus,
   stubReads,
+  stubViewRowReads,
+  ViewRowAndStage,
 } from "./stage-fixtures";
 
 /**
@@ -969,18 +970,10 @@ test("Back to a retried Plan fallback after pressing plain Spec focuses its head
   const originalURL = location.href;
   const originalState: unknown = history.state;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const restoreViewport = stubViewport(DESKTOP_WIDTH);
-  let restoreReplies: (() => void) | undefined;
+  let restoreReads: (() => void) | undefined;
   let restoreFrames: (() => void) | undefined;
   try {
-    const replies = spyOn(api, "listMyReplies").mockResolvedValue({
-      as_of: "2026-10-12T00:00:00Z",
-      limit: 0,
-      offset: 0,
-      rows: [],
-      total: 0,
-    });
-    restoreReplies = () => replies.mockRestore();
+    restoreReads = stubViewRowReads([]);
     const frames = framesByHand();
     restoreFrames = frames.restore;
     const address = `${presetPath(KEY, "plan")}#b-no-such-block`;
@@ -989,7 +982,7 @@ test("Back to a retried Plan fallback after pressing plain Spec focuses its head
     const view = render(
       <BrowserRouter>
         <AppProviders client={client}>
-          <AddressedStage held={{}} issue={verifiedIssue()} viewRow />
+          <ViewRowAndStage issue={verifiedIssue()} />
         </AppProviders>
       </BrowserRouter>
     );
@@ -1045,13 +1038,9 @@ test("Back to a retried Plan fallback after pressing plain Spec focuses its head
           restoreFrames?.();
         } finally {
           try {
-            restoreReplies?.();
+            restoreReads?.();
           } finally {
-            try {
-              restoreViewport();
-            } finally {
-              history.replaceState(originalState, "", originalURL);
-            }
+            history.replaceState(originalState, "", originalURL);
           }
         }
       }

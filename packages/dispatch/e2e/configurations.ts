@@ -421,7 +421,8 @@ export function busRunOf(projects: readonly string[]): boolean {
  *  which file it names, and so which project runs it. `"wall-clock"` is a wall-clock file
  *  (`clockSpecNames`) in a command that names no project, run by `chromium-alone` among the
  *  wall-clock projects. `"view-switch"` is the view-switch timing file (`viewAckTimingSpecNames`)
- *  in a command that names no `chromium-view-ack-timing`, the one project that runs it. */
+ *  in a command that names no project or wildcard pattern matching `chromium-view-ack-timing`,
+ *  the one project that runs it. */
 export interface TimingFile {
   readonly file: string;
   readonly kind: "view-switch" | "wall-clock";
@@ -429,7 +430,8 @@ export interface TimingFile {
 
 /** The timing spec file a Playwright command names without its required project, with its kind
  *  (`TimingFile`): a wall-clock file where the command names no project, or the view-switch
- *  timing file where it names no `chromium-view-ack-timing`; else `undefined`. The configuration
+ *  timing file where it names no project or wildcard pattern matching `chromium-view-ack-timing`.
+ *  It answers `undefined` otherwise. The configuration
  *  throws on an answer, with the message its kind picks: both kinds of project are out of the
  *  default selection, so such a command cannot run the file it names. Playwright may answer "No
  *  tests found", or run the default selection after dropping a filter behind `--` (the post-dash
