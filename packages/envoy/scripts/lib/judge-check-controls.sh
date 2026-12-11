@@ -4,8 +4,8 @@
 # Shared proof helpers for judge-check.sh's checks, a1-a6 and b1-b5 most of all: the one
 # disposable control tree of a run, its edits and its broker build, strict Go test classification
 # (never treating skips, build errors or missing seams as passes), mutable stand routes, named
-# barriers, per-key approval page submission, isolated broker reread, and the classified source
-# audit for removed numeric judge-tag symbols and flags.
+# barriers, per-key approval page submission, isolated broker reread (lib/broker-reread.sh's,
+# sourced here), and the classified source audit for removed numeric judge-tag symbols and flags.
 
 # test_pg_url returns the isolated Postgres server URL for Go tests run inside a
 # selector, never OMP_SESSION_SQL_DSN_FILE: DEV_BROKER_POSTGRES_URL where it is set, else the
@@ -357,54 +357,10 @@ judge_key_logged_rejected() { # <request id> <key name> <log file>...
 	if [ "${count:-0}" -ge 1 ]; then printf 'yes'; else printf 'no'; fi
 }
 
-# _reread_retry_delay parses Retry-After (whole seconds, default 1, capped at 5)
-# from a curl -D header file so reread helpers back off on HTTP 429 without
-# weakening production rate limits.
-_reread_retry_delay() { # <header file>
-	local raw
-	raw="$(awk 'tolower($0) ~ /^retry-after:/ { gsub(/\r/, "", $2); print $2; exit }' "$1" 2>/dev/null || true)"
-	case "$raw" in
-	'' | *[!0-9]*) printf '1' ;;
-	*)
-		if [ "$raw" -lt 1 ]; then
-			printf '1'
-		elif [ "$raw" -gt 5 ]; then
-			printf '5'
-		else
-			printf '%s' "$raw"
-		fi
-		;;
-	esac
-}
-
-# reread_addr asks one broker address to reread a secret with a signed proof,
-# retrying up to 5 times on HTTP 429 while honoring Retry-After (capped at 5s).
-# Sets REREAD_CODE, REREAD_SERVED, REREAD_REASON, REREAD_BODY. REREAD_CODE is "" only where the
-# session could not sign the reread, a retry's included: curl answers a code to every call it
-# makes, 000 where no broker answered. The body file is emptied before each call, since curl
-# writes none where no broker answered, and the previous call's answer must not stand in for it.
-reread_addr() { # <host:port> <secret name>
-	local addr="$1" name="$2" proof attempt=0 hdr="$WORK_DIR/reread-one.hdr"
-	REREAD_CODE="" REREAD_SERVED="" REREAD_REASON="" REREAD_BODY=""
-	while :; do
-		proof="$(agent-secrets sign --method POST --url "$AGENT_SECRETS_URL/v1/secrets/$name/reread")" || {
-			REREAD_CODE=""
-			return 1
-		}
-		: >"$WORK_DIR/reread-one.json"
-		REREAD_CODE="$(curl -sS -D "$hdr" -o "$WORK_DIR/reread-one.json" -w '%{http_code}' -X POST -H "Proof: $proof" "http://$addr/v1/secrets/$name/reread" 2>/dev/null)"
-		if [ "$REREAD_CODE" = 429 ] && [ "$attempt" -lt 5 ]; then
-			sleep "$(_reread_retry_delay "$hdr")"
-			attempt=$((attempt + 1))
-			continue
-		fi
-		break
-	done
-	REREAD_BODY="$(cat "$WORK_DIR/reread-one.json" 2>/dev/null || true)"
-	REREAD_SERVED="$(jq -r 'if .served == null then "" else (.served | tostring) end' <<<"$REREAD_BODY" 2>/dev/null)"
-	REREAD_REASON="$(jq -r '.reason // ""' <<<"$REREAD_BODY" 2>/dev/null)"
-	[ "$REREAD_CODE" = 200 ]
-}
+# _reread_retry_delay and reread_addr, the signed reread of one name on one broker and its bounded
+# wait on a 429, are lib/broker-reread.sh's, which airlock-check.sh sources too.
+# shellcheck source-path=SCRIPTDIR source=broker-reread.sh
+. "$(dirname "${BASH_SOURCE[0]}")/broker-reread.sh"
 
 # upsert_fake_secret adds or replaces one secret in AIRLOCK_MEMORY_SECRETS_FILE.
 upsert_fake_secret() { # <store name> <tags json> <value>

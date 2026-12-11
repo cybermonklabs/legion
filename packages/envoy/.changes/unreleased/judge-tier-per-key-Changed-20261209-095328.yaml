@@ -34,7 +34,9 @@ body: |-
   that is no stored secret and no judge profile the broker lists, it says so and that `show` of a
   profile's source prints its policy. `airlock-mutants.sh` holds each mutant to both
   `patch --fuzz=0` and `git apply --check`, and `judge-check.sh` adds the checks `a1` to `a6` and
-  `b1` to `b5`.
+  `b1` to `b5`. `airlock-check.sh k8` checks each judge-tier guidance and cap refusal, and its
+  reversal, on every broker, and asks a reread a broker refused `429` again after its
+  `Retry-After`, at most five times, as `judge-check.sh` does.
 
   A request the judge was chosen for is decided key by key. Its create and status answers, its
   record lookup, its `GET /v1/pending` row and its grant's `GET /v1/grants` row carry

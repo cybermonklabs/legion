@@ -368,10 +368,22 @@ named-fields slice builds them), a new row of a kind's `allow`, a new row of a p
 JSON. The removed kind is run twice: against the store as it is, where a secret still
 tagged with that kind is refused and the copy with it, and against the store with that
 kind's secrets untagged, where the copy passes and lists the kind removed. It starts a
-local broker on each failing copy and reads its refusal, then gives a test key a judge
-tag of 1800 seconds and reads the policy load's refusal; the head's file against itself
-and the same key at 900 seconds are its control. The pull request half of k8 is the
-deployment's.
+local broker on each failing copy and reads its refusal; the head's file against itself,
+which lists no change, is the copies' control. Then it stores one judge-tier key with
+guidance and a `max-grant` of `15m` and gives it six refusals in turn: guidance absent,
+empty or blank (`guidance-required`), no cap or a cap of `15m1s`
+(`judge-max-grant-required`), and a cap of `later` (`max-grant-malformed`). After each it
+rereads the key on every broker: each broker's answer must name that reason, its log must
+hold that refusal and no other since the retag, and its `GET /v1/settings` must leave the
+key out of `judge_keys`. Each refusal's control is its reversal, the valid tags put back
+and reread, which every broker must serve and list in `judge_keys` with tier `judge`,
+`max_grant` `15m0s` and the guidance. Each reread is `lib/broker-reread.sh`'s, which
+`judge-check.sh` uses too: a broker refuses a reread past its rate limit `429` with a
+`Retry-After`, and the reread is signed and sent again after that many seconds (1 to 5),
+at most five times. A reread still refused after that, any other answer and one the
+session could not sign fail the property. The `fields` copy stays an `UNKNOWN:` line, so a
+run whose every judged property passes ends `not every property judged` and exits 3. The
+pull request half of k8 is the deployment's.
 
 `k47` is the `anthropic` kind's check: it prints the kind, and for each anthropic
 secret approves its grant as the stack's person and sends, with the placeholder as a

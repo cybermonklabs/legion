@@ -80,6 +80,10 @@ source "$SCRIPT_DIR/lib/pg-url.sh"
 # never through a process's arguments (exec_with_env, broker_env_of, with_broker_env).
 # shellcheck source-path=SCRIPTDIR source=lib/exec-env.sh
 source "$SCRIPT_DIR/lib/exec-env.sh"
+# k8's reread of one name on each broker is reread_addr, the one judge-check.sh's checks make,
+# which asks a reread the broker refused 429 again, a bounded number of times.
+# shellcheck source-path=SCRIPTDIR source=lib/broker-reread.sh
+source "$SCRIPT_DIR/lib/broker-reread.sh"
 
 usage() {
 	cat <<'EOF'
@@ -2294,16 +2298,21 @@ k8_untagged() { # <store list> <kind>
 
 # k8_reread makes every broker of the stack read one name again, as reread_all does, and answers
 # in K8_ANSWERS what each said, "<code> served=<served> reason=<reason>" per broker joined by
-# "; ", so a refused name is read off the broker's own answer and not off a reread that ended.
-# judge-check.sh's k8j_reread is the same call.
+# "; ", so a refused name is read off the broker's own answer and not off a reread that ended. A
+# broker whose reread the session could not sign answers "unsigned". Each reread is
+# lib/broker-reread.sh's reread_addr, as judge-check.sh's k8j_reread's is: a 429 is asked again
+# after the broker's Retry-After, at most five times, and the answer read is the last call's alone.
 k8_reread() { # <name>
-	local addr proof body code
+	local addr body
 	K8_ANSWERS=""
 	for addr in "${BROKER_API_ADDRS[@]}"; do
-		proof="$(agent-secrets sign --method POST --url "$AGENT_SECRETS_URL/v1/secrets/$1/reread")" || { K8_ANSWERS="$K8_ANSWERS; unsigned"; continue; }
-		code="$(curl -sS -o "$WORK_DIR/k8-reread.json" -w '%{http_code}' -X POST -H "Proof: $proof" "http://$addr/v1/secrets/$1/reread" 2>/dev/null)"
-		body="$(jq -r '"served=\(.served) reason=\(.reason // "")"' "$WORK_DIR/k8-reread.json" 2>/dev/null)"
-		K8_ANSWERS="${K8_ANSWERS:+$K8_ANSWERS; }$code $body"
+		reread_addr "$addr" "$1" || :
+		if [ -z "$REREAD_CODE" ]; then
+			K8_ANSWERS="$K8_ANSWERS; unsigned"
+			continue
+		fi
+		body="$(jq -r '"served=\(.served) reason=\(.reason // "")"' <<<"$REREAD_BODY" 2>/dev/null)"
+		K8_ANSWERS="${K8_ANSWERS:+$K8_ANSWERS; }$REREAD_CODE $body"
 	done
 }
 
