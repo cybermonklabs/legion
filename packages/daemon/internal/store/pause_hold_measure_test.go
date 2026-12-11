@@ -75,16 +75,17 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &productionCounts); err != nil {
 			t.Fatalf("invalid production counts: %v", err)
 		}
-		if len(productionCounts["source"]) == 0 {
+		var source string
+		if err := json.Unmarshal(productionCounts["source"], &source); err != nil || strings.TrimSpace(source) == "" {
 			t.Fatal("production counts have no source")
 		}
 		for _, relation := range []string{"claims", "project_pauses", "project_pause_pod_holds", "pod_resumes", "outbox"} {
-			var n int
-			if err := json.Unmarshal(productionCounts[relation], &n); err != nil || n < 0 {
+			var n *int
+			if err := json.Unmarshal(productionCounts[relation], &n); err != nil || n == nil || *n < 0 {
 				t.Fatalf("missing or invalid production count for %s", relation)
 			}
-			if n > base {
-				base = n
+			if *n > base {
+				base = *n
 			}
 		}
 		// Half the historical rows belong to the measured project; make that half at least
@@ -152,17 +153,17 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 	seed := func(first, last int) {
 		t.Helper()
 		_, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		select case when n % 2 = 0 then 'legion-legion-legion-'||n||'-implementer' else 'legion-other'||n||'-other'||n||'-'||n||'-implementer' end,
-			case when n % 2 = 0 then 'legion' else 'other'||n end,
-			case when n % 2 = 0 then 'LEGION-'||n else 'OTHER'||n||'-'||n end,
-			case when n % 2 = 0 then 'LEGION-'||n else 'OTHER'||n||'-'||n end,
+		select case when n % 2 = 0 then 'legion-legion-legion-'||n||'-implementer' else 'legion-o'||to_hex(n)||'-o'||to_hex(n)||'-'||n||'-implementer' end,
+			case when n % 2 = 0 then 'legion' else 'o'||to_hex(n) end,
+			case when n % 2 = 0 then 'LEGION-'||n else 'O'||upper(to_hex(n))||'-'||n end,
+			case when n % 2 = 0 then 'LEGION-'||n else 'O'||upper(to_hex(n))||'-'||n end,
 			'implementer', 0, 's'||n, '', 'retired', 0,0,0,0 from generate_series($1::int,$2::int) n`, first, last)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, query := range []string{
 			`insert into project_pauses (project,began_at,by_kind,reason,ended_at,ended_by_kind,ended_by_session)
-			select case when n % 2 = 0 then 'LEGION' else 'OTHER'||n end, $3::timestamptz - interval '2 days',
+			select case when n % 2 = 0 then 'LEGION' else 'O'||upper(to_hex(n)) end, $3::timestamptz - interval '2 days',
 				'operator', 'measurement-'||n, case when n % 2 = 0 then $3::timestamptz - interval '1 day' end,
 				case when n % 2 = 0 then 'operator' end, case when n % 2 = 0 then '' end
 			from generate_series($1::int,$2::int) n`,
@@ -189,7 +190,24 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 			}
 		}
 	}
+	checkFixtureProjects := func() {
+		t.Helper()
+		var total, bad, control int64
+		if err := st.Pool().QueryRow(ctx, `select count(*), count(*) filter (where project !~ $1) from project_pauses`,
+			claim.ProjectKeyPattern).Scan(&total, &bad); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Pool().QueryRow(ctx, `select count(*) from
+			(select project from project_pauses union all select 'OTHER100000') p where project !~ $1`,
+			claim.ProjectKeyPattern).Scan(&control); err != nil {
+			t.Fatal(err)
+		}
+		if total == 0 || bad != 0 || control != 1 {
+			t.Fatalf("fixture project-key check: rows=%d invalid=%d planted-invalid=%d", total, bad, control)
+		}
+	}
 	seed(1000, 999+base)
+	checkFixtureProjects()
 	measure := func() ([]PausePodHold, []PausePodHold, pods.IdleView, pods.IdleView, []pauseMeasurement) {
 		trace.statements = nil
 		sweep, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt.Add(3*time.Minute), pausedAt.Add(time.Hour), nil, nil)
@@ -272,6 +290,7 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 		t.Fatalf("held outbox work must be the only reason the pod is used: paused=%t held=%t unused=%t roles=%v", beforeHeld.Paused, beforeHeld.PauseHeld, beforeHeld.PauseUnused, beforeHeld.PauseRolesOnly)
 	}
 	seed(1000+base, 999+10*base)
+	checkFixtureProjects()
 	afterSweep, afterFiltered, afterView, afterHeld, after := measure()
 	afterLevels := levels(after)
 	afterCounts := counts()
