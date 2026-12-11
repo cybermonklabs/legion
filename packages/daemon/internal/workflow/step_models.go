@@ -71,12 +71,10 @@ var _ intake.Reader = (*Engine)(nil)
 // which reads the totals as every other fact does. So an agent that answers no read does not hold
 // such a change for the read's bound, nor the facts the Dispatch consumer delivers behind it.
 func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
+	switch fact.(type) {
 	// An actual start has no agent connection to read yet. Its boundary uses the old launch's
 	// final totals and starts the new generation from zero; reading sibling agents adds nothing.
-	if _, started := fact.(intake.ClaimLaunched); started {
-		return withAppliedFact(ctx, fact, nil)
-	}
-	if _, ok := fact.(intake.DispatchResultChanged); ok {
+	case intake.ClaimLaunched, intake.DispatchResultChanged:
 		return withAppliedFact(ctx, fact, nil)
 	}
 	var reads FactReads

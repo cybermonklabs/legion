@@ -139,11 +139,11 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   Catch-ups and owner-step notices stay with the issue's own architect (`noticeArchitect`).
   Notices waiting for that architect across relaunch or idle release stay in order (`earlierNoticeFor`, `internal/daemon/notice_routing.go`).
 
-- Issue roles share the working copy of the branch their task names, except the reviewer, whose `LEGION_WORKSPACE` names its own clone at the head under review; no other role writes it (`internal/workspace`, `internal/launcher`).
-  That review clone's `origin` is the issue's shared clone, and `github` is the repository on GitHub.
+- Every role of an issue, the reviewer included, shares the working copy of the branch its task names (`internal/workspace`, `internal/launcher`).
+  The reviewer reads the commits recorded at its launch, `LEGION_REVIEW_HEAD` against `LEGION_REVIEW_BASE`, which the tmux daemon or the pod's role-init fetches into the shared clone's object store where it lacks them (`ensureReviewObjects`, `workspace.PreparePodReviewObjects`).
 
-- The shared clone's fetches and each repository-cache fill reach GitHub, or `git_base_url` where `legion.yaml` sets it, and the shared clone's `origin` remote names the same place (`workspace.GitOrigin`, `internal/workspace/origin.go`).
-  Under a base the shared clone also keeps a `github` remote of the repository on GitHub, as the review clone does, since `gh` takes a command's repository from remotes on github.com alone; a removed setting takes away only that remote, its key and its copy.
+- The shared clone's fetches, the fetch of a review's recorded commits and each repository-cache fill reach GitHub, or `git_base_url` where `legion.yaml` sets it, and the shared clone's `origin` remote names the same place (`workspace.GitOrigin`, `internal/workspace/origin.go`).
+  Under a base the shared clone also keeps a `github` remote of the repository on GitHub, since `gh` takes a command's repository from remotes on github.com alone; a removed setting takes away only that remote, its key and its copy.
   A `git_ca_file` bundle reaches git only as `http.<base>/.sslCAInfo`, which git applies to that base's scheme, host, port and path prefix alone: in the clone's own configuration beside a copy in its git directory, in provisioning's git environment, and on the command line of the leak guard's destination read (`internal/leakguard/held.go`).
   The daemon reads the bundle once at boot and hands it to every launch as a launch secret, and under Kubernetes to `workspace-init` and the repository cache through their provisioning Secret (`internal/runtime/sandbox/gitorigin.go`).
   A repository cache's pod is made again, on its Sandbox and volume, when its template names another base or bundle than the configuration (`templateReoriginated`).

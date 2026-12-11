@@ -538,6 +538,81 @@ func TestPodReviewPreparationRunsEveryGitThroughItsRunner(t *testing.T) {
 	}
 }
 
+// reviewFetchStub runs every Git command through Runner but a fetch, which it keeps with its
+// environment and answers as a refused fetch, so no fetch leaves the test.
+type reviewFetchStub struct {
+	Runner
+	fetches []Command
+}
+
+func (r *reviewFetchStub) Run(ctx context.Context, command Command) (Result, error) {
+	if slices.Contains(command.Argv, "fetch") {
+		r.fetches = append(r.fetches, command)
+		return Result{ExitCode: 128, Stderr: "fatal: the test reaches no remote"}, nil
+	}
+	return r.Runner.Run(ctx, command)
+}
+
+// configPair is the value env gives key through git's GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>
+// pairs, and whether it gives one.
+func configPair(env []string, key string) (string, bool) {
+	for _, entry := range env {
+		name, value, _ := strings.Cut(entry, "=")
+		index, ok := strings.CutPrefix(name, "GIT_CONFIG_KEY_")
+		if !ok || value != key {
+			continue
+		}
+		for _, entry := range env {
+			if found, ok := strings.CutPrefix(entry, "GIT_CONFIG_VALUE_"+index+"="); ok {
+				return found, true
+			}
+		}
+	}
+	return "", false
+}
+
+// A pod reviewer's fetch of a commit the shared clone lacks reaches the issue's recorded repository
+// on GitHub, or, under the git base the daemon tells it (GitBaseURLVariable), that repository under
+// the base, trusting the copy of the origin's CA bundle the shared clone keeps for that base alone.
+// A base that is no https URL is refused, naming the variable, and nothing is fetched.
+func TestAPodReviewersFetchReachesTheRecordedRepositoryUnderItsBase(t *testing.T) {
+	// Not parallel: changes the package's review staging root.
+	f := newReviewFixture(t)
+	base := f.commit("base", map[string]string{"notes.txt": "one\n"})
+	f.checkout(base)
+	setReviewStagingRoot(t, t.TempDir())
+	kept := filepath.Join(f.ws.Clone, ".git", originCAName)
+	if err := os.WriteFile(kept, []byte("bundle\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := strings.Repeat("cd", 20)
+	const gitBase = "https://git.example.test/mirror"
+	for _, tc := range []struct {
+		gitBase, url string
+	}{
+		{"", GitHubURL(f.ws.Repo)},
+		{gitBase, gitBase + "/" + f.ws.Repo.String()},
+	} {
+		run := &reviewFetchStub{Runner: NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})}
+		if err := PreparePodReviewObjects(t.Context(), run, f.ws.Dir, base, missing, tc.gitBase); err == nil || len(run.fetches) != 1 {
+			t.Fatalf("prepare of %s under base %q = %v after %d fetches, want one refused fetch", missing, tc.gitBase, err, len(run.fetches))
+		}
+		fetch := run.fetches[0]
+		if !slices.Contains(fetch.Argv, tc.url) || !slices.Contains(fetch.Argv, missing) {
+			t.Errorf("under base %q the fetch ran %q, want %s of %s", tc.gitBase, fetch.Argv, missing, tc.url)
+		}
+		ca, trusted := configPair(fetch.Env, caKey(gitBase))
+		if want := tc.gitBase != ""; trusted != want || (want && ca != kept) {
+			t.Errorf("under base %q the fetch trusts %q (%v) for %s, want the kept copy %s: %v", tc.gitBase, ca, trusted, gitBase, kept, want)
+		}
+	}
+	run := &reviewFetchStub{Runner: NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})}
+	err := PreparePodReviewObjects(t.Context(), run, f.ws.Dir, base, missing, "http://git.example.test")
+	if err == nil || !strings.HasPrefix(err.Error(), GitBaseURLVariable+" ") || !strings.Contains(err.Error(), "must be an https:// URL") || len(run.fetches) != 0 {
+		t.Fatalf("prepare under an http base = %v after %d fetches, want a refusal naming %s and no fetch", err, len(run.fetches), GitBaseURLVariable)
+	}
+}
+
 func TestReviewFetchFillsTheSharedStoreWithoutChangingRefsOrCheckout(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

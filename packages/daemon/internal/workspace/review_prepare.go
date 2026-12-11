@@ -101,16 +101,17 @@ func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, g
 		if origin.Base, err = ParseGitBaseURL(gitBase); err != nil {
 			return fmt.Errorf("%s %w", GitBaseURLVariable, err)
 		}
+		workspace, err := layoutWorkspace(dir)
+		if err != nil {
+			return err
+		}
+		origin.CAFile, _ = keptOriginCA(workspace.Clone)
 	}
 	store, err := openReviewObjectStore(ctx, run, dir)
 	if err != nil {
 		return err
 	}
 	defer store.close()
-	if !origin.IsZero() {
-		// The store reads the shared clone's objects, <clone>/.git/objects.
-		origin.CAFile, _ = keptOriginCA(filepath.Dir(filepath.Dir(store.objects)))
-	}
 	return store.prepare(ctx, base, head, OriginWithHelper(origin.URL(store.repo)).Trusting(origin))
 }
 
