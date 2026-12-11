@@ -7,15 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
@@ -106,8 +105,11 @@ func TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers(t *testing
 		remade := testnats.AwaitConsumerCopies(t, setup, revisions, durable, copies)
 		asked := previous.Config
 		change(&asked)
-		if got, want := withoutServerKeys(remade.Config), withoutServerKeys(asked); !reflect.DeepEqual(got, want) {
-			t.Fatalf("cycle %d: the remade durable's configuration is %s, want %s", cycle, configJSON(t, got), configJSON(t, want))
+		got := remade.Config
+		got.Metadata = bus.OwnMetadata(got.Metadata, 0)
+		asked.Metadata = bus.OwnMetadata(asked.Metadata, 0)
+		if !reflect.DeepEqual(got, asked) {
+			t.Fatalf("cycle %d: the remade durable's configuration is %s, want %s", cycle, configJSON(t, got), configJSON(t, asked))
 		}
 		if !remade.Created.After(previous.Created) {
 			t.Fatalf("cycle %d: the remade durable was created at %s, not after the one it replaced, created at %s", cycle, remade.Created, previous.Created)
@@ -216,18 +218,6 @@ func (r *requestTrace) answered(string, []byte, nats.Header) {
 
 func (r *requestTrace) pending() string {
 	return r.subject
-}
-
-// withoutServerKeys is config without the metadata keys the server sets itself ("_nats."), its
-// metadata nil where no other key is left.
-func withoutServerKeys(config nats.ConsumerConfig) nats.ConsumerConfig {
-	metadata := maps.Clone(config.Metadata)
-	maps.DeleteFunc(metadata, func(key, _ string) bool { return strings.HasPrefix(key, "_nats.") })
-	if len(metadata) == 0 {
-		metadata = nil
-	}
-	config.Metadata = metadata
-	return config
 }
 
 // configJSON is config as the consumer API writes it, for a failure.

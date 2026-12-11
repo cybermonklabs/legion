@@ -222,6 +222,11 @@ func (h *hub) updateConsumer(t *testing.T, stream, consumer string, change func(
 // leader holds the assignment and its copy still counts the deleted leader as the group's, so it
 // leaves the read unanswered, and the other members hold no assignment to answer for
 // (nats-server v2.15.1 jsConsumerInfoRequest).
+//
+// A retry's not-found answer can mean only an in-flight tombstone, before the removal is
+// committed or applied (jsClusteredConsumerDeleteRequest). On that path, read until the applied
+// consumer is absent before AwaitMetaApplied snapshots the commit index and waits for every
+// member, so AddConsumer cannot mistake the old configuration for a conflicting consumer.
 func (h *hub) remakeConsumer(t *testing.T, stream, consumer string, change func(*nats.ConsumerConfig)) {
 	t.Helper()
 	config := h.consumer(t, stream, consumer)
@@ -230,8 +235,22 @@ func (h *hub) remakeConsumer(t *testing.T, stream, consumer string, change func(
 		sends++
 		err := h.admin.DeleteConsumer(stream, consumer, nats.MaxWait(wait))
 		if sends > 1 && errors.Is(err, nats.ErrConsumerNotFound) {
-			// An earlier send drew no answer and the meta leader took its removal: it answers a
-			// delete of a consumer whose removal it holds, in flight or applied, as not found.
+			// Unlike a successful delete acknowledgement, this answer does not prove the removal
+			// committed. ConsumerInfo prefers the applied assignment over the in-flight tombstone.
+			testwait.Until(t, fmt.Sprintf("consumer %s on %s to be removed after an unanswered delete", consumer, stream), func() (string, bool) {
+				err := testnats.AwaitReply(t, fmt.Sprintf("confirm removal of consumer %s on %s", consumer, stream), func(wait time.Duration) error {
+					_, err := h.admin.ConsumerInfo(stream, consumer, nats.MaxWait(wait))
+					return err
+				})
+				if errors.Is(err, nats.ErrConsumerNotFound) {
+					return "consumer not found", true
+				}
+				if err != nil {
+					t.Fatalf("confirm removal of consumer %s on %s: %v", consumer, stream, err)
+				}
+				return "the applied consumer is still present", false
+			})
+			h.cluster.AwaitMetaApplied(t)
 			return nil
 		}
 		return err

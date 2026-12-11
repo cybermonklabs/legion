@@ -41,15 +41,4 @@ A connection closed before its first use, or one that only nats.go's own calls u
 The bubble owns every bus and nats.go timer on a `natsgo.NoReconnect` connection created and used only inside `testwait.Bubble` through an in-memory `natsgo.InProcessServer` pipe.
 That connection needs no bus client, but one that can dial a socket or leave the bubble still does.
 
-## A request after a delete on a cluster
-
-On a cluster, the leader of a stream's or a consumer's own group answers its delete once that member has applied the removal, and the JetStream meta leader can apply it later (nats-server v2.15.1 `processClusterDeleteStream`, `processClusterDeleteConsumer`).
-Until the meta leader applies it, no member may answer a read of that stream or consumer: the meta leader still holds the assignment and its copy still counts the deleted leader as the group's, and the members that applied the removal hold no assignment to answer for (`jsStreamInfoRequest`, `jsConsumerInfoRequest`).
-nats.go's `AddConsumer` reads the consumer before it creates it, so a delete and a create of the same consumer meet this at once.
-A test can wait for every running member to apply the removal (`testnats.Cluster.AwaitMetaApplied`) before it sends the next request.
-Alternatively, it can send its own request through `testnats.AwaitReply`.
-Each send has a bounded wait.
-`AwaitReply` sends again after no answer or the cluster's no-leader error (10008).
-Use the application wait before a request that the test cannot send again.
-This includes a request that the code under test sends.
-`TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` (`packages/envoy/internal/topology/remake_forced_order_test.go`) forces that order on a three-member hub.
+For requests about a stream or consumer just deleted on a cluster, follow [A request after a delete on a cluster](a-request-after-a-delete-on-a-cluster.md).
