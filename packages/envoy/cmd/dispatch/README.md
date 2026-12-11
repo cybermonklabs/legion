@@ -564,56 +564,6 @@ A repository with no entry has no cap, and the window judges it as it did before
 Dispatch refuses to start on any other entry, naming the setting and the entry.
 The value is read at boot, so a new value takes effect at the evaluator's first pass after the restart that reads it, with no change of code.
 
-`DISPATCH_MERGE_BOT_MODES` gives repositories of that list a merge bot mode: comma-separated `owner/name=<mode>` entries, each repository one `DISPATCH_MERGE_WINDOW_REPOS` names and named once, and each mode `off` or `print`, such as `example/repo=print`.
-A repository with no entry is off.
-`DISPATCH_MERGE_BOT_GROUP_SIZES` sets each repository's fixed maximum N as comma-separated `owner/name=<N>` entries, for example `cybermonklabs/legion=4`.
-Each name is trimmed, lowercased, in `DISPATCH_MERGE_WINDOW_REPOS` and named once; N is a whole number from 1 through 2147483647.
-Each repository in print mode needs N; a blank setting is allowed while none is in print mode.
-The bot takes at most N compatible ready heads in the shared delivery rank, with no jump for a label, numeric level or fix of `main`.
-GitHub's queue capacity and the bot's recorded outcomes do not change N.
-In `print` the merge bot records, at each pass of the evaluator that judges the repository, the group of ready pull requests it would build where it differs from the last (`merge_bot_groups`), and how each pull-request head that leaves the merge queue ended, from the queue reads and GitHub's merge-group runs (`merge_bot_outcomes`); it reads GitHub in its own loop outside the evaluator's passes, and writes nothing to GitHub.
-Dispatch refuses to start on any other entry, naming the setting and the entry.
-
-`merge_bot_judgements` holds each repository's accepted judgement sequence number, and `mergebotstore.Store.RecordGroup` locks that row while it checks whether the group changed.
-`merge_bot_outcome_claims` holds each repository's database-clock rate claim for outcome reads, not a held lease (`mergebotstore.Store.ClaimOutcomeStep`).
-`merge_bot_run_causes` keeps the cause of each failed merge-group run attempt apart from head outcomes (`mergebotstore.Store.RecordRunCause`).
-
-The core `internal/dispatch/mergebot` package imports `mergewindow`, not `delivery`; neither the window nor delivery imports the bot core.
-The composition root supplies its Postgres `mergebotstore`, its read-only `mergebot.GitHubReads` adapter (`mergebotgithub`), and the gate's answer for each issue at the pull-request head (`api.GateReader.ResultsAt`).
-The evaluator's `OnEvaluation` hook keeps the evaluated snapshot before check publication;
-`OnPass` supplies liveness on unchanged passes, and `WantsJudgement` limits optional recording metadata to enabled bot repositories.
-The bot's own loop performs the GitHub reads outside the evaluator's passes.
-Its candidate readiness requires an affirmative mergeability answer at the current pull-request head and base branch, not merely the window's queued readiness.
-Its issue acceptance is separate from the `before_merge` gate.
-`api.GateReader.ResultsAt` reads the newest plan and step records that `dispatch steps` prints (`workflowstore.AcceptanceSteps`).
-If that plan contains `acceptance:owner`, each such step's newest matching run in the plan's generation must have passed at the current head, or at an earlier head carried by the window's approval carry (`conflicts.Client.ForwardMerges`).
-The bot uses that shared carry's answer at the judged head of the pull request's own base branch, including a lower layer's branch in a stack, rather than a separate carry rule.
-A passed run without its full end commit proves no head.
-A default plan is a plan too; an issue with no plan or no `acceptance:owner` step, and a pull request with no Dispatch issue, has no acceptance requirement.
-An applicable acceptance that does not pass leaves the head out with `issue_acceptance_not_passed`, apart from `issue_results_not_passed` for the `before_merge` checks.
-A failed plan, step, carry or check read leaves the facts unread and the head out.
-Only when a configured repository is in print mode, boot reads the database clock once before starting its loops.
-Failure to read that clock stops boot.
-The process's evaluator snapshot accepts an affirmative pair only if `mergeable_read_at` is at or after that process start.
-`writeWindowMergeableRead` writes that column, with its query's own database-clock start in the same statement as the pair.
-An old pod's `UNKNOWN` write and unrelated writes that advance the row's `updated_at` cannot establish fresh evidence.
-Missing or older read times become unknown to the bot; the window's conflict policy is independent of this freshness cutoff.
-Server registration publishes each print process's exact cutoff in `server_process_mergeable_barriers`.
-That feature row uses the `server_processes` heartbeat and live window.
-The evaluator keeps its own cutoff.
-Every reconcile holder selects against the greater of its own cutoff and the newest live print cutoff, including when its own repositories are off.
-Before unbounded list/review work, each reconcile pass or refresh reads at most 20 stale current-head candidates, oldest dedicated read time first.
-For C stable stale candidates after the newest live cutoff, the bound for every live evaluator is `ceil(C/20)` successful lease passes on the five-minute cadence, each with a four-minute deadline.
-Pending batches use the two-second wake gap to finish sooner.
-This bound assumes GitHub/database availability and no event fencing the selected read; a failed or fenced read remains unknown.
-When no process has a print repository, boot reads no barrier clock and no targeted stale-mergeability read runs; the window uses its ordinary MERGEABLE answer.
-`writeWindowMergeableRead` stamps its dedicated time on ordinary mergeability reads in every mode.
-Deploy the binary with every repository off before activating print mode separately.
-`GET /api/v2/merge-bot/groups` reads the day's recorded groups, exposing an issue's rank only to a caller who can see its project.
-`GET /api/v2/merge-bot/shadow` reads the print-only comparison:
-actual required-workflow runs, their recorded membership and causes, recorded bot proposals, and the reasons the day cannot stand.
-Both routes and the bot's GitHub adapter are read-only with respect to GitHub.
-
 `DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` name the deployment's approval check: the name of a check run, and the GitHub App, by its id, whose run of it counts.
 Both are set or neither; unset, approval is a standing approving review in every repository.
 A repository of `DISPATCH_MERGE_WINDOW_REPOS` whose rules require a check of that name is in check mode (`mergewindow.Ready`), and every other one stays in review mode.
@@ -657,7 +607,6 @@ Other headless states, including unknown states, and headless incomplete entries
 A present head is always recorded and protected.
 `merge_window_queues` holds each repository's merge queue as the last read of it found it, front first: each entry's pull request and head, its place and its state as GitHub numbers and names them, its head commit where GitHub builds it a merge group, and whether a client put it in against a held verdict, the check the window posted at that head a failure when a read first found the entry there.
 Statements that change rows of the first five notify the evaluator on `dispatch_merge_window`; `merge_window_queues`, which each queue read writes whole, notifies nobody.
-In the same transaction each queue read writes `merge_bot_queue_reads`, the merge bot's one record of which pull requests each merge group held: one row per read, its entries by merge group, notifying nobody; the read deletes its repository's rows that began more than 30 days before it.
 A queue read that changes which pull requests are queued notifies through the rows it writes in the others, but a write of the queue record alone, as a refresh's queue read makes, wakes no evaluator: its effect waits for the next timed pass, at most `PassInterval` later, while a complete read wakes the evaluator through its write of `merge_window_repositories`.
 An older pull request event does not replace head, draft, fork or stack observations.
 A queue move, and a push to a pull request queued or waiting for a queue read, requests a new queue read without asserting membership; a queue read writes only the rows whose queue place it changes.
@@ -750,12 +699,12 @@ If the head write commits first, the pass sees the open or merged head and does 
 A refresh whose attribution a later link change overtook before its write leaves the head row unread again and owes the window one more read (`leaveUnreadIfOvertaken`).
 GraphQL's `stack` field supplies stack membership.
 A refused stack field marks the stack unread.
-GraphQL's `mergeable` field supplies GitHub's mergeable answer under the same write fence.
-`CONFLICTING` records the answered head and base branch, and clears the affirmative answer.
-`MERGEABLE` records its head and base branch, and clears the conflicting pair.
-An `UNKNOWN`, null or absent answer clears the affirmative answer and retains a known conflict.
-Only an answer at the current pull-request head and base branch applies.
-A push or retarget cannot reuse an answer from a different head/base-branch pair; the window's conflict worker checks against the current base.
+GraphQL's `mergeable` field supplies GitHub's conflict answer in the same read, under the same write fence.
+`CONFLICTING` records the answered head and base branch.
+`MERGEABLE` clears that pair.
+An `UNKNOWN`, null or absent answer retains the last pair while GitHub computes the next answer.
+Only a pair matching the head row's current head and base applies.
+A push or retarget therefore does not reuse a conflict from a different pair.
 With an approval check configured, the same fields also ask GitHub for the check at the pull request's head (`delivery.windowApprovalCheckSelection`): the head branch's last commit, the check suites there of the configured App, each with its own App and commit, and each suite's latest run of the check's name.
 The suites are filtered by the App alone: GitHub's suite filter by name (`CheckSuiteFilter.checkName`) selects a suite by its own name, not by a run's, and on 2026-12-07 it answered no suite at a head of cybermonklabs/legion where the runs' filter by that name (`CheckRunFilter.checkName`) found three runs.
 A filter is a request, not proof: a run counts only where GitHub's answer names the configured App as its suite's App, the pull request's head (`headRefOid`) as its suite's commit and the check's name as the run's own, and of those the run with the greatest id is the newest.
@@ -775,7 +724,6 @@ In review mode, or with no approval check, the pass reads nothing more, and with
 A reconcile write does not replace head or review facts an event wrote after the read began.
 The listener's CI record supplies the checks of approved heads, each one failed, passed or still running, without a GitHub check rollup.
 It also supplies the checks of a head with a run of the approval check read there.
-It separately supplies the strict successes the merge bot requires, which exclude neutral and skipped runs.
 An absent, expired or failed CI read does not establish readiness.
 
 A queue read failure keeps the last known membership unread and leaves the request pending.
@@ -847,7 +795,7 @@ A clean base merge needs no new review.
 With such an approval, the pull request is ready only once every check the repository requires has passed at its current head: a check run concluded `success`, `neutral` or `skipped`, or a commit status in state `success`.
 Each required check's own result counts, not the end of all the head's checks, so a check the repository does not require holds nothing back, also while it runs.
 A required check that failed, that still runs, or that has no run at the head leaves the pull request not ready, and the verdict names the check and how it stands.
-The window's own `merge-window` check run and the bot's `merge-bot` check run are never among these readiness requirements.
+The window's own `merge-window` check run is never one of these checks.
 No view of the current head's checks, or a failed read of its CI record, leaves readiness unread, and a view of an older head says nothing of the current one.
 A pull request in the merge queue stays ready by its place there, whatever its checks say.
 
