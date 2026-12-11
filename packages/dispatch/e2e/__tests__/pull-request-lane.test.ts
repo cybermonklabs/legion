@@ -123,7 +123,7 @@ test(
     expect(layoutRows.map(({ title }) => title).sort()).toEqual(
       layoutCases.map(({ title }) => title).sort()
     );
-    expect(layoutRows.every(({ project }) => project === "stub")).toBe(true);
+    expect(layoutRows.every(({ project }) => project === "stub-layout")).toBe(true);
     for (const extension of [".har", ".scene.json", ".sockets.json"]) {
       const keys = layoutRows.map((row) => recordingFor(row, extension));
       expect(new Set(keys).size).toBe(layoutCases.length);
