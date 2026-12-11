@@ -72,6 +72,12 @@ INDEXES = ["grants_enrollment_live_expiry", "grants_request", "grants_live_expir
            "pending_memberships_stored_pending", "pending_memberships_pending",
            "pending_memberships_expired_stored", "pending_memberships_expired_due",
            "pending_memberships_uncomputed"]
+# The producer validator and its git checks read deployment metadata alone. They get what the
+# membership driver gives the same validator (pendingEnv): the private home, the locale, PATH,
+# TMPDIR and the Go and tool locations, and none of the disposable database inputs the process
+# drivers take.
+PRODUCER_INPUTS = ("HOME", "LANG", "BUN_RUNTIME_TRANSPILER_CACHE_PATH", "PATH", "TMPDIR", "GOCACHE",
+                   "GOMODCACHE", "GOTMPDIR", "GOTOOLCHAIN", "GOMAXPROCS", "PLAYWRIGHT_BROWSERS_PATH")
 
 
 class EvidenceError(Exception):
@@ -298,16 +304,18 @@ def producer_validator(report, export, env):
             "missing producer validator source checkout/commit")
     require(isinstance(argv, list) and argv and all(isinstance(word, str) for word in argv) and
             Path(argv[0]).is_absolute() and os.access(argv[0], os.X_OK), "missing exact producer validator_command executable")
-    code, actual = execute(["git", "-C", source, "rev-parse", "HEAD"], env, ROOT)
+    # A filtered copy: the caller's environment keeps every input the process drivers take.
+    producer_env = {name: value for name, value in env.items() if name in PRODUCER_INPUTS}
+    code, actual = execute(["git", "-C", source, "rev-parse", "HEAD"], producer_env, ROOT)
     require(code == 0 and actual.strip() == commit, "producer validator checkout differs from source_commit")
-    code, _ = execute(["git", "-C", source, "merge-base", "--is-ancestor", commit, "origin/main"], env, ROOT)
+    code, _ = execute(["git", "-C", source, "merge-base", "--is-ancestor", commit, "origin/main"], producer_env, ROOT)
     require(code == 0, "producer validator source is not recorded as merged in origin/main")
     for name in ("declaration", "readback"):
         path = export.get(name)
         require(isinstance(path, str) and Path(path).is_absolute() and Path(path).is_file() and Path(path).stat().st_size > 0,
                 "missing non-empty producer " + name + " capture")
         report.setdefault("exports", []).append(dict(kind=name, path=path, sha256=digest(path)))
-    code, _ = execute(argv, env, source)
+    code, _ = execute(argv, producer_env, source)
     report["runs"].append(dict(command=argv, source_root=source, source_commit=commit,
                                executable_sha256=digest(argv[0]), exit_code=code))
     require(code in (0, 1), "producer validator could not judge export (exit " + str(code) + ")")

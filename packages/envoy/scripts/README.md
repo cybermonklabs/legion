@@ -100,6 +100,8 @@ It does not build, install or fetch missing inputs.
 Bash and Python 3.11 or later are required.
 The standalone `hot-reads-check.test.sh` uses synthetic exports and child executables to test the interface and refusals, without a database, broker, Go build or network.
 Those synthetic cases prove neither a production observation nor a process driver's broker behavior.
+Its Bazel target, `//packages/envoy/scripts:hot_reads_check_test`, holds `cmd/cipherd/README.md` beside the scripts so that the copied runfiles tree has `packages/envoy/cmd/cipherd`, the directory the wrapper runs each driver from; without it every head and control run is UNKNOWN with `executable unavailable or did not finish`.
+Under Bazel the test keeps each case's `report.json` files and an `invocation.json` (case, command, exit and expected exit) in `hot-reads-check/case-N/` of its undeclared outputs, never the capture tree, environment or raw child output.
 
 ```bash
 bash packages/envoy/scripts/hot-reads-check.sh pending \
@@ -165,6 +167,7 @@ The last is the plan comparison's dedicated disposable server.
 Existing driver restrictions on loopback, PostgreSQL version and database-creation rights still apply.
 Pass these private URLs through environment variables, never command arguments or a production DSN.
 The wrapper also preserves explicit Go scratch/cache locations, `GOTOOLCHAIN`, `GOMAXPROCS` and `PLAYWRIGHT_BROWSERS_PATH`.
+The producer validator and its `git` checks read deployment metadata alone, so they get only the private home, locale, `PATH`, `TMPDIR` and those Go and tool locations: no database URL or other process input reaches them.
 
 ### Authorized rollout export
 
