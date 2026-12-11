@@ -560,6 +560,8 @@ go_srcs(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/daemon/cmd/legion:__pkg__",
+        "//packages/daemon/cmd/legiond:__pkg__",
         "//packages/daemon/internal/leakguard:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/runtime/tmux:__pkg__",

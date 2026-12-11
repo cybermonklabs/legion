@@ -240,6 +240,7 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon/cmd/legion:__pkg__",
+        "//packages/daemon/cmd/legiond:__pkg__",
         "//packages/envoy:__pkg__",
     ],
 )

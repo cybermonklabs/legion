@@ -21,7 +21,17 @@ go_test(
         "modules_test.go",
         "release_test.go",
     ],
+    data = [
+        "//:.github/go-release-targets.json",
+        "//:go_work",
+        "//packages/daemon:legion_go_srcs",
+    ],  # keep
     embed = [":legiond_lib"],
+    # These tests run host go in the checkout (testcheckout).
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/control",
