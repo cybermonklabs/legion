@@ -34,10 +34,10 @@ const scratch = join(dir, "tmp");
 // The proc root refuse_leftovers reads in prerequisites (`${proc_root:-/proc}`). Over the host's
 // /proc it reads every process the host has, so the host's process count sets the row's time, and
 // a process an earlier run of the proof left anywhere on the host, its driver gone, fails the row.
-// The run starts no process of its own before that walk, and no earlier run's process is the
-// row's, so the root holds one entry alone: an unreal pid whose command line only
-// refuse_leftovers reads (unrealReader), so a refuse_leftovers that walked the host's /proc again
-// fails the row rather than only slowing it.
+// Every process the run has started by then, such as the transcript's tee, belongs to its live
+// driver or names no run, so refuse_leftovers names none of them. No earlier run's process is the
+// row's: the root holds one unreal pid whose command line refuse_leftovers reads (unrealReader).
+// The teardown's stop_marked_processes reads the same root and finds no process naming this run.
 const proc = join(dir, "proc");
 // Where the stand-in `secrets` records that it was asked.
 const asked = join(dir, "secrets-asked");
@@ -114,7 +114,8 @@ const tools = [
 // The gate is given every name: it walks each one and names the missing ones in its warning.
 // `found` is the run's own walk, whose real binaries the stand-in PATH below is built from.
 const found = new Map(tools.map((name) => [name, hostTool(name)] as const));
-const host = hostGate({ programs: tools });
+// mkfifo serves unrealReader only and is not part of the run's PATH.
+const host = hostGate({ programs: [...tools, "mkfifo"] });
 
 // Nothing below is read by a run that will not happen, so a host that skips builds none of it;
 // and it is built in a hook, below the one the reservation registered, so a run that selects no
