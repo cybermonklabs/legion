@@ -125,6 +125,9 @@ type GitHub struct {
 	// RefuseInstallationLookups'.
 	installationLookupRepo                               string
 	installationLookupStatus, installationLookupFailures int
+
+	// requiredChecks is RequireChecks' required-check list for the repository's rules answer.
+	requiredChecks []string
 }
 
 // CheckMints counts every Checks write mint requested for repo, including refused mints.
@@ -510,7 +513,7 @@ func NewHarness(t *testing.T, database *store.Store) *Harness {
 	origin := NewOrigin(t)
 	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4))
 	t.Cleanup(worker.Close)
-	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}}
+	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}, requiredChecks: []string{"ci-ok"}}
 	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{states: map[string]cistore.State{}, absent: map[string]bool{}, refused: map[string]bool{}},
 		Clock: clocktest.Held(), heads: map[int]*headRow{}}
 	h.client = appClient(t, gh)
@@ -521,7 +524,7 @@ func NewHarness(t *testing.T, database *store.Store) *Harness {
 			return attributor.LoadWindowSnapshot(ctx, database.Pool, repo, now)
 		},
 	}
-	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{ci-ok}', now())`, Repo, origin.SHA("main"))
+	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, $3, now())`, Repo, origin.SHA("main"), gh.requiredChecks)
 	h.work = origin.Clone(t)
 	return h
 }
@@ -535,6 +538,17 @@ func (h *Harness) Exec(statement string, args ...any) pgconn.CommandTag {
 		h.t.Fatalf("%s: %v", strings.TrimSpace(statement), err)
 	}
 	return tag
+}
+
+// RequireChecks sets the repository's required checks, in the recorded read and in the fake
+// GitHub's rules answer, so a reconcile keeps them.
+func (h *Harness) RequireChecks(names ...string) {
+	h.t.Helper()
+	names = append([]string{}, names...)
+	h.GitHub.mu.Lock()
+	h.GitHub.requiredChecks = names
+	h.GitHub.mu.Unlock()
+	h.Exec(`update merge_window_repositories set required_checks = $2 where repo = $1`, Repo, names)
 }
 
 // Issue writes issue key of project at priority and board rank, as a new issue or over the one there.
@@ -1052,7 +1066,11 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && path == "/graphql":
 		g.graphQL(w, r)
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/rules/branches/main"):
-		g.encode(w, http.StatusOK, []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}}}}})
+		checks := make([]map[string]string, 0, len(g.requiredChecks))
+		for _, name := range g.requiredChecks {
+			checks = append(checks, map[string]string{"context": name})
+		}
+		g.encode(w, http.StatusOK, []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": checks}}})
 	case r.Method == http.MethodPost && strings.HasSuffix(path, "/check-runs"):
 		var run struct {
 			Name, Status, Conclusion string

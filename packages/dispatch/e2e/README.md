@@ -456,7 +456,7 @@ bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,
 the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
 takes (below) and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
-last two projects of the list run.
+last three projects of the list run.
 
 `e2e/conversation-refresh-retention.e2e.ts` holds comment responses to check that older ask and handoff controls keep their original elements and local state when a refresh adds another page.
 It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
@@ -473,7 +473,7 @@ that loses its tag drops out of them with no failure: read a project's rows with
 `e2e/__tests__/row-configurations.test.ts` refuses a row that runs twice in one
 engine, viewport, origin and server-process count. The iPhone project uses Chromium with iPhone
 13 viewport, touch, and user-agent emulation. A deployed run (`bun run e2e:deployed`) uses the
-same projects but the two stubbed ones, the three `-alone` ones and `chromium-bus`, so its
+same projects but the three stubbed ones, the three `-alone` ones and `chromium-bus`, so its
 `iphone` project also runs only the `@phone` tests, and it holds no wall-clock row: that command
 names no project, and the three wall-clock projects are out of the default selection. A deployed
 run holds every row of its projects but the wall-clock ones, which are a run of their own, under
@@ -1273,13 +1273,15 @@ would be invisible to it.
 Its origin is its own, a static file server over `web/dist` rather than a Dispatch server
 (e2e/stub/origin.ts), which is also what gives it a configuration key of its own: `chromium`
 runs the same engine at the same viewport, and the origin is what tells the two apart.
-`testIgnore: []` because `e2e/playwright.config.ts`'s own `testIgnore` holds `stubSpecs`, to keep a project
-that names neither selector from picking these rows up; a project's `testIgnore` replaces this
-one's, so the empty array is what lets these rows reach the project that exists for them.
+Each names a `testIgnore` of its own because `e2e/playwright.config.ts`'s own `testIgnore` holds
+`stubSpecs`, to keep a project that names neither selector from picking these rows up; a
+project's `testIgnore` replaces this one's, so an array without `stubSpecs` is what lets these
+rows reach the projects that exist for them: `[]` for `stub-phone` and `stub-layout`, and for
+`stub` the layout spec alone (`layoutRuleSpecs`), whose rows `stub-layout` runs.
 Recording (`DISPATCH_E2E_STUB_RECORD=1`) is the one run where these rows meet the real stack:
 the project takes the harness's base URL, the static server is not started, and each row writes
 what it fetched (e2e/stub/stub-test.ts).
-`retries: 0` on both, for two reasons of this layer's own. On replay a stubbed row reaches
+`retries: 0` on all three, for two reasons of this layer's own. On replay a stubbed row reaches
 no server, no database and no fake: its answers come from a committed file, so a row that
 fails once and passes once is not a flake to be retried past but a defect of the recording,
 the page or the row, and the lane should say so. A recording run does reach the real
@@ -1292,8 +1294,8 @@ fixtures at all, so the guard's refusal is raised on the first attempt and never
 retry, and the run reports the row flaky and exits 0.
 
 `stub-phone`:
-The phone half, which `iphone` is to `chromium`, and exactly that: `stub` runs every stub
-row as `chromium` runs every row of the suite, and this one greps the `@phone` tag as
+The phone half, which `iphone` is to `chromium`, and exactly that: `stub` runs every stub row,
+`stub-layout`'s apart, as `chromium` runs every row of the suite, and this one greps `@phone` as
 `iphone` does. `stub` does **not** invert the tag, which it did until a review read the
 three rows that cost: a `@phone` row that `chromium` ran at the desktop width lost that
 case in the move, and a moved row has to assert what it asserted before. A row that is a
@@ -1302,10 +1304,28 @@ phone row alone carries ` @phone-only` beside its `@phone`, which this project g
 invert. Those rows used to say it in their own bodies instead, with a `test.skip` against
 `testInfo.project.name`, so `stub` scheduled a row it was never going to run.
 
+`stub-layout`:
+The layout rows of the stubbed layer (`layout-rule.stub.e2e.ts`, which `layoutRuleSpecs`
+names), with `stub`'s browser, origin, `grepInvert` and `retries: 0`, plus `workers: 1`.
+`stub` ignores that file and this project selects no other, so its rows run here alone; none
+of them carries `@phone`, so `stub-phone` runs none of them either. A layout row loads the
+whole app fresh for each reading, and `layoutRowTimeoutMs` (e2e/layout-check.ts) gives a row
+6 s for each reading it takes, and never less than 60 s.
+Measured in build Jobs with a 4-CPU limit and four Playwright workers, a layout row run alone
+read in a median of 1.1 to 2.0 s and at most 3.7 s. Four heavy layout rows run at once on the
+four workers, as one CI shard leg ran them, read in medians of 3.3 to 5.2 s and at most
+15.9 s, and one of them failed. With the cap a run takes its layout rows one at a time while
+its other workers run its other rows: Playwright takes `workers` per project, as the paragraph
+of `aloneProjects` says, and the run's own `workers` stays what it was given. The cap is the
+project's one remedy: a row's time budget is `layoutRowTimeoutMs`'s, `retries: 0` is `stub`'s,
+and no row skips. The rows' recordings are under `e2e/__recordings__/stub-layout/`, since a
+recording's directory is named for its project (e2e/stub/recordings.ts).
+
 `testIgnore`:
 The projects in `e2e/playwright.config.ts` that name no `testIgnore` of their own inherit this one. `stubSpecs` is
-here so that a project which names neither selector never picks a stubbed row up: the `stub`
-project names `testIgnore: []`, which is what lets those rows reach it.
+here so that a project which names neither selector never picks a stubbed row up: each stub
+project names a `testIgnore` of its own that leaves `stubSpecs` out, which is what lets those
+rows reach it.
 
 `fullyParallel`:
 Every row is independent: it empties its stack's database and fake listeners itself
@@ -1325,7 +1345,7 @@ One retry on CI, none locally. A row that fails once and passes on the retry is 
 `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
 publishes its flake rate from. Locally a retry would hide a failure the developer is looking
 at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-none of its own: the three `-alone` projects, `chromium-bus`, the two `visual` ones, the two
+none of its own: the three `-alone` projects, `chromium-bus`, the two `visual` ones, the three
 stubbed ones and the multiprocess one each set `retries: 0`, each for a reason its own
 paragraph gives.
 

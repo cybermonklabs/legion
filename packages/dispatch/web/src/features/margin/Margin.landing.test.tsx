@@ -162,7 +162,7 @@ async function nextFrame(): Promise<void> {
  * count, so what follows is judged on its own. The wait takes one frame after another, each inside
  * `act` (`nextFrame`), with no real time between them outside it, so a timer of the reply composer
  * landing in the wait draws inside `act`; it is `turnsUntil`'s, which fails naming what it waited
- * for once its bound of real time has passed, if the margin never stops changing.
+ * for at the row's deadline read in real time, if the margin never stops changing.
  */
 async function marginSettled(): Promise<void> {
   let stillFrames = 0;
@@ -178,8 +178,8 @@ async function marginSettled(): Promise<void> {
   });
   try {
     await turnsUntil(
-      () => stillFrames > RELAYOUT_SETTLES_FRAMES,
       "the margin to hold its shape for a whole relayout window",
+      () => stillFrames > RELAYOUT_SETTLES_FRAMES,
       {
         turn: async () => {
           await nextFrame();

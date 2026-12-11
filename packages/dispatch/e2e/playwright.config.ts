@@ -151,6 +151,10 @@ const visualSpecs = /visual\.e2e\.ts$/;
 // `visualSpecs` gives above.
 const picturesSpecs = /ask-card-pictures\.e2e\.ts$/;
 
+// The one spec of the stubbed layer's layout rows (`layout-rule.stub.e2e.ts`), which `stub`
+// ignores so that `stub-layout` runs it alone (e2e/README.md, "The Playwright configuration").
+const layoutRuleSpecs = /\/layout-rule\.stub\.e2e\.ts$/;
+
 // Groups projects that scale across all `--workers` without conflicting with single-worker
 // timing, bus or visual projects (e2e/README.md, "The Playwright configuration").
 const parallelProjects = [
@@ -394,14 +398,15 @@ const picturesProjects = [
   },
 ] satisfies Project[];
 
-/** Unconditional recorded-API projects with `testIgnore: []` and `retries: 0` so duplicate checks
- * see them and recording bugs fail red (e2e/README.md, "The Playwright configuration"). */
+/** Unconditional recorded-API projects, each naming its own `testIgnore` without `stubSpecs`, and
+ * `retries: 0`, so duplicate checks see them and recording bugs fail red (e2e/README.md, "The
+ * Playwright configuration"). */
 const stubProjects = [
   {
     name: "stub",
     retries: 0,
     testMatch: stubSpecs,
-    testIgnore: [],
+    testIgnore: [layoutRuleSpecs],
     grepInvert: phoneOnlyTagged,
     use: {
       ...devices["Desktop Chrome"],
@@ -422,13 +427,29 @@ const stubProjects = [
       baseURL: stub.recording ? baseUrl : stubOrigin(),
     },
   },
+  // `stub`'s settings over the layout rows alone, one row at a time, because four layout rows at
+  // once on a leg's four workers read past the time a reading is given (e2e/README.md, "The
+  // Playwright configuration").
+  {
+    name: "stub-layout",
+    retries: 0,
+    testMatch: layoutRuleSpecs,
+    testIgnore: [],
+    grepInvert: phoneOnlyTagged,
+    use: {
+      ...devices["Desktop Chrome"],
+      baseURL: stub.recording ? baseUrl : stubOrigin(),
+    },
+    workers: 1,
+  },
 ] satisfies Project[];
 
 export default defineConfig({
   testDir: ".",
   testMatch: /.*\.e2e\.ts/,
   // Default ignore list for projects without their own `testIgnore` so stubbed specs run only in
-  // projects that opt in with `testIgnore: []` (e2e/README.md, "The Playwright configuration").
+  // the stub projects, whose own `testIgnore` leaves `stubSpecs` out (e2e/README.md, "The
+  // Playwright configuration").
   testIgnore: harnessProcessCount === 1 ? [multiprocessSpecs, stubSpecs] : [stubSpecs],
   outputDir: "test-results",
   // Runs rows across stacks in parallel because every row resets its own database and fake
