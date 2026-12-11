@@ -33,7 +33,7 @@ type CallerConfig struct {
 	Grants func(repository string) (http.RoundTripper, bool)
 	// Recorder records each call (github.Recorder.Transport); nil records none.
 	Recorder *github.Recorder
-	// Budget is the process's budget, which each call is reserved in (Budget.Reserve).
+	// Budget is the process's budget, which admits each call (budgeted.RoundTrip).
 	Budget *Budget
 	// Installations is the hook list's installations, by account.
 	Installations map[string]string
@@ -45,7 +45,7 @@ type CallerConfig struct {
 }
 
 // Caller is one loop's way to GitHub: a client for each repository whose read grant is live, each
-// call through the grant's transport, recorded, reserved in the installation's budget and paced to
+// call through the grant's transport, recorded, admitted by the installation's budget and paced to
 // the loop's requests a second.
 type Caller struct {
 	config        CallerConfig
@@ -101,9 +101,10 @@ func (c *Caller) Client(owner, repo string) (*github.Client, string, error) {
 	return client, installation, nil
 }
 
-// budgeted is one installation's calls of a caller: each waits for the loop's pace, is reserved in
-// the installation's budget, and has its answer read for the budget, a limit GitHub named among
-// them, which holds every caller of the installation (Budget.Answered).
+// budgeted is one installation's calls of a caller: each reads the installation's backoff, waits
+// for the loop's pace, which admits it with the budget's word at that moment, and has its answer
+// read for the budget, a limit GitHub named among them, which holds every caller of the
+// installation (Budget.Answered).
 type budgeted struct {
 	caller       *Caller
 	installation string
@@ -113,12 +114,8 @@ type budgeted struct {
 func (t *budgeted) RoundTrip(request *http.Request) (*http.Response, error) {
 	ctx := request.Context()
 	started := startedOf(ctx)
-	if err := t.caller.pace.wait(ctx); err != nil {
-		closeBody(request)
-		started()
-		return nil, err
-	}
-	if err := t.caller.config.Budget.Reserve(t.caller.config.Loop, t.installation); err != nil {
+	err := t.caller.pace.wait(ctx, t.caller.config.Budget, t.caller.config.Loop, t.installation)
+	if err != nil {
 		closeBody(request)
 		started()
 		return nil, err
@@ -169,10 +166,17 @@ type pacer struct {
 	sent []time.Time
 }
 
-// wait returns once one more request keeps the loop within its pace, and counts it, or with ctx's
-// error once ctx ends first.
-func (p *pacer) wait(ctx context.Context) error {
+// wait reads the shared backoff before seeking a pace slot, and again after every wait. It checks
+// and charges the budget only when a slot is available, at the final admission time. Neither lock
+// is held over a KV read, a sleep, or an HTTP response.
+func (p *pacer) wait(ctx context.Context, budget *Budget, loop Loop, installation string) error {
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := budget.readBackoff(installation); err != nil {
+			return err
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -186,6 +190,10 @@ func (p *pacer) wait(ctx context.Context) error {
 		}
 		p.sent = kept
 		if len(p.sent) < p.per {
+			if err := budget.admit(loop, installation, now); err != nil {
+				p.mu.Unlock()
+				return err
+			}
 			p.sent = append(p.sent, now)
 			p.mu.Unlock()
 			return nil

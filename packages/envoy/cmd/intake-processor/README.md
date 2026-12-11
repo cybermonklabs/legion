@@ -308,8 +308,15 @@ A verify request held because GitHub still runs a check suite of its head is ret
 Its episode then ends with one stop of the record, and the request is deleted only once that stop is recorded or the episode had ended.
 
 The reads send at most 10 GitHub requests a second, the reconcile at most 2 and the sweep at most 1.
-The reconcile's calls stay within a fifth of each installation's hourly limit and the processor's within half of it, and no call starts once GitHub's newest answer shows 80% of the limit used, until its reset.
+Reads and reconcile calls take their final pace slot after reading the installation's shared backoff, so delayed NATS replies cannot collect calls into a burst.
+A call that waits for a pace slot reads the shared backoff again before admission and is counted in the minute it starts, not the minute it began waiting.
+The reconcile's calls stay within a fifth of each installation's hourly limit and the processor's within half of it over any rolling hour.
+Their minute buckets retain the partially overlapping oldest minute; on a lease transfer, recent unwritten calls are charged through the previous holder's deadline, newest minutes first.
+The keys `calls.<installation>.reads` and `calls.<installation>.reconcile` preserve the time GitHub's limit was observed (`limit_at`) separately from the snapshot's `written_at`.
+Legacy limits with no observation time can only narrow an overlapping observation's budget; their original time bound (`limit_before`) survives later snapshot writes until a newer GitHub answer replaces it.
 A limit that any caller of an installation meets holds every caller of it until the time `backoff.<installation>` of `envoy_intake_state` names, `{"until": <RFC 3339>}`.
+An answer showing at least 80% of the limit used also writes that shared hold until its reset, with `"stop": true`, so other callers and restarted processes stay stopped.
+A successful answer that first shows 80% used keeps its body; the hold stops subsequent calls.
 
 Each line below names its head by `repository`, `pr` and `sha`; a request's line adds `request`, the request's revision; a retirement's line adds `episode` and `stream`; a restore's line adds `generation` and `stream`; and a line that carries a pull request's read adds `pull_read_at`, `pull_status`, `pull_number`, `pull_state` and `pull_head_sha`.
 
@@ -421,6 +428,9 @@ Each run writes `intake processor started` once its metrics port listens, with `
 
 Reach the processor's pod without a GitHub credential of your own, through a port-forward to the pod: no Service publishes the admin port.
 Each request below starts with the port-forward it needs, to the Deployment `envoy-intake-processor` in namespace `envoy` as `envoy-infra:gcp:Intake` names it, or to `pod/<processor-pod>`.
+Use two terminals for each example.
+Keep the port-forward in the foreground in terminal 1; run the request in terminal 2 only after it prints `Forwarding from 127.0.0.1:9091`.
+When the request finishes, stop that port-forward with Ctrl-C in terminal 1 before starting another example on port 9091.
 
 The default address inside the pod is `127.0.0.1:9091`.
 `ENVOY_INTAKE_ADMIN_LISTEN` accepts only a loopback address.
@@ -431,7 +441,12 @@ The port closes at shutdown before the processor drains.
   It uses the processor's complete leader-answered listing, with no consumer, and never lists the reclaim fence.
 
   ```sh
-  kubectl -n envoy port-forward deploy/envoy-intake-processor 9091:9091 &
+  # Terminal 1
+  kubectl -n envoy port-forward --address 127.0.0.1 deploy/envoy-intake-processor 9091:9091
+  ```
+
+  ```sh
+  # Terminal 2, once the port-forward is ready
   curl -fsS http://127.0.0.1:9091/admin/held
   ```
 
@@ -443,7 +458,12 @@ The port closes at shutdown before the processor drains.
   The processor never follows a redirect or fetches a second page for this request.
 
   ```sh
-  kubectl -n envoy port-forward deploy/envoy-intake-processor 9091:9091 &
+  # Terminal 1
+  kubectl -n envoy port-forward --address 127.0.0.1 deploy/envoy-intake-processor 9091:9091
+  ```
+
+  ```sh
+  # Terminal 2, once the port-forward is ready
   curl -fsS -D - 'http://127.0.0.1:9091/admin/hooks/<webhook-id>/deliveries?per_page=100'
   ```
 
@@ -458,7 +478,12 @@ The port closes at shutdown before the processor drains.
   Another repository or SHA neither fires nor disarms it.
 
   ```sh
-  kubectl -n envoy port-forward deploy/envoy-intake-processor 9091:9091 &
+  # Terminal 1
+  kubectl -n envoy port-forward --address 127.0.0.1 deploy/envoy-intake-processor 9091:9091
+  ```
+
+  ```sh
+  # Terminal 2, once the port-forward is ready
   curl -fsS -X POST -H 'Content-Type: application/json' \
     -d '{"repository":"<owner>/<repo>","sha":"<full-head-sha>"}' http://127.0.0.1:9091/admin/fault
   ```

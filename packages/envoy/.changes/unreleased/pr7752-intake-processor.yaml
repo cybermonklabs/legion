@@ -18,6 +18,10 @@ body: |-
   entry. Its loopback admin port lists the held records, reads a hook's delivery page and arms
   the fault point. `cmd/intake-hooks` lists the repository and organization hooks that deliver to
   intake, in the hook list's format.
+  Its reads and reconcile pace outbound calls after the shared budget read, count the partially
+  overlapping minute of a rolling hour and charge recent unwritten calls after a lease transfer.
+  GitHub limit observations keep their original ordering across snapshots, and the 80% stop is
+  shared across callers and restarts without discarding the successful answer that observed it.
   The processor image builds from its complete source closure. CI keeps its formatting and
   binary-packaging steps, and checks the settlement example against the daemon's decoder.
 custom:
