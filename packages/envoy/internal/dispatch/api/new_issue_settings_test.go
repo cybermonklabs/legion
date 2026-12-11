@@ -343,3 +343,27 @@ func TestNewIssueSettingsIgnoreCaseVariantMembers(t *testing.T) {
 		}
 	}
 }
+
+func TestNewIssueSettingsTypeErrorsNameTheMember(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	for _, version := range []string{"v1", "v2"} {
+		for _, tc := range []struct {
+			member string
+			body   map[string]any
+		}{
+			{"label", map[string]any{"label": 123, "session": ""}},
+			{"session", map[string]any{"label": "x", "session": 123}},
+			{"actor", map[string]any{"label": "x", "session": "", "actor": 123}},
+		} {
+			t.Run(version+"/"+tc.member, func(t *testing.T) {
+				path := "/api/" + version + "/settings/new-issue"
+				response := dispatchRequest(t, handler, http.MethodPut, path, tc.body, "alice")
+				code, message := refusalOf(t, response)
+				if response.Code != http.StatusBadRequest || code != "INVALID_JSON" || !strings.Contains(message, tc.member+":") {
+					t.Fatalf("response %d %s, want INVALID_JSON naming %s", response.Code, response.Body.String(), tc.member)
+				}
+			})
+		}
+	}
+}

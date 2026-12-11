@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -122,17 +123,17 @@ func (input *putNewIssueSettingsInput) UnmarshalJSON(data []byte) error {
 	*input = putNewIssueSettingsInput{}
 	if value, ok := members["label"]; ok {
 		if err := json.Unmarshal(value, &input.Label); err != nil {
-			return err
+			return fmt.Errorf("label: %w", err)
 		}
 	}
 	if value, ok := members["session"]; ok {
 		if err := json.Unmarshal(value, &input.Session); err != nil {
-			return err
+			return fmt.Errorf("session: %w", err)
 		}
 	}
 	if value, ok := members["actor"]; ok {
 		if err := json.Unmarshal(value, &input.Actor); err != nil {
-			return err
+			return fmt.Errorf("actor: %w", err)
 		}
 	}
 	return nil

@@ -2582,6 +2582,7 @@ GROUPS = [
         "TestNewIssueSettingsKeyedWritesSurviveLostAnswers",
         "TestNewIssueSettingsRefuseProjectScopedCredentials",
         "TestNewIssueSettingsRefuseUnavailableDatabase",
+        "TestNewIssueSettingsTypeErrorsNameTheMember",
         "TestNewIssueSettingsWritesAreSharedAndValidateInput",
         "TestNewIssueSettingsWritesLogTheActor",
         "TestNextExpiryIsMidnightWhenNothingLeavesSooner",
