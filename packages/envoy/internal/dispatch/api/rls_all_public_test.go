@@ -17,6 +17,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -314,15 +315,77 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		}
 	})
 	t.Run("keyword_and_meaning_search_answer_alike", func(t *testing.T) {
+		ctx := t.Context()
+		// These names hold no "drive", so its few-title path stays below the depth.
+		if _, err := world.raw.Pool.Exec(ctx, `
+			insert into issues (key, project_key, number, title, created_by, rank)
+			select $1 || '-' || n, $1, n, 'Orrery survey ' || n,
+			       '{"kind":"user","id":"alice"}', 'U' || n
+			  from generate_series(1, $2::int) n`, driveRelatedProject, contracts.SearchKindDepth+1); err != nil {
+			t.Fatalf("seed more orrery names than the title depth: %v", err)
+		}
 		embedder := &fakeEmbedder{vectors: map[string][]float32{rlsMeaningQuery: defaultVector()}}
 		processAllPending(t, world.raw, embedder)
+		drainSearchItems(t, ctx, world.raw)
+		requireTitlePath := func(q string, wantRanked bool) {
+			t.Helper()
+			tx, err := world.raw.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin q=%q's owner-side title count: %v", q, err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+			engine, err := readSearchEngine(ctx, tx, q)
+			if err != nil {
+				t.Fatalf("parse q=%q for its title path: %v", q, err)
+			}
+			if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+				t.Fatalf("set q=%q's title count to the read's English configuration: %v", q, err)
+			}
+			var names int
+			if err := tx.QueryRow(ctx, `select count(*) from (
+				select from search_items n
+				 where n.name <> '' and (n.name || '') OPERATOR(pg_catalog.@@) plainto_tsquery('english', $1)
+				 limit $2
+			) named`, store.SearchNameWords(engine.ranked), contracts.SearchKindDepth+1).Scan(&names); err != nil {
+				t.Fatalf("count q=%q's matching names as the title strategy does: %v", q, err)
+			}
+			if wantRanked {
+				if names <= contracts.SearchKindDepth {
+					t.Fatalf("q=%q has %d matching names, need more than %d for the ranked-title path", q, names, contracts.SearchKindDepth)
+				}
+			} else if names == 0 || names > contracts.SearchKindDepth {
+				t.Fatalf("q=%q has %d matching names, need 1..%d for the few-title path", q, names, contracts.SearchKindDepth)
+			}
+		}
 		pair := newAllPublicPair(t, world, false, func(deps *Deps) { deps.Embedder = embedder })
 		volatile := []volatileMember{{"took_ms", searchTook}, {"search_id", searchRecorded}}
-		for _, search := range []struct{ what, target string }{
-			{"the keyword search", "/api/v1/search?q=drive"},
-			{"the meaning search", "/api/v1/search?q=" + strings.ReplaceAll(rlsMeaningQuery, " ", "+")},
+		for _, search := range []struct {
+			what, target string
+			checkPath    func(string)
+		}{
+			{"the keyword search", "/api/v1/search?q=drive", func(q string) { requireTitlePath(q, false) }},
+			{"the ranked-title keyword search", "/api/v1/search?q=orrery&keywords_only=true", func(q string) { requireTitlePath(q, true) }},
+			{"the conditions-only search", "/api/v1/search?q=the+-ferry&keywords_only=true", func(q string) {
+				engine, err := readSearchEngine(ctx, world.raw.Pool, q)
+				if err != nil {
+					t.Fatalf("parse q=%q for its conditions-only path: %v", q, err)
+				}
+				var nodes int
+				if err := world.raw.Pool.QueryRow(ctx, `select numnode(plainto_tsquery('english', $1))`, engine.ranked).Scan(&nodes); err != nil {
+					t.Fatalf("read q=%q's ranked lexeme gate: %v", q, err)
+				}
+				if nodes != 0 || engine.conditions == "" {
+					t.Fatalf("q=%q ranks %q with %d English query nodes and conditions %q; need zero ranked nodes and nonempty conditions for the newest-items path",
+						q, engine.ranked, nodes, engine.conditions)
+				}
+			}},
+			{"the meaning search", "/api/v1/search?q=" + strings.ReplaceAll(rlsMeaningQuery, " ", "+"), nil},
 		} {
-			baseline := pair.baseline.serve(t, writer.request(t, search.target))
+			read := writer.request(t, search.target)
+			if search.checkPath != nil {
+				search.checkPath(read.URL.Query().Get("q"))
+			}
+			baseline := pair.baseline.serve(t, read)
 			request := pair.request.serve(t, writer.request(t, search.target))
 			var found struct {
 				Results  []json.RawMessage `json:"results"`

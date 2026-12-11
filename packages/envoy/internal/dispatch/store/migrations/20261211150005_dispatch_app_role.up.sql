@@ -26,9 +26,11 @@
 -- table's identity sequence: no request of this release can read a deployment-wide total, and no
 -- counting trigger
 -- writes them any more (20261128230939). store's TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed
--- holds the refusal. search_items (20261201082431) holds searchable text of every project, written
--- only on the system pool by the search items worker and fill and read by nothing in this release,
--- so the request role holds no privilege on it either. Nor on pull_request_closes
+-- holds the refusal. search_items (20261201082431) holds searchable text of every project,
+-- written on the system pool by the worker, synchronous drain and fill. Reviewed owner-run
+-- BM25 candidate/count/keyed functions serve request searches without exposing text or names;
+-- only keys, list/rank and the cached written_at needed for document metadata are returned.
+-- The request role retains no table privilege. Nor on pull_request_closes
 -- (20261202061244) or its identity sequence: it holds the close pass's attempts on the pull
 -- requests of every project's issues, read and written only on the system pool by the closer
 -- (prclose) and the boot's repository rename pass. Nor on the merge window evaluator's tables,
@@ -164,3 +166,6 @@ grant execute on function public.dispatch_project_rank_order(text) to dispatch_a
 
 grant execute on function public.dispatch_session_writes_since_person(text, text) to dispatch_app;
 grant execute on function public.dispatch_document_anchor_target_asks(uuid) to dispatch_app;
+grant execute on function public.dispatch_bm25_candidates(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer) to dispatch_app;
+grant execute on function public.dispatch_bm25_matches(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer) to dispatch_app;
+grant execute on function public.dispatch_bm25_item_matches(text, text, text, text, boolean) to dispatch_app;

@@ -196,6 +196,10 @@ var reviewedOwnerRunSettings = []string{"search_path=pg_catalog, public"}
 // what the caller cannot, or invoker. A function a migration adds fails
 // TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole until it is reviewed here.
 var reviewedFunctionSecurity = map[string]functionSecurity{
+	"dispatch_bm25_sql":          invoker,
+	"dispatch_bm25_candidates":   definer("the present search's BM25 body/title/newest discovery and cached-text/name rescoring read owner-only search_items; the typed owner-only renderer applies the existing item-policy functions and graph author reservation before every depth/few-name limit, and returns only list, kind, id, rank and written_at, the cached timestamp main uses for document metadata and tie order; request statements re-read original items by primary key"),
+	"dispatch_bm25_matches":      definer("the present search's capped total reads owner-only search_items through search_items_search; the same typed renderer applies existing item-policy functions, live-owner filters and graph author reservation before the count limit, and returns only matching kind/id keys, never text, name or written_at"),
+	"dispatch_bm25_item_matches": definer("the present search's meaning-condition and unmatched-fused probes read owner-only search_items by its kind/id primary key, apply the existing item-policy function and return keys alone, never text, name or written_at; their caller already reads those items under row security"),
 	// A send's claim needs deployment facts, not the sender's or recipient's filtered rows.
 	"dispatch_delivery_frame_limits": definer("each API delivery try reads whether any project is private and any project or limited member can require a frame mask, beside its existing claim statement; the sender's viewer may see neither, so both probes run as the owner, write nothing and return an explicit read failure for the sender's existing retry"),
 
@@ -817,6 +821,10 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_search_record_id_visible":  readsOnly("whether the viewer passes the rule of the search record of an id"),
 
 	// The candidate functions (form F3): each answers keys of rows its table's policy passes.
+	"dispatch_bm25_candidates":   readsOnly("only list, kind, id, rank and written_at of the items passing their canonical policy and graph author reservation before every limit; written_at preserves main's cached document metadata and tie order, while cached text and name never leave the owner query"),
+	"dispatch_bm25_matches":      readsOnly("only the kind/id keys of matching visible items, bounded by the typed total cap plus one, never text, name or written_at"),
+	"dispatch_bm25_item_matches": readsOnly("only the kind/id of the visible item whose words meet the supplied conditions, never text, name or written_at"),
+
 	"dispatch_issue_matches":          readsOnly("the keys of the issues whose words match a query, of the projects the viewer sees"),
 	"dispatch_comment_matches":        readsOnly("the ids of the comments whose words match a query and that comments' policy passes"),
 	"dispatch_ask_matches":            readsOnly("the ids of the asks whose words match a query and that asks' policy passes"),
@@ -1041,4 +1049,38 @@ func TestTheConversationRulesFailClosedAndFoldTheStoredLogin(t *testing.T) {
 			t.Errorf("liam, a limited member who did not send it, reads lena's broadcast")
 		}
 	})
+}
+
+// The request role receives only the reviewed candidate interface, not its renderer or the
+// cached searchable columns. written_at is the cached document timestamp, not a live substitute.
+func TestBM25CandidateInterfaceKeepsTheProjectionPrivate(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openMigratedTestStore(t, latestVersion)
+	const inputs = "(text,text[],text,text,text,timestamptz,timestamptz,jsonb,text,text[],integer,integer)"
+	const candidate = "public.dispatch_bm25_candidates" + inputs
+	const renderer = "public.dispatch_bm25_sql(text,text[],text,text,text,timestamptz,timestamptz,jsonb,text,text[],integer,integer,boolean)"
+	var names []string
+	var stable, definer bool
+	if err := database.Pool.QueryRow(ctx, `
+		select proargnames[pronargs + 1:array_length(proargnames, 1)], provolatile = 's', prosecdef
+		from pg_proc where oid = $1::regprocedure`, candidate).Scan(&names, &stable, &definer); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"list", "kind", "id", "rank", "written_at"}; !slices.Equal(names, want) || !stable || !definer {
+		t.Errorf("candidate outputs %v, stable=%t, definer=%t; want only %v from a stable owner read",
+			names, stable, definer, want)
+	}
+	var tableRead, rendererCall, candidateCall bool
+	if err := database.Pool.QueryRow(ctx, `
+		select has_table_privilege('dispatch_app', 'public.search_items', 'SELECT'),
+		       has_function_privilege('dispatch_app', $1, 'EXECUTE'),
+		       has_function_privilege('dispatch_app', $2, 'EXECUTE')`,
+		renderer, candidate).Scan(&tableRead, &rendererCall, &candidateCall); err != nil {
+		t.Fatal(err)
+	}
+	if tableRead || rendererCall || !candidateCall {
+		t.Errorf("request grants: table read=%t, renderer call=%t, candidate call=%t; want false, false, true",
+			tableRead, rendererCall, candidateCall)
+	}
 }

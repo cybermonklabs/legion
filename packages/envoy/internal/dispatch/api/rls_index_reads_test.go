@@ -2559,6 +2559,47 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 		}
 		t.Logf("the search of the request packages' SQL found %d conditions of group I", len(found))
 	})
+	t.Run("class_X_BM25_candidates_counts_and_keyed_probes", func(t *testing.T) {
+		// The owner-only projection has no policy and therefore is outside indexInventorySQL.
+		// Explain its actual typed renderer, not a copied query or an outer Function Scan.
+		fixture := newDocumentSearchFixture(t)
+		for _, statement := range fixture.statements(t) {
+			if statement.present == nil {
+				continue
+			}
+			plan := requestPlanWithoutSeqScans(t, fixture.database, statement.statement, statement.arguments...)
+			requirePresentSearchReads(t, t.Context(), fixture.database, statement.name,
+				*statement.present, plan, "set local enable_seqscan = off")
+			for _, relation := range []string{"issues", "artifacts", "comments", "asks", "messages"} {
+				if explaintest.SeqScansRelation(t, plan, relation) {
+					t.Errorf("%s re-reads %s without an index:\n%s", statement.name, relation, explaintest.Outline(t, plan))
+				}
+				for _, scan := range explaintest.IndexScans(t, plan) {
+					if scan.Relation == relation && scan.Cond == "" {
+						t.Errorf("%s re-reads %s through %s without a key:\n%s",
+							statement.name, relation, scan.Index, explaintest.Outline(t, plan))
+					}
+				}
+			}
+		}
+		tx, err := fixture.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(t.Context())
+		plan := explaintest.OnePlan(t, lookupBodyExplained(t, tx, "dispatch_bm25_item_matches",
+			[]any{"issue", fixture.issueKey, documentSearchWord, "", true}))
+		reads := searchItemsReads(t, plan)
+		if len(reads) == 0 {
+			t.Fatalf("the keyed owner probe reads no search_items row:\n%s", explaintest.Outline(t, plan))
+		}
+		for _, read := range reads {
+			if read.Index != "search_items_pkey" || !strings.Contains(read.IndexCond, "kind") || !strings.Contains(read.IndexCond, "id") {
+				t.Errorf("the keyed owner probe reads %s under %q, want search_items_pkey keyed by kind and id:\n%s",
+					read.Index, read.IndexCond, explaintest.Outline(t, plan))
+			}
+		}
+	})
 	t.Run("project_rank_orders_at_a_cut_uses_the_project_settings_lookup", func(t *testing.T) {
 		// This plain index is outside the sensitive-index inventory. Main added a settings
 		// shadow for the new table; it has the same F2 disposition as the projects shadow:

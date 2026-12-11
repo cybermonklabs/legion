@@ -349,6 +349,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261210105051_owner_lookup_session_writes_since_person": {},
 		// The anchor-target lookup likewise creates only a read-only SQL function.
 		"20261210180438_owner_lookup_document_anchor_target_asks": {},
+		// The typed BM25 renderer and read-only candidates create only functions.
+		"20261211145959_bm25_candidates": {},
 		"20261210181500_graph_supertags_plan_task_size_skills_docs": {
 			"graph_nodes":  {"RowExclusiveLock"},
 			"graph_tuples": {"RowExclusiveLock"},

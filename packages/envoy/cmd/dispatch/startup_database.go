@@ -63,6 +63,10 @@ func (startup *startupState) openDatabase() {
 		os.Exit(1)
 	}
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
+	// The indexes a search of the present reads on search_items are built here, after the
+	// migrations, where the table is small, and otherwise by a background task once the process
+	// serves (buildSearchIndexesAtBoot, store's searchIndexes say why no migration builds them).
+	searchIndexesInBackground := buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
 
 	// Migrations create dispatch_app on a fresh database. Opening the request pool is the boot
 	// check that refuses unless row security holds its role; every side pool and background loop
@@ -258,6 +262,7 @@ func (startup *startupState) openDatabase() {
 	startup.webDistDir = webDistDir
 	startup.dashboardBuild = dashboardBuild
 	startup.fileStore = fileStore
+	startup.searchIndexesInBackground = searchIndexesInBackground
 	startup.decisionStep = decisionStep
 }
 

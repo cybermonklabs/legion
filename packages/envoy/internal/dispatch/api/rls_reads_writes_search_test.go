@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -658,6 +659,272 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 					t.Errorf("bob's %s answers no %s of OPEN, so its %s arm proves nothing: %s", search.what, kind, kind, cutBody(response.Body.String()))
 				}
 			}
+		}
+	})
+	t.Run("bm25_visibility_precedes_each_lists_depth_and_count", func(t *testing.T) {
+		ctx := context.Background()
+		var operatorFunction string
+		var leakproof bool
+		if err := w.database.Pool.QueryRow(ctx, `
+			select p.oid::regprocedure::text, p.proleakproof
+			  from pg_catalog.pg_operator o
+			  join pg_catalog.pg_proc p on p.oid = o.oprcode
+			 where o.oid = to_regoperator('<@>(text,bm25query)')`).Scan(&operatorFunction, &leakproof); err != nil {
+			t.Fatalf("look up the BM25 operator's function and proleakproof: %v", err)
+		}
+		t.Logf("BM25 operator function %s: pg_proc.proleakproof=%t", operatorFunction, leakproof)
+
+		// All distractors are issues: spreading them over kinds would not fill any one
+		// kind's limit. Increasing padding orders each project's issues alike in both lists,
+		// with every hidden issue still ahead of every visible issue.
+		// Two visible names require the few-title path despite the hidden names; one past
+		// the depth requires the ranked path and leaves the visible total above reachability.
+		const word = "occludedorrery"
+		for _, visible := range []int{2, contracts.SearchKindDepth + 1} {
+			t.Run(fmt.Sprintf("%d_visible_names", visible), func(t *testing.T) {
+				var keys []string
+				testcleanup.Add(t, func() {
+					if len(keys) == 0 {
+						return
+					}
+					if _, err := w.database.Pool.Exec(context.Background(), `delete from issues where key = any($1::text[])`, keys); err != nil {
+						t.Errorf("remove the synthetic BM25 issues: %v", err)
+						return
+					}
+					drainSearchItems(t, context.Background(), w.database)
+				})
+				for _, corpus := range []struct {
+					project, title string
+					count          int
+				}{
+					{rlsHush, strings.Repeat(word+" ", 4), contracts.SearchKindDepth + 1},
+					{rlsOpen, word + " " + strings.Repeat("x ", 2*(contracts.SearchKindDepth+1)), visible},
+				} {
+					rows, err := w.database.Pool.Query(ctx, `
+						insert into issues (key, project_key, number, title, created_by, rank)
+						select $1 || '-' || (90000 + n), $1, 90000 + n, $2 || repeat(' x', n),
+						       '{"kind":"user","id":"alice"}', 'U' || n
+						  from generate_series(1, $3::int) n
+						returning key`, corpus.project, corpus.title, corpus.count)
+					if err != nil {
+						t.Fatalf("write %s's synthetic BM25 issues: %v", corpus.project, err)
+					}
+					made, err := pgx.CollectRows(rows, pgx.RowTo[string])
+					if err != nil {
+						t.Fatalf("read %s's synthetic issue keys: %v", corpus.project, err)
+					}
+					keys = append(keys, made...)
+				}
+				drainSearchItems(t, ctx, w.database)
+
+				// Require strict score order in the global and per-kind indexes, including
+				// the depth boundary, rather than assuming padding breaks every tie.
+				var hiddenCount, visibleCount int
+				var bodyAhead, nameAhead, strictOrder bool
+				if err := w.database.Pool.QueryRow(ctx, `
+					with scored as (
+						select id, project_key,
+						       bm25_text_bm25query_score(text, to_bm25query($2, $5)) as body_score,
+						       bm25_text_bm25query_score(name, to_bm25query($2, $6)) as name_score,
+						       bm25_text_bm25query_score(text, to_bm25query($2, $7)) as body_scan_score,
+						       bm25_text_bm25query_score(name, to_bm25query($2, $8)) as name_scan_score
+						  from search_items where kind = 'issue' and id = any($1::text[])
+					), ordered as (
+						select *,
+						       lag(body_score) over by_issue as previous_body,
+						       lag(name_score) over by_issue as previous_name,
+						       lag(body_scan_score) over by_issue as previous_body_scan,
+						       lag(name_scan_score) over by_issue as previous_name_scan
+						  from scored
+						window by_issue as (partition by project_key order by id)
+					)
+					select count(*) filter (where project_key = $3),
+					       count(*) filter (where project_key = $4),
+					       max(body_score) filter (where project_key = $3) < min(body_score) filter (where project_key = $4),
+					       max(name_score) filter (where project_key = $3) < min(name_score) filter (where project_key = $4),
+					       bool_and(coalesce(previous_body < body_score and previous_name < name_score
+					                         and previous_body_scan < body_scan_score and previous_name_scan < name_scan_score, true))
+					  from ordered`, keys, word, rlsHush, rlsOpen, searchBM25Index, searchBM25NameIndex,
+					searchBM25KindIndex("issue"), searchBM25KindNameIndex("issue")).
+					Scan(&hiddenCount, &visibleCount, &bodyAhead, &nameAhead, &strictOrder); err != nil {
+					t.Fatalf("read the synthetic corpus's BM25 score boundaries: %v", err)
+				}
+				if hiddenCount != contracts.SearchKindDepth+1 || visibleCount != visible || !bodyAhead || !nameAhead || !strictOrder {
+					t.Fatalf("the corpus has %d hidden and %d visible issues, hidden ahead in body=%t name=%t, strict consistent order=%t; want %d and %d, strictly ahead in both lists and untied in each project",
+						hiddenCount, visibleCount, bodyAhead, nameAhead, strictOrder, contracts.SearchKindDepth+1, visible)
+				}
+
+				for _, reader := range []struct {
+					login, project string
+					total          int
+				}{
+					{rlsMember, rlsOpen, visible},
+					{rlsOwner, rlsHush, hiddenCount + visible},
+				} {
+					viewer := personViewer(t, w.database, reader.login)
+					request := store.WithViewer(ctx, viewer)
+					arguments := []any{word, []string{}, "", "", "", nil, nil,
+						refs.VisibilityArg(model.Actor{Kind: "user", ID: reader.login}), store.SearchNameWords(word), []string{"issue"},
+						contracts.SearchKindDepth, searchTotalCap}
+					depth := min(reader.total, contracts.SearchKindDepth)
+					var expected []string
+					for _, key := range keys {
+						if strings.HasPrefix(key, reader.project+"-") {
+							expected = append(expected, key)
+						}
+					}
+					slices.Sort(expected)
+					expected = expected[:depth]
+					tx, err := w.served.beginKeywordScan(request, SearchStatementBound)
+					if err != nil {
+						t.Fatalf("begin %s's BM25 candidate read: %v", reader.login, err)
+					}
+					func() {
+						defer func() { _ = tx.Rollback(ctx) }()
+						// Explain the exact owner-rendered query, not its outer Function Scan.
+						// A definer preserves the request's role GUC; SET ROLE none alone
+						// would make dispatch_caller_reads_every_row bypass the viewer.
+						setLocalRole(t, tx, "none")
+						if _, err := tx.Exec(ctx, `
+							create function pg_temp.rls_bm25_plan(
+								p_words text, p_projects text[], p_must text, p_status text, p_author text,
+								p_since timestamptz, p_until timestamptz, p_seen jsonb, p_name_query text, p_kinds text[],
+								p_depth integer, p_total_cap integer)
+							returns jsonb language plpgsql security definer set search_path = pg_catalog, public as $plan$
+							declare result jsonb;
+							begin
+								if current_setting('role') is distinct from 'dispatch_app' then
+									raise exception 'BM25 plan must retain the request role setting';
+								end if;
+								execute 'explain (analyze, format json) ' ||
+									public.dispatch_bm25_sql(p_words, p_projects, p_must, p_status, p_author,
+										p_since, p_until, p_seen, p_name_query, p_kinds, p_depth, p_total_cap, false) into result;
+								return result;
+							end $plan$;
+							revoke all on function pg_temp.rls_bm25_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer) from public;
+							grant execute on function pg_temp.rls_bm25_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer) to dispatch_app`); err != nil {
+							t.Fatalf("create the transaction's typed BM25 plan reader: %v", err)
+						}
+						setLocalRole(t, tx, store.RequestRole)
+						if _, err := tx.Exec(request, searchBM25ReadPlanSettings); err != nil {
+							t.Fatalf("set %s's BM25 read settings: %v", reader.login, err)
+						}
+						rows, err := tx.Query(request, `
+							select list, kind, id
+							  from public.dispatch_bm25_candidates($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+							 order by list, rank desc, kind, id`, arguments...)
+						if err != nil {
+							t.Fatalf("read %s's BM25 candidates as dispatch_app: %v", reader.login, err)
+						}
+						lists := map[string][]string{}
+						for rows.Next() {
+							var list, kind, id string
+							if err := rows.Scan(&list, &kind, &id); err != nil {
+								rows.Close()
+								t.Fatalf("scan %s's BM25 candidate: %v", reader.login, err)
+							}
+							if kind != "issue" || (list != searchListKeyword && list != searchListTitle) ||
+								!slices.Contains(keys, id) || !strings.HasPrefix(id, reader.project+"-") {
+								t.Errorf("%s's %s list holds %s/%s; want only synthetic issues of %s before its depth",
+									reader.login, list, kind, id, reader.project)
+							}
+							if slices.Contains(lists[list], id) {
+								t.Errorf("%s's %s list repeats %s", reader.login, list, id)
+							}
+							lists[list] = append(lists[list], id)
+						}
+						rows.Close()
+						if err := rows.Err(); err != nil {
+							t.Fatalf("read %s's BM25 candidate lists: %v", reader.login, err)
+						}
+						for _, list := range []string{searchListKeyword, searchListTitle} {
+							if got := len(lists[list]); got != depth {
+								t.Errorf("%s's %s list holds %d issues, want %d visible issues up to the depth",
+									reader.login, list, got, depth)
+							}
+							if !slices.Equal(lists[list], expected) {
+								t.Errorf("%s's %s list holds %v, want the same strictly ordered top-depth set %v in both lists",
+									reader.login, list, lists[list], expected)
+							}
+						}
+						var rawPlan []byte
+						if err := tx.QueryRow(request, `
+							select pg_temp.rls_bm25_plan($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+							arguments...).Scan(&rawPlan); err != nil {
+							t.Fatalf("explain %s's executed BM25 title branches: %v", reader.login, err)
+						}
+						plan := explaintest.OnePlan(t, rawPlan)
+						var booleanScans int
+						var ctidLoops, ctidRows, rankedLoops, rankedRows float64
+						for _, node := range explaintest.Nodes(t, plan) {
+							switch {
+							case node.Index == searchBM25NameIndex && node.Loops > 0:
+								booleanScans++
+								if want := float64(min(reader.total, contracts.SearchKindDepth+1)); node.Rows != want {
+									t.Errorf("%s's every-word name scan supplies %.0f rows to its depth+1 limit, want %.0f visible names:\n%s",
+										reader.login, node.Rows, want, explaintest.Outline(t, plan))
+								}
+							case node.Relation == "search_items" && node.Type == "Tid Scan":
+								ctidLoops += node.Loops
+								ctidRows += node.Loops * node.Rows
+							case node.Index == searchBM25KindNameIndex("issue"):
+								rankedLoops += node.Loops
+								rankedRows += node.Loops * node.Rows
+							}
+						}
+						few := reader.total <= contracts.SearchKindDepth
+						if booleanScans == 0 || (few && (ctidLoops == 0 || ctidRows != float64(reader.total) || rankedLoops != 0)) ||
+							(!few && (ctidLoops != 0 || rankedLoops == 0 || rankedRows != float64(depth))) {
+							t.Errorf("%s's title decision with %d visible names: Boolean scans=%d CTID loops=%.0f rows=%.0f ranked loops=%.0f rows=%.0f; want few=%t and only its branch, with visibility before both name limits:\n%s",
+								reader.login, reader.total, booleanScans, ctidLoops, ctidRows, rankedLoops, rankedRows, few, explaintest.Outline(t, plan))
+						}
+						if _, err := tx.Exec(request, searchBM25ReadPlanReset); err != nil {
+							t.Fatalf("reset %s's BM25 read settings: %v", reader.login, err)
+						}
+						var matched int
+						if err := tx.QueryRow(request, `
+							select count(*) from public.dispatch_bm25_matches($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+							arguments...).Scan(&matched); err != nil {
+							t.Fatalf("count %s's BM25 matches as dispatch_app: %v", reader.login, err)
+						}
+						if matched != reader.total {
+							t.Errorf("%s's candidate boundary counts %d matches, want %d visible matches", reader.login, matched, reader.total)
+						}
+					}()
+
+					query := url.Values{"q": {word}, "kind": {"issue"}, "keywords_only": {"true"}, "limit": {fmt.Sprint(searchMaxLimit)}}
+					var hits []string
+					for offset := 0; offset <= depth; offset += searchMaxLimit {
+						query.Set("offset", fmt.Sprint(offset))
+						response := w.asOK(t, reader.login, http.MethodGet, "/api/v1/search?"+query.Encode(), nil, http.StatusOK)
+						found := decodeBody[displaymodel.SearchResponse](t, response)
+						if found.Total != reader.total || found.Reachable != depth || found.TotalCapped || found.Degraded != "" {
+							t.Errorf("%s's BM25 page at %d: total=%d reachable=%d capped=%t degraded=%q, want %d, %d, false, empty",
+								reader.login, offset, found.Total, found.Reachable, found.TotalCapped, found.Degraded, reader.total, depth)
+						}
+						if got, want := len(found.Results), min(searchMaxLimit, depth-offset); got != want {
+							t.Errorf("%s's BM25 page at %d holds %d hits, want %d", reader.login, offset, got, want)
+						}
+						for _, hit := range found.Results {
+							if hit.Kind != "issue" || !slices.Contains(keys, hit.ID) || !strings.HasPrefix(hit.ID, reader.project+"-") {
+								t.Errorf("%s's BM25 page holds %s/%s, want only synthetic issues of %s",
+									reader.login, hit.Kind, hit.ID, reader.project)
+							}
+							if slices.Contains(hits, hit.ID) {
+								t.Errorf("%s's BM25 pages repeat %s", reader.login, hit.ID)
+							}
+							hits = append(hits, hit.ID)
+						}
+					}
+					if len(hits) != depth {
+						t.Errorf("%s's BM25 pages reach %d issues, want %d", reader.login, len(hits), depth)
+					}
+					if !slices.Equal(hits, expected) {
+						t.Errorf("%s's BM25 pages hold %v, want the two lists' shared strictly ordered top-depth set %v",
+							reader.login, hits, expected)
+					}
+				}
+			})
 		}
 	})
 	t.Run("meaning_search_holds_no_hidden_match", func(t *testing.T) {

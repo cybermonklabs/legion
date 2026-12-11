@@ -1148,8 +1148,7 @@ func cutRoutedStatement(t *testing.T, routed, live explaintest.Statement, offset
 }
 
 // cutExpectedAbsent is the Dispatch-As-Of-Absent the production writer gives page, a page of raw
-// scanned results at cut: the search handler's /query/broadened, which it leaves out of every
-// answer at a cut (server.search), and what served.searchAsksAtTheCut leaves out of the page's ask
+// scanned results at cut: what served.searchAsksAtTheCut leaves out of the page's ask
 // hits (searchAskBlocksMovedStatement and asof.AsksWordingUnknownStatement, sent through the store
 // bound to cut under alice's resolved viewer, as the routed request is), named by
 // pastAnswer.WriteHeader (asof.WriteHeaders). dispatchRequest sends no Dispatch-Trees header, so
@@ -1159,7 +1158,6 @@ func cutExpectedAbsent(t *testing.T, served *server, cut asof.Cut, page displaym
 	answer := &pastAnswer{ResponseWriter: httptest.NewRecorder(), route: cutSearchRoute, cut: cut, misnamed: misnamedAbsent}
 	ctx := store.WithViewer(t.Context(), personViewer(t, served.deps.System, "alice"))
 	ctx = context.WithValue(asof.WithCut(ctx, cut), pastAnswerKey{}, answer)
-	leaveOut(ctx, "/query/broadened")
 	if len(page.Results) > 0 {
 		if err := served.searchAsksAtTheCut(ctx, page.Results, false); err != nil {
 			t.Fatalf("searchAsksAtTheCut over main's page: %v", err)
