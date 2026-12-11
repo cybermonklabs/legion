@@ -4148,13 +4148,16 @@ type Store interface {
 	ProjectClaims(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]TreeClaim, error)
 	// HolderClaims is every role of the project's issues holding a slot, as a slot holder's
 	// state reads one (HolderClaim), in no order and never nil: each claim of the project on
-	// such an issue, with the oldest start of its role the outbox holds and the wake of a
-	// released pod coming back for it, and each role of such an issue the outbox holds a start
-	// of that no claim of the project is on. It is what the admission pass reads for the slots
-	// reading of the tick notice, and what the daemon's state source reads for its projection,
-	// so the two read a holder's roles through one statement. The slots are the ones the
-	// caller's transaction holds. project is the claim project token (claim.ProjectToken), as
-	// ProjectClaims takes it.
+	// such an issue, with the queued time of the task it holds that no turn has confirmed, the
+	// moment its start under way began where it has not reached its agent's ready, when a report
+	// first found gone the process it records and when the launch it is owed was raised, the
+	// oldest start that names the claim the outbox holds and the wake of a released pod coming
+	// back for it, both keyed by the claim, and each claim a start the outbox holds names on such
+	// an issue that the project holds no claims row of.
+	// It is what the admission pass reads for the slots reading of the tick notice, and what the
+	// daemon's state source reads for its projection, so the two read a holder's roles through
+	// one statement. The slots are the ones the caller's transaction holds. project is the claim
+	// project token (claim.ProjectToken), as ProjectClaims takes it.
 	HolderClaims(ctx context.Context, tx pgx.Tx, project string) ([]HolderClaim, error)
 	// HolderClaimsOfIssue is HolderClaims for one issue: its claims and its start-only claims where
 	// it holds a slot, and nothing where it holds none. One issue's record reads it (the record

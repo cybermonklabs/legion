@@ -1343,7 +1343,11 @@ var (
 	booting     = []ClaimState{StateLaunching, StateShimConnected}
 	prompted    = []ClaimState{StateReady, StateIdle}
 	processless = []ClaimState{StateQueued, StateLaunchUncertain, StateSuspended, StateFailed, StateRetired}
-	unready     = []ClaimState{StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered}
+	// unready is every state of a start under way that has not reached its agent's ready: queued,
+	// launch_uncertain, launching, shim_connected and registered. It is the one statement of the
+	// set: the table's rows read it, and the slots reading and the claim store take it
+	// (UnreadyStates, IsStarting).
+	unready = []ClaimState{StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered}
 	// gone is where a claim's process has been let go: suspended, failed or retired. It is the one
 	// statement of the set: Claim.Gone reads it in memory, and the store's queries take it as a
 	// parameter (GoneStates).
@@ -1389,6 +1393,10 @@ func UnreadyStates() []ClaimState {
 
 // IsGone is whether state is one of GoneStates: a claim in it has had its process let go.
 func IsGone(state ClaimState) bool { return slices.Contains(gone, state) }
+
+// IsStarting is whether state is one of UnreadyStates: a start of the claim is under way and its
+// agent has not said it is ready.
+func IsStarting(state ClaimState) bool { return slices.Contains(unready, state) }
 
 // FailedOrRetired is whether state is failed or retired: gone, and started again by a retry alone.
 func FailedOrRetired(state ClaimState) bool { return state == StateFailed || state == StateRetired }
@@ -2804,6 +2812,7 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 // start line written at the record could not yet say. It dates the turn again at this, its own
 // moment (Claim.LastTurnStart), as startTurn dates every other start.
 func (m *Machine) busyTurnBegun(delivery string) {
+	m.clearTurnUndo()
 	m.claim.LastTurnStart = m.deps.Clock.Now()
 	if delivery != "" {
 		m.turnsDelivery = delivery
@@ -2902,6 +2911,7 @@ func (m *Machine) busyTurnBegun(delivery string) {
 // starts under a compaction writes one too (turnStartedWhileBusy), so a reader counting starts
 // against ends finds the pair.
 func turnEnded(m *Machine, ctx context.Context, _ Event) error {
+	m.clearTurnUndo()
 	m.endTurn()
 	m.turnsEnded.Add(1)
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
@@ -3702,6 +3712,12 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.Budgets.LaunchFailures, m.claim.PendingCause = 0, ""
 	m.clearLaunchFailures()
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
+	// The start this agent's ready ends is no start on its way any more (Claim.StartOwedSince),
+	// unless a launch is still owed over it: a relaunch the pacing parked over this very process
+	// before it was ready, or a retry waiting (launchMet), which brings a start of its own.
+	if !m.launchMet() {
+		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
+	}
 	m.disarm(TimerRegistration)
 	if m.held != nil {
 		return m.suspendHeld(ctx)
