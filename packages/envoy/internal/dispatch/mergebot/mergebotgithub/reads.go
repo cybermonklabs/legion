@@ -5,8 +5,10 @@ package mergebotgithub
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -27,6 +29,8 @@ type Reads struct {
 	client   *githubapp.Client
 	clock    clock.Clock
 	attempts *completedAttempts
+	staging  bool
+	log      *slog.Logger
 }
 
 var _ mergebot.GitHubReads = Reads{}
@@ -36,6 +40,53 @@ var _ mergebot.TreeCheckReads = Reads{}
 // New is the reads on client, waiting between a page's tries on the real clock.
 func New(client *githubapp.Client) Reads {
 	return Reads{client: client, clock: clock.Real(), attempts: &completedAttempts{runs: map[attemptKey]completedAttempt{}}}
+}
+
+// ForStaging adds staging-only failure classification while preserving the
+// ordinary queue reader's interpretation. Fetching and parsing stay shared.
+func (r Reads) ForStaging(log *slog.Logger) Reads {
+	r.staging, r.log = true, log
+	return r
+}
+
+// listAttemptJobs is shared by both evidence views. Only staging asks whether
+// a cancelled job stopped at its own timeout; queue attribution is unchanged.
+func (r Reads) listAttemptJobs(ctx context.Context, owner, repo string, run int64, attempt int) ([]delivery.FetchedJob, error) {
+	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, repo, run, attempt)
+	if err != nil || !r.staging {
+		return jobs, err
+	}
+	for i, job := range jobs {
+		if job.Conclusion == nil || *job.Conclusion != "cancelled" {
+			continue
+		}
+		var messages []string
+		if job.CheckRunID <= 0 {
+			err = fmt.Errorf("job has no check-run id")
+		} else {
+			var token string
+			token, err = r.client.RepositoryToken(ctx, owner, repo)
+			if err == nil {
+				messages, err = r.client.CheckRunAnnotationMessages(ctx, token, owner, repo, job.CheckRunID)
+			}
+		}
+		if err != nil {
+			log := r.log
+			if log == nil {
+				log = slog.Default()
+			}
+			log.WarnContext(ctx, "dispatch: merge bot: unreadable job annotations; treating as outside cancellation",
+				"repo", owner+"/"+repo, "run", run, "job", job.Name, "check_run", job.CheckRunID, "error", err)
+			continue
+		}
+		if slices.ContainsFunc(messages, func(message string) bool {
+			return strings.Contains(strings.ToLower(message), "exceeded the maximum execution time")
+		}) {
+			timeout := "timed_out"
+			jobs[i].Conclusion = &timeout
+		}
+	}
+	return jobs, nil
 }
 
 // PullRequest reads pull request number of repo (delivery.FetchPullRequestEnd): its head now, and
@@ -84,7 +135,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		return mergebot.RunFailures{}, err
 	}
 	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
-	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, name, run.ID, max(run.Attempt, 1))
+	jobs, err := r.listAttemptJobs(ctx, owner, name, run.ID, max(run.Attempt, 1))
 	if err != nil {
 		return mergebot.RunFailures{}, err
 	}
@@ -99,7 +150,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 				cancelled++
 				continue
 			case "failure":
-				if job.Name == mergebot.CIOKCheck {
+				if job.Name == mergebot.CIOKCheck && (!r.staging || !failedInSetup(job)) {
 					continue
 				}
 			}

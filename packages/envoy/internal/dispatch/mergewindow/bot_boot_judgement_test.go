@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 
@@ -101,5 +102,52 @@ func TestBotReplicaReceivesTheInputAnotherReplicaAlreadyJudged(t *testing.T) {
 	}
 	if firstInput != after {
 		t.Fatalf("delivered fingerprint %q differs from the recorded window input %q", firstInput, after)
+	}
+}
+
+func TestPrintBotBootJudgementRespectsRefusedCheckMintBackoff(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	x := newPair(t)
+	h := x.h
+	h.Pass()
+	h.Evaluator = replica(h.Evaluator)
+	seedMints := h.GitHub.CheckMints(mergewindowtest.Repo)
+	// Print subscribes through these hooks, but cannot hold a usable judgement
+	// until the window's check-token mint succeeds.
+	h.Evaluator.WantsJudgement = func(string) bool { return true }
+	delivered := 0
+	h.Evaluator.OnEvaluation = func(context.Context, string, mergewindow.Snapshot, mergewindow.Evaluation) { delivered++ }
+	h.GitHub.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 100)
+	h.Pass()
+	var version string
+	var failures int
+	var retry time.Time
+	if err := h.Store.Pool.QueryRow(t.Context(), `select xmin::text,failures,mint_retry_at from merge_window_passes where repo=$1`, mergewindowtest.Repo).Scan(&version, &failures, &retry); err != nil {
+		t.Fatal(err)
+	}
+	if version == "" || failures != 1 || !retry.After(h.Clock.Now()) {
+		t.Fatalf("control did not record one refused mint: version=%q failures=%d retry=%v", version, failures, retry)
+	}
+	for range 3 {
+		h.Clock.Advance(time.Second)
+		h.Pass()
+	}
+	var heldVersion string
+	if err := h.Store.Pool.QueryRow(t.Context(), `select xmin::text from merge_window_passes where repo=$1`, mergewindowtest.Repo).Scan(&heldVersion); err != nil {
+		t.Fatal(err)
+	}
+	if heldVersion != version || delivered != 0 || h.GitHub.CheckMints(mergewindowtest.Repo) != seedMints+1 {
+		t.Fatalf("boot replay bypassed mint backoff: row %s -> %s, delivered=%d, mints=%d", version, heldVersion, delivered, h.GitHub.CheckMints(mergewindowtest.Repo))
+	}
+	h.GitHub.RefuseCheckMints(mergewindowtest.Repo, 0, 0)
+	h.Clock.Set(retry)
+	h.Pass()
+	if delivered != 1 || h.GitHub.CheckMints(mergewindowtest.Repo) != seedMints+2 {
+		t.Fatalf("the pass at the mint deadline did not resume once: delivered=%d mints=%d", delivered, h.GitHub.CheckMints(mergewindowtest.Repo))
+	}
+	h.Pass()
+	if delivered != 1 {
+		t.Fatalf("unchanged input repeated its recovered judgement: %d", delivered)
 	}
 }
