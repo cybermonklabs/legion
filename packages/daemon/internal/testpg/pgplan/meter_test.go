@@ -215,6 +215,36 @@ func TestAProbeKeyedByTheProjectAloneFailsThoughTheTotalPasses(t *testing.T) {
 	}
 }
 
+// A real collated equality is accepted; a real scan keyed only by the project is not.
+func TestTheBoundAcceptsCastEqualityAndRejectsAnUnboundedProbe(t *testing.T) {
+	t.Parallel()
+	dsn := Copy(t, liveTemplate(t,
+		`drop index claims_issue; create index claims_c_issue on claims (issue collate "C", project)`,
+		`insert into claims (token, project, tree, issue, state)
+		 select 'token-'||n, 'p', 'tree-'||n, 'issue-'||n, 'idle' from generate_series(1, 1000) n`))
+	meter := New(t, "claims")
+	pool := onePool(t, dsn, nil)
+	inTx(t, pool, meter, func(tx pgx.Tx) {
+		exec(t, tx, "set local enable_seqscan = off")
+		query(t, tx, `select token from claims where issue collate "C" = $1 and project = $2`, "issue-1", "p")
+	})
+	bounded := onlyStatement(t, meter)
+	bound := Bound{Scans: []Scan{{Index: "claims_c_issue", Key: []string{"issue", "project"}, Rows: 1}}}
+	if breaches := Breaches(t, bounded, "claims", bound); len(breaches) != 0 {
+		t.Errorf("the casted equality fails its bound: %v", breaches)
+	}
+	meter.Reset()
+	inTx(t, pool, meter, func(tx pgx.Tx) {
+		exec(t, tx, "set local enable_seqscan = off")
+		query(t, tx, `select token from claims where project = $1`, "p")
+	})
+	unbounded := onlyStatement(t, meter)
+	control := Bound{Scans: []Scan{{Index: "claims_project", Key: []string{"issue", "project"}, Rows: 1000}}}
+	if failures := strings.Join(Breaches(t, unbounded, "claims", control), "\n"); !strings.Contains(failures, "no equality on issue") {
+		t.Fatalf("the project-only probe passes an issue-keyed bound: %s", failures)
+	}
+}
+
 // lossyTemplate is a template whose 'legion' rows fill enough pages, mixed with 'other' rows, that
 // a 64 kB bitmap of them goes lossy and its recheck removes the 'other' rows of its lossy pages.
 func lossyTemplate(t *testing.T) string {
