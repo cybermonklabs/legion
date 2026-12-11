@@ -25,8 +25,9 @@ import (
 )
 
 const (
-	treeScopesRU1 = "47c4815299d1bc7a5828dbde03ce914e2ce0fe32"
-	treeScopesRU2 = "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63"
+	treeScopesRU1          = "47c4815299d1bc7a5828dbde03ce914e2ce0fe32"
+	treeScopesRU2          = "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63"
+	treeScopesRU2KindsEcho = "09ed2cd354c3d349776d686321d7ae7f8ffafd90"
 )
 
 // scopeBuildSender adds a fixed selection to the existing page walker without replacing its
@@ -392,10 +393,97 @@ func TestNodeReadTreeScopes(t *testing.T) {
 	})
 }
 
+// compareRU2UnframedAnswer compares one bound-RU2 answer with this head's answer on the same
+// database. On this seed (no hidden, cyclic, deep or serving-task entries), the only permitted
+// differences from bound RU2 (treeScopesRU2) are descendant-issue author/status and, on kind-filter
+// requests, the top-level "kinds" echo added by supplier commit treeScopesRU2KindsEcho (sorted and
+// deduplicated from the request's kind= parameters). Requests without kind= must carry no "kinds"
+// key and must equal RU2 field for field.
+func compareRU2UnframedAnswer(issueKey, query string, beforeBody, afterBody []byte) error {
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return fmt.Errorf("parse query %q: %w", query, err)
+	}
+	askedKinds := slices.Clone(values["kind"])
+	slices.Sort(askedKinds)
+	askedKinds = slices.Compact(askedKinds)
+
+	var bodies [2]map[string]json.RawMessage
+	for i, raw := range [][]byte{beforeBody, afterBody} {
+		if err := json.Unmarshal(raw, &bodies[i]); err != nil {
+			return fmt.Errorf("unmarshal body %d: %w", i, err)
+		}
+	}
+	if len(askedKinds) > 0 {
+		if _, had := bodies[0]["kinds"]; had {
+			return fmt.Errorf("RU2 baseline unexpectedly carried kinds: %s", beforeBody)
+		}
+		rawKinds, ok := bodies[1]["kinds"]
+		if !ok {
+			return fmt.Errorf("head omitted kinds echo (%s) for %q: %s", treeScopesRU2KindsEcho, query, afterBody)
+		}
+		var gotKinds []string
+		if err := json.Unmarshal(rawKinds, &gotKinds); err != nil {
+			return fmt.Errorf("unmarshal head kinds %s: %w", rawKinds, err)
+		}
+		if !slices.Equal(gotKinds, askedKinds) {
+			return fmt.Errorf("head kinds echo = %v, want %v (%s)", gotKinds, askedKinds, treeScopesRU2KindsEcho)
+		}
+		delete(bodies[1], "kinds")
+	} else if rawKinds, ok := bodies[1]["kinds"]; ok {
+		return fmt.Errorf("head unexpectedly echoed kinds=%s on non-kind query %q", rawKinds, query)
+	}
+
+	var nodes [2][]map[string]json.RawMessage
+	for i := range nodes {
+		if err := json.Unmarshal(bodies[i]["nodes"], &nodes[i]); err != nil {
+			return fmt.Errorf("unmarshal nodes %d: %w", i, err)
+		}
+	}
+	if len(nodes[0]) != len(nodes[1]) {
+		return fmt.Errorf("unframed membership changed: %s / %s", beforeBody, afterBody)
+	}
+	for i, n := range nodes[0] {
+		if string(n["kind"]) == `"issue"` && string(n["id"]) != `"`+issueKey+`"` {
+			nodes[1][i]["author"] = n["author"]
+			delete(nodes[1][i], "status")
+		}
+	}
+	for i := range bodies {
+		bodies[i]["nodes"], err = json.Marshal(nodes[i])
+		if err != nil {
+			return fmt.Errorf("marshal normalized nodes %d: %w", i, err)
+		}
+	}
+	if !reflect.DeepEqual(bodies[0], bodies[1]) {
+		return fmt.Errorf("RU2 unframed answer changed beyond child author/status and %s kinds echo: %s / %s", treeScopesRU2KindsEcho, beforeBody, afterBody)
+	}
+	return nil
+}
+
 // TestNodeReadTreeScopesKeepRU2Answers compares every RU2 view and kind selector on one database
-// between the bound RU2 baseline and this head. Only child author/status are permitted to differ
-// on this seed (which has no hidden, cyclic, deep or serving-task entries).
+// between the bound RU2 baseline and this head. Only child author/status and supplier commit
+// treeScopesRU2KindsEcho's exact top-level kinds echo on kind-filter queries may differ.
 func TestNodeReadTreeScopesKeepRU2Answers(t *testing.T) {
+	t.Run("controls", func(t *testing.T) {
+		base := []byte(`{"issue":"RU2BYTES-1","nodes":[{"id":"RU2BYTES-1","kind":"issue"}]}`)
+		if err := compareRU2UnframedAnswer("RU2BYTES-1", "kind=check&kind=result&kind=check", base,
+			[]byte(`{"issue":"RU2BYTES-1","kinds":["check"],"nodes":[{"id":"RU2BYTES-1","kind":"issue"}]}`)); err == nil {
+			t.Fatal("mismatched kinds echo passed; want failure")
+		}
+		if err := compareRU2UnframedAnswer("RU2BYTES-1", "view=spec", base,
+			[]byte(`{"issue":"RU2BYTES-1","kinds":["requirement"],"nodes":[{"id":"RU2BYTES-1","kind":"issue"}]}`)); err == nil {
+			t.Fatal("unexpected kinds key on non-kind query passed; want failure")
+		}
+		if err := compareRU2UnframedAnswer("RU2BYTES-1", "kind=check&kind=result&kind=check", base,
+			[]byte(`{"issue":"RU2BYTES-1","kinds":["check","result"],"extra":true,"nodes":[{"id":"RU2BYTES-1","kind":"issue"}]}`)); err == nil {
+			t.Fatal("extra top-level field passed; want failure")
+		}
+		if err := compareRU2UnframedAnswer("RU2BYTES-1", "kind=check&kind=result&kind=check", base,
+			[]byte(`{"issue":"RU2BYTES-1","kinds":["check","result"],"nodes":[{"id":"RU2BYTES-1","kind":"issue","title":"changed"}]}`)); err == nil {
+			t.Fatal("changed node field passed; want failure")
+		}
+	})
 	builds := prepareNamedBuilds(t)
 	if baseline := builds.build(t, baselineBuild).Commit; baseline != treeScopesRU2 {
 		couldNotRun(t, "BASELINE_SHA must name bound RU2 "+treeScopesRU2+", got "+baseline)
@@ -426,37 +514,8 @@ func TestNodeReadTreeScopesKeepRU2Answers(t *testing.T) {
 			}
 			before := apitest.TreeRequire(t, old, http.MethodGet, path, nil, "", http.StatusOK)
 			after := apitest.TreeRequire(t, now, http.MethodGet, path, nil, "", http.StatusOK)
-			var bodies [2]map[string]json.RawMessage
-			for i, a := range []apitest.TreeAnswer{before, after} {
-				if err := json.Unmarshal(a.Body, &bodies[i]); err != nil {
-					t.Fatal(err)
-				}
-			}
-			var nodes [2][]map[string]json.RawMessage
-			for i := range nodes {
-				if err := json.Unmarshal(bodies[i]["nodes"], &nodes[i]); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if len(nodes[0]) != len(nodes[1]) {
-				t.Fatalf("unframed membership changed: %s / %s", before.Body, after.Body)
-			}
-			for i, n := range nodes[0] {
-				if string(n["kind"]) == `"issue"` && string(n["id"]) != `"`+f.Issue+`"` {
-					nodes[1][i]["author"] = n["author"]
-					delete(nodes[1][i], "status")
-				}
-			}
-			bodies[0]["nodes"], err = json.Marshal(nodes[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			bodies[1]["nodes"], err = json.Marshal(nodes[1])
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(bodies[0], bodies[1]) {
-				t.Errorf("RU2 unframed answer changed beyond child author/status: %s / %s", before.Body, after.Body)
+			if err := compareRU2UnframedAnswer(f.Issue, query, before.Body, after.Body); err != nil {
+				t.Error(err)
 			}
 		})
 	}
