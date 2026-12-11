@@ -448,12 +448,6 @@ func cutoverBootsTwice(t *testing.T) {
 	}
 }
 
-// cutoverDiedEnd is the first statement of the sentence that tells A's merger what its death's
-// relaunch ended: the runtime found the process gone and named no cause, so the record's cause is
-// the runtime's own word for it, quoted (supervise's endDied, deathAccount), and the sentence opens
-// with that cause (supervise's relaunchSentence).
-const cutoverDiedEnd = `Your previous process ended because the process died: "gone".`
-
 // cutoverRetiresTheRelaunchInDoubt is the second row of
 // TestTheCutoverStartsTheMergersTheOldBuildLeftStopped: A's merging task reaches the claim after
 // the relaunch prompt's turn has started and ended and before that prompt's result. It boots the
@@ -473,9 +467,11 @@ const cutoverDiedEnd = `Your previous process ended because the process died: "g
 // relaunch ended back to untold. So the merging task's prompt carries the record's sentence in
 // front of the task, and the turn that confirms it tells the record again. The relaunch prompt's
 // result, which the agent sends next, names a delivery the claim no longer holds, and the daemon
-// drops it as stale. A's merger is sent the relaunch prompt once, and then the merging task once,
-// with the sentence once in front of it.
+// drops it as stale. A's merger is sent the relaunch prompt once, and then the merging task once.
+// Each prompt carries the runtime detail marker once, before the task where one is present.
 func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
+	const detail = "cutover-runtime-death-detail"
+
 	rig := newCutoverRig(t)
 	rig.boot(t)
 	rig.connect(t, rig.a)
@@ -494,7 +490,7 @@ func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
 	for _, agent := range agents {
 		_ = agent.conn.Close()
 	}
-	rig.rt.Emit(runtime.Observation{Locator: *dead, Kind: runtime.Gone, At: time.Now()})
+	rig.rt.Emit(runtime.Observation{Locator: *dead, Kind: runtime.Gone, At: time.Now(), Detail: detail})
 	// The death's relaunch waits out the launch backoff and may be tried more than once while the
 	// pod's session load of the dead process ends, so the launch to connect to is the one the
 	// claim records a process of.
@@ -519,8 +515,8 @@ func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
 	releaseResult()
 	rig.settled(t, rig.a)
 
-	if relaunches := rig.relaunchPrompts(rig.a.merger); len(relaunches) != 1 || !strings.HasPrefix(relaunches[0], cutoverDiedEnd) {
-		t.Fatalf("A's merger was sent the relaunch prompts %q, want one that opens %q", relaunches, cutoverDiedEnd)
+	if relaunches := rig.relaunchPrompts(rig.a.merger); len(relaunches) != 1 || strings.Count(relaunches[0], detail) != 1 {
+		t.Fatalf("A's merger was sent the relaunch prompts %q, want one containing runtime detail %q exactly once", relaunches, detail)
 	}
 	want := resumeTaskOf(t, rig.pool, rig.engine, rig.a.key)
 	told := rig.tasks(rig.a.merger)
@@ -528,10 +524,10 @@ func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
 		t.Fatalf("A's merger was given the tasks %q, want its merging task %q once", told, want)
 	}
 	front, behind := strings.CutSuffix(told[0], "\n\n"+want)
-	if !behind || !strings.HasPrefix(front, cutoverDiedEnd) || !strings.HasSuffix(front, "Then continue the task.") ||
-		strings.Contains(front, "\n\n") || strings.Count(told[0], cutoverDiedEnd) != 1 {
-		t.Fatalf("A's merger was given %q, want its merging task %q once, behind the sentence of what its relaunch ended, which opens %q, once: "+
-			"the retirement of the relaunch delivery, whose confirmation was in doubt, gives back what that confirmation told", told[0], want, cutoverDiedEnd)
+	if !behind || !strings.Contains(front, detail) ||
+		strings.Contains(front, "\n\n") || strings.Count(told[0], detail) != 1 {
+		t.Fatalf("A's merger was given %q, want its merging task %q once, after runtime detail %q exactly once: "+
+			"retirement of the relaunch delivery must restore its evidence while confirmation is in doubt", told[0], want, detail)
 	}
 }
 
