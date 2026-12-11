@@ -80,20 +80,28 @@ func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
 			}
 			want := asMarkdownHoldsIt(row.doc)
 			for _, writing := range writings[index] {
+				wanted := want
+				if writing.writer != "Go" && row.proofRead != nil {
+					wanted = row.proofRead
+				}
 				if writing.exact != "" && writing.markdown != writing.exact {
 					t.Errorf("%s writes the tree as %q, want %q", writing.writer, writing.markdown, writing.exact)
 				}
 				if back, err := Parse(writing.markdown); err != nil {
 					t.Errorf("%s writes the tree as %q, which Go does not read: %v", writing.writer, writing.markdown, err)
 				} else {
-					writing.check(t, "Go", back, want)
+					writing.check(t, "Go", back, wanted)
 				}
 			}
 			for offset, writing := range writings[index] {
+				wanted := want
+				if writing.writer != "Go" && row.proofRead != nil {
+					wanted = row.proofRead
+				}
 				if engine := readings[firstWriting[index]+offset]; engine == nil {
 					t.Errorf("%s writes the tree as %q, which the engine does not read", writing.writer, writing.markdown)
 				} else {
-					writing.check(t, "the engine", engine, want)
+					writing.check(t, "the engine", engine, wanted)
 				}
 			}
 		})
@@ -119,6 +127,9 @@ type writerTreeRow struct {
 	name string
 	// doc is the tree the editor held.
 	doc *Node
+	// proofRead is the browser writers' expected tree where Milkdown moves an edge space out
+	// of a mark holding words. Go keeps that mark, so its expected tree is still doc.
+	proofRead *Node
 	// goWrites and proofWrites are the exact Markdown Go's Render and the Proof editor write for
 	// doc, compared where set.
 	goWrites, proofWrites string
@@ -728,6 +739,59 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	add(writerTreeRow{name: "a bold space and tab between Zed and More"}, "ZedXMore\n", replacingText("X", " \t", "strong"))
 	add(writerTreeRow{name: "an italic space after Zed"}, "ZedX\n", replacingText("X", " ", "emphasis"))
 	add(writerTreeRow{name: "a strikethrough space between Zed and More"}, "ZedXMore\n", replacingText("X", " ", "strike_through"))
+	// Space-only attention marks must not merge with a neighbouring asterisk mark. The two
+	// browser writers and Go use underscores for the space mark, at either end and in the middle.
+	for _, space := range []struct{ name, seed, mark, goWrites, proofWrites string }{
+		{"italic Zed then a bold space", "*Zed*X\n", "strong", "*Zed*__&#32;__\n", "*Zed*__&#x20;__\n"},
+		{"bold Zed then an italic space and More", "**Zed**XMore\n", "emphasis", "**Zed**_&#32;_&#77;ore\n", "**Zed**_&#x20;_&#x4D;ore\n"},
+		{"a bold space before italic More", "X*More*\n", "strong", "__&#32;__*More*\n", "__&#x20;__*More*\n"},
+		{"a bold space between italic words", "*Zed*X*More*\n", "strong", "*Zed*__&#32;__*More*\n", "*Zed*__&#x20;__*More*\n"},
+		{"an italic space before bold More", "X**More**\n", "emphasis", "_&#32;_**More**\n", "_&#x20;_**More**\n"},
+		{"an italic space after bold Zed", "**Zed**X\n", "emphasis", "**Zed**_&#32;_\n", "**Zed**_&#x20;_\n"},
+	} {
+		add(writerTreeRow{name: space.name, goWrites: space.goWrites, proofWrites: space.proofWrites},
+			space.seed, replacingText("X", " ", space.mark))
+	}
+	for _, astral := range []struct{ name, character, hex, decimal string }{
+		{"an emoji", "😀", "&#x1F600;", "&#128512;"},
+		{"an astral letter", "𝐀", "&#x1D400;", "&#119808;"},
+	} {
+		for _, mark := range []struct{ kind, delimiter string }{
+			{"strong", "**"}, {"emphasis", "*"}, {"strike_through", "~~"},
+		} {
+			for _, before := range []bool{true, false} {
+				where, seed := "before", astral.character+"XMore\n"
+				goWrites := astral.decimal + mark.delimiter + "&#32;" + mark.delimiter + "&#77;ore\n"
+				proofWrites := astral.hex + mark.delimiter + "&#x20;" + mark.delimiter + "&#x4D;ore\n"
+				if !before {
+					where, seed = "after", "ZedX"+astral.character+"\n"
+					goWrites = "Ze&#100;" + mark.delimiter + "&#32;" + mark.delimiter + astral.decimal + "\n"
+					proofWrites = "Ze&#x64;" + mark.delimiter + "&#x20;" + mark.delimiter + astral.hex + "\n"
+				}
+				add(writerTreeRow{
+					name:     astral.name + " " + where + " a " + mark.kind + " space",
+					goWrites: goWrites, proofWrites: proofWrites,
+				}, seed, replacingText("X", " ", mark.kind))
+			}
+		}
+	}
+	add(writerTreeRow{
+		name:        "both spaces when an outer bold mark also holds words",
+		goWrites:    "Ze&#100;**&#32;*&#32;*&#77;ore**\n",
+		proofWrites: "Zed ***&#x20;*&#x4D;ore**\n",
+	}, "Zed**X*Y*More**\n", replacingText("X", " ", ""), replacingText("Y", " ", ""))
+	// Milkdown moves the outer mark's first space out; the nested space and More keep their marks.
+	browserRead, err := Parse("Zed ***Y*More**\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacingText("Y", " ", "")(t, browserRead)
+	rows[len(rows)-1].proofRead = browserRead
+	add(writerTreeRow{
+		name:        "a space between bold words inside italic words",
+		goWrites:    "*Use&#32;****Ctrl****&#32;****C****&#32;to copy*\n",
+		proofWrites: "*Use **Ctrl** **C** to copy*\n",
+	}, "*Use **Ctrl** **C** to copy*\n")
 
 	// A paragraph's final run of hard breaks, put in as nodes, as a transaction puts them in and an
 	// imported or a collaborator's document can hold them, since a second Shift+Enter at a

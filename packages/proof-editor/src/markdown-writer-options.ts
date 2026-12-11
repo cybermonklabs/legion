@@ -2,12 +2,11 @@
  * The handlers and joins both Proof Markdown writers give remark-stringify. `proofMark` and
  * `dispatchMark` write record marks; `hardBreakHandlers` keep breaks before HTML and omit final
  * breaks; `nonInterruptingSublistJoin` keeps a list item's blocks inside it and apart where needed.
- * Only strong and emphasis marks of spaces or tabs alone use the standard handlers, which encode
- * neighbouring characters where their delimiters would read as text. Other marks keep the writer's
- * existing handlers (Milkdown's in the live editor): their bytes must not change with the space
- * repair. The text handler uses remark's default for a text of U+0020 spaces or U+0009 tabs alone,
- * except for delimiter marks below.
- * Sharing these options keeps the live editor and headless engine from drifting.
+ * Strong, emphasis and delete marks containing only spaces or tabs write character references,
+ * with neighbouring characters encoded where needed and underscores beside another asterisk mark.
+ * Other content keeps its previous handlers (Milkdown's in the live editor). The transformer
+ * keeps spaces inside every space-only mark, including links and record marks, rather than moving
+ * them outside it. Sharing these options keeps both writers from drifting.
  * A handler given here replaces the one a remark plugin installs for the same node type as an
  * extension of the writer, since remark-stringify's options win over its extensions: the delete
  * wrapper writes every delete through the handler remark-gfm installs
@@ -31,17 +30,37 @@ import { hardBreakHandlers } from "./hard-break-before-html.js";
 /** A text of U+0020 spaces or U+0009 tabs alone. */
 const spacesOrTabs = /^[ \t]+$/;
 
-/** remark's default encodes a space or a tab at a line's edge, so a text of them alone keeps the
- *  paragraph and a task's box. Inside delimiter marks every character needs a reference, `&#x20;`
- *  or `&#x9;` as remark's default spells one: the standard strong/emphasis handlers otherwise
- *  encode the character before whitespace, turning a preceding hard break's line ending into
- *  `&#xA;`, and the default delete handler encodes no edge spaces at all. Line feeds and every
- *  text that also holds other characters keep the writer's previous handling. */
+/** Encode a whole astral neighbour before containerPhrasing can encode one UTF-16 unit of it.
+ *  Its peek sees the reference too, so attention handlers see punctuation on both sides. */
 function spaceTextHandler(previous: Handle): Handle {
   return (node, parent, state, info) => {
+    const first = node.value.codePointAt(0) ?? 0;
+    const last = node.value.codePointAt(node.value.length - 2) ?? 0;
+    const index = first > 0xffff || last > 0xffff ? (parent?.children.indexOf(node) ?? -1) : -1;
+    const before = index > 0 && isSpaceOnlyMark(parent?.children[index - 1]);
+    const after = index >= 0 && isSpaceOnlyMark(parent?.children[index + 1]);
+    const encodeFirst = before && first > 0xffff;
+    const encodeLast = after && last > 0xffff;
+    if (encodeFirst || encodeLast) {
+      const start = encodeFirst ? 2 : 0;
+      const end = encodeLast ? node.value.length - 2 : node.value.length;
+      const head = encodeFirst ? `&#x${first.toString(16).toUpperCase()};` : "";
+      const tail = encodeLast && end >= start ? `&#x${last.toString(16).toUpperCase()};` : "";
+      const middle =
+        end > start
+          ? previous({ ...node, value: node.value.slice(start, end) }, parent, state, {
+              ...info,
+              before: head ? ";" : info.before,
+              after: tail ? "&" : info.after,
+            })
+          : "";
+      return head + middle + tail;
+    }
     if (!spacesOrTabs.test(node.value)) return previous(node, parent, state, info);
-    if (parent?.type === "strong" || parent?.type === "emphasis" || parent?.type === "delete")
+    if (parent && hasOnlySpaceText(parent))
       return node.value.replaceAll(" ", "&#x20;").replaceAll("\t", "&#x9;");
+    if (parent?.type === "strong" || parent?.type === "emphasis" || parent?.type === "delete")
+      return previous(node, parent, state, info);
     return defaultHandlers.text(node, parent, state, info);
   };
 }
@@ -56,7 +75,8 @@ interface InlineContent {
 
 /** A text of U+0020 spaces or U+0009 tabs alone, or delimiter marks containing only such texts.
  *  Nested marks count too, so a space under both bold and italic keeps both marks. */
-function hasOnlySpaceText(node: InlineContent): boolean {
+function hasOnlySpaceText(node: InlineContent | undefined): boolean {
+  if (!node) return false;
   if (node.type === "text") return spacesOrTabs.test(node.value ?? "");
   return (
     (node.type === "strong" || node.type === "emphasis" || node.type === "delete") &&
@@ -65,19 +85,45 @@ function hasOnlySpaceText(node: InlineContent): boolean {
   );
 }
 
-/** Use the standard attention handler only for content of spaces or tabs alone. Delegating the
- *  peek too keeps every other mark's escaping and side effects identical to its writer's previous
- *  handler. */
+/** The delimiter mark itself, rather than an unmarked whitespace text beside another text. */
+function isSpaceOnlyMark(node: InlineContent | undefined): boolean {
+  return node?.type !== "text" && hasOnlySpaceText(node);
+}
+
+/** A space-only attention mark uses underscores beside another mark's asterisk run, so the runs
+ *  cannot merge. Only siblings count: nested bold and italic may share one attention run. */
 function spaceMarkHandler(
   standard: PeekingHandle,
   previous: PeekingHandle = standard
 ): PeekingHandle {
-  const handle: PeekingHandle = (node, parent, state, info) =>
-    (hasOnlySpaceText(node) ? standard : previous)(node, parent, state, info);
-  handle.peek = (node, parent, state, info) => {
-    const selected = hasOnlySpaceText(node) ? standard : previous;
-    return (selected.peek ?? selected)(node, parent, state, info);
+  const marker: Handle = (node, parent, state) => {
+    const index = parent?.children.indexOf(node) ?? -1;
+    const besideAsterisks = (sibling: InlineContent | undefined) =>
+      sibling !== undefined &&
+      (sibling.type === "strong" || sibling.type === "emphasis") &&
+      ((sibling as InlineContent & { marker?: string }).marker ??
+        state.options[sibling.type] ??
+        "*") === "*";
+    return index >= 0 &&
+      (besideAsterisks(parent?.children[index - 1]) || besideAsterisks(parent?.children[index + 1]))
+      ? "_"
+      : state.options[node.type === "strong" ? "strong" : "emphasis"] || "*";
   };
+  const handle: PeekingHandle = (node, parent, state, info) => {
+    if (!hasOnlySpaceText(node)) return previous(node, parent, state, info);
+    const key = node.type === "strong" ? "strong" : "emphasis";
+    const saved = state.options[key];
+    state.options[key] = marker(node, parent, state, info) as "*" | "_";
+    try {
+      return standard(node, parent, state, info);
+    } finally {
+      state.options[key] = saved;
+    }
+  };
+  handle.peek = (node, parent, state, info) =>
+    hasOnlySpaceText(node)
+      ? marker(node, parent, state, info)
+      : (previous.peek ?? previous)(node, parent, state, info);
   return handle;
 }
 
@@ -107,6 +153,18 @@ const spaceDeleteHandler: PeekingHandle = (node, parent, state, info) => {
 };
 spaceDeleteHandler.peek = defaultDelete.peek;
 
+/** Milkdown can leave an empty text immediately before a space-only mark when it moves an outer
+ *  mark's edge space. containerPhrasing must see the real preceding character, not encode NaN. */
+function removeEmptyTextsBeforeSpaceMarks(node: Parameters<Handle>[0]): void {
+  if (!("children" in node) || node.children === undefined) return;
+  for (let index = node.children.length - 2; index >= 0; index--) {
+    const child = node.children[index];
+    if (child.type === "text" && child.value === "" && isSpaceOnlyMark(node.children[index + 1]))
+      node.children.splice(index, 1);
+  }
+  for (const child of node.children) removeEmptyTextsBeforeSpaceMarks(child);
+}
+
 export function markdownWriterOptions(previous: Options = {}) {
   return {
     ...previous,
@@ -115,6 +173,10 @@ export function markdownWriterOptions(previous: Options = {}) {
       proofMark: proofMarkHandler,
       dispatchMark: dispatchMarkHandler,
       ...hardBreakHandlers,
+      root: ((node, parent, state, info) => {
+        removeEmptyTextsBeforeSpaceMarks(node);
+        return hardBreakHandlers.root(node, parent, state, info);
+      }) satisfies Handle,
       strong: spaceMarkHandler(defaultHandlers.strong, previous.handlers?.strong),
       emphasis: spaceMarkHandler(defaultHandlers.emphasis, previous.handlers?.emphasis),
       delete: spaceDeleteHandler,

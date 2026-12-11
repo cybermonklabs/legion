@@ -30,16 +30,17 @@
 //   quote-line               a paragraph or a heading inside a quote, at any depth, whose last
 //                            text ends in a line feed followed only by whitespace;
 //   end-break                a paragraph's or a heading's final run of hard breaks;
-//   space-only-text          a text of U+0020 spaces or U+0009 tabs alone, under any mark too,
-//                            anywhere;
+//   space-only-text          a text of U+0020 spaces or U+0009 tabs alone making up a whole mark
+//                            (nested marks included), at a textblock's edge or after a hard
+//                            break, or making up a task's first paragraph;
 //   block-after-empty-item   a list item that holds a list whose last item holds only an empty
 //                            paragraph (as Go's endsInEmptyItem), followed by another block;
 //   block-after-a-container  a list item that holds a table, or a quote or a list that ends in a
 //                            paragraph holding something (directly, or in a quote or a list it
 //                            ends in, as Go's blockEndsInParagraph), followed by another block.
-// A document's neutralized copy has the shapes taken out everywhere in it: each text of spaces or
-// tabs alone is replaced by the word `neutral`, keeping its marks; then each final run of hard
-// breaks and each quote line's whitespace, line feed included, is taken off (its text dropped
+// A document's neutralized copy has the shapes taken out everywhere in it: each qualifying text
+// of spaces or tabs alone is replaced by the word `neutral`, keeping its marks; then each final
+// run of hard breaks and each quote line's whitespace, line feed included, is taken off (its text dropped
 // where nothing is left); then each empty first paragraph is given `neutral`, a task's among
 // them; then each empty item that ends a list before another block is given that word too; then
 // each item that holds a block after a container is made spread, and its list, so every writer
@@ -346,6 +347,49 @@ function endsInEmptyItem(block: DocumentJSON): boolean {
 
 const trailingLineFeed = /\n\s*$/u;
 
+/** Neutralize only whitespace whose placement changes its writing: a whole mark, a line's edge,
+ *  or a task's entire first paragraph. A mark's span includes adjacent texts with nested marks. */
+function neutralizeSpaces(node: DocumentJSON, found: Set<Shape>, taskWords = false): DocumentJSON {
+  const children = node.content;
+  if (!children) return node;
+  const textblock = node.type === "paragraph" || node.type === "heading";
+  const task = node.type === "list_item" && typeof node.attrs?.checked === "boolean";
+  const wholeTaskText =
+    taskWords &&
+    children.every((child) => child.type === "text" && /^[ \t]+$/.test(child.text ?? ""));
+  const content = children.map((child, index) => {
+    if (textblock && child.type === "text" && /^[ \t]+$/.test(child.text ?? "")) {
+      const wholeMark = child.marks?.some((mark) => {
+        const carries = (other: DocumentJSON) =>
+          other.marks?.some(
+            (candidate) =>
+              candidate.type === mark.type &&
+              JSON.stringify(candidate.attrs) === JSON.stringify(mark.attrs)
+          );
+        let start = index;
+        while (start > 0 && carries(children[start - 1])) start--;
+        for (let at = start; at < children.length && carries(children[at]); at++) {
+          if (children[at].type !== "text" || !/^[ \t]+$/.test(children[at].text ?? ""))
+            return false;
+        }
+        return true;
+      });
+      if (
+        wholeMark ||
+        wholeTaskText ||
+        index === 0 ||
+        index === children.length - 1 ||
+        children[index - 1].type === "hardbreak"
+      ) {
+        found.add("space-only-text");
+        return { ...child, text: "neutral" };
+      }
+    }
+    return neutralizeSpaces(child, found, task && index === 0);
+  });
+  return { ...node, content };
+}
+
 /**
  * `doc` with every shape taken out, and the shapes it holds, in their order. The head may change
  * how the shapes are written and nothing else, so the rest of the document, written in this copy,
@@ -353,13 +397,7 @@ const trailingLineFeed = /\n\s*$/u;
  */
 function neutralized(doc: DocumentJSON): { doc: DocumentJSON; shapes: Shape[] } {
   const held = new Set<Shape>();
-  // A text of spaces or tabs alone is a shape in its own right, not an end break: line feeds do
-  // not qualify, and a break followed by such a text remains inside its textblock when neutralized.
-  let neutral = rewriteTree(doc, (node) => {
-    if (node.type !== "text" || !/^[ \t]+$/.test(node.text ?? "")) return node;
-    held.add("space-only-text");
-    return { ...node, text: "neutral" };
-  });
+  let neutral = neutralizeSpaces(doc, held);
   // End breaks and quote lines can expose another final break or quote line.
   neutral = rewriteTree(neutral, (node, quoted) => {
     const textblock = node.type === "paragraph" || node.type === "heading";

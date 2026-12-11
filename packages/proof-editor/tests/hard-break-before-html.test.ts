@@ -827,6 +827,114 @@ for (const [name, content, written] of [
   });
 }
 
+// Space-only marks keep their text and ordered marks without changing spaces inside word marks.
+for (const [name, content, written, read = content] of [
+  [
+    "both spaces when an outer bold mark also holds words",
+    [
+      textNode("Zed"),
+      textNode(" ", { type: "strong" }),
+      { type: "text", text: " ", marks: [{ type: "strong" }, { type: "emphasis" }] },
+      textNode("More", { type: "strong" }),
+    ],
+    "Zed ***&#x20;*&#x4D;ore**\n",
+    [
+      textNode("Zed "),
+      { type: "text", text: " ", marks: [{ type: "strong" }, { type: "emphasis" }] },
+      textNode("More", { type: "strong" }),
+    ],
+  ],
+  [
+    "a link over a space",
+    [textNode("Zed"), textNode(" ", { type: "link", attrs: { href: "u" } }), textNode("More")],
+    "Zed[ ](u)More\n",
+  ],
+  [
+    "italic Zed then a bold space",
+    [textNode("Zed", { type: "emphasis" }), textNode(" ", { type: "strong" })],
+    "*Zed*__&#x20;__\n",
+  ],
+  [
+    "bold Zed then an italic space and More",
+    [textNode("Zed", { type: "strong" }), textNode(" ", { type: "emphasis" }), textNode("More")],
+    "**Zed**_&#x20;_&#x4D;ore\n",
+  ],
+  [
+    "a bold space before italic More",
+    [textNode(" ", { type: "strong" }), textNode("More", { type: "emphasis" })],
+    "__&#x20;__*More*\n",
+  ],
+  [
+    "a bold space between italic words",
+    [
+      textNode("Zed", { type: "emphasis" }),
+      textNode(" ", { type: "strong" }),
+      textNode("More", { type: "emphasis" }),
+    ],
+    "*Zed*__&#x20;__*More*\n",
+  ],
+  [
+    "an italic space before bold More",
+    [textNode(" ", { type: "emphasis" }), textNode("More", { type: "strong" })],
+    "_&#x20;_**More**\n",
+  ],
+  [
+    "an italic space after bold Zed",
+    [textNode("Zed", { type: "strong" }), textNode(" ", { type: "emphasis" })],
+    "**Zed**_&#x20;_\n",
+  ],
+] as const) {
+  test(`both writers preserve ${name}`, async () => {
+    const engine = await createHeadlessProof();
+    const tree = rowTree(engine, "at the top level", content);
+    expect(await bothWritings(engine, tree)).toEqual([written, written]);
+    expect(withoutBlockIds(engine.parseMarkdown(written).toJSON() as DocumentJSON)).toEqual(
+      withoutBlockIds(
+        documentFromJSON(engine.schema, rowTree(engine, "at the top level", read)).toJSON()
+      )
+    );
+  });
+}
+
+for (const [name, character, reference] of [
+  ["an emoji", "😀", "&#x1F600;"],
+  ["an astral letter", "𝐀", "&#x1D400;"],
+] as const) {
+  for (const [mark, delimiter] of [
+    ["strong", "**"],
+    ["emphasis", "*"],
+    ["strike_through", "~~"],
+  ] as const) {
+    for (const before of [true, false]) {
+      test(`both writers preserve ${name} ${before ? "before" : "after"} a ${mark} space`, async () => {
+        const engine = await createHeadlessProof();
+        const content = before
+          ? [textNode(character), textNode(" ", { type: mark }), textNode("More")]
+          : [textNode("Zed"), textNode(" ", { type: mark }), textNode(character)];
+        const tree = rowTree(engine, "at the top level", content);
+        const written = before
+          ? `${reference}${delimiter}&#x20;${delimiter}&#x4D;ore\n`
+          : `Ze&#x64;${delimiter}&#x20;${delimiter}${reference}\n`;
+        expect(await bothWritings(engine, tree)).toEqual([written, written]);
+        expect(withoutBlockIds(engine.parseMarkdown(written).toJSON() as DocumentJSON)).toEqual(
+          withoutBlockIds(documentFromJSON(engine.schema, tree).toJSON() as DocumentJSON)
+        );
+      });
+    }
+  }
+}
+
+for (const markdown of ["*Use **Ctrl** **C** to copy*\n", "*`a` `b`*\n", "~~`a` `b`~~\n"]) {
+  test(`both writers preserve word-mark bytes ${JSON.stringify(markdown)}`, async () => {
+    const engine = await createHeadlessProof();
+    const tree = engine.parseMarkdown(markdown).toJSON() as DocumentJSON;
+    expect(await bothWritings(engine, tree)).toEqual([markdown, markdown]);
+    expect(withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON)).toEqual(
+      withoutBlockIds(tree)
+    );
+  });
+}
+
 const taskRows = [
   ["alone", "", ""],
   ["before a code block", "  ```\n  c\n  ```\n", "  ```\n  c\n  ```\n"],

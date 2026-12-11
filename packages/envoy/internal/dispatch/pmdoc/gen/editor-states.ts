@@ -386,6 +386,39 @@ add("a strikethrough space between Zed and More", "ZedMore\n", {
   mark: "strike_through",
 });
 
+// Marks of spaces next to another attention run, an astral neighbour, and spaces inside marks
+// holding words. The mixed bold run starts with an encoded space so its seed keeps that mark.
+for (const [name, seed, mark] of [
+  ["italic Zed then a bold space", "*Zed*X\n", "strong"],
+  ["bold Zed then an italic space and More", "**Zed**XMore\n", "emphasis"],
+  ["a bold space before italic More", "X*More*\n", "strong"],
+  ["a bold space between italic words", "*Zed*X*More*\n", "strong"],
+  ["an italic space before bold More", "X**More**\n", "emphasis"],
+  ["an italic space after bold Zed", "**Zed**X\n", "emphasis"],
+] as const)
+  add(name, seed, { kind: "replace", word: "X", text: " ", mark });
+for (const [name, character] of [
+  ["an emoji", "😀"],
+  ["an astral letter", "𝐀"],
+] as const)
+  for (const mark of ["strong", "emphasis", "strike_through"] as const)
+    for (const before of [true, false])
+      add(
+        `${name} ${before ? "before" : "after"} a ${mark} space`,
+        before ? `${character}XMore\n` : `ZedX${character}\n`,
+        { kind: "replace", word: "X", text: " ", mark }
+      );
+add("both spaces when an outer bold mark also holds words", "Ze&#100;**&#32;*Y*More**\n", {
+  kind: "replace",
+  word: "Y",
+  text: " ",
+});
+add(
+  "a space between bold words inside italic words",
+  "*Use **Ctrl** **C** to copy*\n",
+  deleted([])
+);
+
 // A paragraph's final run of hard breaks, put in as nodes: one to three breaks after Zed, or in a
 // paragraph of breaks alone, at the top level and in each container; and alone in an item's first
 // paragraph over another block of the item, which must stay in the item once that paragraph is

@@ -360,6 +360,19 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 	escapePipes := context.tableCell
 	r.htmlLine = 0
 	var active []Mark
+	// The bit at an active mark's depth records its underscore spelling. No slice or map is
+	// needed: the schema bounds a text's visible marks.
+	var underscores uint
+	closeActive := func(from int) {
+		for depth := len(active) - 1; depth >= from; depth-- {
+			if underscores&(1<<depth) != 0 {
+				r.writeSyntax(underscoreMark(active[depth]))
+			} else {
+				r.closeInlineMark(active[depth], escapePipes)
+			}
+		}
+		underscores &= (1 << from) - 1
+	}
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	for index, n := range nodes {
 		if r.err != nil {
@@ -380,17 +393,28 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			for {
 				next, following = orderMarks(active, spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling)
 				common = sharedMarks(active, next)
-				for i := len(active) - 1; i >= common; i-- {
-					r.closeInlineMark(active[i], escapePipes)
-				}
+				closedUnderscore := underscores>>common != 0
+				closeActive(common)
 				if common < len(active) && common < len(next) && markDelimiter(active[common]) != 0 && markDelimiter(active[common]) == markDelimiter(next[common]) {
 					fused = true
 				}
 				// A delimiter run the marks just closed, with nothing opened after it, stands
 				// before this text's first character.
-				flankFirst = spelling.flanking && len(active) != common && len(next) == common && r.closesAfterPunctuation() && !flankingNeutral(firstRune(n.Text))
-				for _, mark := range next[common:] {
-					r.openInlineMark(mark, nodes, index)
+				flankFirst = len(next) == common && !flankingNeutral(firstRune(n.Text)) &&
+					(closedUnderscore || spelling.flanking && len(active) != common && r.closesAfterPunctuation()) ||
+					index > 0 && firstRune(n.Text) > 0xffff && hasSpaceOnlyDelimiter(nodes, index-1)
+				for depth, mark := range next[common:] {
+					// A space-only run beside another asterisk mark uses the other delimiter,
+					// rather than fusing the two runs into syntax neither reader can pair.
+					after := sharedMarks(next, following)
+					besideStars := common < len(active) && markDelimiter(active[common]) == '*' ||
+						after < len(next) && after < len(following) && markDelimiter(following[after]) == '*'
+					if markDelimiter(mark) == '*' && besideStars && spaceOnlyMark(nodes, index, mark) {
+						underscores |= 1 << (common + depth)
+						r.writeSyntax(underscoreMark(mark))
+					} else {
+						r.openInlineMark(mark, nodes, index)
+					}
 				}
 				if position.atLineStart && (len(active) != common || len(next) != common) {
 					position.afterMarker = true
@@ -425,7 +449,8 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue
 			}
-			flankLast := spelling.flanking && opensBeforePunctuation(nodes, index, next, following) && !flankingNeutral(lastRune(n.Text))
+			flankLast := spelling.flanking && opensBeforePunctuation(nodes, index, next, following) && !flankingNeutral(lastRune(n.Text)) ||
+				index+1 < len(nodes) && lastRune(n.Text) > 0xffff && hasSpaceOnlyDelimiter(nodes, index+1)
 			// The brackets rule follows the marks actually written, not hasLink: an autolink's
 			// link mark is stripped above. The verdict itself was taken when the link opened.
 			label := labelBracketsNone
@@ -453,7 +478,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				tildeBackslash: spelling.tildeBackslash,
 			})
 		case "hardbreak":
-			r.closeMarks(active, escapePipes)
+			closeActive(0)
 			active = nil
 			// A hard break is a backslash or two spaces before the newline. After text that
 			// already ends in a backslash the first form reads as one escaped backslash and a
@@ -486,20 +511,20 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			}
 			position = inlinePosition{atLineStart: true, atTextStart: true, afterLine: true}
 		case "image":
-			r.closeMarks(active, escapePipes)
+			closeActive(0)
 			active = nil
 			image := attrsOf[ImageAttrs](n.Attrs.Core)
 			src, alt, title := image.Src.Value(), image.Alt.Value(), image.Title.Value()
 			r.writeSyntax("![" + imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes) + titleSuffix(title, escapePipes) + ")")
 			position.atLineStart, position.atTextStart = false, false
 		case "html":
-			r.closeMarks(active, escapePipes)
+			closeActive(0)
 			active = nil
 			value := attrsOf[HTMLAttrs](n.Attrs.Core).Value.Value()
 			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n])
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
-			r.closeMarks(active, escapePipes)
+			closeActive(0)
 			active = nil
 			label := attrsOf[FootnoteAttrs](n.Attrs.Core).Label.Value()
 			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]")
@@ -508,9 +533,45 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			r.err = fmt.Errorf("%w: cannot render inline %q", ErrSchema, n.Type)
 		}
 	}
-	r.closeMarks(active, escapePipes)
+	closeActive(0)
 	r.endLine(false)
 	return fused
+}
+
+// underscoreMark is the alternate attention spelling, with no string allocation.
+func underscoreMark(mark Mark) string {
+	if mark.Type == "strong" {
+		return "__"
+	}
+	return "_"
+}
+
+// spaceOnlyMark reports whether the whole contiguous span of mark around nodes[index] holds
+// only spaces or tabs, including texts carrying other marks inside it.
+func spaceOnlyMark(nodes []*Node, index int, mark Mark) bool {
+	start := index
+	for start > 0 && containsSameMark(nodes[start-1].Marks, mark) {
+		start--
+	}
+	for ; start < len(nodes) && containsSameMark(nodes[start].Marks, mark); start++ {
+		node := nodes[start]
+		if node.Type != "text" || node.Text == "" || strings.Trim(node.Text, " \t") != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// hasSpaceOnlyDelimiter identifies the neighbour whose encoded whitespace requires punctuation
+// outside its delimiter too. An astral neighbour is encoded whole because the browser's flanking
+// check otherwise classifies just one UTF-16 unit, unlike Go's rune-based check.
+func hasSpaceOnlyDelimiter(nodes []*Node, index int) bool {
+	for _, mark := range nodes[index].Marks {
+		if markDelimiter(mark) != 0 && spaceOnlyMark(nodes, index, mark) {
+			return true
+		}
+	}
+	return false
 }
 
 // endLine judges the line just written when its text began with a lineCandidate: the character is

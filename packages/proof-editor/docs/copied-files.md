@@ -229,14 +229,13 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     It also writes a spread first sub-item that stands right after a paragraph of words and holds an empty paragraph and then a block other than a paragraph or a list, without that paragraph, so the block's first line goes on the sub-item's marker line, as the Go renderer writes it, and stays right after the words.
     It writes the first item of a list that stands right after a table in a tight list item, where that item opens with an empty paragraph and then another block, without that paragraph too (`opensListRightAfterTable`), so that no marker stands alone on the line right after the table's last row, which Go's reader would take as a row of the table.
     Both files take their Markdown writer's handlers and `join` rules from `./markdown-writer-options` (74), which includes `nonInterruptingSublistJoin`.
-    It changes the lines between a list item's blocks in six places.
+    It changes the lines between a list item's blocks in five places.
     It writes no blank line after an item's empty first paragraph, before any block: that paragraph is written as nothing, the marker stands alone on its line, and CommonMark lets an item begin with at most one blank line, so a blank line there would end the item at its marker and every later block would read back outside it.
     It writes one blank line between a quote or a list that ends in a paragraph holding text and a block that cannot open on the line after it, and between two quotes, so that block does not read back as a lazy line of that paragraph or as more of the quote.
     It writes no blank line between a list that ends in an empty item, written as its marker alone, and the next block of the item that holds the list, as the Go renderer's `blanksAfterList` gives: goldmark, whose block parser Go's reader keeps, ends the item at a blank line after an empty item inside it, so Go's reader refuses that Markdown, while on the next line every block opens as the item's next block, since the list ends in no paragraph.
     It writes one blank line between a table and a block whose first line would read as one more row of it: a paragraph, another table, a heading written setext, an ordered list starting at a number other than 1, and a list whose first item holds only an empty paragraph, as the Go renderer's `continuesTable` gives.
     It writes one blank line after a list item's paragraph that holds text, when the block right after that paragraph is a list that cannot interrupt it: an ordered list starting at a number other than 1, or a list whose first item still opens with an empty paragraph followed by nothing or by any block (an item that `sublistOnMarkerLineSchema` writes on its marker's line reaches remark without that paragraph).
     The blank line makes the sublist read back as a list and not as more of the paragraph.
-    It writes no blank line between a paragraph and an ATX heading in a tight item after the root handler's pass (74) takes the heading's final hard breaks off; a heading that still holds a line ending keeps remark's default join.
 
 69. `src/lib.ts` installs `codeHighlightingPlugin` from `./code-highlighting-plugin`, passes the host's optional `highlightCode`, and re-exports only the `CodeHighlighter` and `CodeToken` types from `./code-highlighting`.
     It colours code with view decorations, without changing document nodes.
@@ -261,10 +260,14 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     In a paragraph outside a table cell, and in a heading of level 1 or 2, which remark writes setext, its lines as a paragraph's, they write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where either reader opens a block of HTML at the start of the line (micromark, or goldmark's block parser, which Go's reader keeps).
     In a heading of level 3 to 6 and in a table cell, where the default writes a hard break as a space, both handlers write a break before inline HTML, and the HTML, as the defaults do.
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it.
-    Its shared `text` handler writes a text of U+0020 spaces or U+0009 tabs alone through remark's default, except that inside a strong, emphasis or delete mark each space or tab is a character reference, so no mark is left empty and a hard break's line ending is not encoded by the standard attention handlers.
-    Every other text keeps its previous handler, Milkdown's in the live editor.
-    For marks of spaces or tabs alone the standard strong and emphasis handlers, and the delete wrapper, encode neighbouring letters where a delimiter beside a character reference would otherwise read as text.
-    Other strong and emphasis marks keep the writer's previous handlers and bytes.
+    Its shared `text` handler writes a text of U+0020 spaces or U+0009 tabs alone through remark's default at a line's edge.
+    Inside a strong, emphasis or delete mark that holds only spaces or tabs, including nested marks, it writes each space or tab as a character reference.
+    A space inside a mark that also holds words keeps its previous text handler and bytes.
+    For space-only delimiter marks it encodes neighbouring letters, an astral code point as one reference, where a delimiter beside a character reference would otherwise read as text.
+    Space-only strong and emphasis marks beside another mark's asterisk run use underscores so the runs do not merge.
+    Before writing, it removes an empty text immediately before a space-only mark, which Milkdown can leave when it moves an outer mark's edge space, so no reference to a nonexistent character is written.
+    The transformer keeps spaces and tabs inside every space-only mark, links and record marks included; marks that also hold words keep Milkdown's edge-space placement.
+    Every other text and delimiter mark keeps its previous handler.
     The module is the one text-handler place a later inline-writer repair reuses.
 
 75. A paragraph's lines, a task item's first paragraph, and source lines.

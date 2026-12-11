@@ -300,23 +300,11 @@ export const sublistOnMarkerLineSchema = extendListItemSchemaForTask.extendSchem
 interface Phrasing {
   readonly type: string;
   readonly children?: readonly Phrasing[];
-  readonly value?: unknown;
 }
 
 /** Whether `nodes` hold a hard break, directly or inside a mark. */
 function holdsBreak(nodes: readonly Phrasing[]): boolean {
   return nodes.some((node) => node.type === "break" || holdsBreak(node.children ?? []));
-}
-
-/** Whether inline nodes force a level-1 or level-2 heading to be setext: a break node or a
- *  literal line ending, as remark's `formatHeadingAsSetext` checks. */
-function holdsLineEnding(nodes: readonly Phrasing[]): boolean {
-  return nodes.some(
-    (node) =>
-      node.type === "break" ||
-      (typeof node.value === "string" && /[\r\n]/.test(node.value)) ||
-      holdsLineEnding(node.children ?? [])
-  );
 }
 
 /** Whether `node`, a node of the tree Milkdown's serializer hands remark, is a paragraph that the
@@ -431,7 +419,7 @@ function continuesTable(block: FlowNode): boolean {
  * remark writes a tight item's blocks on consecutive lines and a spread item's with one blank line
  * between them, and always one between two paragraphs (`joinDefaults` in mdast-util-to-markdown).
  * The rule changes that where the line remark writes would end the item early, read a block back
- * as part of another, or spread a tight item before a heading written ATX after the `root` pass.
+ * as part of another.
  *
  * After the item's empty first paragraph it writes no blank line, before any block.
  * That paragraph is written as nothing, so the item's marker stands alone on its line and the
@@ -512,11 +500,6 @@ function continuesTable(block: FlowNode): boolean {
  * unless it is a list it does not write there (`writesSublistOnMarkerLine` in render.go), so its
  * first item writes a bare marker only when it holds nothing else or opens with such a list.
  *
- * A paragraph followed by a heading with no remaining line ending needs no blank line in a tight
- * item. The `root` handler's pass in ./hard-break-before-html takes final hard breaks off before
- * any block is written, so the join reads the heading as its handler writes it: ATX without any
- * other line ending, setext when a level-1 or level-2 heading still holds one.
- *
  * Between a table and a block whose first line would read back as more of the table on the line
  * right after its last row (`continuesTable`), it writes one blank line.
  * A spread item writes that blank line already, so the rule changes a tight one alone, which then
@@ -540,13 +523,6 @@ export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
   )
     return 1;
   if (endsInEmptyItem(left)) return 0;
-  if (
-    parent.spread === false &&
-    left.type === "paragraph" &&
-    right.type === "heading" &&
-    !holdsLineEnding(headingChildrenAsWritten(right))
-  )
-    return 0;
   if (left.type !== "paragraph" || right.type !== "list") return;
   if (right.ordered && (right.start ?? 1) !== 1) return 1;
   // The first item's first line is a bare marker when it still opens with an empty paragraph.
