@@ -241,7 +241,7 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 		removals, err := queueRemovals(ctx, tx, artifactID)
 		return changes, removals, err
 	}
-	return s.indexVersion(ctx, tx, artifactID, version, versionAt, markdown, indexOffsetBlocks(ctx, tx, rendered.offsets), &rendered, owed, settled)
+	return s.indexVersion(ctx, tx, artifactID, version, versionAt, markdown, indexOffsetBlocks(ctx, tx, rendered.offsets), &rendered, owed, settled, nil)
 }
 
 // offsetBlocks is the blocks a render's offsets name, as the block index takes them, each with the
@@ -322,8 +322,8 @@ func fillOffsetBlocks(blocks []model.ArtifactBlock, offsets []pmdoc.BlockOffset)
 // blocksIndexed). A pass that lost - a newer version's
 // blocks already stand - writes no block, and it leaves that row owed for the next pass, as it
 // leaves the block index's own mark (refs.BlockIndexing.Queue writes nothing for it).
-func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, settled *askBlockSources) (model.ReferenceChanges, graphstore.Uncaused, error) {
-	return s.indexVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, &renderedTree{tree: tree}, false, settled)
+func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
+	return s.indexVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, &renderedTree{tree: tree}, false, settled, publicationSeq)
 }
 
 // indexVersion is indexRenderedVersion, with whole saying the pass reads the document's index
@@ -331,7 +331,7 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 // owes its block index to a pass after the commit (indexDocument), whose stored rows are the
 // rows of a version no pass has filled the index for and so say nothing of what this version
 // changed.
-func (s *Service) indexVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, rendered *renderedTree, whole bool, settled *askBlockSources) (model.ReferenceChanges, graphstore.Uncaused, error) {
+func (s *Service) indexVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, rendered *renderedTree, whole bool, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	record, err := indexedVersionOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -374,6 +374,7 @@ func (s *Service) indexVersion(ctx context.Context, tx pgx.Tx, artifactID string
 		ArtifactID: artifactID, Record: record, Number: version, At: versionAt,
 		Markdown: markdown, Blocks: blocks, Located: located, Pointers: pointers,
 		Origins: s.origins, Typed: facts, Beside: removalsOf(ctx, artifactID),
+		PublicationSeq: publicationSeq,
 	})
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err

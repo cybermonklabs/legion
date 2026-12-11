@@ -611,6 +611,11 @@ func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 // a tuple appended for it would carry this version's time and win the current read over the one
 // that matches the row.
 //
+// A late pass also reads the publication of a null-stamped row that names a node. A newest
+// asserted tuple with a position already publishes that mention: the row copies it without a
+// tuple append. An unpublished tuple is reasserted at its own cause and the row's creation
+// time, with this transaction's publication position.
+//
 // The insert writes a row's node columns where it inserts the row: a pair that names a node
 // of its own (blockPair.nodeKind) writes that node into the row, which marks it. A surviving row
 // that names no node - a pair a build before the store wrote, or one the release before this one
@@ -642,9 +647,13 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 	indexed := make(map[blockPairKey]indexedLink, len(index.links))
 	var tuples []graphstore.UncausedTuple
 	var kept []indexedLink
+	needsPublicationRead := false
+	stillHeld := 0
 	for _, link := range index.links {
 		indexed[link.key()] = link
 		if _, still := written[link.key()]; still {
+			stillHeld++
+			needsPublicationRead = needsPublicationRead || b.publicationSeq != nil && link.named && link.sourceSeq == nil
 			continue
 		}
 		if !b.scope.reaches(link.blockPair) {
@@ -669,13 +678,27 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			At: b.versionAt, Who: writer, Asserted: false,
 		}})
 	}
-	// On the document's first indexing a new pair dates from the document's own refs row for its
-	// target, when one exists, as the insert dates its row: the read is of the rows that insert
-	// joins, which no statement of this write changes before it.
+	// One document-keyed read supplies the first index's dates and a late index's move rule.
+	// A target held by any block before this pass is not a document-to-block move, including a
+	// block the pass deletes and a link of a kind other than mentions.
 	var cited map[Target]citedRef
-	if b.firstIndexing && len(b.pairs) > 0 {
+	var heldTargets map[Target]bool
+	if (b.firstIndexing || b.publicationSeq != nil) && stillHeld < len(written) {
 		var err error
 		if cited, err = documentRefs(ctx, q, b.artifactID); err != nil {
+			return nil, nil, err
+		}
+		if b.publicationSeq != nil && len(index.links) > 0 {
+			heldTargets = make(map[Target]bool, len(index.links))
+			for _, link := range index.links {
+				heldTargets[link.target] = true
+			}
+		}
+	}
+	var publications map[blockPairKey]blockPublication
+	if needsPublicationRead {
+		var err error
+		if publications, err = blockPublications(ctx, q, b.artifactID); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -683,6 +706,21 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 	links = append(links, kept...)
 	for _, pair := range b.pairs {
 		link, already := indexed[pair.key()]
+		if already && b.publicationSeq != nil && link.sourceSeq == nil {
+			publication, asserted := publications[link.key()]
+			link.sourceSeq = publication.sequence
+			if link.sourceSeq != nil && *link.sourceSeq > 0 {
+				b.copied = append(b.copied, link)
+			}
+			if link.sourceSeq == nil && *b.publicationSeq != graphstore.NoEvent {
+				link.sourceSeq = b.publicationSeq
+				if link.named && asserted {
+					reasserted := b.assertedLink(link, writer)
+					reasserted.SourceEvent, reasserted.KeepsCause = publication.cause, true
+					tuples = append(tuples, reasserted)
+				}
+			}
+		}
 		if already {
 			var moved []graphstore.UncausedTuple
 			link, moved = b.rehome(link, pair, writer)
@@ -701,14 +739,21 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 		_, address := pair.from(b.refKey)
 		fits := graphstore.AddressFits(address) && graphstore.AddressFits(pair.target.ID)
 		link = indexedLink{blockPair: pair, createdAt: b.versionAt, named: fits}
-		if ref, found := cited[pair.target]; found {
-			link.createdAt, link.sourceSeq = ref.createdAt, ref.sourceSeq
+		if ref, found := cited[pair.target]; found && !heldTargets[pair.target] {
+			if b.firstIndexing {
+				link.createdAt = ref.createdAt
+			}
+			link.sourceSeq = ref.sourceSeq
+		}
+		if link.sourceSeq == nil && b.publicationSeq != nil && *b.publicationSeq != graphstore.NoEvent {
+			link.sourceSeq = b.publicationSeq
 		}
 		links = append(links, link)
 		if fits {
-			tuples = append(tuples, assertedLink(b.refKey, link, writer))
+			tuples = append(tuples, b.assertedLink(link, writer))
 		}
 	}
+	b.planned = links[len(kept):]
 	if !b.namesSurvivingRows {
 		return tuples, links, nil
 	}
@@ -728,7 +773,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			continue
 		}
 		link.nodeKind, link.nodeAddress, link.named = pair.nodeKind, pair.nodeAddress, true
-		tuples = append(tuples, assertedLink(b.refKey, *link, writer))
+		tuples = append(tuples, b.assertedLink(*link, writer))
 	}
 	return tuples, links, nil
 }
@@ -771,22 +816,58 @@ func (b *BlockIndexing) rehome(link indexedLink, pair blockPair, writer model.Ac
 	}
 	link.nodeKind, link.nodeAddress, link.named = pair.nodeKind, pair.nodeAddress, named
 	if named {
-		stated = append(stated, assertedLink(b.refKey, link, writer))
+		stated = append(stated, b.assertedLink(link, writer))
 	}
 	b.rehomed = append(b.rehomed, link)
 	b.moved = append(b.moved, link.target)
 	return link, stated
 }
 
-// citedRef is when the document's own refs row for a target was written and the source event
-// it stands at, which a new pair of the document's first indexing takes.
+type blockPublication struct {
+	sequence *int64
+	cause    int64
+}
+
+// blockPublications reads only this document's null-stamped rows that name nodes, with the
+// newest asserted tuple each projects. Only a late pass with such a row needs this read.
+func blockPublications(ctx context.Context, q store.Queryer, artifactID string) (map[blockPairKey]blockPublication, error) {
+	rows, err := q.Query(ctx, `
+		select b.block_id, b.kind, b.to_kind, b.to_id, newest.legacy_source_seq, newest.source_event
+		from block_refs b
+		cross join lateral (`+graphstore.CurrentTupleRead(
+		blockRefTupleRelation,
+		`t.legacy_source_seq, t.source_event, t.asserted`,
+		blockRefTupleFilter)+`
+		) newest
+		where b.artifact_id = $1 and b.source_seq is null and b.node_kind is not null and newest.asserted
+	`, artifactID)
+	if err != nil {
+		return nil, fmt.Errorf("read the published block mentions of %s: %w", artifactID, err)
+	}
+	defer rows.Close()
+	publications := map[blockPairKey]blockPublication{}
+	for rows.Next() {
+		var key blockPairKey
+		var publication blockPublication
+		if err := rows.Scan(&key.blockID, &key.kind, &key.target.Kind, &key.target.ID,
+			&publication.sequence, &publication.cause); err != nil {
+			return nil, fmt.Errorf("scan a published block mention of %s: %w", artifactID, err)
+		}
+		publications[key] = publication
+	}
+	return publications, rows.Err()
+}
+
+// citedRef is when the document's own refs row for a target was written and its publication
+// position, which a first index copies and a late index keeps for a document-to-block move: a
+// late index copies neither for a target some block held before the pass (planBlockRefs).
 type citedRef struct {
 	createdAt time.Time
 	sourceSeq *int64
 }
 
-// documentRefs reads the document's own refs rows, by target, as the insert of a first
-// indexing's pairs joins them.
+// documentRefs reads the document's own refs rows, by target, for first indexing's provenance
+// and a late pass's document-to-block move rule.
 func documentRefs(ctx context.Context, q store.Queryer, artifactID string) (map[Target]citedRef, error) {
 	rows, err := q.Query(ctx, `
 		select to_kind, to_id, created_at, source_seq from refs
@@ -808,21 +889,18 @@ func documentRefs(ctx context.Context, q store.Queryer, artifactID string) (map[
 	return cited, rows.Err()
 }
 
-// assertedLink is the tuple a block_refs row the pass writes or names is the projection of: the
-// link out of the node the row names (blockPair.from) under the pair's own kind, dated from the
-// row's created_at and stated by the version's writer. Its legacy_source_seq is the row's
-// source_seq, and a row that holds none takes the cause's (LegacyFromCause): outside a first
-// indexing the insert leaves source_seq null and the version's event fills it in this same
-// transaction.
-func assertedLink(refKey string, link indexedLink, writer model.Actor) graphstore.UncausedTuple {
-	fromKind, address := link.from(refKey)
+// assertedLink is the tuple a block_refs row projects, dated from the row's created_at. A
+// request's unstamped row takes its event as both cause and publication. A late index supplies
+// the publication independently and keeps the indexed version's event as the cause.
+func (b *BlockIndexing) assertedLink(link indexedLink, writer model.Actor) graphstore.UncausedTuple {
+	fromKind, address := link.from(b.refKey)
 	return graphstore.UncausedTuple{
 		Tuple: graphstore.Tuple{
 			FromKind: fromKind, FromID: address, Kind: link.kind,
 			ToKind: link.target.Kind, ToID: link.target.ID,
 			At: link.createdAt, Who: writer, LegacySourceSeq: link.sourceSeq, Asserted: true,
 		},
-		LegacyFromCause: true,
+		LegacyFromCause: b.publicationSeq == nil,
 	}
 }
 
@@ -846,6 +924,17 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 	// The node a pair names of its own, null for the block's.
 	nodeKinds := make([]*string, len(pairs))
 	nodeAddresses := make([]*string, len(pairs))
+	// Each row the insert writes takes the date and the position its pair's plan gives it
+	// (planBlockRefs). A position the plan leaves to the publication stamp (LatestEvent) is null,
+	// which the stamp fills.
+	createdAts := make([]time.Time, len(pairs))
+	sourceSeqs := make([]*int64, len(pairs))
+	for i, link := range b.planned {
+		createdAts[i] = link.createdAt
+		if link.sourceSeq != nil && *link.sourceSeq > 0 {
+			sourceSeqs[i] = link.sourceSeq
+		}
+	}
 	for i, pair := range pairs {
 		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = pair.blockID, pair.kind, pair.target.Kind, pair.target.ID
 		if len(pair.toTypes) > 0 {
@@ -884,17 +973,15 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		       case when octet_length(p.to_id) > $11 then null
 		            when p.node_kind is not null then p.node_address
 		            when octet_length(a.ref_key || '#' || p.block_id) <= $11 then a.ref_key || '#' || p.block_id end,
-		       p.to_kind, p.to_id, p.kind, string_to_array(p.to_types, ' '), $6,
-		       coalesce(case when $8 then r.created_at end, $7), case when $8 then r.source_seq end
-		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::text[], $12::text[], $13::text[])
-		     as p (block_id, kind, to_kind, to_id, to_types, node_kind, node_address)
+		       p.to_kind, p.to_id, p.kind, string_to_array(p.to_types, ' '), $6, p.created_at, p.source_seq
+		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::text[], $12::text[], $13::text[], $7::timestamptz[], $8::bigint[])
+		     as p (block_id, kind, to_kind, to_id, to_types, node_kind, node_address, created_at, source_seq)
 		cross join (select ref_key from artifacts where id = $1::uuid) a
-		left join refs r on r.from_kind = 'artifact' and r.from_id = $1::uuid::text
-		                and r.to_kind = p.to_kind and r.to_id = p.to_id
 		on conflict (artifact_id, block_id, to_kind, to_id, kind) do update set to_types = excluded.to_types
 		where block_refs.to_types is distinct from excluded.to_types
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, b.version, b.versionAt, b.firstIndexing, toTypes, BlockNodeKind, MaxBlockNodeBytes,
+	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, b.version, createdAts, sourceSeqs, toTypes, BlockNodeKind, MaxBlockNodeBytes,
 		nodeKinds, nodeAddresses)
+	b.queueCopied(batch)
 	b.queueRehomed(batch)
 	if !b.namesSurvivingRows {
 		return
@@ -909,6 +996,30 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		  and (p.node_kind is not null or octet_length($7 || '#' || r.block_id) <= $8)
 		  and octet_length(r.to_id) <= $8
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, BlockNodeKind, b.refKey, MaxBlockNodeBytes, nodeKinds, nodeAddresses)
+}
+
+// queueCopied copies the positive tuple publication of each surviving row that lacked its stamp.
+// It changes source_seq alone and queues nothing when no row took such a position.
+func (b BlockIndexing) queueCopied(batch *store.WriteBatch) {
+	if len(b.copied) == 0 {
+		return
+	}
+	blockIDs := make([]string, len(b.copied))
+	kinds := make([]string, len(b.copied))
+	toKinds := make([]string, len(b.copied))
+	toIDs := make([]string, len(b.copied))
+	sourceSeqs := make([]int64, len(b.copied))
+	for i, link := range b.copied {
+		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = link.blockID, link.kind, link.target.Kind, link.target.ID
+		sourceSeqs[i] = *link.sourceSeq
+	}
+	batch.Queue(fmt.Sprintf("copy published block mention positions of %s", b.artifactID), `
+		update block_refs r set source_seq = p.source_seq
+		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::bigint[])
+		     as p (block_id, kind, to_kind, to_id, source_seq)
+		where r.artifact_id = $1 and r.block_id = p.block_id and r.kind = p.kind
+		  and r.to_kind = p.to_kind and r.to_id = p.to_id and r.source_seq is null
+	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, sourceSeqs)
 }
 
 // queueRehomed queues the move of each surviving row whose pair hangs on another node now
