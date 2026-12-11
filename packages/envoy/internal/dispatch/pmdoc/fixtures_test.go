@@ -112,6 +112,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"byte-order-mark-before-front-matter", "byte-order-mark-in-the-middle-of-a-line",
 		"byte-order-marks-two-before-a-heading",
 		"callout-blocks", "callout-nested", "callout",
+		"carriage-return-references",
 		"code-directive-example", "code-fence", "code-span-line-ends", "code-span-tag-line-in-containers", "code",
 		"definition-callout-holding-an-unclosed-fence",
 		"definition-items-spaced-around-callouts-holding-an-unclosed-fence", "delimiter-rows-on-partly-lazy-lines",
