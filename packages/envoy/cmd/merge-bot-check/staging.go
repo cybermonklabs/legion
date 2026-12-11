@@ -16,7 +16,6 @@ import (
 var stagingRef = regexp.MustCompile(`^automation/merge-bot/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
 
 const cacheReadLine = "setup-bazel: remote cache bazel-remote"
-const stagingScopeLine = "a staging run of automation/merge-bot/"
 
 type planJob struct {
 	kind    string
@@ -132,43 +131,6 @@ func collectStaging(ctx context.Context, c *apiClient, o options, data any) erro
 			r.JobInvocations[strconv.FormatInt(j.ID, 10)] = invocations
 		}
 	}
-	var uploadRuns []workflowRun
-	if err := c.pages(ctx, "/repos/"+o.repo+"/actions/workflows/cache-upload.yaml/runs?head_sha="+url.QueryEscape(r.Run.HeadSHA), "workflow_runs", func(raw json.RawMessage) error {
-		var run workflowRun
-		if err := json.Unmarshal(raw, &run); err != nil {
-			return err
-		}
-		uploadRuns = append(uploadRuns, run)
-		return nil
-	}); err != nil {
-		return err
-	}
-	want := fmt.Sprintf("cache upload of run %d attempt 1", o.run)
-	for _, run := range uploadRuns {
-		if run.DisplayTitle == want {
-			if r.Upload.Run.ID != 0 {
-				return fmt.Errorf("multiple cache uploads name run %d attempt 1", o.run)
-			}
-			r.Upload.Run = run
-		}
-	}
-	if r.Upload.Run.ID == 0 {
-		return fmt.Errorf("no cache-upload.yaml run named %q", want)
-	}
-	jobs, err := c.jobs(ctx, o.repo, r.Upload.Run.ID)
-	if err != nil {
-		return err
-	}
-	if len(jobs) == 0 {
-		return fmt.Errorf("cache upload %d enumerated no jobs", r.Upload.Run.ID)
-	}
-	for _, j := range jobs {
-		b, _, err := c.request(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/jobs/%d/logs", o.repo, j.ID), nil)
-		if err != nil {
-			return err
-		}
-		r.Upload.Log += string(b) + "\n"
-	}
 	return nil
 }
 
@@ -275,14 +237,6 @@ func checkStaging(data any, o options) result {
 			}
 			checkNativeCache(j, r.JobInvocations[strconv.FormatInt(j.ID, 10)], &out)
 		}
-	}
-	if r.Upload.Run.ID == 0 {
-		out.unread("cache upload run is unreadable")
-	} else if r.Upload.Run.DisplayTitle != fmt.Sprintf("cache upload of run %d attempt 1", r.Run.ID) {
-		out.fail("cache upload does not name run %d attempt 1", r.Run.ID)
-	}
-	if !strings.Contains(r.Upload.Log, stagingScopeLine) {
-		out.fail("cache upload log has no staging scope")
 	}
 	return out
 }

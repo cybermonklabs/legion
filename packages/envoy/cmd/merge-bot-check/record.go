@@ -93,10 +93,6 @@ type stagingRecord struct {
 	} `json:"configurations"`
 	JobLogs        map[string]string            `json:"job_logs"`
 	JobInvocations map[string][]cacheInvocation `json:"job_invocations"`
-	Upload         struct {
-		Run workflowRun `json:"run"`
-		Log string      `json:"log"`
-	} `json:"upload"`
 }
 
 type queueEvent struct {
