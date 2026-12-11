@@ -403,3 +403,11 @@ go_srcs(
         "//packages/envoy/cmd/cipher",
     ],
 )
+
+# Files the tests of other packages read, each named in the data of that test: hot_reads_check_test
+# runs hot-reads-check.sh, which starts each process driver from this directory.
+# keep
+exports_files(
+    ["README.md"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)

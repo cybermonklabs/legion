@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -104,6 +105,60 @@ esac`
 			cancel()
 			if _, ready, err := RigBannerExports(ctx, scripts, work, banner, ""); !errors.Is(err, context.Canceled) || ready {
 				t.Fatalf("canceled read: ready=%t err=%v", ready, err)
+			}
+		})
+	}
+}
+
+func TestRigBannerReadsWithReadonlyCallerLog(t *testing.T) {
+	t.Parallel()
+	scripts, err := filepath.Abs(filepath.Join("..", "..", "..", "scripts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"OWNED_FILE", "SUBSTITUTION"} {
+		t.Run(name, func(t *testing.T) {
+			work := t.TempDir()
+			logPath := filepath.Join(work, "a reader's banner.log")
+			owned := filepath.Join(work, "a rig's owned file")
+			marker := filepath.Join(work, "substitution-value-canary")
+			// A distinct caller binding also proves refusals name the decoder's log argument.
+			const read = `. "$1/lib/rig-banner.sh" || exit
+readonly log='caller-owned log'
+{
+  printf '%s\n' "${DEV_AIRLOCK_BANNER[0]}"
+  printf '  export OWNED_FILE=%q\n' "$3"
+  printf -v command '$(: >%q)' "$4"
+  printf '  export SUBSTITUTION=%s\n' "$command"
+  printf '%s\n' "${DEV_AIRLOCK_BANNER[1]}"
+} >"$2"
+rig_banner_value "$2" "${DEV_AIRLOCK_BANNER[@]}" "$5"`
+			cmd := exec.CommandContext(t.Context(), "bash", "--noprofile", "--norc", "-c", read, "rig-banner-readonly", scripts, logPath, owned, marker, name)
+			cmd.Dir, cmd.Env = work, []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=" + work, "TMPDIR=" + work}
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("read banner with readonly caller log: %v; stderr=%q", err, stderr.String())
+			}
+			want := owned
+			if name == "SUBSTITUTION" {
+				want = ""
+				diagnostic := stderr.String()
+				if !strings.Contains(diagnostic, logPath) || !strings.Contains(strings.ReplaceAll(diagnostic, logPath, ""), name) {
+					t.Fatalf("refusal diagnostic does not identify its log and export: %q", diagnostic)
+				}
+				if strings.Contains(diagnostic, "caller-owned log") || strings.Contains(diagnostic, filepath.Base(marker)) || strings.Contains(diagnostic, "$(") {
+					t.Fatalf("refusal diagnostic exposes the caller binding or value: %q", diagnostic)
+				}
+			} else if stderr.Len() != 0 {
+				t.Fatalf("valid export emitted stderr: %q", stderr.String())
+			}
+			if string(out) != want {
+				t.Fatalf("decoded bytes = %q, want %q", out, want)
+			}
+			if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("unsupported command substitution was evaluated or its marker could not be checked")
 			}
 		})
 	}

@@ -15,3 +15,6 @@ body: |-
   an older or unready broker in place of any pages already read, and fails the whole read
   when a later page fails. The approval page keeps its 100-decision bound and exact count of
   unshown requests.
+
+  Local rig banner readers decode exports without readonly-variable errors when
+  the caller keeps a readonly log binding.

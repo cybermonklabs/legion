@@ -60,11 +60,16 @@ harness_test(
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the hot-read wrapper's
-# synthetic export validators and retained-driver interface (no broker, database or build).
+# synthetic export validators and retained-driver interface (no broker, database or build). The
+# wrapper runs each driver from packages/envoy/cmd/cipherd, as go test runs it, so the target holds
+# that package's README, which puts the directory in the copied runfiles tree.
 harness_test(
     name = "hot_reads_check_test",
     src = "hot-reads-check.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//packages/envoy/cmd/cipherd:README.md",
+    ],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the count test for
