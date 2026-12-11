@@ -14,9 +14,12 @@
  * definition's four columns, and up to a typed block's opening indentation. A missing prefix stops
  * the stripping for a lazy continuation. Only spaces and tabs count as indentation; four columns
  * make indented code, which that parser leaves alone. Under four, it judges the rest of the line
- * up to its LF, trailing whitespace included, so it refuses `:::` then spaces on any line. A
- * paragraph's first line starts in the tree where its text does, past its containers' prefixes
- * and its indentation, so the parser reads that line from there.
+ * up to its LF, trailing whitespace included, so it refuses `:::` then spaces on any line; a typed
+ * block's opening that spaces or tabs end is that opening to it (`ParseTypedDirectiveOpen`), as it
+ * is to the browser's tokenizer (./directive-container), so inside `maxDirectiveNesting` typed
+ * blocks it refuses that opening as it refuses the opening that nothing follows. A paragraph's
+ * first line starts in the tree where its text does, past its containers' prefixes and its
+ * indentation, so the parser reads that line from there.
  *
  * Its paragraph reading (pmdoc `paragraphDirectiveReason`) refuses a typed block's opening that
  * continues the paragraph, at any indentation: a later line's text past its containers' prefixes
@@ -260,6 +263,12 @@ function containersOf(
  *  in it stands (`paragraphTypedOpening` in packages/envoy/internal/dispatch/pmdoc/directive.go). */
 export const TYPED_OPENING = /^:::[A-Za-z0-9_-]+\{[^\u2028\u2029]*\}$/;
 
+/** A typed block's opening line (`TYPED_OPENING`) that spaces or tabs end, the opening in its first
+ *  group. Go's block parser reads the opening alone (`ParseTypedDirectiveOpen` in
+ *  packages/envoy/internal/dispatch/pmdoc/directive.go), as the browser's directive tokenizer
+ *  does (./directive-container); its paragraph and browser readings do not. */
+const TYPED_OPENING_THEN_BLANKS = new RegExp(`^(${TYPED_OPENING.source.slice(1, -1)})[ \\t]+$`);
+
 /** Go's paragraph reading of a later line: the refusal of a typed block's opening written from
  *  `from` to `end` in `text`, the line past its containers' prefixes and its indentation, up to
  *  its end in the paragraph. */
@@ -380,7 +389,7 @@ export function paragraphLineReader(
     const start = source.at(paragraph.start);
     const paragraphEnd = source.at(paragraph.end);
     const judges: LineJudges = {
-      blockParser: (line) => lineReason(line, directives),
+      blockParser: (line) => lineReason(line.replace(TYPED_OPENING_THEN_BLANKS, "$1"), directives),
       browser: (line) => lineReason(line, 0),
     };
     // A task item's first paragraph starts on the line under its checkbox exactly when an LF

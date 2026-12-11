@@ -20,10 +20,13 @@ interface HeadedOpener extends TypedOpener {
  *  attributes as Dispatch does; `renderTypedAttributes` in pmdoc's schema.go writes such a line)
  *  from its first fence: the first run of three colons or more that a name and a `{` follow
  *  (typedFenceBrace). Its head is the line up to and with that `{`, the shortest start of the
- *  line that ends in such a fence. Undefined for a line that holds no fence, and for one that is
- *  no opener from its first fence: the scan does not go on to a later one. A run of colons is
- *  passed whole and any other character once, so no line costs more than its length. */
+ *  line that ends in such a fence. Undefined for a line that holds no fence, for one that is no
+ *  opener from its first fence (the scan does not go on to a later one), and for one that spaces
+ *  or tabs end after its `}`: Dispatch reads that opener but stores the line without them, so the
+ *  line is no reordering and its words are what a refusal names. A run of colons is passed whole
+ *  and any other character once, so no line costs more than its length. */
 function headedOpener(line: string): HeadedOpener | undefined {
+  if (!line.endsWith("}")) return undefined;
   for (let at = 0; at < line.length; at += Math.max(1, runOf(line, at, ":"))) {
     const brace = typedFenceBrace(line, at);
     if (brace === -1) continue;

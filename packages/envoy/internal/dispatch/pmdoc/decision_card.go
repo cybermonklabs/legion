@@ -167,12 +167,12 @@ func askOpenersRespelled(source []byte) ([]byte, bool) {
 // directive-container.js): a run of three or more colons, a name, an optional label (`[…]`,
 // factory-label.js), optional attributes (`{…}`, factory-attributes.js, which a container reads
 // on one line alone), and then spaces or tabs to the line's end. This parser reads the run, the
-// name and attributes ending the line (ParseTypedDirectiveOpen), so the line is written back
-// with its own colon run, its type name and the attributes it carried - or `{}` where it carried none,
-// and where this parser's narrower attribute grammar refuses the ones it carried, since the
-// refusal reads the opener and never what it carries. The line keeps the indentation and the
-// quote and list item markers it was written inside, which both parsers read off a line before
-// they read what it opens, so the block opens where the reader opens it.
+// name and attributes, then spaces or tabs to the line's end (ParseTypedDirectiveOpen), so the
+// line is written back with its own colon run, its type name and the attributes it carried - or
+// `{}` where it carried none, and where this parser's narrower attribute grammar refuses the ones
+// it carried, since the refusal reads the opener and never what it carries. The line keeps the
+// indentation and the quote and list item markers it was written inside, which both parsers read
+// off a line before they read what it opens, so the block opens where the reader opens it.
 func askOpener(line []byte) ([]byte, bool) {
 	// A carriage return ending the line is the line's ending to the reader and a character of
 	// the line to goldmark, so the opener is read, and written back, without it.

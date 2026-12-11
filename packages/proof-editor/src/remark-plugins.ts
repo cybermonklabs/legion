@@ -50,6 +50,7 @@ import { remarkHoistNestedLinks } from "./nested-links.js";
 import { remarkRawHtmlAsText } from "./raw-html.js";
 import { remarkLiveTypedBlocks, remarkReadOnlyDirectives } from "./read-only-directives.js";
 import { type MdastNode, remarkUnfitTypedBlocks } from "./typed-block-drawing.js";
+import { refuseTypedFootnoteDefinitions } from "./typed-footnote-definitions.js";
 import { remarkKeepAddressesWhole } from "./whole-addresses.js";
 
 /**
@@ -72,8 +73,10 @@ type SoftBreakPolicy = SoftBreaks | "inline";
 /**
  * How a container directive is read against the block schema.
  * - `'strict'`, the headless engine's default with a block schema: a directive the schema refuses
- *   throws, as do the paragraph-line refusals, and a typed block whose content breaks its content
- *   rule is drawn as its literal lines (`remarkTypedBlocks`, then `remarkUnfitTypedBlocks`).
+ *   throws, as do the paragraph-line refusals and the refusal of a footnote definition inside a
+ *   typed block that the document service refuses (./typed-footnote-definitions.ts), and a typed
+ *   block whose content breaks its content rule is drawn as its literal lines
+ *   (`remarkTypedBlocks`, `refuseTypedFootnoteDefinitions`, then `remarkUnfitTypedBlocks`).
  * - `'readOnly'`, the headless engine's read-only parse: a refused directive is drawn as its
  *   lines, and a typed block kept typed loses its `server` attributes
  *   (`remarkReadOnlyDirectives`); without a `blockSchema`, every directive is drawn as its lines.
@@ -193,6 +196,7 @@ function remarkTypedBlocksPolicy(options: TypedBlocksPolicy) {
       const drawUnfit = remarkUnfitTypedBlocks(options.getSchema());
       return (tree: MdastNode, file: { toString(): string }): void => {
         refuse(tree, file);
+        refuseTypedFootnoteDefinitions(tree);
         drawUnfit(tree, file);
       };
     }

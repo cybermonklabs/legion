@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Dispatch now stores a typed block whose opening line ends in spaces or tabs
+  (`:::callout{#c kind="note"}` then two spaces), as the browser editor reads it, at any depth up
+  to the 32 typed blocks a document may nest. Before, `pmdoc.ParseForWrite` refused such a line as
+  a malformed directive while the editor drew the block, so a document the editor showed was
+  refused when it was saved. The stored markdown writes the line with no spaces or tabs after the
+  attributes. Inside 32 typed blocks, both readers now refuse such an opening at the nesting bound,
+  as they refuse one with nothing after its attributes. The editor's strict reader now also refuses
+  a footnote definition inside a typed block that holds a block other than a paragraph, or that a
+  list item stands around, with the reason Dispatch gives.
+time: 2026-12-11T03:25:00Z
+custom:
+    Issue: typed-block-parity

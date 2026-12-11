@@ -224,6 +224,7 @@ go_test(
         "tasks_test.go",
         "timed_row_test.go",
         "token_test.go",
+        "typed_block_parity_test.go",
         "typed_blocks_test.go",
         "typed_nesting_test.go",
         "typed_splice_test.go",
@@ -393,8 +394,9 @@ filegroup(
 # The files the Bun tests of //packages/proof-editor read by relative path, named in their data:
 # the schema files, the fixture table for tests/live-headless-parity.test.ts, the hard-break
 # grid for tests/hard-break-before-html.test.ts, the directive-like text table for
-# tests/directive-like-text.test.ts, and the paragraph line verdicts table for
-# tests/paragraph-line-verdicts.test.ts.
+# tests/directive-like-text.test.ts, the paragraph line verdicts table for
+# tests/paragraph-line-verdicts.test.ts, and the typed-block parity table for
+# tests/typed-block-parity.test.ts.
 # keep
 filegroup(
     name = "reads_proof_editor",
@@ -403,6 +405,7 @@ filegroup(
         "testdata/fixtures.json",
         "testdata/hard-break-before-html-grid.json",
         "testdata/paragraph-line-verdicts.json",
+        "testdata/typed-block-parity.json",
     ],
     visibility = ["//packages/proof-editor:__pkg__"],
 )

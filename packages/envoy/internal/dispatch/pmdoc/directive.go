@@ -285,17 +285,20 @@ func (p *unsupportedDirectiveParser) CanAcceptIndentedLine() bool {
 // ParseTypedDirectiveOpen reads one line as the opening line of a typed block: its name and its
 // attributes, with the block's id under BlockIDAttr whichever way the line writes it (`#id` or
 // `id="…"`, TypedBlockIDAttribute). ok is false for a line that opens none, the whole line
-// refused where its attributes are, since the browser editor's parser refuses it too. The line
-// is passed past its indentation and its containers' markers and without its line ending, as
-// the parser passes it (typedDirectiveParser.Open), and this is the one reader of the grammar:
-// a caller outside the document parser - QuestionBlocks, which scans a stored version's
-// lines for its question blocks - reads a line with it rather than with a grammar of its own.
+// refused where its attributes are, since the browser editor's parser refuses it too. Spaces and
+// tabs after the attributes' closing brace end the line as nothing at all, as the browser editor's
+// directive tokenizer reads them (directive-container.ts, afterAttributes), so the writer, which
+// writes none, writes the same block back. The line is passed past its indentation and its
+// containers' markers and without its line ending, as the parser passes it
+// (typedDirectiveParser.Open), and this is the one reader of the grammar: a caller outside the
+// document parser - QuestionBlocks, which scans a stored version's lines for its question blocks -
+// reads a line with it rather than with a grammar of its own.
 func ParseTypedDirectiveOpen(line string) (string, BlockValues, bool) {
 	colons := colonRun(line)
 	if colons < 3 {
 		return "", nil, false
 	}
-	rest := line[colons:]
+	rest := strings.TrimRight(line[colons:], " \t")
 	nameEnd := 0
 	for nameEnd < len(rest) && directiveNameByte(rest[nameEnd]) {
 		nameEnd++
