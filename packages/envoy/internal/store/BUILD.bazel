@@ -3,6 +3,8 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "store",
     srcs = [
+        "bucket_wrap_nohooks.go",
+        "bucket_wrap_testhooks.go",
         "interest.go",
         "interest_cache.go",
         "interest_chunks.go",

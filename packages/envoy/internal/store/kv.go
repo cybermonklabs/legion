@@ -210,9 +210,9 @@ type openOpts struct {
 	legacySubjects LegacySubjectCounter
 	// reaperCounters are WithReaperCounters', none unless the listener passes them.
 	reaperCounters ReaperCounters
-	// bucketWrap wraps the interest bucket's legacy handle (WithBucketWrap), nil unless a test sets
-	// it.
-	bucketWrap func(nats.KeyValue) nats.KeyValue
+	// bucketWrap wraps the interest bucket's legacy handle (WithBucketWrap, in the testhooks build
+	// alone); its zero value, and the production build's, leaves the handle unchanged.
+	bucketWrap bucketWrapHook
 	// roleScan is the role claim scan's test seams (roleScanSeams), all off unless this package's
 	// tests set them.
 	roleScan roleScanSeams
@@ -285,16 +285,6 @@ type ReaperCounters struct {
 // (cmd/listener's productionCheckCounters).
 func WithReaperCounters(counters ReaperCounters) OpenOption {
 	return func(o *openOpts) { o.reaperCounters = counters }
-}
-
-// WithBucketWrap wraps the legacy handle of the interest bucket Open opens, so a test sees or holds
-// each call the registry makes through it: wrap is given the handle bus.EnsureKeyValue opened, and
-// what it answers is paired with that handle's own connection (bus.NewKeyValue), so every call
-// through it is bounded and watched as one through the handle itself. A watcher's move to another
-// connection (Rewatch) opens a handle of its own, which the wrap does not reach. The listener
-// passes none.
-func WithBucketWrap(wrap func(nats.KeyValue) nats.KeyValue) OpenOption {
-	return func(o *openOpts) { o.bucketWrap = wrap }
 }
 
 // WithRoleClaimWatch adds options to the role claim watcher's own, after them, so a test sets the
@@ -370,9 +360,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	if err != nil {
 		return nil, err
 	}
-	if opts.bucketWrap != nil {
-		kv = bus.NewKeyValue(opts.bucketWrap(kv.Legacy()), kv.WatchHandle(), kv.Streams())
-	}
+	kv = opts.bucketWrap.apply(kv)
 	roleKV, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: opts.replicas, Storage: nats.FileStorage})
 	if err != nil {
 		return nil, err
