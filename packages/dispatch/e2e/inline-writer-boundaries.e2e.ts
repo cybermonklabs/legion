@@ -9,8 +9,12 @@
  *  (a strong, emphasis or strikethrough run whose edge is a symbol outside the Basic Multilingual
  *  Plane right beside a letter), `punctuation-led-strong-after-a-letter.md`,
  *  `strong-beside-words.md`, `strikethrough-on-punctuation-after-a-letter.md` and
- *  `two-spaces-before-strong.md` of `pmdoc/testdata/corpus/`, and an authorship span after two
- *  spaces, which the editor makes as a person types.
+ *  `two-spaces-before-strong.md` of `pmdoc/testdata/corpus/`, an authorship span after two
+ *  spaces, which the editor makes as a person types, and a strong, emphasis or strikethrough run
+ *  whose words start or end with U+000B or U+0085, characters whose numeric reference both readers
+ *  decode as U+FFFD, pasted into the editor as HTML, since no Markdown spelling of such a run reads
+ *  as that tree in both readers, and two touching strong or emphasis marks that a person types,
+ *  each holding the marker it was typed with.
  *
  *  A priority's description is the one page that stores the live editor's `getMarkdown()`
  *  (`web/src/features/priorities/PriorityDescription.tsx`, `save`); the live editor's clipboard
@@ -36,12 +40,13 @@ import {
   copyFrom,
   documentEditor,
   openIssue,
+  pasteInto,
   placeCaretAtEnd,
   placeCaretIn,
   selectTextIn,
   typeAtEnd,
 } from "./editor";
-import { engineDocument, engineWriting } from "./read-back";
+import { engineDocument, engineDocumentWriting, engineWriting } from "./read-back";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { withAlice } from "./users";
 
@@ -193,6 +198,141 @@ const ASTRAL_EDGES = (["strong", "emphasis", "strikethrough"] as const).flatMap(
     });
   })
 );
+
+/** The characters whose numeric character reference both readers decode as U+FFFD
+ *  (micromark-util-decode-numeric-character-reference in the engine, and Go's reader alike): a
+ *  vertical tab (U+000B) and the next-line control (U+0085). */
+const REPLACED = [0xb, 0x85];
+
+/** Each code point of `text` in `U+` notation, at least four hexadecimal digits. */
+function codePoints(text = ""): string[] {
+  return [...text].map(
+    (char) => `U+${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}`
+  );
+}
+
+/** The schema mark of each mark, as a document's JSON holds it, its tag in HTML, and the word its
+ *  trailing edge marks. */
+const MARK_FORMS = {
+  emphasis: { json: { attrs: { marker: "*" }, type: "emphasis" }, tag: "em", word: "em" },
+  strikethrough: { json: { type: "strike_through" }, tag: "del", word: "del" },
+  strong: { json: { attrs: { marker: "*" }, type: "strong" }, tag: "strong", word: "Bold" },
+} as const;
+
+/** The twelve paragraphs of `characters that decode as U+FFFD are written raw`: plain `Alpha`,
+ *  then strong, emphasis or strikethrough over a character of `REPLACED` and `text` (leading) or
+ *  over the mark's word and the character (trailing), then plain `Omega`. Each is named by its
+ *  mark, character and edge. */
+const REPLACED_EDGES = (["strong", "emphasis", "strikethrough"] as const).flatMap((mark) =>
+  REPLACED.flatMap((point) => {
+    const char = String.fromCodePoint(point);
+    const edges = [
+      ["leading", `${char}text`],
+      ["trailing", `${MARK_FORMS[mark].word}${char}`],
+    ] as const;
+    return edges.map(([edge, marked]) => ({
+      char,
+      mark,
+      marked,
+      name: `${mark} ${codePoints(char).join("")} ${edge}`,
+      point,
+    }));
+  })
+);
+
+/** Each paragraph of `REPLACED_EDGES` as it is declared: its text, with its one mark over the
+ *  marked words. */
+const REPLACED_DECLARED = REPLACED_EDGES.map(
+  ({ mark, marked, name }): Expected => ({
+    name,
+    reading: {
+      marks: [[SCHEMA_MARK[mark], 5, 5 + [...marked].length]],
+      text: `Alpha${marked}Omega`,
+    },
+  })
+);
+
+/** `REPLACED_EDGES` as a document's JSON, the tree the headless writer writes. */
+const REPLACED_DOCUMENT: DocumentJSON = {
+  content: REPLACED_EDGES.map(({ mark, marked }) => ({
+    content: [
+      { text: "Alpha", type: "text" },
+      { marks: [MARK_FORMS[mark].json], text: marked, type: "text" },
+      { text: "Omega", type: "text" },
+    ],
+    type: "paragraph",
+  })),
+  type: "doc",
+};
+
+/** `REPLACED_EDGES` as the HTML a paste into the live editor carries. The characters stand in it
+ *  as they are: HTML reads a reference to U+0085 as U+2026, by its table of windows-1252
+ *  references, and ProseMirror's parser collapses neither character as it collapses a space. */
+const REPLACED_HTML = REPLACED_EDGES.map(({ mark, marked }) => {
+  const { tag } = MARK_FORMS[mark];
+  return `<p>Alpha<${tag}>${marked}</${tag}>Omega</p>`;
+}).join("");
+
+/** A row of `touching underscore marks keep both marks`: the word `Zed` under a first mark, by
+ *  kind and marker, directly followed by `More` under a second. */
+type Touching = readonly [
+  first: "strong" | "emphasis",
+  firstMarker: "_" | "*",
+  second: "strong" | "emphasis",
+  secondMarker: "_" | "*",
+];
+
+/** The rows held with `_` alone, which the headless writer, which takes its marker from its
+ *  options, writes with `*` and reads back as it did before: strong then emphasis, emphasis then
+ *  strong, and two marks of one kind, which the editor holds as one mark over `ZedMore`. */
+const UNDERSCORED: readonly Touching[] = [
+  ["strong", "_", "emphasis", "_"],
+  ["emphasis", "_", "strong", "_"],
+  ["strong", "_", "strong", "_"],
+  ["emphasis", "_", "emphasis", "_"],
+];
+
+/** The rows of one kind held with different markers, which the editor holds as two marks. */
+const MIXED: readonly Touching[] = [
+  ["strong", "_", "strong", "*"],
+  ["strong", "*", "strong", "_"],
+  ["emphasis", "_", "emphasis", "*"],
+  ["emphasis", "*", "emphasis", "_"],
+];
+
+/** Each row: its name; what a person types for it, the two marked words with a space between,
+ *  which the editor's input rules hold with the markers typed (`__Zed__` is strong held with `_`,
+ *  `*More*` emphasis held with `*`), where its parse of Markdown holds every mark with `*`; its
+ *  paragraph as a document's JSON; and its reading, in which two marks of one kind are one range
+ *  over `ZedMore`, as `readingOf` joins adjacent runs of one mark. */
+const TOUCHING = [...UNDERSCORED, ...MIXED].map(([first, firstMarker, second, secondMarker]) => {
+  const firstRun = first === "strong" ? firstMarker.repeat(2) : firstMarker;
+  const secondRun = second === "strong" ? secondMarker.repeat(2) : secondMarker;
+  return {
+    name: `${first} ${firstMarker} then ${second} ${secondMarker}`,
+    paragraph: {
+      content: [
+        { marks: [{ attrs: { marker: firstMarker }, type: first }], text: "Zed", type: "text" },
+        { marks: [{ attrs: { marker: secondMarker }, type: second }], text: "More", type: "text" },
+      ],
+      type: "paragraph",
+    },
+    reading: {
+      marks:
+        first === second
+          ? [[SCHEMA_MARK[first], 0, 7]]
+          : [
+              [SCHEMA_MARK[first], 0, 3],
+              [SCHEMA_MARK[second], 3, 7],
+            ],
+      text: "ZedMore",
+    } satisfies Reading,
+    typed: `${firstRun}Zed${firstRun} ${secondRun}More${secondRun}`,
+  };
+});
+
+/** The placeholder word each row is typed over, one paragraph each. */
+const SLOTS = TOUCHING.map((_, at) => `slot${at + 1}`);
 
 /** What the person types into a new paragraph of an issue's document: two U+0020 and a word. */
 const SPACED_WORD = "  Zed";
@@ -637,6 +777,144 @@ test("astral symbol run edges keep their marks", async ({ browser }) => {
         records.push({ engine, go, rendered, writer, written });
         expectReadings(engine, ASTRAL_EDGES, `the engine's reading of the ${writer} writing`);
         expectReadings(go, ASTRAL_EDGES, `Go's reading of the ${writer} writing`);
+      }
+      await test.info().attach("each writer's Markdown and readings", {
+        body: JSON.stringify(records, null, 2),
+        contentType: "application/json",
+      });
+    }
+  );
+});
+
+// A strong, emphasis or strikethrough run whose words start or end with U+000B or U+0085 keeps
+// the character itself in both browser writers, the headless engine's and the live editor's: no
+// writer spells it as a numeric character reference, which both readers decode as U+FFFD, so the
+// engine and Go each read the character once and no U+FFFD. The mark may be lost: no run beside
+// such a character opens or closes for both readers. The report holds each writer's Markdown, Go's
+// rendering of it, and each paragraph's code points as each reader reads it.
+// SLOW(>=2s): a priority written, pasted into and drawn, a copy, two Go renderings and five bun
+// runs.
+test("characters that decode as U+FFFD are written raw", async ({ browser }) => {
+  expect(documentReadings(REPLACED_DOCUMENT), "the headless writer's input trees").toEqual(
+    REPLACED_DECLARED.map(({ reading }) => reading)
+  );
+  await withPriority(
+    browser,
+    "Characters that decode as U+FFFD written",
+    `${WORD}\n`,
+    [LAST_PARAGRAPH],
+    async (page, editor) => {
+      await editor.focus();
+      await page.keyboard.press("ControlOrMeta+a");
+      await pasteInto(editor, { html: REPLACED_HTML, text: "" });
+      // The live writer's input trees, which the row holds to their declaration before either
+      // writer runs.
+      await expectDrawn(editor.locator("p"), REPLACED_DECLARED, "as pasted");
+      // The clipboard's text/plain is the live serializer's output for the whole document.
+      await page.keyboard.press("ControlOrMeta+a");
+      const { text: live } = await copyFrom(editor);
+      const records = [];
+      for (const [writer, written] of [
+        ["headless", engineDocumentWriting(REPLACED_DOCUMENT)],
+        ["live", live],
+      ] as const) {
+        const rendered = (await markdownRoundTrip({ markdown: written })).markdown;
+        const blocks = markdownBlocks(written);
+        const engine = documentReadings(engineDocument(written));
+        const go = documentReadings(engineDocument(rendered));
+        const soft = expect.configure({ soft: true });
+        soft(blocks, `the ${writer} writing's paragraphs`).toHaveLength(REPLACED_EDGES.length);
+        soft(engine, `the engine's reading of the ${writer} writing`).toHaveLength(
+          REPLACED_EDGES.length
+        );
+        soft(go, `Go's reading of the ${writer} writing`).toHaveLength(REPLACED_EDGES.length);
+        const rows = REPLACED_EDGES.map(({ char, name, point }, at) => {
+          const reference = new RegExp(`&#(?:x0*${point.toString(16)}|0*${point});`, "i");
+          const held = (reading?: Reading) => ({
+            character: [...(reading?.text ?? "")].filter((one) => one === char).length,
+            replacement: reading?.text.includes("\uFFFD") ?? false,
+          });
+          soft(
+            {
+              engine: held(engine[at]),
+              go: held(go[at]),
+              reference: reference.test(blocks[at] ?? ""),
+            },
+            `${name}: the ${writer} writing and each reader's paragraph`
+          ).toEqual({
+            engine: { character: 1, replacement: false },
+            go: { character: 1, replacement: false },
+            reference: false,
+          });
+          return {
+            engine: { codePoints: codePoints(engine[at]?.text), marks: engine[at]?.marks },
+            go: { codePoints: codePoints(go[at]?.text), marks: go[at]?.marks },
+            markdown: blocks[at],
+            name,
+          };
+        });
+        records.push({ rendered, rows, writer, written });
+      }
+      await test.info().attach("each writer's Markdown and each reader's code points", {
+        body: JSON.stringify(records, null, 2),
+        contentType: "application/json",
+      });
+    }
+  );
+});
+
+// Two touching strong or emphasis marks, typed as a person types them so that each holds the
+// marker typed, keep both marks through the live writer, as the engine and Go each read it: two
+// held with `_` are not written `__Zed___More_`, whose joined `___` neither opens nor closes, and
+// two of one kind held with different markers are not written `**Zed****More**`. The headless
+// writer, a control, reads back the rows held with `_` alone as it did before. The report holds
+// each writer's Markdown, Go's rendering of it, and both readings.
+// SLOW(>=2s): a priority of 8 paragraphs written, typed into and drawn, a copy, two Go renderings
+// and five bun runs.
+test("touching underscore marks keep both marks", async ({ browser }) => {
+  const declared = TOUCHING.map(({ name, reading }): Expected => ({ name, reading }));
+  const document: DocumentJSON = {
+    content: TOUCHING.map(({ paragraph }) => paragraph),
+    type: "doc",
+  };
+  expect(documentReadings(document), "the headless writer's input trees").toEqual(
+    declared.map(({ reading }) => reading)
+  );
+  await withPriority(
+    browser,
+    "Touching underscore marks written",
+    `${SLOTS.join("\n\n")}\n`,
+    SLOTS.map((slot) => paragraph(slot, [])),
+    async (page, editor) => {
+      for (const [at, { typed }] of TOUCHING.entries()) {
+        await placeCaretIn(editor, "after", SLOTS[at] ?? "");
+        for (const _ of SLOTS[at] ?? "") await page.keyboard.press("Backspace");
+        await page.keyboard.type(typed);
+        // Back over `More` to the space, which goes, so the two marks touch.
+        for (const _ of "More") await page.keyboard.press("ArrowLeft");
+        await page.keyboard.press("Backspace");
+      }
+      // The live writer's input trees, which the row holds to their declaration before either
+      // writer runs.
+      await expectDrawn(editor.locator("p"), declared, "as typed");
+      // The clipboard's text/plain is the live serializer's output for the whole document.
+      await page.keyboard.press("ControlOrMeta+a");
+      const { text: live } = await copyFrom(editor);
+      const records = [];
+      for (const [writer, written, held] of [
+        ["headless", engineDocumentWriting(document), declared.slice(0, UNDERSCORED.length)],
+        ["live", live, declared],
+      ] as const) {
+        const rendered = (await markdownRoundTrip({ markdown: written })).markdown;
+        const engine = documentReadings(engineDocument(written));
+        const go = documentReadings(engineDocument(rendered));
+        records.push({ engine, go, rendered, writer, written });
+        expectReadings(
+          engine.slice(0, held.length),
+          held,
+          `the engine's reading of the ${writer} writing`
+        );
+        expectReadings(go.slice(0, held.length), held, `Go's reading of the ${writer} writing`);
       }
       await test.info().attach("each writer's Markdown and readings", {
         body: JSON.stringify(records, null, 2),

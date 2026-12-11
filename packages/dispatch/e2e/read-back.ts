@@ -40,6 +40,18 @@ export function engineWriting(markdown: string): string {
   return runEngine(markdown, "writing") as string;
 }
 
+/** The Markdown the headless engine's writer writes for `doc`, a document as JSON in the form
+ *  `engineDocument` answers, from engine-reading.ts: a tree no Markdown spelling reads as can be
+ *  written all the same. */
+export function engineDocumentWriting(doc: DocumentJSON): string {
+  return JSON.parse(
+    execFileSync("bun", [ENGINE_SCRIPT, "document-writing"], {
+      encoding: "utf8",
+      input: JSON.stringify(doc),
+    })
+  );
+}
+
 /** The headless engine's reading of stored markdown: each table's rows, as their cells' text. */
 export function engineTables(markdown: string): string[][][] {
   return engineReading(markdown).tables;
