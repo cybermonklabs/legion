@@ -177,12 +177,12 @@ func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 		}
 	case r.Unprompted:
 		err := m.unpromptedTurnEnded(ctx, r)
-		m.countClaimTransition(err, transitionRefusedTurn)
+		m.countClaimTransition(err, err == nil, transitionRefusedTurn)
 		return err
 	}
 	err := m.persist(ctx)
 	if kept && r.Refused && r.Generation == m.claim.Generation {
-		m.countClaimTransition(err, transitionRefusedTurn)
+		m.countClaimTransition(err, err == nil, transitionRefusedTurn)
 	}
 	return err
 }

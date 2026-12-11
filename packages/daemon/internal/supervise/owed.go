@@ -57,8 +57,6 @@ type owedClaimWrite struct {
 	// does (TimerWindowEnd, armWindowEnd). A refusal drops them with the mark, since the claim is
 	// built again over a row that still records what they would have ended.
 	after afterRecord
-	// counts are emitted when their write lands and dropped with a refused repair.
-	counts claimTransitionCounts
 }
 
 // owedReport is one report a decision would have made had its write landed, kept until the write
@@ -410,17 +408,17 @@ func (m *Machine) dropOwedWrite(method string, err error) {
 // refused write held on the mark (owedClaimWrite.after), is done here too, first, since their
 // record is now written (act).
 func (m *Machine) settleOwedWrite(ctx context.Context, method string) {
+	m.emitClaimTransitions(m.pendingCounts)
+	m.pendingCounts = claimTransitionCounts{}
 	if m.owedWrite == nil {
 		return
 	}
 	// The reports and the acts are taken before the mark goes, since the mark is what holds them.
-	reports, retire, after, counts := m.owedWrite.reports, m.owedWrite.retire, m.owedWrite.after, m.owedWrite.counts
+	reports, retire, after := m.owedWrite.reports, m.owedWrite.retire, m.owedWrite.after
 	m.owedWrite = nil
 	if retire != "" {
-		m.owedWrite = &owedClaimWrite{retire: retire, counts: claimTransitionCounts{retired: counts.retired}}
-		counts.retired = 0
+		m.owedWrite = &owedClaimWrite{retire: retire}
 	}
-	m.emitClaimTransitions(counts)
 	m.log.Info(repairedWriteLine, "store", method)
 	m.act(ctx, after)
 	m.makeOwedReports(reports)

@@ -1984,6 +1984,8 @@ type Machine struct {
 	// another id (retirePending), or the copy of an unconfirmed task's news that letGo dropped in
 	// memory alone (letGo): settle writes it, with the claim, before the next decision.
 	unsaved bool
+	// pendingCounts wait for a claim write that is owed or has an unsaved delivery.
+	pendingCounts claimTransitionCounts
 	// owedWrite is the claim write a decision made and the store did not take, nil for none: the
 	// mark that the stored row is behind what memory holds, and that the write is to be made
 	// again at the head of the claim's next decision (claimWriteFailed, repair). It is a mark of
@@ -2713,6 +2715,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
 	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
+	m.pendingCounts = claimTransitionCounts{}
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.resulted, m.ranTask, m.carryPending = nil, "", "", "", false
 	m.askFirst, m.unansweredAsks = false, 0
@@ -6259,13 +6262,15 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 	m.claim.MessageMarkAt = time.Time{}
 	m.claim.endSignOffMark()
 	var writeErr error
+	var landed bool
 	if drops {
-		writeErr = m.retirePending(ctx)
+		landed, writeErr = m.retirePending(ctx)
 	} else {
 		writeErr = m.persist(ctx)
+		landed = writeErr == nil
 	}
 	if !wasRetired {
-		m.countClaimTransition(writeErr, transitionRetired)
+		m.countClaimTransition(writeErr, landed, transitionRetired)
 	}
 	if writeErr != nil {
 		return writeErr

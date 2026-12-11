@@ -4442,7 +4442,7 @@ func (m *Machine) dropUpdateTask(ctx context.Context) error {
 	if m.dropsUpdateTask() {
 		m.log.Info("supervise: the update round is over for this claim; the ask an older daemon queued as a task and nothing read is taken back",
 			"round", m.claim.UpdateRound, "delivery", m.claim.Pending.ID)
-		if err := m.retirePending(ctx); err != nil {
+		if _, err := m.retirePending(ctx); err != nil {
 			return err
 		}
 	}

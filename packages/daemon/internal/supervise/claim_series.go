@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"errors"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/metrics"
@@ -33,32 +34,28 @@ const (
 	transitionHeldWake
 )
 
-// countClaimTransition delays a count for an owed write until the write lands.
-// A refused repair drops the owed mark, including its counts.
-func (m *Machine) countClaimTransition(err error, transition claimTransition) {
-	if err != nil && SortClaimWriteFailure(err) != WriteOwed {
+// countClaimTransition records the transition once its own claim write lands.
+func (m *Machine) countClaimTransition(err error, landed bool, transition claimTransition) {
+	if landed {
+		var counts claimTransitionCounts
+		counts.add(transition)
+		m.emitClaimTransitions(counts)
 		return
 	}
-	if m.owedWrite != nil {
-		switch transition {
-		case transitionRetired:
-			m.owedWrite.counts.retired++
-		case transitionRefusedTurn:
-			m.owedWrite.counts.refused++
-		case transitionHeldWake:
-			m.owedWrite.counts.held++
-		}
-		return
+	if (errors.Is(err, ErrOtherDelivery) && m.unsaved) ||
+		((err == nil || SortClaimWriteFailure(err) == WriteOwed) && m.owedWrite != nil) {
+		m.pendingCounts.add(transition)
 	}
-	if err == nil {
-		switch transition {
-		case transitionRetired:
-			m.metrics().ClaimRetired()
-		case transitionRefusedTurn:
-			m.metrics().TurnRefused(metrics.Role(m.claim.Role))
-		case transitionHeldWake:
-			m.metrics().Wake(metrics.WakeHeld)
-		}
+}
+
+func (c *claimTransitionCounts) add(transition claimTransition) {
+	switch transition {
+	case transitionRetired:
+		c.retired++
+	case transitionRefusedTurn:
+		c.refused++
+	case transitionHeldWake:
+		c.held++
 	}
 }
 

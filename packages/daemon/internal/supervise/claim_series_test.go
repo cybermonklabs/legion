@@ -378,3 +378,60 @@ func TestRetirementCountWaitsForItsDeliveryWrite(t *testing.T) {
 		})
 	}
 }
+
+func TestRetirementCountFollowsAnOtherDeliveryRepair(t *testing.T) {
+	h := updateHarness(t, PodUpdateContract)
+	h.launch()
+	h.helloWithIdentity()
+	h.reach(StateIdle)
+	h.openUpdate(testRound, testReasons)
+	h.unsentAsk(testRound)
+	reg := claimMetrics(t)
+	h.m.mu.Lock()
+	h.m.ctx = metrics.With(h.m.ctx, reg)
+	h.m.mu.Unlock()
+	h.store.fail("RetireDelivery", ErrOtherDelivery)
+	if err := h.handle(RequestStop{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrOtherDelivery) {
+		t.Fatalf("stop = %v, want another delivery", err)
+	}
+	h.store.fail("RetireDelivery", nil)
+	if err := h.handle(RequestStop{Claim: h.token, By: SuspendedByOperator}); err != nil {
+		t.Fatalf("retry = %v", err)
+	}
+	if got := h.store.load(h.token).State; got != StateRetired {
+		t.Fatalf("stored state = %s, want retired", got)
+	}
+	want := `legion_claims_retired_total{project="TEST"} 1`
+	if !strings.Contains(scrapeClaims(reg), "\n"+want+"\n") {
+		t.Fatalf("a recorded retirement must count once: want %q", want)
+	}
+}
+
+func TestLandedCountSurvivesUnrelatedRetirementRefusal(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	reg := claimMetrics(t)
+	h.m.mu.Lock()
+	h.m.ctx = metrics.With(h.m.ctx, reg)
+	h.m.owedWrite = &owedClaimWrite{retire: "an-older-delivery"}
+	err := turnOutcome(h.m, h.ctx, RequestTurnOutcome{Claim: h.token, Generation: h.m.claim.Generation, Sequence: 1, Refused: true})
+	if err != nil {
+		h.m.unlock()
+		t.Fatalf("write of refused turn = %v", err)
+	}
+	if len(h.store.load(h.token).TurnOutcomes) != 1 {
+		h.m.unlock()
+		t.Fatal("control: the refused turn did not land")
+	}
+	h.store.fail("RetireDelivery", ErrOtherDelivery)
+	h.m.repair(h.ctx)
+	refused := h.m.owedWrite == nil && h.m.refusal != nil
+	h.m.unlock()
+	if !refused {
+		t.Fatal("control: the unrelated retirement repair was not refused")
+	}
+	want := `legion_turns_total{outcome="refused",project="TEST",role="implementer"} 1`
+	if !strings.Contains(scrapeClaims(reg), "\n"+want+"\n") {
+		t.Fatalf("the landed turn was lost with another write's refused repair: want %q", want)
+	}
+}
