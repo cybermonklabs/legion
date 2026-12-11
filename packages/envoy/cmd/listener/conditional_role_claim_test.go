@@ -86,11 +86,15 @@ func (r *conditionalClaimRig) bucketRevision(role string) uint64 {
 	return entry.Revision()
 }
 
-// claim posts body to /v1/roles/set and returns the answer.
+// claim posts to the conditional route when body names the holder condition.
 func (r *conditionalClaimRig) claim(body string) *httptest.ResponseRecorder {
 	r.t.Helper()
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(body))
+	path := "/v1/roles/set"
+	if strings.Contains(body, `"if_holder_session_id"`) {
+		path = "/v1/roles/set-if-holder"
+	}
+	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	r.set.ServeHTTP(recorder, request)
 	return recorder
@@ -465,5 +469,76 @@ func TestHardRoleClaimWritesWhenReplicaLags(t *testing.T) {
 	leader, err := rig.registry.RoleClaimFromLeader(context.Background(), role)
 	if err != nil || leader.HolderSessionID != replacement {
 		t.Fatalf("leader holder = %q, %v, want %q", leader.HolderSessionID, err, replacement)
+	}
+}
+
+func TestHolderConditionOnlyOnConditionalRouteAndTrimsIdentity(t *testing.T) {
+	t.Parallel()
+	rig := newConditionalClaimRig(t, "ses_trim")
+	body := `{"session_id":" ses_trim ","role":"trim-holder","if_holder_session_id":" ses_trim "}`
+	for _, condition := range []string{`" ses_trim "`, `""`, `null`} {
+		old := httptest.NewRecorder()
+		oldBody := fmt.Sprintf(`{"session_id":"ses_trim","role":"trim-holder","if_holder_session_id":%s}`, condition)
+		rig.set.ServeHTTP(old, httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(oldBody)))
+		if old.Code != http.StatusBadRequest {
+			t.Fatalf("legacy route with condition %s: %d %s, want 400", condition, old.Code, old.Body.String())
+		}
+	}
+	answer := rig.claim(body)
+	if answer.Code != http.StatusOK || rig.holder("trim-holder") != "ses_trim" {
+		t.Fatalf("conditional route with padded identity: %d %s, holder %q", answer.Code, answer.Body.String(), rig.holder("trim-holder"))
+	}
+}
+
+type staleLostWriteKV struct {
+	staleRoleKV
+	replacement []byte
+	injected    bool
+}
+
+func (kv *staleLostWriteKV) Update(key string, value []byte, revision uint64) (uint64, error) {
+	if key == kv.role && !kv.injected {
+		kv.injected = true
+		if _, err := kv.KeyValue.Put(key, kv.replacement); err != nil {
+			return 0, err
+		}
+		return 0, errors.New("claim write response lost")
+	}
+	return kv.KeyValue.Update(key, value, revision)
+}
+
+func TestConditionalClaimDoesNotReportSuccessFromStaleReplicaAfterLostWrite(t *testing.T) {
+	t.Parallel()
+	const role, claimant, other = "lost-write-stale", "ses_lost_writer", "ses_lost_other"
+	rig := newConditionalClaimRig(t, claimant, other)
+	body := fmt.Sprintf(`{"session_id":%q,"role":%q,"client_instance_id":"same-process"}`, claimant, role)
+	if answer := rig.claim(body); answer.Code != http.StatusOK {
+		t.Fatalf("initial claim: %d %s", answer.Code, answer.Body.String())
+	}
+	stale, err := rig.roleKV.Get(role)
+	if err != nil {
+		t.Fatalf("read initial claim: %v", err)
+	}
+	record, err := json.Marshal(store.RoleClaim{HolderSessionID: other})
+	if err != nil {
+		t.Fatalf("encode competing claim: %v", err)
+	}
+	base := registryRoleKV(t, rig.registry)
+	racing := &staleLostWriteKV{
+		staleRoleKV: staleRoleKV{KeyValue: base, role: role, stale: stale},
+		replacement: record,
+	}
+	setRegistryRoleKV(t, rig.registry, racing)
+	t.Cleanup(func() { setRegistryRoleKV(t, rig.registry, base) })
+	answer := rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q,"client_instance_id":"same-process","if_holder_session_id":%q}`, claimant, role, claimant))
+	if !racing.injected {
+		t.Fatal("UNKNOWN: the conditional claim did not reach the faulted write")
+	}
+	if answer.Code == http.StatusOK {
+		t.Fatalf("claim answered success after another session took the role: %s", answer.Body.String())
+	}
+	leader, err := rig.registry.RoleClaimFromLeader(context.Background(), role)
+	if err != nil || leader.HolderSessionID != other {
+		t.Fatalf("leader holder = %q, %v, want %q", leader.HolderSessionID, err, other)
 	}
 }

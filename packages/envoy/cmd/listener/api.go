@@ -2705,7 +2705,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			// and decides again once where that record moved in between.
 			IfClaimRevision *uint64 `json:"if_claim_revision"`
 			// If set, the role must be unheld or held by this session.
-			IfHolderSessionID string `json:"if_holder_session_id"`
+			IfHolderSessionID json.RawMessage `json:"if_holder_session_id"`
 			// The client instance of the process making this claim: the id its plugin
 			// minted at its own start, the same one its registration carries
 			// (subscribeHandler's client_instance_id). The claim records it as the
@@ -2723,14 +2723,19 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		body.SessionID = strings.TrimSpace(body.SessionID)
 		body.Role = strings.TrimSpace(body.Role)
 		body.ClientInstanceID = strings.TrimSpace(body.ClientInstanceID)
-		if body.IfHolderSessionID != "" && body.IfHolderSessionID != body.SessionID {
-			writeJSONError(w, http.StatusBadRequest, "if_holder_session_id must match session_id", "if_holder_session_id")
+		conditional := r.URL.Path == "/v1/roles/set-if-holder"
+		if !conditional && len(body.IfHolderSessionID) != 0 {
+			writeJSONError(w, http.StatusBadRequest, "if_holder_session_id requires the conditional role route", "if_holder_session_id")
 			return
 		}
-		if r.URL.Path == "/v1/roles/set-if-holder" {
-			body.IfHolderSessionID = body.SessionID
+		if len(body.IfHolderSessionID) != 0 {
+			var holder string
+			if err := json.Unmarshal(body.IfHolderSessionID, &holder); err != nil || strings.TrimSpace(string(body.IfHolderSessionID)) == "null" || strings.TrimSpace(holder) != body.SessionID {
+				writeJSONError(w, http.StatusBadRequest, "if_holder_session_id must match session_id", "if_holder_session_id")
+				return
+			}
 		}
-		if body.IfHolderSessionID != "" && body.IfClaimRevision != nil {
+		if conditional && body.IfClaimRevision != nil {
 			writeJSONError(w, http.StatusBadRequest, "if_holder_session_id cannot be combined with if_claim_revision")
 			return
 		}
@@ -2944,7 +2949,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// standing claim's call instead (roleOwnSessionVerdict, which reads no session record,
 		// since a session id names no process).
 		decideSoftClaim := func() (supersedable []string, claim store.RoleClaim, verdict roleSupersession, err error) {
-			if body.IfHolderSessionID != "" {
+			if conditional {
 				claim, err = d.registry.RoleClaimFromLeader(ctx, body.Role)
 			} else {
 				claim, err = d.registry.RoleClaim(ctx, body.Role)
@@ -3012,13 +3017,13 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			var claim store.RoleClaim
 			verdict := roleUnclaimed
 			ifClaimRevision := body.IfClaimRevision
-			if body.IfHolderSessionID != "" {
+			if conditional {
 				standing, readErr := d.registry.RoleClaimFromLeader(ctx, body.Role)
 				if readErr != nil {
 					writeStoreError(ctx, w, readErr, http.StatusServiceUnavailable)
 					return
 				}
-				if standing.HolderSessionID != "" && standing.HolderSessionID != body.IfHolderSessionID {
+				if standing.HolderSessionID != "" && standing.HolderSessionID != body.SessionID {
 					scope := edgeScopeOf(r, nil)
 					named, namedErr := scope.namesHolderConfirmed(ctx, d.sessions, standing.HolderSessionID)
 					if namedErr != nil {
@@ -3084,7 +3089,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				PreviousSessionID:   previous,
 				Soft:                body.Soft,
 				IfClaimRevision:     ifClaimRevision,
-				ReadClaimFromLeader: body.IfHolderSessionID != "",
+				ReadClaimFromLeader: conditional,
 				Supersedable:        supersedable,
 				BeforeTry:           tries.beforeTry,
 			})
@@ -3099,12 +3104,12 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					}
 				}
 				w.Header().Set("Retry-After", "1")
-				writeJSONError(w, http.StatusServiceUnavailable, message)
+				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: message, Code: listenerwire.CodeRoleClaimNotWritten})
 				return
 			}
 			var stale *store.ErrRoleClaimRevisionMismatch
 			mismatch := errors.As(err, &stale)
-			if mismatch && body.IfHolderSessionID != "" && ctx.Err() == nil {
+			if mismatch && conditional && ctx.Err() == nil {
 				continue
 			}
 			if mismatch && attempt == 0 && body.Soft && body.IfClaimRevision == nil {

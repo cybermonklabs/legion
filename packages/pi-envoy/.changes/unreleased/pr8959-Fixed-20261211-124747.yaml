@@ -1,5 +1,5 @@
 kind: Fixed
-body: Worker role claims use a holder condition so a retry cannot take another session’s role.
+body: With a listener that supports conditional claims, worker retries do not take a role another session holds.
 time: 2026-12-11T12:47:47.491691453Z
 custom:
     Issue: pr8959

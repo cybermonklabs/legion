@@ -3,6 +3,7 @@ import {
   EnvoyApiError,
   type EnvoyClient,
   newClientInstanceID,
+  type RoleClaimRetryState,
   roleHeldBy,
   type SubscribeInput,
   type SubscribeResult,
@@ -238,7 +239,8 @@ export interface TaskHandle {
     options?: {
       readonly soft?: boolean;
       readonly previousSessionID?: string;
-      readonly ifHolderSelf?: boolean;
+      readonly retryUnansweredConditionally?: boolean;
+      readonly retryState?: RoleClaimRetryState;
     }
   ) => Promise<RoleClaimOutcome>;
   /**
@@ -638,7 +640,8 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       options: {
         readonly soft?: boolean;
         readonly previousSessionID?: string;
-        readonly ifHolderSelf?: boolean;
+        readonly retryUnansweredConditionally?: boolean;
+        readonly retryState?: RoleClaimRetryState;
       } = {}
     ): Promise<RoleClaimOutcome> => {
       const id = actingFor();
@@ -651,7 +654,8 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         role,
         soft: options.soft,
         previousSessionID: options.previousSessionID,
-        ifHolderSelf: options.ifHolderSelf,
+        retryUnansweredConditionally: options.retryUnansweredConditionally,
+        retryState: options.retryState,
         // The process making the claim: a role already held under this very session id is the
         // listener's to decide on, and it decides on this id — granted where the standing claim
         // names this same process, refused where another process still renews it.
@@ -692,7 +696,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         }
         refuse(`the session moved on while its claim of role ${role} was in flight`);
       }
-      if (!result.claimed && options.ifHolderSelf === true) {
+      if (!result.claimed && result.conditioned === true) {
         throw new Error(`role ${role} is held by session ${result.holder}`);
       }
       if (!result.claimed) {

@@ -218,6 +218,7 @@ test("registers once the transcript exists, claims the claim token's role soft, 
       role: String(registered["claimToken"]),
       soft: true,
       retryUnansweredConditionally: true,
+      retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
     },
   ])
@@ -244,90 +245,119 @@ test("registers once the transcript exists, claims the claim token's role soft, 
   ])
 })
 
-test.each(["recover", "takeover", "self-then-takeover", "not-sent"] as const)(
-  "a lost Claude worker claim keeps its holder condition: %s",
-  async (scenario) => {
-    const configDir = await tempDir()
-    const dir = join(configDir, "projects", "-work")
-    await mkdir(dir, { recursive: true })
-    await writeFile(join(dir, `${SESSION}.jsonl`), "{}\n")
-    const registered = await daemonFixture("register.json")
-    const daemon = daemonAnswering((path) =>
-      path.endsWith("/claims/register")
-        ? Response.json(registered)
-        : new Response(null, { status: 204 }),
-    )
-    let holder = ""
-    let stops = 0
-    const paths: string[] = []
-    const remembered: string[] = []
-    const client = createEnvoyClient({
-      baseUrl: "http://listener.test",
-      fetch: async (input, init) => {
-        paths.push(new URL(input.toString()).pathname)
-        const body = JSON.parse(String(init?.body)) as { session_id: string; role: string }
-        if (paths.length === 1) {
-          if (scenario === "not-sent") {
-            throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" })
-          }
-          holder = scenario === "takeover" ? "ses_other" : body.session_id
-          throw new Error("connection reset")
-        }
-        if (scenario === "self-then-takeover" && paths.length === 2) {
+test.each([
+  "recover",
+  "takeover",
+  "self-then-takeover",
+  "not-sent",
+  "conditional-503",
+  "not-written",
+] as const)("a lost Claude worker claim keeps its holder condition: %s", async (scenario) => {
+  const configDir = await tempDir()
+  const dir = join(configDir, "projects", "-work")
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, `${SESSION}.jsonl`), "{}\n")
+  const registered = await daemonFixture("register.json")
+  const daemon = daemonAnswering((path) =>
+    path.endsWith("/claims/register")
+      ? Response.json(
+          scenario === "not-written" ? { ...registered, replaces: "ses_predecessor" } : registered,
+        )
+      : new Response(null, { status: 204 }),
+  )
+  let holder = scenario === "not-written" ? "ses_predecessor" : ""
+  let stops = 0
+  const paths: string[] = []
+  const remembered: string[] = []
+  const client = createEnvoyClient({
+    baseUrl: "http://listener.test",
+    fetch: async (input, init) => {
+      paths.push(new URL(input.toString()).pathname)
+      const body = JSON.parse(String(init?.body)) as {
+        session_id: string
+        role: string
+        previous_session_id?: string
+      }
+      if (paths.length === 1) {
+        if (scenario === "not-written") {
+          expect(body.previous_session_id).toBe("ses_predecessor")
           return Response.json(
-            { error: "held by another process", role: body.role, holder: SESSION },
-            { status: 409 },
+            { error: "takeover record not stored", code: "role_claim_not_written" },
+            { status: 503 },
           )
         }
-        if (scenario === "self-then-takeover" && paths.length === 3) holder = "ses_other"
-        if (paths.at(-1) === "/v1/roles/set-if-holder" && holder !== body.session_id) {
-          return Response.json({ error: "held", role: body.role, holder }, { status: 409 })
+        if (scenario === "not-sent") {
+          throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" })
         }
-        holder = body.session_id
-        return Response.json({ session_id: holder, machine_id: "m", dir: "/w", topics: [] })
+        holder = scenario === "takeover" ? "ses_other" : body.session_id
+        throw new Error("connection reset")
+      }
+      if (scenario === "conditional-503" && paths.length === 2) {
+        return Response.json({ error: "service starting" }, { status: 503 })
+      }
+      if (scenario === "self-then-takeover" && paths.length === 2) {
+        return Response.json(
+          { error: "held by another process", role: body.role, holder: SESSION },
+          { status: 409 },
+        )
+      }
+      if (scenario === "self-then-takeover" && paths.length === 3) holder = "ses_other"
+      if (paths.at(-1) === "/v1/roles/set-if-holder" && holder !== body.session_id) {
+        return Response.json({ error: "held", role: body.role, holder }, { status: 409 })
+      }
+      holder = body.session_id
+      return Response.json({ session_id: holder, machine_id: "m", dir: "/w", topics: [] })
+    },
+  })
+  const claim = startLegionClaim({
+    pane: {
+      daemonUrl: "http://daemon.test",
+      bootToken: "boot-1",
+      configDir,
+      launcherSaves: false,
+    },
+    sessionID: SESSION,
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: PLUGIN_CONTRACT,
+      fetch: daemon.fetch,
+    }),
+    clientInstanceID: INSTANCE,
+    client,
+    session: {
+      rememberRole: async (role) => {
+        remembered.push(role)
       },
-    })
-    const claim = startLegionClaim({
-      pane: {
-        daemonUrl: "http://daemon.test",
-        bootToken: "boot-1",
-        configDir,
-        launcherSaves: false,
-      },
-      sessionID: SESSION,
-      daemon: createLegionDaemonClient("http://daemon.test", {
-        pluginContract: PLUGIN_CONTRACT,
-        fetch: daemon.fetch,
-      }),
-      clientInstanceID: INSTANCE,
-      client,
-      session: {
-        rememberRole: async (role) => {
-          remembered.push(role)
-        },
-        onRoleRegained: () => undefined,
-      },
-      signal: new AbortController().signal,
-      log: () => undefined,
-      stop: () => {
-        stops++
-      },
-      onFirstTurn: firstTurnNow,
-      pollMs: 5,
-      roleRetryMs: 5,
-    })
-    await claim.claimed
-    const recovered = scenario === "recover" || scenario === "not-sent"
-    expect(holder).toBe(recovered ? SESSION : "ses_other")
-    expect(stops).toBe(recovered ? 0 : 1)
-    expect(remembered).toEqual(recovered ? [String(registered["claimToken"])] : [])
-    expect(paths).toEqual(
-      scenario === "self-then-takeover"
-        ? ["/v1/roles/set", "/v1/roles/set-if-holder", "/v1/roles/set-if-holder"]
-        : ["/v1/roles/set", scenario === "not-sent" ? "/v1/roles/set" : "/v1/roles/set-if-holder"],
-    )
-  },
-)
+      onRoleRegained: () => undefined,
+    },
+    signal: new AbortController().signal,
+    log: () => undefined,
+    stop: () => {
+      stops++
+    },
+    onFirstTurn: firstTurnNow,
+    pollMs: 5,
+    roleRetryMs: 5,
+  })
+  await claim.claimed
+  const recovered =
+    scenario === "recover" ||
+    scenario === "not-sent" ||
+    scenario === "conditional-503" ||
+    scenario === "not-written"
+  expect(holder).toBe(recovered ? SESSION : "ses_other")
+  expect(stops).toBe(recovered ? 0 : 1)
+  expect(remembered).toEqual(recovered ? [String(registered["claimToken"])] : [])
+  expect(paths).toEqual(
+    scenario === "self-then-takeover" || scenario === "conditional-503"
+      ? ["/v1/roles/set", "/v1/roles/set-if-holder", "/v1/roles/set-if-holder"]
+      : [
+          "/v1/roles/set",
+          scenario === "not-sent" || scenario === "not-written"
+            ? "/v1/roles/set"
+            : "/v1/roles/set-if-holder",
+        ],
+  )
+})
 
 // The pane's claim can land and still hand over none of the messages of the session it replaces;
 // the listener says so in the answer's warnings, and the pane's log holds each, naming the role and
@@ -533,6 +563,7 @@ test("a claim refused by a standing claim under this session's own id is asked a
       role: token,
       soft: true,
       retryUnansweredConditionally: true,
+      retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
     })),
   )
@@ -895,6 +926,7 @@ test("the name is taken at the turn the server signals, not at the boot, and two
       role: token,
       soft: true,
       retryUnansweredConditionally: true,
+      retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
     },
   ])
@@ -921,6 +953,7 @@ test("a registration that replaces a session has the claim name that session as 
       role: String(registeredClaim["claimToken"]),
       soft: true,
       retryUnansweredConditionally: true,
+      retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
       previousSessionID: "ses_replaced",
     },

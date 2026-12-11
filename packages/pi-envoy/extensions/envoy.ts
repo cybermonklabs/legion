@@ -6442,14 +6442,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   // The bridge's state is read through `legionRoleClaimBridge()` at each use; only the instance
   // list is this instance's own entry on the object it published into. The claim names the
-  // replaced session for handover. Worker boot can also require the role to be unheld or already
-  // held by this session; other bridge claims remain hard claims.
+  // replaced session for handover. A worker's retry state conditions claims only after an
+  // unanswered attempt; other bridge claims retain their existing rules.
   const claim: LegionRoleClaim = async (
     targetSessionID,
     role,
     callerContext,
     replaces,
-    ifHolderSelf
+    retryState
   ) => {
     // A stopping session claims no role, and is not marked as Legion's either.
     refuseBridgeWhileStopping(targetSessionID, role, "role claim");
@@ -6479,7 +6479,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const claimed = await registrationState.roleMoves.run(
       async (handle) => {
         handle.actFor(targetSessionID);
-        await handle.claimRole(role, { previousSessionID: replaces, ifHolderSelf });
+        await handle.claimRole(role, {
+          previousSessionID: replaces,
+          ...(retryState ? { retryUnansweredConditionally: true, retryState } : {}),
+        });
         await registerRoleTopics(handle, targetSessionID);
         return true;
       },

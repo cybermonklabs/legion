@@ -696,13 +696,16 @@ export type PublishInput = (AgentSourceInput | HumanSourceInput) &
     readonly keep?: boolean;
   };
 
+/** State kept by one worker boot across outer 503 retries. */
+export type RoleClaimRetryState = { conditioned: boolean; legacy: boolean };
+
 export type SetRoleInput = {
   readonly sessionID: string;
   readonly role: string;
-  /** Claim only an unheld role or one held by this session. */
-  readonly ifHolderSelf?: boolean;
-  /** Keep the first claim's usual rules, but condition any retry after a lost answer. */
+  /** Keep the first claim's usual rules, but condition retries after a lost answer. */
   readonly retryUnansweredConditionally?: boolean;
+  /** Kept across a worker boot's outer retries; omitted by callers that do not retry outside this call. */
+  readonly retryState?: RoleClaimRetryState;
   /**
    * Claim only if the role is unheld, its holder is no longer live, or its
    * holder is `previousSessionID` and that predecessor is this client
@@ -910,12 +913,8 @@ export class EnvoyApiError extends Error {
    *  `repository_not_in_project`), each as the registration carried it, when the body names any. */
   readonly refused: readonly string[] | undefined;
   /**
-   * Whether the call sent nothing, by the listener's own word: its `503` for a send or a publish
-   * the message bus refused before anything went out, because the deployed stream does not capture
-   * the topic (`MESSAGE_NOT_SENT_PREFIX`), and no earlier attempt of the call got a 5xx or no
-   * answer, after which the message may have been stored (`shown.afterUnanswered`). Nothing was
-   * stored, so the message may be sent again later: the listener's text says so, and `request`
-   * sends it once more under the same key, as it does every 5xx.
+   * Whether the listener says the call wrote nothing, with no earlier unanswered attempt.
+   * Message sends use `MESSAGE_NOT_SENT_PREFIX`; role claims use `role_claim_not_written`.
    */
   readonly notSent: boolean;
 
@@ -943,6 +942,7 @@ export class EnvoyApiError extends Error {
       readonly tokens?: Tokens;
       readonly redirectTo?: string | undefined;
       readonly afterUnanswered?: boolean;
+      readonly roleClaim?: boolean;
     } = {}
   ) {
     let parsed: z.infer<typeof ErrorWireSchema> | undefined;
@@ -957,10 +957,14 @@ export class EnvoyApiError extends Error {
         ? ""
         : ` (a redirect to ${shown.redirectTo}, which this client does not follow)`;
     const notSentAnswer =
-      details.status === 503 && parsed?.error.startsWith(`${MESSAGE_NOT_SENT_PREFIX}: `) === true;
+      details.status === 503 &&
+      (parsed?.error.startsWith(`${MESSAGE_NOT_SENT_PREFIX}: `) === true ||
+        (shown.roleClaim === true && parsed?.code === "role_claim_not_written"));
     const earlier =
       notSentAnswer && shown.afterUnanswered === true
-        ? " An earlier attempt got no answer, a 5xx or a 408, so that attempt may have stored the message."
+        ? shown.roleClaim === true
+          ? " An earlier role claim may have landed."
+          : " An earlier attempt got no answer, a 5xx or a 408, so that attempt may have stored the message."
         : "";
     // The reason joins the message: a refused registration must fail with the listener's own
     // machine-readable why in what the session is shown, not only in the client's field.
@@ -1172,9 +1176,8 @@ export function stopHandBack(client: EnvoyClient): (input: UnsubscribeInput) => 
 type RequestOptions = {
   readonly timeoutMs?: number;
   readonly retry?: boolean;
-  readonly attempts?: number;
-  /** Stop before retrying an attempt the listener may have acted on. */
-  readonly stopAfterUnanswered?: boolean;
+  /** An earlier attempt of the same logical call may have taken effect. */
+  readonly afterUnanswered?: boolean;
   /** Called for each attempt that got no answer, or a 5xx or a 408 (`mayHaveReachedServer`) other
    *  than the listener's word that it sent nothing (`EnvoyApiError.notSent`): one the listener may
    *  have acted on. */
@@ -1376,7 +1379,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     options: RequestOptions = {}
   ): Promise<string> => {
     const url = `${baseUrl}${path}`;
-    const tries = options.retry === false ? 1 : (options.attempts ?? attempts);
+    const tries = options.retry === false ? 1 : attempts;
     // Whether the stop gate refuses this call once the host's stop has begun (`STOP_GATE`), read
     // at each attempt, a retry's included.
     const gated = STOP_GATE[call] === "refused";
@@ -1389,7 +1392,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     let sent = false;
     // Whether an earlier attempt got no answer, a 5xx or a 408, after which the listener may have
     // acted on the call: a later answer that it sent nothing then speaks for that attempt alone.
-    let unanswered = false;
+    let unanswered = options.afterUnanswered === true;
     // What the call throws where no attempt follows the last failed one: the error that attempt
     // ends the call with, as each branch below says.
     let lastEnd: (() => unknown) | undefined;
@@ -1440,6 +1443,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             tokens: redacted,
             redirectTo: redirectOrigin(response, url, redacted),
             afterUnanswered: unanswered,
+            roleClaim: call === "setRole",
           }
         );
         // An attempt answered with a 5xx or a 408 is sent again (`mayHaveReachedServer`). The
@@ -1461,7 +1465,6 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         end = () => (error.reason === undefined ? (busUnanswered ?? error) : error);
       }
       lastEnd = end;
-      if (options.stopAfterUnanswered === true && unanswered) throw end();
       if (attempt + 1 < tries) {
         await waitForRetry(retryDelayMs);
         continue;
@@ -1729,7 +1732,6 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         soft?: true;
         previous_session_id?: string;
         client_instance_id?: string;
-        if_holder_session_id?: string;
       } = {
         session_id: input.sessionID,
         role: input.role,
@@ -1738,77 +1740,70 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         ...(input.clientInstanceID === undefined
           ? {}
           : { client_instance_id: input.clientInstanceID }),
-        ...(input.ifHolderSelf === true ? { if_holder_session_id: input.sessionID } : {}),
       };
-      let conditioned = false;
-      const conditionalClaim = async (allowLegacy: boolean): Promise<string> => {
-        conditioned = input.retryUnansweredConditionally === true;
-        let unanswered = false;
-        try {
-          return await post(
-            "setRole",
-            "/v1/roles/set-if-holder",
-            { ...body, if_holder_session_id: input.sessionID },
-            {
-              actingSession: input.sessionID,
-              // Four 5-second attempts and three 250 ms waits bound this call to 20.75 s.
-              attempts: 4,
-              timeoutMs: Math.min(timeoutMs, 5_000),
-              onUnanswered: () => {
-                unanswered = true;
-              },
-            }
-          );
-        } catch (error) {
-          // Fall back only before any claim may have landed on a newer listener.
-          if (
-            allowLegacy &&
-            error instanceof EnvoyApiError &&
-            error.details.status === 405 &&
-            !unanswered
-          ) {
-            const { if_holder_session_id: _condition, ...legacyBody } = body;
-            try {
-              return await post("setRole", "/v1/roles/set", legacyBody, {
-                actingSession: input.sessionID,
-                retry: false,
-              });
-            } catch (legacyError) {
-              if (legacyError instanceof EnvoyApiError && legacyError.details.status === 503) {
-                throw new Error(legacyError.message);
-              }
-              throw legacyError;
-            }
-          }
-          if (error instanceof EnvoyApiError && error.details.status === 503) {
-            // The outer 503 retry must not turn an uncertain conditional claim into a hard one.
-            throw new Error(error.message);
-          }
-          throw error;
-        }
-      };
+      const retryState = input.retryState ?? { conditioned: false, legacy: false };
+      let conditioned = retryState.conditioned;
       let raw: string;
       try {
-        if (input.ifHolderSelf === true) {
-          raw = await conditionalClaim(input.retryUnansweredConditionally !== true);
-        } else if (input.retryUnansweredConditionally === true) {
-          let unanswered = false;
-          try {
-            raw = await post("setRole", "/v1/roles/set", body, {
-              actingSession: input.sessionID,
-              attempts: 2,
-              timeoutMs: Math.min(timeoutMs, 5_000),
-              stopAfterUnanswered: true,
-              onUnanswered: () => {
-                unanswered = true;
-              },
-            });
-          } catch (error) {
-            if (!unanswered) throw error;
-            raw = await conditionalClaim(false);
-          }
-        } else {
+        if (input.retryUnansweredConditionally !== true || retryState.legacy) {
           raw = await post("setRole", "/v1/roles/set", body, { actingSession: input.sessionID });
+        } else {
+          // Thirty seconds covers a short listener restart. Each attempt has at most five
+          // seconds; the doubling wait is capped at two seconds and at the remaining budget.
+          const deadline = performance.now() + 30_000;
+          let wait = 250;
+          for (;;) {
+            let unanswered = false;
+            let notSent = false;
+            const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
+            try {
+              raw = await post(
+                "setRole",
+                conditioned ? "/v1/roles/set-if-holder" : "/v1/roles/set",
+                conditioned ? { ...body, if_holder_session_id: input.sessionID } : body,
+                {
+                  actingSession: input.sessionID,
+                  retry: false,
+                  afterUnanswered: conditioned,
+                  timeoutMs: Math.min(timeoutMs, remaining, 5_000),
+                  onUnanswered: () => {
+                    unanswered = true;
+                  },
+                  onNotSent: () => {
+                    notSent = true;
+                  },
+                }
+              );
+              break;
+            } catch (error) {
+              if (conditioned && error instanceof EnvoyApiError && error.details.status === 405) {
+                // An older listener knows no conditional route: retain its original retry rules.
+                retryState.legacy = true;
+                retryState.conditioned = false;
+                conditioned = false;
+                raw = await post("setRole", "/v1/roles/set", body, {
+                  actingSession: input.sessionID,
+                });
+                break;
+              }
+              if (conditioned && error instanceof EnvoyApiError && error.details.status === 503) {
+                throw error;
+              }
+              if (!conditioned && unanswered) {
+                conditioned = true;
+                retryState.conditioned = true;
+              }
+              const notWritten = error instanceof EnvoyApiError && error.notSent;
+              if ((!unanswered && !notSent && !notWritten) || error instanceof EnvoyStoppingError) {
+                throw error;
+              }
+              const left = deadline - performance.now();
+              if (left <= 0) throw error;
+              await waitForRetry(Math.min(wait, left));
+              if (performance.now() >= deadline) throw error;
+              wait = Math.min(wait * 2, 2_000);
+            }
+          }
         }
       } catch (error) {
         // A soft claim refused by a live holder is an outcome, not a failure:

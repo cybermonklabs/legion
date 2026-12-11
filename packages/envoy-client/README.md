@@ -660,12 +660,14 @@ A granted claim answers `{claimed: true, interest, warnings}`: `warnings` is wha
 says about the claim, each a sentence its caller logs, such as a handover of the replaced session
 it did not make and why, and `[]` when it sent none, as every answer of a listener from before
 the field is.
-`setRole` accepts `ifHolderSelf` to claim only an unheld role or one held by the same session.
-It makes at most four conditional attempts, each bounded to five seconds, with 250 ms between attempts.
-When an older listener refuses the conditional route before an attempt may have landed, the client makes one legacy claim without retrying it.
-`retryUnansweredConditionally` keeps the first claim's normal rules and conditions a retry after an unanswered attempt.
-It never falls back to a legacy claim after an attempt may have landed.
-A conditional refusal carries `conditioned: true` when this option is set, so a caller can keep later attempts conditional.
+`setRole` can opt into `retryUnansweredConditionally`: the first claim keeps its normal rules, and
+a retry after an unanswered attempt requires the role to be unheld or held by the same session.
+The client retries connection failures for up to 30 seconds, starting with a 250 ms wait and
+doubling it to at most two seconds. A conditional 503 is returned to the caller unchanged.
+`retryState` preserves the conditional decision across an outer retry.
+An older listener answers the conditional route 405, so the client resumes its normal legacy
+retry rules. An older listener cannot prevent a legacy retry from taking a role another session
+claimed after the unanswered attempt.
 `unregisterSession({sessionID, clientInstanceID?})` deletes the session's registry entry: with an
 instance id the listener deletes it only when the entry carries the same id or none, so a
 departing client instance never deletes the registration a successor instance made under the

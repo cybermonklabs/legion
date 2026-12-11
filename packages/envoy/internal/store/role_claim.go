@@ -462,7 +462,13 @@ func (r *Registry) rollBackClaimTopic(ctx context.Context, req RoleClaimRequest,
 // merges it back if a claim of the session landed meanwhile (restoreClaimTopic). It answers the
 // claim it read, the read's error, and the removal's.
 func (r *Registry) rollBackUnlessHeld(cleanup context.Context, req RoleClaimRequest, roleTopic string) (RoleClaim, error, error) {
-	current, holderErr := r.RoleClaim(cleanup, req.Role)
+	var current RoleClaim
+	var holderErr error
+	if req.ReadClaimFromLeader {
+		current, holderErr = r.RoleClaimFromLeader(cleanup, req.Role)
+	} else {
+		current, holderErr = r.RoleClaim(cleanup, req.Role)
+	}
 	if holderErr == nil && current.HolderSessionID == req.SessionID {
 		return current, nil, nil
 	}

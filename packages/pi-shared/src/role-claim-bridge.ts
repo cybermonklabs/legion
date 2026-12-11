@@ -1,3 +1,4 @@
+import type { RoleClaimRetryState } from "@legion/envoy-client/transport";
 import { envoyPluginInterface } from "./interface";
 import type { SessionContext } from "./pi-types";
 
@@ -17,7 +18,7 @@ export type LegionRoleClaim = (
   role: string,
   context?: SessionContext,
   replaces?: string,
-  ifHolderSelf?: boolean
+  retryState?: RoleClaimRetryState
 ) => Promise<void>;
 
 /**
@@ -175,7 +176,7 @@ export async function claimEnvoyRole(
   role: string,
   context?: SessionContext,
   replaces?: string,
-  ifHolderSelf?: boolean
+  retryState?: RoleClaimRetryState
 ): Promise<void> {
   legionRoleClaimBridge().managedSessions.add(sessionID);
   await boundInstance(sessionID, "a role claim").claim(
@@ -183,7 +184,7 @@ export async function claimEnvoyRole(
     role,
     context,
     replaces,
-    ifHolderSelf
+    retryState
   );
 }
 
