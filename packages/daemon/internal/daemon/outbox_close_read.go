@@ -27,7 +27,10 @@ import (
 // count it. That step is not part of the read's time.
 //
 // The read's time is the moment the row begins its first Dispatch call, so a read in flight across
-// an entry into verifying is not taken as one after it. The read is:
+// an entry into verifying is not taken as one after it. The fact carries the generation the issue
+// stood at when the read began, from the record read just before readAt. A row queued before a next
+// change started therefore carries the change's generation where its read begins after the start.
+// The read is:
 //   - the issue's results (dispatch.Client.IssueResults);
 //   - the results at the recorded merge's final head (IssueResultsAt, the record's Merge.Head),
 //     only where a before_merge check has subjects and none is at that head: another attributed
@@ -44,7 +47,7 @@ import (
 // The failure is kept as the daemon stores a far side's error text (storetext.FarSideError): an
 // upstream error page is cut to its start, since the record, the close's wait and its notices all
 // carry it.
-func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow, payload record.CloseRead) error {
+func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 	if r.dispatch == nil {
 		return errors.New("close read executor has no Dispatch client")
 	}
@@ -61,7 +64,7 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow, payload re
 	}
 	readAt := r.now().UTC()
 	answer, readErr := r.readCloseChecks(ctx, *issue)
-	fact := intake.CloseChecksRead{Issue: row.Issue, Generation: payload.Generation, ReadAt: readAt}
+	fact := intake.CloseChecksRead{Issue: row.Issue, Generation: issue.Generation, ReadAt: readAt}
 	if readErr != nil {
 		fact.Failure = storetext.FarSideError(readErr.Error())
 	} else {

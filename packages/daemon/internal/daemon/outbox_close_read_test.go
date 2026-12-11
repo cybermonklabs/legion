@@ -72,8 +72,8 @@ func (d *closeReadBoard) PlanDocument(_ context.Context, artifactID string, vers
 // merge's final head where a before_merge check has no subject at that head, the issue's children,
 // and the Verification document's approved and current check blocks. It also collects directed
 // ancestry for a different selected after_merge basis. It carries one CloseChecksRead fact of the
-// issue: the generation the row was queued for, the moment the row began its first Dispatch call,
-// and the answer in the close's stored layout (record.CheckReadAnswer). A check with a subject at
+// issue: the issue's generation when the read began, the moment the row began its first Dispatch
+// call, and the answer in the close's stored layout (record.CheckReadAnswer). A check with a subject at
 // the merge head is read once. A Dispatch or comparison error fails the row, so the outbox retries
 // it, and the fact says why the read failed. An upstream error page is cut to its start.
 func TestACloseReadCarriesTheStatesBack(t *testing.T) {
@@ -116,7 +116,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 		now: func() time.Time { return readAt }}
 	run := func(id int64) error {
 		t.Helper()
-		row := mustOutboxRow(t, "LEGION-208", record.CloseRead{Generation: 3}, time.Now())
+		row := mustOutboxRow(t, "LEGION-208", record.CloseRead{Generation: 2}, time.Now())
 		row.ID = id
 		return runner.execute(context.Background(), row)
 	}
@@ -143,7 +143,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	}
 
 	board.resultsErr = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
-	row := mustOutboxRow(t, "LEGION-208", record.CloseRead{Generation: 3}, time.Now())
+	row := mustOutboxRow(t, "LEGION-208", record.CloseRead{Generation: 2}, time.Now())
 	row.ID = 83
 	err := runner.execute(context.Background(), row)
 	var refusal *dispatch.Error
@@ -158,7 +158,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 
 	page := "<html><body>" + strings.Repeat("<p>502 Bad Gateway</p>", 400) + "</body></html>"
 	board.resultsErr = &dispatch.Error{Status: http.StatusBadGateway, Message: page}
-	row = mustOutboxRow(t, "LEGION-208", record.CloseRead{Generation: 3}, time.Now())
+	row = mustOutboxRow(t, "LEGION-208", record.CloseRead{Generation: 2}, time.Now())
 	row.ID = 84
 	if err := runner.execute(context.Background(), row); err == nil {
 		t.Fatal("a read Dispatch answered with an error page succeeded, want a failure the row runs again on")
@@ -290,7 +290,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 			if tc.noTokens {
 				executor.tokens = nil
 			}
-			row := mustOutboxRow(t, "LEGION-208", record.CloseRead{Generation: 3}, readAt)
+			row := mustOutboxRow(t, "LEGION-208", record.CloseRead{Generation: 2}, readAt)
 			row.ID = int64(100 + index)
 			err = executor.execute(t.Context(), row)
 			if (err != nil) != tc.fails || err != nil && permanentRefusal(row, err) {

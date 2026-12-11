@@ -2,9 +2,11 @@ kind: Fixed
 body: |-
   A next change for a failed production check now stays open until its own pull request merges
   or a fresh read of the change's own generation passes every after_merge and default_branch check
-  that names no ci_check, which the production look runs. A read of the generation before the
-  change, a fail, an unknown answer or no result keeps the current step, task and claims in place.
-  When no such check exists, only the change's own merge ends it.
+  that names no ci_check, which the production look runs. A read belongs to the generation the
+  issue stands at when the read begins, so a read queued before the change that runs after its
+  start counts for it. A read of the generation before the change, a fail, an unknown answer or
+  no result keeps the current step, task and claims in place. When no such check exists, only the
+  change's own merge ends it.
 time: 2026-12-11T08:14:35Z
 custom:
     Issue: pr8866

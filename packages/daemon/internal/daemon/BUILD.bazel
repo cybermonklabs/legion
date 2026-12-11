@@ -557,6 +557,7 @@ go_test(
         "outbox_check_backoff_test.go",
         "outbox_check_test.go",
         "outbox_claim_release_test.go",
+        "outbox_close_read_change_test.go",
         "outbox_close_read_test.go",
         "outbox_close_wait_test.go",
         "outbox_entry_test.go",
