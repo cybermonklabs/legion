@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -462,6 +463,11 @@ func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jets
 	}
 	wakeOnGiveUps(ctx, r.spec, []record.IntakeFailure{given})
 	delivered := deliveredCount(metadata)
+	if consumer := metricConsumer(metadata, r.spec.Project); consumer != "" {
+		scope, _ := ctx.Value(metricScopeKey{}).(string)
+		if scope == "" { scope = "other" }
+		store.OnCommit(ctx, func() { metrics.From(ctx).IntakeMessage(consumer, "gave_up", scope) })
+	}
 	store.OnCommit(ctx, func() { logGiveUp(r.spec.Logger, given, delivered, whole, attributes...) })
 	return nil
 }

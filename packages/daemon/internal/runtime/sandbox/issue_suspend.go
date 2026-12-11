@@ -29,6 +29,7 @@ var (
 // kept volume too. The issue's next launch, if a person sets it todo again, makes the Sandbox
 // afresh (ensureSandbox). The parent's Sandbox is another issue's and is never touched.
 func (r *Runtime) SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error)) error {
+	ctx = releasePurpose(r.metricContext(ctx))
 	_, err := r.endIssuePod(ctx, issue, tree, authorize, nil, false)
 	return err
 }
@@ -60,6 +61,7 @@ func (r *Runtime) SuspendIssue(ctx context.Context, issue, tree string, authoriz
 // already released is one releasedKept reads so, which it leaves as it is.
 func (r *Runtime) ReleaseIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
 	writing func(context.Context) error) (bool, error) {
+	ctx = releasePurpose(r.metricContext(ctx))
 	return r.endIssuePod(ctx, issue, tree, authorize, writing, true)
 }
 

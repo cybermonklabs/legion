@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -263,6 +264,9 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // tells the issue's architect. A replacement that keeps the issue's kept volume and its Sandbox
 // takes no disk and is handed nothing.
 func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	ctx = metrics.WithKubePurpose(r.metricContext(ctx), metrics.KubeLaunch, metrics.KubeTriggerLaunch)
+	timing := &launchSeries{began: r.now()}
+	ctx = context.WithValue(ctx, launchSeriesKey{}, timing)
 	ctx = launching(ctx)
 	l, err := r.prepare(spec)
 	if err != nil {
@@ -693,6 +697,19 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err := r.launchers.recordKeptPod(starting, session); err != nil {
 		return fail("record its pod with its kept volume", err)
 	}
+	starting = context.WithValue(starting, launcherStartMetricKey{}, func() func(bool) {
+		r.podSeries.observePod(pod)
+		started := r.now()
+		kindOfStart, roleBegan := "start", started
+		if !timing.created.IsZero() { kindOfStart, roleBegan = "create", timing.created }
+		finish := r.podSeries.beginRoleStart(string(pod.UID), spec.Claim, kindOfStart, roleBegan)
+		return func(written bool) {
+			finish(written)
+			if written && kindOfStart == "start" {
+				r.series.Launch("start", max(started.Sub(timing.began), 0))
+			}
+		}
+	})
 	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
 		return fail("start through its authenticated launcher", errors.Join(err, r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)))
 	}
@@ -1680,12 +1697,21 @@ func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error)
 	if err != nil {
 		return nil, err
 	}
+	createdAt := r.now()
+	if timing, ok := ctx.Value(launchSeriesKey{}).(*launchSeries); ok {
+		r.series.Launch("create", max(createdAt.Sub(timing.began), 0))
+	}
 	created, err := r.sandboxClient().Create(ctx, object, metav1.CreateOptions{})
 	if held != "" && (err == nil || apierrors.IsAlreadyExists(err)) {
 		r.unstrand(l.name)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if timing, ok := ctx.Value(launchSeriesKey{}).(*launchSeries); ok {
+		timing.created = createdAt
+		r.podSeries.created(l.name, created.GetUID(), createdAt)
+		if r.pods != nil { r.podSeries.observePod(r.storedPod(l.name)) }
 	}
 	return decodeSandbox(created)
 }

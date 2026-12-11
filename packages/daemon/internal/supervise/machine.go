@@ -81,6 +81,7 @@ var allStates = []ClaimState{
 	StateWorking, StateIdle, StateSuspended, StateFailed, StateRetired,
 }
 
+
 // States is every state a claim can be in, in the order they are declared: the one list a test
 // outside this package walks to cover each state. It is a copy, so no caller changes the
 // package's own list.
@@ -1956,6 +1957,9 @@ type Machine struct {
 	log            *slog.Logger
 	claim          Claim
 	onDurableState func(Claim, ClaimState)
+	onTurnStart func(Claim, time.Time)
+	helloGeneration uint64
+	helloSeen bool
 
 	// keptPlace is the position a controller's or operator's suspension or stop kept for this
 	// claim's waiting launch (keepWakePlace), which its next launch takes back (placeFor). The
@@ -2675,6 +2679,7 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
 	m.idle = sync.NewCond(&m.mu)
 	m.build(c, doubtEventRestart)
+	m.seedHelloHistory(c)
 	return m, nil
 }
 
@@ -2925,6 +2930,9 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	m.decide(ev)
 	if token := claimOf(ev); token != m.claim.Token {
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
+	}
+	if hello, ok := ev.(StreamHello); ok && hello.Generation == m.claim.Generation {
+		m.noteHello(hello.Generation)
 	}
 	// While the read of the claim's row after a refused claim write is owed, nothing is decided over
 	// the memory that decision left: not the repair, not the settle, no row. A request is answered
@@ -3995,6 +4003,9 @@ func (m *Machine) logTurn(line, delivery string) {
 // or idle again arms it afresh (armRestoredResult). A compaction is no turn, and leaves it as it is.
 func (m *Machine) startTurn(delivery string) {
 	m.claim.LastTurnStart = m.deps.Clock.Now()
+	if m.onTurnStart != nil {
+		m.onTurnStart(m.claim, m.claim.LastTurnStart)
+	}
 	m.turnsDelivery = delivery
 	m.logTurn(turnStartedLine, delivery)
 	m.restoredDoubt.due = time.Time{}
@@ -4007,6 +4018,12 @@ func (m *Machine) startTurn(delivery string) {
 // was never read — holds no identity here, and its end line names no delivery rather than the
 // claim's pending task, which is the safe answer for a turn nobody can say the task of.
 func (m *Machine) endTurn() {
+	now := m.deps.Clock.Now()
+	if start, open := m.claim.OpenTurn(); open && !now.Before(start) {
+		m.metrics().Turn(string(m.claim.Role), "ended", now.Sub(start))
+	} else {
+		m.metrics().TurnWithoutDuration(string(m.claim.Role), "ended")
+	}
 	m.logTurn(turnEndedLine, m.turnsDelivery)
 	m.turnsDelivery = ""
 }
@@ -6225,6 +6242,7 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 // decision, so the start the gate grants next names a retirement as what ended its wait
 // (endPodPark, podRetirement).
 func (m *Machine) retire(ctx context.Context, cause string, released bool) error {
+	wasRetired := m.claim.State == StateRetired
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, cause)
 	if !released {
@@ -6252,6 +6270,9 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 		}
 	} else if err := m.persist(ctx); err != nil {
 		return err
+	}
+	if !wasRetired {
+		m.metrics().ClaimRetired()
 	}
 	// Every drop of a delivery answers the question a restart armed for it; a retired claim is
 	// answered nothing there (answerAskFirstAfterDrop).

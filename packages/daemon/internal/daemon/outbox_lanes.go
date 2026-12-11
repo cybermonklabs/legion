@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -80,6 +81,7 @@ func (r *outbox) Run(ctx context.Context) {
 		r.log = slog.Default()
 	}
 	r.mu.Lock()
+	r.metrics = metrics.From(ctx)
 	r.running, r.laneCtx = true, ctx
 	if r.lanes == nil {
 		r.lanes = map[record.LaneKey]*outboxLane{}
@@ -187,6 +189,16 @@ func (r *outbox) wakeLane(key record.LaneKey) {
 // lease lapses. A lane whose list failed, or that left a due row behind on a failed claim, does not
 // exit: it waits for a wake or the sweep, which comes within sweepInterval.
 func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
+	r.mu.Lock()
+	r.effectGoroutines++
+	r.metrics.EffectGoroutines(r.effectGoroutines)
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.effectGoroutines--
+		r.metrics.EffectGoroutines(r.effectGoroutines)
+		r.mu.Unlock()
+	}()
 	defer r.wg.Done()
 	// Lanes run beside each other and beside the sweep, each opening transactions of its own, so
 	// every lane takes a hold mark of its own for the pool (store.ForConcurrentWorker): on the

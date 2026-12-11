@@ -289,6 +289,9 @@ func (m *Machine) endTurnPastBound(ctx context.Context, ev TurnPastBound) error 
 		// Written once the end stands, so a take-back writes no second line for one end.
 		m.reportNotReplaced(session, endings, oldSession)
 	}
+	if end != EndNotMade {
+		m.metrics().Turn(string(m.claim.Role), "past_bound", now.Sub(start))
+	}
 	m.log.Info("supervise: the end of the controller turn open past its bound", "end", end)
 	return err
 }

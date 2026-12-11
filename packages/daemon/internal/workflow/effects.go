@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -671,6 +672,9 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	marks.roundNamed, marks.readmission = true, begun.Readmission
 	if marks.readmission == nil && begun.StepWaitFrom == phase.Admitted {
 		marks.readmission = s.issue.Readmitted()
+	}
+	if begun.StepWaitFrom != "" && begun.StepWaitFrom != phase.Admitted {
+		ctx = context.WithValue(ctx, completedPhaseKey{}, begun.StepWaitFrom)
 	}
 	return e.started(ctx, tx, s, role, sent, entry, marks)
 }
@@ -1503,6 +1507,8 @@ func (e *Engine) endSlotBinding(ctx context.Context, tx pgx.Tx, issue *record.Is
 // (record.SlotRule.KeepsSlotAt): the engine's own for every start it writes (Engine.started,
 // Config.SlotRule), so an engine under a rule that keeps a slot in another phase writes the start
 // of that phase waiting for one, and the daemon's own for the exported StartOrOwe its tests call.
+type completedPhaseKey struct{}
+
 func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.SlotRule, issue record.Issue, payload record.SuperviseRequest,
 	at time.Time, move movement, stored *record.StoredPlan,
 ) error {
@@ -1550,7 +1556,20 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 			return err
 		}
 	}
+	if completed, ok := ctx.Value(completedPhaseKey{}).(phase.Phase); ok && move == newsOfTheIssue {
+		registered := false
+		observeStepStart(ctx, issue.Key, string(payload.Role), string(completed), &registered)
+		err := store.EnqueueStart(ctx, tx, row)
+		registered = err == nil
+		return err
+	}
 	return store.EnqueueStart(ctx, tx, row)
+}
+
+func observeStepStart(ctx context.Context, issue, role, completed string, registered *bool) {
+	store.OnCommit(ctx, func() {
+		if *registered { metrics.StepEnded(ctx, issue, role, completed, time.Now()) }
+	})
 }
 
 // enter raises the phase entry this start hands role on issue, writes the task of that entry and

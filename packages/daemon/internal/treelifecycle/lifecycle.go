@@ -55,10 +55,22 @@ var (
 // lifecycle operation takes this lock too; pg_advisory_xact_lock is re-entrant in the fact
 // transaction and is released with it.
 func Serialize(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtext('legion.apply_fact'))"); err != nil {
+	if err := TakeXactLock(ctx, tx, "apply_fact", "select pg_advisory_xact_lock(hashtext('legion.apply_fact'))"); err != nil {
 		return fmt.Errorf("serialize tree lifecycle: %w", err)
 	}
 	return nil
+}
+
+// TakeXactLock uses the store transaction's timing when available. A raw pgx
+// transaction executes the same statement without timing or an observer.
+func TakeXactLock(ctx context.Context, tx pgx.Tx, label, sql string, args ...any) error {
+	if timed, ok := tx.(interface {
+		TakeXactLock(context.Context, string, string, ...any) error
+	}); ok {
+		return timed.TakeXactLock(ctx, label, sql, args...)
+	}
+	_, err := tx.Exec(ctx, sql, args...)
+	return err
 }
 
 func scan(row pgx.Row) (Lifecycle, error) {

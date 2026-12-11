@@ -191,6 +191,7 @@ type Conn struct {
 	rpcTimeout  time.Duration
 	log         *slog.Logger
 	events      *eventQueue
+	observe     func(string, int)
 
 	mu      sync.Mutex
 	pending map[string]pendingRequest
@@ -782,6 +783,15 @@ func (c *Conn) read(src io.Reader) {
 			return
 		}
 		frame, err := shimwire.Decode(line)
+		if c.observe != nil {
+			class := "raw"
+			if err == nil {
+				if _, raw := frame.(shimwire.Raw); !raw {
+					class = frame.FrameType()
+				}
+			}
+			c.observe(class, len(line))
+		}
 		if err != nil {
 			c.logNotAFrame(line, err)
 			continue

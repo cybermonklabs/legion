@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/metrics"
+
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,7 +32,8 @@ var crdGVR = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version:
 // the Deployment has no available replica. Its clients pace themselves and bound each request as
 // the runtime's requests do (requestConfig).
 func CheckInstalled(ctx context.Context, rc *rest.Config, ref InstallRef) error {
-	c, err := clientsOf(requestConfig(rc))
+	ctx = metrics.WithKubePurpose(ctx, metrics.KubeProbe, metrics.KubeTriggerClock)
+	c, err := clientsOf(withKubeSeries(requestConfig(rc), metrics.From(ctx), false))
 	if err != nil {
 		return err
 	}
@@ -91,7 +94,8 @@ func servesVersion(crd *unstructured.Unstructured, version string) bool {
 // (rejectLegacyIssueSandboxes). Its client paces itself and bounds each request as the runtime's
 // requests do (requestConfig).
 func CensusLegacyIssueSandboxes(ctx context.Context, rc *rest.Config, namespace, project string, disks IssueDisks, log *slog.Logger) error {
-	dyn, err := dynamic.NewForConfig(requestConfig(rc))
+	ctx = metrics.WithKubePurpose(ctx, metrics.KubeReconcile, metrics.KubeTriggerClock)
+	dyn, err := dynamic.NewForConfig(withKubeSeries(requestConfig(rc), metrics.From(ctx), false))
 	if err != nil {
 		return fmt.Errorf("sandbox runtime: dynamic client: %w", err)
 	}

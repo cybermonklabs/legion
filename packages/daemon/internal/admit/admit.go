@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/signals"
@@ -40,6 +41,8 @@ type Admission struct {
 	project string
 	log     *slog.Logger
 	now     func() time.Time
+	metrics *metrics.Registry
+	reasonWaits map[waitKey]time.Time
 	rank    rankReads
 	// experiments are the project's declared experiments (UseExperiments,
 	// config.Project.ExperimentsDeclared), drawn for each unit this admission records: every
@@ -194,6 +197,12 @@ type Admission struct {
 // setter for the reason UseExperiments is.
 func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
 	a.lingerWake = wake
+}
+
+// UseMetrics registers the registry used by admission's committed readings.
+func (a *Admission) UseMetrics(reg *metrics.Registry) {
+	a.metrics = reg
+	reg.AdmissionCap(a.cap)
 }
 
 // ReportCapabilities registers open, whose answer every tick controller notice carries as its
@@ -501,7 +510,14 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 		store.OnCommit(ctx, func() { a.log.Warn("admission: slots reading failed", "error", unread) })
 	} else {
 		reading := *read.slots
-		store.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
+		store.OnCommit(ctx, func() {
+			a.log.Info("admission: slots reading", "slots", reading)
+			a.metrics.AdmissionSlots("working", reading.Working.Count)
+			a.metrics.AdmissionSlots("stopped", reading.Stopped.Count)
+			a.metrics.AdmissionSlots("person", reading.Person.Count)
+			a.metrics.AdmissionSlots("issue", reading.Issue.Count)
+			a.metrics.AdmissionSlots("idle", reading.Idle.Count)
+		})
 	}
 	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
 		Blocked: read.blocked, Silent: read.silent, Slots: read.slots}, a.project, a.now())
@@ -2820,6 +2836,10 @@ func (a *Admission) rememberHeldRetro(ctx context.Context, pass uint64, key stri
 // passWaits is what one pass's promotion loop read of the waits of the candidates of its line,
 // which the pass's commit logs against the lines the run has written of them (logWaits,
 // waitsLogged).
+type waitKey struct { issue, reason string }
+
+var admissionReasons = []string{"cap", "waits", "held_key", "tree_cleanup", "not_resumable", "signal", "tick", "p0_bound", "rank"}
+
 type passWaits struct {
 	// pass is the number of the pass (readWaits), which fences its hook (logWaits).
 	pass uint64
@@ -2879,12 +2899,35 @@ func (w *passWaits) stop(rest []record.LineEntry) {
 // while no later pass has begun (readWaits), as rememberHeldRetro's does: one the commit watcher
 // runs late writes nothing, since the later pass's own hook judges its lines against the memory
 // this one left unwritten.
-func (a *Admission) logWaits(ctx context.Context, waits *passWaits) {
+func (a *Admission) logWaits(ctx context.Context, waits *passWaits, passed []record.SlotPassed) {
 	store.OnCommit(ctx, func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if a.waitsPass != waits.pass {
 			return
+		}
+		counts := make(map[string]int)
+		current := make(map[waitKey]struct{})
+		for _, entry := range passed {
+			key := waitKey{issue: entry.Issue, reason: string(entry.Reason)}
+			current[key] = struct{}{}
+		}
+		for key := range current { counts[key.reason]++ }
+		for _, reason := range admissionReasons { a.metrics.AdmissionWaiting(reason, counts[reason]) }
+		now := a.now()
+		if a.reasonWaits == nil { a.reasonWaits = make(map[waitKey]time.Time) }
+		for key, since := range a.reasonWaits {
+			if _, ok := current[key]; ok { continue }
+			if _, held := waits.unreached[key.issue]; held && key.reason != "held_key" && key.reason != "rank" { continue }
+			a.log.Info("admission: an issue no longer waits", "issue", key.issue, "reason", key.reason, "waitedSeconds", now.Sub(since).Seconds())
+			delete(a.reasonWaits, key)
+		}
+		for key := range current {
+			if key.reason == "waits" { continue }
+			if _, ok := a.reasonWaits[key]; !ok {
+				a.reasonWaits[key] = now
+				a.log.Info("admission: an issue began to wait", "issue", key.issue, "reason", key.reason)
+			}
 		}
 		for _, key := range slices.Sorted(maps.Keys(a.waitsLogged)) {
 			if _, unreached := waits.unreached[key]; unreached || len(waits.on[key]) > 0 {
@@ -3052,6 +3095,8 @@ func (a *Admission) promote(ctx context.Context, tx pgx.Tx) (int, []string, erro
 // re-admitted root's tree while its project is paused, which writes a line of its own
 // (releaseTreeSlots).
 func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bool, kind signals.PassKind) (int, []string, error) {
+	started := time.Now()
+	defer func() { a.metrics.AdmissionPass(time.Since(started)) }()
 	var moves passMoves
 	defer a.logPassMoves(ctx, &moves)
 	// A paused project promotes nothing (decision 11 of dispatch://INFRA-3759): no slot, no owed
@@ -3596,7 +3641,12 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 		}
 	}
-	a.logWaits(ctx, waits)
+	if !facts.RankCurrent && !facts.RankFallback {
+		for _, candidate := range judgement.line {
+			moves.passed = append(moves.passed, record.SlotPassed{Issue: candidate.Issue.Key, Reason: record.SlotPassedReason("rank")})
+		}
+	}
+	a.logWaits(ctx, waits, moves.passed)
 	if err := a.resumeSlottedWorkers(ctx, tx, issues, slots, facts, floor); err != nil {
 		return admitted, released, err
 	}

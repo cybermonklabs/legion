@@ -309,6 +309,7 @@ func nestedNames(object unstructured.Unstructured, path ...string) []string {
 // a volume being bound or an image being pulled. A cache already as it should be costs one Sandbox
 // read and one Secret read.
 func (r *Runtime) EnsureRepositoryCache(ctx context.Context, repo ghrepo.Repository) error {
+	ctx = reconcilePurpose(r.metricContext(ctx))
 	_, err := r.ensureRepositoryCache(ctx, repo)
 	return err
 }
@@ -935,6 +936,7 @@ func (r *Runtime) refreshCacheTokens(ctx context.Context) {
 // ensures its own repository's cache and fails, naming why, when it cannot be made, so one
 // repository's cache never stops another's launches.
 func (r *Runtime) sweepCaches(ctx context.Context) {
+	ctx = reconcilePurpose(r.metricContext(ctx))
 	cached := r.cacheRepositories()
 	for _, u := range r.storedCaches() {
 		if err := r.sweepCache(ctx, u, cached); err != nil && ctx.Err() == nil {

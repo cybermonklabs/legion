@@ -310,7 +310,7 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 	// Every token of the release is an installation token the release names the installation
 	// of, whichever of them a caller goes on to use (Options.Counter).
 	for _, released := range installations {
-		m.register(released.token, released.id)
+		m.register(released.token, released.id, request.role)
 	}
 	return installations, nil
 }

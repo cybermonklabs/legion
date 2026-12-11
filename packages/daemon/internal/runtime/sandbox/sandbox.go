@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -138,6 +139,8 @@ type Runtime struct {
 	launcherAuth            launcherCredentials
 	now                     func() time.Time
 	log                     *slog.Logger
+	series                  *metrics.Registry
+	podSeries               podSeries
 	// launchedMu guards slotFences and the state of each entry.
 	launchedMu sync.Mutex
 	slotFences map[slotKey]*slotFence
@@ -336,7 +339,7 @@ func New(ctx context.Context, rc *rest.Config, opts Options) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := clients(rc)
+	c, err := clientsWithMetrics(rc, metrics.From(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -658,7 +661,7 @@ func (r *Runtime) start(ctx context.Context, c runtimeClients) error {
 	if err := r.startInformers(ctx, c); err != nil {
 		return err
 	}
-	go r.refreshGitHubCredentialsEvery(ctx, r.gitHubRefresh)
+	go r.refreshGitHubCredentialsEvery(metrics.WithKubePurpose(ctx, metrics.KubeCredential, metrics.KubeTriggerClock), r.gitHubRefresh)
 	return nil
 }
 
@@ -668,6 +671,9 @@ func (r *Runtime) start(ctx context.Context, c runtimeClients) error {
 // read and write of them sent again while the API server answers a launch's overloaded
 // (patientDynamic, patientKube).
 func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
+	r.series = metrics.From(ctx)
+	r.podSeries.reg = r.series
+	r.podSeries.bound = r.launchBound
 	r.dyn, r.kube, r.lifetime = patientDynamic{c.requests.dyn, r}, patientKube{c.requests.kube, r}, ctx
 	sandboxes := c.informers.dyn.Resource(sandboxGVR).Namespace(r.namespace)
 	pods := c.informers.kube.CoreV1().Pods(r.namespace)
@@ -684,6 +690,20 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	r.pods = r.informer(&r.podFeed, c.informers.kube, &corev1.Pod{}, project,
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) { return pods.List(ctx, o) },
 		func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) { return pods.Watch(ctx, o) })
+	r.series.SetPodSource(func() map[string]int {
+		counts := make(map[string]int)
+		for _, item := range r.pods.GetStore().List() {
+			if pod, ok := item.(*corev1.Pod); ok {
+				phase := strings.ToLower(string(phaseOf(pod)))
+				switch phase {
+				case "pending", "running", "succeeded", "failed":
+				default: phase = "unknown"
+				}
+				counts[phase]++
+			}
+		}
+		return counts
+	})
 	r.services = r.informer(&r.serviceFeed, c.informers.kube, &corev1.Service{}, "",
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) {
 			return services.List(ctx, o)
@@ -741,11 +761,13 @@ func (r *Runtime) informer(f *feed, client any, example k8sruntime.Object, selec
 	}
 	lw := &cache.ListWatch{
 		ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) {
+			ctx = metrics.With(metrics.WithKubePurpose(ctx, metrics.KubeReconcile, metrics.KubeTriggerClock), r.series)
 			object, err := list(ctx, selected(o))
 			f.record(err, r.now())
 			return object, err
 		},
 		WatchFuncWithContext: func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
+			ctx = metrics.With(metrics.WithKubePurpose(ctx, metrics.KubeReconcile, metrics.KubeTriggerClock), r.series)
 			w, err := watchFn(ctx, selected(o))
 			f.record(err, r.now())
 			return w, err
@@ -829,6 +851,9 @@ func (r *Runtime) notify(obj any, gone bool) {
 	default:
 		return
 	}
+	if pod != nil {
+		if gone { r.podSeries.gone(pod) } else { r.podSeries.observePod(pod) }
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if event != nil {
@@ -844,7 +869,7 @@ func (r *Runtime) notify(obj any, gone bool) {
 	}
 	for token, loc := range r.watch {
 		if loc.Sandbox.Name == name {
-			r.observer.mark(token)
+			r.observer.markPodChange(token)
 		}
 	}
 }
@@ -1122,6 +1147,7 @@ func (r *Runtime) ProvisionsWorkspaces() bool { return true }
 // claim it stops stayed held behind it. Only a stop a launcher can answer is waited on: a
 // connected launcher's, and the reconnect of one of a pod past its init containers.
 func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
+	ctx = releasePurpose(r.metricContext(ctx))
 	if err := r.checkLocator(loc); err != nil {
 		return err
 	}
@@ -1230,6 +1256,7 @@ func (r *Runtime) sendSuspended(ctx context.Context, s *sandbox) (*sandbox, erro
 // for another disk shape or a volume reset (replaceSupersededSandbox). The project controller's
 // Sandbox is its claim's alone, so releasing that claim deletes it (releaseControllerSandbox).
 func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
+	ctx = releasePurpose(r.metricContext(ctx))
 	if err := k.Validate(); err != nil {
 		return fmt.Errorf("sandbox runtime: release: %w", err)
 	}
@@ -1565,6 +1592,10 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // where an operator reads which pods are still to go. Only a warning: refusing the pod would
 // stop it being observed.
 func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
+	ctx = r.metricContext(ctx)
+	if _, _, ok := metrics.KubePurposeOf(ctx); !ok {
+		ctx = metrics.WithKubePurpose(ctx, metrics.KubeReconcile, metrics.KubeTriggerClock)
+	}
 	var errs []error
 	// controllers are the Sandboxes of the known controller claims, which the sweep keeps.
 	controllers := map[string]bool{}

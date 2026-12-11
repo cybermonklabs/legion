@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
@@ -312,6 +313,8 @@ type outbox struct {
 	// lanes is each live lane by its key. wg counts the lane goroutines, so Run returns only once
 	// every lane has.
 	mu      sync.Mutex
+	metrics *metrics.Registry
+	effectGoroutines int
 	running bool
 	laneCtx context.Context
 	lanes   map[record.LaneKey]*outboxLane
@@ -588,21 +591,28 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 		if permanent {
 			if finishErr := r.finishRefused(ctx, row, err); finishErr != nil {
 				r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", finishErr, "cause", kept)
+			} else {
+				r.metrics.OutboxEffect(string(row.Kind), "gave_up")
 			}
 			return
 		}
 		if err := r.retry(ctx, row, err); err != nil {
 			r.log.Error("outbox row retry not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+		} else {
+			r.metrics.OutboxEffect(string(row.Kind), "retry")
 		}
 		return
 	}
 	// The state executor finished the row itself, together with the rows it published beside it,
 	// in one transaction fenced on this row's lease (stateEvents): a finish here would find nothing.
 	if record.LaneOf(row.Kind) == record.LaneState {
+		r.metrics.OutboxEffect(string(row.Kind), "done")
 		return
 	}
 	if err := r.finish(ctx, row); err != nil {
 		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+	} else {
+		r.metrics.OutboxEffect(string(row.Kind), "done")
 	}
 }
 

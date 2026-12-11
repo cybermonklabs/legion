@@ -1,0 +1,156 @@
+rule_files:
+  - monitoring-rules.yaml
+
+evaluation_interval: 30s
+fuzzy_compare: true
+
+tests:
+  - name: intake stops making progress at ten minutes
+    interval: 30s
+    input_series:
+      - series: 'legion_intake_pending{project="TEST",consumer="dispatch"}'
+        values: '10x40'
+      - series: 'legion_intake_messages_total{project="TEST",consumer="dispatch",outcome="applied",scope="own"}'
+        values: '0+1x20 20x20'
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: LegionIntakeStalled
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LegionIntakeStalled
+        exp_alerts:
+          - exp_labels:
+              project: TEST
+              consumer: dispatch
+              severity: warning
+            exp_annotations:
+              summary: Intake has stopped making progress
+              description: legion_intake_pending is nonzero without progress in legion_intake_messages_total.
+
+  - name: progress suppresses only its own project and consumer
+    interval: 30s
+    input_series:
+      - series: 'legion_intake_pending{project="TEST",consumer="dispatch"}'
+        values: '10x20'
+      - series: 'legion_intake_pending{project="TEST",consumer="github"}'
+        values: '10x20'
+      - series: 'legion_intake_pending{project="TEST",consumer="wake"}'
+        values: '0x20'
+      - series: 'legion_intake_pending{project="OTHER",consumer="dispatch"}'
+        values: '10x20'
+      - series: 'legion_intake_messages_total{project="TEST",consumer="dispatch",outcome="filtered",scope="watched"}'
+        values: '0+1x20'
+      - series: 'legion_intake_messages_total{project="TEST",consumer="github",outcome="gave_up",scope="own"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LegionIntakeStalled
+        exp_alerts:
+          - exp_labels:
+              project: OTHER
+              consumer: dispatch
+              severity: warning
+            exp_annotations:
+              summary: Intake has stopped making progress
+              description: legion_intake_pending is nonzero without progress in legion_intake_messages_total.
+
+  - name: a busy fact lock triggers partitioning
+    interval: 30s
+    input_series:
+      - series: 'legion_lock_hold_seconds_total{project="TEST",lock="apply_fact"}'
+        values: '0+18x90'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LegionFactLanePartitionTrigger
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: LegionFactLanePartitionTrigger
+        exp_alerts:
+          - exp_labels:
+              project: TEST
+              severity: warning
+            exp_annotations:
+              summary: Fact lane partition threshold exceeded
+              description: legion_lock_hold_seconds_total or legion_fact_apply_seconds indicates a busy fact lane.
+
+  - name: a slow fact apply triggers partitioning
+    interval: 30s
+    input_series:
+      - series: 'legion_fact_apply_seconds_bucket{project="TEST",le="0.25"}'
+        values: '0x90'
+      - series: 'legion_fact_apply_seconds_bucket{project="TEST",le="1"}'
+        values: '0x90'
+      - series: 'legion_fact_apply_seconds_bucket{project="TEST",le="2"}'
+        values: '0x90'
+      - series: 'legion_fact_apply_seconds_bucket{project="TEST",le="5"}'
+        values: '0+10x90'
+      - series: 'legion_fact_apply_seconds_bucket{project="TEST",le="+Inf"}'
+        values: '0+10x90'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LegionFactLanePartitionTrigger
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: LegionFactLanePartitionTrigger
+        exp_alerts:
+          - exp_labels:
+              project: TEST
+              severity: warning
+            exp_annotations:
+              summary: Fact lane partition threshold exceeded
+              description: legion_lock_hold_seconds_total or legion_fact_apply_seconds indicates a busy fact lane.
+
+  - name: baseline has pending work but continues to make progress
+    interval: 30s
+    input_series:
+      - series: 'legion_intake_pending{project="TEST",consumer="dispatch"}'
+        values: '687x240'
+      - series: 'legion_intake_messages_total{project="TEST",consumer="dispatch",outcome="applied",scope="own"}'
+        values: '0+1x240'
+      - series: 'legion_lock_hold_seconds_total{project="TEST",lock="apply_fact"}'
+        values: '0+5.1x240'
+      - series: 'legion_fact_apply_seconds_bucket{project="TEST",le="0.25"}'
+        values: '0+77x240'
+      - series: 'legion_fact_apply_seconds_bucket{project="TEST",le="1"}'
+        values: '0+80x240'
+      - series: 'legion_fact_apply_seconds_bucket{project="TEST",le="2"}'
+        values: '0+80x240'
+      - series: 'legion_fact_apply_seconds_bucket{project="TEST",le="5"}'
+        values: '0+80x240'
+      - series: 'legion_fact_apply_seconds_bucket{project="TEST",le="+Inf"}'
+        values: '0+80x240'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LegionIntakeStalled
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LegionFactLanePartitionTrigger
+        exp_alerts: []
+      - eval_time: 1h
+        alertname: LegionIntakeStalled
+        exp_alerts: []
+      - eval_time: 1h
+        alertname: LegionFactLanePartitionTrigger
+        exp_alerts: []
+      - eval_time: 2h
+        alertname: LegionIntakeStalled
+        exp_alerts: []
+      - eval_time: 2h
+        alertname: LegionFactLanePartitionTrigger
+        exp_alerts: []
+    promql_expr_test:
+      - expr: 'sum by (project, consumer) (legion_intake_pending)'
+        eval_time: 2h
+        exp_samples:
+          - labels: '{consumer="dispatch",project="TEST"}'
+            value: 687
+      - expr: 'abs(sum by (project) (rate(legion_lock_hold_seconds_total{lock="apply_fact"}[5m])) - 0.17) < bool 0.000001'
+        eval_time: 2h
+        exp_samples:
+          - labels: '{project="TEST"}'
+            value: 1
+      - expr: 'abs(histogram_quantile(0.99, sum by (project, le) (rate(legion_fact_apply_seconds_bucket[5m]))) - 0.8) < bool 0.000001'
+        eval_time: 2h
+        exp_samples:
+          - labels: '{project="TEST"}'
+            value: 1

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -36,6 +37,7 @@ type supervisor struct {
 	store    *store.Store
 	project  string
 	stateDir string
+	stepClock *stepClock
 	log      *slog.Logger
 	// restored closes once every stored claim has its machine and the boot has replayed their
 	// terminal facts: a hello waits for it, so a shim reconnecting across a restart is admitted by a
@@ -76,10 +78,16 @@ type member struct {
 }
 
 func newSupervisor(ctx context.Context, st *store.Store, project, stateDir string, log *slog.Logger) *supervisor {
-	return &supervisor{
+	s := &supervisor{
 		ctx: ctx, store: st, project: project, stateDir: stateDir, log: log,
 		restored: make(chan struct{}),
 	}
+	s.stepClock = stepClockFrom(ctx)
+	if s.stepClock == nil {
+		s.stepClock = newStepClock(metrics.From(ctx))
+	}
+	metrics.From(ctx).RegisterClaims(supervise.ClaimSeries(s.supervised))
+	return s
 }
 
 // supervisedMember is token's member, if the daemon supervises its claim.
@@ -380,6 +388,9 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 // add supervises m, starting the goroutine that feeds it. The caller holds mu.
 func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 	m.OnDurableState(s.durableState)
+	if s.stepClock != nil {
+		m.OnTurnStart(func(c supervise.Claim, at time.Time) { s.stepClock.firstTurn(c.Issue, c.Role, at) })
+	}
 	queue := newInbox()
 	s.members.Store(token, &member{machine: m, inbox: queue, issue: m.Claim().Issue})
 	var all []*supervise.Machine

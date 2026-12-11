@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  GitHub rate counters can observe each request attempt with its App, installation, caller,
+  response status and content-write classification.
+time: 2026-12-11T04:31:10Z
+custom:
+  Issue: INFRA-8377

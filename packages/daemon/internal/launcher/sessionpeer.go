@@ -170,6 +170,13 @@ func resolveAgentExecutable(command shimwire.LauncherStart, env []string) (strin
 	return agent, nil
 }
 
+func sessionSide(peer sessionproxy.Peer) sessionproxy.Side {
+	if peer.PID == os.Getpid() {
+		return sessionproxy.SideLauncher
+	}
+	return sessionproxy.SideAgent
+}
+
 // admit is the check itself (sessionproxy.Config.Admit).
 func (p *sessionPeer) admit(peer sessionproxy.Peer) error {
 	if peer.PID == p.launcher {

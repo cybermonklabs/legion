@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,6 +26,8 @@ const mergeReadLock = "select %s(hashtext('legion.merge_read'))"
 type MergeReadSlot struct {
 	conn    *pgxpool.Conn
 	release func()
+	observer LockObserver
+	acquired time.Time
 }
 
 // TakeMergeReadSlot takes the merge read's slot where no other holder has it
@@ -36,17 +39,21 @@ func (p *Pool) TakeMergeReadSlot(ctx context.Context) (*MergeReadSlot, bool, err
 		return nil, false, err
 	}
 	var taken bool
+	observer := p.lockObserver()
+	start := time.Now()
 	if err := conn.QueryRow(ctx, fmt.Sprintf(mergeReadLock, "pg_try_advisory_lock")).Scan(&taken); err != nil {
 		slot := &MergeReadSlot{conn: conn, release: release}
 		slot.close(ctx)
 		return nil, false, fmt.Errorf("take the merge read's slot: %w", err)
 	}
+	acquired := time.Now()
+	if observer != nil { observer.LockWaited("merge_read", acquired.Sub(start), taken) }
 	if !taken {
 		conn.Release()
 		release()
 		return nil, false, nil
 	}
-	return &MergeReadSlot{conn: conn, release: release}, true, nil
+	return &MergeReadSlot{conn: conn, release: release, observer: observer, acquired: acquired}, true, nil
 }
 
 // Transact runs write in one transaction on the slot's connection, through the boundary's own
@@ -69,6 +76,7 @@ func (s *MergeReadSlot) Release(ctx context.Context) {
 	if s.conn == nil {
 		return
 	}
+	defer s.recordHold()
 	if ctx.Err() != nil {
 		s.close(ctx)
 		return
@@ -92,6 +100,13 @@ func (s *MergeReadSlot) close(ctx context.Context) {
 	closeHijacked(ctx, s.conn)
 	s.release()
 	s.conn = nil
+}
+
+func (s *MergeReadSlot) recordHold() {
+	if s.observer != nil {
+		s.observer.LockHeld("merge_read", time.Since(s.acquired))
+		s.observer = nil
+	}
 }
 
 // CheckpointMergeRead writes progress, a merge read's saved progress (the record's

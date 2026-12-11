@@ -104,12 +104,14 @@ type Counter struct {
 	counts    map[window]*counted
 	secondary map[string]time.Time
 	receipts  *ReceiptStream
+	observer  func(Answered)
 }
 
 // registration names a token's installation or marks an App JWT, and records when it was registered.
 type registration struct {
 	installation string
 	at           time.Time
+	appName      string
 
 	// app marks an App JWT: native receipts identify it, but legacy own-call counts exclude it.
 	app bool
@@ -155,6 +157,270 @@ func (c *Counter) Register(token, installation string) {
 	c.register(hash, registration{installation: installation, at: now})
 }
 
+// RegisterInstallation associates an installation token with its App role.
+func (c *Counter) RegisterInstallation(token, installation, app string) {
+	if c == nil || token == "" || installation == "" {
+		return
+	}
+	hash := sha256.Sum256([]byte(token))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.register(hash, registration{installation: installation, appName: app, at: c.now()})
+}
+
+// RegisterAppIdentity associates an App JWT with its App role.
+func (c *Counter) RegisterAppIdentity(token, app string) {
+	if c == nil || token == "" {
+		return
+	}
+	hash := sha256.Sum256([]byte(token))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.register(hash, registration{app: true, appName: app, at: c.now()})
+}
+
+// Answered describes one transport attempt, including an attempt with no response.
+type Answered struct {
+	Installation, App, Caller, Bucket string
+	Status int
+	ContentWrite bool
+}
+
+// SetObserver sets the optional attempt observer.
+func (c *Counter) SetObserver(fn func(Answered)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.observer = fn
+}
+
+// ContentWrite reports whether the request attempts to write GitHub content.
+func ContentWrite(r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return false
+	}
+	path := r.URL.Path
+	if r.Method == http.MethodPost && strings.HasSuffix(path, "/access_tokens") {
+		prefix := strings.TrimSuffix(path, "/access_tokens")
+		index := strings.LastIndex(prefix, "/app/installations/")
+		if index >= 0 && !strings.Contains(prefix[index+len("/app/installations/"):], "/") {
+			return false
+		}
+	}
+	if strings.HasSuffix(path, "/graphql") {
+		var body io.ReadCloser
+		if r.GetBody != nil {
+			var err error
+			body, err = r.GetBody()
+			if err != nil {
+				return false
+			}
+			defer body.Close()
+		} else {
+			if r.Body == nil {
+				return false
+			}
+			original := r.Body
+			data, err := io.ReadAll(original)
+			var replay io.Reader = bytes.NewReader(data)
+			if err != nil {
+				replay = io.MultiReader(replay, &replayError{err: err}, original)
+			}
+			r.Body = replayBody{Reader: replay, Closer: original}
+			if err != nil {
+				return false
+			}
+			body = io.NopCloser(bytes.NewReader(data))
+		}
+		var document struct {
+			Query string `json:"query"`
+			OperationName string `json:"operationName"`
+		}
+		if json.NewDecoder(body).Decode(&document) != nil {
+			return false
+		}
+		return graphQLMutation(document.Query, document.OperationName)
+	}
+	return true
+}
+
+func isGraphQLNameByte(b byte) bool {
+	return b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+}
+
+type replayBody struct {
+	io.Reader
+	io.Closer
+}
+
+type replayError struct { err error }
+
+func (r *replayError) Read([]byte) (int, error) {
+	err := r.err
+	r.err = io.EOF
+	return 0, err
+}
+
+// graphQLMutation selects the operation GitHub will execute. The lexer ignores
+// comments and strings, so words and braces inside them are not definitions.
+func graphQLMutation(document, selected string) bool {
+	lexer := graphQLLexer{text: document}
+	var count, matches int
+	var soleMutation, selectedMutation bool
+	for {
+		token := lexer.next()
+		if token == "" {
+			break
+		}
+		kind, name := token, ""
+		shorthand := token == "{"
+		if !shorthand && kind != "query" && kind != "mutation" && kind != "subscription" && kind != "fragment" {
+			return false
+		}
+		if !shorthand {
+			next := lexer.next()
+			if next == "" {
+				return false
+			}
+			if isGraphQLNameByte(next[0]) {
+				name = next
+				next = lexer.next()
+			}
+			parens, brackets := 0, 0
+			for next != "" {
+				if next == "{" && parens == 0 && brackets == 0 {
+					break
+				}
+				switch next {
+				case "(":
+					parens++
+				case ")":
+					parens--
+				case "[":
+					brackets++
+				case "]":
+					brackets--
+				}
+				if parens < 0 || brackets < 0 {
+					return false
+				}
+				next = lexer.next()
+			}
+			if next != "{" {
+				return false
+			}
+		}
+		depth := 1
+		for depth > 0 {
+			next := lexer.next()
+			if next == "" {
+				return false
+			}
+			switch next {
+			case "{":
+				depth++
+			case "}":
+				depth--
+			}
+		}
+		if kind == "fragment" {
+			continue
+		}
+		count++
+		soleMutation = kind == "mutation"
+		if selected != "" && name == selected {
+			matches++
+			selectedMutation = kind == "mutation"
+		}
+	}
+	if selected != "" {
+		return matches == 1 && selectedMutation
+	}
+	return count == 1 && soleMutation
+}
+
+type graphQLLexer struct { text string; pos int }
+
+func (l *graphQLLexer) next() string {
+	for l.pos < len(l.text) {
+		c := l.text[l.pos]
+		if c == '#' {
+			for l.pos < len(l.text) && l.text[l.pos] != '\n' && l.text[l.pos] != '\r' {
+				l.pos++
+			}
+			continue
+		}
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',' {
+			l.pos++
+			continue
+		}
+		if c == '"' {
+			block := strings.HasPrefix(l.text[l.pos:], `"""`)
+			l.pos++
+			if block { l.pos += 2 }
+			for l.pos < len(l.text) {
+				if l.text[l.pos] == '\\' {
+					l.pos += 2
+					continue
+				}
+				if block && strings.HasPrefix(l.text[l.pos:], `"""`) {
+					l.pos += 3
+					return "\"\""
+				}
+				if !block && l.text[l.pos] == '"' {
+					l.pos++
+					return "\"\""
+				}
+				l.pos++
+			}
+			return ""
+		}
+		start := l.pos
+		l.pos++
+		if isGraphQLNameByte(c) {
+			for l.pos < len(l.text) && isGraphQLNameByte(l.text[l.pos]) {
+				l.pos++
+			}
+		}
+		return l.text[start:l.pos]
+	}
+	return ""
+}
+
+func (c *Counter) answered(request *http.Request, response *http.Response, contentWrite bool) {
+	answer := Answered{Installation: "none", App: "other", Caller: CallerOf(request.Context()), Bucket: "other", ContentWrite: contentWrite}
+	if response != nil {
+		answer.Status = response.StatusCode
+		resource := response.Header.Get("X-RateLimit-Resource")
+		switch resource {
+		case Core, GraphQL:
+			answer.Bucket = resource
+		case "":
+			if strings.HasSuffix(request.URL.Path, "/graphql") {
+				answer.Bucket = GraphQL
+			} else {
+				answer.Bucket = Core
+			}
+		}
+	}
+	c.mu.Lock()
+	if token, ok := bearer(request.Header.Get("Authorization")); ok {
+		held, registered := c.tokens[sha256.Sum256([]byte(token))]
+		if registered && c.now().Sub(held.at) <= tokenLife {
+			if held.installation != "" {
+				answer.Installation = held.installation
+			}
+			if held.appName != "" {
+				answer.App = held.appName
+			}
+		}
+	}
+	observer := c.observer
+	c.mu.Unlock()
+	if observer != nil {
+		observer(answer)
+	}
+}
+
 // register prunes both installation tokens and short-lived App JWT registrations.
 // The caller holds c.mu.
 func (c *Counter) register(hash [sha256.Size]byte, fresh registration) {
@@ -193,9 +459,16 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 	if startErr != nil {
 		return nil, startErr
 	}
+	t.counter.mu.Lock()
+	observing := t.counter.observer != nil
+	t.counter.mu.Unlock()
+	contentWrite := observing && ContentWrite(request)
 	response, err := t.base.RoundTrip(request)
 	attempt.answered(request, response, err)
 	if err != nil {
+		if observing {
+			t.counter.answered(request, response, contentWrite)
+		}
 		return response, err
 	}
 	if response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusTooManyRequests {
@@ -203,6 +476,9 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 	}
 	if response.StatusCode != http.StatusNotModified && !rateLimitPaths[request.URL.Path] {
 		t.counter.count(request, response.Header)
+	}
+	if observing {
+		t.counter.answered(request, response, contentWrite)
 	}
 	return response, nil
 }

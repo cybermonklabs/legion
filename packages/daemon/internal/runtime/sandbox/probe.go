@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -248,6 +249,7 @@ func (p ImageProbe) startupBudgetDuration() time.Duration {
 // that waited on capacity and keeps the last one's reason, for the pool-capacity row of the
 // capability report.
 func (r *Runtime) ProbeImage(ctx context.Context, p ImageProbe) (bootprobe.ImageReport, error) {
+	ctx = metrics.WithKubePurpose(r.metricContext(ctx), metrics.KubeProbe, metrics.KubeTriggerClock)
 	if p.Contract < 1 || p.Budget <= 0 || p.Retry.Initial <= 0 || p.Retry.Max < p.Retry.Initial {
 		return bootprobe.ImageReport{}, errors.New("image probe: a contract, a positive budget, and a positive retry wait are required")
 	}
@@ -310,7 +312,7 @@ type Prober struct{ r *Runtime }
 
 // NewProber builds a Prober over rc's clients (clients, newProber).
 func NewProber(ctx context.Context, rc *rest.Config, opts Options) (*Prober, error) {
-	c, err := clients(rc)
+	c, err := clientsWithMetrics(rc, metrics.From(ctx))
 	if err != nil {
 		return nil, err
 	}

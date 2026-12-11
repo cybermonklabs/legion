@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -63,6 +64,7 @@ func (r *Runtime) viewOf(name string, s *sandbox) view {
 // Probe is one observation of loc now, from the stores. A Sandbox the store holds but the runtime
 // cannot decode is an Uncertain observation, never an error, and never a death.
 func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
+	ctx = metrics.WithKubePurpose(r.metricContext(ctx), metrics.KubeProbe, metrics.KubeTriggerClock)
 	if err := r.checkLocator(loc); err != nil {
 		return runtime.Observation{}, err
 	}

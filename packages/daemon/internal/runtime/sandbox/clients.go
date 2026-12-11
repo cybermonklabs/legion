@@ -3,6 +3,8 @@ package sandbox
 import (
 	"fmt"
 
+	"github.com/sjawhar/legion/daemon/internal/metrics"
+
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -33,7 +35,13 @@ type runtimeClients struct {
 
 // clients are the runtime's client sets of rc (clientConfigs).
 func clients(rc *rest.Config) (runtimeClients, error) {
+	return clientsWithMetrics(rc, nil)
+}
+
+func clientsWithMetrics(rc *rest.Config, reg *metrics.Registry) (runtimeClients, error) {
 	informerConfig, requestConfig := clientConfigs(rc)
+	informerConfig = withKubeSeries(informerConfig, reg, true)
+	requestConfig = withKubeSeries(requestConfig, reg, false)
 	informers, err := clientsOf(informerConfig)
 	if err != nil {
 		return runtimeClients{}, err

@@ -711,6 +711,7 @@ func (r *Runtime) PodRepository(_ context.Context, k runtime.Known) (string, err
 // round a worker can start a turn in during it. Asked here, the caller reads the claims one
 // statement before the write that ends their processes, and nothing it refuses is ever cut.
 func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) error {
+	ctx = reconcilePurpose(r.metricContext(ctx))
 	if err := k.Validate(); err != nil {
 		return fmt.Errorf("sandbox runtime: replace pod: %w", err)
 	}
@@ -737,6 +738,7 @@ func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(cont
 // the pod the Sandbox holds is not podUID: there is then no pod of that round to end. An issue
 // key no Sandbox name can be built from is an error.
 func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error {
+	ctx = reconcilePurpose(r.metricContext(ctx))
 	name, err := issueSandboxName(r.project, issue)
 	if err != nil {
 		return fmt.Errorf("sandbox runtime: replace the pod of %s: %w", issue, err)
@@ -768,6 +770,7 @@ func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due
 // A Sandbox of that uid Running with a live pod of its own, which is not being deleted, uses the
 // volume again: the act was not made.
 func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+	ctx = reconcilePurpose(r.metricContext(ctx))
 	name, err := issueSandboxName(r.project, issue)
 	if err != nil {
 		return fmt.Errorf("sandbox runtime: read an act on the pod of %s: %w", issue, err)
@@ -939,6 +942,7 @@ func (r *Runtime) livePodOf(issue string) (*corev1.Pod, error) {
 // read and this one does not carry a gone pod's slots onto the new one. A read of the plan or of
 // the issue's Sandbox that fails is returned, and the caller reads the pod as unread.
 func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, podUID string) (runtime.DriftReasons, error) {
+	ctx = reconcilePurpose(r.metricContext(ctx))
 	pod, err := r.livePodOf(issue)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod slots drift of %s: %w", issue, err)

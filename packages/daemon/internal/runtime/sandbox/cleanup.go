@@ -27,6 +27,7 @@ import (
 // fails the same fence and the next listing no longer names it, so it is left to that tree. A
 // Sandbox already gone is gone, so a retry after a failure finishes the rest.
 func (r *Runtime) CleanupTree(ctx context.Context, tree string) error {
+	ctx = reconcilePurpose(r.metricContext(ctx))
 	for {
 		sandboxes, err := r.treeSandboxes(ctx, tree)
 		if err != nil {

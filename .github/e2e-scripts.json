@@ -22,6 +22,17 @@
   ],
   "hosted": [
     {
+      "script": "metrics-route.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["tmux", "postgresql-client"],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "METRICS_ROUTE_EVIDENCE_DIR",
+      "timeout_minutes": 30,
+      "why_hosted": "The proof builds the daemon and Dispatch, and runs them against its own loopback PostgreSQL databases, NATS server and GitHub App identity fixture.",
+      "jj": true
+    },
+    {
       "script": "look-names-its-check.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

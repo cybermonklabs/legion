@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -19,11 +20,16 @@ type observer struct {
 
 // mark queues token for evaluation. Called with r.mu held.
 func (o *observer) mark(token claim.Token) {
-	o.dirty[token] = true
+	if _, exists := o.dirty[token]; !exists { o.dirty[token] = false }
 	select {
 	case o.wake <- struct{}{}:
 	default:
 	}
+}
+
+func (o *observer) markPodChange(token claim.Token) {
+	o.mark(token)
+	o.dirty[token] = true
 }
 
 // join records loc as its claim's incarnation and, under a running Observe, evaluates it at once
@@ -239,6 +245,7 @@ func (r *Runtime) logLiveDispatchTokens(live int, moved bool) {
 // else is dropped, and a claim changed many times while the consumer was busy is evaluated once,
 // against the latest stores. The channel closes when ctx ends. One Observe runs at a time.
 func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
+	ctx = r.metricContext(ctx)
 	r.mu.Lock()
 	if r.observer != nil {
 		r.mu.Unlock()
@@ -263,11 +270,13 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 		defer tick.Stop()
 		for {
 			for {
-				loc, ok := r.nextDirty(o)
+				loc, podChange, ok := r.nextDirty(o)
 				if !ok {
 					break
 				}
-				obs := r.evaluate(ctx, loc)
+				trigger := metrics.KubeTriggerClock
+				if podChange { trigger = metrics.KubeTriggerPodChange }
+				obs := r.evaluate(metrics.WithKubePurpose(ctx, metrics.KubeReconcile, trigger), loc)
 				if current, ok := r.recorded(loc.Claim); !ok || current.Incarnation != loc.Incarnation {
 					continue
 				}
@@ -297,7 +306,7 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 }
 
 // nextDirty takes the first queued claim still in the watch, with its recorded locator.
-func (r *Runtime) nextDirty(o *observer) (runtime.Locator, bool) {
+func (r *Runtime) nextDirty(o *observer) (runtime.Locator, bool, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for len(o.dirty) > 0 {
@@ -306,10 +315,11 @@ func (r *Runtime) nextDirty(o *observer) (runtime.Locator, bool) {
 			tokens = append(tokens, token)
 		}
 		token := slices.Min(tokens)
+		podChange := o.dirty[token]
 		delete(o.dirty, token)
 		if loc, ok := r.watch[token]; ok {
-			return loc, true
+			return loc, podChange, true
 		}
 	}
-	return runtime.Locator{}, false
+	return runtime.Locator{}, false, false
 }

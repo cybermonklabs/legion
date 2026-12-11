@@ -92,6 +92,7 @@ const (
 	TypeLauncherLeakCheckResult = "launcher_leak_check_result"
 )
 
+
 // SyntheticModel is the model Claude Code names on a message no model wrote, such as its own answer
 // to a provider's refusal (internal/claudebridge's testdata/api-error-429.jsonl:4). Such a message
 // answers nothing: the bridge writes no message_end for it, and the stream reads none that names it
@@ -685,6 +686,13 @@ const LauncherExitSetupFailed = -2
 type LauncherState struct {
 	Child    *LauncherChild `json:"child,omitempty"`
 	LastExit *LauncherExit  `json:"lastExit,omitempty"`
+	Sessions *LauncherSessions `json:"sessions,omitempty"`
+}
+
+// LauncherSessions holds the maximum concurrent proxy connections of each side.
+type LauncherSessions struct {
+	Agent    int `json:"agent"`
+	Launcher int `json:"launcher"`
 }
 
 // LauncherStart starts one worker-shim child. The daemon owns the generation and request ID; a

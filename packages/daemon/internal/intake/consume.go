@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -1158,7 +1159,17 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 // checks settlements whose drop it logged (droppedSettlements).
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
+	delivered := time.Now()
+	consumer := metricConsumer(metadata, spec.Project)
+	reg := metrics.From(ctx)
+	if consumer != "" && metadata != nil { reg.IntakeWait(consumer, delivered.Sub(metadata.Timestamp)) }
 	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.links, message.Data(), spec.RankWatch)
+	scope := metricScope(decoded, spec.Project, consumer)
+	ctx = context.WithValue(ctx, metricScopeKey{}, scope)
+	if consumer != "" {
+		reg.IntakeMessage(consumer, "delivered", scope)
+		if metadata != nil && metadata.NumDelivered >= 2 { reg.IntakeMessage(consumer, "redelivered", scope) }
+	}
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
 	}
@@ -1206,6 +1217,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	// type the daemon does not read. It is also how a message the GitHub consumer's filter
 	// no longer takes ends its open failure: it is delivered again and decodes to no fact.
 	if decoded.Fact == nil {
+		if consumer != "" { reg.IntakeMessage(consumer, "filtered", scope) }
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, false)
 	}
 	if metadata != nil && metadata.NumDelivered >= 2 {
@@ -1228,6 +1240,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	}
 	timing := run.timing.take()
 	work = withFactTiming(work, timing)
+	work = withDelivered(work, delivered)
 	started := time.Now()
 	outcome := handleMessage(work, log, run.position(metadata, mayHaveFailed), spec, run.pool, decoded, handlers, run.dropped)
 	timing.mark(returnedStage)
@@ -1263,6 +1276,9 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		}
 	}
 
+	if consumer != "" && (outcome.kind == outcomeApplied || outcome.kind == outcomeDuplicate) {
+		reg.IntakeMessage(consumer, "applied", scope)
+	}
 	switch outcome.kind {
 	case outcomeNak:
 		return run.failed(ctx, message, metadata, decoded, outcome)

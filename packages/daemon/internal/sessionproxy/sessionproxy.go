@@ -118,6 +118,8 @@ type Config struct {
 	// connection. The proxy reads a peer on Linux alone, so on another system a set Admit refuses
 	// every connection.
 	Admit func(Peer) error
+	// Side classifies an admitted peer. Nil counts every connection as an agent connection.
+	Side func(Peer) Side
 }
 
 // Signer is the identity a proxy's dialer signs in to Cloud SQL as, and the credential that signs
@@ -140,6 +142,14 @@ type Peer struct {
 	PID, UID int
 }
 
+// Side identifies which process owns a proxy connection.
+type Side uint8
+
+const (
+	SideAgent Side = iota
+	SideLauncher
+)
+
 // Proxy is a started session database proxy: a bound socket, a dialer whose credential path has
 // been proven once, and an accept loop that runs until Close and nothing else. The context Start
 // was given bounds only the start; its owner decides when the proxy goes by calling Close. The
@@ -151,6 +161,7 @@ type Proxy struct {
 	dialer   Dialer
 	// admit is Config.Admit: nil serves every connection.
 	admit func(Peer) error
+	side func(Peer) Side
 
 	// cancel ends the proxy's own serving context, which the dialer was built with and every
 	// per-connection dial uses, so the dialer's background work lives exactly as long as the proxy
@@ -167,6 +178,9 @@ type Proxy struct {
 	connsMu sync.Mutex
 	closing bool
 	conns   map[net.Conn]net.Conn
+	sides   map[net.Conn]Side
+	active  [2]int
+	peaks   [2]int
 
 	closeOnce sync.Once
 	closeErr  error
@@ -274,9 +288,11 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 		listener: listener,
 		dialer:   dialer,
 		admit:    cfg.Admit,
+		side:     cfg.Side,
 		cancel:   cancel,
 		drain:    cfg.Drain,
 		conns:    make(map[net.Conn]net.Conn),
+		sides:    make(map[net.Conn]Side),
 		log:      cfg.Log,
 	}
 	// The start line names the identity and the credential that signs it in, and never a token.
@@ -352,7 +368,7 @@ func (p *Proxy) closeConns() int {
 // track registers a pair serve is about to copy for, so Close can close it. A pair that arrives
 // once Close has begun, accepted or dialed just as it marked the proxy closing, is closed here
 // instead and track reports false: nothing Close has stopped waiting to close can escape it.
-func (p *Proxy) track(client, upstream net.Conn) bool {
+func (p *Proxy) track(client, upstream net.Conn, side Side) bool {
 	p.connsMu.Lock()
 	defer p.connsMu.Unlock()
 	if p.closing {
@@ -361,6 +377,12 @@ func (p *Proxy) track(client, upstream net.Conn) bool {
 		return false
 	}
 	p.conns[client] = upstream
+	if side != SideLauncher {
+		side = SideAgent
+	}
+	p.sides[client] = side
+	p.active[side]++
+	p.peaks[side] = max(p.peaks[side], p.active[side])
 	return true
 }
 
@@ -368,7 +390,18 @@ func (p *Proxy) track(client, upstream net.Conn) bool {
 func (p *Proxy) untrack(client net.Conn) {
 	p.connsMu.Lock()
 	defer p.connsMu.Unlock()
+	if side, ok := p.sides[client]; ok {
+		p.active[side]--
+		delete(p.sides, client)
+	}
 	delete(p.conns, client)
+}
+
+// Peaks returns the maximum number of concurrent established pairs per side.
+func (p *Proxy) Peaks() (agent, launcher int) {
+	p.connsMu.Lock()
+	defer p.connsMu.Unlock()
+	return p.peaks[SideAgent], p.peaks[SideLauncher]
 }
 
 // accept serves one connection per accepted client until the listener is closed, which is the
@@ -399,8 +432,15 @@ func (p *Proxy) accept(ctx context.Context) {
 // The pair is tracked from the dial's success until both copies end, so Close can close it once
 // the drain is over; a pair dialed once Close has begun is closed at once and never copied for.
 func (p *Proxy) serve(ctx context.Context, client net.Conn) {
-	if p.admit != nil && !p.admitted(client) {
-		return
+	side := SideAgent
+	if p.admit != nil || p.side != nil {
+		peer, ok := p.admitted(client)
+		if !ok {
+			return
+		}
+		if p.side != nil {
+			side = p.side(peer)
+		}
 	}
 	upstream, err := p.dialer.Dial(ctx, p.instance)
 	if err != nil {
@@ -410,7 +450,7 @@ func (p *Proxy) serve(ctx context.Context, client net.Conn) {
 		p.logf("sessionproxy: could not dial %s for a connection: %v", p.instance, err)
 		return
 	}
-	if !p.track(client, upstream) {
+	if !p.track(client, upstream, side) {
 		return
 	}
 	defer p.untrack(client)
@@ -440,20 +480,23 @@ func (p *Proxy) serve(ctx context.Context, client net.Conn) {
 // connection in one line: the peer's pid, its command and the reason, or that the pid could not
 // be read. The command is read before the close, while the peer most likely still runs. The line
 // holds no token, because the proxy reads none from the peer.
-func (p *Proxy) admitted(client net.Conn) bool {
+func (p *Proxy) admitted(client net.Conn) (Peer, bool) {
 	peer, err := readPeer(client)
 	if err != nil {
 		_ = client.Close()
 		p.logf("sessionproxy: refused a connection to %s from a process whose pid could not be read: %v", p.instance, err)
-		return false
+		return Peer{}, false
+	}
+	if p.admit == nil {
+		return peer, true
 	}
 	if err := p.admit(peer); err != nil {
 		command := peerCommand(peer.PID)
 		_ = client.Close()
 		p.logf("sessionproxy: refused a connection to %s from pid %d (%s): %v", p.instance, peer.PID, command, err)
-		return false
+		return Peer{}, false
 	}
-	return true
+	return peer, true
 }
 
 // peerCommand is the command name of the process pid as /proc/<pid>/comm holds it, quoted,

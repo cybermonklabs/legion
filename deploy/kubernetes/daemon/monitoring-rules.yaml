@@ -1,0 +1,26 @@
+groups:
+  - name: legion-daemon
+    interval: 30s
+    rules:
+      - alert: LegionIntakeStalled
+        expr: |
+          max by (project, consumer) (legion_intake_pending) > 0
+          unless on (project, consumer)
+          (sum by (project, consumer) (increase(legion_intake_messages_total{outcome=~"applied|filtered|gave_up"}[2m])) > 0)
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: Intake has stopped making progress
+          description: legion_intake_pending is nonzero without progress in legion_intake_messages_total.
+      - alert: LegionFactLanePartitionTrigger
+        expr: |
+          (sum by (project) (rate(legion_lock_hold_seconds_total{lock="apply_fact"}[5m])) > 0.5)
+          or
+          (histogram_quantile(0.99, sum by (project, le) (rate(legion_fact_apply_seconds_bucket[5m]))) > 2)
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: Fact lane partition threshold exceeded
+          description: legion_lock_hold_seconds_total or legion_fact_apply_seconds indicates a busy fact lane.

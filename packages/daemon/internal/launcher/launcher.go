@@ -932,6 +932,7 @@ type manager struct {
 	mu         sync.Mutex
 	child      *child
 	lastExit   *shimwire.LauncherExit
+	lastProxy  *sessionproxy.Proxy
 	requests   map[string]request
 	// credentialRead, where a test sets it, is called after each read of the role's gh files that
 	// a start's wait makes (awaitGitHubCredential), with whether the read found the start's token,
@@ -1094,12 +1095,22 @@ func (m *manager) sendVolumeReport(report shimwire.LauncherVolumeReport) error {
 }
 
 // state reports the actual child to the current daemon connection, if one is up. A state change
-// while disconnected is reported by the next connection's first state frame.
+// while disconnected is reported by the next connection's first state frame. Session counts are
+// per-generation peaks, sampled on these reports rather than pushed on each proxy connection; the
+// last generation remains available to a reconnect.
 func (m *manager) state() error {
 	m.mu.Lock()
 	state := shimwire.LauncherState{LastExit: m.lastExit}
 	if m.child != nil {
 		state.Child = &shimwire.LauncherChild{Generation: m.child.generation, PID: m.child.pid}
+	}
+	proxy := m.lastProxy
+	if m.child != nil {
+		proxy = m.child.proxy
+	}
+	if proxy != nil {
+		agent, launcher := proxy.Peaks()
+		state.Sessions = &shimwire.LauncherSessions{Agent: agent, Launcher: launcher}
 	}
 	writer := m.writer
 	m.mu.Unlock()
@@ -1587,6 +1598,7 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if m.child == active {
 		m.child = nil
 		m.lastExit = &exit
+		m.lastProxy = active.proxy
 	}
 	// The generation's credentials end with it. Its agent wrote under the directory, so nothing
 	// there is followed (rolefile.RemoveTree).
@@ -1865,6 +1877,7 @@ func (m *manager) startSession(ctx context.Context, command shimwire.LauncherSta
 	config := sessionproxy.Config{
 		Instance: database.Instance, ImpersonateServiceAccount: database.ImpersonateServiceAccount, NewDialer: m.cfg.SessionDialer,
 		ProofTimeout: m.proofTimeout(), Drain: sessionDrain, Log: m.stderr, StartCurl: m.guard.starter(),
+		Side: sessionSide,
 	}
 	if database.WriterAudience != "" {
 		if !m.cfg.MicroVM {

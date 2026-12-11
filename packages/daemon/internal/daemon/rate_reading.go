@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
@@ -57,6 +58,7 @@ const (
 	// callerRateReading is the rate reading's own calls (rateReader.pass).
 	callerRateReading = "rate_reading"
 )
+
 
 // rateReadBound bounds one App's installation list, and on its own each installation's mint and
 // reads: each of those calls answers in well under a second, so one that runs this long holds a
@@ -101,6 +103,15 @@ func countingTokens(apps config.GitHubApps, githubAPI string, log *slog.Logger) 
 	githubrest.SetTransport(counter.Transport(tlstimeout.Transport(http.DefaultTransport, tlsTimeouts)))
 	tokens := appauth.New(apps, appauth.Options{BaseURL: githubAPI, Log: log, HTTPClient: githubrest.HTTPClient(), Counter: counter})
 	return tokens, counter
+}
+
+func wireGitHubMetrics(counter *githubrate.Counter, reg *metrics.Registry) {
+	counter.SetObserver(func(a githubrate.Answered) {
+		reg.GitHubAnswered(metrics.GitHubAnswer{
+			Installation: a.Installation, App: a.App, Caller: a.Caller, Bucket: a.Bucket,
+			Status: a.Status, ContentWrite: a.ContentWrite,
+		})
+	})
 }
 
 // rateApps is the installation list and read lease the rate reader needs. The daemon's Manager
@@ -160,6 +171,7 @@ type rateReader struct {
 	// apps lists each App's installations under its JWT and mints their read leases.
 	apps    rateApps
 	counter *githubrate.Counter
+	metrics *metrics.Registry
 	// keyed is each App the daemon holds a key for, once per App id; keyless each App on
 	// token_command, which is not read.
 	keyed, keyless []rateApp
@@ -216,6 +228,10 @@ func newRateReader(apps rateApps, counter *githubrate.Counter, configured config
 		}
 	}
 	return r
+}
+
+func (r *rateReader) setMetrics(reg *metrics.Registry) {
+	r.metrics = reg
 }
 
 // run says once that each keyless App is not read, and, when the daemon holds an App's key, that
@@ -409,6 +425,14 @@ func (r *rateReader) readInstallation(ctx context.Context, app rateApp, installa
 	ctx, cancel := context.WithTimeout(ctx, r.readBound)
 	defer cancel()
 	core, graphQL, err := r.readCounters(ctx, app, installation, state)
+	if r.metrics != nil {
+		if !core.Reset.IsZero() {
+			r.metrics.GitHubRate(string(app.role), installation.ID, githubrate.Core, float64(core.Used), float64(core.Limit))
+		}
+		if !graphQL.Reset.IsZero() {
+			r.metrics.GitHubRate(string(app.role), installation.ID, githubrate.GraphQL, float64(graphQL.Used), float64(graphQL.Limit))
+		}
+	}
 	if err == nil {
 		core.Own, graphQL.Own = r.counter.Own(installation.ID)
 	}

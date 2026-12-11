@@ -30,6 +30,8 @@ type Writer struct {
 	dst  io.Writer
 	buf  bytes.Buffer
 	json *json.Encoder
+	// Observe receives the frame class and the number of bytes written, including the newline.
+	Observe func(frameType string, n int)
 }
 
 // ContextWriter is a destination whose write a context can end. A peer that stops reading holds
@@ -92,7 +94,11 @@ func (w *Writer) WriteFrameContext(ctx context.Context, f Frame) error {
 	if err := w.json.Encode(f); err != nil {
 		return fmt.Errorf("encode the %s frame: %w", f.FrameType(), err)
 	}
-	return w.writeHeld(ctx)
+	class := f.FrameType()
+	if _, ok := f.(Raw); ok {
+		class = "raw"
+	}
+	return w.writeHeld(ctx, class)
 }
 
 // WriteLine writes an already-encoded frame as one line. The newline is this writer's. It waits
@@ -103,7 +109,15 @@ func (w *Writer) WriteLine(line []byte) error {
 	w.buf.Reset()
 	w.buf.Write(line)
 	w.buf.WriteByte('\n')
-	return w.writeHeld(context.Background())
+	class := "raw"
+	if w.Observe != nil {
+		if frame, err := Decode(line); err == nil {
+			if _, raw := frame.(Raw); !raw {
+				class = frame.FrameType()
+			}
+		}
+	}
+	return w.writeHeld(context.Background(), class)
 }
 
 // take waits for the writer's slot, or for ctx to end, and then returns ctx's cause. A context
@@ -125,7 +139,7 @@ func (w *Writer) release() { <-w.slot }
 // writeHeld sends the buffered line — newline included — after refusing the two shapes that
 // would desynchronise the peer's framing rather than reach it as one frame. The caller holds the
 // writer's slot.
-func (w *Writer) writeHeld(ctx context.Context) error {
+func (w *Writer) writeHeld(ctx context.Context, class string) error {
 	line := w.buf.Bytes()
 	if i := bytes.IndexByte(line[:len(line)-1], '\n'); i >= 0 {
 		return fmt.Errorf("%w (at byte %d of %d)", ErrEmbeddedNewline, i, len(line)-1)
@@ -133,10 +147,15 @@ func (w *Writer) writeHeld(ctx context.Context) error {
 	if len(line) > MaxFrameBytes {
 		return fmt.Errorf("%w: %d bytes, limit %d", ErrLineTooLong, len(line), MaxFrameBytes)
 	}
+	var n int
+	var err error
 	if dst, ok := w.dst.(ContextWriter); ok {
-		_, err := dst.WriteContext(ctx, line)
-		return err
+		n, err = dst.WriteContext(ctx, line)
+	} else {
+		n, err = w.dst.Write(line)
 	}
-	_, err := w.dst.Write(line)
+	if w.Observe != nil && n > 0 {
+		w.Observe(class, n)
+	}
 	return err
 }

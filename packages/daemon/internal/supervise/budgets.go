@@ -411,6 +411,7 @@ func (c *Claim) lastLaunchFailureCause() string {
 // (letGo). A restart forgets the retry, and the boot's launch of the claim it finds launching with
 // no process meets the window again, which the store keeps.
 func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, cause string, charged, exempt bool) error {
+	m.metrics().Wake("held")
 	m.takePluginRelaunch()
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, cause)

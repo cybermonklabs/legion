@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // putPullRequest records pr and marks its issue moved where the write is news of the pull
@@ -472,6 +473,8 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	}
 	issue := &s.issue
 	if moved {
+		at := string(issue.Phase)
+		store.OnCommit(ctx, func() { e.cfg.Metrics.HeadMove(at) })
 		if err := e.mergeForwardLanded(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
 		}
@@ -576,6 +579,7 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 		return err
 	}
 	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, e.reviewRound(issue, reviewer, e.withPull(pulls, prior)), by)
+	if err == nil { store.OnCommit(ctx, func() { e.cfg.Metrics.ReviewReask() }) }
 	return err
 }
 
@@ -691,6 +695,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
+	store.OnCommit(ctx, func() { e.cfg.Metrics.IssueMerged() })
 	if err := e.tellBaseMerged(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}

@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -43,6 +44,7 @@ type LeakCheckReader interface {
 type launchers struct {
 	mu       sync.Mutex
 	sessions map[claim.Token]*launcherSession
+	metrics *metrics.Registry
 
 	// leakCheckSetting is the deployment's shared public leak check (Options.LeakCheckSetting);
 	// the zero Setting is a deployment that runs none, whose launchers are pushed nothing.
@@ -89,6 +91,9 @@ type launcherSession struct {
 	keptSince time.Time
 	id        string
 	podUID    string
+	// sessions is protected by owner.mu and survives a reconnect of this launcher.
+	sessions *shimwire.LauncherSessions
+	observe  func(string, int)
 	// resumesBySession is whether this launcher's hello said it can look a session up by its id
 	// and resume the file it finds (shimwire.LauncherHello.ResumesBySession). A launcher built
 	// before it could says nothing, and relaunch names it no session by its id alone.
@@ -121,6 +126,35 @@ func newLaunchers(setting leakguard.Setting, leakCheck LeakCheckReader, keptStar
 		keptStart: keptStart, guardKilled: guardKilled, controllerKilled: controllerKilled, volume: volume, log: log}
 }
 
+// SetMetrics connects launcher session readings to the daemon's registry.
+func (r *Runtime) SetMetrics(reg *metrics.Registry) {
+	r.launchers.setMetrics(reg)
+}
+
+func (d *launchers) setMetrics(reg *metrics.Registry) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.metrics = reg
+	d.updateSessionMetricsLocked()
+}
+
+func (d *launchers) updateSessionMetricsLocked() {
+	agent, launcher := 0, 0
+	for _, session := range d.sessions {
+		if session.sessions != nil {
+			agent += session.sessions.Agent
+			launcher += session.sessions.Launcher
+		}
+	}
+	d.metrics.SessionConnections("agent", agent)
+	d.metrics.SessionConnections("launcher", launcher)
+}
+
+// SetStreamObserver is set before ServeLauncher starts reading the stream.
+func (s *launcherSession) SetStreamObserver(observe func(string, int)) {
+	s.observe = observe
+}
+
 // accept registers a launcher connection of the pod of issue, whose Sandbox owns the issue's kept
 // volume since keptSince (the zero time for a pod on a volume of its own). The newest
 // authenticated connection for a role wins: a half-open predecessor is closed so its pending
@@ -132,7 +166,16 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
 	d.mu.Lock()
 	old := d.sessions[token]
+	if old != nil {
+		if old.podUID == s.podUID {
+			d.metrics.StreamReconnect("launcher")
+			if old.id == s.id {
+				s.sessions = old.sessions
+			}
+		}
+	}
 	d.sessions[token] = s
+	d.updateSessionMetricsLocked()
 	d.mu.Unlock()
 	if old != nil {
 		old.close()
@@ -157,10 +200,26 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 		}
 		frame, err := shimwire.Decode(line)
 		if err != nil {
+			if s.observe != nil {
+				s.observe("raw", len(line))
+			}
 			return
+		}
+		if s.observe != nil {
+			class := frame.FrameType()
+			if _, ok := frame.(shimwire.Raw); ok {
+				class = "raw"
+			}
+			s.observe(class, len(line))
 		}
 		switch value := frame.(type) {
 		case shimwire.LauncherState:
+			s.owner.mu.Lock()
+			if s.owner.sessions[s.token] == s {
+				s.sessions = value.Sessions
+				s.owner.updateSessionMetricsLocked()
+			}
+			s.owner.mu.Unlock()
 			s.mu.Lock()
 			s.state = value
 			select {
@@ -230,6 +289,7 @@ func (d *launchers) remove(token claim.Token, session *launcherSession) {
 	defer d.mu.Unlock()
 	if d.sessions[token] == session {
 		delete(d.sessions, token)
+		d.updateSessionMetricsLocked()
 	}
 }
 
@@ -517,6 +577,10 @@ func (d *launchers) requestSession(ctx context.Context, session *launcherSession
 	}
 }
 
+// launcherStartMetricKey carries the start-write observation for this launch. Its completion
+// confirms whether the write succeeded, including when registration races the write's return.
+type launcherStartMetricKey struct{}
+
 // writeFrame writes frame to session, cutting the write when ctx ends while the launcher has not
 // taken the whole frame: ctx's end moves the connection's write deadline to the present, which ends
 // a write still in progress with the connection's timeout and leaves alone a write the launcher has
@@ -530,7 +594,16 @@ func (d *launchers) writeFrame(ctx context.Context, session *launcherSession, fr
 		defer close(cut)
 		_ = session.conn.SetWriteDeadline(time.Now())
 	})
+	var finish func(bool)
+	if _, ok := frame.(shimwire.LauncherStart); ok {
+		if begin, ok := ctx.Value(launcherStartMetricKey{}).(func() func(bool)); ok {
+			finish = begin()
+		}
+	}
 	err := session.write.WriteFrame(frame)
+	if finish != nil {
+		finish(err == nil)
+	}
 	if !stop() {
 		<-cut
 	}

@@ -165,6 +165,9 @@ func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	m.turnOutcomeFailed = false
 	o := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: r.Refused, Message: r.Message}
 	kept := m.recordTurnOutcome(o)
+	if kept && r.Refused && r.Generation == m.claim.Generation {
+		m.metrics().TurnRefused(string(m.claim.Role))
+	}
 	m.log.Info("supervise: a turn ended", "generation", r.Generation, "sequence", r.Sequence,
 		"refused", r.Refused, "httpStatus", r.HTTPStatus, "code", r.Code, "unprompted", r.Unprompted,
 		"refusedRun", m.claim.RefusedRun())

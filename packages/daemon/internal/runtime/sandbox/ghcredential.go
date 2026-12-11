@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -90,6 +91,7 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // (Options.GitHubBundles), so a tick over an issue pod reads its two Apps' installations and not
 // each of its roles'.
 func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
+	ctx = metrics.WithKubePurpose(r.metricContext(ctx), metrics.KubeCredential, metrics.KubeTriggerClock)
 	// mints memoizes this tick's provisioning leases by lower-cased repository — nothing here
 	// knows of a configured repository rename, which the daemon's adapter maps, so Acme/legion
 	// and acme/legion are one call — and records a mint that failed as "" beside one that worked,

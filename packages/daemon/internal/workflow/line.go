@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // Walk is the line of phases one task of an issue's run walks, and where that task stands on it. A
@@ -506,6 +507,16 @@ func (e *Engine) WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 		if issue.Phase != at || at == phase.Held && (issue.Hold == nil || hold == nil || issue.Hold.From != hold.From) {
 			return writeRefusal(issue, walks)
 		}
+	}
+	if e.cfg.Metrics != nil {
+		before, err := e.store.Issue(ctx, tx, issue.Key)
+		if err != nil { return err }
+		if err := e.store.PutIssue(ctx, tx, issue); err != nil { return err }
+		if before != nil && before.Phase != issue.Phase {
+			to := string(issue.Phase)
+			store.OnCommit(ctx, func() { e.cfg.Metrics.PhaseChange(to) })
+		}
+		return nil
 	}
 	return e.store.PutIssue(ctx, tx, issue)
 }

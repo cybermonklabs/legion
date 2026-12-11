@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 )
@@ -160,7 +161,7 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		if !slices.Contains(r.sandboxRoles(view.sandbox), role) {
 			return nil, shimwire.LauncherHelloAck{}, "launcher role is not one of its pod's roles"
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), apiTimeout)
+		ctx, cancel := context.WithTimeout(metrics.WithKubePurpose(metrics.With(context.Background(), r.series), metrics.KubeHello, metrics.KubeTriggerLaunch), apiTimeout)
 		defer cancel()
 		credential, err := r.launcherCredential(ctx, view.sandbox, role)
 		if err != nil {
@@ -202,6 +203,8 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		// Sandbox, where that Sandbox owns the issue's kept volume, which each role's start in the
 		// pod records with the pod (launchers.recordKeptPod). It comes from the informer's Sandbox,
 		// so it costs no request.
+		r.podSeries.observePod(view.pod)
+		r.podSeries.hello(hello.PodUID, r.now())
 		return r.launchers.accept(token, credential.issue, keptVolumeSince(view.sandbox), hello), r.launcherHelloAck(kind, hello), ""
 	}
 }
@@ -302,7 +305,8 @@ func (r *Runtime) readLauncherCredential(s *sandbox, name string) (launcherCrede
 	if credential, held := r.launcherAuth.lookup(name, s.UID); held {
 		return credential, nil
 	}
-	secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(r.lifetime, name, metav1.GetOptions{})
+	ctx := metrics.WithKubePurpose(r.metricContext(r.lifetime), metrics.KubeHello, metrics.KubeTriggerLaunch)
+	secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, name, metav1.GetOptions{})
 	credential := launcherCredential{}
 	if err == nil {
 		credential, err = credentialOf(secret, s)

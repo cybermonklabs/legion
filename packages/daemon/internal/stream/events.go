@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -201,6 +202,8 @@ type eventQueue struct {
 	wake   chan struct{}
 	closed bool
 	out    chan Event
+	pending int
+	metrics *metrics.Registry
 }
 
 func newEventQueue() *eventQueue {
@@ -209,9 +212,18 @@ func newEventQueue() *eventQueue {
 	return q
 }
 
+func (q *eventQueue) setMetrics(reg *metrics.Registry) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.metrics = reg
+	q.metrics.StreamQueue(q.pending)
+}
+
 func (q *eventQueue) push(event Event) {
 	q.mu.Lock()
 	q.items = append(q.items, event)
+	q.pending++
+	q.metrics.StreamQueue(q.pending)
 	q.mu.Unlock()
 	q.signal()
 }
@@ -241,6 +253,10 @@ func (q *eventQueue) forward() {
 		q.mu.Unlock()
 		for _, event := range items {
 			q.out <- event
+			q.mu.Lock()
+			q.pending--
+			q.metrics.StreamQueue(q.pending)
+			q.mu.Unlock()
 		}
 		if closed {
 			return

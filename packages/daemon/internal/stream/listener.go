@@ -27,10 +27,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -105,6 +107,8 @@ type Listener struct {
 	timeout  time.Duration
 	log      *slog.Logger
 	events   *eventQueue
+	metrics  atomic.Pointer[metrics.Registry]
+	launcherConnections int
 	mu       sync.Mutex
 	conns    map[claim.Token]*Conn
 	// accepted is every connection not yet finished, the ones still in their hello included, so
@@ -187,6 +191,24 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 // Addr is the address a shim dials: the one Listen was given, with the port the kernel chose
 // when it was asked for port 0.
 func (l *Listener) Addr() string { return l.addr }
+
+// SetMetrics attaches the daemon's registry to this listener.
+func (l *Listener) SetMetrics(reg *metrics.Registry) {
+	l.mu.Lock()
+	l.metrics.Store(reg)
+	reg.StreamConnections("shim", len(l.conns))
+	reg.StreamConnections("launcher", l.launcherConnections)
+	l.mu.Unlock()
+	l.events.setMetrics(reg)
+}
+
+func (l *Listener) observeOut(class string, n int) {
+	l.metrics.Load().StreamBytes(class, "out", n)
+}
+
+func (l *Listener) observeIn(class string, n int) {
+	l.metrics.Load().StreamBytes(class, "in", n)
+}
 
 // Events is every agent fact the stream observes, in order per connection, and closes once the
 // listener has ended and every connection's Closed has been delivered. The consumer ranges over
@@ -374,7 +396,22 @@ func (l *Listener) serve(nc net.Conn) {
 		return
 	}
 	if launcher != nil {
-		launcher.ServeLauncher(nc, src, shimwire.NewWriter(nc))
+		l.mu.Lock()
+		l.launcherConnections++
+		l.metrics.Load().StreamConnections("launcher", l.launcherConnections)
+		l.mu.Unlock()
+		defer func() {
+			l.mu.Lock()
+			l.launcherConnections--
+			l.metrics.Load().StreamConnections("launcher", l.launcherConnections)
+			l.mu.Unlock()
+		}()
+		if observer, ok := launcher.(interface{ SetStreamObserver(func(string, int)) }); ok {
+			observer.SetStreamObserver(l.observeIn)
+		}
+		writer := shimwire.NewWriter(nc)
+		writer.Observe = l.observeOut
+		launcher.ServeLauncher(nc, src, writer)
 		return
 	}
 	conn.read(src)
@@ -386,6 +423,7 @@ func (l *Listener) serve(nc net.Conn) {
 	l.mu.Lock()
 	l.events.push(Closed{Claim: conn.claim})
 	delete(l.conns, conn.claim)
+	l.metrics.Load().StreamConnections("shim", len(l.conns))
 	l.mu.Unlock()
 }
 
@@ -414,12 +452,19 @@ func (l *Listener) hello(nc net.Conn, src *bufio.Reader) (*Conn, LauncherHandler
 	}
 	line = bytes.TrimSpace(line)
 	if !json.Valid(line) {
+		l.observeIn("raw", len(line))
 		return nil, nil, "not json"
 	}
 	frame, err := shimwire.Decode(line)
 	if err != nil {
+		l.observeIn("raw", len(line))
 		return nil, nil, "malformed hello"
 	}
+	class := frame.FrameType()
+	if _, ok := frame.(shimwire.Raw); ok {
+		class = "raw"
+	}
+	l.observeIn(class, len(line))
 	if launcherHello, ok := frame.(shimwire.LauncherHello); ok {
 		if err := launcherHello.Validate(); err != nil {
 			return nil, nil, "malformed launcher hello"
@@ -438,7 +483,9 @@ func (l *Listener) hello(nc net.Conn, src *bufio.Reader) (*Conn, LauncherHandler
 		if err := nc.SetReadDeadline(time.Time{}); err != nil {
 			return nil, nil, "connection closed before launcher_hello_ack"
 		}
-		if err := shimwire.NewWriter(nc).WriteFrame(ack); err != nil {
+		writer := shimwire.NewWriter(nc)
+		writer.Observe = l.observeOut
+		if err := writer.WriteFrame(ack); err != nil {
 			return nil, nil, "connection closed before launcher_hello_ack"
 		}
 		return nil, handler, ""
@@ -551,6 +598,8 @@ func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, h
 		return nil, "connection closed before hello_ack"
 	}
 	conn := newConn(nc, token, l.timeout, l.log, l.events)
+	conn.observe = l.observeIn
+	conn.writer.Observe = l.observeOut
 	l.registrations++
 	conn.seq, conn.generation, conn.modelTotals = l.registrations, generation, hello.ModelTotals
 	// The ack is written before the connection is registered, so it reaches the shim ahead of any
@@ -562,6 +611,7 @@ func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, h
 		return nil, "connection closed before hello_ack"
 	}
 	l.conns[token] = conn
+	l.metrics.Load().StreamConnections("shim", len(l.conns))
 	l.events.push(Hello{Claim: token, Generation: generation, AgentSecrets: identity})
 	close(l.registered)
 	l.registered = make(chan struct{})

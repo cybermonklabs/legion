@@ -4,6 +4,7 @@ package appauth
 import (
 	"context"
 	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -204,11 +205,9 @@ type Tokens interface {
 // what a token_command writes there, and slog.Default for what the manager logs: a grant
 // shortfall, at warn (sayShortfalls).
 //
-// Counter, when set, is told each installation token the manager is given, by an exchange or a
-// token_command's release, and the installation it is of (githubrate.Counter.Register), as GitHub
-// answers it, so the calls made with it count on that installation wherever they go through the
-// counter's transport. The daemon's boot sets it beside an HTTPClient on that transport; nil
-// registers nothing.
+// Counter, when set, is told each installation token, its installation and its App role
+// (githubrate.Counter.RegisterInstallation), so calls through the counter's transport carry that
+// identity. The daemon sets it beside an HTTPClient on that transport; nil registers nothing.
 type Options struct {
 	BaseURL    string
 	HTTPClient *http.Client
@@ -369,9 +368,9 @@ func New(apps config.GitHubApps, options Options) *Manager {
 // register tells the manager's Counter, when it has one, that token is an installation token of
 // installation (Options.Counter), the moment GitHub hands it over: so the calls the mint itself
 // goes on to make with it, such as the App's bot user read, are counted too.
-func (m *Manager) register(token, installation string) {
+func (m *Manager) register(token, installation string, role AppRole) {
 	if m.counter != nil {
-		m.counter.Register(token, installation)
+		m.counter.RegisterInstallation(token, installation, string(role))
 	}
 }
 
@@ -1216,8 +1215,31 @@ func (m *Manager) appSlug(ctx context.Context, jwt string) (string, error) {
 }
 
 func (m *Manager) appHeaders(request *http.Request, jwt string) {
-	m.counter.RegisterApp(jwt)
+	m.counter.RegisterAppIdentity(jwt, string(m.jwtRole(jwt)))
 	request.Header.Set("Authorization", "Bearer "+jwt)
 	request.Header.Set("Accept", "application/vnd.github+json")
 	request.Header.Set("User-Agent", "legion-daemon")
+}
+
+// jwtRole identifies a JWT signed by this manager by its issuer.
+func (m *Manager) jwtRole(jwt string) AppRole {
+	parts := strings.Split(jwt, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct { Issuer string `json:"iss"` }
+	if json.Unmarshal(payload, &claims) != nil || claims.Issuer == "" {
+		return ""
+	}
+	if claims.Issuer == m.apps.Implement.AppID {
+		return Implement
+	}
+	if claims.Issuer == m.apps.Review.AppID {
+		return Review
+	}
+	return ""
 }

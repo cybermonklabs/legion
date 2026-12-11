@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -128,6 +129,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return err
 	}
+	store.OnCommit(ctx, func() { e.cfg.Metrics.MergeForward() })
 	// The production check reads the daemon's asks from this line and the outbox rows, so the
 	// line names the checks the ask names too.
 	e.logOnCommit(ctx, "workflow: merge forward asked", "issue", issue.Key, "tree", issue.Tree, "phase", at,
