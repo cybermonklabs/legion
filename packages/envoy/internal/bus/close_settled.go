@@ -12,7 +12,7 @@ import (
 // goroutine, the connection's writer writing those callbacks' lines (callbackLines), and a recovery
 // that finds the client stopped and returns, so it takes a scheduling delay and a log write; the
 // bound only keeps a callback or a write that hangs from holding the start, and is connectTimeout,
-// the most one dial of a try may take.
+// the most one dial of a deployed client's try may take. WithConnectTimeout does not change it.
 const failedStartCloseBound = connectTimeout
 
 // closeWatch is the close of conn that closeSettled waits for: handled is closed once onClosed has

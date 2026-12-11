@@ -30,9 +30,10 @@ func proxiedLookup(address string) func(string) (string, bool) {
 // connect's shortened timeout only to its own dialer, so connectTrying cuts the proxy dialer's own
 // bound to what is left of the deadline: socks5Dialer.bounded). A proxy that accepts the connection
 // and never answers the SOCKS5 greeting holds the dial open until the client closes it. The row
-// sets the dialer's own bound past any test binary's deadline, so only the connect's deadline can
-// make the client let the proxy's connection go, and it waits for that release (testwait): a
-// proxied dial not cut to the deadline leaves the proxy connected and the wait gives up.
+// sets a connect timeout past any test binary's deadline (WithConnectTimeout), so only the
+// connect's shorter deadline can make the client let the proxy's connection go, and it waits for
+// that release (testwait): a proxied dial not cut to the deadline leaves the proxy connected and
+// the wait gives up.
 func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 	t.Parallel()
 	listener, err := testport.ListenLoopback()
@@ -53,16 +54,16 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 		_, _ = io.Copy(io.Discard, conn)
 		close(closed)
 	}()
-	dialer, err := socks5Proxy(proxiedLookup(listener.Addr().String()))
+	opts := parseConnectOptions([]DialOption{WithConnectTimeout(24 * time.Hour)})
+	dialer, err := socks5Proxy(proxiedLookup(listener.Addr().String()), opts.connectTimeout)
 	if err != nil {
 		t.Fatalf("read the proxy setting: %v", err)
 	}
 
-	dialer.timeout = 24 * time.Hour
 	// The connect's deadline is the input under test, not a wait for the proxy.
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	conn, err := connectWithContext(ctx, newCallbackLines(slog.Default(), "deadline-test"), "deadline-test", []string{"nats://nats.example.test:4222"}, nil, dialer, clock.Real(), connectCallbacks{}, nil)
+	conn, err := connectWithContext(ctx, newCallbackLines(slog.Default(), "deadline-test"), "deadline-test", []string{"nats://nats.example.test:4222"}, opts.connectionSettings(nil), dialer, clock.Real(), connectCallbacks{}, nil)
 	if err == nil {
 		conn.Close()
 		t.Fatal("a connect through a proxy that never answers succeeded")
@@ -77,7 +78,7 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 func TestConnectsSharingADialerRecordItsLastError(t *testing.T) {
 	t.Parallel()
 	refused := testport.Refused(t)
-	dialer, err := socks5Proxy(proxiedLookup(refused))
+	dialer, err := socks5Proxy(proxiedLookup(refused), connectTimeout)
 	if err != nil {
 		t.Fatalf("read the proxy setting: %v", err)
 	}

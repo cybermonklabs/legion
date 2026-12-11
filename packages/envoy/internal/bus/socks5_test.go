@@ -37,9 +37,10 @@ const unresolvable = "nats.example.test:4222"
 //
 // A row counts open tunnels and not requests, since a bound of the real clock can add a request on
 // correct code: the SOCKS5 dialer bounds each dial through the proxy by the bus's connect timeout
-// (connectTimeout, 5 s; socks5Proxy), nats.go bounds each handshake by the same timeout (options),
-// no option lifts either from a first connect or from a client's replacement, and a try that either
-// one ends is tried again (connectTrying, nats.go's reconnect), each try with a request of its own.
+// (connectTimeout, 5 s; socks5Proxy), and nats.go bounds each handshake by the same timeout
+// (options). These rows leave WithConnectTimeout unset, so their first and replacement connects
+// retain both real-clock bounds. A try that either one ends is tried again (connectTrying,
+// nats.go's reconnect), each try with a request of its own.
 // A try that a bound ended leaves its request but no open tunnel: the SOCKS5 dialer closes the
 // socket of a dial it gives up, nats.go closes the socket of a connect whose handshake failed, and
 // the proxy closes the tunnel once it has read that close, which this waits for. A reconnect in

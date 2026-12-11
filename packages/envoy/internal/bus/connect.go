@@ -541,9 +541,10 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 	return opts
 }
 
-// connectTimeout bounds each dial of a NATS server and its handshake: the bus's direct dialer's for
-// a direct dial, the bus's SOCKS5 dialer's for one through a proxy (socks5Proxy), and nats.go's own
-// for the handshake (options). A connect with a deadline cuts each to what remains of it.
+// connectTimeout is the default bound of each dial of a NATS server and its handshake: the bus's
+// direct dialer's for a direct dial, the bus's SOCKS5 dialer's for one through a proxy
+// (socks5Proxy), and nats.go's own for the handshake (options). WithConnectTimeout replaces it on
+// a test's client. A connect with a deadline cuts each to what remains of it.
 const connectTimeout = 5 * time.Second
 
 // connectTries is how many times a connect dials before it ends with the last dial's error, and

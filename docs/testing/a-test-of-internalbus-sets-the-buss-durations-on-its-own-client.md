@@ -37,11 +37,13 @@ A test that needs nats.go to redial soon gives `WithReconnectWait` the package's
 Some rows give their own client 5 ms or 10 ms instead (`keeper_test.go`, `stream_cap_reconnect_test.go`, `stream_flap_request_test.go`, `stream_generation_test.go`).
 Each of those values is set on that one client, and no verdict of those rows reads how long a reconnect took.
 
-The connect timeout (`Options.Timeout`) is `connectTimeout` (5 s) on a bus connection, or nats.go's `DefaultTimeout` (2 s) on a raw connection.
+The connect timeout (`Options.Timeout`) defaults to `connectTimeout` (5 s) on a bus connection, or nats.go's `DefaultTimeout` (2 s) on a raw connection.
 It runs on the real clock and can end a dial or handshake on correct code.
 A row whose verdict it could change counts only facts the timeout cannot change, not an exact number of dials or requests.
 Those facts include connections the server admitted, open tunnels, and the first dial closed with the last relayed.
-A row that reads exactly one reconnect, or holds a handshake, gives its connection the test's own give-up with `testnats.OwnConnectTimeout`, or `nats.Timeout(UntilGiveUp(t))` when creating a raw connection.
+A row that reads exactly one reconnect, or holds a handshake, gives its connection the test's own give-up with `testnats.OwnConnectTimeout` for an existing connection, `WithConnectTimeout` for a bus client's first and fresh recovery or replacement connections, or `nats.Timeout(UntilGiveUp(t))` when creating a raw connection.
+`WithConnectTimeout` also sets the direct and SOCKS5 dial bounds and applies to `Dial`; a shorter caller deadline still wins.
+The stopped-dial row, `TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError`, sets `WithConnectTimeout` to its give-up and always awaits the abandoned connection's close callbacks before reading its error log.
 
 No option sets the flush of a subscription's drain: nats.go's `checkDrained` flushes with its own fixed 10 s (`nc.Flush()`, nats.go v1.55.0 `nats.go:5516` and `:6162-6164`).
 The rows whose verdict needs that flush to end, `TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery` and `TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound`, wait it out through `testwait`, and no verdict reads how long it took.

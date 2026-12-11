@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -19,14 +20,16 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
 // The rows of this file hold the per-client options a test sets on a client of this package
-// (WithClock, WithDialClock, WithStreamSubjectsRefreshClock, WithReconnectWait, WithRequestWait,
-// withConnectedVersion) to what each option says: a client built without the option, or with its
-// zero value, reads the bus's own clock, duration or read, and one built with it reads what it set.
+// (WithClock, WithDialClock, WithStreamSubjectsRefreshClock, WithConnectTimeout, WithReconnectWait,
+// WithRequestWait, withConnectedVersion) to what each option says: a client built without the
+// option, or with its zero value, reads the bus's own clock, duration or read, and one built with
+// it reads what it set.
 // Then, for each timer WithClock moves, a client given a clocktest.Fake arms that timer on the
 // fake, and the wait the timer ends is still pending, read off the fake (requireArmed) and off what
 // the wait would do next, while the fake stands just before the timer's deadline; it ends once the
@@ -167,6 +170,83 @@ func TestWithDialClockSetsTheClockOfAConnectsTries(t *testing.T) {
 	}
 	if got := (*Client)(nil).ownDialClock(); got != clock.Real() {
 		t.Fatalf("a nil client's dial clock = %T, want the real clock", got)
+	}
+}
+
+// WithConnectTimeout sets the dial and handshake bound on every connection of one client: the
+// first, the fresh connection its recovery dials to replace a closed one, and Dial's connection,
+// directly and through SOCKS5. The rows read nats.go's actual Options.Timeout, which also bounds
+// the direct net.Dialer, and the client's SOCKS5 dialer's stored TCP/handshake bound. A longer
+// option must lengthen both bounds, not leave SOCKS5 on the deployed five seconds.
+func TestWithConnectTimeoutSetsEachConnectionsTimeout(t *testing.T) {
+	t.Parallel()
+	for _, proxied := range []bool{false, true} {
+		name := "direct"
+		if proxied {
+			name = "SOCKS5"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, row := range []struct {
+				name    string
+				options []DialOption
+				want    time.Duration
+			}{
+				{name: "without the option", want: connectTimeout},
+				{name: "with 0", options: []DialOption{WithConnectTimeout(0)}, want: connectTimeout},
+				{name: "with 1m", options: []DialOption{WithConnectTimeout(time.Minute)}, want: time.Minute},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					t.Parallel()
+					uri := testnats.URL(t)
+					environment := lookupOf(nil)
+					if proxied {
+						server, err := url.Parse(uri)
+						if err != nil {
+							t.Fatalf("parse the server URL: %v", err)
+						}
+						proxy := testsocks5.Start(t, server.Host)
+						environment = lookupOf(map[string]string{SOCKS5ProxyEnvVar: proxy.Addr, AllowRemoteEnvVar: "1"})
+					}
+					options := answered(t, WithName(t.Name()), WithEnvironment(environment))
+					for _, option := range row.options {
+						options = append(options, option)
+					}
+					client, err := Connect([]string{uri}, options...)
+					if err != nil {
+						t.Fatalf("connect: %v", err)
+					}
+					t.Cleanup(func() { closeClient(t, client) })
+					requireTimeout := func(what string, conn *nats.Conn) {
+						t.Helper()
+						if got := conn.Opts.Timeout; got != row.want {
+							t.Fatalf("%s connect timeout = %s, want %s", what, got, row.want)
+						}
+					}
+					first := client.Connection()
+					requireTimeout("the client's first connection", first)
+					if proxied {
+						if client.dialer == nil || client.dialer.timeout != row.want {
+							t.Fatalf("the client's SOCKS5 dialer = %+v, want timeout %s", client.dialer, row.want)
+						}
+					} else if client.dialer != nil {
+						t.Fatal("the direct client has a SOCKS5 dialer")
+					}
+					first.Close()
+					replacement := testwait.Until(t, "the client to dial a fresh connection in place of the one the row closed", func() (*nats.Conn, bool) {
+						conn := client.Connection()
+						return conn, conn != first && conn != nil && conn.IsConnected()
+					})
+					requireTimeout("the client's replacement connection", replacement)
+					dialled, err := Dial(t.Name(), []string{uri}, environment, row.options...)
+					if err != nil {
+						t.Fatalf("dial: %v", err)
+					}
+					t.Cleanup(dialled.Close)
+					requireTimeout("Dial's connection", dialled)
+				})
+			}
+		})
 	}
 }
 

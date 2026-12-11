@@ -14,10 +14,9 @@ import (
 // stop is a shutdown. client.Conn.Close() stands in for nats.go closing the connection itself (the
 // same authorization error twice, or an unclassified server -ERR), which is what starts that
 // recovery in production. The relay holds the recovery's dial until Drain has returned. Its
-// handshake either completes once the relay opens, or has already ended at nats.go's connect
-// timeout (connectTimeout, 5 s, on the real clock). The dial clock (WithDialClock) stands still
-// after bus.CallOnDialClock builds the client, so a try that times out before Drain cannot redial:
-// the held link is the only recovery dial whose end the row must await.
+// connect timeout is the test's give-up (WithConnectTimeout), so the handshake completes once the
+// relay opens, and the row always awaits its close callbacks. The dial clock (WithDialClock)
+// stands still after bus.CallOnDialClock builds the client.
 func TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
@@ -26,7 +25,7 @@ func TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError(t *testing.T) {
 	const name = "recovery-stopped-mid-dial"
 	dialClock := clocktest.New(time.Now())
 	client, err := bus.CallOnDialClock(t, dialClock, "the constructor", func() (*bus.Client, error) {
-		return bus.ConnectOwningStream([]string{relay.url()}, bus.Answered(t, bus.WithName(name), bus.WithLogger(clientLogs.logger), bus.WithDialClock(dialClock))...)
+		return bus.ConnectOwningStream([]string{relay.url()}, bus.Answered(t, bus.WithName(name), bus.WithLogger(clientLogs.logger), bus.WithDialClock(dialClock), bus.WithConnectTimeout(bus.UntilGiveUp(t)))...)
 	})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -41,30 +40,26 @@ func TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError(t *testing.T) {
 	_ = client.Drain(bus.UntilGiveUp(t))
 	relay.open()
 
-	// The relay reports whether it delivered the server's PONG before reading the abandoned
-	// dial's end. If it did, also await nats.go's DisconnectedErrCB then ClosedCB: the second
-	// "connection closed" log, after the original connection's, orders both callbacks' lines
-	// before the error read. Without PONG, a first handshake can fail at nats.go's connect timeout,
-	// which closes it with callbacks disabled, so only the link's end is needed. The fixture
-	// cannot tell when the deadline passes after the relay writes PONG but before nats.go reads
-	// it: that failed handshake runs no callbacks, and this row would give up waiting for them.
+	// The abandoned dial completes its handshake, and connectTrying closes the connection it
+	// made. Await nats.go's DisconnectedErrCB then ClosedCB: the second "connection closed" log,
+	// after the original connection's, orders both callbacks' lines before the error read.
 	// A recovery that installed the connection instead leaves the client connected and the link
 	// open. The stopped recovery writes its "recovery cancelled" line last, and recoveries run
 	// one at a time (recover).
-	linkEnded, pongDelivered := false, false
-	waitFor(t, "the abandoned dial's link and any close callbacks to end or its connection to be installed, and the stopped recovery to end", func() bool {
+	linkEnded := false
+	waitFor(t, "the abandoned dial's link and close callbacks to end or its connection to be installed, and the stopped recovery to end", func() bool {
 		if client.Connected() {
 			return true
 		}
 		if !linkEnded {
 			select {
-			case pongDelivered = <-relay.heldEnded:
+			case <-relay.heldEnded:
 				linkEnded = true
 			default:
 			}
 		}
 		return linkEnded && logs.count(name, "envoy nats recovery cancelled") > 0 &&
-			(!pongDelivered || logs.count(name, "envoy nats connection closed") >= 2)
+			logs.count(name, "envoy nats connection closed") >= 2
 	})
 
 	if client.Connected() {

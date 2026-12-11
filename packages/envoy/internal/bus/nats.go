@@ -30,9 +30,10 @@ type ConnectOption interface{ apply(*connectOpts) }
 
 // DialOption is a ConnectOption Dial honours too: WithConnectInBackground, WithSilentCutDetection,
 // WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait and WithRedialWait. Dial's
-// name and environment are its parameters, so WithName and WithEnvironment are not DialOptions,
-// and neither are the options of a client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
+// WithReconnectErrClock, WithClock, WithDialClock, WithConnectTimeout, WithReconnectWait and
+// WithRedialWait. Dial's name and environment are its parameters, so WithName and WithEnvironment
+// are not DialOptions, and neither are the options of a client's JetStream (WithReplicas,
+// WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
 func (o DialOption) apply(opts *connectOpts) { o(opts) }
@@ -95,6 +96,8 @@ type connectOpts struct {
 	startCheck         func(*Client) error
 	closedHook         func()
 	closeSettleBound   time.Duration
+	// connectTimeout is WithConnectTimeout's dial and handshake bound, zero or less for the default.
+	connectTimeout time.Duration
 	// clock is WithClock's clock and dialClock WithDialClock's, each clock.Real once
 	// parseConnectOptions has run; reconnectWait and requestWait are WithReconnectWait's and
 	// WithRequestWait's waits, zero for the bus's own; and connectedVersion is
@@ -112,7 +115,8 @@ type connectOpts struct {
 // (connectTrying): the NATS credential names (credential, nil for none), the pings of
 // WithSilentCutDetection, the redial waits of WithPromptReconnect (handed to WithRedialWait's
 // take when one is set), the write deadline of WithWriteDeadline, the inbox prefix of
-// WithInboxPrefix and the reconnect wait of WithReconnectWait, each when the client asked for it.
+// WithInboxPrefix, the connect timeout of WithConnectTimeout and the reconnect wait of
+// WithReconnectWait, each when the client asked for it.
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	settings := []nats.Option{credential}
 	if o.silentCutDetection {
@@ -126,6 +130,9 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	}
 	if o.inboxPrefix != "" {
 		settings = append(settings, nats.CustomInboxPrefix(o.inboxPrefix))
+	}
+	if o.connectTimeout > 0 {
+		settings = append(settings, nats.Timeout(o.connectTimeout))
 	}
 	if o.reconnectWait != 0 {
 		settings = append(settings, nats.ReconnectWait(o.reconnectWait))
@@ -539,6 +546,17 @@ func WithClock(c clock.Clock) DialOption {
 // is: no deployment sets it, and no caller outside a test may.
 func WithDialClock(c clock.Clock) DialOption {
 	return func(o *connectOpts) { o.dialClock = c }
+}
+
+// WithConnectTimeout bounds each connection's dial and handshake by d, in place of the bus's
+// five seconds (connectTimeout): nats.go's Options.Timeout, the direct dial's net.Dialer timeout
+// and the SOCKS5 TCP/handshake timeout. It applies to the first connection, each fresh recovery or
+// replacement connection and Dial. A shorter caller deadline still wins. Zero or less keeps the
+// default. A test that holds a fresh dial gives it the time left to its give-up; OwnConnectTimeout
+// in internal/testnats instead changes an existing connection. No deployment sets this option,
+// and no caller outside a test may.
+func WithConnectTimeout(d time.Duration) DialOption {
+	return func(o *connectOpts) { o.connectTimeout = d }
 }
 
 // WithReconnectWait has every connection the client makes, the first and each one it dials to
@@ -1041,7 +1059,8 @@ type Client struct {
 // It takes the DialOptions: WithConnectInBackground, which returns the connection before it has
 // connected (a core subscription made on it before then is sent once it connects),
 // WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, and, for a test, WithClock, WithDialClock, WithReconnectWait and WithRedialWait.
+// WithReconnectErrClock, and, for a test, WithClock, WithDialClock, WithConnectTimeout,
+// WithReconnectWait and WithRedialWait.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
@@ -1059,7 +1078,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	if err != nil {
 		return nil, err
 	}
-	dialer, err := socks5Proxy(environment)
+	dialer, err := socks5Proxy(environment, opts.connectTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -1147,7 +1166,7 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err != nil {
 		return nil, err
 	}
-	dialer, err := socks5Proxy(opts.environment)
+	dialer, err := socks5Proxy(opts.environment, opts.connectTimeout)
 	if err != nil {
 		return nil, err
 	}

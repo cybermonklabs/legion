@@ -19,10 +19,8 @@ import (
 // every later one; those still held when the proxy closes are closed. It reports on heldEnded once
 // the relay of a connection it held has ended, whoever closed it: the client, which is how a dial
 // whose handshake failed, or whose connection the client closed once it connected, ends, or the
-// server, or the proxy itself. The report is true if the relay delivered the server's PONG to the
-// client before the link ended, and false if it did not or the proxy closed it before relaying.
-// With refuse set it closes each new connection instead of dialling the server, after the hold
-// when there is one, which is how a dial to a NATS that is gone looks.
+// server, or the proxy itself. With refuse set it closes each new connection instead of dialling
+// the server, after the hold when there is one, which is how a dial to a NATS that is gone looks.
 // Once armed, it forwards nothing more the client sends on the connections it relays at that
 // moment, as a failing link loses a request in flight; drop closes every connection it relays, so
 // nats.go reconnects in place, through a relay that forwards again.
@@ -33,9 +31,9 @@ type relayProxy struct {
 	holding  atomic.Bool
 	refuse   atomic.Bool
 	// held receives once for each connection the relay holds, and heldEnded once for each of those
-	// whose relay has ended, with whether the server's PONG was delivered (heldLinkEnded).
+	// whose relay has ended (heldLinkEnded).
 	held      chan struct{}
-	heldEnded chan bool
+	heldEnded chan struct{}
 	opened    chan struct{}
 	open      func()
 	// done is closed when the proxy closes, which ends every hold.
@@ -82,7 +80,7 @@ func startRelayProxyFrom(t *testing.T, host, uri string) *relayProxy {
 		target:    server.Host,
 		relayed:   relayed.String(),
 		held:      make(chan struct{}, 16),
-		heldEnded: make(chan bool, 16),
+		heldEnded: make(chan struct{}, 16),
 		opened:    opened,
 		open:      sync.OnceFunc(func() { close(opened) }),
 		done:      make(chan struct{}),
@@ -113,10 +111,8 @@ func (p *relayProxy) relay(client net.Conn) {
 	p.mu.Lock()
 	p.links = append(p.links, link)
 	p.mu.Unlock()
-	var pongDelivered bool
-	held := p.holding.Load()
-	if held {
-		defer func() { p.heldLinkEnded(pongDelivered) }()
+	if p.holding.Load() {
+		defer p.heldLinkEnded()
 		select {
 		case p.held <- struct{}{}:
 		case <-p.done:
@@ -142,70 +138,22 @@ func (p *relayProxy) relay(client net.Conn) {
 	p.mu.Lock()
 	link.server = server
 	p.mu.Unlock()
-	var destination io.Writer = client
-	var pong *relayPONGWriter
-	var copied chan struct{}
-	if held {
-		pong = &relayPONGWriter{Writer: client}
-		destination = pong
-		copied = make(chan struct{})
-	}
 	go func() {
-		_, _ = io.Copy(destination, server)
+		_, _ = io.Copy(client, server)
 		_ = client.Close()
-		if copied != nil {
-			close(copied)
-		}
 	}()
 	p.forward(link)
-	if held {
-		// Stop any server write still pending when the client's end was read, then join its
-		// copier: a successful PONG write must be recorded before heldEnded reports it.
-		_ = client.Close()
-		<-copied
-		pongDelivered = pong.delivered
-	}
 }
 
-// heldLinkEnded reports that a held connection's relay ended, with whether it delivered the
-// server's PONG to the client. It gives up once the proxy has closed, so a row that reads no
-// heldEnded leaves no relay waiting past its end.
-func (p *relayProxy) heldLinkEnded(pongDelivered bool) {
+// heldLinkEnded reports on heldEnded that the relay of a connection the proxy held has ended: the
+// proxy closed the connection (its close, refuse, or a dial of the server that failed), or forward
+// returned once the client or the server closed the link, or drop closed it. It gives up once the
+// proxy has closed, so a row that reads no heldEnded leaves no relay waiting past its end.
+func (p *relayProxy) heldLinkEnded() {
 	select {
-	case p.heldEnded <- pongDelivered:
+	case p.heldEnded <- struct{}{}:
 	case <-p.done:
 	}
-}
-
-// relayPONGWriter observes only successfully written bytes on a held link. The server starts with
-// INFO, so its PONG is a line after CRLF. matched carries a partial token across writes without
-// buffering lines or allocating for each message; ordinary links keep their unobserved io.Copy.
-type relayPONGWriter struct {
-	io.Writer
-	matched   int
-	delivered bool
-}
-
-func (w *relayPONGWriter) Write(p []byte) (int, error) {
-	n, err := w.Writer.Write(p)
-	if !w.delivered {
-		const pong = "\r\nPONG\r\n"
-		for _, b := range p[:n] {
-			if b == pong[w.matched] {
-				w.matched++
-				if w.matched == len(pong) {
-					w.delivered = true
-					break
-				}
-			} else {
-				w.matched = 0
-				if b == pong[0] {
-					w.matched = 1
-				}
-			}
-		}
-	}
-	return n, err
 }
 
 // forward copies what the client sends to the server until either side ends, holding it back
