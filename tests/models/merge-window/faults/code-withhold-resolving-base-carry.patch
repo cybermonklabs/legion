@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/evaluator.go
++++ b/packages/envoy/internal/dispatch/mergewindow/evaluator.go
+@@ -900,7 +900,7 @@
+ 			switch {
+ 			case !ok:
+ 				proof = carryUnread(p.Number)
+-			case !suffix.BaseMergesOnly && !suffix.ForwardMergeOnly:
++			case !suffix.ForwardMergeOnly:
+ 				proof = Readiness{}
+ 			}
+ 		}

@@ -1,8 +1,8 @@
 /// The runs of the merge-window model that TestWindowCarryAgreesWithTheModel (model_carry_test.go) drives the merge
 /// window through: the sampled run of every step the replay drives, and scripted runs, each reaching a step of the
 /// approval carry that a sampled run need not reach (carryScenarios), after the model's own tests of the rule
-/// (merge_window_test.qnt: conflictFreeMergeCarriesApprovalTest, resolvingMergeNeedsNewApprovalTest,
-/// conflictFreeMergeKeepsResolutionBarrierTest, resolvingMergeHoldersReadyTest). Every step is one of the model's
+/// (merge_window_test.qnt: conflictFreeMergeCarriesApprovalTest, resolvingMergeCarriesApprovalTest,
+/// conflictFreeMergeKeepsResolvedCarryTest, ownCommitClearsCarryTest, resolvingMergeHoldersReadyTest). Every step is one of the model's
 /// actions (carry_actions.qnt).
 
 /// Every step the replay drives, from carryStart. Its SCRIPT is never run.
@@ -28,10 +28,9 @@ module cleanMergeCarriesApproval {
   action step = A::scripted
 }
 
-/// #2, approved at its head 2, takes a forward merge of the base that resolved a conflict, at head 6: with its required
-/// check passed there, its approval does not carry and it is not ready, holding nothing; a new approval at head 6
-/// makes it ready.
-module resolvingMergeNeedsNewApproval {
+/// #2's approval at head 2 carries across the conflict-resolving base merge at head 6 without a resolution read.
+/// With required checks passed there, it is ready on its earlier approval; a new approval at head 6 also counts.
+module resolvingMergeCarriesApproval {
   import carryActions(SCRIPT = [
     { kind: "push", n: 2, failed: false, delivered: true, forward: true, resolved: true, head: 6 },
     { kind: "reconcile", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
@@ -44,11 +43,23 @@ module resolvingMergeNeedsNewApproval {
   action step = A::scripted
 }
 
-/// #2 starts at head 6, a forward merge of the base into its approved head 2 that resolved a conflict: a pass holds no
-/// pull request by it. A forward merge of the base that resolved no conflict, at head 7, keeps the barrier: with its
-/// required check passed at head 7, the approval at head 2 still does not carry; a new approval at head 7 makes #2
-/// ready.
-module cleanMergeKeepsResolutionBarrier {
+/// The resolving base merge has the same current-head check requirements as a clean base merge.
+module resolvingMergeChecksMustBeCurrent {
+  import carryActions(SCRIPT = [
+    { kind: "push", n: 2, failed: false, delivered: true, forward: true, resolved: true, head: 6 },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
+    { kind: "reconcile", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
+    { kind: "checks", n: 2, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 }
+  ]) as A from "./carry_actions"
+  action init = A::initAt(A::carryStart)
+  action step = A::scripted
+}
+
+/// #2 starts at head 6, a resolving base merge of its approved head 2: it is ready and may hold conflicting work.
+/// A clean base merge at head 7 preserves that carry once required checks pass there.
+module cleanMergeKeepsResolvedCarry {
   import carryActions(SCRIPT = [
     { kind: "evaluate", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
     { kind: "push", n: 2, failed: false, delivered: true, forward: true, resolved: false, head: 7 },
@@ -80,17 +91,43 @@ module dismissalClearsCarry {
   action step = A::scripted
 }
 
-/// #2 has an approval at head 2 before it takes the real conflict-resolving forward merge at head 6. The linked
-/// account that authored and committed that merge then approves head 6. That review is not an independent read:
-/// the model keeps only the approval at head 2, barred by the resolving merge, and #2 stays not ready. A later
-/// approval at head 6 by another account counts as the model's new approval and makes #2 ready.
-module resolvingMergeNeedsIndependentReview {
+/// #2 keeps its carried approval after a resolving base merge even when the merge's own maker reviews the new head.
+/// No review of the resolution is required for the earlier approval to carry.
+module resolvingMergeMakerReviewDoesNotBlockCarry {
   import carryActions(SCRIPT = [
     { kind: "evaluate", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
     { kind: "push", n: 2, failed: false, delivered: true, forward: true, resolved: true, head: 6 },
     { kind: "reconcile", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
     { kind: "checks", n: 2, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
     { kind: "makerReview", n: 2, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 }
+  ]) as A from "./carry_actions"
+  action init = A::initAt(A::carryStart)
+  action step = A::scripted
+}
+
+/// An own commit carries no earlier approval, even with required checks passed at its new head.
+/// A fresh approval at that head makes #2 ready.
+module ownCommitDoesNotCarry {
+  import carryActions(SCRIPT = [
+    { kind: "push", n: 2, failed: false, delivered: true, forward: false, resolved: false, head: 6 },
+    { kind: "reconcile", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
+    { kind: "checks", n: 2, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
+    { kind: "approve", n: 2, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 }
+  ]) as A from "./carry_actions"
+  action init = A::initAt(A::carryStart)
+  action step = A::scripted
+}
+
+/// An own edit in a two-parent merge is an own commit too: its parents merge cleanly to a different tree.
+/// The real Git construction differs from ownCommitDoesNotCarry, but the model takes the same non-carrying push.
+module ownEditInCleanMergeDoesNotCarry {
+  import carryActions(SCRIPT = [
+    { kind: "ownMerge", n: 2, failed: false, delivered: true, forward: false, resolved: false, head: 6 },
+    { kind: "reconcile", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
+    { kind: "checks", n: 2, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
     { kind: "evaluate", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
     { kind: "approve", n: 2, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
     { kind: "evaluate", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 }

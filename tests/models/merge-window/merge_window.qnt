@@ -51,9 +51,9 @@ module merge_window {
   }
   // checksHead 0 is the code's ChecksHead "": no checks fact. unread holds "reviews" and "checks" (plan-window:96).
   // checkResults holds each check's result at checksHead, one of CHECK_RESULTS; a check it does not name has not run
-  // there (checkResult). baseConflict is the head's conflict with the base branch. carriedFrom keeps forward-merge
-  // ancestors; resolvedFrom marks those separated from this head by a conflict-resolving merge. Keeping both lets
-  // the evaluator-call fault restore the old carry rule without changing an event or a property.
+  // there (checkResult). baseConflict is the head's conflict with the base branch. carriedFrom keeps ancestors
+  // separated from this head only by base merges, including conflict resolutions. resolvedFrom records which of
+  // those ancestors cross a resolution for trace readability and real-Git construction, not approval eligibility.
   type PullRequest = {
     number: int, head: int, factsHead: int, headRef: str, baseRef: str,
     draft: bool, queued: bool, status: str, baseConflict: bool, approvals: Set[int], carriedFrom: Set[int], resolvedFrom: Set[int],
@@ -154,10 +154,10 @@ module merge_window {
   // A required check failed, at whatever head the checks were read: GitHub's rule for its merge queue.
   pure def checkFailed(p: PullRequest): bool = REQUIRED.exists(c => checkResult(p, c) == "failed")
 
-  // Root R2 at version 41: queued requests stay ready; an unqueued head conflicting with the base is not ready,
-  // with nothing unread. An approval at the head or carried through conflict-free forward merges
-  // needs every required check passed at that head (checksPassed): one still running or not run leaves it not ready,
-  // with nothing unread. A resolving merge requires a new approval.
+  // Root R2: queued requests stay ready; an unqueued head conflicting with the base is not ready, with nothing unread.
+  // An approval at the head or carried through base merges, including a merge that resolved a conflict, needs every
+  // required check passed at that head (checksPassed): one still running or not run leaves it not ready, with nothing
+  // unread. A commit of the pull request's own clears the carry ancestry.
   // The other rows follow TestReadyPullRequest (plan-window:311-325): no standing approval needs
   // no checks fact, and a checks fact that was not read is unread. Checks read at a head other than the pull request's
   // head are no checks fact at its head: an older head says nothing of the current one.
@@ -168,7 +168,7 @@ module merge_window {
     else if (p.baseConflict) { ready: false, unread: "" }
     else if (p.factsHead != p.head) { ready: false, unread: "state" }
     else if (p.unread.contains("reviews")) { ready: false, unread: "reviews" }
-    else if (not(p.approvals.exists(h => h == p.head or (p.carriedFrom.contains(h) and not(p.resolvedFrom.contains(h)))))) { ready: false, unread: "" }
+    else if (not(p.approvals.exists(h => h == p.head or p.carriedFrom.contains(h)))) { ready: false, unread: "" }
     else if (p.checksHead != p.head or p.unread.contains("checks")) { ready: false, unread: "checks" }
     else { ready: checksPassed(p), unread: "" }
   pure def ready(p: PullRequest): bool = readiness(p).ready
@@ -286,14 +286,14 @@ module merge_window {
     ownPushOnly: bool, approvalOnly: bool, unreadAsNone: bool, ignoreConflicts: bool, dequeue: bool, noQueueHold: bool,
     perMember: bool, perLayerRank: bool, noStacks: bool, topLayerOnly: bool, noInheritance: bool, sameStackAlias: bool,
     noCap: bool, capLowestFirst: bool, earlyGiveWay: bool,
-    baseConflictReady: bool, carryAcrossResolution: bool,
+    baseConflictReady: bool,
     reconcileDequeue: bool, lowerRankHolds: bool, neverReleaseHolder: bool, loseEntry: bool, approveAndEnter: bool,
   }
   pure val SOUND: Faults = {
     ownPushOnly: false, approvalOnly: false, unreadAsNone: false, ignoreConflicts: false, dequeue: false, noQueueHold: false,
     perMember: false, perLayerRank: false, noStacks: false, topLayerOnly: false, noInheritance: false, sameStackAlias: false,
     noCap: false, capLowestFirst: false, earlyGiveWay: false,
-    baseConflictReady: false, carryAcrossResolution: false,
+    baseConflictReady: false,
     reconcileDequeue: false, lowerRankHolds: false, neverReleaseHolder: false, loseEntry: false, approveAndEnter: false,
   }
   // The window's spec, stacks (R7, version 19), and the native-stack inheritance
@@ -812,8 +812,8 @@ module merge_window {
   }
   // On GitHub the new head's required checks run. The `synchronize` envelope writes the head and takes the request out
   // of the queue (plan-window:285); Dispatch keeps the older head's checks until a checks event or the reconcile.
-  // resolved records whether this forward merge of the base resolved a conflict. A clean merge
-  // preserves earlier resolution barriers; a rewrite carries no approval ancestry.
+  // forward means this head adds only a merge of the base, not an own commit or an own edit in a clean merge.
+  // resolved records a conflict resolution for trace/Git construction only; it never stops an approval carrying.
   action push(n: int, forward: bool, resolved: bool, h: int, delivered: bool): bool = all {
     budget("push"), lossAllowed(delivered), state.facts.prs.get(n).status == "open", h != state.facts.prs.get(n).head,
     forward or not(resolved),
@@ -824,16 +824,16 @@ module merge_window {
         .union(edges.filter(pair => pair._1 == h or pair._2 == h))
     val old = s.facts.prs.get(n)
     val carried = if (forward) old.carriedFrom.union(Set(old.head)) else Set()
-    val stopped = if (forward) (if (resolved) old.resolvedFrom.union(carried) else old.resolvedFrom) else Set()
+    val resolutions = if (forward) (if (resolved) old.resolvedFrom.union(carried) else old.resolvedFrom) else Set()
     val f = { ...s.facts, conflicts: conflicts, prs: s.facts.prs.setBy(n, p => {
-      ...p, head: h, factsHead: h, checksHead: h, checkResults: results("running"), carriedFrom: carried, resolvedFrom: stopped,
+      ...p, head: h, factsHead: h, checksHead: h, checkResults: results("running"), carriedFrom: carried, resolvedFrom: resolutions,
       baseConflict: baseConflictAt(s.facts, h),
     }) }
     // The worker answers for commits: at the base Dispatch holds, its answers follow GitHub's when that base is GitHub's.
     val answers = if (state.recorded.base == state.facts.base) conflicts else state.recorded.conflicts
     val answered = { ...state.recorded, conflicts: answers }
     val r = { ...answered, prs: answered.prs.setBy(n, p => {
-      ...p, head: h, factsHead: h, queued: false, carriedFrom: carried, resolvedFrom: stopped,
+      ...p, head: h, factsHead: h, queued: false, carriedFrom: carried, resolvedFrom: resolutions,
       baseConflict: baseConflictAt(answered, h),
     }) }
     state' = { ...record({ ...touched(s, "push"), recorded: answered }, f, r, delivered),
@@ -970,7 +970,6 @@ module merge_window {
           checksHead: if (faults.approvalOnly and p.checksHead != 0) p.head else p.checksHead,
           rank: if (faults.unreadAsNone and p.rank.unread == "issue") noIssue else p.rank,
           baseConflict: p.baseConflict and not(faults.baseConflictReady),
-          resolvedFrom: if (faults.carryAcrossResolution) Set() else p.resolvedFrom,
           // topLayerOnly reads every base as the trunk, so every landing run is the subject alone;
           // noStacks reads no stack at all, so the layers of one stack count against each other.
           baseRef: if (faults.topLayerOnly or faults.noStacks) TRUNK else p.baseRef,

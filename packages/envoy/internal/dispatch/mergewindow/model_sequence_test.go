@@ -702,9 +702,6 @@ func newModelWorker(t *testing.T, f modelFacts) *conflicts.Client {
 	carries := map[conflicts.ForwardMergePair]bool{}
 	for _, p := range f.prs {
 		for _, c := range p.carriedFrom {
-			if slices.Contains(p.resolvedFrom, c) {
-				continue
-			}
 			carries[conflicts.ForwardMergePair{From: sequenceCommit(c), To: sequenceCommit(p.head)}] = true
 		}
 	}
@@ -747,9 +744,7 @@ func newModelWorker(t *testing.T, f modelFacts) *conflicts.Client {
 		}
 		res := conflicts.ForwardMergeResponse{Answers: make([]conflicts.ForwardMergeAnswer, len(req.Pairs))}
 		for k, p := range req.Pairs {
-			// The sequence replay starts without resolution history and drives no push step.
-			// An empty, non-nil list is the worker's complete proof of no conflict merges.
-			res.Answers[k] = conflicts.ForwardMergeAnswer{Pair: p, ForwardMergeOnly: carries[p], ConflictMerges: []string{}}
+			res.Answers[k] = conflicts.ForwardMergeAnswer{Pair: p, BaseMergesOnly: carries[p], ConflictMerges: []string{}}
 		}
 		reply(w, res)
 	})

@@ -72,36 +72,52 @@ var carryScenarios = []carryScenario{
 			return ok && r.ready && r.basis == "carried" && slices.Equal(r.carried, []int{2})
 		}},
 	}},
-	{"resolvingMergeNeedsNewApproval", 6, []carryReach{
-		{"a pass judges #2 not ready at head 6, its required check passed there, its approval at head 2 barred by a forward merge that resolved a conflict", func(_, next carryState) bool {
+	{"resolvingMergeCarriesApproval", 6, []carryReach{
+		{"a pass judges #2 ready at head 6 on its approval at head 2 carried across a conflict-resolving base merge, with checks passed and no resolution review", func(_, next carryState) bool {
 			r, ok := judged(next, 2, 6)
-			return ok && !r.ready && r.unread == "" && slices.Equal(r.barred, []int{2}) && next.recorded.prs[2].checkResults[modelRequired] == modelPassed
+			return ok && r.ready && r.basis == "carried" && slices.Equal(r.carried, []int{2}) &&
+				slices.Equal(r.resolved, []int{2}) && slices.Equal(next.recorded.prs[2].approvals, []int{2}) &&
+				next.recorded.prs[2].checkResults[modelRequired] == modelPassed
 		}},
 		{"a pass judges #2 ready at head 6 on a new approval there", func(_, next carryState) bool {
 			r, ok := judged(next, 2, 6)
-			return ok && r.ready && r.basis == "head" && slices.Equal(r.barred, []int{2})
+			return ok && r.ready && r.basis == "head"
 		}},
 	}},
-	{"cleanMergeKeepsResolutionBarrier", 7, []carryReach{
-		{"a pass judges #2 not ready at the start's head 6, a forward merge that resolved a conflict, and holds nothing by it", func(_, next carryState) bool {
+	{"resolvingMergeChecksMustBeCurrent", 6, []carryReach{
+		{"a pass leaves #2 unread at head 6 on its checks read only at head 2, despite its approval carrying across a resolving base merge", func(_, next carryState) bool {
 			r, ok := judged(next, 2, 6)
-			if !ok || r.ready || r.unread != "" || !slices.Equal(r.barred, []int{2}) {
+			return ok && !r.ready && r.unread == "checks" && slices.Equal(r.carried, []int{2}) && slices.Equal(r.resolved, []int{2}) &&
+				next.recorded.prs[2].checksHead == 2
+		}},
+		{"a pass judges #2 not ready at head 6 while its required check runs there", func(_, next carryState) bool {
+			r, ok := judged(next, 2, 6)
+			return ok && !r.ready && r.unread == "" && slices.Equal(r.resolved, []int{2}) &&
+				next.recorded.prs[2].checkResults[modelRequired] == modelRunning
+		}},
+		{"a pass judges #2 ready at head 6 on its earlier approval after required checks pass there", func(_, next carryState) bool {
+			r, ok := judged(next, 2, 6)
+			return ok && r.ready && r.basis == "carried" && slices.Equal(r.resolved, []int{2})
+		}},
+	}},
+	{"cleanMergeKeepsResolvedCarry", 7, []carryReach{
+		{"a pass judges #2 ready at the start's resolving head 6 and holds #4 by it", func(_, next carryState) bool {
+			r, ok := judged(next, 2, 6)
+			if !ok || !r.ready || r.basis != "carried" || !slices.Equal(r.resolved, []int{2}) {
 				return false
 			}
 			for _, p := range next.posts {
-				for _, m := range p.members {
-					if slices.Contains(m.holders, 2) {
-						return false
-					}
+				if m, ok := p.members[4]; ok && slices.Contains(m.holders, 2) {
+					return true
 				}
 			}
-			return true
+			return false
 		}},
-		{"a pass judges #2 not ready at head 7, a forward merge that resolved no conflict after one that did, its required check passed there", func(_, next carryState) bool {
+		{"a pass carries #2's approval at head 2 to head 7 through both resolving and clean base merges", func(_, next carryState) bool {
 			r, ok := judged(next, 2, 7)
 			p := next.recorded.prs[2]
-			return ok && !r.ready && r.unread == "" && slices.Equal(r.barred, []int{2}) && slices.Equal(p.carriedFrom, []int{2, 6}) &&
-				p.checkResults[modelRequired] == modelPassed
+			return ok && r.ready && r.basis == "carried" && slices.Equal(r.resolved, []int{2}) &&
+				slices.Equal(p.carriedFrom, []int{2, 6}) && p.checkResults[modelRequired] == modelPassed
 		}},
 		{"a pass judges #2 ready at head 7 on a new approval there", func(_, next carryState) bool {
 			r, ok := judged(next, 2, 7)
@@ -129,38 +145,56 @@ var carryScenarios = []carryScenario{
 			return ok && r.ready && r.basis == "head" && len(r.carried) == 0 && next.recorded.prs[2].approvals[0] == 6
 		}},
 	}},
-	{"resolvingMergeNeedsIndependentReview", 8, []carryReach{
-		{"a pass judges #2 ready on its independent approval at head 2 before any resolving merge or maker review", func(_, next carryState) bool {
+	{"resolvingMergeMakerReviewDoesNotBlockCarry", 6, []carryReach{
+		{"a pass judges #2 ready on its approval at head 2 before any resolving merge or maker review", func(_, next carryState) bool {
 			r, ok := judged(next, 2, 2)
 			return ok && r.ready && r.basis == "head" && slices.Equal(next.recorded.prs[2].approvals, []int{2}) &&
 				len(next.recorded.prs[2].resolvedFrom) == 0 && len(next.makers[2]) == 0
 		}},
-		{"a pass refuses #2 at head 6 after only its merge's maker reviewed that head, with its earlier approval at head 2 barred and its checks passed", func(_, next carryState) bool {
+		{"a pass judges #2 ready at head 6 after the merge's maker reviewed it", func(_, next carryState) bool {
+			r, ok := judged(next, 2, 6)
+			return ok && r.ready && r.basis == "head" && slices.Equal(r.resolved, []int{2}) &&
+				slices.Equal(next.recorded.prs[2].approvals, []int{2, 6}) && slices.Equal(next.makers[2], []int{6})
+		}},
+	}},
+	{"ownCommitDoesNotCarry", 6, []carryReach{
+		{"a pass refuses #2 at head 6 after an own commit despite passing current-head checks", func(_, next carryState) bool {
 			r, ok := judged(next, 2, 6)
 			p := next.recorded.prs[2]
-			return ok && !r.ready && r.unread == "" && slices.Equal(r.barred, []int{2}) &&
-				slices.Equal(p.approvals, []int{2}) && slices.Equal(next.makers[2], []int{6}) &&
-				p.checkResults[modelRequired] == modelPassed
+			return ok && !r.ready && r.unread == "" && len(r.carried) == 0 && len(p.carriedFrom) == 0 &&
+				slices.Equal(p.approvals, []int{2}) && p.checksHead == 6 && p.checkResults[modelRequired] == modelPassed
 		}},
-		{"a later pass judges #2 ready at head 6 after an independent review there, beside the maker's review and the barred earlier approval", func(_, next carryState) bool {
+		{"a new approval at the own commit makes #2 ready", func(_, next carryState) bool {
 			r, ok := judged(next, 2, 6)
-			return ok && r.ready && r.basis == "head" && slices.Equal(r.barred, []int{2}) &&
-				slices.Equal(next.recorded.prs[2].approvals, []int{2, 6}) && slices.Equal(next.makers[2], []int{6})
+			return ok && r.ready && r.basis == "head" && len(r.carried) == 0
+		}},
+	}},
+	{"ownEditInCleanMergeDoesNotCarry", 6, []carryReach{
+		{"a pass refuses #2 at head 6 after an own edit in an otherwise clean two-parent merge", func(_, next carryState) bool {
+			r, ok := judged(next, 2, 6)
+			p := next.recorded.prs[2]
+			return ok && !r.ready && r.unread == "" && len(r.carried) == 0 && len(p.carriedFrom) == 0 &&
+				slices.Equal(p.approvals, []int{2}) && p.checksHead == 6 && p.checkResults[modelRequired] == modelPassed
+		}},
+		{"a new approval at the edited merge makes #2 ready", func(_, next carryState) bool {
+			r, ok := judged(next, 2, 6)
+			return ok && r.ready && r.basis == "head" && len(r.carried) == 0
 		}},
 	}},
 }
 
 // TestWindowCarryAgreesWithTheModel binds the evaluator's approval carry (Evaluator.carry's source and suffix proofs,
-// over the real forward-merge worker, and Ready) to the merge-window model's rule: an approval carries across a
-// forward merge of the base only when that merge resolved no conflict (merge_window.qnt, push, carriedFrom,
-// resolvedFrom, readiness). It drives the merge window end to end in the harness (mergewindowtest.Harness, on a test
-// database) through the steps of the model's traces, in order (testdata/carry_actions.qnt): an approval, a dismissal
+// over the real forward-merge worker, and Ready) to the merge-window model's rule: an approval carries across
+// base merges, including conflict resolutions, without a resolution read, and never across an own commit or an own
+// edit in an otherwise clean merge (merge_window.qnt, push, carriedFrom, readiness). It drives the merge window
+// in the harness (mergewindowtest.Harness, on a test database) through the model's steps (testdata/carry_actions.qnt):
+// an approval, a dismissal
 // and a checks settlement as GitHub's events, delivered or lost; a push of a head; an entry to the merge queue; the
 // reconcile; and the evaluator. Each head a trace creates is a real commit of the origin, built from the step that
 // creates it (carryDriver.build): a forward merge of the base that resolved no conflict, a forward merge that
-// resolved one, or a new head that merges nothing. The merge's author and committer are one linked account
-// (carryMaker). Only the makerReview step approves as that account. Every other approval is an independent read by a
-// fresh reviewer. The evaluator asks the real conflict worker about forward merges (conflicts.NewHandler over the
+// resolved one, a new head that merges nothing, or a clean two-parent merge with an own edit. Each merge's author
+// and committer are one linked account (carryMaker). The makerReview step approves as that account; other approvals
+// use fresh reviewers. The evaluator asks the real conflict worker about forward merges (conflicts.NewHandler over the
 // origin), and a stand-in answers its conflict questions from the model's conflict facts, which no commit of a trace
 // realizes (carryDriver.worker).
 //
@@ -174,8 +208,8 @@ var carryScenarios = []carryScenario{
 // one more pass of the evaluator must post nothing. The traces are the scripted runs of testdata/carry_scenarios.qnt
 // and a seeded sample of every step the replay drives, one after another, each in a harness of its own over one
 // origin, to which only the running trace pushes. It fails, never skips, without the pinned Quint or Postgres, and
-// fails a run that never reaches a clean carry, a forward merge that resolved a conflict and the refusal it causes
-// (carryCount.require).
+// fails a run that never reaches clean and conflict-resolving carry, own-commit and edited-merge refusals, or unread
+// older-head checks (carryCount.require and each scenario's reaches).
 //
 // Out of its scope, refused where a trace reaches it (carryScoped): a conflict with the base, a queue cap, a read
 // age, a repository never read, a moved base, an unread fact and a stack. A lost push and a lost entry are no steps
@@ -278,15 +312,15 @@ type carryTaken struct {
 var carryTakenFields = []string{"kind", "n", "failed", "delivered", "forward", "resolved", "head"}
 
 // carryReadied is a pull request's readiness as the model gives it (carry_actions.qnt, Readied): ready or not, the
-// fact it is unread on, the basis it is ready on (queued, head or carried), the approvals that carry, and those a
-// merge that resolved a conflict stops.
+// fact it is unread on, the basis it is ready on (queued, head or carried), the approvals that carry, and the subset
+// whose carry crosses a conflict resolution.
 type carryReadied struct {
-	ready           bool
-	unread, basis   string
-	carried, barred []int
+	ready             bool
+	unread, basis     string
+	carried, resolved []int
 }
 
-var carryReadiedFields = []string{"ready", "unread", "basis", "carried", "barred"}
+var carryReadiedFields = []string{"ready", "unread", "basis", "carried", "resolved"}
 
 // carryShown is the facts a state's posts were judged on, and each pull request's readiness on them.
 type carryShown struct {
@@ -364,7 +398,7 @@ func decodeCarryState(s modelreplay.State, vars carryVars) (carryState, error) {
 		p := d.record(e.Value, path, carryReadiedFields)
 		out.shown.prs[n] = carryReadied{
 			ready: d.flag(p["ready"], path+".ready"), unread: d.text(p["unread"], path+".unread"), basis: d.text(p["basis"], path+".basis"),
-			carried: d.ints(p["carried"], path+".carried"), barred: d.ints(p["barred"], path+".barred"),
+			carried: d.ints(p["carried"], path+".carried"), resolved: d.ints(p["resolved"], path+".resolved"),
 		}
 	}
 	makers := d.record(s.Vars[vars.makers], "makers", []string{"facts", "recorded"})
@@ -528,8 +562,8 @@ func newCarryDriver(t *testing.T, origin *mergewindowtest.Origin, graph *carryGr
 // carryStartable is an error where the replay cannot start the window at s: Dispatch's records as GitHub's facts,
 // each pull request not queued, its facts and checks read at its head and each check passed or failed there, which is
 // all a settlement in the harness writes, its issue blocking none, and its head either its own start head (its number)
-// with nothing carried, or one forward merge of the base into that head, with that head carried and, where the merge
-// resolved a conflict, barred: the heads newCarryDriver builds.
+// with nothing carried, or one base merge into that head, with that head carried and any conflict resolution
+// recorded as construction metadata: the heads newCarryDriver builds.
 func carryStartable(s carryState) error {
 	f := s.facts
 	if !reflect.DeepEqual(f, s.recorded) {
@@ -672,8 +706,8 @@ func (d *carryDriver) merge(n int, prev string, resolved bool) string {
 	return sha
 }
 
-// build is the commit of a push to the fresh model commit taken.head: a forward merge of the base into the pull
-// request's head (merge), or, for a push that is no forward merge, a new commit on that head that merges nothing.
+// build constructs a fresh model head: a base merge, an own commit that merges nothing, or an own edit in a merge
+// whose parents merge cleanly. The latter two both take the model's non-carrying push.
 func (d *carryDriver) build(taken carryTaken) string {
 	d.t.Helper()
 	if _, ok := d.commit(taken.head); ok {
@@ -681,7 +715,13 @@ func (d *carryDriver) build(taken carryTaken) string {
 	}
 	prev := d.sha(d.heads[taken.n])
 	var sha string
-	if taken.forward {
+	if taken.kind == "ownMerge" {
+		g := d.graph
+		clean := d.merge(taken.n, prev, false)
+		sha = mergeWithEdits(d.t, g.origin, g.work, clean,
+			map[string]string{fmt.Sprintf("own-edit-%d.txt", taken.head): "an own edit beyond the parents' clean merge\n"},
+			fmt.Sprintf("#%d adds an own edit in a clean base merge", taken.n), prev, g.apart)
+	} else if taken.forward {
 		sha = d.merge(taken.n, prev, taken.resolved)
 	} else {
 		g := d.graph
@@ -741,7 +781,7 @@ func (d *carryDriver) step(taken carryTaken) error {
 		}
 		head := d.sha(d.heads[taken.n])
 		d.lose(taken.delivered, func() { h.Settle(taken.n, head, failed...) })
-	case "push":
+	case "push", "ownMerge":
 		if !taken.delivered {
 			return fmt.Errorf("the replay drives no lost push of #%d (carry_actions.qnt)", taken.n)
 		}
@@ -859,8 +899,8 @@ func (d *carryDriver) compareRecords(s mergewindow.Snapshot, recorded modelFacts
 	return nil
 }
 
-// comparePull compares raw review identities and commits with the input actions, then independently compares all
-// independent-reviewer commits with the model's approvals and maker commits with the replay's separate metadata.
+// comparePull compares raw review identities and commits with the input actions, then compares all approval commits
+// with the model's approvals and maker commits with the replay's separate metadata.
 // No Approval.Proof or code-derived readiness supplies the model's expected approvals.
 func (d *carryDriver) comparePull(p mergewindow.PullRequest, m modelPull, makers []int) error {
 	if p.Head != d.sha(m.head) || p.FactsHead != d.sha(m.factsHead) {
@@ -878,12 +918,11 @@ func (d *carryDriver) comparePull(p mergewindow.PullRequest, m modelPull, makers
 			return fmt.Errorf("an approval at %s, which is no model commit", a.Commit)
 		}
 		raw = append(raw, carryReview{reviewer: a.Reviewer, commit: c})
-		commits := &approvals
-		if a.Reviewer == carryMaker {
-			commits = &makerApprovals
+		if !slices.Contains(approvals, c) {
+			approvals = append(approvals, c)
 		}
-		if !slices.Contains(*commits, c) {
-			*commits = append(*commits, c)
+		if a.Reviewer == carryMaker && !slices.Contains(makerApprovals, c) {
+			makerApprovals = append(makerApprovals, c)
 		}
 	}
 	order := func(a, b carryReview) int {
@@ -901,7 +940,7 @@ func (d *carryDriver) comparePull(p mergewindow.PullRequest, m modelPull, makers
 	slices.Sort(approvals)
 	slices.Sort(makerApprovals)
 	if !slices.Equal(approvals, m.approvals) || !slices.Equal(makerApprovals, makers) {
-		return fmt.Errorf("independent approvals at %v and maker reviews at %v, and the model's approvals at %v with maker reviews recorded at %v",
+		return fmt.Errorf("approvals at %v and maker reviews at %v, and the model's approvals at %v with maker reviews recorded at %v",
 			approvals, makerApprovals, m.approvals, makers)
 	}
 	if len(m.approvals) > 0 && !m.queued {
@@ -1018,9 +1057,6 @@ func (d *carryDriver) compareReadiness(p modelPost, shown carryShown, run mergew
 			}
 		case !want.ready && want.unread == "":
 			kind = "refused"
-			if len(want.barred) > 0 {
-				kind = "barred"
-			}
 			if basis != "not ready" && !strings.HasPrefix(basis, "not ready: ") {
 				err = errors.New("the model's pull request is not ready, with nothing unread")
 			}
@@ -1033,6 +1069,13 @@ func (d *carryDriver) compareReadiness(p modelPost, shown carryShown, run mergew
 			continue
 		}
 		count.readiness[kind]++
+		if want.ready && want.basis == "carried" {
+			if len(want.resolved) > 0 {
+				count.readiness["resolved"]++
+			} else {
+				count.readiness["clean"]++
+			}
+		}
 	}
 	return errors.Join(differences...)
 }
@@ -1087,10 +1130,12 @@ func newCarryCount() *carryCount {
 // taken counts step t.
 func (c *carryCount) taken(t carryTaken) {
 	c.kinds[t.kind]++
-	if t.kind != "push" {
+	if t.kind != "push" && t.kind != "ownMerge" {
 		return
 	}
 	switch {
+	case t.kind == "ownMerge":
+		c.pushes["own-merge"]++
 	case t.forward && t.resolved:
 		c.pushes["resolving"]++
 	case t.forward:
@@ -1100,23 +1145,25 @@ func (c *carryCount) taken(t carryTaken) {
 	}
 }
 
-// require fails t unless the replay compared a readiness carried across a forward merge of the base that resolved no
-// conflict (a clean carry), drove a forward merge that resolved a conflict, compared a readiness that merge refuses,
-// and compared every other readiness and drove every step it drives: a replay that reached none of them could not
-// have failed on them.
+// require fails unless the replay compares carry across clean and conflict-resolving base merges, drives both kinds
+// of own commit, and compares the other readiness outcomes and steps it drives. Each scripted scenario also requires
+// its own semantic reaches.
 func (c *carryCount) require(t *testing.T) {
 	t.Helper()
-	t.Logf("compared %d states; drove steps by kind %v and pushes by the head they make %v; built %d forward merges that resolved a conflict for a start; compared readiness by what it is %v (carried: a clean carry; barred: a refusal a forward merge that resolved a conflict makes); agreed check runs by kind %v; held the evaluator to owing nothing at %d states",
+	t.Logf("compared %d states; drove steps by kind %v and pushes by the head they make %v; built %d resolving base merges for a start; compared readiness by kind %v; agreed check runs by kind %v; held the evaluator to owing nothing at %d states",
 		c.states, c.kinds, c.pushes, c.startResolved, c.readiness, c.sequence.checks, c.owedNothing)
 	c.sequence.rank.report(t, "the carry replay")
 	for name, n := range map[string]int{
-		"readiness carried across a forward merge of the base that resolved no conflict (a clean carry)": c.readiness["carried"],
-		"forward merge of the base that resolved a conflict":                                             c.pushes["resolving"],
-		"readiness refused because a forward merge of the base resolved a conflict after the approval":   c.readiness["barred"],
-		"forward merge of the base that resolved no conflict":                                            c.pushes["clean"],
-		"readiness on an approval at the head":                                                           c.readiness["head"],
-		"readiness unread on the checks at the head":                                                     c.readiness["unread"],
-		"state at which the evaluator owes nothing":                                                      c.owedNothing,
+		"readiness carried across a clean base merge":              c.readiness["clean"],
+		"readiness carried across a conflict-resolving base merge": c.readiness["resolved"],
+		"forward merge of the base that resolved a conflict":       c.pushes["resolving"],
+		"forward merge of the base that resolved no conflict":      c.pushes["clean"],
+		"own commit that merges nothing":                           c.pushes["plain"],
+		"own edit in an otherwise clean two-parent merge":          c.pushes["own-merge"],
+		"refused readiness":                          c.readiness["refused"],
+		"readiness on an approval at the head":       c.readiness["head"],
+		"readiness unread on the checks at the head": c.readiness["unread"],
+		"state at which the evaluator owes nothing":  c.owedNothing,
 	} {
 		if n == 0 {
 			t.Errorf("could not compare: the replay compared no %s", name)

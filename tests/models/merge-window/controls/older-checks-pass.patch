@@ -1,7 +1,7 @@
 --- a/tests/models/merge-window/merge_window.qnt
 +++ b/tests/models/merge-window/merge_window.qnt
 @@ -159,4 +159,4 @@
-     else if (not(p.approvals.exists(h => h == p.head or (p.carriedFrom.contains(h) and not(p.resolvedFrom.contains(h)))))) { ready: false, unread: "" }
+     else if (not(p.approvals.exists(h => h == p.head or p.carriedFrom.contains(h)))) { ready: false, unread: "" }
 -    else if (p.checksHead != p.head or p.unread.contains("checks")) { ready: false, unread: "checks" }
 -    else { ready: checksPassed(p), unread: "" }
 +    else if (p.checksHead == 0 or p.unread.contains("checks")) { ready: false, unread: "checks" }

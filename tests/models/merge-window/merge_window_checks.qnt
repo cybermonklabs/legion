@@ -150,8 +150,8 @@ module merge_window_checks {
       .setBy(1, p => { ...p, queued: true }).setBy(2, p => { ...p, queued: true }).setBy(3, p => { ...p, queued: true })
       .setBy(4, p => { ...p, approvals: Set(4) }) }
   // Root R2 readiness controls. The first starts with 2 conflicting with the base and clears it.
-  // The second is the result of a resolving forward merge from head 2 to head 6, with the worker's
-  // all-distinct-pairs answer at that head; the environment approves the new head.
+  // The second is a resolving base merge from head 2 to head 6, with current-head checks passed.
+  // The earlier approval carries without another review.
   pure val baseConflictFacts = W::withBaseConflict(closeHolderFacts, 2, true)
   pure val resolvedMergeFacts = { ...closeHolderFacts, conflicts: Set((4, 6)),
     prs: closeHolderFacts.prs.setBy(2, p => {

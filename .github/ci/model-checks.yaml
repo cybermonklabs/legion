@@ -448,19 +448,6 @@ jobs:
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/base-conflict-ready.patch -- bash -e -o pipefail -c 'bash .github/scripts/quint-check.sh
         violate tests/models/merge-window/merge_window_checks.qnt --main merge_window_checks --init init --step step --samples 2000 --steps 15 --timeout 600 --seed
         6540 holdersReadyAtCi'
-    - id: check-merge-window-ci-holders-ready-at-ci-id2e90f207-fault-carry-across-resolution
-      if: ${{ !cancelled() && matrix.part == 'merge-window-ci-holders-ready-at-ci-id2e90f207' }}
-      name: fault-carry-across-resolution
-      env:
-        MODEL_STEP_ID: check-merge-window-ci-holders-ready-at-ci-id2e90f207-fault-carry-across-resolution
-        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-ci-holders-ready-at-ci-id2e90f207-fault-carry-across-resolution.json
-        MODEL_ROW: merge-window-ci-holders-ready-at-ci-id2e90f207
-        MODEL_BASELINES: '["$RUNNER_TEMP/model-results/check-merge-window-ci-holders-ready-at-ci-id2e90f207-holders-ready-at-ci.json"]'
-        MODEL_FAULT: carry-across-resolution
-        MODEL_PATCH: tests/models/merge-window/faults/carry-across-resolution.patch
-      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/carry-across-resolution.patch -- bash -e -o pipefail -c 'bash .github/scripts/quint-check.sh
-        violate tests/models/merge-window/merge_window_checks.qnt --main merge_window_checks --init init --step step --samples 2000 --steps 15 --timeout 600 --seed
-        6540 holdersReadyAtCi'
     - id: check-merge-window-ci-holders-higher-at-ci-id72760aec-holders-higher-at-ci
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-holders-higher-at-ci-id72760aec' }}
       name: holdersHigherAtCi
@@ -971,30 +958,30 @@ jobs:
         MODEL_ROW: merge-window-ci-window-carry-agrees-with-the-model-ide0edf014
       run: python3 .github/scripts/model-results.py go hold //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel
         1
-    - id: check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-across-resolution
+    - id: check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-withhold-resolving-base-carry
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-window-carry-agrees-with-the-model-ide0edf014' }}
-      name: fault-code-carry-across-resolution
+      name: fault-code-withhold-resolving-base-carry
       env:
-        MODEL_STEP_ID: check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-across-resolution
-        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-across-resolution.json
+        MODEL_STEP_ID: check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-withhold-resolving-base-carry
+        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-withhold-resolving-base-carry.json
         MODEL_ROW: merge-window-ci-window-carry-agrees-with-the-model-ide0edf014
         MODEL_BASELINES: '["$RUNNER_TEMP/model-results/check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-window-carry-agrees-with-the-model.json"]'
-        MODEL_FAULT: code-carry-across-resolution
-        MODEL_PATCH: tests/models/merge-window/faults/code-carry-across-resolution.patch
-      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-carry-across-resolution.patch -- bash -e -o pipefail -c 'python3
-        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1 test=TestWindowCarryAgreesWithTheModel/resolvingMergeNeedsNewApproval kind=readiness reach=1 pr=2 head=6 model=barred code=ready'
-    - id: check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-needs-no-independent-read
+        MODEL_FAULT: code-withhold-resolving-base-carry
+        MODEL_PATCH: tests/models/merge-window/faults/code-withhold-resolving-base-carry.patch
+      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-withhold-resolving-base-carry.patch -- bash -e -o pipefail -c 'python3
+        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1 test=TestWindowCarryAgreesWithTheModel/resolvingMergeCarriesApproval kind=readiness reach=1 pr=2 head=6 model=carried code=not-ready'
+    - id: check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-across-own-commit
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-window-carry-agrees-with-the-model-ide0edf014' }}
-      name: fault-code-carry-needs-no-independent-read
+      name: fault-code-carry-across-own-commit
       env:
-        MODEL_STEP_ID: check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-needs-no-independent-read
-        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-needs-no-independent-read.json
+        MODEL_STEP_ID: check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-across-own-commit
+        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-across-own-commit.json
         MODEL_ROW: merge-window-ci-window-carry-agrees-with-the-model-ide0edf014
         MODEL_BASELINES: '["$RUNNER_TEMP/model-results/check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-window-carry-agrees-with-the-model.json"]'
-        MODEL_FAULT: code-carry-needs-no-independent-read
-        MODEL_PATCH: tests/models/merge-window/faults/code-carry-needs-no-independent-read.patch
-      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-carry-needs-no-independent-read.patch -- bash -e -o pipefail -c 'python3
-        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1 test=TestWindowCarryAgreesWithTheModel/resolvingMergeNeedsIndependentReview kind=readiness reach=2 pr=2 head=6 model=barred code=ready'
+        MODEL_FAULT: code-carry-across-own-commit
+        MODEL_PATCH: tests/models/merge-window/faults/code-carry-across-own-commit.patch
+      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-carry-across-own-commit.patch -- bash -e -o pipefail -c 'python3
+        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1 test=TestWindowCarryAgreesWithTheModel/ownCommitDoesNotCarry kind=readiness reach=1 pr=2 head=6 model=refused code=ready'
     - id: check-merge-window-ci-typecheck-merge-window-checks-qnt-id07d318ef-typechecks
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-typecheck-merge-window-checks-qnt-id07d318ef' }}
       name: typechecks
@@ -2643,30 +2630,30 @@ jobs:
         MODEL_ROW: merge-window-deep-window-carry-agrees-with-the-model-id3ca09367
       run: python3 .github/scripts/model-results.py go hold //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel
         1
-    - id: check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-across-resolution
+    - id: check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-withhold-resolving-base-carry
       if: ${{ !cancelled() && matrix.part == 'merge-window-deep-window-carry-agrees-with-the-model-id3ca09367' }}
-      name: fault-code-carry-across-resolution
+      name: fault-code-withhold-resolving-base-carry
       env:
-        MODEL_STEP_ID: check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-across-resolution
-        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-across-resolution.json
+        MODEL_STEP_ID: check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-withhold-resolving-base-carry
+        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-withhold-resolving-base-carry.json
         MODEL_ROW: merge-window-deep-window-carry-agrees-with-the-model-id3ca09367
         MODEL_BASELINES: '["$RUNNER_TEMP/model-results/check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-window-carry-agrees-with-the-model.json"]'
-        MODEL_FAULT: code-carry-across-resolution
-        MODEL_PATCH: tests/models/merge-window/faults/code-carry-across-resolution.patch
-      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-carry-across-resolution.patch -- bash -e -o pipefail -c 'python3
-        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1 test=TestWindowCarryAgreesWithTheModel/resolvingMergeNeedsNewApproval kind=readiness reach=1 pr=2 head=6 model=barred code=ready'
-    - id: check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-needs-no-independent-read
+        MODEL_FAULT: code-withhold-resolving-base-carry
+        MODEL_PATCH: tests/models/merge-window/faults/code-withhold-resolving-base-carry.patch
+      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-withhold-resolving-base-carry.patch -- bash -e -o pipefail -c 'python3
+        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1 test=TestWindowCarryAgreesWithTheModel/resolvingMergeCarriesApproval kind=readiness reach=1 pr=2 head=6 model=carried code=not-ready'
+    - id: check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-across-own-commit
       if: ${{ !cancelled() && matrix.part == 'merge-window-deep-window-carry-agrees-with-the-model-id3ca09367' }}
-      name: fault-code-carry-needs-no-independent-read
+      name: fault-code-carry-across-own-commit
       env:
-        MODEL_STEP_ID: check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-needs-no-independent-read
-        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-needs-no-independent-read.json
+        MODEL_STEP_ID: check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-across-own-commit
+        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-across-own-commit.json
         MODEL_ROW: merge-window-deep-window-carry-agrees-with-the-model-id3ca09367
         MODEL_BASELINES: '["$RUNNER_TEMP/model-results/check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-window-carry-agrees-with-the-model.json"]'
-        MODEL_FAULT: code-carry-needs-no-independent-read
-        MODEL_PATCH: tests/models/merge-window/faults/code-carry-needs-no-independent-read.patch
-      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-carry-needs-no-independent-read.patch -- bash -e -o pipefail -c 'python3
-        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1 test=TestWindowCarryAgreesWithTheModel/resolvingMergeNeedsIndependentReview kind=readiness reach=2 pr=2 head=6 model=barred code=ready'
+        MODEL_FAULT: code-carry-across-own-commit
+        MODEL_PATCH: tests/models/merge-window/faults/code-carry-across-own-commit.patch
+      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-carry-across-own-commit.patch -- bash -e -o pipefail -c 'python3
+        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1 test=TestWindowCarryAgreesWithTheModel/ownCommitDoesNotCarry kind=readiness reach=1 pr=2 head=6 model=refused code=ready'
     - id: check-merge-window-deep-typecheck-merge-window-checks-qnt-id6072136e-typechecks
       if: ${{ !cancelled() && matrix.part == 'merge-window-deep-typecheck-merge-window-checks-qnt-id6072136e' }}
       name: typechecks
@@ -4024,30 +4011,6 @@ jobs:
         MODEL_FAULT: base-conflict-ready-deep
         MODEL_PATCH: tests/models/merge-window/faults/base-conflict-ready.patch
       run: bash .github/scripts/model-outcomes.sh require "$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9-fault-base-conflict-ready-deep.json"
-    - id: check-merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9-fault-carry-across-resolution-deep
-      if: ${{ !cancelled() && matrix.part == 'merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9' }}
-      name: fault-carry-across-resolution-deep
-      env:
-        MODEL_STEP_ID: check-merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9-fault-carry-across-resolution-deep
-        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9-fault-carry-across-resolution-deep.json
-        MODEL_ROW: holds:merge_window_deep.qnt:merge_window_deep
-        MODEL_BASELINES: '["$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9-holders-ready-deep.json"]'
-        MODEL_FAULT: carry-across-resolution-deep
-        MODEL_PATCH: tests/models/merge-window/faults/carry-across-resolution.patch
-      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/carry-across-resolution.patch -- bash -e -o pipefail -c 'bash .github/scripts/quint-check.sh
-        tlc violation tests/models/merge-window/merge_window_deep.qnt "$RUNNER_TEMP/traces/holders-ready-deep-tlc.json" holdersReadyDeep --main merge_window_deep
-        --init init --step step --heap 16G --workers 8 --timeout 300 --transpile-timeout 1800'
-    - id: check-merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9-fault-carry-across-resolution-deep-complete-matrix
-      if: ${{ !cancelled() && matrix.part == 'merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9' }}
-      name: fault-carry-across-resolution-deep-complete-matrix
-      env:
-        MODEL_STEP_ID: check-merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9-fault-carry-across-resolution-deep-complete-matrix
-        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9-fault-carry-across-resolution-deep-complete-matrix.json
-        MODEL_ROW: holds:merge_window_deep.qnt:merge_window_deep
-        MODEL_BASELINES: '["$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9-fault-carry-across-resolution-deep.json"]'
-        MODEL_FAULT: carry-across-resolution-deep
-        MODEL_PATCH: tests/models/merge-window/faults/carry-across-resolution.patch
-      run: bash .github/scripts/model-outcomes.sh require "$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9-fault-carry-across-resolution-deep.json"
     - id: check-merge-window-row-stale-becomes-current-idc212d58f-stale-becomes-current
       if: ${{ !cancelled() && matrix.part == 'merge-window-row-stale-becomes-current-idc212d58f' }}
       name: staleBecomesCurrent
@@ -6140,71 +6103,6 @@ jobs:
         "$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-base-conflict-ready-on-fixtures-observes-simulate-highest-never-held.json"
         "$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-base-conflict-ready-on-fixtures-observes-simulate-window-never-dequeues.json"
         "$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-base-conflict-ready-on-fixtures-observes-simulate-no-race-in-one-transition.json"
-    - id: check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures
-      if: ${{ !cancelled() && matrix.part == 'merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e' }}
-      name: fault-carry-across-resolution-on-fixtures
-      env:
-        MODEL_STEP_ID: check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures
-        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures.json
-        MODEL_ROW: holds:merge_window_checks.qnt:merge_window_checks
-        MODEL_BASELINES: '["$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-holders-ready-on-fixtures.json","$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-baseline-simulate-highest-never-held.json","$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-baseline-simulate-window-never-dequeues.json","$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-baseline-simulate-no-race-in-one-transition.json"]'
-        MODEL_FAULT: carry-across-resolution-on-fixtures
-        MODEL_PATCH: tests/models/merge-window/faults/carry-across-resolution.patch
-      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/carry-across-resolution.patch -- bash -e -o pipefail -c 'bash .github/scripts/quint-check.sh
-        tlc violation tests/models/merge-window/merge_window_checks.qnt "$RUNNER_TEMP/traces/holders-ready-on-fixtures-tlc.json" holdersReadyOnFixtures --main merge_window_checks
-        --init init --step step --heap 16G --workers 8 --timeout 1800 --transpile-timeout 1800'
-    - id: check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-highest-never-held
-      if: ${{ !cancelled() && matrix.part == 'merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e' }}
-      name: fault-carry-across-resolution-on-fixtures-observes-simulate-highestNeverHeld
-      env:
-        MODEL_STEP_ID: check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-highest-never-held
-        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-highest-never-held.json
-        MODEL_ROW: holds:merge_window_checks.qnt:merge_window_checks
-        MODEL_BASELINES: '["$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-holders-ready-on-fixtures.json","$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-baseline-simulate-highest-never-held.json","$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-baseline-simulate-window-never-dequeues.json","$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-baseline-simulate-no-race-in-one-transition.json"]'
-        MODEL_FAULT: carry-across-resolution-on-fixtures
-        MODEL_PATCH: tests/models/merge-window/faults/carry-across-resolution.patch
-      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/carry-across-resolution.patch -- bash -e -o pipefail -c 'bash .github/scripts/quint-check.sh
-        hold tests/models/merge-window/merge_window_checks.qnt --main merge_window_full --init init --step step --samples 50000 --steps 30 --timeout 6300 highestNeverHeld
-        --allow-violation '"'"'An approval behind a conflict-resolving merge falsely makes its request ready and can hold the highest-ranked sound-ready request;
-        resolvingMergeFaultCoViolationTest observes that hold'"'"''
-    - id: check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-window-never-dequeues
-      if: ${{ !cancelled() && matrix.part == 'merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e' }}
-      name: fault-carry-across-resolution-on-fixtures-observes-simulate-windowNeverDequeues
-      env:
-        MODEL_STEP_ID: check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-window-never-dequeues
-        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-window-never-dequeues.json
-        MODEL_ROW: holds:merge_window_checks.qnt:merge_window_checks
-        MODEL_BASELINES: '["$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-holders-ready-on-fixtures.json","$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-baseline-simulate-highest-never-held.json","$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-baseline-simulate-window-never-dequeues.json","$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-baseline-simulate-no-race-in-one-transition.json"]'
-        MODEL_FAULT: carry-across-resolution-on-fixtures
-        MODEL_PATCH: tests/models/merge-window/faults/carry-across-resolution.patch
-      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/carry-across-resolution.patch -- bash -e -o pipefail -c 'bash .github/scripts/quint-check.sh
-        hold tests/models/merge-window/merge_window_checks.qnt --main merge_window_full --init init --step step --samples 50000 --steps 30 --timeout 6300 windowNeverDequeues'
-    - id: check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-no-race-in-one-transition
-      if: ${{ !cancelled() && matrix.part == 'merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e' }}
-      name: fault-carry-across-resolution-on-fixtures-observes-simulate-noRaceInOneTransition
-      env:
-        MODEL_STEP_ID: check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-no-race-in-one-transition
-        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-no-race-in-one-transition.json
-        MODEL_ROW: holds:merge_window_checks.qnt:merge_window_checks
-        MODEL_BASELINES: '["$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-holders-ready-on-fixtures.json","$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-baseline-simulate-highest-never-held.json","$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-baseline-simulate-window-never-dequeues.json","$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-baseline-simulate-no-race-in-one-transition.json"]'
-        MODEL_FAULT: carry-across-resolution-on-fixtures
-        MODEL_PATCH: tests/models/merge-window/faults/carry-across-resolution.patch
-      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/carry-across-resolution.patch -- bash -e -o pipefail -c 'bash .github/scripts/quint-check.sh
-        hold tests/models/merge-window/merge_window_checks.qnt --main merge_window_full --init init --step step --samples 50000 --steps 30 --timeout 6300 noRaceInOneTransition'
-    - id: check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-complete-matrix
-      if: ${{ !cancelled() && matrix.part == 'merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e' }}
-      name: fault-carry-across-resolution-on-fixtures-complete-matrix
-      env:
-        MODEL_STEP_ID: check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-complete-matrix
-        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-complete-matrix.json
-        MODEL_ROW: holds:merge_window_checks.qnt:merge_window_checks
-        MODEL_BASELINES: '["$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures.json","$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-highest-never-held.json","$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-window-never-dequeues.json","$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-no-race-in-one-transition.json"]'
-        MODEL_FAULT: carry-across-resolution-on-fixtures
-        MODEL_PATCH: tests/models/merge-window/faults/carry-across-resolution.patch
-      run: bash .github/scripts/model-outcomes.sh require "$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures.json"
-        "$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-highest-never-held.json"
-        "$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-window-never-dequeues.json"
-        "$RUNNER_TEMP/model-results/check-merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-no-race-in-one-transition.json"
     - id: check-merge-window-row-stale-becomes-current-on-fixtures-id8884f778-stale-becomes-current-on-fixtures
       if: ${{ !cancelled() && matrix.part == 'merge-window-row-stale-becomes-current-on-fixtures-id8884f778' }}
       name: staleBecomesCurrentOnFixtures

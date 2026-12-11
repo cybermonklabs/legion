@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/conflicts/gitrepo.go
++++ b/packages/envoy/internal/dispatch/mergewindow/conflicts/gitrepo.go
+@@ -997,7 +997,7 @@
+ 		if len(commit) == 0 {
+ 			continue
+ 		}
+-		if len(commit) != 4 {
++		if len(commit) != 4 && len(commit) != 3 {
+ 			baseOnly = false
+ 		}
+ 		if len(commit) < 4 {

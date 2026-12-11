@@ -391,7 +391,7 @@ func TestModelDecoderBoundaries(t *testing.T) {
 			ready: true, proof: true, passed: []string{modelRequired},
 		},
 		"resolved-carry-readiness": {
-			change: behindResolvingMerge(false), passed: []string{modelRequired},
+			change: behindResolvingMerge(false), ready: true, proof: true, passed: []string{modelRequired},
 		},
 		"uncarried-approval-readiness": {
 			change: func(p modelreplay.Record) { p["approvals"] = modelreplay.Set{big.NewInt(5)} },

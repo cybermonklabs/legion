@@ -374,7 +374,7 @@ module merge_window_test {
     .then(evaluate)
     .then(inspect(and { ready(state.facts.prs.get(2)), namesHolder(4, 2), state.counts.get("base-conflict") == 2 }))
 
-  // A carried approval makes the pushed head ready once its required check has passed there (version 41).
+  // A carried approval makes the pushed head ready once its required check has passed there.
   run conflictFreeMergeCarriesApprovalTest = init
     .then(push(2, true, false, 6, true))
     .then(reconcile)
@@ -385,18 +385,16 @@ module merge_window_test {
       state.facts.prs.get(2).resolvedFrom == Set(), state.recorded == state.facts,
     }))
 
-  run resolvingMergeNeedsNewApprovalTest = init
+  run resolvingMergeCarriesApprovalTest = init
     .then(push(2, true, true, 6, true))
     .then(reconcile)
     .then(checks(2, false, true))
     .then(inspect(and {
-      readiness(state.facts.prs.get(2)) == { ready: false, unread: "" },
+      readiness(state.facts.prs.get(2)) == { ready: true, unread: "" }, state.facts.prs.get(2).approvals == Set(2),
       state.facts.prs.get(2).carriedFrom == Set(2), state.facts.prs.get(2).resolvedFrom == Set(2),
     }))
-    .then(approve(2, true))
-    .then(inspect(and { ready(state.facts.prs.get(2)), state.facts.prs.get(2).approvals.contains(6) }))
 
-  // The two planted patches must fail these sound-property assertions at the evaluator call.
+  // A base conflict holds nothing; a resolving base merge carries its earlier approval and may hold conflicting work.
   run baseConflictHoldersReadyTest = init
     .then(changeBaseConflict(2, true, true))
     .then(evaluate)
@@ -407,20 +405,16 @@ module merge_window_test {
   action resolvedHolderInit = all { state' = startState(resolvedHolderFacts, List()) }
   run resolvingMergeHoldersReadyTest = resolvedHolderInit
     .then(evaluate)
-    .then(inspect(current(state, 4) and holdersReady))
+    .then(inspect(current(state, 4) and holdersReady and ready(state.facts.prs.get(2)) and namesHolder(4, 2)))
 
-  // Each readiness fault can invent a holder above the sound top ready request.
-  pure def readinessTopFacts(resolving: bool): Facts = { ...initialFacts, conflicts: Set((2, 1)),
+  // The base-conflict fault can invent a holder above the sound top ready request.
+  pure val readinessTopFacts: Facts = { ...initialFacts, conflicts: Set((2, 1)),
     prs: initialFacts.prs
-      .setBy(1, p => { ...p, approvals: Set(if (resolving) 5 else 1), baseConflict: not(resolving),
-        carriedFrom: if (resolving) Set(5) else Set(), resolvedFrom: if (resolving) Set(5) else Set() })
+      .setBy(1, p => { ...p, approvals: Set(1), baseConflict: true })
       .setBy(3, p => { ...p, status: "closed" }) }
-  action readinessTopInit(resolving: bool): bool = all { state' = startState(readinessTopFacts(resolving), List()) }
-  run baseConflictFaultCoViolationTest = readinessTopInit(false)
+  action readinessTopInit = all { state' = startState(readinessTopFacts, List()) }
+  run baseConflictFaultCoViolationTest = readinessTopInit
     .then(evaluateWith({ ...SOUND, baseConflictReady: true }))
-    .then(inspect(and { current(state, 2), top(2), namesHolder(2, 1), not(holdersReady), not(highestNeverHeld) }))
-  run resolvingMergeFaultCoViolationTest = readinessTopInit(true)
-    .then(evaluateWith({ ...SOUND, carryAcrossResolution: true }))
     .then(inspect(and { current(state, 2), top(2), namesHolder(2, 1), not(holdersReady), not(highestNeverHeld) }))
 
   run baseConflictBudgetTest = init
@@ -460,13 +454,23 @@ module merge_window_test {
     }))
     .then(reconcile).then(evaluate)
     .then(inspect(and { current(state, 4), state.recorded.prs.get(2).resolvedFrom == Set(2), not(ready(state.facts.prs.get(2))) }))
-  run conflictFreeMergeKeepsResolutionBarrierTest = resolvedHolderInit
+  run conflictFreeMergeKeepsResolvedCarryTest = resolvedHolderInit
     .then(push(2, true, false, 7, true))
     .then(reconcile)
     .then(checks(2, false, true))
     .then(inspect(and {
-      not(ready(state.facts.prs.get(2))), state.facts.prs.get(2).resolvedFrom == Set(2),
-      ready(approved(state.facts.prs.get(2), 6)),
+      ready(state.facts.prs.get(2)), state.facts.prs.get(2).resolvedFrom == Set(2),
+      state.facts.prs.get(2).approvals == Set(2), state.facts.prs.get(2).carriedFrom == Set(2, 6),
+    }))
+
+  run ownCommitClearsCarryTest = resolvedHolderInit
+    .then(push(2, false, false, 7, true))
+    .then(reconcile)
+    .then(checks(2, false, true))
+    .then(inspect(and {
+      readiness(state.facts.prs.get(2)) == { ready: false, unread: "" },
+      state.facts.prs.get(2).carriedFrom == Set(), state.facts.prs.get(2).resolvedFrom == Set(),
+      state.facts.prs.get(2).approvals == Set(2), ready(approved(state.facts.prs.get(2), 7)),
     }))
 
   run verdictTest = {

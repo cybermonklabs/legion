@@ -1655,9 +1655,9 @@ func modelSnapshot(f modelFacts) (mergewindow.Snapshot, error) {
 			pr.PassedChecks, pr.RunningChecks, pr.FailedChecks = p.checksWith(modelPassed), p.checksWith(modelRunning), p.checksWith(modelFailed)
 		}
 		for _, c := range p.approvals {
-			// The snapshot path calls Ready without the evaluator. The model's carriedFrom minus
-			// resolvedFrom is its clean suffix proof, as ready_test.go supplies Approval.Proof.
-			ready := c == p.head || slices.Contains(p.carriedFrom, c) && !slices.Contains(p.resolvedFrom, c)
+			// The snapshot path calls Ready without the evaluator. The model's carriedFrom is its
+			// base-merge suffix proof, including resolutions, as ready_test.go supplies Approval.Proof.
+			ready := c == p.head || slices.Contains(p.carriedFrom, c)
 			pr.Approvals = append(pr.Approvals, mergewindow.Approval{
 				Reviewer: "model", Commit: modelCommit(c), Proof: mergewindow.Readiness{Ready: ready},
 			})

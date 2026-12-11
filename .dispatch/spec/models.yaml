@@ -682,26 +682,6 @@ failing_example:
   - The planted fault base conflict ready escapes, so the check finds no violation of holders ready at ci.
 ---
 type: check
-id: merge-window-ci-holders-ready-at-ci-id2e90f207-fault-carry-across-resolution
-serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: merge-window merge-window-ci-holders-ready-at-ci-id2e90f207-fault-carry-across-resolution
-  job: model-merge-window / model-merge-window
-claim: With the planted fault carry across resolution applied, the sampled check finds a violation of holders ready at ci
-procedure_text:
-  - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
-  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
-  - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
-  - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
-  - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
-failing_example:
-  - The planted fault carry across resolution escapes, so the check finds no violation of holders ready at ci.
----
-type: check
 id: merge-window-ci-holders-higher-at-ci-id72760aec-holders-higher-at-ci
 serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
 subject: code
@@ -1633,50 +1613,47 @@ failing_example:
   - A change to the window's code whose verdicts differ from the model's on a recorded trace.
 ---
 type: check
-id: merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-across-resolution
+id: merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-withhold-resolving-base-carry
 serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
 subject: code
 procedure: program
 test:
   runner: models
-  selector: merge-window merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-across-resolution
+  selector: merge-window merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-withhold-resolving-base-carry
   job: model-merge-window / model-merge-window
-claim: With the code fault code carry across resolution planted, the comparison named window carry agrees with the model fails against the changed code
+claim: The carry comparison detects an evaluator that withholds approval carry across a conflict-resolving base merge
 procedure_text:
-  - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result.
-  - The directed run takes a resolving merge that needs a new approval.
-  - At its required state, the model refuses pull request 2 at head 6 on its barred approval. The faulty code says ready.
-  - Only that readiness disagreement detects the fault. A different assertion failure does not.
-  - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
-  - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
-  - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
+  - The program runs the full TestWindowCarryAgreesWithTheModel baseline in this same part and run before applying code-withhold-resolving-base-carry.patch.
+  - It runs the full comparison again through Bazel with no cached test result, using the real conflict worker and Git origin.
+  - The patch makes proveApprovals accept only ForwardMergeOnly and reject a resolving base merge that BaseMergesOnly accepts.
+  - Only test=TestWindowCarryAgreesWithTheModel/resolvingMergeCarriesApproval kind=readiness reach=1 pr=2 head=6 model=carried code=not-ready detects this fault.
+  - That reach has an approval at head 2, a conflict-resolving base merge at head 6 and passing required checks at head 6, with no resolution review.
+  - A different assertion failure detects nothing. A panic, build failure, unavailable tool or database, missing output, timeout or missing passing baseline gives no result.
+  - The patch is reverted after the run. The whole matrix leg, including setup, compilation, baseline and both faults, has a five-minute deadline.
 failing_example:
-  - The code fault code carry across resolution escapes, so the comparison named window carry agrees with the model still passes.
+  - The evaluator withholds the resolving base-merge carry but the comparison reports no intended disagreement.
 ---
 type: check
-id: merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-needs-no-independent-read
+id: merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-across-own-commit
 serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
 subject: code
 procedure: program
 test:
   runner: models
-  selector: merge-window merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-needs-no-independent-read
+  selector: merge-window merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-across-own-commit
   job: model-merge-window / model-merge-window
-claim: The carry comparison rejects a maker-only review after a resolving merge when the independent-read gate is bypassed
+claim: The carry comparison detects an evaluator that carries an earlier approval across an own commit
 procedure_text:
-  - The program runs this required code fault after the full unpatched carry comparison in the same native leg.
-  - It plants the code fault code carry needs no independent read, which makes the evaluator's check for an independent read of each conflict-resolving merge answer ready, and builds and runs the whole comparison named window carry agrees with the model through Bazel with no cached test result.
-  - Its directed scripted run first gives the pull request an approved boundary at an earlier head, then crosses a real forward merge that resolved a conflict, and records a review of the new head by that merge's own author and committer alone.
-  - The model still expects refusal until an independent review arrives. The faulty evaluator instead reports an approval at the resolving head.
-  - The directed run needs an independent review. At its second named state, only the merge's maker reviewed head 6.
-  - The model refuses pull request 2 at that head on its barred approval. The faulty code says ready.
-  - Only that readiness disagreement detects the fault. A different assertion failure does not.
-  - A panic, build failure, unavailable tool or database, missing output or timeout gives no result.
-  - The unpatched baseline from the same row and run must pass first. The patch is reverted after the run.
-  - The whole matrix leg, including setup, cache restore, compilation, baseline and both code faults, has a five-minute deadline.
+  - The program runs the full TestWindowCarryAgreesWithTheModel baseline in this same part and run before applying code-carry-across-own-commit.patch.
+  - It runs the full comparison again through Bazel with no cached test result, using the real conflict worker and Git origin.
+  - The patch makes the real conflict worker's forwardMergeOnly accept a one-parent descendant commit as a base merge. Ancestry is still required, so approvals of commits outside the pull request's history stay refused.
+  - Only test=TestWindowCarryAgreesWithTheModel/ownCommitDoesNotCarry kind=readiness reach=1 pr=2 head=6 model=refused code=ready detects this fault.
+  - That reach has an approval at head 2, an own commit at head 6 that merges nothing and passing required checks at head 6.
+  - The full baseline also refuses carry across an own edit in an otherwise clean two-parent merge and accepts a fresh approval at each own head.
+  - A different assertion failure detects nothing. A panic, build failure, unavailable tool or database, missing output, timeout or missing passing baseline gives no result.
+  - The patch is reverted after the run. The whole matrix leg, including setup, compilation, baseline and both faults, has a five-minute deadline.
 failing_example:
-  - The bypassed independent-read gate escapes, so the complete carry comparison still passes.
+  - The evaluator carries across the own commit but the comparison reports no intended disagreement.
 ---
 type: check
 id: merge-window-ci-typecheck-merge-window-checks-qnt-id07d318ef-typechecks
@@ -2921,50 +2898,47 @@ failing_example:
   - A change to the window's code whose verdicts differ from the model's on a recorded trace.
 ---
 type: check
-id: merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-across-resolution
+id: merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-withhold-resolving-base-carry
 serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
 subject: code
 procedure: program
 test:
   runner: models
-  selector: merge-window merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-across-resolution
+  selector: merge-window merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-withhold-resolving-base-carry
   job: formal-models-deep / formal-models-deep
-claim: With the code fault code carry across resolution planted, the comparison named window carry agrees with the model fails against the changed code
+claim: The deep carry comparison detects an evaluator that withholds approval carry across a conflict-resolving base merge
 procedure_text:
-  - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result.
-  - The directed run takes a resolving merge that needs a new approval.
-  - At its required state, the model refuses pull request 2 at head 6 on its barred approval. The faulty code says ready.
-  - Only that readiness disagreement detects the fault. A different assertion failure does not.
-  - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
-  - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
-  - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
+  - The program runs the full TestWindowCarryAgreesWithTheModel baseline in this same deep part and run before applying code-withhold-resolving-base-carry.patch.
+  - It runs the full comparison again through Bazel with no cached test result, using the real conflict worker and Git origin.
+  - The patch makes proveApprovals accept only ForwardMergeOnly and reject a resolving base merge that BaseMergesOnly accepts.
+  - Only test=TestWindowCarryAgreesWithTheModel/resolvingMergeCarriesApproval kind=readiness reach=1 pr=2 head=6 model=carried code=not-ready detects this fault.
+  - That reach has an approval at head 2, a conflict-resolving base merge at head 6 and passing required checks at head 6, with no resolution review.
+  - A different assertion failure detects nothing. A panic, build failure, unavailable tool or database, missing output, timeout or missing passing baseline gives no result.
+  - The patch is reverted after the run. The deep leg keeps its 350-minute hosted bound and never holds a merge.
 failing_example:
-  - The code fault code carry across resolution escapes, so the comparison named window carry agrees with the model still passes.
+  - The evaluator withholds the resolving base-merge carry but the complete deep comparison reports no intended disagreement.
 ---
 type: check
-id: merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-needs-no-independent-read
+id: merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-across-own-commit
 serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
 subject: code
 procedure: program
 test:
   runner: models
-  selector: merge-window merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-needs-no-independent-read
+  selector: merge-window merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-across-own-commit
   job: formal-models-deep / formal-models-deep
-claim: The deep carry comparison rejects a maker-only review after a resolving merge when the independent-read gate is bypassed
+claim: The deep carry comparison detects an evaluator that carries an earlier approval across an own commit
 procedure_text:
-  - The program runs this required code fault after the full unpatched carry comparison in the same native leg.
-  - It plants the code fault code carry needs no independent read, which makes the evaluator's check for an independent read of each conflict-resolving merge answer ready, and builds and runs the whole comparison named window carry agrees with the model through Bazel with no cached test result.
-  - Its directed scripted run first gives the pull request an approved boundary at an earlier head, then crosses a real forward merge that resolved a conflict, and records a review of the new head by that merge's own author and committer alone.
-  - The model still expects refusal until an independent review arrives. The faulty evaluator instead reports an approval at the resolving head.
-  - The directed run needs an independent review. At its second named state, only the merge's maker reviewed head 6.
-  - The model refuses pull request 2 at that head on its barred approval. The faulty code says ready.
-  - Only that readiness disagreement detects the fault. A different assertion failure does not.
-  - A panic, build failure, unavailable tool or database, missing output or timeout gives no result.
-  - The unpatched baseline from the same row and run must pass first. The patch is reverted after the run.
-  - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
+  - The program runs the full TestWindowCarryAgreesWithTheModel baseline in this same deep part and run before applying code-carry-across-own-commit.patch.
+  - It runs the full comparison again through Bazel with no cached test result, using the real conflict worker and Git origin.
+  - The patch makes the real conflict worker's forwardMergeOnly accept a one-parent descendant commit as a base merge. Ancestry is still required, so approvals of commits outside the pull request's history stay refused.
+  - Only test=TestWindowCarryAgreesWithTheModel/ownCommitDoesNotCarry kind=readiness reach=1 pr=2 head=6 model=refused code=ready detects this fault.
+  - That reach has an approval at head 2, an own commit at head 6 that merges nothing and passing required checks at head 6.
+  - The full baseline also refuses carry across an own edit in an otherwise clean two-parent merge and accepts a fresh approval at each own head.
+  - A different assertion failure detects nothing. A panic, build failure, unavailable tool or database, missing output, timeout or missing passing baseline gives no result.
+  - The patch is reverted after the run. The deep leg keeps its 350-minute hosted bound and never holds a merge.
 failing_example:
-  - The bypassed independent-read gate escapes, so the complete carry comparison still passes.
+  - The evaluator carries across the own commit but the complete deep comparison reports no intended disagreement.
 ---
 type: check
 id: merge-window-deep-typecheck-merge-window-checks-qnt-id6072136e-typechecks
@@ -5140,43 +5114,6 @@ procedure_text:
   - The build row keeps its cumulative 362110-second bound, 200G heap and 8 workers across Jobs and checkpoint continuations.
 failing_example:
   - A planted fault base conflict ready deep whose primary detection or one declared observation is missing or failed.
----
-type: check
-id: merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9-fault-carry-across-resolution-deep
-serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: merge-window merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9-fault-carry-across-resolution-deep
-  job: reconcile
-claim: With the planted fault carry across resolution deep applied, the exhaustive check finds a violation of holders ready deep
-procedure_text:
-  - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must finish a complete search within 300 seconds with a 16G heap and 8 workers, and its translation has a separate 1800-second bound.
-  - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
-  - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
-  - The build row keeps its cumulative 362110-second bound, 200G heap and 8 workers across Jobs and checkpoint continuations.
-failing_example:
-  - The planted fault carry across resolution deep escapes, so the check finds no violation of holders ready deep.
----
-type: check
-id: merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9-fault-carry-across-resolution-deep-complete-matrix
-serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: merge-window merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9-fault-carry-across-resolution-deep-complete-matrix
-  job: reconcile
-claim: The planted fault carry across resolution deep is detected by its primary check, and every declared observation of it completes, in the same row and run
-procedure_text:
-  - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It runs no checker and passes only when each named component of the same row, commit and run passed.
-  - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
-  - The build row keeps its cumulative 362110-second bound, 200G heap and 8 workers across Jobs and checkpoint continuations.
-failing_example:
-  - A planted fault carry across resolution deep whose primary detection or one declared observation is missing or failed.
 ---
 type: check
 id: merge-window-row-stale-becomes-current-idc212d58f-stale-becomes-current
@@ -8682,101 +8619,6 @@ procedure_text:
   - The build row keeps its cumulative 352390-second bound, 16G heap and 8 workers across Jobs and checkpoint continuations.
 failing_example:
   - A planted fault base conflict ready on fixtures whose primary detection or one declared observation is missing or failed.
----
-type: check
-id: merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures
-serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: merge-window merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures
-  job: reconcile
-claim: With the planted fault carry across resolution on fixtures applied, the exhaustive check finds a violation of holders ready on fixtures
-procedure_text:
-  - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must finish a complete search within 1800 seconds with a 16G heap and 8 workers, and its translation has a separate 1800-second bound.
-  - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
-  - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
-  - The build row keeps its cumulative 352390-second bound, 16G heap and 8 workers across Jobs and checkpoint continuations.
-failing_example:
-  - The planted fault carry across resolution on fixtures escapes, so the check finds no violation of holders ready on fixtures.
----
-type: check
-id: merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-highest-never-held
-serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: merge-window merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-highest-never-held
-  job: reconcile
-claim: Under the planted fault carry across resolution on fixtures, the sampled run of highest never held completes, and a violation it finds is recorded as the permitted co-violation
-procedure_text:
-  - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
-  - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
-  - Only the declared co-violation may break this property, and the run records it as observed or not observed.
-  - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
-  - The build row keeps its cumulative 352390-second bound, 16G heap and 8 workers across Jobs and checkpoint continuations.
-failing_example:
-  - An undecided run of highest never held under the planted fault carry across resolution on fixtures, which leaves its observation unrecorded.
----
-type: check
-id: merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-window-never-dequeues
-serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: merge-window merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-window-never-dequeues
-  job: reconcile
-claim: Under the planted fault carry across resolution on fixtures, the sampled run of window never dequeues still holds
-procedure_text:
-  - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
-  - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
-  - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
-  - The build row keeps its cumulative 352390-second bound, 16G heap and 8 workers across Jobs and checkpoint continuations.
-failing_example:
-  - An unlisted violation of window never dequeues under the planted fault carry across resolution on fixtures.
----
-type: check
-id: merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-no-race-in-one-transition
-serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: merge-window merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-observes-simulate-no-race-in-one-transition
-  job: reconcile
-claim: Under the planted fault carry across resolution on fixtures, the sampled run of no race in one transition still holds
-procedure_text:
-  - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
-  - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
-  - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
-  - The build row keeps its cumulative 352390-second bound, 16G heap and 8 workers across Jobs and checkpoint continuations.
-failing_example:
-  - An unlisted violation of no race in one transition under the planted fault carry across resolution on fixtures.
----
-type: check
-id: merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-complete-matrix
-serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: merge-window merge-window-row-holds-merge-window-checks-qnt-merge-window-idd8a9dd4e-fault-carry-across-resolution-on-fixtures-complete-matrix
-  job: reconcile
-claim: The planted fault carry across resolution on fixtures is detected by its primary check, and every declared observation of it completes, in the same row and run
-procedure_text:
-  - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It runs no checker and passes only when each named component of the same row, commit and run passed.
-  - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
-  - The build row keeps its cumulative 352390-second bound, 16G heap and 8 workers across Jobs and checkpoint continuations.
-failing_example:
-  - A planted fault carry across resolution on fixtures whose primary detection or one declared observation is missing or failed.
 ---
 type: check
 id: merge-window-row-stale-becomes-current-on-fixtures-id8884f778-stale-becomes-current-on-fixtures
