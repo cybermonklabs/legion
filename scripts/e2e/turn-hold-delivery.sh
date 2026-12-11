@@ -16,11 +16,12 @@
 # claims/turn-outcome as the claim's boot-token caller, the daemon logs it and answers it 200 with
 # failed false, and the tester's task stays held across the sweeps after it until the request
 # completes and the task is sent at the next sweep; and `stale-plugin-wait-holds-nothing`, the
-# turn outlives a restart of the daemon that leaves the implementer and three other issues'
-# implementers on an older plugin contract and the stale-plugin refresh gate one credit, which a
-# stale relaunch parked in the wake pacing holds; once the turn ends, the implementer's relaunch
-# waits for a later sweep and the tester's task is sent at the next sweep while that parked wake
-# still waits (packages/daemon/internal/daemon/turn_hold_delivery_live_test.go, which this script
+# turn outlives a restart of the daemon that leaves the implementer and two other issues'
+# implementers on an older plugin contract, a third's process ended, and the stale-plugin refresh
+# gate one credit, which a stale relaunch parked in the wake pacing behind that third's relaunch
+# holds; once the turn ends, the implementer's relaunch waits for a later sweep and the tester's
+# task is sent at the next sweep while that parked wake still waits
+# (packages/daemon/internal/daemon/turn_hold_delivery_live_test.go, which this script
 # builds with `-tags e2e`, and packages/daemon/internal/daemon/localruntime_live_test.go, the
 # runtime that starts a pane with no tmux). A request the stand-in keeps open is a valid Anthropic
 # stream, message_start and then a ping every 15 s, which holds one request of the pinned Oh My Pi

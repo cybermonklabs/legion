@@ -43,17 +43,19 @@
 //     writes for the pane and is never printed, and the check ends by reading every file of the
 //     evidence for it.
 //   - stale-plugin-wait-holds-nothing: the stand-in keeps the implementer's request open across a
-//     restart of the daemon. With the daemon stopped, the implementer and the idle implementers of
-//     three other issues (A, B and C) are written back to the plugin contract below this daemon's,
-//     the state an upgrade leaves, and the daemon boots again with worker_wakes_per_minute and
-//     worker_wake_burst 1, so its stale-plugin refresh gate holds one credit, and with its sweep
-//     every 10 s. The implementer, in a turn, takes no credit and its relaunch waits for the turn;
-//     the gate admits A, B and C one at a time, and a relaunch it admitted parks in the wake pacing
-//     holding the one credit while the gate refuses the rest. Once the state lists that parked
-//     wake due 40 s or more ahead, the stand-in completes the implementer's request: the
-//     implementer's relaunch meets the full gate and waits for a later sweep, and the tester's task
-//     is adopted and prompted at the next sweep, while that wake still waits and the implementer is
-//     still on its process.
+//     restart of the daemon. With the daemon stopped, the process of the idle implementer of one
+//     other issue (A) is ended, and the implementer and the idle implementers of two more (B and
+//     C) are written back to the plugin contract below this daemon's, the state an upgrade leaves;
+//     the daemon boots again with worker_wakes_per_minute and worker_wake_burst 1, so its
+//     stale-plugin refresh gate holds one credit and the pacer lets one wake out a minute, and
+//     with its sweep every 10 s. The implementer, in a turn, takes no credit and its relaunch
+//     waits for the turn; the gate admits B and C one at a time: the first relaunch runs at once,
+//     A's relaunch takes the pacer's next turn, and the second parks behind it holding the one
+//     credit while the gate refuses the rest. Once the state lists that parked wake due 40 s or
+//     more ahead, the stand-in completes the implementer's request: the implementer's relaunch
+//     meets the full gate and waits for a later sweep, and the tester's task is adopted and
+//     prompted at the next sweep, while that wake still waits and the implementer is still on its
+//     process.
 //
 // A request the stand-in keeps open is a valid Anthropic stream (keepAnthropicStream):
 // message_start, then a ping every 15 s, until the check ends the turn with the rest of a
@@ -449,15 +451,27 @@ func (r *turnHoldDeliveryLive) legacyRefusedReportHolds() {
 
 // stalePluginWaitHoldsNothing is a turn that has ended while its claim's stale-plugin relaunch
 // waits for the refresh gate: the implementer's request is kept open across a restart of the
-// daemon that leaves the implementer, A, B and C on an older plugin contract and the gate one
-// credit, which a relaunch of A, B or C parked in the pacing holds; the stand-in then completes
-// the request, and the tester's task is sent at the next sweep while that relaunch still waits.
+// daemon that leaves the implementer, B and C on an older plugin contract, A's process ended and
+// the gate one credit, which a relaunch of B or C parked in the pacing holds; the stand-in then
+// completes the request, and the tester's task is sent at the next sweep while that relaunch
+// still waits.
 //
 // No hook, override or fault holds the gate: a real stale claim's parked wake holds it, and the
 // timing setting beyond the configuration's keys is the sweep interval the daemon already gives
 // its rigs (overrides.orphanSweep). The implementer's own activity report is refused for its
 // contract, so the tester's adoption waits out the grace for that report (turnEndReportGrace)
 // before the sweep that sends it, inside adoptionNextSweep.
+//
+// A's ended process is what makes the parked wake's due moment certain. The boot's stale-plugin
+// pass runs before the runtime's first observation (supervision.start), so it admits B or C,
+// whose relaunch runs at once on the pacer's fresh bucket; the runtime then reports A's process
+// gone, and A's relaunch, a launch the gate does not bound, takes the pacer's next turn, a whole
+// interval or more ahead. The other of B and C, admitted once the first relaunch has started its
+// process and given its credit back, parks behind A's, due two intervals or more after the boot.
+// Were the second stale relaunch first in line, its due moment would be the pacer's next interval
+// plus its jitter, counted from the first relaunch's turn, while the moment it joins waits on how
+// long the first relaunch's old process takes to end: it could be listed less than
+// turnHoldRefreshAhead ahead.
 func (r *turnHoldDeliveryLive) stalePluginWaitHoldsNothing() {
 	t := r.t
 	ctx := context.Background()
@@ -494,7 +508,13 @@ func (r *turnHoldDeliveryLive) stalePluginWaitHoldsNothing() {
 	}
 
 	r.d.stop()
-	for _, token := range append([]claim.Token{implementer}, others...) {
+	dead, found, err := r.st.ReadClaim(ctx, others[0])
+	if err != nil || !found || dead.Locator == nil {
+		t.Fatalf("read %s while the daemon is stopped: found %t, %v, want its recorded process", others[0], found, err)
+	}
+	killed := r.rt.killProcessGroup(*dead.Locator)
+	stale := append([]claim.Token{implementer}, others[1:]...)
+	for _, token := range stale {
 		c, found, err := r.st.ReadClaim(ctx, token)
 		if err != nil || !found {
 			t.Fatalf("read %s while the daemon is stopped: found %t, %v", token, found, err)
@@ -510,10 +530,11 @@ func (r *turnHoldDeliveryLive) stalePluginWaitHoldsNothing() {
 	booted, booting := r.daemon.count(), time.Now()
 	r.d = startDaemonLoggingFor(r.root, r.t, r.cfg, o, slog.New(r.daemon))
 	r.d.t = r.t
-	r.note("stopped the daemon with every pane running and %s's request open; wrote the recorded plugin contract of %s and of A, B and C to %d, "+
-		"below this daemon's %d and at or above its floor %d, through the store's PutClaim, leaving %s on %d; booted the daemon again over the same store, "+
-		"API port and worker-stream socket with worker_wakes_per_minute %d, worker_wake_burst %d and its sweep every %s",
-		implementer, implementer, older, api.DaemonAPIVersion(), api.DaemonAPIFloor(), tester, api.DaemonAPIVersion(),
+	r.note("stopped the daemon with every pane running and %s's request open; ended the process group of A, %s (pid %d), which leaves its recorded contract at %d; "+
+		"wrote the recorded plugin contract of %s and of B and C to %d, below this daemon's %d and at or above its floor %d, through the store's PutClaim, "+
+		"leaving %s on %d; booted the daemon again over the same store, API port and worker-stream socket with worker_wakes_per_minute %d, "+
+		"worker_wake_burst %d and its sweep every %s",
+		implementer, others[0], killed, dead.PluginContract, implementer, older, api.DaemonAPIVersion(), api.DaemonAPIFloor(), tester, api.DaemonAPIVersion(),
 		r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst, turnHoldSweep)
 
 	var waits *loggedRecord
@@ -525,7 +546,7 @@ func (r *turnHoldDeliveryLive) stalePluginWaitHoldsNothing() {
 	}
 	r.note("the second boot's pass found %s stale in its turn: %q, %v", implementer, waits.Message, waits.Attrs)
 
-	parked, read, listed := r.parkedRefresh(booting, others)
+	parked, read, listed := r.parkedRefresh(booting, others[1:])
 	gateFull := r.logs(func(record loggedRecord) bool {
 		return record.Message == holdGateFullMessage && record.at.After(booting)
 	})
@@ -574,18 +595,18 @@ func (r *turnHoldDeliveryLive) stalePluginWaitHoldsNothing() {
 }
 
 // parkedRefresh polls GET /legion/v1/state's wakesWaiting from the second boot, at booting, until
-// it lists a stale-plugin relaunch (supervise.WakePluginRefresh) of A, B or C due
+// it lists a stale-plugin relaunch (supervise.WakePluginRefresh) of a claim of stale (B and C) due
 // turnHoldRefreshAhead or more after the read, and answers that wake, the moment of the read and
 // what the read listed. With none listed within turnHoldRefreshWithin of the boot it fails the
 // check at gate-full, naming what the last read held: the check never ends the turn without one.
-func (r *turnHoldDeliveryLive) parkedRefresh(booting time.Time, others []claim.Token) (api.WakeWaiting, time.Time, []api.WakeWaiting) {
+func (r *turnHoldDeliveryLive) parkedRefresh(booting time.Time, stale []claim.Token) (api.WakeWaiting, time.Time, []api.WakeWaiting) {
 	r.t.Helper()
 	for {
 		listed := r.d.state().WakesWaiting
 		read := time.Now()
 		for _, wake := range listed {
 			if wake.Kind == supervise.WakePluginRefresh && wake.DueAt.Sub(read) >= turnHoldRefreshAhead {
-				for _, other := range others {
+				for _, other := range stale {
 					if wake.Claim == other {
 						return wake, read, listed
 					}
@@ -593,7 +614,7 @@ func (r *turnHoldDeliveryLive) parkedRefresh(booting time.Time, others []claim.T
 			}
 		}
 		if read.Sub(booting) > turnHoldRefreshWithin {
-			r.fails("gate-full", "no %s wake of A, B or C due %s or more after the read was listed within %s of the second boot; wakesWaiting held %s",
+			r.fails("gate-full", "no %s wake of B or C due %s or more after the read was listed within %s of the second boot; wakesWaiting held %s",
 				supervise.WakePluginRefresh, turnHoldRefreshAhead, turnHoldRefreshWithin, describeWakes(listed))
 		}
 		time.Sleep(500 * time.Millisecond)
