@@ -4,6 +4,7 @@ import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
+import { readAfterOwnEdit } from "../../api/corrected-post";
 import type {
   Actor,
   Artifact,
@@ -693,14 +694,14 @@ export function CommentTurn({
   const agentText = useAgentText();
   const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
   /** One attempt of a comment edit's save, which marks the comment saving while it is out and
-   *  reads the issue's comments again once it lands: `save` is the request the composer's press
-   *  made (`SaveCommentEdit`). */
+   *  reads the issue's comments again once it lands (`readAfterOwnEdit`): `save` is the request
+   *  the composer's press made (`SaveCommentEdit`). */
   const editComment = useCallback<SaveCommentEdit>(
     async (id, save) => {
       setSavingCommentEditId(id);
       try {
         const comment = await save();
-        await queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
+        await readAfterOwnEdit(queryClient, ["comments", issueKey], id);
         return comment;
       } finally {
         setSavingCommentEditId(undefined);
