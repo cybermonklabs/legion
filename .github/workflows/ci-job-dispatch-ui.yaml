@@ -2,8 +2,9 @@ name: CI job dispatch-ui
 
 # The steps of `.github/workflows/ci.yaml#dispatch-ui` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# `if:` that decides whether this file runs at all. Inside it, each of the two jobs below reads
-# its own unit's presence in the `changes` job's `bazel_units`.
+# `if:` that decides whether this file runs at all. Inside it, each of the two test jobs below
+# reads its own unit's presence in the `changes` job's `bazel_units`, and each unit's aggregate
+# job at the end reads the plan of the job it judges.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
@@ -38,6 +39,8 @@ jobs:
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-ui']['dispatch-ui'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 17
+    outputs:
+      dispatch_ui: ${{ steps.plan-dispatch-ui.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 17 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: dispatch-ui/dispatch-ui
@@ -97,6 +100,15 @@ jobs:
         timeout-minutes: 4
         run: bun run check:clones
         working-directory: packages/dispatch
+      # The unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-dispatch-ui
+        name: Read the selector's plan of unit dispatch-ui/dispatch-ui
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-ui/dispatch-ui
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -114,6 +126,8 @@ jobs:
     # This measurement does not guarantee future run times.
     # https://github.com/cybermonklabs/legion/actions/runs/46490968302/job/142112855767
     timeout-minutes: 15 # 829 s + 60 s for Zsh = 889 s < 900 s.
+    outputs:
+      dispatch_ui_harness: ${{ steps.plan-dispatch-ui-harness.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: dispatch-ui/dispatch-ui-harness
@@ -177,6 +191,15 @@ jobs:
           job: dispatch-ui
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-ui-harness
+      # The unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-dispatch-ui-harness
+        name: Read the selector's plan of unit dispatch-ui/dispatch-ui-harness
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-ui/dispatch-ui-harness
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -184,3 +207,49 @@ jobs:
           job: dispatch-ui
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # Each unit's check: it passes only when every leg the selector planned for the unit ran and
+  # passed, and is skipped where it planned none. It posts no check run, so it reads the
+  # repository alone.
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-dispatch-ui:
+    name: unit dispatch-ui/dispatch-ui
+    needs: dispatch-ui
+    if: ${{ !cancelled() && needs.dispatch-ui.outputs.dispatch_ui == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-ui/dispatch-ui
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.dispatch-ui.result }}
+
+  unit-dispatch-ui-harness:
+    name: unit dispatch-ui/dispatch-ui-harness
+    needs: dispatch-ui-harness
+    if: ${{ !cancelled() && needs.dispatch-ui-harness.outputs.dispatch_ui_harness == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-ui/dispatch-ui-harness
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.dispatch-ui-harness.result }}

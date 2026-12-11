@@ -1,8 +1,5 @@
 package daemon
 
-//ci:reads packages/daemon/**/*.go claimsInventory, which internal/daemon's claims-read tests use, walks the checkout's non-test Go source through testcheckout
-//ci:reads packages/daemon/internal/store/testdata/claims-statements.txt claimsInventory reads each statement's kind from the same checkout
-
 import (
 	"bufio"
 	"context"

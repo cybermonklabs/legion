@@ -29,7 +29,8 @@ name: CI job daemon-go
 # test lands in some target with no edit (each package's last group). No two of the job's four
 # units share a target, so nothing orders the jobs. ci-ok reads them through the caller's result,
 # which GitHub makes out of every job of this file: a leg that failed or was cancelled fails it,
-# so no job here waits for the legs only to pass their result on.
+# so no job here waits for the legs only to pass their result on. Each unit's aggregate job at
+# the end waits for them to judge their Bazel evidence against the selector's plan.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 #
 # Everything here is what those steps need and nothing else, each kind of leg taking its own part,
@@ -133,6 +134,8 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+    outputs:
+      legs: ${{ steps.plan-legs.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 88 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # One service for all three: the Go daemon's unit tests' Postgres, the broker rig its
@@ -262,6 +265,15 @@ jobs:
           unit: legs
           leg: ${{ matrix.leg }}
           flags: --test_timeout=900 --test_env=LEGION_RUN_FUZZ_ITERS --test_env=LEGION_E2E_PG_DSN
+      # The unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-legs
+        name: Read the selector's plan of unit daemon-go/legs
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: daemon-go/legs
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -312,6 +324,8 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+    outputs:
+      race_daemon: ${{ steps.plan-race-daemon.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # internal/daemon's store (testpg).
@@ -448,6 +462,16 @@ jobs:
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
 
+      # The unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-race-daemon
+        name: Read the selector's plan of unit daemon-go/race-daemon
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: daemon-go/race-daemon
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
+
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -487,6 +511,9 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+    outputs:
+      race: ${{ steps.plan-race.outputs.state }}
+      merge_order: ${{ steps.plan-merge-order.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
@@ -637,6 +664,23 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: merge-order
           flags: --stamp --workspace_status_command=bazel/go/contract-order-status.sh --test_timeout=60
+      # Each unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-race
+        name: Read the selector's plan of unit daemon-go/race
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: daemon-go/race
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
+      - id: plan-merge-order
+        name: Read the selector's plan of unit daemon-go/merge-order
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: daemon-go/merge-order
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -644,3 +688,91 @@ jobs:
           job: daemon-go
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # Each unit's check: it passes only when every leg the selector planned for the unit ran and
+  # passed, and is skipped where it planned none. It posts no check run, so it reads the
+  # repository alone. A job that runs two units has one result for both.
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-legs:
+    name: unit daemon-go/legs
+    needs: daemon-go-legs
+    if: ${{ !cancelled() && needs.daemon-go-legs.outputs.legs == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: daemon-go/legs
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.daemon-go-legs.result }}
+
+  unit-race-daemon:
+    name: unit daemon-go/race-daemon
+    needs: daemon-go-race-legs
+    if: ${{ !cancelled() && needs.daemon-go-race-legs.outputs.race_daemon == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: daemon-go/race-daemon
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.daemon-go-race-legs.result }}
+
+  unit-race:
+    name: unit daemon-go/race
+    needs: daemon-go-race-rest
+    if: ${{ !cancelled() && needs.daemon-go-race-rest.outputs.race == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: daemon-go/race
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.daemon-go-race-rest.result }}
+
+  unit-merge-order:
+    name: unit daemon-go/merge-order
+    needs: daemon-go-race-rest
+    if: ${{ !cancelled() && needs.daemon-go-race-rest.outputs.merge_order == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: daemon-go/merge-order
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.daemon-go-race-rest.result }}

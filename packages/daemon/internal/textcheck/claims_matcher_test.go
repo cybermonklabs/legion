@@ -1,7 +1,5 @@
 package textcheck
 
-//ci:reads packages/daemon/**/*.go TestTheClaimsMatcherNamesEachStatementAsItIsSent walks every non-test .go file under packages/daemon (../..)
-
 import (
 	"slices"
 	"strings"

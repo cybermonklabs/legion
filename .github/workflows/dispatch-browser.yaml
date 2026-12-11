@@ -61,7 +61,7 @@ jobs:
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
+        with: &setup-go-inputs
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
@@ -135,6 +135,9 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
     timeout-minutes: 56 # 2040 + 5 × 120 + 486 + 4 + 59 + 180 + 2 = 3371 s; ceiling 3360 s.
+    outputs:
+      shard: ${{ steps.plan-shard.outputs.state }}
+      references: ${{ steps.plan-references.outputs.state }}
     env:
       BAZEL_UNIT: dispatch-browser/shard[6]
       BAZEL_TARGETS: >-
@@ -170,7 +173,8 @@ jobs:
         with:
           persist-credentials: false
       # why: .github/ci-notes/dispatch-browser.md#shard-binaries
-      - id: binaries
+      - &binaries-download
+        id: binaries
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         timeout-minutes: 2
         continue-on-error: true
@@ -178,14 +182,16 @@ jobs:
           name: ${{ inputs.job }}-binaries
           path: packages/envoy/out/dispatch-e2e-binaries-1
       # why: .github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script
-      - name: Download the binaries again, after a first attempt that did not complete
+      - &binaries-retry
+        name: Download the binaries again, after a first attempt that did not complete
         if: steps.binaries.outcome != 'success'
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/envoy/out/dispatch-e2e-binaries-2 "${{ inputs.job }}-binaries"
       # why: .github/ci-notes/dispatch-browser.md#binaries-placement
-      - name: Place the binaries of the attempt that completed
+      - &binaries-place
+        name: Place the binaries of the attempt that completed
         env:
           FIRST: ${{ steps.binaries.outcome }}
         run: |
@@ -194,7 +200,8 @@ jobs:
           mkdir -p packages/envoy/out/dispatch-e2e-broker
           cp -R "packages/envoy/out/dispatch-e2e-binaries-$attempt/." packages/envoy/out/dispatch-e2e-broker/
       # why: .github/ci-notes/dispatch-browser.md#shard-executable-bits
-      - name: Make the downloaded binaries executable
+      - &binaries-executable
+        name: Make the downloaded binaries executable
         run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
@@ -207,20 +214,23 @@ jobs:
         run: bun run build:dispatch
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#dashboard-downloads
-      - id: dashboard
+      - &dashboard-download
+        id: dashboard
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         timeout-minutes: 2
         continue-on-error: true
         with:
           name: ${{ inputs.job }}-dashboard
           path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
+      - &dashboard-retry
+        name: Download the dashboard again, after a first attempt that did not complete
         if: steps.dashboard.outcome != 'success'
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
-      - name: Place the dashboard of the attempt that completed
+      - &dashboard-place
+        name: Place the dashboard of the attempt that completed
         run: |
           from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
           if [ -e packages/dispatch/web/dist ]; then
@@ -229,12 +239,14 @@ jobs:
           fi
           mv "$from" packages/dispatch/web/dist
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Set up Bazel
+      - &setup-bazel
+        name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: ${{ inputs.job }}
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Build the legs' data with Bazel
+      - &legs-data
+        name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#shard-postgres
       - name: Read the lanes' PostgreSQL and time its provider
@@ -375,6 +387,23 @@ jobs:
         if: always() && steps.file-store.outcome == 'success'
         timeout-minutes: 2 # Master 10 s + weed shell 60 s = 70 s < 120 s.
         run: packages/envoy/internal/tests3/one-collection.sh check dispatch-e2e-objects "$RUNNER_TEMP/weed.log"
+      # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+      - id: plan-shard
+        name: Read the selector's plan of unit ${{ inputs.job }}/shard
+        if: &plan-if ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: ${{ inputs.job }}/shard
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
+      - id: plan-references
+        name: Read the selector's plan of unit dispatch-browser-pr/references
+        if: ${{ !cancelled() && inputs.lane == 'pull-request' && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-browser-pr/references
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
 
   alone:
     name: alone-share (${{ matrix.project }})
@@ -387,6 +416,8 @@ jobs:
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#alone-budget
     timeout-minutes: 18 # 240 + 4 × 120 + 408 + 5 + 62 = 1195 s; ceiling 1080 s.
+    outputs:
+      alone: ${{ steps.plan-alone.outputs.state }}
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
     env:
       BAZEL_UNIT: dispatch-browser/alone[4]
@@ -409,31 +440,12 @@ jobs:
         with:
           persist-credentials: false
       # why: .github/ci-notes/dispatch-browser.md#alone-binaries
-      - id: binaries
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          name: ${{ inputs.job }}-binaries
-          path: packages/envoy/out/dispatch-e2e-binaries-1
+      - *binaries-download
       # why: .github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script
-      - name: Download the binaries again, after a first attempt that did not complete
-        if: steps.binaries.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/envoy/out/dispatch-e2e-binaries-2 "${{ inputs.job }}-binaries"
-      - name: Place the binaries of the attempt that completed
-        env:
-          FIRST: ${{ steps.binaries.outcome }}
-        run: |
-          attempt=1
-          [ "$FIRST" = success ] || attempt=2
-          mkdir -p packages/envoy/out/dispatch-e2e-broker
-          cp -R "packages/envoy/out/dispatch-e2e-binaries-$attempt/." packages/envoy/out/dispatch-e2e-broker/
+      - *binaries-retry
+      - *binaries-place
       # why: .github/ci-notes/dispatch-browser.md#alone-executable-bits
-      - name: Make the downloaded binaries executable
-        run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
+      - *binaries-executable
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
       # why: .github/ci-notes/dispatch-browser.md#alone-contracts
@@ -441,35 +453,13 @@ jobs:
         run: bun run build:dispatch
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#dashboard-downloads
-      - id: dashboard
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          name: ${{ inputs.job }}-dashboard
-          path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
-      - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+      - *dashboard-download
+      - *dashboard-retry
+      - *dashboard-place
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: ${{ inputs.job }}
+      - *setup-bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+      - *legs-data
       # why: .github/ci-notes/dispatch-browser.md#alone-postgres
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 1
@@ -524,6 +514,14 @@ jobs:
           name: ${{ inputs.job }}-test-results-alone-${{ matrix.project }}-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
           if-no-files-found: ignore
+      - id: plan-alone
+        name: Read the selector's plan of unit dispatch-browser/alone
+        if: *plan-if
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-browser/alone
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
 
   # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
   multiprocess:
@@ -532,6 +530,8 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#multiprocess-budget
     timeout-minutes: 33 # 2 + 2 + 2 + 3 + 4 + 2 + 10 min plus 280 + 120 + 2 + 43 s = 32 min 25 s.
+    outputs:
+      multiprocess: ${{ steps.plan-multiprocess.outputs.state }}
     env:
       BAZEL_UNIT: dispatch-browser/multiprocess
       BAZEL_TARGETS: //packages/dispatch:e2e_multiprocess
@@ -545,16 +545,12 @@ jobs:
         run: .github/scripts/fetch-main-history.sh
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+        with: *setup-go-inputs
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-cache
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
+        with: &envoy-test-cache-inputs
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
@@ -586,27 +582,9 @@ jobs:
         run: bun run build:dispatch
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#dashboard-downloads
-      - id: dashboard
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          name: ${{ inputs.job }}-dashboard
-          path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
-      - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+      - *dashboard-download
+      - *dashboard-retry
+      - *dashboard-place
       # why: .github/ci-notes/dispatch-browser.md#retention-pair
       - name: Find the retention pair the roll rows need
         id: retention
@@ -643,13 +621,9 @@ jobs:
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: ${{ inputs.job }}
+      - *setup-bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+      - *legs-data
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
       - name: Browser-test the two-builds rows, dispatch dashboard and a sign-in against two server processes
         if: inputs.ci-ok-changes != ''
@@ -689,6 +663,14 @@ jobs:
         with:
           name: ${{ inputs.job }}-multiprocess-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
+      - id: plan-multiprocess
+        name: Read the selector's plan of unit dispatch-browser/multiprocess
+        if: *plan-if
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-browser/multiprocess
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
 
   # why: .github/ci-notes/dispatch-browser.md#embedder
   embedder:
@@ -696,6 +678,8 @@ jobs:
     if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null
     runs-on: ubuntu-24.04
     timeout-minutes: 19 # 4 + 3 + 2 + 2 + 2 min plus 136 + 120 + 3 + 47 s = 18 min 6 s.
+    outputs:
+      embedder: ${{ steps.plan-embedder.outputs.state }}
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
     env:
       BAZEL_UNIT: dispatch-browser/embedder
@@ -712,15 +696,11 @@ jobs:
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+        with: *setup-go-inputs
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
+        with: &envoy-cache-inputs
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
@@ -733,27 +713,9 @@ jobs:
         run: bun run build:dispatch
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#dashboard-downloads
-      - id: dashboard
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          name: ${{ inputs.job }}-dashboard
-          path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
-      - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+      - *dashboard-download
+      - *dashboard-retry
+      - *dashboard-place
       - name: Build the Dispatch server for the embedder lane
         # why: .github/ci-notes/dispatch-browser.md#embedder-server
         run: go build -o ./dispatch-e2e ./cmd/dispatch
@@ -776,13 +738,9 @@ jobs:
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: ${{ inputs.job }}
+      - *setup-bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+      - *legs-data
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test the bar's two tiers against a counting embedder
         if: inputs.ci-ok-changes != ''
@@ -815,33 +773,40 @@ jobs:
         with:
           name: ${{ inputs.job }}-embedder-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
+      - id: plan-embedder
+        name: Read the selector's plan of unit ${{ inputs.job }}/embedder
+        if: *plan-if
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: ${{ inputs.job }}/embedder
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
 
   # why: .github/ci-notes/dispatch-browser.md#ask-card
   ask-card:
+    name: ask-card-share
     needs: dashboard
-    if: inputs.lane == 'pull-request'
+    if: inputs.lane == 'pull-request' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['ask-card'] != null)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20 # 4 + 5 + 2 + 2 + 2 min plus 171 + 120 s = 19 min 51 s.
+    timeout-minutes: 20
+    outputs:
+      ask_card: ${{ steps.plan-ask-card.outputs.state }}
+    env:
+      BAZEL_UNIT: dispatch-browser-pr/ask-card
+      BAZEL_TARGETS: >-
+        //.github/ci/jobs:dispatch-browser-pr_steps
+        //packages/dispatch:e2e_ask_card
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+        with: *setup-go-inputs
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-{0}-{1}-', runner.os, runner.arch) || '' }}
+        with: *envoy-cache-inputs
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Build contracts for dispatch e2e
@@ -849,27 +814,9 @@ jobs:
         run: bun run build:dispatch
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#dashboard-downloads
-      - id: dashboard
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          name: ${{ inputs.job }}-dashboard
-          path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
-      - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+      - *dashboard-download
+      - *dashboard-retry
+      - *dashboard-place
       - name: Build the Dispatch server for the ask-card lane
         # why: .github/ci-notes/dispatch-browser.md#ask-card-server
         run: go build -o ./dispatch-e2e ./cmd/dispatch
@@ -891,20 +838,48 @@ jobs:
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
+      # why: .github/ci-notes/dispatch-browser.md#ask-card
+      - *setup-bazel
+      - *legs-data
       - name: Browser-test the ask card against the stand-in model
-        # why: .github/ci-notes/dispatch-browser.md#ask-card-rows
+        if: inputs.ci-ok-changes != ''
         timeout-minutes: 5 # 258 s × 1.15 = 297 s -> 5 min.
-        run: |
-          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
-          export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}
-          bun run e2e:ask-card:run
-        working-directory: packages/dispatch
+        uses: ./.github/actions/bazel-test
+        env:
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: ${{ inputs.job }}
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: ask-card
+          flags: >-
+            --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS
+            --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
+      - name: Browser-test the ask card against the stand-in model, the target by name
+        if: inputs.ci-ok-changes == ''
+        timeout-minutes: 5
+        env:
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
+        run: >-
+          bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
+          --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
+          --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_ask_card
       # why: .github/ci-notes/dispatch-browser.md#ask-card
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:
           name: ${{ inputs.job }}-ask-card-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
+      - id: plan-ask-card
+        name: Read the selector's plan of unit dispatch-browser-pr/ask-card
+        if: *plan-if
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-browser-pr/ask-card
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
 
   # why: .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets
   # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
@@ -913,6 +888,8 @@ jobs:
     if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['visual'] != null)
     runs-on: ubuntu-24.04
     timeout-minutes: 15 # 240 + 120 + 120 + 297 + 120 + 2 + 45 + 2 = 946 s; ceiling 900 s.
+    outputs:
+      visual: ${{ steps.plan-visual.outputs.state }}
     env:
       BAZEL_UNIT: dispatch-browser/visual
       BAZEL_TARGETS: //packages/dispatch:e2e_visual
@@ -922,21 +899,12 @@ jobs:
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+        with: *setup-go-inputs
       # why: .github/ci-notes/dispatch-browser.md#visual-cache
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) || '' }}
+        with: *envoy-test-cache-inputs
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
       # visual.e2e.ts imports visual-guard.ts, which reads the assembled OpenAPI document.
@@ -948,27 +916,9 @@ jobs:
         run: bun run build:dispatch
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#dashboard-downloads
-      - id: dashboard
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          name: ${{ inputs.job }}-dashboard
-          path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
-      - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+      - *dashboard-download
+      - *dashboard-retry
+      - *dashboard-place
       # why: .github/ci-notes/dispatch-browser.md#visual-browsers
       - name: Pull the pinned Playwright copy
         # why: .github/ci-notes/dispatch-browser.md#visual-image
@@ -985,13 +935,9 @@ jobs:
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: ${{ inputs.job }}
+      - *setup-bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+      - *legs-data
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test dispatch dashboard against its baselines
         if: inputs.ci-ok-changes != ''
@@ -1027,6 +973,14 @@ jobs:
             packages/dispatch/e2e/__screenshots__
             ${{ runner.temp }}/dispatch-e2e-run-*/worker-*/log/*.log
           if-no-files-found: ignore
+      - id: plan-visual
+        name: Read the selector's plan of unit dispatch-browser/visual
+        if: *plan-if
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-browser/visual
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
 
   # why: .github/ci-notes/dispatch-browser.md#report-merge
   merge:
@@ -1174,3 +1128,118 @@ jobs:
           .github/scripts/dispatch-browser-verdict.sh --no-reading-three
           "${{ needs.binaries.result }}" "${{ needs.dashboard.result }}"
           success skipped skipped skipped
+
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-shard:
+    name: unit ${{ inputs.job }}/shard
+    needs: shard
+    if: ${{ !cancelled() && needs.shard.outputs.shard == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: &unit-read
+      contents: read
+    steps:
+      - &unit-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: ${{ inputs.job }}/shard
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.shard.result }}
+
+  # why: .github/ci-notes/dispatch-browser.md#the-third-lane-references
+  unit-references:
+    name: unit dispatch-browser-pr/references
+    needs: shard
+    if: ${{ inputs.job == 'dispatch-browser-pr' && !cancelled() && needs.shard.outputs.references == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions: *unit-read
+    steps:
+      - *unit-checkout
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-browser-pr/references
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.shard.result }}
+
+  unit-alone:
+    name: unit dispatch-browser/alone
+    needs: alone
+    if: ${{ inputs.job == 'dispatch-browser' && !cancelled() && needs.alone.outputs.alone == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: *unit-read
+    steps:
+      - *unit-checkout
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-browser/alone
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.alone.result }}
+
+  unit-multiprocess:
+    name: unit dispatch-browser/multiprocess
+    needs: multiprocess
+    if: ${{ inputs.job == 'dispatch-browser' && !cancelled() && needs.multiprocess.outputs.multiprocess == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: *unit-read
+    steps:
+      - *unit-checkout
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-browser/multiprocess
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.multiprocess.result }}
+
+  unit-embedder:
+    name: unit ${{ inputs.job }}/embedder
+    needs: embedder
+    if: ${{ !cancelled() && needs.embedder.outputs.embedder == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: *unit-read
+    steps:
+      - *unit-checkout
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: ${{ inputs.job }}/embedder
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.embedder.result }}
+
+  unit-ask-card:
+    name: unit dispatch-browser-pr/ask-card
+    needs: ask-card
+    if: ${{ inputs.job == 'dispatch-browser-pr' && !cancelled() && needs.ask-card.outputs.ask_card == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: *unit-read
+    steps:
+      - *unit-checkout
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-browser-pr/ask-card
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.ask-card.result }}
+
+  unit-visual:
+    name: unit dispatch-browser/visual
+    needs: visual
+    if: ${{ inputs.job == 'dispatch-browser' && !cancelled() && needs.visual.outputs.visual == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: *unit-read
+    steps:
+      - *unit-checkout
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-browser/visual
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.visual.result }}

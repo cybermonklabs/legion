@@ -618,8 +618,10 @@ check "keeps it a failure" \
 # caller calls: whether ci-ok needs the caller, the file, the job ids of the file whose `if:` is
 # anything but a test of its own units' presence in `bazel_units` (each a BAZEL_UNIT or
 # BAZEL_UNIT_<n> of the job's env:, joined by ||) beside, at most, the caller's fail-open term (a
-# `changes` whose result is not success, which only adds runs), whether the removed job is still
-# in it, and the check runs of the legs job's first two legs.
+# `changes` whose result is not success, which only adds runs), or a unit aggregate's read of the
+# plan its producer took of the same unit after `!cancelled()`, which skips it only where that
+# plan holds no leg (`.github/scripts/ci_workflow_rules.py#check_unit_aggregates`), whether the
+# removed job is still in it, and the check runs of the legs job's first two legs.
 gate_facts() {
   python3 - "$script_dir/../workflows" "$1" "$2" "$3" <<'PY'
 import pathlib, re, sys, yaml
@@ -634,13 +636,30 @@ UNIT_TERM = re.compile(r"fromJSON\(fromJSON\(inputs\.ci-ok-changes \|\| '\{\}'\)
 # The fail-open term (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken),
 # word for word: it only adds runs, so beside a unit term it skips no job that has a unit to run.
 FAIL_OPEN = "fromJSON(inputs.ci-ok-changes || '{}').result != 'success'"
+# A unit aggregate's one condition: its producer's plan of the same unit, after `!cancelled()`.
+PLANNED = re.compile(r"!cancelled\(\) && needs\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+) == 'planned'")
+def aggregate(job, condition):
+    gate = PLANNED.fullmatch(condition)
+    if not gate or job.get("needs") != gate[1]:
+        return False
+    producer = called.get(gate[1]) or {}
+    read = re.fullmatch(r"\$\{\{ steps\.([A-Za-z0-9_-]+)\.outputs\.state \}\}",
+                        str((producer.get("outputs") or {}).get(gate[2], "")))
+    def read_units(steps, mode, step_id=None):
+        return {str((s.get("with") or {}).get("unit", "")) for s in steps or []
+                if isinstance(s, dict) and s.get("uses") == "./.github/actions/ci-unit-result"
+                and str((s.get("with") or {}).get("mode", "evaluate")) == mode
+                and step_id in (None, s.get("id"))}
+    units = read_units(job.get("steps"), "evaluate")
+    plans = read_units(producer.get("steps"), "plan", read[1]) if read else set()
+    return bool(units) and units == plans and all(u.startswith(f"{caller}/") for u in units)
 def units(job):
     return {str(value).split("/", 1)[1].split("[", 1)[0] for key, value in (job.get("env") or {}).items()
             if re.fullmatch(r"BAZEL_UNIT(_[2-9])?", str(key)) and str(value).startswith(f"{caller}/")}
 def own_if(job):
     condition = str(job.get("if", "")).strip()
     condition = condition.removeprefix("${{").removesuffix("}}").strip()
-    if not condition:
+    if not condition or aggregate(job, condition):
         return False
     own = units(job)
     rest = UNIT_TERM.sub(lambda m: "" if m[1] == caller and m[2] in own else m[0], condition)
@@ -702,7 +721,7 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   echo "case: a failing leg of $removed fails ci-ok through $caller, with no job between them"
   check "ci-ok needs $caller" "$(contains "$facts" '^needed=True|')"
   check "the file $caller calls holds no job $removed" "$(contains "$facts" '|removed_present=False|')"
-  check "no job of that file carries an if: but its own units' presence and the fail-open term, which only adds runs, so none ends skipped while it has a unit to run" \
+  check "no job of that file carries an if: but its own units' presence, the fail-open term, which only adds runs, or an aggregate's read of its producer's plan of its unit, so none ends skipped while it has a unit to run" \
     "$(contains "$facts" '|if=none|')"
   check_runs changes lint "$leg" "$leg2"
   annotations "$leg" 'Process completed with exit code 1.'

@@ -1,7 +1,5 @@
 package processes
 
-//ci:reads packages/envoy/scripts/excerpt-writes.sh TestExcerptWritesRegistrationCheckScript runs bash ../../../scripts/excerpt-writes.sh --registration-check against fresh head, both upgraded-from-main (8684184e, 8e961beb), pre-owed and original-owed-migration test databases, and TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase against a socket directory no server listens in
-
 import (
 	"context"
 	"errors"

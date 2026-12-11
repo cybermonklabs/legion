@@ -711,6 +711,7 @@ DISPATCH_TEST_DATABASE_URL=postgres://â€¦ BROKER_TEST_DATABASE_URL=postgres://â€
   packages/envoy/scripts/database-skips.sh --var DISPATCH_TEST_DATABASE_URL \
   --var BROKER_TEST_DATABASE_URL --race --timeout 70m ./internal/dispatch/api/
 packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-skip=PATTERN] [PACKAGE...]
+packages/envoy/scripts/database-skips.sh --table-packages
 ```
 
 A `PACKAGE` is a pattern under `packages/envoy`, `./dir/` or `./dir/...`. With none it runs
@@ -741,6 +742,12 @@ refused without `--report`.
 On CI each test run also keeps an exact copy of its report in
 `$RUNNER_TEMP/go-test-events/database-skips-*.jsonl` for the job's artifact. Locally the
 temporary report is deleted on exit. `--report` writes no events file.
+
+`--table-packages` must be used alone.
+It prints the default table's module-relative package directories, such as `internal/cipher/api`, one per line.
+It uses the same `go list` expansion and `DEFAULT_EXCEPT` filtering as the default and `--count-table` paths.
+It runs no tests and requires no database variable.
+A failed listing or an empty filtered table fails this mode.
 
 It names the packages as `go list` does under the run's own flags, so a pattern spelled
 `./cmd/./cipherd/` counts the package it runs. It prints `SKIP PACKAGE TEST` for each skip of a

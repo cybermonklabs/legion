@@ -432,6 +432,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-broker-client.yaml",
     ],
@@ -443,6 +444,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         ":postgres_service_settings",
         "//:.github/workflows/ci-job-broker-multiprocess.yaml",
@@ -471,6 +473,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-ci-filters.yaml",
         "//packages/daemon:go.mod",
@@ -483,6 +486,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_install_crane",
         ":action_setup_bazel",
         ":check_ci_images",
@@ -498,6 +502,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_install_claude_code",
         ":action_install_codex",
         ":action_install_zsh",
@@ -515,6 +520,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-conflicts-script.yaml",
     ],
@@ -526,6 +532,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_install_jj",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-contracts.yaml",
@@ -540,6 +547,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_install_jj",
         ":action_install_omp",
         ":action_install_tmux",
@@ -566,6 +574,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":dispatch_browser_latest_blobs",
@@ -606,6 +615,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":dispatch_browser_latest_blobs",
@@ -614,6 +624,8 @@ job_steps_test(
         ":dispatch_browser_shard_suite",
         ":dispatch_browser_wait_for_store",
         "//:.github/workflows/dispatch-browser.yaml",
+        "//:bun_install_inputs",
+        "//:go_work",
         "//.github/scripts:dispatch-browser-fetch-artifact.sh",
         "//.github/scripts:dispatch-browser-merge-reports.sh",
         "//.github/scripts:dispatch-browser-postgres.sh",
@@ -625,7 +637,9 @@ job_steps_test(
         # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
         "//packages/contracts:api_documents",
+        "//packages/contracts:head_build_inputs",
         "//packages/envoy:go.mod",
+        "//packages/envoy:pg_connections_go_srcs",
     ],
 )
 
@@ -637,6 +651,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-dispatch-memory.yaml",
@@ -652,6 +667,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-dispatch-multiprocess.yaml",
@@ -666,6 +682,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":pg_connection_ceiling",
@@ -689,6 +706,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_install_zsh",
         ":action_setup_bazel",
         ":action_setup_bun",
@@ -709,6 +727,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":postgres_service_settings",
@@ -725,6 +744,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_pull_test_images",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-client.yaml",
@@ -766,6 +786,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_go_cpu_report",
         ":action_go_cpu_start",
         ":action_go_test_events_upload",
@@ -779,12 +800,9 @@ job_steps_test(
         "//.github/actions:go-test-events-check/action.yml",
         "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go-tagged-tests.sh",
-        "//.github/scripts:go_build_tags.py",
-        "//.github/scripts:go_legs.py",
         "//.github/scripts:postgres-roundtrips.sh",
         "//.github/scripts:postgres-service-address.sh",
         "//:go_work",
-        "//:native_go_legs",
         "//packages/envoy:go.mod",
         # backend-count.sh counts a store for each non-test Go file of the registry, by its name
         # and whatever its build constraint (packages/envoy/scripts/backend-count.sh).
@@ -792,6 +810,7 @@ job_steps_test(
         "//packages/envoy/internal/testnats:nats.go",
         "//packages/envoy/internal/tests3:seaweedfs.go",
         "//packages/envoy/scripts:backend-count.sh",
+        "//packages/envoy/scripts:database-skips-targets.py",
         "//packages/envoy/scripts:database-skips.sh",
     ],
 )
@@ -841,6 +860,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_go_cpu_report",
         ":action_go_cpu_start",
         ":action_install_helm",
@@ -858,6 +878,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         ":postgres_service_settings",
         "//:.github/workflows/ci-job-envoy-go-claim-model.yaml",
@@ -871,6 +892,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-envoy-go-race.yaml",
@@ -884,6 +906,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":pg_connection_ceiling",
@@ -904,13 +927,12 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_go_test_events_upload",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
-        "//.github/scripts:go_build_tags.py",
-        "//.github/scripts:go_legs.py",
+        "//:.github/workflows/ci-job-envoy-go-race-docs.yaml",
         "//.github/scripts:race_memory.py",
-        "//:native_go_legs",
         "//packages/envoy:go.mod",
     ],
 )
@@ -944,6 +966,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_pull_test_images",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-infra-go.yaml",
@@ -967,6 +990,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-e2e-local.yaml",
         "//packages/envoy:go.mod",
@@ -979,6 +1003,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":pg_connection_ceiling",
@@ -993,6 +1018,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_install_docker_plugin",
         ":action_install_pulumi",
         ":action_pull_test_images",
@@ -1059,6 +1085,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-listener-server-change.yaml",
         "//.github/scripts:go-tagged-tests.sh",
@@ -1072,6 +1099,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-merge-window-image.yaml",
     ],
@@ -1097,6 +1125,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_install_omp",
         ":action_install_tmux",
         ":action_setup_bazel",
@@ -1110,6 +1139,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_install_jj",
         ":action_install_omp",
         ":action_setup_bazel",
@@ -1124,6 +1154,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-pi-legion.yaml",
     ],
@@ -1135,6 +1166,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_install_jj",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-pi-shared.yaml",
@@ -1151,6 +1183,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_install_omp",
         ":action_setup_bazel",
         ":action_setup_bun",
@@ -1166,6 +1199,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-private-names-port.yaml",
         "//packages/daemon:go.mod",
@@ -1192,6 +1226,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         ":postgres_service_settings",
         "//:.github/workflows/ci-job-sessions-script.yaml",
@@ -1205,6 +1240,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_install_claude_code",
         ":action_install_jj",
         ":action_install_omp",
@@ -1251,6 +1287,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-test-fixtures.yaml",
     ],
@@ -1264,6 +1301,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_install_jj",
         ":action_setup_bazel",
         ":action_setup_bun",
@@ -1344,6 +1382,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_install_changie",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-test.yaml",
@@ -1356,6 +1395,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-typecheck.yaml",
         "//packages/daemon:go.mod",
@@ -1368,6 +1408,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         "//:.github/workflows/worker-image.yaml",
         "//.github/scripts:repo-paths.sh",

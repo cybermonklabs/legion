@@ -66,6 +66,9 @@ jobs:
     name: build-share
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    outputs:
+      docs: ${{ steps.plan-docs.outputs.state }}
+      site: ${{ steps.plan-site.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The database the screenshots' Dispatch boots on (the postgres service below), which the
@@ -278,6 +281,24 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
+      # Each unit's plan, for its aggregate job below; a refused plan fails this job.
+      # docs-pages.yaml's call passes no `ci-ok-changes`, has no plan, and skips both.
+      - id: plan-docs
+        name: Read the selector's plan of unit docs/docs
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: docs/docs
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
+      - id: plan-site
+        name: Read the selector's plan of unit docs/site
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: docs/site
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       # ci.yaml's call only: on a merge-group run whose group this job's own result decides it
       # posts the failing ci-ok at once, and on every other run it posts nothing, the verdict
       # being `.github/workflows/ci.yaml#ci-ok` job's own check run (.github/actions/ci-ok-report says how).
@@ -290,3 +311,49 @@ jobs:
           job: docs
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # Each unit's check: it passes only when every leg the selector planned for the unit ran and
+  # passed, and is skipped where it planned none, docs-pages.yaml's call among them. It posts no
+  # check run, so it reads the repository alone. The build job's one result is both units'.
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-docs:
+    name: unit docs/docs
+    needs: build
+    if: ${{ !cancelled() && needs.build.outputs.docs == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: docs/docs
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.build.result }}
+
+  unit-site:
+    name: unit docs/site
+    needs: build
+    if: ${{ !cancelled() && needs.build.outputs.site == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: docs/site
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.build.result }}

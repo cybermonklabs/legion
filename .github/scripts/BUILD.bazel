@@ -13,7 +13,7 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 # ci-bazel-jobs.test.sh, which asks Bazel about the tree it runs in.
 
 # What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): rules 7,
-# 10 and 12 to 19 (postgres_service_steps.py, bun_test_steps.py, ci_workflow_rules.py, and
+# 10 and 12 to 20 (postgres_service_steps.py, bun_test_steps.py, ci_workflow_rules.py, and
 # ci_ok_classes.py with the jq program it runs, which rule 16 imports when the tree holds a
 # router), the modules they read, and rule 7's command line (postgres-service-settings.sh). Every
 # target that runs the check names this one list, so a module the check imports later is declared
@@ -702,7 +702,7 @@ harness_test(
     ],
 )
 
-# Job test: the merge-group cancel decision.
+# Job tooling-checks/cancellation: the merge-group cancel decision.
 harness_test(
     name = "merge_group_cancels_test",
     src = "merge-group-cancels.test.sh",
@@ -713,7 +713,7 @@ harness_test(
     ],
 )
 
-# Job test: the merge queue's cancel acts and their report (a stand-in gh).
+# Job tooling-checks/cancellation: the merge queue's cancel acts and their report (a stand-in gh).
 # The harness does not read the shared table. The table is an input so that a change to the
 # shared decision contract also runs these act-level compatibility checks.
 harness_test(
@@ -1240,8 +1240,9 @@ exports_files(
 # //.github/ci/jobs name (each in the data of a job's _steps target), the suites and the scripts
 # the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run,
 # ci_unit_results.py, which the native stable-proof jobs of envoy-go-build and envoy-infra-build run,
-# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets), and
-# ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
+# go_build_tags.py, which the linux and darwin vets of the Go modules run (their go_vet_linux and
+# go_vet_darwin targets), and ci_ok_classes.py with its jq program, which bazel/coverage-list.py
+# reads ci-ok's classes with.
 exports_files(
     [
         "build-envoy-command.sh",
@@ -1327,6 +1328,7 @@ exports_files(
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
+        "//tools:__pkg__",
     ],
 )
 

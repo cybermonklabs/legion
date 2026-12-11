@@ -16,8 +16,9 @@ exports_files(
     ],
 )
 
-# The macros go-tagged-tests.test.sh reads, which holds the go_vet_darwin step to the build tags
-# go_build_tags.py prints.
+# The macros go-tagged-tests.test.sh reads, which holds the go_vet_darwin and go_vet_linux steps to
+# the build tags go_build_tags.py prints, and go_vet_linux's -race vet to the files only a -race
+# build compiles.
 exports_files(
     ["defs.bzl"],
     visibility = ["//.github/scripts:__pkg__"],

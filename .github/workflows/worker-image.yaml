@@ -94,6 +94,7 @@ jobs:
       ref: ${{ steps.record.outputs.ref }}
       image: ${{ steps.record.outputs.image }}
       digest: ${{ steps.record.outputs.digest }}
+      worker_image: ${{ steps.plan-worker-image.outputs.state }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -255,6 +256,17 @@ jobs:
             --test_env=HOME --test_env=LEGION_REVISION --test_env=LEGION_CONTRACT_ORDER
             --test_env=PI_LEGION_VERSION --test_env=PI_ENVOY_VERSION
 
+      # The unit's plan, for its aggregate job below; a refused plan fails this job. A call with
+      # no ci-ok-changes has no plan, and skips it.
+      - id: plan-worker-image
+        name: Read the selector's plan of unit worker-image/worker-image
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: worker-image/worker-image
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
+
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-ends-with-a-ci-ok-report
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
@@ -280,3 +292,28 @@ jobs:
         with:
           subject-name: ${{ inputs.image || needs.build.outputs.image }}
           subject-digest: ${{ inputs.attest_digest || needs.build.outputs.digest }}
+
+  # The unit's check: it passes only when every leg the selector planned ran and passed, and is
+  # skipped where it planned none, release.yaml's calls among them. It posts no check run, so it
+  # reads the repository alone.
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-worker-image:
+    name: unit worker-image/worker-image
+    needs: build
+    if: ${{ !cancelled() && needs.build.outputs.worker_image == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: worker-image/worker-image
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.build.result }}

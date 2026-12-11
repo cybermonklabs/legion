@@ -4,7 +4,8 @@ name: CI job plugin-pack
 # `.github/workflows/ci.yaml#step-models-chain`, in one file.
 # ci.yaml's job of each id calls this file and passes its own id as `job`. Each caller keeps
 # `needs: changes` and the whole `if:` that decides whether its steps run. So the `if:` each job
-# here carries only picks the job named for the caller
+# here carries only picks the job named for the caller, beside each unit's aggregate job's read
+# of its job's plan
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file). The two share a file because ci.yaml may
 # call no more reusable workflows (.github/scripts/check-workflow-files.sh, rule 5). They are also
 # the nearest pair: both run named tests of packages/daemon's internal/daemon on the real Oh My
@@ -90,6 +91,8 @@ jobs:
     # which the cache restore above makes incremental; 30 minutes leaves that setup room on a
     # slow runner and still fails inside the hour.
     timeout-minutes: 30
+    outputs:
+      plugin_pack: ${{ steps.plan-plugin-pack.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: plugin-pack/plugin-pack
@@ -152,6 +155,15 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: plugin-pack
           flags: --test_timeout=900 --test_env=HOME
+      # The unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-plugin-pack
+        name: Read the selector's plan of unit plugin-pack/plugin-pack
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: plugin-pack/plugin-pack
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -214,6 +226,8 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+    outputs:
+      step_models_chain: ${{ steps.plan-step-models-chain.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The daemon's store, and the store of the Dispatch the test starts beside it.
@@ -334,6 +348,16 @@ jobs:
           path: ${{ runner.temp }}/step-models-evidence
           if-no-files-found: warn
 
+      # The unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-step-models-chain
+        name: Read the selector's plan of unit step-models-chain/step-models-chain
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: step-models-chain/step-models-chain
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
+
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -341,3 +365,49 @@ jobs:
           job: step-models-chain
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # Each unit's check, under its own caller: it passes only when every leg the selector planned
+  # for the unit ran and passed, and is skipped where it planned none. It posts no check run, so
+  # it reads the repository alone.
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-plugin-pack:
+    name: unit plugin-pack/plugin-pack
+    needs: plugin-pack
+    if: ${{ inputs.job == 'plugin-pack' && !cancelled() && needs.plugin-pack.outputs.plugin_pack == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: plugin-pack/plugin-pack
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.plugin-pack.result }}
+
+  unit-step-models-chain:
+    name: unit step-models-chain/step-models-chain
+    needs: step-models-chain
+    if: ${{ inputs.job == 'step-models-chain' && !cancelled() && needs.step-models-chain.outputs.step_models_chain == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: step-models-chain/step-models-chain
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.step-models-chain.result }}

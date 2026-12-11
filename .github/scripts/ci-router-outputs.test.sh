@@ -135,7 +135,7 @@ off_under() {
 baseline=$(outputs --event pull_request)
 mapfile -t held < <(held_of "$repo/.github/workflows/ci.yaml")
 
-native_outputs=(test envoy_go envoy_go_race_docs)
+native_outputs=(test)
 # A held-back output whose admission really reads the select step, unlike native fallbacks.
 graph_held=daemon_go_tests
 modelled_held=$((${#held[@]} - ${#native_outputs[@]}))
@@ -196,7 +196,11 @@ for label in lane:dispatch_ui lane:dispatch_browser_pr lane:dispatch_browser_ext
 done
 got=$(outputs --event pull_request --label lane:dispatch_browser --verdicts false)
 check "the full lane still needs a reached target" "$(is "$(value "$got" dispatch_browser)" false)"
-check "the native ask-card caller does not need a reached target" "$(is "$(value "$got" dispatch_browser_pr)" true)"
+check "the pull-request lane also needs its own reached target" "$(is "$(value "$got" dispatch_browser_pr)" false)"
+check "a reached pull-request lane starts its caller" \
+  "$(is "$(value "$(outputs --event pull_request --verdicts false --verdict dispatch_browser_pr=true --ci-jobs)" dispatch-browser-pr)" true)"
+check "a merge group does not start the PR-only caller even when reached" \
+  "$(is "$(value "$(outputs --event merge_group --verdicts false --verdict dispatch_browser_pr=true --ci-jobs)" dispatch-browser-pr)" false)"
 
 echo "case: an answer for an output the select step does not write is refused"
 for name in no_such_output test browser_image pgvector_textsearch_image; do
@@ -1191,24 +1195,27 @@ echo "case: when changes did not succeed, the fail-open jobs' sub-jobs run, on e
 # starts daemon-go and text-checks when changes did not succeed, and each of their sub-jobs and
 # gated steps tests its unit in bazel_units, which such a changes did not write; so each carries
 # the same term, and .github/actions/bazel-test then runs the unit whole (bazel/bazel-select.test.sh).
+# Each unit's plan step and aggregate carry no such term: such a changes planned no leg, so they
+# skip (`.github/scripts/ci_workflow_rules.py#check_unit_aggregates`).
 failed=$(jobs_of "$ci" daemon-go --event merge_group --verdicts false --changes-result failure)
-check "daemon-go: all three of its sub-jobs run" \
-  "$(is "$(sub_jobs "$failed" | tr '\n' ' ')" "daemon-go-legs=true daemon-go-race-legs=true daemon-go-race-rest=true ")"
+check "daemon-go: all three of its sub-jobs run, and its four unit aggregates skip" \
+  "$(is "$(sub_jobs "$failed" | tr '\n' ' ')" "daemon-go-legs=true daemon-go-race-legs=true daemon-go-race-rest=true unit-legs=false unit-race-daemon=false unit-race=false unit-merge-order=false ")"
 for sub in daemon-go-legs daemon-go-race-legs; do
   check "  $sub's matrix lists every leg its BAZEL_UNIT names" \
     "$(is "$(value "$failed" "$sub.matrix.leg")" "$(unit_legs ci-job-daemon-go.yaml "$sub")")"
 done
 gated=$(steps_of "$ci" daemon-go --event merge_group --verdicts false --changes-result failure)
-check "  every step its units gate runs" "$(is "$(grep -cv '=true$' <<<"$gated" || true)" 0)"
+check "  every step its units gate runs, but the plan steps" \
+  "$(is "$(grep -v "^Read the selector's plan of unit " <<<"$gated" | grep -cv '=true$' || true)" 0)"
 check "  and there are some to run" "$(is "$(($(running "$gated" | grep -c . || true) > 0))" 1)"
-check "text-checks: its sub-job runs" \
-  "$(is "$(jobs_of "$ci" text-checks --event merge_group --verdicts false --changes-result failure)" text-checks=true)"
+check "text-checks: its sub-job runs, and its unit aggregate skips" \
+  "$(is "$(jobs_of "$ci" text-checks --event merge_group --verdicts false --changes-result failure)" $'text-checks=true\nunit-text-checks=false')"
 check "with changes succeeded and no unit of theirs in bazel_units, no sub-job of either runs" \
   "$(is "$( { sub_jobs "$(jobs_of "$ci" daemon-go --event merge_group --verdicts false)"; jobs_of "$ci" text-checks --event merge_group --verdicts false; } | grep -c '=true$' || true)" 0)"
 broken=$(copy_with "$work/no-fail-open" ci-job-text-checks.yaml \
   "    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(" "    if: fromJSON(")
 check "a sub-job whose term is gone skips when changes failed" \
-  "$(is "$(jobs_of "$broken" text-checks --event merge_group --verdicts false --changes-result failure)" text-checks=false)"
+  "$(is "$(jobs_of "$broken" text-checks --event merge_group --verdicts false --changes-result failure)" $'text-checks=false\nunit-text-checks=false')"
 broken=$(copy_with "$work/no-fail-open-legs" ci-job-daemon-go.yaml \
   "leg: \${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] }}" \
   "leg: \${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] }}")
@@ -1401,8 +1408,6 @@ check "  and a step whose event term is gone skips there" \
 echo "case: the statement step says what decided each slow suite on such a dispatch"
 statement_of "$ci_yaml" workflow_dispatch --ref refs/heads/feature --input 'as-pull-request-labels=["lane:envoy_go"]'
 check "every line is its output" "$(is "$(lines_hold "$(outputs "${plain_args[@]}" --input 'as-pull-request-labels=["lane:envoy_go"]')")" "")"
-check "  and envoy-go's says the labels run it" \
-  "$(contains "$said" '^envoy-go: runs on this head: it runs the complete native suite independently of graph reach, and the pull request this run selects as carries lane:envoy_go$')"
 
 echo "case: the input is refused where no pull request selects so, and where it names no list of labels"
 for refused in "--ref refs/heads/main" "--ref refs/tags/v1" "--ref refs/heads/feature --input every-job=true" \
@@ -1519,8 +1524,8 @@ image_verdict() {
 }
 
 echo "case: on a merge group, worker-image's build and report step run, and its Bazel steps where the answer lists its unit"
-check "on a merge group, worker-image's build runs and its attest does not" \
-  "$(is "$(jobs_of "$ci" worker-image --event merge_group | tr '\n' ' ')" "build=true attest=false ")"
+check "on a merge group, worker-image's build runs and its attest and unit aggregate do not" \
+  "$(is "$(jobs_of "$ci" worker-image --event merge_group | tr '\n' ' ')" "build=true attest=false unit-worker-image=false ")"
 check "  its report step runs" \
   "$(is "$(running "$(steps_of "$ci" worker-image --event merge_group)" | grep -c '^Report ci-ok when this job decides a merge-group run$' || true)" 1)"
 image_unit='bazel_units={"worker-image": {"worker-image": [1]}}'
@@ -1660,20 +1665,5 @@ for output in "${native_outputs[@]}"; do
     "$(contains "$said" "^$job: runs on this head: it runs the complete native suite independently of graph reach,")"
   check "the statement succeeds" "$(is "$said_status" 0)"
 done
-
-echo "case: native ask-card keeps the PR lane's event policy without its graph gate"
-check "an unrelated PR starts the caller" \
-  "$(is "$(value "$(outputs --event pull_request --verdicts false --ci-jobs)" dispatch-browser-pr)" true)"
-check "a merge group does not start the PR-only caller" \
-  "$(is "$(value "$(outputs --event merge_group --verdicts false --ci-jobs)" dispatch-browser-pr)" false)"
-check "the native ask-card job runs on that PR" \
-  "$(is "$(value "$(jobs_of "$ci" dispatch-browser-pr --event pull_request --verdicts false)" ask-card)" true)"
-got_json=$(outputs_json "$ci" "$(raw_outputs --event pull_request --verdicts false)")
-for result in skipped failure cancelled absent; do
-  image_verdict pull_request "$got_json" "$result" dispatch-browser-pr
-  check "the required native caller cannot be $result" "$(is "$verdict_status" 1)"
-done
-image_verdict merge_group "$(outputs_json "$ci" "$(raw_outputs --event merge_group --verdicts false)")" skipped dispatch-browser-pr
-check "ci-ok accepts its non-PR event skip" "$(is "$verdict_status" 0)"
 
 summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target alone"
