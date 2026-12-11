@@ -38,7 +38,7 @@ func (e *Engine) FirstMessageWorker(ctx context.Context, tx pgx.Tx, issue record
 	var agent plan.AgentID
 	found := false
 	for _, walk := range walks {
-		if walk.Stored && (walk.State == record.TaskStopped || walk.State == record.TaskLeft || walk.State == record.TaskDone) {
+		if walk.Stored && (walk.State == record.TaskLeft || walk.State == record.TaskDone) {
 			continue
 		}
 		for _, step := range walk.Steps {
