@@ -1046,13 +1046,13 @@ const listKindCases: WitnessCase[] = [
     "K-markdown-replace",
     "witness-K-bullet",
     markdownReplace,
-    {
-      "api-while-held": itemTwo(bulletList, typedTarget),
-      // The page's KEPT reaches the room before the replace is seen, and the fixture's Markdown
-      // reads item 2 as KTARGET alone, so the replace rewrites that item's text: KEPT is deleted
-      // on purpose.
-      "page-before-api": { ...itemTwo(bulletList, untouchedTarget), deleted: [KEPT] },
-    },
+    // KEPT is carried into item 2 with its block ID in both orders. In `page-before-api` the
+    // first replace is appended before the page's frames reach the room (the API process's
+    // after-first-append pause), and the page's incoming frames, and with them its carry, stay
+    // held until the API's write has answered for both replaces (`pageBeforeApi` in run.ts), so
+    // neither replace is computed from a room state that shows KEPT: KEPT is concurrent with
+    // both, as while the API's write is held.
+    inEveryOrder(apiOrders, itemTwo(bulletList, typedTarget)),
     ["witness-K-ordered"]
   ),
   listCase(

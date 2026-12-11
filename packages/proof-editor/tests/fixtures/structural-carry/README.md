@@ -41,17 +41,17 @@ The fixtures take every record of the classes `T-menu-delete-type`, `T-api-delet
 | `T-two-header-deletes-b-first-2-processes.json` | `witness-tables-two-processes-2-md` | `T-two-header-deletes b-first, 2 process(es)` |
 | `T-two-header-deletes-both-local-2-processes.json` | `witness-tables-two-processes-2-md` | `T-two-header-deletes both-local, 2 process(es)` |
 
-The reconnect row saves one more capture once it has run:
+The reconnect capture comes from a real one-process browser run at commit `8c069b5fa98ca59f338d2f82915a45c17d7d2a7e`:
 
 | File | Run | Heading |
 | --- | --- | --- |
-| `K-tab-b-offline-1-process.json` | The next one-process witness run, `--grep 'witness K-tab b-offline'`; not captured yet | `K-tab b-offline, 1 process(es)` |
+| `K-tab-b-offline-1-process.json` | Job `l3417-wit1-tab-03-kmg82`, record `witness-K-tab-b-offline.json` | `K-tab b-offline, 1 process(es)` |
 
 This file is required by `carries through a captured SyncStep2` in `tests/structural-carry.test.ts`.
-Until a run produces it the row fails naming that file; no synthetic SyncStep2 stands in for the room's bytes.
+It includes the room's real SyncStep2, not a synthetic update, and four outgoing frames that the severed connection never sent.
 The witness's order event `B's reconnect queued the room's SyncStep2` names this capture path.
-Take the record's frames with the filter below, retaining their `step` so the row requires an incoming `step2`, and keep the `never sent` frames of the severed connection.
-The replay test still requires all 28 original records and also replays the reconnect capture when it exists.
+The filter below retains each frame's `step` and the `never sent` frames.
+The replay test covers the 28 original records and this reconnect capture.
 
 ## What a file holds
 

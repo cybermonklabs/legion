@@ -313,8 +313,9 @@ async function listOrderTransaction(input: Input): Promise<void> {
 
 /** For each type of the edit in turn, the document's text and token read on the API's process,
  *  that text written back with only the list's markers changed (`withListMarkers`) and the token as
- *  the write's precondition, and the stored list read back, which must be of that type. Each read
- *  takes in what any page's released frames put in the room since the write before it. */
+ *  the write's precondition, and the stored list read back, which must be of that type. The
+ *  page-before-api schedule holds incoming frames through both writes, so neither read sees text
+ *  carried after the first write. */
 const apiMarkdownMarkers: Gesture = async ({ place, step }) => {
   const { text, types } = editOf(step, "list-retyped-in-turn");
   const options = { as: "agent" as const, process: place.process };

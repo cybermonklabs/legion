@@ -586,8 +586,14 @@ Each failure names its kind (`missing target`, `duplicated target`, `wrong targe
 `witnessRow` (`e2e/witness/rows.ts`) holds the order's placement after the judge's verdict, on each surface the record keeps: the stored state, each process's live text and newest version, parsed again as `markdownTree` parsed them for the judge, each reloaded page and each fresh reader.
 The room observers keep frames and not a tree, and a writer's page is read only once reloaded, so the judge alone reads the rooms.
 T-two-header-deletes requires its header cells to read exactly `A1` and `A2`, with `A1` strong.
-K-markdown-replace's fixture producer writes item 2 as `KTARGET` alone: while the API's write is held the page's `KEPT` is carried into the replaced item, and in `page-before-api` the replace rewrites the item after `KEPT` reached the room, so that order's placement names `KEPT` as deleted on purpose.
-Its row expects the judge to lose `KEPT` on every surface it judged and nothing else, and its placement to find `KEPT` nowhere.
+`K-markdown-replace`'s fixture producer writes item 2 as `KTARGET` alone, but both orders are loss
+rows that expect `KEPT` carried into item 2 with its block ID, not deletion controls.
+In `page-before-api`, the first replace is appended before the page's outgoing frames reach the
+room, with the API paused after that append. The page's incoming frames, and with them its carry,
+stay held until the API's write answers for both replaces. Neither replace reads visible `KEPT`,
+so it is concurrent with both, just as in `api-while-held`.
+The order events record that the API appended every replace (`replaces: 2`) before the incoming
+release; a write that has not answered fails the row.
 
 The variants of the structural and ordinary cases run in witness mode on one process and two, each with its writer-alone controls:
 
@@ -609,7 +615,12 @@ The variants of the structural and ordinary cases run in witness mode on one pro
 `K-markdown-markers` uses `api-markdown-markers`, not the fixture producer.
 Before each replace it reads the text and token on the API's process, changes only the list's markers and writes with that token as its precondition.
 Its `list-retyped-in-turn` edit names both types and the producer reads back each write's type, so a final bullet list alone cannot qualify an omitted ordered write.
-The fixture producer remains `K-markdown-replace`, whose `page-before-api` row requires KEPT deleted as described above.
+In `page-before-api`, the marker-only producer's first read precedes the first append and shows
+no `KEPT`. The page's incoming frames stay held through its second write, so that read cannot show
+carried `KEPT` either. Its rows, including the strong and task variants, therefore expect `KEPT`
+carried with the change, as `K-markdown-replace` does.
+The fixture producer remains `K-markdown-replace`, whose `page-before-api` row requires `KEPT`
+carried as described above. Only its `-rewrite` and `-delete-item` variants are deletion controls.
 Each Markdown shape is a corpus file; adding a seed requires regenerating the shared fixtures with the pmdoc generator, not writing a shape into a spec.
 
 The outliner spec and witness share the handle drag and platform chords in `e2e/outliner.ts`.
@@ -672,8 +683,8 @@ A new typist carries beside either release's page or server, except an API list-
 the previous server: that server mints fresh IDs, so the new page finds no target (R4's limit).
 An old typist carries nothing (D1). A new page promoter leaves one copy of matching runs (R2);
 only an API and an old page promoting leave `AA1` and `AA2` (D6).
-The marker-only producer's `page-before-api` rows are preserved controls on both releases:
-the API reads the already-appended `KEPT` before writing, so they need no carry.
+The marker-only producer's `page-before-api` rows follow the same limits: neither of its reads
+shows `KEPT`, so a previous-release typist (D1) or the API on the previous server (R4) loses it.
 
 `mainResults` in `witness/expectations.ts` keeps #8471's recorded lost words by case, order and
 process count, with each source record. Limit rows with such a record assert exactly those losses
@@ -707,12 +718,13 @@ update. Do not set `DISPATCH_E2E_REUSE_SERVERS=1`: rollback needs the harness pr
 inventory within the spec. Also set `DISPATCH_E2E_WITNESS=1` so Playwright selects the witness file.
 The record's `expectation` and the list reporter's title (`[main: <class>]`) say which class:
 
-- `lost as at main`: exactly #8471's recorded word losses, on every judged surface;
+- `lost as at main`: exactly #8471's recorded word losses, on every judged surface, including
+  `K-markdown-replace page-before-api`, where item 2 reads `KTARGET` and `KEPT` is lost;
 - `doubled header`: `AA1` and `AA2` in the two-header-delete rows;
-- `deletion control`: the same delete as with the change, including the fixture producer's
-  `page-before-api` row and the body-row/list-item deletes beside typing elsewhere;
-- `preserved control`: the marker-only producer's `page-before-api` rows, including their variants,
-  assert the same exact placement, marks and boxes main already keeps; a loss fails the control;
+- `deletion control`: the same delete as with the change, including `K-markdown-replace-rewrite`,
+  `K-markdown-replace-delete-item` and the body-row/list-item deletes beside typing elsewhere;
+- `typed-word loss asserted; rest recorded`: the marker-only producer's `page-before-api` rows,
+  including their variants, which #8471 did not record: `KEPT` absent on every judged surface;
 - `recorded only`: every other row, including other unmeasured variants, records its verdict and
   passes. A harness error still fails the row.
 

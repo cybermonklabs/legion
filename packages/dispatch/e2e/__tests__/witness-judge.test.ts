@@ -541,22 +541,26 @@ test("KEPT typed again into Intro: a duplicate outside the list", () => {
   expect(failureKinds(again, placementFor("K-tab", "a-first"))).toEqual(["duplicate"]);
 });
 
-test("the fixture's replace after KEPT reached the room: KTARGET alone placed, KEPT kept refused; while the API's write is held, the reverse", () => {
-  const afterTyping = placementFor("K-markdown-replace", "page-before-api");
-  expect(placementOf(kBullet.pm_json, afterTyping)).toEqual([]);
-  expect(placementOf(flatTyped, afterTyping)).toEqual([
-    {
-      detail: 'the item "KTARGETKEPT" reads "KTARGETKEPT" where "KTARGET" was wanted',
-      kind: "text",
-    },
-    {
-      detail: 'KEPT, which this order deletes on purpose, stands in the item "KTARGETKEPT"',
+test("fixture replaces carry KEPT into item 2 in both orders", () => {
+  for (const order of ["api-while-held", "page-before-api"] as const) {
+    const carried = placementFor("K-markdown-replace", order);
+    expect(placementOf(flatTyped, carried)).toEqual([]);
+    expect(failureKinds(kBullet.pm_json, carried)).toEqual(["text"]);
+  }
+});
+
+test("rewriting item 2 deletes KEPT in both orders", () => {
+  const rewritten = fixture("witness-K-ordered-rewritten").pm_json;
+  const keptThere = typedAt(rewritten, "KREWRITTEN", "after", [keptRun]);
+  for (const order of ["api-while-held", "page-before-api"] as const) {
+    const deletion = placementFor("K-markdown-replace-rewrite", order);
+    expect(placementOf(rewritten, deletion)).toEqual([]);
+    expect(failureKinds(keptThere, deletion)).toEqual(["list shape", "deleted word kept"]);
+    expect(placementOf(keptThere, deletion)).toContainEqual({
+      detail: 'KEPT, which this order deletes on purpose, stands in the item "KREWRITTENKEPT"',
       kind: "deleted word kept",
-    },
-  ]);
-  const whileHeld = placementFor("K-markdown-replace", "api-while-held");
-  expect(placementOf(flatTyped, whileHeld)).toEqual([]);
-  expect(failureKinds(kBullet.pm_json, whileHeld)).toEqual(["text"]);
+    });
+  }
 });
 
 test("a placement whose words do not make up its target's text, or whose list names no target, is refused", () => {
