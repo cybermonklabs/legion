@@ -903,10 +903,12 @@ exports_files(
 # step's build: the root context through its .dockerignore, this Dockerfile, loaded into the
 # runner's Docker under the job's tag (--test_env=MERGE_WINDOW_IMAGE). The job publishes nothing,
 # so this target is the job's build. Its data are the Dockerfile, the .dockerignore and each COPY
-# source: the two notices scripts, go.mod and go.sum, and the directories the command's build
+# and bind-mounted source: the two notices scripts, go.mod and go.sum, the apt installer with its
+# library and both architectures' locks, the network probe, and the directories the command's build
 # reads, which the command's go_srcs declares (the non-test Go files of each, the files the
 # .dockerignore keeps), so a test file of them reaches no image build and Bazel compiles nothing
-# of the command on the host before Docker compiles it inside the image.
+# of the command on the host before Docker compiles it inside the image. LEGION_COMMIT is passed
+# empty, as the Dockerfile's default, so a change to it is a change to this target.
 # .github/scripts/check-image-trigger-paths.sh holds the list to the Dockerfile.
 # keep
 step_test(
@@ -918,6 +920,8 @@ step_test(
         "build",
         "--load",
         "--provenance=false",
+        "--build-arg",
+        "LEGION_COMMIT=",
         "--tag",
         "$${MERGE_WINDOW_IMAGE}",
         "--file",
@@ -925,11 +929,16 @@ step_test(
         ".",
     ],
     data = [
+        "docker/apt/merge-window-runtime.amd64.lock",
+        "docker/apt/merge-window-runtime.arm64.lock",
         "docker/merge-window.Dockerfile",
+        "docker/netprobe.sh",
         "go.mod",
         "go.sum",
         ":merge_window_go_srcs",
         "//:.dockerignore",
+        "//scripts:apt-install-locked.sh",
+        "//scripts:apt-lock-lib.sh",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-licenses/go.mod",
         "//scripts:go-licenses/go.sum",
@@ -948,7 +957,9 @@ step_test(
 # job's build; its unit runs it before the tests that read the image, which hold it in their data
 # (//packages/envoy/internal/smoke:smoke_test, and through the held-port image
 # //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
-# Its data are the Dockerfile, the .dockerignore and each COPY source, a directory by its tree.
+# Its data are the Dockerfile, the .dockerignore and each COPY and bind-mounted source, a directory
+# by its tree. DISPATCH_BUILD and SOURCE_DATE_EPOCH come from the step's environment
+# (.github/actions/proof-values), so each value is an input of this target.
 # keep
 step_test(
     name = "smoke_image",
@@ -959,6 +970,10 @@ step_test(
         "build",
         "--load",
         "--provenance=false",
+        "--build-arg",
+        "DISPATCH_BUILD",
+        "--build-arg",
+        "SOURCE_DATE_EPOCH",
         "--tag",
         "$${ENVOY_SMOKE_IMAGE}",
         "--file",
@@ -977,11 +992,17 @@ step_test(
         "//packages/contracts:all_files",
         "//packages/dispatch:all_files",
         "//packages/proof-editor:tree",
+        "//scripts:apt-install-locked.sh",
+        "//scripts:apt-lock-lib.sh",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-licenses/go.mod",
         "//scripts:go-licenses/go.sum",
         "//scripts:go-third-party-notices.sh",
         "//scripts:third-party-notices.ts",
+    ],
+    env_inherit = [
+        "DISPATCH_BUILD",
+        "SOURCE_DATE_EPOCH",
     ],
     tags = [
         "no-sandbox",

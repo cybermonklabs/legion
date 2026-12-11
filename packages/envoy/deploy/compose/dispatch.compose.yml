@@ -11,6 +11,11 @@ services:
     build:
       context: ../../../..
       dockerfile: packages/envoy/docker/Dockerfile
+      # The build caller reads both from the commit at the context root.
+      # Empty values keep pull/config usable; the Dockerfile refuses an unstamped build.
+      args:
+        DISPATCH_BUILD: ${DISPATCH_BUILD:-}
+        SOURCE_DATE_EPOCH: ${SOURCE_DATE_EPOCH:-}
     network_mode: host
     # Starts Dispatch only once it has an identity at the listener, and otherwise exits naming both
     # settings: a Dispatch with none would refuse every send, to a session: route and to a role:

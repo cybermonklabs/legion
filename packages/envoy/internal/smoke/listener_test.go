@@ -164,6 +164,8 @@ func startSmokeStack(t *testing.T) (*tcnats.NATSContainer, string) {
 		t.Fatal("ENVOY_SMOKE_IMAGE is unset, and this test never builds the image itself.\n" +
 			"From the repository root:\n" +
 			"  img=$(docker buildx build --load -q " +
+			"--build-arg DISPATCH_BUILD=\"$(git rev-parse HEAD)\" " +
+			"--build-arg SOURCE_DATE_EPOCH=\"$(git log -1 --format=%ct HEAD)\" " +
 			"-f packages/envoy/docker/Dockerfile .)\n" +
 			"then, in packages/envoy:\n" +
 			"  ENVOY_SMOKE_IMAGE=$img go test -tags smoke -v ./internal/smoke/\n" +

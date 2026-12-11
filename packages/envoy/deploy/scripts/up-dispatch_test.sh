@@ -10,9 +10,19 @@ here=$(cd "$(dirname "$0")" && pwd)
 real_docker=$(command -v docker || true)
 [[ -n "$real_docker" ]] || { printf 'up-dispatch: docker is not on PATH; this test reads the resolution of docker compose config\n' >&2; exit 1; }
 "$real_docker" compose version >/dev/null || { printf 'up-dispatch: docker compose version failed with %s; this test needs Docker Compose\n' "$real_docker" >&2; exit 1; }
-root=$(mktemp -d)
-trap 'rm -rf "$root"' EXIT
+checkout=$(mktemp -d)
+root="$checkout/packages/envoy"
+trap 'rm -rf "$checkout"' EXIT
+# The script reads the commit of the compose build context, which is three
+# directories above deploy/. Neither setup nor the script may inherit a pod's git.
+for variable in "${!GIT_@}"; do unset "$variable"; done
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 mkdir -p "$root/deploy/scripts" "$root/deploy/compose" "$root/bin"
+git -C "$checkout" init -q
+git -C "$checkout" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false \
+  commit --allow-empty -qm fixture
+expected_commit=$(git -C "$checkout" rev-parse HEAD)
+expected_epoch=$(git -C "$checkout" log -1 --format=%ct HEAD)
 cp "$here/up-dispatch.sh" "$here/compose-refusal.sh" "$root/deploy/scripts/"
 cp "$here/../compose/dispatch.compose.yml" "$root/deploy/compose/"
 cat >"$root/bin/docker" <<'EOF'
@@ -20,6 +30,7 @@ cat >"$root/bin/docker" <<'EOF'
 case "$*" in
   "compose version"* | *" config "*) exec "$UP_DISPATCH_TEST_REAL_DOCKER" "$@" ;;
 esac
+printf '%s\n%s\n' "$DISPATCH_BUILD" "$SOURCE_DATE_EPOCH" >"$UP_DISPATCH_TEST_LOG.values"
 printf '%s\n' "$*" >>"$UP_DISPATCH_TEST_LOG"
 EOF
 chmod +x "$root/bin/docker"
@@ -68,6 +79,8 @@ for name in ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE; do
     output=$(up_with "$spelling" UP_DISPATCH_TEST_VALUE=envoy-listener) ||
       fail "refused $spelling in compose/.env, which Compose resolves to envoy-listener"
     [[ $(<"$log") == "$started" ]] || fail "did not start Dispatch with $spelling in compose/.env"
+    [[ $(<"$log.values") == "$expected_commit"$'\n'"$expected_epoch" ]] ||
+      fail "did not pass the context commit and its timestamp to the compose build"
   done
 done
 

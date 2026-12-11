@@ -113,6 +113,8 @@ jobs:
         with:
           consts: packages/envoy/internal/testnats/nats.go HubImage
           images: ${{ steps.base-images.outputs.images }}
+      - name: Resolve the listener image's declared build values
+        uses: ./.github/actions/proof-values
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:

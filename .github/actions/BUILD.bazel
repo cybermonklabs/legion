@@ -46,6 +46,7 @@ filegroup(
         "//.github/actions/install-zsh:all_files",
         "//.github/actions/private-names-packed-plugin:all_files",
         "//.github/actions/private-names-release-notes:all_files",
+        "//.github/actions/proof-values:all_files",
         "//.github/actions/pull-test-images:all_files",
         "//.github/actions/remote-cache-drain:all_files",
         "//.github/actions/setup-bazel:all_files",

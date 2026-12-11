@@ -18,7 +18,7 @@ WORKDIR /repo
 # .bun-version pins, before it installs or builds anything, as the plugin stage of
 # packages/daemon/docker/worker.Dockerfile does through its build script.
 COPY .bun-version .bun-version
-RUN set -eu; \
+RUN --network=none set -eu; \
     pinned="$(tr -d '[:space:]' < .bun-version)"; \
     running="$(bun --version)"; \
     if [ "$running" != "$pinned" ]; then \
@@ -76,9 +76,11 @@ COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 # The stage ends with its working directory at /repo/packages/dispatch, which reaches nothing:
 # every later stage copies out of it by absolute path (`COPY --from=web /repo/…`).
 WORKDIR /repo/packages/contracts
-RUN bun run gen:go
+RUN --network=none bun run gen:go
 WORKDIR /repo/packages/dispatch
-RUN bun run build:web
+ARG DISPATCH_BUILD
+RUN --network=none : "${DISPATCH_BUILD:?DISPATCH_BUILD must name the commit or publishing run being built}" \
+    && DISPATCH_BUILD="$DISPATCH_BUILD" bun run build:web
 
 # Go version must match go.mod.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
@@ -86,22 +88,25 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd3
 
 WORKDIR /src
 
-# A `|` between proxy entries makes a go command fall through to the next source after any error,
-# where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-# go.sum holds each module's hash either way, so this is a second path, not a weaker check
-# (sjawhar/legion#2512).
-ENV GOPROXY=https://proxy.golang.org|direct
-
-# The direct fallback uses Git, which the Alpine Go image does not include.
-RUN apk add --no-cache git
+# Module bytes must come from the checksum-bound proxy, with retries at acquisition.
+ENV GOPROXY=https://proxy.golang.org
 
 # The image's third-party notices: go-licenses, locked in its own tool module, is built in a
 # layer before the application's module files, so application changes do not rebuild it.
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
 COPY scripts/go-licenses/go.mod scripts/go-licenses/go.sum /usr/local/bin/go-licenses/
-RUN go-third-party-notices.sh --install
+RUN for attempt in 1 2 3; do \
+      if go-third-party-notices.sh --download; then break; fi; \
+      [ "$attempt" -lt 3 ] || exit 1; \
+      sleep "$attempt"; \
+    done
+RUN --network=none go-third-party-notices.sh --build
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
-RUN go mod download
+RUN for attempt in 1 2 3; do \
+      if go mod download; then break; fi; \
+      [ "$attempt" -lt 3 ] || exit 1; \
+      sleep "$attempt"; \
+    done
 
 # The whole module, so a binary that imports a new package of it builds here with no edit to this
 # file, as the worker image's `COPY packages/envoy packages/envoy` builds agent-secrets. The root
@@ -120,7 +125,7 @@ COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listen
 # (internal/dispatch/writingcheck/plainwords/skill/LICENSE). Fails the build when a module's or a
 # package's license cannot be determined.
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
-RUN mkdir -p /out \
+RUN --network=none mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
       ./cmd/listener ./cmd/dispatch ./cmd/cipherd ./cmd/cipher \
     && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
@@ -139,7 +144,7 @@ RUN mkdir -p /out \
 # connection names a build; anything else must be a full commit sha, so no placeholder is ever
 # reported as a commit.
 ARG LEGION_COMMIT=
-RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
+RUN --network=none if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
       echo "LEGION_COMMIT must be a full 40-character commit sha or empty, got '$LEGION_COMMIT'" >&2; exit 1; \
     fi \
     && build="-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
@@ -159,7 +164,15 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dca
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/* \
+RUN --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-install-locked.sh \
+    --mount=type=bind,source=scripts/apt-lock-lib.sh,target=/tmp/apt-lock-lib.sh \
+    --mount=type=bind,source=packages/envoy/docker/apt/listener-runtime.amd64.lock,target=/tmp/apt-locks/listener-runtime.amd64.lock \
+    --mount=type=bind,source=packages/envoy/docker/apt/listener-runtime.arm64.lock,target=/tmp/apt-locks/listener-runtime.arm64.lock \
+    getent ahosts snapshot.debian.org \
+    && sh /tmp/apt-install-locked.sh /tmp/apt-locks listener-runtime
+ARG SOURCE_DATE_EPOCH
+RUN --network=none --mount=type=bind,source=packages/envoy/docker/netprobe.sh,target=/tmp/netprobe.sh \
+    sh /tmp/netprobe.sh snapshot.debian.org 80 \
     && groupadd -r envoy && useradd -r -g envoy envoy \
     && mkdir -p /home/envoy/.local/share/dispatch \
     && chown -R envoy:envoy /home/envoy

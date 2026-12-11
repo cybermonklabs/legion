@@ -236,6 +236,13 @@ filegroup(
 )
 
 filegroup(
+    name = "action_proof_values",
+    srcs = [
+        "//.github/actions/proof-values:all_files",
+    ],
+)
+
+filegroup(
     name = "action_pull_test_images",
     srcs = [
         "//.github/actions/pull-test-images:all_files",
@@ -998,6 +1005,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_install_docker_plugin",
         ":action_install_pulumi",
+        ":action_proof_values",
         ":action_pull_test_images",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-smoke.yaml",
