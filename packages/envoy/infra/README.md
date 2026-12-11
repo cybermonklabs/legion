@@ -1517,13 +1517,17 @@ makes the instance unavailable while it performs the upgrade, so Dispatch is dow
 and the upgrade cannot be reversed in place. Cloud SQL makes a pre-upgrade backup immediately
 before it starts, and the way back to the earlier version is restoring that backup to a new
 instance running it ([Upgrade the database major version
-in-place](https://cloud.google.com/sql/docs/postgres/upgrade-major-db-version-inplace)). Dispatch
-needs `POSTGRES_17` or later: Cloud SQL offers no `cloudsql.enable_pg_textsearch` on
-`POSTGRES_16`, so an instance on it cannot take the flag the component declares, and without that
-flag Dispatch's migrations cannot create `pg_textsearch` ([A cluster and a database instance the
-component does not make](#a-cluster-and-a-database-instance-the-component-does-not-make)). The
-component refuses a `databaseVersion` that is not `POSTGRES_17` or later by name before it
-registers a resource. A stack that sets `databaseVersion: POSTGRES_16` moves it to `POSTGRES_17`
+in-place](https://cloud.google.com/sql/docs/postgres/upgrade-major-db-version-inplace)).
+Dispatch needs `POSTGRES_17` or later:
+Cloud SQL offers no `cloudsql.enable_pg_textsearch` on `POSTGRES_16`,
+so an instance on it cannot take the flag the component declares,
+and without that flag Dispatch's migrations cannot create `pg_textsearch`
+([A cluster and a database instance the component does not make](#a-cluster-and-a-database-instance-the-component-does-not-make)).
+The component refuses a `databaseVersion` that is not `POSTGRES_17` or later by name before it
+registers a resource.
+Search index builds also pin `transaction_timeout`, which PostgreSQL 17 added
+(pgmigrate's `indexBuildSettings`).
+A stack that sets `databaseVersion: POSTGRES_16` moves it to `POSTGRES_17`
 or later, a major-version upgrade as above, before it moves the pin.
 
 The component declares the Tailscale Service itself, so no input names it and a consumer has one

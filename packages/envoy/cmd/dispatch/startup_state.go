@@ -83,6 +83,9 @@ type startupState struct {
 	dashboardEntry string
 	releaseEnv     releasePassEnv
 	fileStore      files.Store
+	// searchIndexesInBackground is that openDatabase left the search indexes to the background
+	// task, which startStoreLoops starts (buildSearchIndexesAtBoot).
+	searchIndexesInBackground bool
 
 	signIn          *oidc.CodeFlow
 	people          *store.PgPeopleStore
