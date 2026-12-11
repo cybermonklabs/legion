@@ -2630,6 +2630,14 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		if *args.DatabaseVersion == "" {
 			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion is empty; leave it unset for %s", defaultDispatchDatabaseVersion)
 		}
+		majorText, postgres := strings.CutPrefix(*args.DatabaseVersion, "POSTGRES_")
+		major, err := strconv.ParseUint(majorText, 10, 64)
+		if !postgres || err != nil || major < 17 || majorText[0] == '0' {
+			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion %q cannot take cloudsql.enable_pg_textsearch, which the component sets on its instance. "+
+				"Dispatch's migrations need this flag, which Cloud SQL offers on POSTGRES_17 and later. "+
+				"Set POSTGRES_17 or later (a major-version upgrade of an existing instance), or leave it unset for %s",
+				*args.DatabaseVersion, defaultDispatchDatabaseVersion)
+		}
 		s.databaseVersion = *args.DatabaseVersion
 	}
 	if args.DatabaseTier != nil {
@@ -2938,7 +2946,7 @@ func newDispatchDrain(args *DispatchArgs) (preStop, grace int, err error) {
 //   - [0, 1] to [1], the same skip from the other end: the old key is dropped in the very apply
 //     that promotes the new one.
 //   - dropping the old generation sooner than 30 days after the promote, a session cookie's life
-//     (auth's sessionMaxAgeSeconds): every cookie and every refresh token still under that key
+//     (auth.SessionMaxAgeSeconds): every cookie and every refresh token still under that key
 //     dies with it.
 //   - a rollback to a generation the list already dropped, whose key the random provider
 //     destroyed and which no later apply brings back.

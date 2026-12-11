@@ -1699,6 +1699,14 @@ type ArtifactApproval struct {
 	DocumentsUnknown bool `json:"-"`
 }
 
+// ReferencesPublishedEventPayload records a late index's publication position separately from
+// the event that recorded its document version. It has no event owner and never notifies.
+type ReferencesPublishedEventPayload struct {
+	ArtifactID     string `json:"artifact_id"`
+	Version        int    `json:"version"`
+	VersionEventID *int64 `json:"version_event_id"`
+}
+
 // ArtifactReviewEventPayload is the payload of artifact.approved and
 // artifact.changes_requested: the review pinned to its version, and the approval
 // ask it answered (nil when given from the document header with no request open at
@@ -3007,8 +3015,8 @@ const (
 	SessionAnswerKindDeclined = "declined"
 )
 
-// SessionAnswer relations: what an item is to the session Dispatch delivered it to, spelled as
-// SESSION_ANSWER_RELATIONS in packages/contracts/src/dispatch-api.ts spells them.
+// SessionAnswer relations tell what an item is to the session that received it.
+// packages/contracts/src/dispatch-api-limits.ts defines SESSION_ANSWER_RELATIONS.
 // answered_your_ask, declined_your_ask and replied_on_your_ask are for a session that owns the
 // ask: it wrote the ask or follows it (ask_followers). Any other session the same answer or
 // decline reached reads answered_an_ask or declined_an_ask.
@@ -4520,7 +4528,7 @@ type ArtifactReferences struct {
 // every node of another kind. A block of a comment or a message carries its post's EditedAt and
 // mark too, so a block quoted from a corrected post says so.
 type GraphNode struct {
-	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,risk,role,session"`
+	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session"`
 	ID             string      `json:"id"`
 	BlockID        string      `json:"block_id,omitempty"`
 	IssueKey       *string     `json:"issue_key,omitempty"`
@@ -4600,7 +4608,8 @@ var GraphEdgeKinds = []string{"mentions", "child_of", "blocked_by", "attached_to
 
 // GraphEdge is one typed, timestamped edge of graph_edges seen from the queried node: Node is
 // the other end, Direction is "in" for edges pointing at the queried node and "out" for edges
-// it writes. SourceSeq is the events.id that introduced a mention; nil for structural edges.
+// it writes. SourceSeq is a mention's publication position in events.id; nil for structural
+// edges. A late index publishes an unlisted mention at the event its own transaction appends.
 // Block, on a document's read, names the document's block at the queried end: the block an
 // inbound edge points at, or the block that holds an outbound link.
 type GraphEdge struct {
