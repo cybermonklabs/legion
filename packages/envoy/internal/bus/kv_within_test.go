@@ -407,9 +407,10 @@ var withinOperations = []withinOperation{
 // begins, before the handle calls nats.go (began), and once it has returned (ended): a row knows the
 // call was handed to the jetstream handle, and joins a call its caller abandoned. CreateWithin's
 // writes are Updates. began carries the id of the goroutine that makes the call (goroutinetest.ID),
-// read on that goroutine as the call begins: Bounded's at the fix, and the caller's own under a raw
-// call. began does not say that the call waits for nats.go's connection lock, which a row that
-// needs it waits for after began, reading that goroutine (testnats.AwaitCallParkedOnLock).
+// read on that goroutine as the call begins: Bounded's under a Within call (boundedOn), and the
+// caller's own under a raw call. began does not say that the call waits for nats.go's connection
+// lock, which a row that needs it waits for after began, reading that goroutine
+// (testnats.AwaitCallParkedOnLock).
 type rawWithinCalls struct {
 	jetstream.KeyValue
 	began chan uint64

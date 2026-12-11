@@ -546,11 +546,11 @@ func writeParked(id uint64) bool {
 //
 // id is the goroutine that makes the call: the wrapper reads it (goroutinetest.ID) as the call
 // begins, on the goroutine that runs the wrapper, and sends it on began. That goroutine is
-// bus.Bounded's at the fix and the caller's own under a raw call. The runtime gives its id no other
-// goroutine, so neither another row of the test running beside it nor another test is read. From
-// began until the call returns, which it cannot do before the row moves its clock or releases the
-// hold, that goroutine runs the call alone, so a nats.go connection lock it is parked on is the
-// call's.
+// bus.Bounded's under a Within call of bus.KeyValue, and the caller's own under a raw call. The
+// runtime gives its id no other goroutine, so neither another row of the test running beside it nor
+// another test is read. From began until the call returns, which it cannot do before the row moves
+// its clock or releases the hold, that goroutine runs the call alone, so a nats.go connection lock
+// it is parked on is the call's.
 //
 // It reads the goroutine's state, not how long it has been in it, through the shared wait
 // (testwait.Until), whose one end is its give-up. There the test fails naming the goroutine's id and
