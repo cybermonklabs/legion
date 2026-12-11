@@ -26,9 +26,9 @@ var observedPublicationContexts = struct {
 
 type observedPublicationContext struct{ context context.Context }
 
-func observePublicationFixtures(ready *listenerDeps) { observedPublicationReady.Store(ready) }
+func observePublicationFixturesControl(ready *listenerDeps) { observedPublicationReady.Store(ready) }
 
-func observePublicationContext(ctx context.Context, key string) {
+func observePublicationContextControl(ctx context.Context, key string) {
 	if key == "" || observedPublicationReady.Load() == nil {
 		return
 	}

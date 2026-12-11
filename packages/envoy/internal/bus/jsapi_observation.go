@@ -1,12 +1,11 @@
-//go:build !envoy_observation_test
-
 package bus
 
 // Normal builds neither retain observation controls nor change request accounting.
-func apiCountsOff(*JetStreamAPIBank) bool                                         { return false }
-func observeAPI(*JetStreamAPIBank, string, uint8, uint8, JetStreamCaller, uint16) {}
-func observeAPIPage(string, int, error)                                           {}
-func observeAPIPeriodic(*Client)                                                  {}
-func observeAPIOperation(*JetStreamAPIBank, operationKey)                         {}
-func observeSDKRequestBeforeAccounting(*JetStreamAPIBank, string, []byte) uint64  { return 0 }
-func observeSDKRequestHookReturned(*JetStreamAPIBank, string, []byte, uint64)     {}
+// The observation build installs its controls in jsapi_observation_control.go's init.
+var apiCountsOff = func(*JetStreamAPIBank) bool { return false }
+var observeAPI = func(*JetStreamAPIBank, string, uint8, uint8, JetStreamCaller, uint16) {}
+var observeAPIPage = func(string, int, error) {}
+var observeAPIPeriodic = func(*Client) {}
+var observeAPIOperation = func(*JetStreamAPIBank, operationKey) {}
+var observeSDKRequestBeforeAccounting = func(*JetStreamAPIBank, string, []byte) uint64 { return 0 }
+var observeSDKRequestHookReturned = func(*JetStreamAPIBank, string, []byte, uint64) {}

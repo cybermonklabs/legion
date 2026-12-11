@@ -35,6 +35,17 @@ var apiObservation struct {
 	off  map[*JetStreamAPIBank]bool
 }
 
+// init replaces every observation hook's normal default with this build's control.
+func init() {
+	apiCountsOff = apiCountsOffControl
+	observeAPI = observeAPIControl
+	observeAPIPage = observeAPIPageControl
+	observeAPIPeriodic = observeAPIPeriodicControl
+	observeAPIOperation = observeAPIOperationControl
+	observeSDKRequestBeforeAccounting = observeSDKRequestBeforeAccountingControl
+	observeSDKRequestHookReturned = observeSDKRequestHookReturnedControl
+}
+
 // SetAPIObservation installs the test build's observer before clients start.
 // Replacing it does not wait for callbacks already running.
 func SetAPIObservation(hook func(APIObservation)) {
@@ -58,14 +69,14 @@ func SetAPIObservationCountsOff(bank *JetStreamAPIBank, off bool) {
 	apiObservation.Unlock()
 }
 
-func apiCountsOff(bank *JetStreamAPIBank) bool {
+func apiCountsOffControl(bank *JetStreamAPIBank) bool {
 	apiObservation.RLock()
 	off := apiObservationCountsBuild == "off" || apiObservation.off[bank]
 	apiObservation.RUnlock()
 	return off
 }
 
-func observeAPI(bank *JetStreamAPIBank, boundary string, family, origin uint8, caller JetStreamCaller, code uint16) {
+func observeAPIControl(bank *JetStreamAPIBank, boundary string, family, origin uint8, caller JetStreamCaller, code uint16) {
 	apiObservation.RLock()
 	hook := apiObservation.hook
 	apiObservation.RUnlock()
@@ -83,11 +94,11 @@ func reportAPI(event APIObservation) {
 	}
 }
 
-func observeAPIOperation(bank *JetStreamAPIBank, key operationKey) {
+func observeAPIOperationControl(bank *JetStreamAPIBank, key operationKey) {
 	reportAPI(APIObservation{Bank: bank, Boundary: "api-operation-settled", Caller: callerNames[key.caller], Kind: kindNames[key.kind], Outcome: outcomeNames[key.outcome], Code: jetStreamAPICodes[key.code]})
 }
 
-func observeAPIPage(boundary string, offset int, err error) {
+func observeAPIPageControl(boundary string, offset int, err error) {
 	event := APIObservation{Boundary: boundary, Family: "CONSUMER.NAMES", Origin: "raw", Caller: "stream_subjects", Offset: &offset}
 	if err != nil {
 		event.Error = err.Error()
@@ -95,7 +106,7 @@ func observeAPIPage(boundary string, offset int, err error) {
 	reportAPI(event)
 }
 
-func observeAPIPeriodic(client *Client) {
+func observeAPIPeriodicControl(client *Client) {
 	reportAPI(APIObservation{Bank: client.apiBank(), Boundary: "api-periodic-before-work"})
 }
 
@@ -114,7 +125,7 @@ func extractDeliverSubject(payload []byte) string {
 	return req.Config.DeliverSubject
 }
 
-func observeSDKRequestBeforeAccounting(bank *JetStreamAPIBank, subject string, payload []byte) uint64 {
+func observeSDKRequestBeforeAccountingControl(bank *JetStreamAPIBank, subject string, payload []byte) uint64 {
 	family := familyOf(subject)
 	name := jetStreamAPIFamilies[family]
 	if name != "CONSUMER.DELETE" && name != "CONSUMER.CREATE" && name != "CONSUMER.DURABLE.CREATE" {
@@ -139,7 +150,7 @@ func observeSDKRequestBeforeAccounting(bank *JetStreamAPIBank, subject string, p
 	return id
 }
 
-func observeSDKRequestHookReturned(bank *JetStreamAPIBank, subject string, payload []byte, id uint64) {
+func observeSDKRequestHookReturnedControl(bank *JetStreamAPIBank, subject string, payload []byte, id uint64) {
 	if id == 0 {
 		return
 	}

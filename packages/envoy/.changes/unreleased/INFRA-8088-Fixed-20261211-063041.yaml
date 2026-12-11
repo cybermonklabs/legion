@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `TestAnIntakesStopDoesNotWaitOutAHeldHandshake` (`internal/dispatch/delivery`) cancels its
+  held-write stop only after the drain's connection read is parked on nats.go's lock. A first
+  read that answered before the write can no longer see cancellation and start the unsubscribe
+  before the test observes a blocked read. Both the read and the unsubscribe still need their
+  own lock witness before the test advances their fake call timers.
+time: 2026-12-11T06:30:41Z
+custom:
+  Issue: INFRA-8088

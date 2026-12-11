@@ -2,7 +2,7 @@
 // into its static authorization (packages/envoy/infra/core wraps each as the rules a User takes) and
 // the grants the auth service answers a connection with (internal/cipher/natscallout). Both read
 // the same functions, so a hub's static user and a connection the auth service admits for the same
-// kind hold the same lists, built from the names internal/bus, internal/contracts and legiontasks
+// kind hold the same lists, built from the names internal/bus, internal/contracts and topology
 // export.
 //
 // Each call returns lists of its own, so a caller may narrow a grant without changing another's.
@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -59,9 +58,10 @@ const inboxes = nats.InboxPrefix + ">"
 const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 
 // listenerGrant is the grant every user that runs envoy-listener holds as machine machineID, built
-// from Envoy's own names: Listener adds the session consumers' calls (sessionConsumerCalls) and
-// the task bucket's reads to it, ListenerHost those and the subscribe to every notification topic,
-// Dispatch what Dispatch itself needs, and Host the session's entries. Publish, in this order:
+// from Envoy's own names: Listener adds the session consumers' calls (sessionConsumerCalls), the
+// consumer names read, the census bucket's calls and the selection bucket's calls to it,
+// ListenerHost those and the subscribe to every notification topic, Dispatch what Dispatch
+// itself needs, and Host the session's entries. Publish, in this order:
 //   - every notification topic (bus.NotificationTopicPrefix) but the two lanes the deny below
 //     names: the stream's subjects, the role lanes, every exception lane, the session relay
 //     subjects (bus.DeliverSubjectPrefix), and any other topic the listener publishes over core
@@ -170,34 +170,24 @@ func sessionConsumerCalls() []string {
 
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
 // (listenerGrant), then the session consumers' calls (sessionConsumerCalls), the read of the
-// stream's consumer names (migrationNames), the reads of the Legion daemons' task bucket (KVRead of
-// legiontasks.Bucket) and the census bucket's calls (Census), which only this set and the sets
-// built on it hold, but for the read of the names, which Dispatch holds too: ListenerHost,
-// WebhookListener and WebhookListenerHost hold all of them, and Edge the session consumers' calls
-// alone. Last come the session consumers' selection bucket's leader read and key writes
+// stream's consumer names (migrationNames) and the census bucket's calls (Census).
+// ListenerHost, WebhookListener and WebhookListenerHost hold all of them.
+// Dispatch holds the read of the names too, and Edge the session consumers' calls alone.
+// Last come the session consumers' selection bucket's leader read and key writes
 // (KVRecordStore of consumernames.SessionBucket), which the fresh consumer naming mode keeps and
-// the operator alone creates, and whose writes Edge narrows (edgeSelectionWrites). A hub that
-// renders this set for its own listener gives that listener consumer delivery and the census
-// store; a listener connecting as a host or Dispatch user has neither, and has no session of its
-// own registered at all: every registration it cannot give a consumer is refused by name and
-// writes nothing. It keeps the listener grant's deny of Dispatch's lane and GitHub's lane: the
-// listener that receives GitHub's webhook takes WebhookListener instead.
+// the operator alone creates, and whose writes Edge narrows (edgeSelectionWrites).
+// A hub that renders this set for its own listener gives that listener consumer delivery and the
+// census store; a listener connecting as a host or Dispatch user has neither, and has no session
+// of its own registered at all: every registration it cannot give a consumer is refused by name
+// and writes nothing.
+// It keeps the listener grant's deny of Dispatch's lane and GitHub's lane.
+// The listener that receives GitHub's webhook takes WebhookListener instead.
 //
-// No listener of this build reads the task bucket. The reads stay for a listener of an earlier
-// build, whose task relay opened and watched the bucket: the broker's NATS auth service answers
-// every listener it admits with this set as the broker's own build spells it
-// (internal/cipher/natscallout), whatever build the listener runs, so a set without the reads
-// would take them from such a listener before it is replaced. They are the bucket's stream info,
-// its direct and stored-message gets, which read one key's value and allow nothing else, its
-// watch's consumer create and delete, and their flow-control replies. They add no create or update
-// of the bucket's stream and no publish to its keys. The bucket is not one of bus.ListenerBuckets,
-// so listenerGrant, and Host, Dispatch and the session's sets with it, hold none of the reads, and
-// Edge, which is built on this set, takes them out. Daemon holds no subject of the bucket either.
+// No listener reads the Legion task bucket, and this grant holds no subject of it.
 func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	grant.Publish = append(grant.Publish, migrationNames)
-	grant.Publish = append(grant.Publish, KVRead(legiontasks.Bucket)...)
 	grant.Publish = append(grant.Publish, Census()...)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	return grant
@@ -218,7 +208,7 @@ const migrationNames = bus.StreamConsumerNamesSubject
 
 // Census are the calls of the census bucket (bus.CensusBucket) that the census store of a listener
 // that gives its sessions consumer delivery makes (internal/censusstate), which only Listener and
-// the sets built on it hold, after the task bucket's reads: the calls nats.go's KV makes on the
+// the sets built on it hold, after the consumer names read: the calls nats.go's KV makes on the
 // bucket with the create and the keeper's raise of its stream (KVWrite), and the purge of the
 // bucket's stream that the store's pass over the markers of its deleted chunks sends
 // (kvchunk.PurgeMarkers, each purge filtered to one chunk's subject). NATS grants a purge by
@@ -231,9 +221,9 @@ func Census() []string {
 }
 
 // ListenerHost is the grant of a listener's own NATS user, one no session shares, as machine
-// machineID: the listener's set (Listener), the session consumers' calls and the task bucket's
-// reads included, then a subscribe to every notification topic (bus.NotificationTopicPrefix) that
-// nothing now uses. It existed for the opt-in that had a listener hold a core subscription on
+// machineID. It takes Listener's set, which already includes the session consumers' calls, then
+// adds a subscribe to every notification topic (bus.NotificationTopicPrefix) that nothing now uses.
+// It existed for the opt-in that had a listener hold a core subscription on
 // notifications.> for the sessions it served, and that opt-in went with the listener's push to a
 // session's serving port, so this set grants the listener's set and the one subscribe nothing
 // reads. It keeps the subscribe rather than dropping it, and so stays a set of its own rather than
@@ -368,12 +358,9 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // sweep ends the bucket's replay mode, which rewrites the sentinel; an edge listener's sweep does
 // not (cmd/listener's sessionConsumerSweep).
 //
-// It holds none of the reads of the Legion daemons' task bucket (KVRead of legiontasks.Bucket) that
-// Listener adds after the session consumers' calls. One bucket holds every project's claims, under
-// keys no subject can hold to the edge's projects, so a watch of it reads every project's claim
-// tokens; and the reads carry the bucket's direct get, which the edge holds of no bucket.
+// It holds no subject of the Legion task bucket, as Listener holds none.
 //
-// It holds none of the census bucket's calls (Census) that Listener adds after them, the purge of
+// It holds none of the census bucket's calls (Census) that Listener adds, the purge of
 // the bucket included, and the edge listener runs no census store (cmd/listener's
 // startCensusStore): only a listener that gives its sessions consumer delivery under a listener
 // grant counts the stream.
@@ -476,7 +463,6 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	}
 	removed = append(removed, ListenerState(machineID)...)
 	removed = append(removed, LastSeen()...)
-	removed = append(removed, KVRead(legiontasks.Bucket)...)
 	removed = append(removed, Census()...)
 	removed = append(removed, migrationNames)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
@@ -692,23 +678,6 @@ func LastSeen() []string {
 	return keyedBucketCalls(bus.LastSeenBucket, bus.LastSeenPrefix+"*")
 }
 
-// KVRead are the calls a reader of one bucket makes and nothing that writes it: the bucket's
-// stream info, direct and stream message gets, its watchers' consumer create and delete, and their
-// flow-control replies. It holds no write to a key ($KV.<bucket>.>) and no create or update of
-// the bucket's stream, so a holder can neither change an entry nor make the bucket. Listener lists
-// them for the task bucket (legiontasks.Bucket).
-func KVRead(bucket string) []string {
-	stream := kvStream + bucket
-	return []string{
-		jsAPI + "STREAM.INFO." + stream,
-		jsAPI + "DIRECT.GET." + stream + ".>",
-		jsAPI + "STREAM.MSG.GET." + stream,
-		jsAPI + "CONSUMER.CREATE." + stream + ".>",
-		jsAPI + "CONSUMER.DELETE." + stream + ".>",
-		jsFlow + stream + ".>",
-	}
-}
-
 // DispatchDurables are the fixed durable consumers of the stream that Dispatch's grant lets it
 // bind, beside the listener durable of its machine id: the two delivery intakes' and the Legion
 // state intake's. Two users holding Dispatch would bind the same ones.
@@ -881,7 +850,7 @@ func ServiceMachineID(id string) bool {
 // receives every reply any client on the server gets, key-value reads and watch updates included,
 // such as the listener's envoy_roles and envoy_sessions watchers.
 //
-// It holds no subject of the task bucket (legiontasks.Bucket).
+// It holds no subject of the Legion task bucket.
 func Daemon() Permissions {
 	return Permissions{
 		Publish: []string{
