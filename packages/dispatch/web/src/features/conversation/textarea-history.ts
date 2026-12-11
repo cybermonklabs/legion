@@ -186,8 +186,10 @@ function revealCaret(node: HTMLTextAreaElement): void {
   const top = mark.offsetTop;
   const bottom = top + mark.offsetHeight;
   mirror.remove();
-  if (top < node.scrollTop) node.scrollTop = top;
-  else if (bottom > node.scrollTop + node.clientHeight) node.scrollTop = bottom - node.clientHeight;
+  const scroll = top < node.scrollTop ? top : Math.max(node.scrollTop, bottom - node.clientHeight);
+  // The box's own scroll inside itself, which keeps the caret an undo restored in view, as the
+  // browser's own undo does; the document's scroll, and the reader's place in it, stay as they were.
+  if (scroll !== node.scrollTop) node.scrollTop = scroll;
 }
 
 /** What the binding reaches of a box's host. */

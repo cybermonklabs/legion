@@ -156,6 +156,7 @@ function compose(field: HTMLTextAreaElement, from: number, text: string): void {
     field,
     new InputEvent("beforeinput", { bubbles: true, cancelable: true, ...composing })
   );
+  // An input method's composition input, which user-event has no form for.
   fireEvent.input(field, { target: { value: field.value.slice(0, from) + text }, ...composing });
 }
 
@@ -184,6 +185,7 @@ function insertText(_command: string, _ui: boolean, text?: string): boolean {
   if (!(field instanceof HTMLTextAreaElement)) return false;
   const { selectionEnd, selectionStart, value } = field;
   const next = value.slice(0, selectionStart) + (text ?? "") + value.slice(selectionEnd);
+  // The browser's insertText command, which happy-dom lacks and user-event has no form for.
   fireEvent.input(field, { inputType: "insertText", target: { value: next } });
   const caret = selectionStart + (text ?? "").length;
   field.setSelectionRange(caret, caret);
@@ -289,6 +291,7 @@ test("a focus of the box while it holds the focus does not end the typed run", a
   await user.click(field);
   await user.keyboard("ab");
   expect(field).toHaveFocus();
+  // A focus with no blur before it, which user-event has no form for: it blurs before it focuses.
   fireEvent.focus(field);
   await user.keyboard("cd");
   expect(field.value).toBe("abcd");
@@ -503,6 +506,7 @@ test("the browser's own Undo and Redo are cancelled and answered from the box's 
     cancelable: true,
     inputType: "historyUndo",
   });
+  // The browser's own Undo, whose beforeinput user-event has no form for.
   expect(fireEvent(box(), undo)).toBe(false);
   expect(box().value).toBe("");
 
@@ -511,6 +515,7 @@ test("the browser's own Undo and Redo are cancelled and answered from the box's 
     cancelable: true,
     inputType: "historyRedo",
   });
+  // The browser's own Redo, whose beforeinput user-event has no form for.
   expect(fireEvent(box(), redo)).toBe(false);
   expect(box().value).toBe("hello");
 });
@@ -539,12 +544,14 @@ test("an input method's composition is one undo step however long it pauses", as
   await user.click(field);
   await user.keyboard("a ");
   setSystemTime(START + 600);
+  // An input method's composition starts, which user-event has no form for.
   fireEvent.compositionStart(field);
   compose(field, 2, "k");
   setSystemTime(START + 1200);
   compose(field, 2, "か");
   setSystemTime(START + 1800);
   compose(field, 2, "かな");
+  // An input method's composition ends, which user-event has no form for.
   fireEvent.compositionEnd(field);
   expect(field.value).toBe("a かな");
 
@@ -561,15 +568,18 @@ test("deleting a selected provisional word stays inside the input method's compo
   await user.click(field);
   await user.keyboard("abc");
   setSystemTime(START + 600);
+  // An input method's composition starts, which user-event has no form for.
   fireEvent.compositionStart(field);
   compose(field, 3, "に");
   setSystemTime(START + 1200);
   field.setSelectionRange(3, 4);
   const deletion = { inputType: "deleteCompositionText", isComposing: true };
+  // The input method deletes its composition, which user-event has no form for.
   fireEvent(field, new InputEvent("beforeinput", { bubbles: true, cancelable: true, ...deletion }));
   fireEvent.input(field, { target: { value: "abc" }, ...deletion });
   setSystemTime(START + 1800);
   compose(field, 3, "日本");
+  // An input method's composition ends, which user-event has no form for.
   fireEvent.compositionEnd(field);
   expect(field.value).toBe("abc日本");
 
@@ -654,6 +664,7 @@ test("the browser's Undo sent to the other box of a shared draft writes into the
       cancelable: true,
       inputType: "historyUndo",
     });
+    // The browser's own Undo, whose beforeinput user-event has no form for.
     expect(fireEvent(card, undo)).toBe(false);
     expect([card.value, margin.value]).toEqual(["", ""]);
     expect(margin).toHaveFocus();
@@ -793,6 +804,7 @@ for (const [order, move] of MOVES) {
     await user.click(field);
     await user.keyboard("abc XYZ");
     field.setSelectionRange(4, 7);
+    // A drag and drop of the selection, which user-event has no form for.
     fireEvent.drop(field);
     move(field);
     expect(field.value).toBe("XYZabc ");
@@ -823,6 +835,7 @@ test("a drop that changes nothing, as a file's the page takes, makes no undo ste
   const cancel = (event: Event) => event.preventDefault();
   field.addEventListener("drop", cancel);
   try {
+    // A drag and drop of the selection, which user-event has no form for.
     fireEvent.drop(field);
   } finally {
     field.removeEventListener("drop", cancel);
