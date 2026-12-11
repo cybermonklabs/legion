@@ -37,7 +37,7 @@
 +	if err := sizes.Err(); err != nil {
 +		return err
 +	}
- 	_, err = tx.Exec(f.statements, "declare "+auditProjectionRunCursor+" no scroll cursor without hold for "+auditProjectionRunSourceSQL,
+ 	_, err = tx.Exec(f.statements, projectionStatement("declare "+auditProjectionRunCursor+" no scroll cursor without hold for "+auditProjectionRunSourceSQL, r.readID, 0),
  		pgx.QueryExecModeDescribeExec, generations, ats, ids)
  	return err
 @@ -434,11 +457,6 @@

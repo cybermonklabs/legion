@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
@@ -126,7 +127,7 @@ func relayDiscoveredAuditID(r *pgrelay.Relay, id int64) bool {
 // resourceNativeKey is one native row a source query answered: its audit row, its record kind,
 // and its segment and ordinal, -1 on the header.
 type resourceNativeKey struct {
-	id      int64
+	row     resourceRowIdentity
 	kind    int16
 	segment int16
 	ordinal int64
@@ -136,10 +137,11 @@ type resourceNativeKey struct {
 // payload.
 func resourceNativeKeyOf(head []byte) (resourceNativeKey, bool) {
 	c, _ := projectionPrefixColumns(head)
-	if len(c) < 6 || len(c[2]) != 8 || len(c[3]) != 2 {
+	row, valid := resourceNativeIdentity(c)
+	if !valid || len(c) < 6 {
 		return resourceNativeKey{}, false
 	}
-	k := resourceNativeKey{id: int64(binary.BigEndian.Uint64(c[2])), kind: int16(binary.BigEndian.Uint16(c[3])), segment: -1, ordinal: -1}
+	k := resourceNativeKey{row: row, kind: int16(binary.BigEndian.Uint16(c[3])), segment: -1, ordinal: -1}
 	switch {
 	case c[4] == nil && c[5] == nil:
 	case len(c[4]) == 2 && len(c[5]) == 8:
@@ -216,10 +218,10 @@ func resourceRunReads(txs []pgrelay.Transaction) resourceRunRead {
 	return out
 }
 
-// resourceRunServedOpen reports whether a run transaction of txs answered audit row id's header,
-// and whether that transaction then sent a FETCH after the last one that answered a native row of
-// id: its cursor was reading later rows, its transaction still open, while id's projection ran.
-func resourceRunServedOpen(txs []pgrelay.Transaction, id int64) (served, open bool) {
+// resourceRunServedOpen reports whether a run answered identity's header, and whether its
+// cursor then read later rows while that row's projection ran.
+func resourceRunServedOpen(txs []pgrelay.Transaction, identity audit.ProjectionIdentity) (served, open bool) {
+	row := resourceIdentity(identity)
 	for _, tx := range txs {
 		if sourceKindOf(tx) != "run" {
 			continue
@@ -232,7 +234,7 @@ func resourceRunServedOpen(txs []pgrelay.Transaction, id int64) (served, open bo
 			}
 			fetches = append(fetches, i)
 			for _, h := range s.Heads {
-				if k, ok := resourceNativeKeyOf(h); ok && k.id == id {
+				if k, ok := resourceNativeKeyOf(h); ok && k.row == row {
 					last = i
 					header = header || k.segment == -1
 				}
@@ -300,56 +302,113 @@ func resourceRowReplays(t *testing.T, r *resourceRig, p auditPublished) (bool, m
 	moves, back := resourceFillMovesBack(relay.Statements())
 	return back > 0, map[string]any{"per_row_moves": moves, "backward_moves": back}
 }
-func resourceObservedRewind(txs []pgrelay.Transaction) (int64, int64, time.Duration) {
-	var largest, traversed int64
-	var firstFetch time.Duration
+
+// resourceRewindObservation is one scalar's backward reposition inside one native fill.
+// The two payload positions and MOVE/FETCH ordinals are witnesses, not output labels.
+type resourceRewindObservation struct {
+	Row resourceRowIdentity `json:"row"`
+	resourceFillKey
+	Native       resourceNativeOperation `json:"native"`
+	Segment      int16                   `json:"segment"`
+	Sequence     int64                   `json:"sequence"`
+	ScalarBytes  int64                   `json:"scalar_bytes"`
+	FromOffset   int64                   `json:"from_payload_end"`
+	ToOffset     int64                   `json:"to_payload_offset"`
+	FromOrdinal  int64                   `json:"from_native_row"`
+	ToOrdinal    int64                   `json:"to_native_row"`
+	MoveOrdinal  int                     `json:"move_statement_ordinal"`
+	FetchOrdinal int                     `json:"fetch_statement_ordinal"`
+	MaxBackward  int64                   `json:"max_backward_payload_bytes"`
+	Traversed    int64                   `json:"native_move_rows_traversed"`
+	FirstFetchNS int64                   `json:"first_fetch_ns"`
+}
+
+func resourceObservedRewind(txs []pgrelay.Transaction, row resourceRowIdentity, attribution resourceAttribution) (resourceRewindObservation, bool) {
+	out := resourceRewindObservation{Row: row, ScalarBytes: resourceMeasuredScalarBytes}
+	joined := false
 	for _, tx := range txs {
-		if sourceKindOf(tx) != "fill" {
+		var source *resourceSourceObservation
+		for i := range attribution.Sources {
+			s := &attribution.Sources[i]
+			if s.Kind == "fill" && s.Joined && s.Native.Conn == tx.Conn && s.Native.PID == tx.PID &&
+				len(tx.Statements) > 0 && s.Native.BeginOrdinal == tx.Statements[0].Ordinal && len(s.Selected) == 1 && s.Selected[0] == row {
+				source = s
+				break
+			}
+		}
+		if source == nil {
 			continue
 		}
 		type scalar struct {
 			segment  int16
 			sequence int64
 		}
-		seen := map[scalar]int64{}
-		position := int64(0)
+		type position struct{ end, ordinal int64 }
+		seen := map[scalar]position{}
+		nativePosition := int64(0)
+		moveOrdinal := -1
+		best := resourceRewindObservation{Row: row, resourceFillKey: source.resourceFillKey, Native: source.Native, ScalarBytes: resourceMeasuredScalarBytes, FirstFetchNS: source.FirstFetchNS}
+		for _, move := range source.Moves {
+			distance := move.To - move.From
+			if distance < 0 {
+				distance = -distance
+			}
+			best.Traversed += distance
+		}
 		for _, s := range tx.Statements {
 			q := sourceSQL(s.SQL)
 			if strings.HasPrefix(q, "move absolute ") {
-				target, _ := strconv.ParseInt(strings.Fields(q)[2], 10, 64)
-				d := target - position
-				if d < 0 {
-					d = -d
+				if target, ok := exportAbsolute(q, "move absolute ", " in "+auditFillCursor); ok {
+					moveOrdinal = -1
+					if target < nativePosition {
+						moveOrdinal = s.Ordinal
+					}
+					nativePosition = target
+					continue
 				}
-				traversed += d
-				position = target
 			}
-			if !strings.HasPrefix(q, "fetch ") {
+			if !strings.HasPrefix(q, "fetch ") || !strings.HasSuffix(q, " from "+auditFillCursor) {
 				continue
 			}
-			if firstFetch == 0 && !s.End.IsZero() {
-				firstFetch = s.End.Sub(s.Start)
+			if q == "fetch absolute 1 from "+auditFillCursor {
+				nativePosition = 0
 			}
-			position += int64(s.Rows)
 			for _, h := range s.Heads {
+				nativePosition++
 				c, widths := projectionPrefixColumns(h)
-				if len(c) < 13 || len(widths) < 14 || len(c[4]) != 2 || len(c[6]) != 8 || len(c[7]) != 8 || len(c[8]) != 8 || len(c[9]) != 2 {
+				id, ok := resourceNativeIdentity(c)
+				if !ok || id != row || len(c) < 13 || len(widths) < 14 ||
+					len(c[4]) != 2 || len(c[6]) != 8 || len(c[7]) != 8 || len(c[8]) != 8 || len(c[9]) != 2 || len(c[10]) != 8 {
 					continue
 				}
 				piece := int64(binary.BigEndian.Uint64(c[7]))
-				if piece < 0 || widths[13] < 1 {
+				length := int64(binary.BigEndian.Uint64(c[10]))
+				kind := int16(binary.BigEndian.Uint16(c[9]))
+				if piece < 0 || widths[13] < 1 || length != resourceMeasuredScalarBytes || kind != int16(audit.SpanString) {
 					continue
 				}
 				key := scalar{int16(binary.BigEndian.Uint16(c[4])), int64(binary.BigEndian.Uint64(c[6]))}
 				offset := int64(binary.BigEndian.Uint64(c[8]))
-				if end, ok := seen[key]; ok && offset < end {
-					largest = max(largest, end-offset)
+				prior := seen[key]
+				if moveOrdinal >= 0 && prior.end-offset > best.MaxBackward {
+					best.Segment, best.Sequence = key.segment, key.sequence
+					best.FromOffset, best.ToOffset = prior.end, offset
+					best.FromOrdinal, best.ToOrdinal = prior.ordinal, nativePosition
+					best.MoveOrdinal, best.FetchOrdinal = moveOrdinal, s.Ordinal
+					best.MaxBackward = prior.end - offset
 				}
-				seen[key] = max(seen[key], offset+int64(widths[13]))
+				if offset+int64(widths[13]) > prior.end {
+					seen[key] = position{offset + int64(widths[13]), nativePosition}
+				}
 			}
+			moveOrdinal = -1
 		}
+		if !joined || best.MaxBackward > out.MaxBackward {
+			out = best
+		}
+		joined = true
 	}
-	return largest, traversed, firstFetch
+	return out, joined && len(attribution.Problems) == 0
 }
 
 func runResourceJudgedProof(t *testing.T, in auditInputs, e *auditEvidence, selected map[string]bool) {

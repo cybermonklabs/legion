@@ -10,6 +10,7 @@ import (
 	"math"
 	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -41,6 +42,25 @@ ORDER BY p.record_kind, p.segment, p.ordinal`
 
 // auditProjectionCursor is the one portal a fill's transaction declares.
 const auditProjectionCursor = "audit_projection_v1"
+
+// projectionReads distinguishes complete reads and retries in this process. The source
+// statement carries the same number, so observers need no query or transaction ID to join it.
+var projectionReads atomic.Uint64
+
+// projectionStatement labels the existing DECLARE only. Its explicit DescribeExec mode uses
+// an unnamed statement, not a cache entry for each read. No additional statement or bind is sent.
+func projectionStatement(sql string, read uint64, fill int) string {
+	if read == 0 {
+		return sql
+	}
+	var buf [96]byte
+	label := append(buf[:0], " /* audit_projection_read "...)
+	label = strconv.AppendUint(label, read, 10)
+	label = append(label, ' ')
+	label = strconv.AppendInt(label, int64(fill), 10)
+	label = append(label, " */"...)
+	return sql + string(label)
+}
 
 const (
 	// auditProjectionFetchRows is the most span rows one FETCH asks for: one audit.Projection
@@ -127,6 +147,8 @@ type AuditProjection struct {
 	// fills, windows and statements count caller fills, pure Window calls and the statements the
 	// fills sent, including failed calls.
 	fills, windows, statements int
+	readID                     uint64
+	pid                        uint32
 }
 
 // NewAuditProjection returns the projection, under the recorded codec version, of the audit row
@@ -136,7 +158,7 @@ func NewAuditProjection(st *Store, version uint32, identity audit.ProjectionIden
 	if identity.At.Nanosecond()%1000 != 0 {
 		return nil, errors.New("store: an audit projection's time is a PostgreSQL timestamptz, whole microseconds")
 	}
-	p := &AuditProjection{store: st, source: projectionSource{identity: identity}}
+	p := &AuditProjection{store: st, source: projectionSource{identity: identity}, readID: projectionReads.Add(1)}
 	projection, err := audit.NewProjection(version, identity, &p.source)
 	if err != nil {
 		return nil, err
@@ -154,6 +176,7 @@ func (p *AuditProjection) PureWindowCalls() int { return p.windows }
 // call returns the same error. Each fill logs its safe operation counts at INFO after native
 // cleanup has finished, among them the statements it sent on its connection, BEGIN through
 // COMMIT or ROLLBACK; the returned byte count and done flag describe no partial output on error.
+// The safe join fields read, at and backend_pid identify its read instance, row time and backend.
 // A failed fill's line also holds the pure projection's redaction state as the failure left it
 // (audit.Projection.RedactionState): offsets, bounded search and anchored trial
 // counts, and the last search's start, never scalar bytes.
@@ -173,7 +196,7 @@ func (p *AuditProjection) Window(ctx context.Context, dst []byte) (n int, done b
 	defer func() {
 		logger := slog.Default()
 		if logger.Enabled(ctx, slog.LevelInfo) {
-			attrs := [14]slog.Attr{
+			attrs := [17]slog.Attr{
 				slog.String("generation", audit.SourceGeneration(p.source.identity.SourceGeneration).String()),
 				slog.Int64("audit_id", p.source.identity.AuditID),
 				slog.Int("fill", p.fills),
@@ -182,14 +205,17 @@ func (p *AuditProjection) Window(ctx context.Context, dst []byte) (n int, done b
 				slog.Int("statements", p.statements-sent),
 				slog.Bool("done", done),
 				slog.Bool("success", err == nil),
+				slog.Uint64("read", p.readID),
+				slog.Time("at", p.source.identity.At),
+				slog.Uint64("backend_pid", uint64(p.pid)),
 			}
-			count := 8
+			count := 11
 			if err != nil {
 				state := p.projection.RedactionState()
-				attrs[8], attrs[9] = slog.Bool("redaction_ready", state.Ready), slog.Int64("redaction_start", state.Start)
-				attrs[10], attrs[11] = slog.Int64("redaction_end", state.End), slog.Int("redaction_lookaheads", state.Lookaheads)
-				attrs[12] = slog.Int64("redaction_last_lookahead", state.LastLookahead)
-				attrs[13] = slog.Int("redaction_trials", state.Trials)
+				attrs[11], attrs[12] = slog.Bool("redaction_ready", state.Ready), slog.Int64("redaction_start", state.Start)
+				attrs[13], attrs[14] = slog.Int64("redaction_end", state.End), slog.Int("redaction_lookaheads", state.Lookaheads)
+				attrs[15] = slog.Int64("redaction_last_lookahead", state.LastLookahead)
+				attrs[16] = slog.Int("redaction_trials", state.Trials)
 				count = len(attrs)
 			}
 			logger.LogAttrs(ctx, slog.LevelInfo, "audit projection fill", attrs[:count]...)
@@ -221,6 +247,7 @@ func (p *AuditProjection) fill(ctx context.Context, dst []byte) (int, bool, erro
 	}
 	p.fills++
 	f := watchFill(ctx, conn, p.source.identity, p.fetchRows)
+	f.read, f.fill, p.pid = p.readID, p.fills, conn.Conn().PgConn().PID()
 	f.data, p.data = p.data, nil
 	n, done, err := p.read(ctx, f, dst)
 	if err != nil {
@@ -333,6 +360,8 @@ type projectionFill struct {
 	// sent counts the statements the operation sent on its connection, BEGIN through COMMIT or
 	// ROLLBACK: a caller fill logs it, and a run, which counts its own FETCHes, reads it nowhere.
 	sent int
+	read uint64
+	fill int
 	// err is the first error a read met, which the pure projection reports only by a code.
 	err error
 }
@@ -394,7 +423,7 @@ func (f *projectionFill) open() error {
 	}
 	id := f.identity
 	f.sent++
-	if _, err := tx.Exec(f.statements, "declare "+auditProjectionCursor+" scroll cursor without hold for "+auditProjectionSourceSQL,
+	if _, err := tx.Exec(f.statements, projectionStatement("declare "+auditProjectionCursor+" scroll cursor without hold for "+auditProjectionSourceSQL, f.read, f.fill),
 		pgx.QueryExecModeDescribeExec, pgtype.UUID{Bytes: id.SourceGeneration, Valid: true}, id.At, id.AuditID); err != nil {
 		return err
 	}

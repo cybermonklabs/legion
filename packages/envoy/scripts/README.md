@@ -391,10 +391,33 @@ Its handled-fault seeds must pass `witness-refused` (a removed or altered refere
 
 `reader-resources` (check `c-reader-resources`) measures readers in contained brokers of 1 GiB and 500m with no swap, non-root, a read-only root and no writable staging.
 After warm rounds it resets each reader's high-water mark through `clear_refs` and requires peak VmHWM minus idle VmRSS of at most 64 MiB through a complete export of a 128-MiB legacy row and a larger one, and of a 60-MiB row that lz4 stores below the run bound, every complete encoded native DataRow at most 512 KiB, and every ordinary release served; no other load runs in that window.
-The measured 8,388,641-byte scalar rewinds more than 8,192 bytes inside one fill on one SCROLL portal, header counts and coordinates hold through end of input, and each complete row equals its independent reference on two reads.
+The rewind proof selects the published identity of the exact 8,388,641-byte scalar, including its generation, time and audit id.
+It accepts a backward reposition above 8,192 bytes only within that scalar's own native fill transaction on one SCROLL portal.
+The evidence keeps its segment, sequence, payload offsets, read/fill identity and MOVE/FETCH ordinals.
+Another fixture, another complete read or another fill cannot supply that witness.
+Header counts and coordinates hold through end of input, and each complete row equals its independent reference on two reads.
 Its `judged` group writes the oversized judged row as `export-large` does, with a source request and writer transaction of its own, before its export brokers start; two 1-GiB brokers then each read the whole row into an archive of its own, and each read and its contained verifier must equal the row's independent reference.
 A missing row precondition makes that group's `judged-large-reference` UNKNOWN.
 Each row is selected at most once per source operation (`one-selection-per-row`): each caller fill selects its row and portal once across every pure Window, and each run declares its NO SCROLL portal once, sends FETCH FORWARD alone and answers each row's header and spans once, through the replays of a run-served unfinished PEM header candidate while its run's cursor still reads the rows after it.
+The existing fill logs and native DECLAREs carry the same process-local numeric read/fill identity.
+Repeated reads and retries have distinct read identities.
+Each reader's evidence joins caller fills and their pure Window counts to decoded native row identities and exact relay connection, PID and statement ordinals.
+Run logs retain the actual selected identities, and native headers show which members the cursor reached.
+Missing or ambiguous associations are UNKNOWN, not an aggregate-count pass.
+An observed extra selection remains a failure.
+
+Backend reports retain each operation's original reset, memory, temporary-file and timing observations.
+They join operations through the relay's connection, PID and DECLARE ordinal, and include complete-row cumulative costs across measured reads and retries.
+The report records each connection's last observed statement ordinal immediately before the backend hook registers.
+Every later native source operation must have exactly one backend record, including operations on new connections.
+Missing or duplicate coverage is UNKNOWN.
+A row with source operations on both sides of that boundary has no complete-row cost and is UNKNOWN.
+Each selected run member includes the full run cost as `SHARED`, including prefetch, a dropped row and later per-row fallback.
+No run cost is divided or discounted.
+These row totals overlap and must not be added together.
+The report still leaves the aggregate production headroom verdict to the staging check.
+The cumulative memory-context field sums point observations, not simultaneous memory.
+
 Each per-row projection reuses one lazily grown payload arena across caller fills, within the existing 16-span, 4-MiB payload bound.
 Growth preserves earlier spans and clears the discarded backing array through its full capacity.
 Before native cleanup starts, every fill clears the retained arena through its full capacity, including bytes beyond a smaller final FETCH.

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
 	"github.com/sjawhar/envoy/internal/gcstest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -444,38 +445,31 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 		}
 	}
 	txs := r.relays[0].Transactions()
-	operations, windows, fillLogOK := resourceFillObservations(r.brokers[0])
-	nativeFills := 0
-	oneSelect := true
-	for _, tx := range txs {
-		if sourceKindOf(tx) != "fill" {
-			continue
+	attribution := resourceFillObservations(r.brokers[0].Log(), txs)
+	status, why := attribution.selectionStatus()
+	resourceRecord(e, selected, "one-selection-per-row", "caller-fill-boundary", status, why, "each row/read/fill joins its actual native transaction, one selection and portal across every pure Window", attribution)
+	if selected["one-selection-per-row"] {
+		for i := 1; i < len(r.brokers); i++ {
+			other := resourceFillObservations(r.brokers[i].Log(), r.relays[i].Transactions())
+			status, why := other.selectionStatus()
+			resourceRecord(e, selected, "one-selection-per-row", "caller-fill-boundary-reader-"+strconv.Itoa(i), status, why, "each row/read/fill joins its actual native transaction", other)
 		}
-		nativeFills++
-		n := 0
-		for _, s := range tx.Statements {
-			q := sourceSQL(s.SQL)
-			if strings.Contains(q, "from audit ") || strings.Contains(q, "from audit as ") {
-				n++
-			}
-		}
-		oneSelect = oneSelect && n == 1
 	}
-	resourceJudge(e, selected, "one-selection-per-row", "caller-fill-boundary", fillLogOK && operations > 0 && nativeFills == operations && oneSelect, "one selected row and portal for each actual caller fill across every pure Window", map[string]any{"caller_fills": operations, "pure_windows": windows, "native_fill_transactions": nativeFills, "observed_logs": fillLogOK})
 	// A run selects each of its rows once: one DECLARE, FETCH FORWARD alone and each native row
 	// once. It is judged only once a run was seen serving a row whose projection replays, its
 	// transaction still open while that projection ran, so that a replay could have reselected.
 	if candidate >= 0 {
 		reads := resourceRunReads(txs)
-		served, open := resourceRunServedOpen(txs, published[candidate].Identity.AuditID)
+		served, open := resourceRunServedOpen(txs, published[candidate].Identity)
 		replays, replay := resourceRowReplays(t, r, published[candidate])
-		perRow, left := resourceRowPerRowServed(r.brokers[0].Log(), published[candidate].Identity.AuditID)
+		perRow, left := resourceRowPerRowServed(r.brokers[0].Log(), published[candidate].Identity)
 		observed := map[string]any{"runs": reads, "candidate_served_by_a_run": served, "run_open_through_its_projection": open, "candidate_replays": replay, "candidate_per_row_fills": perRow, "candidate_left_a_run": left}
 		status, why := resourceGate(served && open && replays && perRow == 0 && !left, "no run was seen serving the replaying candidate row with its transaction open while the row's projection ran", reads.ok())
 		resourceRecord(e, selected, "one-selection-per-row", "run-rows", status, why, "each run transaction declares its NO SCROLL portal once, sends FETCH FORWARD alone and no other selection, and its FETCHes answer each row's header and spans once, through the replays of a run-served row", observed)
 	}
-	rewind, traversed, latency := resourceObservedRewind(txs)
-	resourceJudge(e, selected, "rewind-same-portal", "measured-8388641-byte-scalar", rewind > 8192, "backward native reposition inside one fill exceeds 8192 bytes", map[string]any{"max_backward_payload_bytes": rewind, "native_move_rows_traversed": traversed, "first_fetch_ns": latency.Nanoseconds(), "scalar_bytes": 8388641, "redacted_interval": []int{11, 31}})
+	rewind, rewindJoined := resourceObservedRewind(txs, resourceIdentity(published[0].Identity), attribution)
+	rewindStatus, rewindWhy := resourceGate(rewindJoined, "the measured row lacks an unambiguous native read/fill join", rewind.MaxBackward > 8192)
+	resourceRecord(e, selected, "rewind-same-portal", "measured-8388641-byte-scalar", rewindStatus, rewindWhy, "backward native reposition of this published row's exact 8388641-byte scalar inside one fill exceeds 8192 bytes; redacted interval [11,31)", rewind)
 	resourceJudge(e, selected, "continuity-check", "native-header-and-absolute", complete, "all header/count and coordinate checks passed through full EOF", map[string]any{"rows": pieces, "complete": complete})
 	// The source premise of every relay of this rig is judged once, in resourceSuite.finish; the
 	// rig's 100-ms samples so far are kept here as a parser fixture.
@@ -487,9 +481,9 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 	raw, _ := json.Marshal(safeSamples)
 	auditFixtureCapture(t, "pg-stat-activity-sample.json", []string{"SQL", "select pid,state,xact_start,backend_xid,backend_xmin from pg_stat_activity where pid=any($1)", "interval=100ms"}, string(raw), 0)
 	if selected["backend-resource-observations"] {
-		report, err := backend.Report(r.ctx)
+		report, err := backend.Report(r.ctx, attribution)
 		if err != nil {
-			e.unknown("backend-resource-observations", "isolated-inputs-for-staging", "per-operation peaks, temp costs, settings and headroom", err.Error())
+			resourceRecord(e, selected, "backend-resource-observations", "isolated-inputs-for-staging", auditUnknown, err.Error(), "per-operation peaks, temp costs, settings, row costs and headroom", report)
 		} else {
 			e.judge("backend-resource-observations", "isolated-inputs-for-staging", true, "measurements only; the staging headroom check decides the aggregate production verdict", report)
 		}
@@ -524,33 +518,18 @@ func resourceOpenSources(txs []pgrelay.Transaction) int {
 	}
 	return n
 }
-func resourceFillObservations(b *containedBroker) (int, int, bool) {
-	rows := recordsWith(b.Log(), "audit projection fill", nil)
-	ops, windows := 0, 0
-	for _, r := range rows {
-		if r["success"] != true {
-			continue
-		}
-		w, ok := r["window_calls"].(float64)
-		if !ok || w < 1 {
-			return ops, windows, false
-		}
-		ops++
-		windows += int(w)
-	}
-	return ops, windows, len(rows) > 0
-}
 
-// resourceRowPerRowServed is, from a reader's log, how many per-row fills read audit row id and
-// whether a run ended because that row left it.
-func resourceRowPerRowServed(log string, id int64) (fills int, left bool) {
-	for _, line := range recordsWith(log, "audit projection fill", map[string]any{"audit_id": int(id)}) {
-		if line["success"] == true {
+// resourceRowPerRowServed counts successful per-row fills of this exact row and observes
+// whether its own run fill left the run. An id range cannot establish that membership.
+func resourceRowPerRowServed(log string, identity audit.ProjectionIdentity) (fills int, left bool) {
+	row := resourceIdentity(identity)
+	for _, line := range recordsWith(log, "audit projection fill", nil) {
+		if observed, ok := resourceLogIdentity(line); ok && observed == row && line["success"] == true {
 			fills++
 		}
 	}
-	for _, line := range recordsWith(log, "audit projection run", map[string]any{"last_audit_id": int(id)}) {
-		if n, _ := line["rows_left"].(float64); n > 0 {
+	for _, line := range recordsWith(log, "audit projection run fill", nil) {
+		if observed, ok := resourceLogIdentity(line); ok && observed == row && line["left"] == true {
 			left = true
 		}
 	}
