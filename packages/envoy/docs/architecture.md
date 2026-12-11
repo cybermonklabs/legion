@@ -209,7 +209,7 @@ attempt:
 | The store read did not answer (its second ran out, or the read failed any other way) | `503 {"error":"envoy: the message bus did not answer: <reason>"}` with `Retry-After: 1` |
 | The target's entry, or for a target with no entry its known-session record when that record carries capabilities, does not advertise the frame's `delivery.mode`, or that mode cannot be read unambiguously | `403` naming the session, and the mode when it could be read |
 | The request body is longer than 4 MiB, the `/v1` body limit | `413 {"error":"body too large: the limit is 4194304 bytes (4 MiB)"}`, recorded `too_large`, with nothing read past the limit and nothing stored (see “Request body limits”) |
-| The publish is refused as too large (`bus.ErrTooLarge`) | `413` naming the size against the server's max payload |
+| The route-built envelope exceeds the last observed server max payload (`refuseTooLargeToPublish`), or the final publish is refused as too large (`bus.ErrTooLarge`) | `413` naming the size against the server's max payload, with no `Retry-After`, recorded `too_large` |
 | The publish is refused for its subject or key (`bus.ErrRefused`) | `400` naming the refusal, with no `Retry-After` |
 | The stream refuses the publish because it holds its byte limit (`bus.ErrStreamFull`) | `503 {"error":"envoy: the message bus refused the message because its stream is full: <reason>"}` with `Retry-After: 1`, recorded `stream_full` |
 | The stream answers the publish as a duplicate of another request's copy (a repeat under the same key), and the listener reads that copy back at the sequence the verdict named | `200` as the rows above, with `duplicate: true` and an answer read from the stored copy (`publishHeld`, `cmd/listener/stored_copy.go`): the copy's envelope whole (its `event_id`, `issued_at` and body) to the request's own copy and to the copy's own sender (the same `source` and the `source_session` the copy names, and, where the request presents a broker token, the session it proves; a copy that names no session is whole only to its own request); to anyone else, where the request names `Envoy-Reads: key-taken` (`listenerwire.ReadsHeader`), only the copy's `event_id`, times, `topic`, `dedupe_key` and `expects_reply`, and otherwise the envelope the listener built for the request (`requestSender.answer`); the record line names the copy's `event_id` and the request's own sender; a verdict on the bus's own resend that names this request's first send is answered as a new copy, with no `duplicate`; a role send's repeat from a session that has since taken the role, which forwards nothing, is answered from the forward this listener's record names for the earlier holder for the same request (`settledBeforeForward`): the record is the listener's own and lasts 10 minutes; a repeat after that or on another listener answers its own new envelope, as at main |
@@ -220,6 +220,13 @@ attempt:
 | The deployed stream does not capture the subject the send is published on, a subject this build stores, as during a hub move's quiesce, as a read of its subjects made for the request confirms (`bus.ErrSubjectNotDeployed`; a read that cannot be made refuses nothing): the target's agent subject; for a send the hand-off row above takes, the hand-off subject `notifications.legion.<legion_project>.agents.<session>`; or, for a send marked with a `role` that the listener keeps for the role's next holder (`202` with `kept`, in the route table above), the role's kept lane `notifications.envoy.kept.role.<role>`, which the listener asks of the bus before it reports the role's wake (`keptLaneRefusal`), so a refusal found then reports no wake | `503 {"error":"envoy: the message was not sent, and may be sent again later: <reason>"}` with `Retry-After: 1`, recorded `subject_not_deployed`, with nothing sent or stored, and no charge to the sender; the prefix is `MESSAGE_NOT_SENT_PREFIX` in `packages/contracts`, which `envoy-client` reads as a message nothing stored, so the caller may send it again later; a keep on the role's kept lane that no such read confirms, whose publish then reaches JetStream because the listener holds its NATS connection or gets it back within the keep's 2 s, where no stream answers it (`keepUnanswered`), is instead the next row's `503` that says the message bus did not answer, with `Retry-After: 1`, recorded `bus_unavailable`, with nothing stored and no charge to the sender, its wake included; a keep made while the listener has no NATS connection for the whole of the keep's 2 s sends nothing, whatever the stream captures, and is the `503` that says the message bus did not answer, with `Retry-After: 1`, with its wake charged |
 | Any other publish failure | `503` with the prefix `envoy: the message bus did not answer` and `Retry-After: 1`, carrying the bus's own reason |
 | Before the store read, the sending agent session's count under the operator's sender limit holds no message (below) | `429` with `Retry-After`, recorded `sender_rate_limited`, with nothing read, reported or stored |
+
+After local validation and authorization, both routes measure the route-built envelope's encoded JSON against the last server max payload their bus client observed (`bus.Client.TooLargeToPublish`).
+The check reads the cached atomic limit, takes no connection lock and sends nothing.
+An oversized envelope is refused before the sender limit or any bus request, even when the request's deadline has expired.
+On the publish route, this also precedes arming the bus-work budget and reading the deployed stream's subjects.
+When no server limit is known yet, the check refuses nothing.
+It measures only the envelope built so far, not the sender stamp or headers added later; the final publish's own size refusal still applies.
 
 A target whose entry the store holds within the gone horizon is resolved whatever its state, so a
 send to an `unresponsive` session is published to its inbox and waits there for it. The `404` is
@@ -236,7 +243,10 @@ role send's first role-holder resolution that did not answer, exactly the same w
 resolution (the claim read and the holder's session read; it writes nothing to the role bucket, so
 a holder it finds past the live window keeps its claim) runs
 inside the same 3.5 s budget, and one the budget runs out on is that 503 too, naming the call that
-did not answer. Its 413, its 400s and its 403 for a denied publish are unchanged. Its role 404s
+did not answer.
+Its 400s and its 403 for a denied publish are unchanged.
+An envelope already past the observed server limit gets 413 before role-holder resolution, as described above.
+Its role 404s
 (`unclaimed`, `holder_lapsed`) keep their bodies, and a role send gives one only when the listener
 kept nothing: the request sent `keep: false`; the role's token is one `roles.Valid` refuses, which
 no claim can ever name; or the keep itself failed, also a keep whose publish went out and was

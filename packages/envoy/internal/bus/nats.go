@@ -861,8 +861,8 @@ type Client struct {
 	// callback of a connection the client has replaced records only into the record, which the next
 	// install prunes. Readers take no lock: Connected and ConnectedConn load this field alone.
 	connectedConn atomic.Pointer[nats.Conn]
-	// maxPayload is the last observed server limit for diagnostics only. nats.go still decides
-	// whether a publish exceeds its limit. Reading the diagnostic must not wait for a write.
+	// maxPayload is the last observed server limit for early envelope checks and refusal
+	// diagnostics. Readers take no connection lock; nats.go still decides whether a publish fits.
 	maxPayload atomic.Int64
 	// connFlagMu orders the writers of connectedConn and maxPayload. installedConn is the
 	// connection the client last made c.Conn; connReports keeps each connection's last state and
@@ -1689,7 +1689,7 @@ func (c *Client) noteConnection(nc *nats.Conn, connected bool) {
 	if !connected {
 		return
 	}
-	// Report the state first. Sampling diagnostics can wait for a socket write.
+	// Report the state first. Sampling the payload limit can wait for a socket write.
 	maxPayload := nc.MaxPayload()
 	c.connFlagMu.Lock()
 	defer c.connFlagMu.Unlock()
@@ -3540,20 +3540,57 @@ func validSubject(subject string) bool {
 }
 
 // refused names nats.go's refusal of a message past the server's max payload as the ErrTooLarge it
-// is, naming its envelope of size bytes, and its refusal of a send while it reconnects the
-// connection as the ErrReconnecting it is (Reconnecting): a send can still meet that refusal after
-// its wait for the connection, when the connection drops again before the send. checkSubject has
-// already refused every subject nats.go would.
+// is, naming its envelope of size bytes in TooLargeToPublish's words, and its refusal of a send
+// while it reconnects the connection as the ErrReconnecting it is (Reconnecting): a send can still
+// meet that refusal after its wait for the connection, when the connection drops again before the
+// send. checkSubject has already refused every subject nats.go would.
 func (c *Client) refused(err error, size int) error {
 	if errors.Is(err, nats.ErrMaxPayload) {
-		maxPayload := c.maxPayload.Load()
-		if maxPayload == 0 {
-			return fmt.Errorf("%w: an envelope of %d bytes exceeds the server's max payload", ErrTooLarge, size)
-		}
-		return fmt.Errorf("%w: an envelope of %d bytes against the server's max payload of %d bytes",
-			ErrTooLarge, size, maxPayload)
+		return envelopeTooLarge(int64(size), c.maxPayload.Load())
 	}
 	return Reconnecting(err)
+}
+
+// TooLargeToPublish returns ErrTooLarge when item's encoded envelope exceeds the last server max
+// payload observed by the client, and nil when it fits or no limit is known yet. It sends nothing
+// and takes no connection lock, so neither a reconnect nor an expired publish context delays the
+// refusal. nats.go makes the same refusal before sending, but reads a JetStream publish's context
+// first, which can hide the size refusal behind a context error.
+//
+// The envelope is measured as a publish encodes it, counted rather than kept. A publish adds its
+// headers, and a caller may add fields before it publishes (the listener's sender stamp), so nil
+// does not promise the publish fits: refused still names what nats.go refuses then.
+func (c *Client) TooLargeToPublish(item contracts.Envelope) error {
+	maxPayload := c.maxPayload.Load()
+	if maxPayload <= 0 {
+		return nil
+	}
+	var encoded byteCount
+	if err := json.NewEncoder(&encoded).Encode(item); err != nil {
+		// The publish's own encoding names the failure of an envelope that does not encode.
+		return nil
+	}
+	// Encode appends a newline, which json.Marshal, and so the publish, leaves out.
+	if size := int64(encoded) - 1; size > maxPayload {
+		return envelopeTooLarge(size, maxPayload)
+	}
+	return nil
+}
+
+// envelopeTooLarge gives the early envelope check and nats.go's publish refusal the same wording.
+func envelopeTooLarge(size, maxPayload int64) error {
+	if maxPayload == 0 {
+		return fmt.Errorf("%w: an envelope of %d bytes exceeds the server's max payload", ErrTooLarge, size)
+	}
+	return fmt.Errorf("%w: an envelope of %d bytes against the server's max payload of %d bytes", ErrTooLarge, size, maxPayload)
+}
+
+// byteCount is an io.Writer that counts the bytes written to it and keeps none of them.
+type byteCount int64
+
+func (n *byteCount) Write(p []byte) (int, error) {
+	*n += byteCount(len(p))
+	return len(p), nil
 }
 
 // publishBound bounds each publish that goes through publishStoredEnvelope, publishStoredRaw or

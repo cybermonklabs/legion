@@ -1,0 +1,5 @@
+kind: Fixed
+body: Listener send and publish requests whose encoded envelope exceeds the last observed NATS payload limit receive 413 before bus requests or sender charging, including when the request deadline has expired. The final publish still checks bytes added by sender enrichment and headers.
+time: 2026-12-11T10:09:30Z
+custom:
+    Issue: listener-413-before-bus
