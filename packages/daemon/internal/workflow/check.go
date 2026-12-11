@@ -249,8 +249,11 @@ func (e *Engine) closeEarlierCheck(ctx context.Context, tx pgx.Tx, issue record.
 	return e.closeOpenChecksBefore(ctx, tx, issue.Key, issue.Generation, issue.Merge.SHA)
 }
 
-// earlierRunsOpenChecks is each open check of issue of an earlier run (ranAgain), which a leave
-// with no merge of the run closes (closeCheckOfARunThatLeft).
+// earlierRunsOpenChecks is each open check of issue of an earlier run (ranAgain). The new run's
+// merge can replace them. If the new run leaves without opening a replacement check,
+// closeCheckOfARunThatLeft closes them as not run. A merge into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase) replaces them at the leave only where a later merge
+// already carried the change out of other issues' branches (checkPathsAtClose).
 func (e *Engine) earlierRunsOpenChecks(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.ProductionCheck, error) {
 	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
@@ -820,7 +823,10 @@ func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck
 // that starts the look after this one — nothing else reads production any more. Ending a look
 // retires its task, not its session. The checking role remains live and messageable until the
 // ordinary idle release frees otherwise-unused compute, including after the issue's close.
-// That release keeps its workspace checks and every other role's activity fence.
+// That release keeps its workspace checks and every other role's activity fence. An issue whose
+// work runs again keeps the wake and suspends nobody. Its check closes when the new run's merge
+// enters verifying (closeEarlierCheck), when the run leaves without a replacement check
+// (closeCheckOfARunThatLeft), or at its bound (checkBound).
 func (e *Engine) endLookPending(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, reason string) error {
 	if check.Last {
 		return e.closeCheck(ctx, tx, check, record.CheckNotRun)
@@ -955,8 +961,8 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 // checkReported's), and logs the close with the issue and the merge commit, and with replacedBy,
 // the merge commit of the later merge whose check replaces it (openCheck, closeEarlierCheck),
 // where one does: "" for every other close. It closes no claim and suspends nothing, which is what
-// a close at a replacement and at a run's leave with no merge want (openCheck, closeEarlierCheck,
-// leave); every other close adds the end of the checking role's part in the check (checkClosed),
+// a replacement or a run's leave without a replacement check needs (openCheck, closeEarlierCheck,
+// leave). Every other close adds the end of the checking role's part in the check (checkClosed),
 // through closeCheck or, for a report, checkReported itself.
 func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome, replacedBy string) error {
 	now := e.now()
