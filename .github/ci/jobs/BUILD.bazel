@@ -121,6 +121,15 @@ filegroup(
 )
 
 filegroup(
+    name = "action_install_codex",
+    srcs = [
+        ":ci_tools",
+        "//:.codex-pin",
+        "//.github/actions/install-codex:all_files",
+    ],
+)
+
+filegroup(
     name = "action_install_crane",
     srcs = [
         ":ci_tools",
@@ -490,6 +499,7 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_claude_code",
+        ":action_install_codex",
         ":action_install_zsh",
         ":action_private_names_packed_plugin",
         ":action_pull_test_images",
