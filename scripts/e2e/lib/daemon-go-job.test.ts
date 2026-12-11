@@ -551,7 +551,7 @@ esac
         "--session-title",
         "fixture",
         "--deadline",
-        "1",
+        mode === "suspended" ? "1" : "30",
         "--out",
         join(dir, mode),
       ],
