@@ -233,7 +233,7 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	// owes no settlement now was settled before the row took it: the edit's timer fired first, and
 	// no timer settlement will queue. The row fails at once on that, naming it.
 	timer := testwait.Until(t, "the edit's settlement timer to queue its named settlement behind the issue lock beside the title change (its backend PIDs)", func() ([]uint32, bool) {
-		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
+		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, storetest.OwnerLockStatement)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -266,7 +266,7 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	// it: the row fails at once on that line.
 	notTimer := func(pid uint32) bool { return pid != timerPID }
 	waiting := testwait.Until(t, "Shutdown's named settlement to queue behind the issue lock on a backend other than the timer's (the settlement backend PIDs)", func() ([]uint32, bool) {
-		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
+		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, storetest.OwnerLockStatement)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1103,7 +1103,7 @@ func lockIssue(t *testing.T, database *store.Store, key string) pgx.Tx {
 // same owner-lock statement cannot satisfy this wait. The shared wait sets no bound of its own.
 func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) uint32 {
 	t.Helper()
-	return storetest.WaitForSessionBehind(t, database, holder, api.IssuePatchApplicationName, store.OwnerLockStatement)
+	return storetest.WaitForSessionBehind(t, database, holder, api.IssuePatchApplicationName, storetest.OwnerLockStatement)
 }
 
 // renameIssue changes the issue's title as the test's login and returns the status Dispatch

@@ -247,9 +247,8 @@ func TestStepFailsWhenItsCommitRowsWereNotRead(t *testing.T) {
 	}
 
 	otherReads := summary{
-		Resources:       &resourcesSummary{PGReadErrors: 5, PprofReadErrors: 2, XIDReadError: "xid probe: failed to connect"},
-		CommitOrderLock: lockSummary{Errors: 1},
-		UngrantedLocks:  ungrantedSummary{Errors: 160},
+		Resources:      &resourcesSummary{PGReadErrors: 5, PprofReadErrors: 2, XIDReadError: "xid probe: failed to connect"},
+		UngrantedLocks: ungrantedSummary{Errors: 160},
 	}
 	if err := stepFailure(otherReads); err != nil {
 		t.Fatalf("failed reads that feed no committed, receipt or delivery column fail the step: %v", err)

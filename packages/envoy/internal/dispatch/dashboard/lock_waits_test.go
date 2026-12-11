@@ -8,7 +8,8 @@ import (
 
 // A publish waits for the dashboard assets' lock behind a prune, and a prune behind a publish,
 // past the role's default statement_timeout, and each gives its transaction back the bound in
-// force before (store.ExecLockWait): the boot ahead holds the lock through its whole transaction
+// force before, as every take of the advisory lock registry that waits does (advisorystore's
+// lockwait.go): the boot ahead holds the lock through its whole transaction
 // (storetest.RequireLockWaitsPastTheRolesDefault).
 func TestTheDashboardsLockWaitsPastTheRolesDefault(t *testing.T) {
 	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.

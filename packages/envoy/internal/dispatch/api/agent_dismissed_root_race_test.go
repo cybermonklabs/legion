@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -32,7 +33,7 @@ func TestAPersonsOwnAgentReplyWaitsAtTheRootWhileAnOlderReplyHoldsItForKeyShare(
 		select exists (
 			select 1 from pg_locks where pid = $1 and locktype = 'advisory' and mode = 'ShareLock'
 			and classid = $2::oid and objid = hashtext('alice')::oid and objsubid = 2 and granted
-		)`, pid, uint32(personMarksLockNamespace)).Scan(&marksLocked); err != nil || !marksLocked {
+		)`, pid, uint32(advisorystore.PersonMarksNamespace)).Scan(&marksLocked); err != nil || !marksLocked {
 		t.Fatalf("backend %d holds the shared person marks lock while it waits at the root = %t (err %v)", pid, marksLocked, err)
 	}
 	held.commit(t)

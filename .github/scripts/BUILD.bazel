@@ -1208,6 +1208,27 @@ harness_test(
     ],
 )
 
+# Job dispatch-lock-order: runs the concurrent write tests with the advisory-lock recorder on
+# and judges the recorded lock order against advisorystore.Order and KnownCycles.
+step_test(
+    name = "dispatch_lock_order",
+    timeout = "long",
+    command = [
+        "bash",
+        "../../.github/scripts/dispatch-lock-order.sh",
+    ],
+    data = [
+        "dispatch-lock-order.sh",
+        "//:go_work",
+        "//packages/envoy:tree",
+    ],
+    directory = "packages/envoy",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # The files of this package other packages' targets read, one filegroup for each package whose
 # targets read them, named in those targets' data.
 filegroup(

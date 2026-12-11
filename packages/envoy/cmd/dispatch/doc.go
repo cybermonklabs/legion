@@ -449,11 +449,20 @@
 //
 // Each statement whose only work is to take a lock (a row lock, a table lock or an advisory lock)
 // lifts only the session's default statement_timeout, for that statement alone. It keeps a bound
-// that its transaction set of its own, and gives the bound in force before it back after it
+// that its transaction set of its own, and gives the bound in force before it back after it. The
+// holder may rightly hold the lock past the default: a block-index pass over a large document holds
+// its owner's lock for tens of seconds.
+//
+// An advisory lock waits this way through the advisory lock registry, which spells the statements
+// (advisorystore's lockwait.go) and sends every take that waits between them in the take's round
+// trip, whether it goes out alone (Take.Exec, Take.Scan, Take.Query), in a batch beside other takes
+// and the read they guard, or tracked on a write phase's batch (Batch.Send). A row's or a table's
+// lock waits this way through the store's helpers, which send the same statements
 // (store.LiftDefaultStatementTimeout, store.QueueLiftDefaultStatementTimeout, store.ExecLockWait,
-// store.ExecLockWaitTag, store.QueueLockWait, store.WriteBatch.QueueLockWait). The holder may
-// rightly hold the lock past the default: a block-index pass over a large document holds its
-// owner's lock for tens of seconds.
+// store.ExecLockWaitTag, store.WriteBatch.QueueLockWait). A take a caller embeds in a statement of
+// its own (Take.Embed) goes out as written, under the bound in force, and a take whose save or lift
+// fails, as in a transaction a failed statement aborted, answers that failure, times no wait and
+// starts no hold.
 //
 // Each connection that a Dispatch pool or store.ConnConfig opens records its session's default
 // statement_timeout once, in dispatch.default_statement_timeout, when it connects. The lift compares
@@ -503,26 +512,33 @@
 //     kind's id (AddLensKind). In graphcensus: the backfill's document block index rows and owed
 //     asks (lockBlockIndexRow, lockOwedAsks).
 //   - In dashboard: the boot's publish and prune (lockAssetsShared, lockAssets). In processes: a
-//     process's registration and renewal (lockRegistry). In embedqueue: the coverage counts' lock,
-//     under the counts transaction's own bound (lockCounts). In legion: the observations' lock
+//     process's registration and renewal (lockRegistry). In legion: the observations' lock
 //     (QueueLockObservations). In legionfacts: the cursors' table lock (lockCursors). In
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
 //     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
 //     before's term statistics row lock (lockSearchTermTotalsBeforeSnapshots).
 //
+// The coverage counts' production transaction (countsTransaction, embedqueue/counts.go) embeds its
+// registry row behind its own explicit bound in one statement list (Take.Embed), so the lock waits
+// under that bound in one round trip. TestTheCoverageCountsLockWaitsPastTheRolesDefault takes the
+// same row alone through its test helper lockCounts to test the registry's default-lift contract;
+// production uses countsTransaction instead.
+//
 // A statement that takes a row lock and also does other work stays under the default: a for update
 // read whose answer its caller reads, and a lock inside a larger statement, such as a with … for no
 // key update ahead of the update or the delete it guards. A try (pg_try_advisory_lock, for update
-// skip locked) waits for nothing. The shutdown settlement's room lock keeps its own 100 ms
-// lock_timeout, and a migration's lock waits run under pgmigrate.LockTimeout. The write phase's
-// owner lock (store.QueueLockOwner) waits past the default like every lock-only statement, and
-// returns at once where the read phase holds it.
+// skip locked) waits for nothing, and a migration's lock waits run under pgmigrate.LockTimeout. The
+// shutdown settlement's room lock is a waiting registry take: it lifts the role's default
+// statement_timeout, while its own 100 ms lock_timeout remains effective. The write phase's owner
+// lock (store.QueueLockOwner) waits past the default like every lock-only statement, and returns at
+// once where the read phase holds it.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
-// read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
-// its kind hold each lock wait past a role default of 200 ms. TestALockWaitKeepsATransactionsOwnBound
-// and TestTheInboxsLockWaitsKeepItsOwnBound hold that a transaction's own bound still ends its lock
-// waits.
+// read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault, the
+// registry's TestEveryTakeThatWaitsWaitsPastTheRolesDefault and their kind hold each lock wait past
+// a role default of 200 ms. TestALockWaitKeepsATransactionsOwnBound, the registry's
+// TestATakeThatWaitsKeepsATransactionsOwnBound and TestTheInboxsLockWaitsKeepItsOwnBound hold that a
+// transaction's own bound still ends its lock waits.
 //
 // TestEveryLockOnlyStatementWaitsThroughTheLockWaitHelpers, in
 // internal/dispatch/api/lock_wait_guard_test.go, holds the server's source to this section.
@@ -530,6 +546,9 @@
 // helpers above, which it checks at the calls that carry the lock, or stand on its named list of
 // exemptions under an entry that names that statement with its reason, such as the reasons this
 // section gives. A new lock that does neither fails the test, in an exempt function as anywhere else.
+// It reads no file of the registry, whose take paths lift the default themselves, and holds each
+// take a caller embeds in a statement of its own to the same two lists at the caller, whatever its
+// statement shows.
 //
 // The test reads a lock spelled in a literal, in a chain of literals and constants, in a
 // fmt.Sprintf, or in a chain that concatenates a local that its function declares once and sets

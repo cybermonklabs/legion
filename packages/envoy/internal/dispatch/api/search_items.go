@@ -24,7 +24,7 @@ const searchItemsWorkerInterval = time.Second
 // the row. An idle tick costs one short transaction that takes the queue's empty head.
 //
 // It takes no lease. Each batch takes, first in its own transaction, the one advisory lock every
-// writer of search_items takes, the fill's batches too (store's lockSearchItemsQuery), so two
+// writer of search_items takes, the fill's batches too (store's lockSearchItems), so two
 // processes' workers and the fill write the table one batch at a time, and each batch reads the
 // live tables only once it holds the lock.
 //

@@ -572,7 +572,7 @@ func (r *seedRun) writeEvents(ctx context.Context) error {
 
 // settleEventCounters brings each owner's `last_seq` to the highest seq it carries and each
 // project's `next_number` past its highest issue number. events/broker.go's Append reads
-// `last_seq` off the owner row (lockEventOwner) and inserts seq = last_seq + 1, so a seeded issue
+// `last_seq` off the owner row (store.QueueOwnerRow) and inserts seq = last_seq + 1, so a seeded issue
 // left at 0 fails the unique (issue_key, seq) on the first comment, ask, message, upload or title
 // edit written to it. An issue's statement also writes the time and the seq of the event at its
 // new `last_seq` as `last_event_at` and `last_event_at_seq`, as the append writes them beside

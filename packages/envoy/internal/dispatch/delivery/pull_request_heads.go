@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // A pull request's head is what a recorded check result is measured against: a `before_merge`
@@ -648,18 +649,15 @@ const insertHeadForAttribution = `
 		event_at, checked_at, attribution_rule)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (repo, number) do nothing`
 
-// The head write and the park use the same transaction advisory lock even when no head or
-// owed row exists. Hash the lowercased repository and number in a namespace reserved for this
-// lock, as lockDeployProgram does for deploys. Read in a statement after taking it.
-const headLinkReadLockKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
-const lockHeadLinkRead = `select pg_advisory_xact_lock(` + headLinkReadLockKey + `) from (values ($2::bigint)) pr(number)`
-
-// lockHeadLinkReadOf takes, for the rest of tx, the link read's lock of repo's pull request
-// number (lockHeadLinkRead). Another head write of that pull request, or the window's park of
-// its owed link read (parkLinkReads), holds it to its commit. The wait lifts the session's default
-// statement_timeout while keeping any bound the transaction set of its own (store.ExecLockWait).
+// lockHeadLinkReadOf takes, for the rest of tx, the link read's lock of repo's pull request number
+// (advisorystore.PullRequestLinkRead). The head write and the park use the same lock even when no
+// head or owed row exists; read in a statement after taking it. Another head write of that pull
+// request, or the window's park of its owed link read (parkLinkReads), holds it to its commit.
+// The wait lifts the session's default statement_timeout while keeping any bound the transaction
+// set of its own, as every registry take that waits does (advisorystore's lockwait.go).
 func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	return store.ExecLockWait(ctx, tx, lockHeadLinkRead, repo, number)
+	_, err := advisorystore.LockPullRequestLinkRead(repo, number).Exec(ctx, tx)
+	return err
 }
 
 // A head in either state lets the window settle an owed read.

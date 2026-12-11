@@ -13,10 +13,10 @@ import (
 
 // An append of an owned event in a transaction that took no lock of that owner before it waits
 // for the owner's lock past the role's default statement_timeout: the append's own owner lock
-// (lockEventOwner, store.QueueLockOwner) is then that transaction's first wait for the lock, and
-// another writer of the owner holds it to its commit. Request writers append so: a project's spec
-// and architecture sources (api/spec_source.go putSpecSource and deleteSpecSource,
-// api/architecture_source.go), a decision's keep on its issue (api/decisions.go
+// (store.QueueOwnerRow, through store.QueueLockOwner) is then that transaction's first wait for
+// the lock, and another writer of the owner holds it to its commit. Request writers append so: a
+// project's spec and architecture sources (api/spec_source.go putSpecSource and
+// deleteSpecSource, api/architecture_source.go), a decision's keep on its issue (api/decisions.go
 // writeDecisionKeep), and the architecture importer's synced and failed events
 // (architecture/importer.go) (storetest.RequireLockWaitsPastTheRolesDefault).
 func TestAnOwnedEventsAppendWaitsForItsOwnersLockPastTheRolesDefault(t *testing.T) {

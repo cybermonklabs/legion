@@ -16,9 +16,10 @@ import (
 )
 
 // Each lock a request writer of this package takes waits for its holder past the role's default
-// statement_timeout and gives its transaction back the bound in force before (store.ExecLockWait,
-// store.WriteBatch.QueueLockWait, and the owner lock's own, lockIssueOwners through
-// store.LockOwnersAndRead): the write ahead holds it through its whole transaction
+// statement_timeout and gives its transaction back the bound in force before (a row's lock through
+// store.ExecLockWait and store.WriteBatch.QueueLockWait, an advisory lock as every take of the
+// registry that waits, advisorystore's lockwait.go, and the owner lock's own, lockIssueOwners
+// through store.LockOwnersAndRead): the write ahead holds it through its whole transaction
 // (storetest.RequireLockWaitsPastTheRolesDefault). A shared wait waits behind an exclusive hold.
 // The row locks take the rows of one message of a conversation and the caller's Inbox rows of its
 // thread, which the test writes first.
@@ -88,12 +89,12 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 }
 
 // The Inbox's mark-all transaction bounds every statement at inboxReadStatementTimeout
-// (boundInboxStatements), its owner-lock waits included (store.QueueLockWait,
-// store.LiftDefaultStatementTimeout): the helper lifts only the role's default and keeps a bound
-// the transaction set of its own. With the test server's inboxStatementBound well below the role's
-// default, a held issue owner lock ends the mark-all's request with SQLSTATE 57014 at that bound
-// while the holder still holds the lock, and a holder let go before a longer bound lets the same
-// request succeed and mark the thread.
+// (boundInboxStatements), its owner-lock waits included (the registry's takes, advisorystore's
+// lockwait.go, and store.LiftDefaultStatementTimeout): the lift raises only the role's default
+// and keeps a bound the transaction set of its own. With the test server's inboxStatementBound
+// well below the role's default, a held issue owner lock ends the mark-all's request with
+// SQLSTATE 57014 at that bound while the holder still holds the lock, and a holder let go before
+// a longer bound lets the same request succeed and mark the thread.
 func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
 	// Not parallel: swaps the default logger (captureLog) and measures a wall-clock wait against a
 	// 200 ms statement bound.

@@ -26,8 +26,9 @@ const (
 	rowLockReadsWhetherARowAnswered lockWaitReason = "a row lock whose caller reads whether a row answered"
 	// lockInsideALargerStatement is a lock in a with ahead of the write or the read it guards.
 	lockInsideALargerStatement lockWaitReason = "a lock inside a larger statement, ahead of the write or the read it guards"
-	// lockUnderABoundOfItsOwn is a lock whose wait a lock_timeout set beside it, in its function, ends.
-	lockUnderABoundOfItsOwn lockWaitReason = "a lock that keeps a bound of its own"
+	// lockUnderItsOwnStatementTimeout is a registry take embedded in a statement list that sets its
+	// transaction's own statement_timeout ahead of it, the bound a lift would keep for its wait.
+	lockUnderItsOwnStatementTimeout lockWaitReason = "a lock behind the statement_timeout its own statement list sets"
 	// migrationLockWait is a migration's lock wait, which pgmigrate.LockTimeout bounds.
 	migrationLockWait lockWaitReason = "a migration's lock wait under pgmigrate.LockTimeout"
 )
@@ -37,55 +38,25 @@ const (
 // value.field (lockWaitSite). Each claim is checked from the source
 // (TestEveryLockOnlyStatementWaitsThroughTheLockWaitHelpers says how and how far).
 var lockWaitHelperSites = map[string][]string{
-	"cmd/dispatch-seed/term_statistics.go":                 {"lockSearchTermTotalsBeforeSnapshots", "searchTermTotalsLockBeforeSnapshots"},
-	"internal/dispatch/access/store.go":                    {"LockGroupName", "lockSlackChannels", "roomForAGroup"},
-	"internal/dispatch/api/agent_artifacts.go":             {"lockAgentArtifacts"},
-	"internal/dispatch/api/inbox_dismiss.go":               {"inboxDismissLockAgentRoots", "inboxDismissLockAgentThreads", "lockInboxAgentRoots", "lockInboxAgentThreads"},
-	"internal/dispatch/api/inbox_read.go":                  {"inboxReadLockThreads", "lockInboxThreads"},
-	"internal/dispatch/api/issue_parent.go":                {"lockDeploymentIssueDependencies", "lockProjectIssueDependencies"},
-	"internal/dispatch/api/issue_rank.go":                  {"lockProjectRankAllocation"},
-	"internal/dispatch/api/message_delivery.go":            {"lockDeliveredMessage", "lockWithdrawnMessages"},
-	"internal/dispatch/api/own_dismiss.go":                 {"ownAgentDismissalLockRoot", "queueOwnAgentDismissalRootLock"},
-	"internal/dispatch/api/reply_blocks.go":                {"queueReplyParentMessageLock"},
-	"internal/dispatch/api/spec_terms.go":                  {"lockSpecTerms"},
-	"internal/dispatch/api/state.go":                       {"lockPersonMarks"},
-	"internal/dispatch/dashboard/dashboard.go":             {"lockAssets", "lockAssetsShared"},
-	"internal/dispatch/delivery/changes.go":                {"lockChangesStatement", "queueLockChanges"},
-	"internal/dispatch/delivery/deploys.go":                {"lockDeployProgram"},
-	"internal/dispatch/delivery/groups.go":                 {"lockSessionGroups"},
-	"internal/dispatch/delivery/pull_request_heads.go":     {"lockHeadLinkRead", "lockHeadLinkReadOf"},
-	"internal/dispatch/delivery/window_reconcile.go":       {"lockParkableLinkReads", "lockParkableLinkReadsOf"},
-	"internal/dispatch/docs/conditional_edit_queue.go":     {"conditionalEditQueueLock", "lockConditionalEditQueue"},
-	"internal/dispatch/docs/copied_asks.go":                {"lockProjectCopies", "projectCopiesLock"},
-	"internal/dispatch/docs/decision_step.go":              {"lock"},
-	"internal/dispatch/docs/new_document.go":               {"LockProjectArtifacts"},
-	"internal/dispatch/docs/persistence.go":                {"lockDocumentRoom", "lockRoom"},
-	"internal/dispatch/docs/room_appends.go":               {"appendRoomTx"},
-	"internal/dispatch/docs/settlement.go":                 {"lockSettlementFence"},
-	"internal/dispatch/embedqueue/counts.go":               {"countsLock", "lockCounts"},
-	"internal/dispatch/graphcensus/backfill_asks.go":       {"askRowsLock", "lockOwedAsks"},
-	"internal/dispatch/graphcensus/backfill_fence.go":      {"lockBlockIndexRow"},
-	"internal/dispatch/graphstore/interaction.go":          {"LockInteraction", "NodeRowLockSQL"},
-	"internal/dispatch/graphstore/lens_catalogue.go":       {"AddLensKind"},
-	"internal/dispatch/graphstore/reasoning.go":            {"planRetarget"},
-	"internal/dispatch/graphstore/pointer_check.go":        {"lockLenses"},
-	"internal/dispatch/graphstore/scope.go":                {"lockScopeNodes"},
-	"internal/dispatch/legion/store.go":                    {"QueueLockObservations"},
-	"internal/dispatch/legionfacts/feeds.go":               {"lockCursors"},
-	"internal/dispatch/mergewindow/evaluator_state.go":     {"lockPostBudget"},
-	"internal/dispatch/prioritystore/rank.go":              {"lockRankAllocation"},
-	"internal/dispatch/processes/processes.go":             {"lockRegistry"},
-	"internal/dispatch/refs/excerpts.go":                   {"ClearExcerpts"},
-	"internal/dispatch/refs/item_blocks.go":                {"queueStateLock"},
-	"internal/dispatch/store/access_rule.go":               {"lockSessionOwnersSQL"},
-	"internal/dispatch/store/cursor_fill.go":               {"lockPriorityMembers", "lockPriorityMembersQuery"},
-	"internal/dispatch/store/machine_login_revocations.go": {"LockMachineLoginApprovals"},
-	"internal/dispatch/store/ownerlock.go": {
-		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",
-		"ownerLockShared", "ownersLock", "ownersLockShared"},
-	"internal/dispatch/store/repo_rename_pass.go": {"lockRepoRenamePass", "repoRenameLines.lockRows"},
-	"internal/dispatch/store/search_items.go":     {"lockSearchItems", "lockSearchItemsQuery"},
-	"internal/dispatch/textversions/restore.go":   {"lockCursorRow"},
+	"cmd/dispatch-seed/term_statistics.go":            {"lockSearchTermTotalsBeforeSnapshots", "searchTermTotalsLockBeforeSnapshots"},
+	"internal/dispatch/api/inbox_dismiss.go":          {"inboxDismissLockAgentRoots", "inboxDismissLockAgentThreads", "lockInboxAgentRoots", "lockInboxAgentThreads"},
+	"internal/dispatch/api/inbox_read.go":             {"inboxReadLockThreads", "lockInboxThreads"},
+	"internal/dispatch/api/message_delivery.go":       {"lockDeliveredMessage", "lockWithdrawnMessages"},
+	"internal/dispatch/api/own_dismiss.go":            {"ownAgentDismissalLockRoot", "queueOwnAgentDismissalRootLock"},
+	"internal/dispatch/api/reply_blocks.go":           {"queueReplyParentMessageLock"},
+	"internal/dispatch/docs/settlement.go":            {"lockSettlementFence"},
+	"internal/dispatch/graphcensus/backfill_asks.go":  {"askRowsLock", "lockOwedAsks"},
+	"internal/dispatch/graphcensus/backfill_fence.go": {"lockBlockIndexRow"},
+	"internal/dispatch/graphstore/interaction.go":     {"LockInteraction", "NodeRowLockSQL"},
+	"internal/dispatch/graphstore/reasoning.go":       {"planRetarget"},
+	"internal/dispatch/graphstore/pointer_check.go":   {"lockLenses"},
+	"internal/dispatch/graphstore/scope.go":           {"lockScopeNodes"},
+	"internal/dispatch/legionfacts/feeds.go":          {"lockCursors"},
+	"internal/dispatch/refs/excerpts.go":              {"ClearExcerpts"},
+	"internal/dispatch/refs/item_blocks.go":           {"queueStateLock"},
+	"internal/dispatch/store/ownerlock.go":            {"ownerLockExclusive", "ownerLockShared"},
+	"internal/dispatch/store/repo_rename_pass.go":     {"repoRenameLines.lockRows"},
+	"internal/dispatch/textversions/restore.go":       {"lockCursorRow"},
 }
 
 // lockWaitExemption is one statement of lockWaitExemptions: a fragment of its normalised text
@@ -100,7 +71,7 @@ type lockWaitExemption struct {
 // purpose, keyed by module-relative file and then by location, each with its reason.
 var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 	"internal/dispatch/access/store.go": {
-		"TieSession": {{"with locked as ( select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text)) )", lockInsideALargerStatement}}},
+		"TieSession": {{"with locked as ( ), written as ( insert into session_owners", lockInsideALargerStatement}}},
 	"internal/dispatch/api/comment_delivery.go": {
 		"answerCommentDelivery": {{"from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", rowLockReadsItsAnswer}},
 		"claimCommentDeliveryAttempt": {
@@ -155,13 +126,8 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 		"readState": {{"where a.issue_key = $1 and a.kind = 'question' order by a.id for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/docs/decision_step_catch_up.go": {
 		"catchUpAsk": {{"from asks where id = $1::uuid for no key update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/docs/service.go": {
-		"lockSettlementCursor": {{"select pg_advisory_xact_lock(hashtext($1))", lockUnderABoundOfItsOwn}}},
-	"internal/dispatch/events/broker.go": {
-		"lockEventOwner": {
-			{"from projects where key = $1 for no key update", rowLockReadsItsAnswer},
-			{"from artifacts where id = $1 and issue_key is null for no key update", rowLockReadsItsAnswer},
-			{"from issues where key = $1 for no key update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/embedqueue/counts.go": {
+		"countsTransaction": {{statementTimeoutSpelled + ";", lockUnderItsOwnStatementTimeout}}},
 	"internal/dispatch/graphcensus/backfill_asks.go": {
 		"askFollowerRowsRead":   {{"select f.ask_id::text, f.session_id, f.since from ask_followers f", rowLockReadsItsAnswer}},
 		"writeAskFollowerBatch": {{"select f.ask_id::text, f.session_id, f.since from ask_followers f", rowLockReadsItsAnswer}}},
@@ -198,6 +164,11 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 	"internal/dispatch/store/embedding_project_key_fill.go": {
 		"fillEmbeddingProjectKeysBatch":       {{"select kind, id from embeddings_project_key_backfill for update", rowLockReadsItsAnswer}},
 		"fillEmbeddingProjectKeysCursorQuery": {{"select kind, id from embeddings_project_key_backfill for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/store/ownerlock.go": {
+		"QueueOwnerRow": {
+			{"from projects where key = $1 for no key update", rowLockReadsItsAnswer},
+			{"from artifacts where id = $1 and issue_key is null for no key update", rowLockReadsItsAnswer},
+			{"from issues where key = $1 for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/people.go": {
 		"EndSubject":    {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}},
 		"SignInSubject": {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}}},
@@ -241,11 +212,11 @@ func checkExemptions(f *lockWaitFile, location string, sites []lockWaitSite, ent
 		switch len(naming) {
 		case 0:
 			problems = append(problems, fmt.Sprintf("%s %s takes a lock that waits, outside the lock-wait helpers, and no entry of its location in lockWaitExemptions names it: %s. "+
-				"Send it through store.ExecLockWait, store.QueueLockWait or WriteBatch.QueueLockWait, or add an entry that names it with its reason",
+				"Take an advisory lock through its advisorystore row without Embed, send a row's or a table's lock through store.ExecLockWait or WriteBatch.QueueLockWait, or add an entry that names it with its reason",
 				site.file, site.location, site.statement))
 		case 1:
 			exemptions = append(exemptions, fmt.Sprintf("%s (%s)", site, reason))
-			if problem := reason.problem(site, f.statements[location], lockFunctions); problem != "" {
+			if problem := reason.problem(site, lockFunctions); problem != "" {
 				problems = append(problems, problem)
 			}
 		default:
@@ -277,11 +248,13 @@ func staleExemption(file, location string, entry lockWaitExemption) string {
 // session's default statement_timeout for its wait and keeps any bound its transaction set of its
 // own: it reaches Postgres through a lock-wait helper (lockWaitHelperNames), or by hand, as a
 // Queue after a Queue of store.LiftDefaultStatementTimeout or a
-// store.QueueLiftDefaultStatementTimeout, on a connection that holds no transaction (docs'
-// lockRoom and stepConn.lock).
+// store.QueueLiftDefaultStatementTimeout, or it is a take of the advisory lock registry, whose take
+// paths send every take that waits between the statements that lift the default around it
+// (advisorystore's lockwait.go).
 //
-// The inventory reads every non-test Go file under lockWaitScopeRoots but test support
-// (inLockWaitScope), and the SQL functions of the server's migrations (lockFunctionsIn). Its sites
+// The inventory reads every non-test Go file under lockWaitScopeRoots but test support and the
+// advisory lock registry (inLockWaitScope, advisoryRegistryDir), and the SQL functions of the
+// server's migrations (lockFunctionsIn). Its sites
 // are the statements the module scan finds there (sqlStatementsByFunction, each fmt.Sprintf whose
 // format resolves rendered too, and each chain that concatenates a local the scan folds rendered
 // once for each value the local can take) that take a lock that waits (takesALockThatWaits): an
@@ -296,17 +269,20 @@ func staleExemption(file, location string, entry lockWaitExemption) string {
 // reason, or fails. Each lock of an exempt location must be named by one entry and each entry
 // must name one lock there (checkExemptions), so a new lock in an exempt function fails as
 // unlisted. An entry that names no site fails as stale, so a rename or a move reds, and a site in
-// both lists fails.
+// both lists fails. A registry take a caller embeds in a statement of its own (Take.Embed), which
+// goes out without the lift, is a site at the caller whatever its statement shows
+// (embeddedTakes), its statement rendered with the take's own lock a gap and a call of
+// store.StatementTimeoutSetting spelled as the setting it writes (statementTimeoutSpelled).
 //
 // A helper site's claim is checked from the source. In a function, or a field's function
 // literals, every call whose arguments carry the text of a lock that waits (argumentTexts) is a
 // helper, called by its selector's name or a bare identifier, or a Queue after a lift of the
 // default in the same declaration (liftsTheDefault), and each statement of the site is carried by
-// such a call or returned. A statement returned makes the function a builder, as store's
-// lockSessionOwnersSQL and repoRenameLines' lockRows are, and every call of it in scope gives its
+// such a call or returned. A statement returned makes the function a builder, as
+// repoRenameLines' lockRows is, and every call of it in scope gives its
 // answer to a helper: as an argument, or as the call a range runs over whose element goes only to
 // helpers. In a package-level value that is text, every call in scope that carries the value's
-// name in an argument is a helper: store.QueueLockOwner queuing ownerLock with b.Queue reds.
+// name in an argument is a helper: a statement of search_term_totals queued with b.Queue reds.
 //
 // Its reach is the module scan's and two steps more. It reads a lock spelled in a literal, in a
 // chain of literals and constants, or in a Sprintf, wherever it stands, so a function that names a
@@ -315,10 +291,10 @@ func staleExemption(file, location string, entry lockWaitExemption) string {
 // assigns it only from literals or constants (foldableLocals), as asks' readHeldAnswer holds its
 // row lock in locking. And it reads a select or a perform whose only work is a call of a function,
 // in schema public or none, that the migrations define with a body that does nothing but take a
-// lock that waits (lockFunctionsIn), as store's lockPriorityMembersQuery calls
-// priority_members_lock. What reads a field is beyond it. A value that is not text, as store's
-// ownerLockExclusive is, holds its statements in fields (ownerLockLevel{statement: ownersLock})
-// that lockOwnersAt and lockOwnerRows read, and no call carries their text: the claim of such a
+// lock that waits (lockFunctionsIn), as a statement of `select public.priority_members_lock()`
+// does. What reads a field is beyond it. A value that is not text, as store's
+// ownerLockExclusive is, holds its statements in fields (ownerLockLevel{rowLocks: …})
+// that lockOwnerRows reads, and no call carries their text: the claim of such a
 // site rests on review and on its package's lock-wait test, and the log says so beside it. A
 // reference to a value that is no call's argument, as that field is, gives the check no call to
 // hold to a helper, and passes. A helper-listed function that passes its lock in a local the scan
@@ -371,8 +347,8 @@ func staleExemption(file, location string, entry lockWaitExemption) string {
 // An exemption's reason is checked as far as its statement shows it (lockWaitReason.problem): a
 // row lock whose answer its caller reads selects data, neither a constant, a bare advisory lock
 // nor a call of a lock function; one whose caller reads whether a row answered is a row lock of a
-// constant; a lock inside a larger statement is a with; a lock that keeps a bound of its own sits
-// beside a statement that sets lock_timeout; a migration's lock wait is in internal/pgmigrate.
+// constant; a lock inside a larger statement is a with; a migration's lock wait is in
+// internal/pgmigrate.
 //
 // Each package directory that holds a helper site holds a test whose name ends in
 // PastTheRolesDefault, which holds that package's lock waits past a short role default on a real
@@ -464,11 +440,14 @@ func TestTheLockWaitGuardSeesAPlantedLock(t *testing.T) {
 			names: []string{"internal/dispatch/api/planted_lock.go plantedTableLock takes a lock that waits", "lock table issue_facts_cursor in share row exclusive mode"},
 		},
 		{
-			name: "the write phase's owner lock queued with b.Queue",
+			// The write phase's owner lock is the registry's take (advisorystore.OwnerWrite), which
+			// waits behind the lift unless a statement of the caller's embeds it.
+			name: "the write phase's owner lock embedded in a statement past the lift",
 			plant: func(t *testing.T) []moduleSource {
-				return withReplacement(t, sources, "internal/dispatch/store/ownerlock.go", "b.QueueLockWait(", "b.Queue(")
+				return withReplacement(t, sources, "internal/dispatch/store/ownerlock.go",
+					"advisorystore.OwnerWrite(owner.LockKey()))", `advisorystore.OwnerWrite(owner.LockKey()).Embed("select 1; "+owner.LockKey()))`)
 			},
-			names: []string{"internal/dispatch/store/ownerlock.go QueueLockOwner runs", "through b.Queue"},
+			names: []string{"internal/dispatch/store/ownerlock.go QueueLockOwner takes a lock that waits", "on neither list: select 1;"},
 		},
 		{
 			name: "a delivered message's lock run through tx.Exec",

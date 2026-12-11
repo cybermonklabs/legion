@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The conditional-edit queue: how many conditional edits of one document may be admitted and not
@@ -20,18 +21,6 @@ import (
 // yet released at once, across every envoy-dispatch process serving the database: the one running
 // on each process and those waiting behind it.
 const maxQueuedConditionalEdits = 32
-
-// conditionalEditQueueLockNamespace is the first key of the lock a conditional edit's admission
-// takes ("QUEU"), its second the artifact id's hashtext. It is the two-key form, which Postgres
-// keeps apart from the single-key locks (a document's room, lockDocumentRoom, among them), so an
-// admission never waits on one of those. The other first keys of the two-key space are the copy
-// locks' (copiedAsksLockNamespace), the owner locks' (store.OwnerLockNamespace), the owner lock
-// gate's (store.OwnerLockGateNamespace), the loop leases' (duty.leaseNamespace), the test hooks'
-// (the api package's testHookLockNamespace), a person's marks' (the api package's
-// personMarksLockNamespace), the issue dependencies' (api's lockProjectIssueDependencies), the
-// deployment's own issue dependencies' (api's lockDeploymentIssueDependencies) and the boot's
-// repository rename pass's (the store package's repoRenameLockNamespace), none of them this one.
-const conditionalEditQueueLockNamespace int32 = 0x51554555
 
 // conditionalEditReleaseTimeout bounds the write of a process's count when one of its conditional
 // edits leaves the queue. It runs on a context of its own, as the request's may be cancelled by
@@ -46,7 +35,6 @@ const conditionalEditReleaseTimeout = 5 * time.Second
 // died, or whose room-sync connection is down, counts for nothing until it is a member again, and
 // writes its row back with its next admission.
 const (
-	conditionalEditQueueLock   = `select pg_advisory_xact_lock($1, hashtext($2))`
 	conditionalEditQueueOthers = `
 		with gone as (
 			delete from doc_conditional_edit_queue
@@ -210,10 +198,10 @@ func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, g
 // lockConditionalEditQueue takes artifactID's conditional edit queue lock for the rest of tx, the
 // lock every process's admissions of the document take in turn (admitConditionalEdit). The wait
 // lifts the session's default statement_timeout while keeping any bound the transaction set of its
-// own, and tx's later statements run under the bound in force before (store.ExecLockWait): the
-// admission ahead holds the lock to its commit.
+// own, and tx's later statements run under the bound in force before, as every registry take that
+// waits does (advisorystore's lockwait.go): the admission ahead holds the lock to its commit.
 func lockConditionalEditQueue(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	if err := store.ExecLockWait(ctx, tx, conditionalEditQueueLock, conditionalEditQueueLockNamespace, artifactID); err != nil {
+	if _, err := advisorystore.LockConditionalEditQueue(artifactID).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the document's conditional edit queue: %w", err)
 	}
 	return nil

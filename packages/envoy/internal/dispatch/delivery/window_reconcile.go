@@ -61,6 +61,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // WindowReconcileInterval is the merge window reconcile's period: how long a lost event goes
@@ -1897,17 +1898,15 @@ const parkableLinkReads = `
 		and not exists (select from pull_request_heads h
 			where lower(h.repo) = l.repo and h.number = l.number and ` + linkReadHeadState + `)`
 
-const lockParkableLinkReads = `
-	select pg_advisory_xact_lock(key)
-	from (select distinct ` + headLinkReadLockKey + ` as key
-		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
-
 // lockParkableLinkReadsOf takes, for the rest of tx, the link read's lock of each pull request of
-// repo that numbers names, in lock-key order (lockParkableLinkReads). A head write of any of them
-// (UpsertPullRequestHead) holds its lock to its commit. The wait lifts the session's default
-// statement_timeout while keeping any bound the transaction set of its own (store.ExecLockWait).
+// repo that numbers names, each key once and in lock-key order
+// (advisorystore.LockPullRequestLinkReads). A head write of any of them (UpsertPullRequestHead)
+// holds its lock to its commit. The wait lifts the session's default statement_timeout while
+// keeping any bound the transaction set of its own, as every registry take that waits does
+// (advisorystore's lockwait.go).
 func lockParkableLinkReadsOf(ctx context.Context, tx pgx.Tx, repo string, numbers []int64) error {
-	return store.ExecLockWait(ctx, tx, lockParkableLinkReads, repo, numbers)
+	_, err := advisorystore.LockPullRequestLinkReads(repo, numbers).Exec(ctx, tx)
+	return err
 }
 
 // The park takes the same transaction advisory lock as the head writer, in lock-key order

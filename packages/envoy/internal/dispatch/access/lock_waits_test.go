@@ -11,8 +11,9 @@ import (
 )
 
 // Each lock an access write takes waits for its holder past the role's default statement_timeout
-// and gives its transaction back the bound in force before (store.ExecLockWait): another write of
-// the same group, channel list, owner or person's sessions holds it through its whole transaction
+// and gives its transaction back the bound in force before, as every take of the advisory lock
+// registry that waits does (advisorystore's lockwait.go): another write of the same group,
+// channel list, owner or person's sessions holds it through its whole transaction
 // (storetest.RequireLockWaitsPastTheRolesDefault).
 func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.

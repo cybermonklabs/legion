@@ -1,0 +1,57 @@
+kind: Changed
+body: |-
+  Every advisory lock that Dispatch takes is one row of one registry,
+  `internal/dispatch/store/advisorystore`: its name, key form, modes, scopes, what it guards and,
+  for a lock of the whole deployment, why one lock serves it. Each Go call takes its lock through
+  its row with the statement text and keys of the build before, so the two builds of a roll share
+  every lock; a test refuses two rows with one key, a migration lock that no row names, and a
+  `pg_advisory`/`pg_try_advisory` call outside the registry.
+  A take of the registry that waits for its lock lifts the session's default `statement_timeout`
+  for its wait alone and keeps a bound its transaction set of its own, as the server's other lock
+  waits do: it goes out between the statements that save the bound in force, lift the default
+  and give the saved bound back, in the take's round trip, whether it goes out alone, in a batch
+  beside other takes and the read they guard, or on a write phase's batch. A direct conditional
+  take (`Take.Try`) or a caller's statement embedding a take runs alone under the bound in force.
+  A take behind a statement that failed answers that failure and records no wait and no hold.
+  `/metrics` gives `envoy_dispatch_advisory_lock_wait_seconds{lock}` and
+  `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name, with 20 ms and
+  50 ms among the buckets. A take in a batch is timed on the server's clock, since Postgres
+  answers a batch only at its end: its wait runs from its own statement's start to its grant, so
+  a statement queued before it counts in no wait, and its hold starts at its grant.
+  Its client-clock reference is the first write carrying the batch's opening clock statement,
+  after preparation or deallocation and before later TLS records. TLS control records cannot
+  claim that reference, including with the driver's direct execution mode. The opening clock's
+  rewriter exposes no request context or take state to argument-inspecting tracers, whose reads
+  no longer race with server state. Such a take
+  sends its statement inside a select that also answers the server's clock, which
+  `pg_stat_activity` shows. A batched take whose context ends before it answers records no wait
+  and no hold, and counts in `envoy_dispatch_advisory_lock_cancelled_total{lock}` instead. The
+  load test's report reads the timers from the server's own `/metrics`, and its commit-order
+  lock probe, whose lock no build takes any more, is gone.
+  A `summary.json` that still holds the probe's `commit_order_lock` is read with a warning that
+  names the key and `advisory_locks` and says to rerun the step against a Dispatch build with the
+  registry. The stack's standalone metrics port is gone too: `loadgen`
+  scrapes `/metrics` on Dispatch's API port (`ports.dispatch`). A `stack.json` that records
+  `ports.metrics` keeps the key, unused and outside every port check, and `stack.sh setup` and
+  each `loadgen` command that reads the file warn of it;
+  `stack.sh` warns of `LOADTEST_METRICS_PORT` and `DISPATCH_METRICS_ADDR` too, naming the variable
+  and not its value, and starts no listener at either. A `LOADTEST_DISPATCH_ENV` line that sets
+  either still reaches Dispatch, and its warning names the file too and says to remove the line.
+  Each warning records `would_refuse=true`.
+  A call that waits for owner locks takes one statement for each owner kind, documents, then
+  issues, then projects, so an Inbox mark and a write over one issue and one document no longer
+  deadlock in one build; a try (`store.TryLockOwners`) never waits and keeps one statement.
+  A deadlock of a write of this build and a write of the build before stays possible during a
+  roll, as the spec's decision accepts.
+  A create reads a scoped caller's project visibility again under the project's owner lock, and
+  results retraction reads the check's project again under the check's issue's owner lock, so a project
+  that turns private while either waits refuses it.
+  CI's `dispatch-lock-order` job runs the server's concurrent write tests with the registry's
+  recorder on and fails on a lock-order cycle that the registry does not list, on a listed cycle
+  that no longer occurs, and on an edge against the published order.
+  A take's row-reader failures close its result, retain the first error and finish its surrounding
+  timeout restore and any batch it owns, keeping a caller-owned batch's next result aligned where
+  pgx permits continuation.
+time: 2026-12-03T20:09:50Z
+custom:
+    Issue: INFRA-7303

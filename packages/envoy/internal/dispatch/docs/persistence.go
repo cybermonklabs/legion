@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // misreadWarning is the shared prefix a compaction (compactRoom) and a load (stateThrough,
@@ -288,7 +289,7 @@ func isUnowedAppend(ctx context.Context) bool {
 // Level. A writer serialises against the other writers of its document's owner on the owner's
 // advisory lock (store.LockOwner, taken by lockArtifactOwner and requireOpenOwner), not on the
 // owner's row: no transaction locks a row of issues, artifacts or projects before it writes, and
-// the only row lock on them is the write's own - the events' lockEventOwner, `for no key update`,
+// the only row lock on them is the write's own - store.QueueOwnerRow, `for no key update`,
 // and an update of the row - taken under that advisory lock. No lock on issues, artifacts,
 // projects or asks is `for update`, and TestNoForUpdateOnOwnerTables enforces both over the way
 // these locks are written: a lock clause spelled in a string literal, or in a chain of literals
@@ -329,11 +330,11 @@ func isUnowedAppend(ctx context.Context) bool {
 // advisory lock conflict with each other.
 //
 // The wait lifts the session's default statement_timeout while keeping any bound the transaction
-// set of its own, and the transaction's later statements run under the bound in force before
-// (store.ExecLockWait): the room's holder - a settlement, a live write, a room's batch - may
-// rightly hold it past the role's default.
+// set of its own, and the transaction's later statements run under the bound in force before, as
+// every registry take that waits does (advisorystore's lockwait.go): the room's holder - a
+// settlement, a live write, a room's batch - may rightly hold it past the role's default.
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext($1))`, room); err != nil {
+	if _, err := advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	return nil
@@ -938,9 +939,10 @@ type connectionSource interface {
 // any bound the session set of its own: the lock's holder - a live write, a settlement, a repair
 // or a room's batch - may rightly hold it past the role's default, and a wait that default cut
 // would fail a writer or end a failed room's eviction before the holder commits (passRoomLock).
-// The set_config (store.LiftDefaultStatementTimeout) and the lock go as one pipeline on conn,
-// which holds no transaction, so Postgres runs them in one implicit transaction of their own, and
-// the transaction-local setting ends with the wait: fn's statements run under the bound conn had.
+// The take sends the statements around its wait and the lock as one pipeline on conn, which holds
+// no transaction (advisorystore's lockwait.go), so Postgres runs them in one implicit transaction
+// of their own, and the transaction-local settings end with the wait: fn's statements run under
+// the bound conn had.
 func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, source connectionSource, fn func(*pgxpool.Conn) error) error {
 	conn, ctx, release, err := p.holdRoom(ctx, room, wait, func(ctx context.Context) (*pgxpool.Conn, error) {
 		conn, err := source.Acquire(ctx)
@@ -954,15 +956,12 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 	}
 	defer release()
 	if wait {
-		batch := &pgx.Batch{}
-		batch.Queue(store.LiftDefaultStatementTimeout)
-		batch.Queue(`select pg_advisory_lock(hashtext($1))`, room)
-		if err := conn.SendBatch(ctx, batch).Close(); err != nil {
+		if _, err := advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Session).Exec(ctx, conn); err != nil {
 			return fmt.Errorf("lock document room: %w", err)
 		}
 	} else {
-		var locked bool
-		if err := conn.QueryRow(ctx, `select pg_try_advisory_lock(hashtext($1))`, room).Scan(&locked); err != nil {
+		locked, err := advisorystore.LockDocumentRoom(room, advisorystore.Tried, advisorystore.Session).Try(ctx, conn)
+		if err != nil {
 			return fmt.Errorf("lock document room: %w", err)
 		}
 		if !locked {
@@ -986,7 +985,7 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 // Postgres drops its locks when the session ends, which is why ErrSessionClosed says nothing here
 // - that statement's caller has its error. A failure goes to logger, the store's (logTo).
 func freeRoomLock(logger *slog.Logger, conn *pgxpool.Conn, room string) {
-	if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(hashtext($1))`, room); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+	if err := duty.FreeSessionLock(conn, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Session).Unlock()); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
 		logTo(logger).Error("dispatch: free the document room lock", "room", room, "error", err)
 	}
 }

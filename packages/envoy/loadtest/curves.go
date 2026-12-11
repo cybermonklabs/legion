@@ -725,7 +725,7 @@ var (
 )
 
 // curveTables are the tables of CURVES.md before the Pass table: the root's six series (INFRA-514
-// acceptance 3), then the pool and commit-order lock waiters.
+// acceptance 3), then the pool waiters.
 var curveTables = []curveTable{
 	{
 		title:   "Delivery latency",
@@ -857,26 +857,6 @@ var curveTables = []curveTable{
 				resStat(func(r *resourcesSummary) stat { return r.PoolAcquireGoroutines }, smax)},
 		},
 	},
-	{
-		title: "Commit-order lock",
-		about: "The commit-order lock probe (summary.json `commit_order_lock`), every 20 ms from 20 s into the window.",
-		cols: []curveCol{
-			{"commit_order_lock_waiters_p50", "lock waiters p50", 0, false, lockFigure(func(l lockSummary) float64 { return l.Waiters.P50 })},
-			{"commit_order_lock_waiters_max", "lock waiters max", 0, false, lockFigure(func(l lockSummary) float64 { return l.Waiters.Max })},
-			{"commit_order_lock_held_share", "time held", 0, true, lockFigure(func(l lockSummary) float64 { return l.HeldFraction })},
-		},
-	},
-}
-
-// lockFigure reads one figure of the commit-order lock probe; none when it took no sample.
-func lockFigure(f func(lockSummary) float64) func(*curveStep) (float64, bool) {
-	return func(s *curveStep) (float64, bool) {
-		l := s.sum.CommitOrderLock
-		if l.Samples == 0 {
-			return 0, false
-		}
-		return f(l), true
-	}
 }
 
 // --- knees and refinement -------------------------------------------------------------------

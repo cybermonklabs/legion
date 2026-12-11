@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // wholeCommit is a commit as deploys takes it: 40 lower-case hexadecimal characters.
@@ -128,7 +129,7 @@ func ShipLinearly(ctx context.Context, pool *store.Pool, settings delivery.Deliv
 			from shipped join deploys d on d.source = 'delivery_run' and d.run_id = shipped.run
 			returning number
 		)
-		select delivery_change_log('pull_request', null::text, $1::text, shipped.number::text, shipped.merged, shipped.merged)
+		select `+advisorystore.DeliveryChangeLogCall(`'pull_request'`, "null::text", "$1::text", "shipped.number::text", "shipped.merged", "shipped.merged")+`
 		from attributed join shipped on shipped.number = attributed.number
 		order by shipped.i`,
 		repo, numbers, merges, merged, shippedBy); err != nil {

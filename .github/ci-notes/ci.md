@@ -312,8 +312,9 @@ twice), go-envoy-test (envoy-go, whose Bazel tests start host go
 builds, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
-whose ceiling step and twobuild test step build out of it too, the dispatch-memory job of
-ci-job-dispatch-memory.yaml (not its dispatch-memory-cistore, which restores no Go family), and
+whose ceiling step and twobuild test step build out of it too, the dispatch-memory and
+dispatch-lock-order jobs of ci-job-dispatch-memory.yaml (not its dispatch-memory-cistore,
+which restores no Go family), and
 dispatch-multiprocess; .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
 go-browser-binaries (the binaries job of dispatch-browser.yaml, whose CGO_ENABLED=0 builds of
 the Dispatch server and the real broker's commands share most of their cache keys with a cgo
@@ -1098,6 +1099,9 @@ through GitHub's GraphQL API. `contents: read`, `actions: read` and `checks: wri
 ci-ok-report step's, the step every job ci-ok judges ends with. The script's fetch needs no
 token: this repository is public, and the script fetches it anonymously, as the ci-ok job's hold
 step reads the queue's refs.
+
+On a merge group, `.github/scripts/merge-group-entries.sh#base_seconds` bounds the base script's fetch at 180 seconds, as the changes job's base step is bounded.
+The bound leaves the rest of the job's 10 minutes for the step's other reads.
 
 ## What the changes job selects, and the two terms every job carries
 
@@ -2414,11 +2418,13 @@ test and tooling-checks call ci-job-test.yaml,
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
 call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
-ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
-Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
-`if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
-ci-ok-report step under its own id. A call runs the one job named for its caller, and the other
-reads `skipped` under it.
+ci-job-envoy-e2e-local.yaml, plugin-pack and step-models-chain call ci-job-plugin-pack.yaml, and
+dispatch-memory and dispatch-lock-order call ci-job-dispatch-memory.yaml.
+Such a file takes a `job` input, and each caller passes `job: <its own id>`.
+Its jobs test `inputs.job == '<caller id>'` and, when a caller has several units, the presence
+of their own unit in `bazel_units`.
+Each job ends with a ci-ok-report step under its caller's id.
+A call runs only the selected units of that caller; the other jobs read `skipped`.
 
 `.github/scripts/ci-bazel-jobs.test.sh` and rule 16 of `.github/scripts/check-workflow-files.sh`
 hold part of that shape: `bazel/bazel-select.sh units`, which ci-bazel-jobs.test.sh runs, holds
@@ -2430,6 +2436,14 @@ dispatch-browser and dispatch-browser-pr, and its jobs carry no `if: inputs.job 
 lane input and the caller's units in `bazel_units` decide which of them run, and the caller's id,
 its `job` input, names its artifacts, its read of its own jobs and its report
 (.github/ci-notes/ci.md#the-browser-suite-jobs-their-lanes-their-inputs-and-why-the-matrix-is-in-the-called-file).
+ci-job-dispatch-memory.yaml holds dispatch-memory and dispatch-memory-cistore, the two units of
+the dispatch-memory caller
+(.github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own).
+Both require `inputs.job == 'dispatch-memory'` and their own unit in `bazel_units`, and report
+ci-ok under dispatch-memory.
+A dispatch-lock-order call skips both and runs its dispatch-lock-order unit instead.
+Each caller's step target declares its own actions and scripts, so Bazel selects it from those
+inputs rather than a separate workflow-read filter.
 
 ## What the tooling-checks job runs
 
@@ -3414,6 +3428,35 @@ cannot run at all or at full size", and the xid window tests, whose gap bound on
 judges, in envoy-go-alone's step "Test the timing-sensitive and xid-window rows, alone",
 on a runner nothing else loads.
 
+## The lock-order job records what the concurrent write tests take
+
+dispatch-lock-order runs the Bazel `step_test` `//.github/scripts:dispatch_lock_order`, which
+calls `.github/scripts/dispatch-lock-order.sh`: the Dispatch server's concurrent write tests, every
+top-level test of each file its `LOCK_ORDER_TESTS` names, by name, one go test for each package,
+with `DISPATCH_LOCK_ORDER_RECORD` set, so the advisory-lock registry writes what each take held
+(packages/envoy/internal/dispatch/store/advisorystore/recorder.go); then every test of that
+package, with `DISPATCH_LOCK_ORDER_PACKAGES` naming each test binary that must have written a
+record. The order tests fail on a cycle of the graph that the registry's `KnownCycles` does not
+hold, a cycle through a listed cycle's exempt edge among them, on a listed cycle no record shows,
+and on an edge that runs against the published `Order`; a failed run uploads the records as
+`lock-order-records`. The package's other tests are the registry's key, row, migration and timer
+tests: the package is in an envoy-go leg too, but
+envoy-go is held back on a pull request, so this job is where a pull request that changes the
+server runs them. The script is
+the one list of the tests: a file it names that is gone or holds no test fails the step, so no
+list beside it can drift. The tests are the access package's, the API's, events', the store's and
+prioritystore's, the packages a pull request to the Dispatch server changes, and the job compiles
+five test binaries of them, and the order tests' own, and runs some ninety tests, so it runs on
+the pull request rather than being held back for the
+queue. Its `dispatch-lock-order/dispatch-lock-order` unit declares that test and
+`//.github/ci/jobs:dispatch-lock-order_steps`, which holds the local actions and scripts its
+workflow steps read.
+It shares ci-job-dispatch-memory.yaml with dispatch-memory and dispatch-memory-cistore
+(.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+Like dispatch-memory, dispatch-lock-order restores go-envoy-test and saves nothing;
+dispatch-memory-cistore restores no Go family and uses Bazel's caches
+(.github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test).
+
 ## The real-process memory tests, and why they are a job of their own
 
 The real-process memory tests (packages/envoy/cmd/dispatch, LEGION-481) start Dispatch processes,
@@ -3538,7 +3581,7 @@ outside the module cache on its directory.
 
 ## Why the envoy lanes with a database restore go-envoy-test
 
-dispatch-memory and dispatch-multiprocess restore go-envoy-test and save nothing, as the
+dispatch-memory, dispatch-lock-order and dispatch-multiprocess restore go-envoy-test and save nothing, as the
 two-builds jobs do; envoy-go-race and envoy-go-race-api restore go-envoy-race, which holds the
 same modules, the ceiling program's objects and their race objects
 (.github/ci-notes/ci-caches.md#the-envoy-race-lanes-family). Without an entry, a ceiling step's
@@ -3546,7 +3589,8 @@ same modules, the ceiling program's objects and their race objects
 from nothing, 19 to 20 s of the step at the median against 1 s with go-envoy-test restored. Each
 push to main fills go-envoy-test with the test binary of every package of the envoy module, so it
 holds every module those jobs' host go downloads and the objects of every package it builds
-(their own tests are Bazel runs, whose test binaries Bazel's caches hold). The restore costs the
+(dispatch-memory and dispatch-multiprocess run Bazel-built test binaries; dispatch-lock-order's
+step_test runs the host go over its concurrent write tests and advisory-lock registry). The restore costs the
 entry's download: 17 to 21 s in envoy-go on an arm64 runner for 676 MiB, the module zips
 included, which the fill deletes.
 ci-job-dispatch-memory.yaml's second job, dispatch-memory-cistore, which has no database, restores
@@ -3936,6 +3980,11 @@ check-pr-text.sh it runs, the gh-read.sh both of those source, the check-private
 check-pr-text.sh runs, and, on a merge group, the merge-group-entries.sh that find-pr-payload.sh
 runs, with the edited-migrations-base.sh that one runs and its fetch helper, so the .github cone
 is the whole checkout it needs.
+
+`pr-title-check.sh` checks the text of every pull request the run merges, including the entries ahead of the merge group's own pull request.
+`merge-group-entries.sh` lists those entries with the base script's fetch bounded at 180 seconds by `.github/scripts/merge-group-entries.sh#base_seconds`, as the changes job's base step is bounded.
+The bound leaves the rest of the job's 10 minutes for the step's other reads.
+The step fails when any pull request fails its checks.
 
 ## What the pr-title check step maps, and how it runs its scripts
 

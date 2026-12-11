@@ -157,7 +157,7 @@ func TestConditionalEditDoesNotInvertTheRoomLockOrder(t *testing.T) {
 }
 
 // ownerLockedTransaction holds the document owner's lock for the duration of one test, and the
-// owner's row as an event append's write phase holds it (events.lockEventOwner, `for no key
+// owner's row as an event append's write phase holds it (store.QueueOwnerRow, `for no key
 // update`), so neither may block a durable writer.
 func ownerLockedTransaction(t *testing.T, ctx context.Context, database *store.Store, id string) pgx.Tx {
 	t.Helper()

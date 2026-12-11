@@ -1,5 +1,10 @@
 # Dispatch store
 
+`advisorystore` names and times the advisory locks Go takes, including the delivery change log's explicit take in a session-group write.
+The delivery triggers and outbox drain take that same key inside PostgreSQL; those takes and the SQL-only owner-lock gate are not timed.
+Each take that waits for its lock goes out between the statements that lift the session's default `statement_timeout` for its wait alone and give the bound in force back after it (`advisorystore/lockwait.go`), the statements `statement_timeout.go` re-exports for the waits on a row's or a table's lock.
+The key fixture records keys read from PostgreSQL at the registry's original base and names the capture commit for each row added later.
+
 `migrations/` holds every `<version>_<name>.up.sql` boot applies in version order.
 `<version>` is one of the numbers the set grew up with, each of whose files keeps the number it landed with, and for every migration added since the UTC moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`):
 two pull requests open at once cannot both claim one timestamp, while both would claim the next number.

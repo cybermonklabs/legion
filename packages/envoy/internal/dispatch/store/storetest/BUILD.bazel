@@ -11,11 +11,13 @@ go_library(
         "large_arguments.go",
         "leases.go",
         "linked.go",
+        "lockorder.go",
         "locks.go",
         "lockwait.go",
         "log.go",
         "machine_login_revocations.go",
         "migration_deadline.go",
+        "ownerlock.go",
         "plans.go",
         "question_map_revisions.go",
         "rollback.go",
@@ -46,6 +48,8 @@ go_library(
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
+        "//packages/envoy/internal/dispatch/store/storetest/argumentbytes",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
@@ -106,6 +110,7 @@ go_test(
     tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
@@ -161,6 +166,7 @@ filegroup(
     name = "tree",
     srcs = [
         ":all_files",
+        "//packages/envoy/internal/dispatch/store/storetest/argumentbytes:all_files",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep:all_files",
     ],
     visibility = ["//visibility:public"],

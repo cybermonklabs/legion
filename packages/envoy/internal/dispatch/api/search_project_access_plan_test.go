@@ -111,7 +111,24 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 			select '%s', %s, %s, i.project_key, e.id, %d, e.created_at, %s, 'row', x.search from %s join events e on e.issue_key = %s and e.seq = %d
 			 where i.number between 2 and 601 on conflict do nothing`, row.kind, id, owner, row.seq, body, from, owner, row.seq))
 	}
-	seedExec(t, f.database, "vacuum and analyze the plan corpus", "vacuum analyze")
+	// This corpus maintenance precedes the measured requests. A disposable session lifts
+	// the role's default for VACUUM without changing any pooled connection's bound.
+	ctx := context.Background()
+	connection, err := f.database.Pool.Dedicated(ctx, "project-access-plan-vacuum")
+	if err != nil {
+		t.Fatalf("open the plan corpus vacuum connection: %v", err)
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = connection.Close(closeCtx)
+	}()
+	if _, err := connection.Exec(ctx, `set statement_timeout = 0`); err != nil {
+		t.Fatalf("turn off the plan corpus vacuum timeout: %v", err)
+	}
+	if _, err := connection.Exec(ctx, `vacuum analyze`); err != nil {
+		t.Fatalf("seed vacuum and analyze the plan corpus: %v", err)
+	}
 }
 
 // planCorpusStatement is one statement the plan check reads, with the arguments its caller binds.
