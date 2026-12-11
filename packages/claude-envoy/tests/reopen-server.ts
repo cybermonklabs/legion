@@ -264,7 +264,7 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
     await cleanUp()
     throw error
   }
-  const server = Bun.spawn(["bun", entry, ...(options.args ?? [])], {
+  const server = Bun.spawn([process.execPath, entry, ...(options.args ?? [])], {
     cwd: stateDirectory,
     env: {
       PATH: process.env["PATH"] ?? "",

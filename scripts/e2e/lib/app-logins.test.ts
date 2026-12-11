@@ -1,6 +1,6 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type AppCredentialSource, appLogin, firstInstallationToken } from "./app-logins";
 import {
   appPrivateKey,
@@ -15,6 +15,14 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
+// Each row and hook waits on its own processes' exits and on the stand-in GitHub's answers, and on
+// no clock of its own. The limit below is a hang guard, not a budget: the slowest row without a
+// limit of its own took 3.41 s, and 30 s is about nine times that, so it fires only if a child
+// never exits or the stand-in never answers. It is set before `standInGitHub` registers its hooks
+// below: in Bun 1.4.4 a hook takes the default timeout of the moment it is registered, so a hook
+// registered first keeps 5 s.
+setDefaultTimeout(30_000);
+
 // lib/app-logins.ts run as the stage proofs run it, against the stand-in GitHub of
 // stand-in-github-fixtures.ts, which answers GraphQL's viewer and GET /apps/<slug> under an
 // installation token of one of its Apps, and the two App-JWT routes a key-configured App is
@@ -24,6 +32,10 @@ const { url: standIn, seen, verified, dir } = standInGitHub("app-logins-test");
 const script = join(import.meta.dir, "app-logins.ts");
 // The home every child of this file runs under, so none of them reads the caller's.
 const home = join(dir, "home");
+// The PATH every child of this file gets: the caller's, behind this Bun's own directory. A child
+// shell runs `bun` by name under `home`, where a `bun` that is a mise shim has no version ("bun is
+// not a valid shim").
+const childPath = `${dirname(process.execPath)}:${process.env.PATH ?? ""}`;
 
 const releaseIDs = [101, 202, 303, 404];
 // The stand-in Apps whose own key a row puts behind a private_key_command.
@@ -63,8 +75,8 @@ const keyApp = (id: string, command = `cat -- ${shellQuote(join(dir, `key-${id}.
 // is given stdin, so a token command that inherited it would read `stdin-leak` where the
 // closed-stdin case expects nothing.
 async function run(path: string, env: Record<string, string> = {}) {
-  const child = Bun.spawn(["bun", script, path, standIn], {
-    env: { PATH: process.env.PATH ?? "", HOME: home, ...env },
+  const child = Bun.spawn([process.execPath, script, path, standIn], {
+    env: { PATH: childPath, HOME: home, ...env },
     stdin: new Blob(["stdin-leak"]),
     stdout: "pipe",
     stderr: "pipe",

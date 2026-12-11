@@ -253,18 +253,21 @@ test("credential environment evidence from the stand-in through the rig's own sh
       .map(([key, value]) => `${key}=${value}\n`)
       .join("")
   );
+  // pod_standins writes shims that start `$bun_bin`, which rig.sh sets at its top and this script
+  // does not run: the Bun that runs this file, given as an argument and not in the environment,
+  // which the shim would record as a changed name.
   const script = [
     "set -e",
     'fail() { echo "$*" >&2; exit 2; }',
     scriptFunctions(path.join(import.meta.dir, "rig.sh"))("pod_standins"),
-    "R=$1; here=$2; pod_standins credentials",
+    "R=$1; here=$2; bun_bin=$3; pod_standins credentials",
     'mapfile -t vars <"$R/pane.env"',
     `for var in "\${vars[@]}"; do export "$var"; done`,
     'exec "$R/bin/agent-secrets" whoami',
   ].join("\n");
   const result = spawnWithin(
     { ...RIG_STEP, part: "pod_standins credentials and its agent-secrets shim" },
-    [bash, "-c", script, "fixture", run, import.meta.dir],
+    [bash, "-c", script, "fixture", run, import.meta.dir, process.execPath],
     { cwd: run, env: { PATH: pane.PATH, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } }
   );
   expect(result.exitCode).toBe(1);

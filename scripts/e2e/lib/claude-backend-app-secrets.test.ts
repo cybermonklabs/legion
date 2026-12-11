@@ -40,7 +40,8 @@ const scratchDirectory = plainPathDirectories("claude-backend-key-runner-tmp");
 const asked = join(dir, "secrets-asked");
 const keyFile = join(dir, "anthropic-key");
 // The release prerequisites admits: it refuses any other Bun before it runs lib/app-logins.ts, so
-// the stand-in `bun` below answers `--version` with the pin out of the file that check reads.
+// the stand-in `bun` below names the pin out of the file that check reads when the check asks it
+// for its release and the binary it runs (pinned_bun, lib/rig.sh).
 const pinned = readFileSync(join(import.meta.dir, "..", "..", "..", ".bun-version"), "utf8").trim();
 // What the operator's own key command prints here, which is the review App's whole credential:
 // prerequisites runs that command once, on the driver, into the run's own 0600 key file, and the
@@ -135,13 +136,13 @@ beforeAll(() => {
     "agent-secrets",
     'name=$1; shift; while [ "$1" != -- ]; do shift; done; shift; export "$name={}"; exec "$@"'
   );
-  // The pinned Bun, and lib/app-logins.ts with it: prerequisites holds the version to the pin
+  // The pinned Bun, and lib/app-logins.ts with it: prerequisites holds the release to the pin
   // before it runs that script, and the script runs each App's credential command out of the
   // block the lib wrote, as the daemon runs it. This stand-in does that much, leaves what each
   // command printed where the row below reads it, and answers with the logins its caller parses.
   stub(
     "bun",
-    `case $1 in --version) echo ${pinned}; exit 0 ;; esac
+    `case $1 in -e) printf '%s\\n%s\\n' ${pinned} "$0"; exit 0 ;; esac
 for arg in "$@"; do case $arg in *github-apps.yaml) yaml=$arg ;; esac; done
 sh -c "$(sed -n 's/^    private_key_command: //p' "$yaml" | jq -r .)" >${shellQuote(keyRead)}
 sh -c "$(sed -n 's/^    token_command: //p' "$yaml" | jq -r .)" >${shellQuote(tokenRead)}

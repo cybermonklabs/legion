@@ -1044,7 +1044,7 @@ write_step_models_agents() {
   claims=$(claims_list) || fail "legion claims list failed, so no agents file was written"
   cp -- "$profile_agent/config.yml" "$dir/omp-config.yml" ||
     fail "could not keep a copy of the Oh My Pi profile's settings $profile_agent/config.yml in $dir"
-  omp_model=$(bun -e 'const model = Bun.YAML.parse(await Bun.file(process.argv.at(-1)).text())?.modelRoles?.default; if (typeof model !== "string" || model === "") process.exit(1); console.log(model);' "$dir/omp-config.yml") ||
+  omp_model=$("$bun_bin" -e 'const model = Bun.YAML.parse(await Bun.file(process.argv.at(-1)).text())?.modelRoles?.default; if (typeof model !== "string" || model === "") process.exit(1); console.log(model);' "$dir/omp-config.yml") ||
     fail "the Oh My Pi profile's settings $profile_agent/config.yml give no modelRoles.default"
   while IFS=$'\t' read -r token role file; do
     if [ "$role" = implementer ]; then
@@ -1187,11 +1187,10 @@ write_role_apps
 # that build refuses any other (assertPinnedBun, LEGION-568). Checked here, before the first bun this
 # run starts (lib/app-logins.ts, just below), so a devbox whose version manager defaults to another
 # release is refused by name rather than at the build line in the rig. After write_github_apps, so
-# the App inputs' own checks above run whatever the Bun.
-bun_pin=$(tr -d '[:space:]' <"$root/.bun-version")
-bun_running=$(bun --version 2>/dev/null | tr -d '[:space:]') || bun_running=
-[ "$bun_running" = "$bun_pin" ] ||
-  fail "refusing to run under Bun ${bun_running:-<no version>}: .bun-version pins $bun_pin, and the run builds claude-envoy with packages/claude-envoy/scripts/build.ts, whose bundler output depends on the exact Bun build (LEGION-568). Put the pinned Bun first on PATH ($(command -v bun) is the one found)"
+# the App inputs' own checks above run whatever the Bun. The bun is asked once, by pinned_bun
+# (lib/rig.sh), for its release and the binary it runs, which `$bun_bin` holds; a bun that cannot
+# run (a version manager's shim with no version set, say) is refused with its own words.
+bun_bin=$(pinned_bun "the run builds claude-envoy with packages/claude-envoy/scripts/build.ts, whose bundler output depends on the exact Bun build (LEGION-568)") || exit 1
 read_app_logins
 # The daemon and every pane run with HOME moved to the run's own (make_omp_home), which hides mise's
 # global config from the box's own gh, jj, tmux and bun shims: a pane's jj shim hands the call back
@@ -1255,10 +1254,10 @@ start_listener
 start_dispatch
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Claude backend proof $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
-(cd "$root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
+(cd "$root" && env "$bun_bin" install --frozen-lockfile --ignore-scripts >/dev/null)
 # The claude-envoy plugin the panes load, built from this checkout outside it: a pull request's tree
 # carries no fresh dist/ or legion/ (packages/claude-envoy/scripts/build.ts --out).
-bun "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
+env "$bun_bin" "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
 # A Legion issue pod has no build of .omp-pin and runs its own Oh My Pi, LEGION_OMP_PATH, in every
 # pane (resolve_omp), so the plugins are installed with that binary too, run as the daemon runs it:
 # with the pin, install-plugin-profile.sh would download its build here to run twice.

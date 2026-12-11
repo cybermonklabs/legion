@@ -1650,8 +1650,9 @@ ${startDaemon}`,
 host.describe("the agents file of the run's own reading (write_step_models_agents)", () => {
   // A run's claims as the daemon lists them, the implementer's on Claude Code with its settings,
   // and the run's Oh My Pi profile's settings, each a stand-in; then the agents file written from
-  // them.
-  const agents = `state=$work/state profile_agent=$work/omp-home/.omp/profiles/stand-in/agent
+  // them. write_step_models_agents starts `$bun_bin`, which the script sets at its Bun check
+  // (pinned_bun) before any of this runs: here it is the host's bun on the row's PATH.
+  const agents = `state=$work/state profile_agent=$work/omp-home/.omp/profiles/stand-in/agent bun_bin=$(command -v bun)
 claude=$state/claude/legion-cc1-cc1-1-implementer
 mkdir -p "$profile_agent" "$claude/projects/cwd" "$work/sessions"
 printf 'modelRoles:\\n  default: anthropic/stand-in-omp-model\\n  task: anthropic/stand-in-omp-model\\n' >"$profile_agent/config.yml"

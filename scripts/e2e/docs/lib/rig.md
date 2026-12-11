@@ -1,6 +1,6 @@
 # lib/rig.sh
 
-The host-side helpers a stage proof sources for its rig: bounded waits, ports, the processes the run starts, and their teardown.
+The host-side helpers a stage proof sources for its rig: the pinned Bun, bounded waits, ports, the processes the run starts, and their teardown.
 Stage 1 and the Claude Code backend proof source it, as do the docs site's broker and operator-walkthrough recorders and pi-legion's skill-scenario rig.
 Some call sites that [`lib/loopback-dsn.py`](./loopback-dsn.md#libloopback-dsnpy) lists source it for [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s helpers, which this file sources for them.
 [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh) says which call sites have those helpers through this file, which source them on their own, and which have them through [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh).
@@ -121,3 +121,13 @@ Each item below names a function, then what it does.
   Every other failure of `mise which NAME`, as under a config mise does not trust or cannot read, and a pin not installed each stop the run, naming `NAME` and mise's own words, with no link made, so a host whose mise pins `NAME` never takes another `NAME`; mise's stderr never reaches a link, whose target is what mise prints on stdout.
   Stage 1 prepends `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise.
   The Claude Code backend proof prepends the directory returned by `real_bin_path "$work/realbin" gh jj tmux bun` to its daemon's PATH.
+
+- `pinned_bun REASON`
+
+  prints, by its absolute path, the binary the first `bun` on `PATH` runs (its `process.execPath`), once that bun has said it is the release `$root/.bun-version` pins.
+  A caller starts that binary by its path, since the first `bun` can be a version manager's shim, which runs a Bun only where it finds its own configuration.
+  The Claude Code backend proof starts `bun` by name in two places: `check_github_apps` ([`lib/github-apps.sh`](./github-apps.md#libgithub-appssh), through `read_app_logins`), whose tests stand a `bun` of their own in by that name, and the reading of its step records (`read_step_models`), under a `PATH` whose first `bun` is the real binary (`real_bin_path`).
+  One `bun -e` prints the release (`Bun.version`, which `packages/claude-envoy/scripts/build.ts` holds to the pin too) and the path on stdout, and only stdout is read, so a warning on stderr is part of neither.
+  It refuses a `$root` that holds no `.bun-version` file, and a `PATH` with no `bun` on it, the second naming the release the file pins.
+  It also refuses a bun that cannot run with that run's own stderr, which it keeps in a scratch file under `$work`, another release naming REASON, what the caller runs on the pinned one, and a path that is no absolute executable.
+  The Claude Code backend proof and pi-legion's skill-scenario rig each call it once, before the first Bun they start.

@@ -22,6 +22,7 @@ import { isDeepStrictEqual } from "node:util";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { callerMiseEnvironment, seedMiseState } from "@legion/test-fixtures/mise-environment";
 import { fileLimit, spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import {
   memoryRoot,
@@ -114,6 +115,9 @@ if (workRoot !== memory) {
 }
 const work = temporaryDirectory("skill-scenarios-rig", { root: workRoot });
 const operatorHome = path.join(work, "operator-home");
+/** The children's own mise state directory: seedMiseState fills it, in the hook below, with copies
+ *  of the caller's trust and ignore records, so whatever mise writes as they run stays in `work`. */
+const miseState = path.join(work, "mise-state");
 /** The cwd of each child process that childSpawn starts. The test runner's own cwd is in the
  * checkout, and every checkout on a devbox is in the developer's home. mise reads a config file
  * in the cwd and in each directory above it. Under a HOME that is not the developer's, it reads
@@ -133,31 +137,28 @@ beforeAll(() => {
   mkdirSync(operatorHome);
   mkdirSync(path.join(operatorHome, ".ssh"));
   writeFileSync(path.join(operatorHome, ".ssh", "id_ed25519"), "not a key\n", { mode: 0o600 });
+  seedMiseState(miseState);
   mkdirSync(childCwd);
 });
 /** The caller's PATH, which a row puts its stand-ins ahead of. */
 const callerPath = process.env.PATH ?? "";
-const miseData =
-  process.env.MISE_DATA_DIR ??
-  (process.env.XDG_DATA_HOME === undefined
-    ? undefined
-    : path.join(process.env.XDG_DATA_HOME, "mise"));
 /** The variables every child process of this file gets: the caller's PATH, a HOME of the test's
- * own, and the caller's mise data and config directories when the caller names them. A tool on
- * PATH can be a mise shim (jq and jj are, on a devbox). Under a fresh HOME such a shim finds
- * neither its installs nor its global config, so it fails. make_omp_home keeps the operator's two
- * directories for the processes it starts for the same reason, and base_env passes MISE_DATA_DIR
- * to every agent. A caller that names neither variable gets neither: the developer's own home
- * decides nothing here. A Bun process started under that HOME keeps no transpiler cache there
- * (`bunCacheOff`). */
+ * own, and the caller's mise configuration: its data and config directories, the global config,
+ * system config and trusted paths it names, and `miseState`, as mise resolves them
+ * (`callerMiseEnvironment`). A tool on PATH can be a mise shim (bun, jq and jj are, on a devbox).
+ * Under a fresh HOME such a shim finds neither its installs nor its global config, so it fails,
+ * and a project config loads only where the caller's trust records or trusted paths reach. They
+ * are passed whatever the caller sets, since a caller that sets no XDG_CONFIG_HOME still has a
+ * config in its own ~/.config/mise. make_omp_home keeps the operator's mise data directory and
+ * XDG_CONFIG_HOME for the processes it starts for the same reason, and base_env passes
+ * MISE_DATA_DIR to every agent. XDG_CONFIG_HOME itself is not passed, so no other tool's
+ * configuration of the caller's reaches a child, whether the caller sets it or not. A Bun process
+ * started under that HOME keeps no transpiler cache there (`bunCacheOff`). */
 const childEnv = {
   ...bunCacheOff,
   PATH: callerPath,
   HOME: operatorHome,
-  ...(miseData === undefined ? {} : { MISE_DATA_DIR: miseData }),
-  ...(process.env.XDG_CONFIG_HOME === undefined
-    ? {}
-    : { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }),
+  ...callerMiseEnvironment(miseState),
 };
 /** Runs ARGV within WAIT's bound (spawnWithin), in childCwd, with childEnv and ENV over it. It is
  * the one place this file gives a child childEnv with childCwd, so a child that gets the test's
@@ -186,17 +187,20 @@ function keyFile(mode: number): string {
   writeFileSync(file, "sk-ant-rig-test-0000000000000000\n", { mode });
   return file;
 }
+/** install_model_route with install_provider_route, which starts the bun rig.sh resolves at its
+ *  top (`bun_bin`, the binary of the first bun on PATH): here the Bun that runs this file. */
 function route(dir: string, env: Record<string, string>, model = "") {
   const result = childSpawn(
     { ...RIG_STEP, part: "rig.sh install_model_route" },
     [
       "bash",
       "-c",
-      `route_model_id=claude-opus-4-8\n${fn("install_model_route")}\n${fn("install_provider_route")}\n${fn("route_config")}\ninstall_model_route "$1" skills-test "$2" "$3"`,
+      `route_model_id=claude-opus-4-8\nbun_bin=$4\n${fn("install_model_route")}\n${fn("install_provider_route")}\n${fn("route_config")}\ninstall_model_route "$1" skills-test "$2" "$3"`,
       "-",
       root,
       dir,
       model,
+      process.execPath,
     ],
     env
   );
@@ -557,7 +561,9 @@ function bash(script: string, args: string[] = [], env: Record<string, string> =
   const result = childSpawn(
     { ...RIG_STEP, part: `rig.sh ${script.split("\n").at(-1)}` },
     ["bash", "-c", script, "-", ...args],
-    env
+    // A row runs functions of rig.sh without its top, where bun_bin, the Bun its commands start,
+    // is set: here it is the Bun that runs this file, unless the row's env names another.
+    { bun_bin: process.execPath, ...env }
   );
   return {
     code: result.exitCode,
@@ -1862,6 +1868,7 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
       writeFileSync(path.join(scripts, file), readFileSync(path.join(import.meta.dir, file)));
     for (const file of [
       ".omp-pin",
+      ".bun-version",
       "skills/asd-ste100/SKILL.md",
       "packages/envoy/scripts/lib/pg-url.sh",
     ]) {
@@ -2005,7 +2012,6 @@ describe("launch", () => {
       { mode: 0o755 }
     );
     writeFileSync(path.join(bin, "bun-real"), "", { mode: 0o755 });
-    writeFileSync(path.join(bin, "bun"), `#!/bin/sh\necho "${bin}/bun-real"\n`, { mode: 0o755 });
     writeFileSync(
       path.join(bin, "systemd-run"),
       `#!/bin/bash\nscope=()\nwhile [ "$1" != -- ]; do scope+=("$1"); shift; done\nshift\necho "\${scope[*]}" >"${run}/scope"\nexec "$@"\n`,
@@ -2041,6 +2047,8 @@ sleep() { open_gate; command sleep 0.05; }`;
       [run, profile, work, release?.pin ?? "omp@pin", release?.digest ?? "5".repeat(64)],
       {
         PATH: `${bin}:${callerPath}`,
+        // The stand-in for the Bun rig.sh's commands start as `$bun_bin`, which the view binds.
+        bun_bin: path.join(bin, "bun-real"),
         ...env,
         ...(release === undefined
           ? {}
@@ -4692,7 +4700,8 @@ test("own_dispatch gives each run a different event ID sequence before seeding",
       "  done",
       "done",
     ].join("\n"),
-    [path.join(root, "packages/envoy/scripts/lib/pg-url.sh"), root, batch]
+    [path.join(root, "packages/envoy/scripts/lib/pg-url.sh"), root, batch],
+    { bun_bin: "bun" }
   );
   expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
 
@@ -4758,7 +4767,10 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
       'nats_ready() { echo "nats_ready $1" >>"$calls"; }',
       "listener_up() { envoy_port=1; }",
       'start_dispatch() { echo "start_dispatch $1 | $2" >>"$calls"; dispatch_port=1; }',
-      "root=$3 here=$3/packages/pi-legion/scripts/skill-scenarios S=$4/services calls=$4/calls tag=t",
+      // own_dispatch runs seed.ts with `$bun_bin`, which the rig sets once at its top; these
+      // functions run without that top, so the row names the first bun on its PATH, its own
+      // stand-in, as `$bun_bin`.
+      "root=$3 here=$3/packages/pi-legion/scripts/skill-scenarios S=$4/services calls=$4/calls tag=t bun_bin=$(command -v bun)",
       'mkdir -p "$S"',
       "services_env=$S/env services_postgres=$S/postgres-url",
       // The services file names the batch's NATS URL, which can hold a credential: an earlier
@@ -5105,7 +5117,9 @@ test("controller-p0 rig takes one literal family from controller-p0.ts cases", (
 }`,
         'SKILL_SCENARIOS_FAMILY="$2" controller_p0_case',
       ].join("\n"),
-      [scenarios, family]
+      [scenarios, family],
+      // The stand-in above is what rig.sh starts as `$bun_bin`.
+      { bun_bin: "bun" }
     );
   expect(pick("nova")).toEqual({ code: 0, stdout: "nova\n", stderr: "" });
   for (const family of ["", "gpt", ".*", "--help", "claude 5\nnova"]) {
@@ -7113,7 +7127,7 @@ controller_session "$3" "$R/fixed"
       const env = {
         ...process.env,
         HOME: operatorHome,
-        MISE_DATA_DIR: miseData ?? path.join(developerHome, ".local/share/mise"),
+        MISE_DATA_DIR: childEnv.MISE_DATA_DIR,
         BASH_ENV: undefined,
         ENV: undefined,
         OMP_CONFIG_ROOT: undefined,
@@ -7161,7 +7175,7 @@ controller_session "$3" "$R/fixed"
               "controller_plugin_inventory"
             ),
             String.raw`
-work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps R=$1 bound=$3
+work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps R=$1 bound=$3 bun_bin=$4
 load_label "$2"
 mkdir -p "$R/cwd"
 base_env
@@ -7174,6 +7188,9 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
           run,
           label,
           String(SCRIPT_RUN.boundMs / 1000),
+          // load_label starts `$bun_bin`, which rig.sh sets at its top and this script does not
+          // run: the Bun that runs this file.
+          process.execPath,
         ],
         rigWork
       );
@@ -8894,7 +8911,9 @@ describe("the reach lines", () => {
     // rig.sh score's cmd_score, with the scoring and the cells, which read a whole run, stood in.
     const score = bash(
       `${defs("note", "fail", "is_scored_scenario", "cmd_rows", "cmd_score")}\n${assignment("scored_scenarios")}\nscore_scored_run() { :; }\nbun() { :; }\nwork=$1 maps=$1/maps here=$2\ncmd_score owner-walk`,
-      [work, scenarios]
+      [work, scenarios],
+      // The stand-in bun is what rig.sh starts as `$bun_bin`.
+      { bun_bin: "bun" }
     );
     expect(score.code).toBe(0);
     expect(reachOf(score.stdout)).toEqual(want);
@@ -12364,7 +12383,7 @@ function plantedTextsJob(plant: "none" | "missing" | "duplicate" | "conflict" | 
 set -euo pipefail
 root=$(cd "$(dirname -- "$0")/../../../.." && pwd -P)
 work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps
-here=$RIG_SOURCES rig_files=$RIG_SOURCES
+here=$RIG_SOURCES rig_files=$RIG_SOURCES bun_bin=$REAL_BUN
 ${defs("fail", "label_dir", "cmd_label_tree", "label_tree_apply", "label_tree_text")}
 printf '%s\\n' "$*" >>"$work/rig-calls"
 case $1 in

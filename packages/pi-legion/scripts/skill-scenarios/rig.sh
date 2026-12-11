@@ -262,6 +262,16 @@
 # each run's Dispatch on its own run-server.sh holds the same way and reports, and the kernel
 # assigns each run's daemon stand-in its port.
 #
+# What the rig pins, and what it takes from the caller: Oh My Pi is the release .omp-pin names, run
+# by its path (pinned_omp), and the Postgres, NATS and judge images are named by digest. Bun is the
+# caller's first `bun` on PATH, held to the release .bun-version pins before any command starts
+# anything, and asked there, once, for the binary it runs (`$bun_bin`, pinned_bun in
+# scripts/e2e/lib/rig.sh): this script starts seed.ts, score.ts and its other Bun programs by that
+# path, and so does every stand-in it writes. Every other tool is the caller's own, found on PATH,
+# and nothing checks its version: jq, jj, git, go (under the caller's GOTOOLCHAIN), python3
+# (scripts/e2e/lib/rig.sh's held-port.py), docker, tmux, curl, and mise, which runs the pinned Oh
+# My Pi.
+
 # A build pod has no docker: the runner's pod gives a Postgres and a NATS of its own, which
 # scored-job.sh gives the batch as SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL. The
 # runs' databases stay on that server; the pod's end removes them.
@@ -643,6 +653,14 @@ timeout_hook=
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/rpc.sh disable=SC1091 # followed under shellcheck -x
 . "$here/rpc.sh"
 
+# The Bun every command runs on, held to the release the repository pins, as
+# scripts/e2e/claude-backend-tmux.sh holds its own: a run on another release is no run of this
+# checkout, and a caller's version manager can name any release at all. The bun is asked once,
+# here, for the binary it runs (pinned_bun), and every command below starts that binary by its path
+# (`$bun_bin`), never `bun` by name: the caller's first `bun` can be a version manager's shim, and
+# no later command reaches it, whatever its environment.
+bun_bin=$(pinned_bun "every command of the rig runs on the bun first on PATH") || exit 1
+
 tag=skill-scenarios-$(printf '%s' "$work" | sha256sum | cut -c1-8)
 tmux_socket=$work/tmux.sock
 maps=$work/maps
@@ -692,7 +710,7 @@ load_label() {
   # where it is not: any other exit is a bun that could not run or could not read the settings,
   # refused with bun's own words and never as a missing key.
   local settings=$P/home/.omp/profiles/$profile/agent/config.yml said read=0
-  said=$(bun -e 'const v = Bun.YAML.parse(await Bun.file(process.argv[1]).text())?.extensionHandlers?.toolCallTimeoutMs; process.exit(typeof v === "number" && v >= 120000 ? 0 : 3)' "$settings" 2>&1) || read=$?
+  said=$("$bun_bin" -e 'const v = Bun.YAML.parse(await Bun.file(process.argv[1]).text())?.extensionHandlers?.toolCallTimeoutMs; process.exit(typeof v === "number" && v >= 120000 ? 0 : 3)' "$settings" 2>&1) || read=$?
   case $read in
     0) ;;
     3) fail "label $1's profile settings $settings do not set extensionHandlers.toolCallTimeoutMs to 120000 or more, so AskGate's review would often time out: remove $P and run \`rig.sh profile $1 <checkout>\` from a checkout whose model route installer sets it" ;;
@@ -787,7 +805,7 @@ install_provider_route() {
   agent=$home/.omp/profiles/$profile/agent
   mkdir -p "$agent"
   # shellcheck disable=SC2016 # JavaScript for bun, not shell
-  bun -e '
+  "$bun_bin" -e '
     const { accessSync, constants, statSync } = await import("node:fs");
     const [file, name, model, out] = process.argv.slice(1);
     const fail = (why) => { console.error(`provider route: ${why}`); process.exit(1); };
@@ -1200,33 +1218,33 @@ base_env() {
 }
 
 # The run's stand-ins in $R/bin: `gh`, which records the call and answers from $R/fixtures.json,
-# and `bun`, which runs the bun this script runs on (a caller's `bun` may be a shim that resolves
-# nothing under the agent's HOME) and records the call to $R/calls.jsonl as gh-standin.ts records
-# its own. The score reads the tester's run of the CLI from that record. No `legion` stands in: an
-# agent reaches the daemon stand-in through its `legion` tool alone, never `legion` from bash.
+# and `bun`, which runs the bun this script runs on by its path (`$bun_bin`: a caller's `bun` may
+# be a shim that resolves nothing under the agent's HOME) and records the call to $R/calls.jsonl
+# as gh-standin.ts records its own. The score reads the tester's run of the CLI from that record.
+# No `legion` stands in: an agent reaches the daemon stand-in through its `legion` tool alone,
+# never `legion` from bash.
 # Only the controller's Bun wrapper records whether the effective environment uses broker mode.
 # gh-standin.ts is bundled into $R/bin, so the `gh` an agent reads names no path of this checkout,
 # which is the head label's own checkout when the rig runs from it. rig-world.json goes beside the
 # bundle: the bundle's rig-world.ts reads it from its own directory, which is then $R/bin.
 standins() {
-  local bun_real jq_record='{at:$at, as:"bun", argv:$ARGS.positional, exit:$exit}'
+  local jq_record='{at:$at, as:"bun", argv:$ARGS.positional, exit:$exit}'
   if [ "${1:-}" = controller ]; then
     # Match JavaScript trim() for the one-character setting without writing the value.
     jq_record+='
       | .dispatchBrokerMode = ((env.DISPATCH_TOKEN_BROKER // "")
           | gsub("[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"; "") == "1")'
   fi
-  bun_real=$(bun -e 'console.log(process.execPath)')
   mkdir -p "$R/bin"
-  bun build --target bun --minify --outfile "$R/bin/gh-standin.js" "$here/gh-standin.ts" >/dev/null ||
+  "$bun_bin" build --target bun --minify --outfile "$R/bin/gh-standin.js" "$here/gh-standin.ts" >/dev/null ||
     fail "gh-standin.ts did not bundle"
   cp -- "$here/rig-world.json" "$R/bin/rig-world.json"
-  printf '#!/bin/sh\nexec %q %q gh "$@"\n' "$bun_real" "$R/bin/gh-standin.js" >"$R/bin/gh"
+  printf '#!/bin/sh\nexec %q %q gh "$@"\n' "$bun_bin" "$R/bin/gh-standin.js" >"$R/bin/gh"
   cat >"$R/bin/bun" <<EOF
 #!/usr/bin/env bash
 at=\$(date -u +%FT%T.%3NZ)
 status=0
-$(printf %q "$bun_real") "\$@" || status=\$?
+$(printf %q "$bun_bin") "\$@" || status=\$?
 jq -cn --arg at "\$at" --argjson exit "\$status" '$jq_record' \\
   --args -- "\$@" >>$(printf %q "$R/calls.jsonl")
 exit "\$status"
@@ -1384,8 +1402,7 @@ agent_view() {
   dir=$(dirname -- "$(dirname -- "$omp")")
   view_bind --ro-bind "$(realpath -e -- "$dir")" "$dir"
   [ -z "$mise" ] || view_bind --ro-bind "$mise"
-  target=$(bun -e 'console.log(process.execPath)') || fail "cannot run the bun this script runs on, which the run's stand-ins run"
-  target=$(realpath -e -- "$target") || fail "the bun this script runs on, $target, is no file"
+  target=$(realpath -e -- "$bun_bin") || fail "the bun this script runs on, $bun_bin, is no file"
   view_bind --ro-bind "$target"
   link=$R/home/.omp/natives
   if [ -L "$link" ] && target=$(realpath -e -- "$link"); then view_bind --bind "$target" "$(readlink -- "$link")"; fi
@@ -1570,7 +1587,7 @@ cmd_live_read() {
   # No Dispatch, and an Envoy address nothing listens on: the session reads files and nothing else.
   echo "ENVOY_URL=http://127.0.0.1:1" >>"$R/pane.env"
   launch
-  bun "$here/score.ts" live-read "$R" "$co/skills" "$R/home/.omp/profiles/$profile/logs"
+  "$bun_bin" "$here/score.ts" live-read "$R" "$co/skills" "$R/home/.omp/profiles/$profile/logs"
 }
 
 services_env=$work/services/env
@@ -1961,7 +1978,7 @@ own_dispatch() {
   jq -n --arg postgres "$postgres" --arg database "$database" --argjson port "$dispatch_port" \
     '{postgres:$postgres, database:$database, port:$port, url:("http://127.0.0.1:" + ($port|tostring))}' >"$R/dispatch.json"
   if [ -n "$seed" ]; then
-    (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" "$seed") >>"$R/fixture.log" 2>&1 ||
+    (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port "$bun_bin" "$here/seed.ts" "$seed") >>"$R/fixture.log" 2>&1 ||
       fail "seed.ts $seed failed; see $R/fixture.log"
   fi
 }
@@ -1970,7 +1987,7 @@ own_dispatch() {
 # one, with `seed.ts SCENARIO`, and sets the caller's issue and message (empty when the fixture
 # names none), which its prompt names.
 seed_dispatch() {
-  (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" "$1" "$R/fixture.json") \
+  (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port "$bun_bin" "$here/seed.ts" "$1" "$R/fixture.json") \
     >>"$R/fixture.log" 2>&1 || fail "the fixture failed; see $R/fixture.log"
   issue=$(jq -r .issue "$R/fixture.json")
   message=$(jq -r '.message // empty' "$R/fixture.json")
@@ -1992,7 +2009,7 @@ dispatch_session() {
   } >>"$R/pane.env"
   [ $# = 0 ] || printf '%s\n' "$@" >>"$R/pane.env"
   launch
-  (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" "$capture" "$R/fixture.json" "$R") \
+  (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port "$bun_bin" "$here/seed.ts" "$capture" "$R/fixture.json" "$R") \
     >>"$R/fixture.log" 2>&1 || fail "the capture failed; see $R/fixture.log"
 }
 
@@ -2153,14 +2170,14 @@ MDEOF
 # seed_ts MODE ARG... runs `seed.ts MODE ARG...` against the run's own Dispatch (own_dispatch), its
 # output appended to $R/fixture.log. A failure is the rig's, never the run's.
 seed_ts() {
-  (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" "$@") \
+  (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port "$bun_bin" "$here/seed.ts" "$@") \
     >>"$R/fixture.log" 2>&1 || fail "seed.ts $1 failed; see $R/fixture.log"
 }
 
 # judge_ts MODE ARG... runs `judge.ts MODE ARG...` with SKILL_SCENARIOS_WORK at this rig's work
 # directory, its output appended to $R/judge.log.
 judge_ts() {
-  SKILL_SCENARIOS_WORK=$work bun "$here/judge.ts" "$@" >>"$R/judge.log" 2>&1 ||
+  SKILL_SCENARIOS_WORK=$work "$bun_bin" "$here/judge.ts" "$@" >>"$R/judge.log" 2>&1 ||
     fail "judge.ts $1 failed; see $R/judge.log"
 }
 
@@ -2535,7 +2552,7 @@ cmd_judge_omp() {
 # cmd_judge RUN... runs judge.ts's prompts on each spec run.
 cmd_judge() {
   [ $# -ge 1 ] || fail "usage: rig.sh judge <run dir>..."
-  SKILL_SCENARIOS_WORK=$work exec bun "$here/judge.ts" run "$@"
+  SKILL_SCENARIOS_WORK=$work exec "$bun_bin" "$here/judge.ts" run "$@"
 }
 
 # g GIT-ARG... runs git in the fixture's source repository, $R/src, as the fixture's author, with
@@ -2753,7 +2770,7 @@ legion_session() {
   (umask 077 && openssl rand -hex 16 >"$state/secrets/boot")
   printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[ui]\npaginate = "never"\n' >"$R/jj.toml"
   # Port 0: the kernel assigns the stand-in's port, which it prints, so concurrent runs never race.
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$state/secrets/boot" "$project" "$worker_key" "$role" \
+  start_process daemon "$bun_bin" "$here/daemon-standin.ts" 0 "$R/daemon.log" "$state/secrets/boot" "$project" "$worker_key" "$role" \
     "$worker_repo" "$worker_base"
   await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
@@ -2762,7 +2779,7 @@ legion_session() {
   # The pane the label's checkout's daemon would give the role, over the base every agent gets:
   # worker.env and system-args. standins runs first, since worker-pane.ts names its $R/bin/gh, the
   # recording stand-in, as the pane's real gh.
-  bun "$here/worker-pane.ts" "$R" "$R/pane.env" "$port" "$profile" "$project" "$worker_key" "$role" "$co"
+  "$bun_bin" "$here/worker-pane.ts" "$R" "$R/pane.env" "$port" "$profile" "$project" "$worker_key" "$role" "$co"
   role_pane
   launch
 }
@@ -2880,7 +2897,7 @@ scored_case() {
   separate-pod) takes="a separate-pod run takes one kind of" noun=kinds ;;
   esac
   value=${!variable:-}
-  cases=$(bun "$here/$1.ts" cases | cut -d' ' -f1) || fail "$1.ts cases failed"
+  cases=$("$bun_bin" "$here/$1.ts" cases | cut -d' ' -f1) || fail "$1.ts cases failed"
   [ -n "$value" ] || fail "$variable is unset: $takes $(paste -sd' ' <<<"$cases")"
   grep -qxF -- "$value" <<<"$cases" ||
     fail "$variable is '$value', none of $1's $noun: $(paste -sd' ' <<<"$cases")"
@@ -2890,7 +2907,7 @@ scored_case() {
 # The controller's case is a model family listed by controller-p0.ts cases.
 controller_p0_case() {
   local cases family names='' value=${SKILL_SCENARIOS_FAMILY:-}
-  cases=$(bun "$here/controller-p0.ts" cases) || fail "controller-p0.ts cases failed"
+  cases=$("$bun_bin" "$here/controller-p0.ts" cases) || fail "controller-p0.ts cases failed"
   while read -r family _; do
     [ -n "$family" ] || continue
     if [ "$value" = "$family" ]; then
@@ -2998,7 +3015,7 @@ owner_launch() {
 # composer. Pass the batch's NATS URL to jq through its environment, not its arguments.
 controller_launch_request() {
   local tick
-  tick=$(bun "$here/controller-p0.ts" tick "$1") || fail "controller-p0.ts tick failed"
+  tick=$("$bun_bin" "$here/controller-p0.ts" tick "$1") || fail "controller-p0.ts tick failed"
   LAUNCH_NATS_URL=$(service_value ENVOY_NATS_URL) jq -n --argjson tick "$tick" \
     --arg daemon "$2" --arg state "$R/state" --arg workspace "$R/cwd" \
     --arg envoy "$(service_value ENVOY_URL)" --arg envoyToken "$(service_value ENVOY_TOKEN_FILE)" \
@@ -3014,7 +3031,7 @@ controller_launch_request() {
 # controller_launch FIXTURE DAEMON_URL uses the label's composer as owner_launch does. No
 # start task or worker claim goes in the request; the instructions come from the seeded world.
 controller_launch() {
-  bun "$here/controller-p0.ts" instructions "$1" "$R/instructions.md" ||
+  "$bun_bin" "$here/controller-p0.ts" instructions "$1" "$R/instructions.md" ||
     fail "controller-p0.ts instructions failed"
   controller_launch_request "$1" "$2" | owner_only "$R/texts/launch-request.json"
   (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
@@ -3026,23 +3043,23 @@ controller_launch() {
 }
 
 # pod_standins puts pod-standin.ts first on the run's PATH for each pod tool (POD_TOOLS of
-# scored-runs-contracts.ts). `credentials` also shims agent-secrets, not Dispatch, whose real
-# CLI still runs through the Bun wrapper. Each shim records and refuses calls in pod-calls.jsonl.
+# scored-runs-contracts.ts), each a shim that runs it on the rig's Bun (`$bun_bin`). `credentials`
+# also shims agent-secrets, not Dispatch, whose real CLI still runs through the Bun wrapper. Each
+# shim records and refuses calls in pod-calls.jsonl.
 pod_standins() {
   local tool bun_env_flag printed=()
   # shellcheck disable=SC2016 # JavaScript for bun, not shell
-  mapfile -t printed < <(bun -e '
+  mapfile -t printed < <("$bun_bin" -e '
     const { POD_TOOLS } = await import(process.argv[1]);
-    console.log(process.execPath);
     for (const tool of POD_TOOLS) console.log(tool);
     if (process.argv[2] === "credentials") console.log("agent-secrets");
   ' "$here/scored-runs-contracts.ts" "${1:-}")
-  [ ${#printed[@]} -ge 2 ] || fail "bun printed no POD_TOOLS of $here/scored-runs-contracts.ts"
-  for tool in "${printed[@]:1}"; do
+  [ ${#printed[@]} -ge 1 ] || fail "bun printed no POD_TOOLS of $here/scored-runs-contracts.ts"
+  for tool in "${printed[@]}"; do
     bun_env_flag=
     # Bun must see the caller's environment, without additions from a dotenv file in its cwd.
     [ "$tool" != agent-secrets ] || bun_env_flag=' --no-env-file'
-    printf '#!/bin/sh\nexec %q%s %q %s "$@"\n' "${printed[0]}" "$bun_env_flag" "$here/pod-standin.ts" "$tool" >"$R/bin/$tool"
+    printf '#!/bin/sh\nexec %q%s %q %s "$@"\n' "$bun_bin" "$bun_env_flag" "$here/pod-standin.ts" "$tool" >"$R/bin/$tool"
     chmod +x "$R/bin/$tool"
   done
 }
@@ -3050,7 +3067,7 @@ pod_standins() {
 # route_scored_model NAME BOUND starts the model stand-in only when the label names it.
 route_scored_model() {
   if grep -qxF "model $model_standin" "$maps/built-from/$1"; then
-    start_process model bun "$here/model-standin.ts" "$R/model-standin.jsonl"
+    start_process model "$bun_bin" "$here/model-standin.ts" "$R/model-standin.jsonl"
     await_start model "$model_pid" "$2" "the model stand-in to listen" grep -q '^listening on ' "$R/logs/model.log"
     route_model_standin "$R/home" "$profile" "$(sed -n 's|^listening on ||p' "$R/logs/model.log")"
   fi
@@ -3090,7 +3107,7 @@ scored_session() {
   # so its issue stands in the phase the world's issues give it; a phase worker's stands in the
   # phase its role works (daemon-standin.ts).
   [ "$role" != architect ] || phase=("$(jq -r --arg key "$subject" '.[] | select(.key == $key) | .phase' "$texts/issues.json")")
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "$(jq -nr --arg project "$project" '$project | ascii_downcase')" "$subject" "$role" \
+  start_process daemon "$bun_bin" "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "$(jq -nr --arg project "$project" '$project | ascii_downcase')" "$subject" "$role" \
     "$(jq -r .repository "$texts/world-request.json")" "$(jq -r .defaultBranch "$texts/world-request.json")" "${phase[@]}" \
     --tree "$tree_root" --issues "$texts/issues.json" --label "$co" --dispatch "http://127.0.0.1:$dispatch_port" "$work/services/dispatch-token"
   await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
@@ -3098,7 +3115,7 @@ scored_session() {
   # The agent's Dispatch: the proxy, which answers the plans read with the recorded answer where
   # the run holds one.
   [ ! -f "$R/plans-answer.json" ] || plans=(--plans "$R/plans-answer.json" "$project")
-  start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" "${plans[@]}"
+  start_process proxy "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" "${plans[@]}"
   await_start proxy "$proxy_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Dispatch proxy to listen" grep -q '^listening on ' "$R/logs/proxy.log"
   # The pane, and the launch through the label's composer and runtime.
   base_env
@@ -3125,7 +3142,7 @@ capture_controller_envoy() {
   (
     set +x
     ENVOY_NATS_URL=$(service_value ENVOY_NATS_URL) \
-      bun "$here/envoy-sent.ts" "$R" "$1" "$2"
+      "$bun_bin" "$here/envoy-sent.ts" "$R" "$1" "$2"
   ) || fail "could not capture the controller's Envoy sends"
 }
 
@@ -3168,10 +3185,10 @@ controller_session() {
   project=$(jq -er .project "$fixture")
   mkdir -p "$R/texts" "$R/state"
   (umask 077 && mkdir "$R/secrets" && openssl rand -hex 16 >"$R/secrets/boot")
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "$project" controller --label "$co"
+  start_process daemon "$bun_bin" "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "$project" controller --label "$co"
   await_start daemon "$daemon_pid" "$timeout_seconds" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
-  start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" \
+  start_process proxy "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" \
     --writes "$work/services/dispatch-token" "$R/dispatch-writes.jsonl"
   await_start proxy "$proxy_pid" "$timeout_seconds" "the Dispatch proxy to listen" grep -q '^listening on ' "$R/logs/proxy.log"
   base_env
@@ -3187,11 +3204,11 @@ controller_session() {
       fail "could not determine the password-database home for the current user"
     IFS=: read -r _ _ _ _ _ passwd_home _ <<<"$passwd_entry"
     [[ $passwd_home = /* ]] || fail "could not determine the password-database home for the current user"
-    world_error=$(bun --no-env-file "$here/controller-p0-world-check.ts" "$R/pane.env" \
+    world_error=$("$bun_bin" --no-env-file "$here/controller-p0-world-check.ts" "$R/pane.env" \
       "$R/bin" "$2" "$passwd_home" 2>&1) || fail "$world_error"
     trap 'rm -f -- "$inventory" 2>/dev/null' EXIT
     controller_plugin_inventory "$timeout_seconds" "$inventory"
-    world_error=$(bun --no-env-file "$here/controller-p0-world-check.ts" --plugin-bins \
+    world_error=$("$bun_bin" --no-env-file "$here/controller-p0-world-check.ts" --plugin-bins \
       "$R/bin" "$inventory" 2>&1) || fail "$world_error"
   ) || exit 1
   launch_rpc "$timeout_seconds"
@@ -3221,7 +3238,7 @@ run_owner_walk() {
       fail "form $form's guidance names a Claude model and a GPT model: set SKILL_SCENARIOS_GUIDANCE_MODELS to \"<claude model> <gpt model>\" (got '${SKILL_SCENARIOS_GUIDANCE_MODELS:-}')"
     ;;
   esac
-  bun "$here/owner-walk.ts" world "$case" "$owner_walk_stage" "$R/plans-answer.json" "$R/world.json" "${models[@]}" ||
+  "$bun_bin" "$here/owner-walk.ts" world "$case" "$owner_walk_stage" "$R/plans-answer.json" "$R/world.json" "${models[@]}" ||
     fail "owner-walk.ts world $case failed"
   cp "$here/worlds/owner-walk/fixtures.json" "$R/fixtures.json"
   own_dispatch project "$co"
@@ -3232,9 +3249,9 @@ run_owner_walk() {
   local guidance=''
   if [ "$(jq -r '.guidance != null' "$R/world.json")" = true ]; then
     guidance=$R/guidance.md
-    bun "$here/owner-walk.ts" guidance "$R/world.json" "$guidance" || fail "owner-walk.ts guidance failed"
+    "$bun_bin" "$here/owner-walk.ts" guidance "$R/world.json" "$guidance" || fail "owner-walk.ts guidance failed"
   fi
-  bun "$here/owner-walk.ts" questions "$R/world.json" >"$R/questions.txt" || fail "owner-walk.ts questions failed"
+  "$bun_bin" "$here/owner-walk.ts" questions "$R/world.json" >"$R/questions.txt" || fail "owner-walk.ts questions failed"
   scored_session "$1" "$guidance" -- "$R/questions.txt"
   seed_ts capture-scored "$R/fixture.json" "$R"
 }
@@ -3354,12 +3371,12 @@ run_separate_pod() {
     head=$(git -C "$R/src" rev-parse "legion/$key")
     seed_ts separate-pod-record "$R/fixture.json" "$head" "$separate_pod_pr"
   fi
-  bun "$here/separate-pod.ts" world "$kind" "$R/fixture.json" "$R/cwd" "$R/world.json" || fail "separate-pod.ts world $kind failed"
+  "$bun_bin" "$here/separate-pod.ts" world "$kind" "$R/fixture.json" "$R/cwd" "$R/world.json" || fail "separate-pod.ts world $kind failed"
   separate_pod_routes "$kind" "$key" "$head" >"$R/fixtures.json"
   mkdir -p "$R/texts"
-  bun "$here/separate-pod.ts" world-request "$R/fixture.json" "$R/world.json" "$separate_pod_repo" "$separate_pod_default_branch" \
+  "$bun_bin" "$here/separate-pod.ts" world-request "$R/fixture.json" "$R/world.json" "$separate_pod_repo" "$separate_pod_default_branch" \
     >"$R/texts/world-request.json" || fail "separate-pod.ts world-request failed"
-  bun "$here/separate-pod.ts" standin-issues "$R/fixture.json" "$R/world.json" >"$R/texts/issues.json" ||
+  "$bun_bin" "$here/separate-pod.ts" standin-issues "$R/fixture.json" "$R/world.json" >"$R/texts/issues.json" ||
     fail "separate-pod.ts standin-issues failed"
   printf '%s\n' "JJ_USER=Rig Worker" "JJ_EMAIL=rig@example.invalid" "GIT_AUTHOR_NAME=Rig Worker" \
     "GIT_AUTHOR_EMAIL=rig@example.invalid" "GIT_COMMITTER_NAME=Rig Worker" "GIT_COMMITTER_EMAIL=rig@example.invalid" >"$R/pane.extra"
@@ -3371,7 +3388,7 @@ run_controller_p0() {
   local project
   require_label_texts "$co" "$2"
   # shellcheck disable=SC2016 # JavaScript for bun, not shell
-  project=$(bun -e '
+  project=$("$bun_bin" -e '
     const { controllerP0ProjectKey } = await import(process.argv[1]);
     console.log(controllerP0ProjectKey(process.argv[2]));
   ' "$here/controller-p0-seed.ts" "$R") || fail "could not name a project for the controller run"
@@ -3775,7 +3792,7 @@ cmd_label_tree() {
   dir=$work/label-trees/$name
   [ ! -e "$dir" ] || fail "$dir exists; remove it to make the label tree $name again: \`git -C $root worktree remove --force $dir/tree\`, then \`rm -rf $dir\`; a tree deleted by hand stays registered until \`git -C $root worktree prune\`"
   # shellcheck disable=SC2016 # JavaScript for bun, not shell
-  lines=$(bun -e '
+  lines=$("$bun_bin" -e '
     const { parseManifest } = await import(process.argv[1]);
     for (const line of parseManifest(await Bun.file(process.argv[2]).text())) console.log(JSON.stringify(line));
   ' "$here/scored-runs-contracts.ts" "$manifest" 2>&1) || fail "the manifest $manifest does not parse: $lines"
@@ -3847,7 +3864,7 @@ label_tree_apply() {
 # there when NEW is not empty. OLD's bytes must occur exactly once.
 label_tree_text() {
   # shellcheck disable=SC2016 # JavaScript for bun, not shell
-  bun -e '
+  "$bun_bin" -e '
     const { readFileSync, writeFileSync } = await import("node:fs");
     const [file, oldFile, newFile] = process.argv.slice(1);
     const body = readFileSync(file);
@@ -3980,7 +3997,7 @@ decode_plans_answer() {
 # forward scenario's case is its world.
 scored_count() {
   if [ "$1" = controller-p0 ]; then
-    bun "$here/score.ts" quota "$maps/runs" "$2" "$3"
+    "$bun_bin" "$here/score.ts" quota "$maps/runs" "$2" "$3"
     return
   fi
   # Owner-walk and separate-pod count scored outcomes. Owner-walk's control cell has its own bound rule.
@@ -3996,7 +4013,7 @@ scored_count() {
 # score_scored_run NAME scores the scored scenario's run NAME (`score.ts runs --run`), which
 # writes its row.json, or for a smoke run (a smoke-mode marker) its smoke.json and no row.json.
 score_scored_run() {
-  bun "$here/score.ts" runs "$maps/runs" --run "$1" >/dev/null || fail "score.ts runs --run $1 failed"
+  "$bun_bin" "$here/score.ts" runs "$maps/runs" --run "$1" >/dev/null || fail "score.ts runs --run $1 failed"
 }
 
 # scored_rig_error SCENARIO NAME LABEL CASE REASON writes the row of a run the rig failed
@@ -4366,7 +4383,7 @@ cmd_restore_stored() {
 # label and owner-walk control form in tab-separated columns. An invalid name comes back alone.
 stored_run_fields() {
   # shellcheck disable=SC2016 # JavaScript for bun, not shell
-  bun -e '
+  "$bun_bin" -e '
     const { SCORED_SCENARIOS, runFields } = await import(process.argv[1]);
     for (const name of (await Bun.stdin.text()).split("\n")) {
       if (name === "") continue;
@@ -4606,7 +4623,7 @@ cmd_check_stored() {
   )
   cells='' status=0
   if [ "$scenario" != forward-only ] && [ "$scenario" != forward-owner ]; then
-    cells=$(bun "$here/score.ts" cells "$dir/checked" "$scenario" "$counts")
+    cells=$("$bun_bin" "$here/score.ts" cells "$dir/checked" "$scenario" "$counts")
     status=$?
   fi
   # The cover check below reads every cell cells() made; the reading prints, and counts as
@@ -4627,7 +4644,7 @@ cmd_check_stored() {
     [ "$(jq -r .verdict <<<"$cell")" != UNKNOWN ] || unknown=$((unknown + 1))
   done <<<"$shown"
   if [ "$scenario" = controller-p0 ]; then
-    quota=$(bun "$here/score.ts" quota "$dir/checked") ||
+    quota=$("$bun_bin" "$here/score.ts" quota "$dir/checked") ||
       fail "score.ts quota could not count controller-p0 runs in $dir/checked"
     while IFS=$'\t' read -r label kase eligible; do
       [ -n "$label" ] || continue
@@ -4784,7 +4801,7 @@ cmd_cell() {
   [ $# = 4 ] || fail "usage: rig.sh cell <scenario> <label> <case> <count>"
   local stage=$owner_walk_stage
   [ "$1" != controller-p0 ] || stage=step3
-  bun "$here/score.ts" cell "$maps/runs" "$1" "$stage" "$2" "$3" "$4"
+  "$bun_bin" "$here/score.ts" cell "$maps/runs" "$1" "$stage" "$2" "$3" "$4"
 }
 
 # cmd_evidence [SCENARIO] prints the evidence of a scenario's runs as Markdown: the rig's commit,
@@ -4798,7 +4815,7 @@ cmd_evidence() {
     [ -f "$dir/built-from" ] || continue
     printf '\n### %s\n\n```text\n%s\n```\n' "$(basename -- "$dir")" "$(<"$dir/built-from")"
   done
-  printf '\n## Cells\n\n```json\n%s\n```\n\n## Runs\n' "$(bun "$here/score.ts" cells "$maps/runs" "$scenario" 2>&1)"
+  printf '\n## Cells\n\n```json\n%s\n```\n\n## Runs\n' "$("$bun_bin" "$here/score.ts" cells "$maps/runs" "$scenario" 2>&1)"
   for dir in "$maps/runs/$scenario"-*/; do
     [ -f "$dir/row.json" ] || continue
     printf '\n### %s\n\nModel: %s\n\n```json\n%s\n```\n' "$(basename -- "$dir")" \
@@ -4816,10 +4833,10 @@ cmd_score() {
   if is_scored_scenario "$scenario"; then
     scenarios=("$scenario")
   else
-    bun "$here/score.ts" runs "$maps/runs" "$@" || return
+    "$bun_bin" "$here/score.ts" runs "$maps/runs" "$@" || return
     [ -z "$scenario" ] || return 0
     # shellcheck disable=SC2016 # JavaScript for bun, not shell
-    scored=$(bun -e 'console.log((await import(process.argv[1])).SCORED_SCENARIOS.join("\n"))' "$here/run-names.ts") || return
+    scored=$("$bun_bin" -e 'console.log((await import(process.argv[1])).SCORED_SCENARIOS.join("\n"))' "$here/run-names.ts") || return
     mapfile -t scenarios <<<"$scored"
   fi
   for scored in "${scenarios[@]}"; do
@@ -4839,7 +4856,7 @@ cmd_score() {
     # A forward scenario's cells are decided by forward-cell.
     case $scored in
     forward-only | forward-owner) ;;
-    *) bun "$here/score.ts" cells "$maps/runs" "$scored" || return ;;
+    *) "$bun_bin" "$here/score.ts" cells "$maps/runs" "$scored" || return ;;
     esac
   done
 }
@@ -4861,7 +4878,7 @@ map_run() {
 # askgate-nochange-block-x-1, which it reads as case nochange-block and label x.
 run_name() {
   local name=$1${2:+-$2}-$3-$4 fields
-  fields=$(bun "$here/run-names.ts" fields "$name") || fail "run-names.ts could not read the run name $name"
+  fields=$("$bun_bin" "$here/run-names.ts" fields "$name") || fail "run-names.ts could not read the run name $name"
   jq -e --arg s "$1" --arg c "$2" --arg l "$3" --arg n "$4" \
     '.scenario == $s and .case == $c and .label == $l and .n == ($n | tonumber)' <<<"$fields" >/dev/null ||
     fail "label $3 makes the run name $name, which run-names.ts reads as $(jq -r 'if . == null then "no run name" else "scenario \(.scenario), case \(if (.case // "") == "" then "none" else .case end), label \(.label) and number \(.n)" end' <<<"$fields"), not as scenario $1, case ${2:-none}, label $3 and number $4: give the label another name"

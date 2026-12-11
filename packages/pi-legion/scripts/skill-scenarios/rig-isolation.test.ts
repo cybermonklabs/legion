@@ -12,6 +12,7 @@ import {
 import path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { callerMiseEnvironment, seedMiseState } from "@legion/test-fixtures/mise-environment";
 import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { ownGroup } from "../../../../scripts/e2e/lib/own-group";
 import { worldIssueKey } from "./rig-world";
@@ -78,8 +79,9 @@ function put(file: string, text: string, mode = 0o644) {
 }
 
 // The checkout: this rig.sh, the world it reads (rig-world.json) and rpc.sh, which it sources
-// beside it, run-names.ts, which it reads each run's name with (run_name), the e2e helpers it
-// sources and packages/envoy's pg-url.sh, which it sources too, with the two Dispatch stand-ins.
+// beside it, run-names.ts, which it reads each run's name with (run_name), the Bun release it runs
+// on (.bun-version), the e2e helpers it sources and packages/envoy's pg-url.sh, which it sources
+// too, with the two Dispatch stand-ins.
 const co = path.join(scratch, "checkout");
 const rig = path.join(co, "packages/pi-legion/scripts/skill-scenarios/rig.sh");
 const stub = path.join(scratch, "stub");
@@ -106,6 +108,7 @@ stagings.push(() => {
     mkdirSync(path.join(co, "scripts/e2e/lib"), { recursive: true });
     copyFileSync(path.join(root, "scripts/e2e/lib", lib), path.join(co, "scripts/e2e/lib", lib));
   }
+  copyFileSync(path.join(root, ".bun-version"), path.join(co, ".bun-version"));
   const pgUrl = "packages/envoy/scripts/lib/pg-url.sh";
   mkdirSync(path.dirname(path.join(co, pgUrl)), { recursive: true });
   copyFileSync(path.join(root, pgUrl), path.join(co, pgUrl));
@@ -236,20 +239,32 @@ put(
   ].join("\n"),
   0o755
 );
-// bun: the Bun that runs this file, so the rig's `bun` (load_label's read of the profile settings,
-// the server and the seeds) does not depend on how the caller installed one. On a devbox bun is a
-// mise shim, which finds its version in mise's global config under the developer's home, not under
-// the HOME below: there the shim exits 1 ("No version is set for shim: bun"), and load_label reads
-// that as settings without the handler limit. The link is here, not a directory added to PATH: the
-// rig was started through python3, a mise shim there too, and mise drops its install directories
-// from the PATH of what a shim runs. ownGroup's perl starts it now, and the link stays the one place
-// the rig's bun is chosen.
+// bun: the Bun that runs this file, first on the rig's PATH. The rig asks it once for the binary
+// it runs (pinned_bun, scripts/e2e/lib/rig.sh) and starts that binary by its path for each command
+// (`$bun_bin`), load_label's read of the profile settings and the seeds among them; the server
+// stand-in starts `bun` by name and reaches this link. So nothing of a run depends on how the
+// caller installed a Bun, through a version manager's shim (mise's, on a devbox) or not. The link
+// is here, not the Bun's own directory added to PATH: on a devbox that directory is a mise install
+// directory, which mise drops from the PATH of whatever a shim starts, and the link stays the one
+// place the rig's bun is chosen.
 stagings.push(() => symlinkSync(process.execPath, path.join(bin, "bun")));
-// A bun that cannot run, as a mise shim with no version set answers: the stand-in the row below
-// puts ahead of the link above.
+// A bun whose binary cannot run, the stand-in the row below puts ahead of the link above. Asked for
+// its release and the binary it runs, it names the pinned release and a binary beside it that
+// fails as a mise shim with no version set does, so the rig passes its Bun check and starts that
+// binary for load_label's read of the profile settings.
 const brokenBun = path.join(scratch, "broken-bun");
+const pinnedBun = readFileSync(path.join(root, ".bun-version"), "utf8").trim();
 put(
   path.join(brokenBun, "bun"),
+  [
+    "#!/usr/bin/env bash",
+    `printf '%s\\n%s\\n' ${pinnedBun} "$(dirname -- "$0")/bun-binary"`,
+    "",
+  ].join("\n"),
+  0o755
+);
+put(
+  path.join(brokenBun, "bun-binary"),
   ["#!/usr/bin/env bash", 'echo "No version is set for shim: bun" >&2', "exit 1", ""].join("\n"),
   0o755
 );
@@ -288,49 +303,21 @@ put(path.join(work, "services/dispatch-token"), "e2e-token\n");
 /** The tag rig.sh names the work directory's containers with. */
 const tag = `skill-scenarios-${new Bun.CryptoHasher("sha256").update(work).digest("hex").slice(0, 8)}`;
 
-/** The caller's PATH behind the stand-ins, a HOME of the test's own, and the caller's mise data,
- * config and state directories when the caller uses mise: jq and bun are mise shims on a devbox,
- * which find no tool under a fresh HOME without the data directory, no version for a shim without
- * the config directory, where the global versions are set, and refuse that config as untrusted
- * without the state directory, where mise keeps its record of trusted configs. A caller that names
- * no mise data directory gets none of the three, so the developer's own home decides nothing
- * here. */
-const miseData =
-  process.env.MISE_DATA_DIR ??
-  (process.env.XDG_DATA_HOME === undefined
-    ? undefined
-    : path.join(process.env.XDG_DATA_HOME, "mise"));
-/** One of the caller's mise directories: `named` where the caller names it, else `xdg`/mise where
- *  the caller names that XDG directory, else `fallback` under the caller's HOME, and none where the
- *  caller does not use mise. */
-function miseDir(named: string | undefined, xdg: string | undefined, fallback: string) {
-  if (named !== undefined) return named;
-  if (xdg !== undefined) return path.join(xdg, "mise");
-  const home = process.env.HOME;
-  return miseData === undefined || home === undefined ? undefined : path.join(home, fallback);
-}
-const miseConfig = miseDir(
-  process.env.MISE_CONFIG_DIR,
-  process.env.XDG_CONFIG_HOME,
-  ".config/mise"
-);
-const miseState = miseDir(
-  process.env.MISE_STATE_DIR,
-  process.env.XDG_STATE_HOME,
-  ".local/state/mise"
-);
+/** The children's own mise state directory: seedMiseState fills it, in the hook below, with copies
+ *  of the caller's trust and ignore records, so whatever mise writes as the rigs run stays here. */
+const miseState = path.join(scratch, "mise-state");
+/** The caller's PATH behind the stand-ins, a HOME of the test's own, and the caller's mise
+ * configuration as mise resolves it, with `miseState` as its state directory
+ * (`callerMiseEnvironment`): a tool on PATH can be a mise shim (jq is, on a devbox), which under a
+ * fresh HOME finds neither its installs nor the global config that sets its version, and refuses a
+ * project config whose trust record it cannot read. */
 const env = {
   ...bunCacheOff,
   PATH: `${bin}:${process.env.PATH ?? ""}`,
   HOME: path.join(scratch, "home"),
   USER: process.env.USER ?? "rig",
   TMPDIR: scratch,
-  ...(miseData === undefined ? {} : { MISE_DATA_DIR: miseData }),
-  ...(miseConfig === undefined ? {} : { MISE_CONFIG_DIR: miseConfig }),
-  ...(miseState === undefined ? {} : { MISE_STATE_DIR: miseState }),
-  ...(process.env.XDG_CONFIG_HOME === undefined
-    ? {}
-    : { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }),
+  ...callerMiseEnvironment(miseState),
   STUB_DIR: stub,
   SKILL_SCENARIOS_WORK: work,
   SKILL_SCENARIOS_ASKGATE_CASE: "facts",
@@ -399,6 +386,7 @@ beforeAll(async () => {
   // A staging may queue another, so the queue is drained until it is empty.
   for (let stage = stagings.shift(); stage !== undefined; stage = stagings.shift()) stage();
   mkdirSync(env.HOME);
+  seedMiseState(miseState);
   start = String(Math.floor(Date.now() / 1000));
   runs = await Promise.all(
     [1, 2].map(async (n) => {

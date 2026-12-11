@@ -355,6 +355,9 @@ test.skipIf(skip)(
   case $name in DISPATCH_* | ENVOY_* | NATS_* | PLAYWRIGHT_BASE_URL | E2E_AGENT_TOKEN | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;; esac
 done`,
         "here=$1",
+        // own_dispatch, seed_ts and capture_controller_envoy start `$bun_bin`, which rig.sh sets at
+        // its top and this prelude does not run: the Bun that runs this file.
+        `bun_bin='${process.execPath}'`,
         assignment("root"),
         assignment("work"),
         'work=$(realpath -m -- "$work")',

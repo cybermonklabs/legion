@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2154 # the variables below are the caller's (see the header)
-# The host-side rig helpers a stage proof shares: bounded waits, ports, the processes the run starts,
-# and their teardown. Everything they touch is the run's own — its work directory, its processes,
-# and the ports the kernel chose for it.
+# The host-side rig helpers a stage proof shares: the pinned Bun, bounded waits, ports, the processes
+# the run starts, and their teardown. Everything they touch is the run's own — its work directory,
+# its processes, and the ports the kernel chose for it.
 #
 # Sourced, never run. The caller sets
 #   root           the checkout
@@ -84,6 +84,41 @@ real_bin_path() {
     ln -sfn "$target" "$dest/$name"
   done
   printf '%s\n' "$dest"
+}
+
+# pinned_bun REASON prints, by its absolute path, the binary the first `bun` on PATH runs (its
+# process.execPath), once that bun has said it is the release $root/.bun-version pins; REASON says
+# what the caller runs on that release, and the refusal of any other release names it. The first
+# `bun` on PATH can be a version manager's shim, which runs a Bun only where it finds its own
+# configuration: mise's says "No version is set for shim: bun" under a HOME whose ~/.config/mise
+# names no version. So a caller asks once, here, and starts the binary this prints by its path.
+# The Claude Code backend proof starts `bun` by name in two places: check_github_apps
+# (lib/github-apps.sh, through read_app_logins), whose tests stand a `bun` of their own in by that
+# name, and the reading of its step records (read_step_models), under a PATH whose first `bun` is
+# the real binary (real_bin_path). One `bun -e` prints the release (Bun.version, which
+# packages/claude-envoy/scripts/build.ts holds to the pin too) and the path on stdout, and only
+# stdout is read, so a warning on stderr is part of neither. Its stderr goes to a scratch file
+# under $work, and a bun that cannot run is refused with those words of the same run, never read
+# as a Bun of no release.
+pinned_bun() {
+  local pin found err said lines version path
+  [ -f "$root/.bun-version" ] || fail "$root holds no .bun-version, which names the Bun release to run on"
+  pin=$(tr -d '[:space:]' <"$root/.bun-version")
+  found=$(command -v bun) || fail "no bun on PATH: put the Bun $root/.bun-version pins, $pin, first on PATH"
+  err=$(mktemp "$work/bun-stderr.XXXXXX") || fail "cannot make a scratch file under $work to keep bun's stderr in"
+  said=$(bun -e 'console.log(Bun.version + "\n" + process.execPath)' 2>"$err") || {
+    said=$(<"$err")
+    rm -f -- "$err"
+    fail "the bun first on PATH ($found) could not run to name its release and the binary it runs: $said"
+  }
+  rm -f -- "$err"
+  mapfile -t lines <<<"$said"
+  version=${lines[0]:-} path=${lines[1]:-}
+  [ "$version" = "$pin" ] ||
+    fail "refusing to run under Bun ${version:-<no release>}: $root/.bun-version pins $pin, and $1. Put the pinned Bun first on PATH ($found is the one found)"
+  [[ $path == /* && -x $path ]] ||
+    fail "the bun first on PATH ($found) named ${path:-no path} as the binary it runs, which is no absolute executable"
+  printf '%s\n' "$path"
 }
 
 # until_true SECONDS DESCRIPTION COMMAND... — all synchronization has a bounded named wait. It

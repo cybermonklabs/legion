@@ -116,7 +116,9 @@ async function startChannelServer(
     const sessionID = `${sessionPrefix}_${crypto.randomUUID().replaceAll("-", "")}`
     // A start of a row that has ended spawns no server into the row after it.
     ended.signal.throwIfAborted()
-    const server = Bun.spawn(["bun", channelEntry], {
+    // This Bun by its path: under `home`, a `bun` looked up on PATH can be a version manager's shim
+    // with no version there ("bun is not a valid shim").
+    const server = Bun.spawn([process.execPath, channelEntry], {
       cwd: home,
       env: {
         PATH: process.env["PATH"] ?? "",
