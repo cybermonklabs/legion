@@ -23,6 +23,7 @@
 
 import { expect, type Locator, type Page } from "@playwright/test";
 
+import { EDITOR_SELECTOR } from "../web/src/features/doc/editor-attributes";
 import type { ConversationPosts } from "./doc-links-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { conversationTurn } from "./reference-surfaces";
@@ -40,7 +41,7 @@ export interface Drawn {
 
 /** One paragraph of the document that holds a link: the link mark's address, its anchor, and the
  *  title the editor draws over it, if any. */
-interface DocLink {
+export interface DocLink {
   readonly written: string | null;
   readonly anchor: Drawn;
   readonly title: Drawn | null;
@@ -52,27 +53,89 @@ export interface Pointer extends Drawn {
   readonly kind: "link" | "title";
 }
 
+/** One observed drawing of the editor, timed by the page's `Date.now()`. */
+export interface EditorDrawing {
+  readonly at: number;
+  readonly links: DocLink[];
+  readonly pointers: Pointer[];
+}
+
+/** Stops the recorder once, answering the same history on later calls, including cleanup. */
+export interface DrawingRecorder {
+  (): Promise<EditorDrawing[]>;
+  readonly clocks: {
+    readonly process_before: number;
+    readonly page: number;
+    readonly process_after: number;
+    /** The page-minus-process offset lies between these bounds, not at a guessed midpoint. */
+    readonly page_minus_process_ms: { readonly minimum: number; readonly maximum: number };
+  };
+}
+
 /** The kinds of Conversation post, as `conversationTurn` names them. */
 export type PostKind = keyof ConversationPosts;
 
 export const POST_KINDS: readonly PostKind[] = ["comment", "ask", "message"];
 
-/** The document editor, also while its Spec panel is hidden behind the Conversation: an issue
- *  page keeps a tab it has shown mounted under `hidden` (`IssuePage.tsx`), and a role query
- *  without `includeHidden` finds nothing there (`documentEditor`, `e2e/editor.ts`, finds it on
- *  screen). */
+/** The document editor, including the mounted editor hidden behind the Conversation. Both live
+ *  readers use the shared `EDITOR_SELECTOR`; evaluating its locator requires exactly one match.
+ *  (6)'s recorder uses the same selector and strict count, but times drawings inside the page so
+ *  waiting for a driver reading cannot move a drawing's time past its deadline. */
 function mountedEditor(page: Page): Locator {
-  return page.getByRole("textbox", { includeHidden: true, name: "Document editor" });
+  return page.locator(EDITOR_SELECTOR);
 }
 
 /** Every paragraph of the document's own text that holds a link mark, in document order. What a
  *  block's card renders into its node view's slots is no text of the document: it stands under an
  *  element the editor cannot write into (`contenteditable="false"`), and is left out, as the
  *  editor root itself is not, whatever it says. */
+function docLinksIn(root: Element): DocLink[] {
+  const drawn = (element: Element): Drawn => ({
+    href: element.getAttribute("href"),
+    label: element.getAttribute("aria-label"),
+    missing: element.hasAttribute("data-dispatch-missing"),
+    target:
+      element.getAttribute("data-dispatch-href") ??
+      element.getAttribute("data-dispatch-ref") ??
+      element.getAttribute("data-dispatch-missing"),
+    text: (element.textContent ?? "").replace(/\s+/g, " ").trim(),
+    title: element.getAttribute("title"),
+  });
+  const links: DocLink[] = [];
+  for (const paragraph of Array.from(root.querySelectorAll("p"))) {
+    const slot = paragraph.closest('[contenteditable="false"]');
+    if (slot !== null && slot !== root) continue;
+    const anchor = paragraph.querySelector("[data-dispatch-href]:not(.dispatch-reference)");
+    if (anchor === null) continue;
+    const title = paragraph.querySelector(".dispatch-reference");
+    links.push({
+      anchor: drawn(anchor),
+      title: title === null ? null : drawn(title),
+      written: anchor.getAttribute("data-dispatch-href"),
+    });
+  }
+  return links;
+}
+
 export function readDocLinks(page: Page): Promise<DocLink[]> {
-  return mountedEditor(page).evaluate((root): DocLink[] => {
-    const drawn = (element: Element): Drawn => ({
+  return mountedEditor(page).evaluate(docLinksIn);
+}
+
+/** Every reference the document editor draws outside the link paragraphs `readDocLinks` reads: the
+ *  titles it draws over the text of a block, and the links of what a block's card renders, in
+ *  document order. */
+function pointersIn(root: Element): Pointer[] {
+  const found: Pointer[] = [];
+  const selector = ".dispatch-reference, [data-dispatch-ref], [data-dispatch-missing]";
+  const mark = "[data-dispatch-href]:not(.dispatch-reference)";
+  for (const element of Array.from(root.querySelectorAll(selector))) {
+    const paragraph = element.closest("p");
+    const slot = paragraph?.closest('[contenteditable="false"]') ?? null;
+    const ownText = slot === null || slot === root;
+    if (paragraph !== null && ownText && paragraph.querySelector(mark) !== null) continue;
+    found.push({
       href: element.getAttribute("href"),
+      kind: element.classList.contains("dispatch-reference") ? "title" : "link",
       label: element.getAttribute("aria-label"),
       missing: element.hasAttribute("data-dispatch-missing"),
       target:
@@ -82,50 +145,97 @@ export function readDocLinks(page: Page): Promise<DocLink[]> {
       text: (element.textContent ?? "").replace(/\s+/g, " ").trim(),
       title: element.getAttribute("title"),
     });
-    const links: DocLink[] = [];
-    for (const paragraph of Array.from(root.querySelectorAll("p"))) {
-      const slot = paragraph.closest('[contenteditable="false"]');
-      if (slot !== null && slot !== root) continue;
-      const anchor = paragraph.querySelector("[data-dispatch-href]:not(.dispatch-reference)");
-      if (anchor === null) continue;
-      const title = paragraph.querySelector(".dispatch-reference");
-      links.push({
-        anchor: drawn(anchor),
-        title: title === null ? null : drawn(title),
-        written: anchor.getAttribute("data-dispatch-href"),
-      });
-    }
-    return links;
-  });
+  }
+  return found;
 }
 
-/** Every reference the document editor draws outside the link paragraphs `readDocLinks` reads: the
- *  titles it draws over the text of a block, and the links of what a block's card renders, in
- *  document order. */
 export function readPointers(page: Page): Promise<Pointer[]> {
-  return mountedEditor(page).evaluate((root): Pointer[] => {
-    const found: Pointer[] = [];
-    const selector = ".dispatch-reference, [data-dispatch-ref], [data-dispatch-missing]";
-    const mark = "[data-dispatch-href]:not(.dispatch-reference)";
-    for (const element of Array.from(root.querySelectorAll(selector))) {
-      const paragraph = element.closest("p");
-      const slot = paragraph?.closest('[contenteditable="false"]') ?? null;
-      const ownText = slot === null || slot === root;
-      if (paragraph !== null && ownText && paragraph.querySelector(mark) !== null) continue;
-      found.push({
-        href: element.getAttribute("href"),
-        kind: element.classList.contains("dispatch-reference") ? "title" : "link",
-        label: element.getAttribute("aria-label"),
-        missing: element.hasAttribute("data-dispatch-missing"),
-        target:
-          element.getAttribute("data-dispatch-href") ??
-          element.getAttribute("data-dispatch-ref") ??
-          element.getAttribute("data-dispatch-missing"),
-        text: (element.textContent ?? "").replace(/\s+/g, " ").trim(),
-        title: element.getAttribute("title"),
-      });
+  return mountedEditor(page).evaluate(pointersIn);
+}
+
+/** Records the editor before the writes start, including its drawing at installation, then each
+ *  changed drawing in a frame after a mutation. Both readers go by their own source through
+ *  Playwright, not through `eval` or `new Function` in the page, which would send CSP reports. */
+export async function recordDrawings(page: Page): Promise<DrawingRecorder> {
+  const key = "__cDocLinksDrawings_c3edb144";
+  const install = (
+    linksIn: typeof docLinksIn,
+    refsIn: typeof pointersIn,
+    selector: string,
+    name: string
+  ): number => {
+    const state = window as unknown as Record<string, (() => EditorDrawing[]) | undefined>;
+    if (state[name] !== undefined)
+      throw new Error("the editor drawing recorder is already running");
+    // Use mountedEditor's selector, and refuse 0 or several matches just as its strict lookup
+    // does. The load has settled, so there is no editor still to wait for here.
+    const roots = document.querySelectorAll(selector);
+    if (roots.length !== 1) {
+      throw new Error(`the document editor matches ${roots.length} elements, not one`);
     }
-    return found;
+    const root = roots.item(0);
+    const drawings: EditorDrawing[] = [];
+    let previous = "";
+    let frame: number | null = null;
+    const snapshot = () => {
+      const links = linksIn(root);
+      const pointers = refsIn(root);
+      const json = JSON.stringify({ links, pointers });
+      if (json === previous) return;
+      drawings.push({ at: Date.now(), links, pointers });
+      previous = json;
+    };
+    const pageAt = Date.now();
+    // This first snapshot also holds any title already drawn before observation starts.
+    snapshot();
+    const observer = new MutationObserver(() => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        snapshot();
+      });
+    });
+    observer.observe(root, {
+      attributes: true,
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    state[name] = () => {
+      snapshot();
+      observer.disconnect();
+      if (frame !== null) cancelAnimationFrame(frame);
+      Reflect.deleteProperty(state, name);
+      return drawings;
+    };
+    return pageAt;
+  };
+  const processBefore = Date.now();
+  const pageAt = await page.evaluate<number>(
+    `(${install})(${docLinksIn}, ${pointersIn}, ${JSON.stringify(EDITOR_SELECTOR)}, ` +
+      `${JSON.stringify(key)})`
+  );
+  const processAfter = Date.now();
+  let stopped: Promise<EditorDrawing[]> | undefined;
+  const stop = () => {
+    stopped ??= page.evaluate((name) => {
+      const state = window as unknown as Record<string, (() => EditorDrawing[]) | undefined>;
+      const recorder = state[name];
+      if (recorder === undefined) throw new Error("the editor drawing recorder is not running");
+      return recorder();
+    }, key);
+    return stopped;
+  };
+  return Object.assign(stop, {
+    clocks: {
+      page: pageAt,
+      page_minus_process_ms: {
+        maximum: pageAt - processBefore,
+        minimum: pageAt - processAfter,
+      },
+      process_after: processAfter,
+      process_before: processBefore,
+    },
   });
 }
 

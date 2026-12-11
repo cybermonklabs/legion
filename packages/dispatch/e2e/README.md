@@ -527,6 +527,12 @@ Every nonfinal batch is checked against every later item on the same route, incl
 Step (4) holds every request that reads several records, plus the single reads and question-map reads a base build sends in their place.
 While they are held, each margin card must draw its question and as many options as at the base; within 5 seconds of the release, each card's thread must match the base and the `q5` card must show both replies.
 The same deadline holds every ask-block `#id` title and every margin option title to the base.
+Step (6) records the editor before the three writes start, taking one drawing at once, each changed drawing in a frame after a mutation, and one last drawing when it stops.
+Each edit keeps its own 5-second deadline from the test process's write answer, but its hold is timed by the page's `Date.now()` rather than the delayed answer to a driver reading.
+This compares raw `Date.now()` values on the assumption that Chromium and the test process share the same host wall clock; the recorded offset range is diagnostic only, with no offset correction.
+A drawing counts only if it meets the same changed-title and base-drawing tests and every required read was sent between the write and that drawing.
+The ledger records `held_ms`, `timed_by` and the driver's own first hold time, `read_ms`, plus both clocks at recorder installation, the bounds on the page-minus-process difference, and the normalized drawing history under `s6.drawings`.
+The recorder stops in step (6)'s `finally`, including on failure; the other steps keep their reading times.
 Step (8) also opens a Conversation-only issue with no document links and no open asks.
 Its failed comment, ask and message references must recover through their own single reads on focus, with no gathered observer that can fill the same cache keys.
 The ledger's schema is `c-doc-links/3`, and a head refuses a base ledger of any other schema.

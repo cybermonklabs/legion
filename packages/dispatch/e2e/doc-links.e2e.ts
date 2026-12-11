@@ -45,12 +45,15 @@
  * Each bounded wait runs from the moment its step's cause happened, never from when the driver got
  * round to looking: (4) from the release of the held reads, (6) from each write's own answer, each
  * record on its own bound, (7) from the network's restoration, the feed's reconnection inside the
- * same 10 s, and (8) from the tab showing. Each is one `expect.poll` (`heldBy`), and a reading that
- * holds only after its deadline does not count. An edit holds only where each title its link draws
- * is drawn in other words. The only fixed waits are the check's own 35 s, 10 s and 20 s: the cut
- * is restored 20 s after it began, whatever its writes are doing, and a cut whose writes did not
- * end inside it, or whose 3,050 comments (written by SQL as `e2e/scale-seed.ts` writes its own)
- * left fewer than 3,001 events in the log, fails its precondition rather than pass.
+ * same 10 s, and (8) from the tab showing. `heldBy` times a reading by when it answers, and a
+ * reading that holds only after its deadline does not count. For (6)'s three edits, the page
+ * records its own drawings at frame time; the first drawing by the same deadline counts only
+ * where each required read was sent by then and each title is drawn in other words. Head holds
+ * that drawing to the base's too. The driver records its reading's time beside the page's.
+ * The only fixed waits are the check's own 35 s, 10 s and 20 s: the cut is restored 20 s after it
+ * began, whatever its writes are doing, and a cut whose writes did not end inside it, or whose
+ * 3,050 comments (written by SQL as `e2e/scale-seed.ts` writes its own) left fewer than 3,001 events
+ * in the log, fails its precondition rather than pass.
  *
  * The server's time for each request of the two first loads that reads several links is not read
  * in the browser: each is sent under a User-Agent of its own (`tagMultiReads`), so the server's
@@ -92,7 +95,10 @@ import {
   tagMultiReads,
 } from "./doc-links-network";
 import {
+  type DocLink,
+  type DrawingRecorder,
   type Drawn,
+  type EditorDrawing,
   expectPostsUnmounted,
   type MarginCard,
   marginState,
@@ -106,6 +112,7 @@ import {
   readMarginCards,
   readPointers,
   readPostLinks,
+  recordDrawings,
   same,
   setHidden,
   unknownIds,
@@ -315,7 +322,8 @@ interface Observed {
 /** One record a step waits on after a write: the reads that must read it again, each sent at or
  *  after the write was sent (`startedAt`), and what its link draws before the write and now, held
  *  to the step's bound from the write's own answer (`confirmedAt`). `before` and `now` are null
- *  where the step asks for no drawing. */
+ *  where the step asks for no drawing. `drawn`, where given, reads the same drawing from the
+ *  page's frame history, whose own time judges the hold instead of the driver's reading. */
 interface Tracked {
   readonly name: string;
   readonly startedAt: number;
@@ -323,6 +331,7 @@ interface Tracked {
   readonly keys: readonly string[];
   readonly before: Observed | null;
   readonly now: (() => Promise<Observed>) | null;
+  readonly drawn?: (snapshot: EditorDrawing) => Observed;
 }
 
 /** What one tracked record did: how long after its write's answer it held, or null where it did
@@ -455,7 +464,8 @@ function differences(now: readonly unknown[], want: readonly unknown[]): unknown
  *  `expect.poll` that ends either way, and answers when it first held, or null. A reading counts
  *  only where it ended by the deadline: one that answers true after it is no hold, so a late true
  *  never passes. A reading that runs past the deadline by more than `POLL_SLACK_MS` fails the wait
- *  itself. */
+ *  itself. For (6)'s edits this wait only records the driver's time; `trackOne` judges the same
+ *  hold from the page's drawings, without granting any time past the edit's deadline. */
 async function heldBy(deadline: number, holds: () => Promise<boolean>): Promise<number | null> {
   const first: { at: number | null } = { at: null };
   await expect
@@ -593,25 +603,32 @@ async function documentDrawn(run: Run, page: Page): Promise<unknown[]> {
 
 /** What the link paragraph `index` of the first document draws: its drawing, and the words of the
  *  title drawn over it, null where none is. */
+function observedLink(run: Run, links: readonly DocLink[], index: number): Observed {
+  const link = links[index];
+  return { drawing: run.normalize(link), titles: [link?.title?.text ?? null] };
+}
+
 async function linkObserved(run: Run, page: Page, index: number): Promise<Observed> {
   // One instant's reading is the record here: each caller has settled the page first, or reads
   // again inside a bounded wait until what it waits for holds.
-  const links = await readDocLinks(page);
-  const link = links[index];
-  return { drawing: run.normalize(link), titles: [link?.title?.text ?? null] };
+  return observedLink(run, await readDocLinks(page), index);
 }
 
 /** What the `#id` of the ask block `block` draws wherever the document draws it - the title over
  *  the option that writes it, and the link of the card that renders that option - each one's
  *  words a title of its own. */
-async function pointerObserved(run: Run, page: Page, block: string): Promise<Observed> {
-  // One instant's reading is the record here: each caller has settled the page first, or reads
-  // again inside a bounded wait until what it waits for holds.
-  const pointers = pointersByBlock(run, await readPointers(page))[block] ?? [];
+function observedPointer(run: Run, reading: readonly Pointer[], block: string): Observed {
+  const pointers = pointersByBlock(run, reading)[block] ?? [];
   return {
     drawing: pointers.map((one) => run.normalize(one)),
     titles: pointers.map((one) => one.text),
   };
+}
+
+async function pointerObserved(run: Run, page: Page, block: string): Promise<Observed> {
+  // One instant's reading is the record here: each caller has settled the page first, or reads
+  // again inside a bounded wait until what it waits for holds.
+  return observedPointer(run, await readPointers(page), block);
 }
 
 /** Whether every title `now` draws is drawn, in other words than the same title `before` drew,
@@ -786,33 +803,101 @@ async function timed(write: () => Promise<unknown>) {
   return { confirmedAt: Date.now(), startedAt };
 }
 
+/** Reads of `key` sent since the write, no later than `at` where a page drawing is judged. */
+function readsSince(opened: Opened, record: Tracked, key: string, at = Infinity): Entry[] {
+  return opened.ledger.entries.filter(
+    (entry) =>
+      entry.sentAt >= record.startedAt &&
+      entry.sentAt <= at &&
+      entry.reads.some((one) => one.key === key)
+  );
+}
+
+/** The same title-change and base-drawing test for a live reading and a page snapshot. */
+function drawnAnew(run: Run, record: Tracked, observed: Observed | null): boolean {
+  if (record.now === null || record.before === null) return true;
+  if (observed === null || !titlesChanged(record.before, observed)) return false;
+  return run.mode === "base" || same(observed.drawing, run.expected.edited[record.name]);
+}
+
+/** Records the first hold a driver reading sees, even if late. For page-timed edits only, lets
+ *  the reading catch up after the bounded wait, no later than its deadline plus POLL_SLACK_MS.
+ *  That extra wait never decides whether the edit met its bound. */
+async function readHold(run: Run, opened: Opened, bound: number, record: Tracked) {
+  const deadline = record.confirmedAt + bound;
+  const first: { at: number | null } = { at: null };
+  const readAgain = () => record.keys.every((key) => readsSince(opened, record, key).length > 0);
+  const drawingHolds = async () => {
+    const observed = record.now === null ? null : await record.now();
+    const holds = drawnAnew(run, record, observed);
+    if (holds && first.at === null && readAgain()) first.at = Date.now();
+    return holds;
+  };
+  const heldAt = await heldBy(deadline, async () => readAgain() && (await drawingHolds()));
+  if (record.drawn !== undefined && first.at === null) {
+    const stopAt = deadline + POLL_SLACK_MS;
+    const stop = new AbortController();
+    try {
+      await Promise.race([
+        (async () => {
+          while (!stop.signal.aborted && Date.now() < stopAt) {
+            if (await drawingHolds()) return;
+            await sleep(Math.min(POLL_MS, Math.max(0, stopAt - Date.now())));
+          }
+        })(),
+        sleep(Math.max(0, stopAt - Date.now()), undefined, { signal: stop.signal }),
+      ]);
+    } finally {
+      stop.abort();
+    }
+  }
+  return { heldAt, readAt: first.at };
+}
+
 /** Waits until `record` holds - every read of it sent again since its write was sent, and each
  *  title its link draws in other words than before (`titlesChanged`), in head mode the very
  *  drawing the base recorded once it changed - by its own deadline, `bound` after its write's
- *  answer. A reading that holds only after that deadline does not count (`heldBy`). A base run
- *  then waits up to `BASE_EDIT_MS` for each title to change, fails where one never does, and
- *  records what the link draws as the edit's. Answers the record's result and failures. */
-async function trackOne(run: Run, opened: Opened, bound: number, record: Tracked) {
+ *  answer. Normally `heldBy` times the hold by the reading's answer. For (6)'s edits, their
+ *  node-side waits finish first; `timing` supplies those times and the one collected page history.
+ *  The first snapshot by the unchanged deadline counts only if the same drawing test holds and
+ *  every required read was sent between the write and that snapshot. A base run then waits up
+ *  to `BASE_EDIT_MS` for each title to change, fails where one never does, and records what the
+ *  link draws as the edit's. Answers the record's result, reading time and failures. */
+async function trackOne(
+  run: Run,
+  opened: Opened,
+  bound: number,
+  record: Tracked,
+  timing?: {
+    readonly heldAt: number | null;
+    readonly readAt: number | null;
+    readonly history: readonly EditorDrawing[];
+  }
+) {
   const failures: string[] = [];
-  const { before, now } = record;
+  const { before, drawn, now } = record;
   const want = run.mode === "head" && now !== null ? run.expected.edited[record.name] : undefined;
   if (run.mode === "head" && now !== null && want === undefined) {
     failures.push(`${record.name}: the base ledger holds no drawing of the edit`);
   }
-  const readsSince = (key: string) =>
-    opened.ledger.entries.filter(
-      (entry) => entry.sentAt >= record.startedAt && entry.reads.some((one) => one.key === key)
-    );
-  const drawnAnew = async () => {
-    if (now === null || before === null) return true;
-    const observed = await now();
-    if (!titlesChanged(before, observed)) return false;
-    return run.mode === "base" || same(observed.drawing, want);
-  };
-  const heldAt = await heldBy(
-    record.confirmedAt + bound,
-    async () => record.keys.every((key) => readsSince(key).length > 0) && (await drawnAnew())
-  );
+  const reading = timing ?? (await readHold(run, opened, bound, record));
+  let heldAt = reading.heldAt;
+  if (drawn !== undefined) {
+    if (timing === undefined) throw new Error("a page-timed edit has no drawing history");
+    // Page and process use the same host wall clock. Compare raw Date.now() values: the
+    // recorded offset range is diagnostic only, never a correction that extends the deadline.
+    heldAt =
+      timing.history.find(
+        (snapshot) =>
+          snapshot.at <= record.confirmedAt + bound &&
+          record.keys.every((key) => readsSince(opened, record, key, snapshot.at).length > 0) &&
+          drawnAnew(run, record, drawn(snapshot))
+      )?.at ?? null;
+    const last = timing.history.at(-1);
+    if (heldAt !== null && (last === undefined || !drawnAnew(run, record, drawn(last)))) {
+      failures.push(`${record.name}: drew the edit and then drew the earlier title`);
+    }
+  }
   if (run.mode === "base" && now !== null && before !== null) {
     // A base ledger whose link never drew the edit holds no drawing a head can be held to.
     const changedAt = await heldBy(record.confirmedAt + BASE_EDIT_MS, async () =>
@@ -833,12 +918,12 @@ async function trackOne(run: Run, opened: Opened, bound: number, record: Tracked
   const result: TrackedResult = {
     drawn: last?.drawing ?? null,
     held_ms: heldMs,
-    reads_since_write: record.keys.flatMap((key) => readsSince(key)).length,
+    reads_since_write: record.keys.flatMap((key) => readsSince(opened, record, key)).length,
     titles_before: before?.titles ?? null,
     titles_now: last?.titles ?? null,
     within_bound: heldMs !== null,
   };
-  return { failures, result };
+  return { failures, readAt: reading.readAt, result };
 }
 
 /** Sends `write`, and tracks `record` from that write's own answer (`trackOne`), so the time
@@ -851,7 +936,29 @@ async function afterWrite(
 ) {
   const times = await timed(write);
   const tracked = await trackOne(run, opened, TITLE_MS, { ...record, ...times });
-  return { ...tracked, name: record.name, times };
+  return {
+    ...tracked,
+    name: record.name,
+    result: {
+      ...tracked.result,
+      read_ms: tracked.readAt === null ? null : tracked.readAt - times.confirmedAt,
+      timed_by: "reading" as const,
+    },
+    times,
+  };
+}
+
+/** Sends one of (6)'s edits and finishes only its node-side wait. All three finish before the
+ *  recorder stops, then `trackOne` judges each against the same history and its own deadline. */
+async function waitAfterWrite(
+  run: Run,
+  opened: Opened,
+  write: () => Promise<unknown>,
+  record: Omit<Tracked, "confirmedAt" | "startedAt">
+) {
+  const times = await timed(write);
+  const tracked = { ...record, ...times };
+  return { ...(await readHold(run, opened, TITLE_MS, tracked)), record: tracked, times };
 }
 
 /** Why (1) leaves a single read out: the shortened id's graph read, which the check leaves out; a
@@ -1675,6 +1782,7 @@ async function failedThenShown(run: Run): Promise<void> {
 async function editedEvents(run: Run): Promise<void> {
   const { world } = run;
   const d = await open(run, "events");
+  let stopDrawings: DrawingRecorder | undefined;
   try {
     const s6Opened: string[] = [];
     await test.step("(6) the document view loads", async () => {
@@ -1684,6 +1792,10 @@ async function editedEvents(run: Run): Promise<void> {
       await settle(d, "the document view", () => readDocLinks(d.page));
       await liveFrame(d, 0, "events_start", "the live feed never started");
     });
+    // Start before any write, including one snapshot of titles already drawn at installation.
+    const drawings = await recordDrawings(d.page);
+    stopDrawings = drawings;
+    run.written.steps.s6 = { clocks: drawings.clocks };
     const comment = world.comments[1] ?? "";
     const message = world.messages[1] ?? "";
     // An ask's own citation is its address, which its question does not change, so the ask's
@@ -1700,27 +1812,61 @@ async function editedEvents(run: Run): Promise<void> {
     const commentBody = "Linked comment 2 now keeps edited words.";
     const messageBody = "Linked message 2 now keeps edited words.";
     const question = "Which way does block q2 go after its edit?";
-    const edits = await test.step("(6) a second client edits three linked records", () =>
-      Promise.all([
-        afterWrite(run, d, () => editComment(comment, { body: commentBody }, referenceAgent), {
-          before: commentBefore,
-          keys: [readKeys.comment(comment)],
-          name: "6-comment",
-          now: commentNow,
-        }),
-        afterWrite(run, d, () => editMessage(message, { body: messageBody }, referenceAgent), {
-          before: messageBefore,
-          keys: [readKeys.message(message)],
-          name: "6-message",
-          now: messageNow,
-        }),
-        afterWrite(run, d, () => editAsk(ask, { question }, { login: "bob" }), {
-          before: askBefore,
-          keys: [readKeys.ask(ask)],
-          name: "6-ask",
-          now: askNow,
-        }),
-      ]));
+    let history: EditorDrawing[] = [];
+    const waited = await test.step("(6) a second client edits three linked records", async () => {
+      try {
+        return await Promise.all([
+          waitAfterWrite(
+            run,
+            d,
+            () => editComment(comment, { body: commentBody }, referenceAgent),
+            {
+              before: commentBefore,
+              drawn: (snapshot) => observedLink(run, snapshot.links, commentIndex),
+              keys: [readKeys.comment(comment)],
+              name: "6-comment",
+              now: commentNow,
+            }
+          ),
+          waitAfterWrite(
+            run,
+            d,
+            () => editMessage(message, { body: messageBody }, referenceAgent),
+            {
+              before: messageBefore,
+              drawn: (snapshot) => observedLink(run, snapshot.links, messageIndex),
+              keys: [readKeys.message(message)],
+              name: "6-message",
+              now: messageNow,
+            }
+          ),
+          waitAfterWrite(run, d, () => editAsk(ask, { question }, { login: "bob" }), {
+            before: askBefore,
+            drawn: (snapshot) => observedPointer(run, snapshot.pointers, "q2"),
+            keys: [readKeys.ask(ask)],
+            name: "6-ask",
+            now: askNow,
+          }),
+        ]);
+      } finally {
+        history = await drawings();
+      }
+    });
+    const edits = await Promise.all(
+      waited.map(async (one) => {
+        const tracked = await trackOne(run, d, TITLE_MS, one.record, { ...one, history });
+        return {
+          ...tracked,
+          name: one.record.name,
+          result: {
+            ...tracked.result,
+            read_ms: one.readAt === null ? null : one.readAt - one.times.confirmedAt,
+            timed_by: "page" as const,
+          },
+          times: one.times,
+        };
+      })
+    );
     await shot(run, d, "edited");
 
     await test.step("(6) the Conversation's posts come on screen", async () => {
@@ -1751,11 +1897,21 @@ async function editedEvents(run: Run): Promise<void> {
     await d.ledger.finished();
     const record = (done: readonly { name: string; result: TrackedResult; times: unknown }[]) =>
       Object.fromEntries(done.map((one) => [one.name, { ...one.result, write: one.times }]));
-    run.written.steps.s6 = { edits: record(edits), posts: record(posts) };
+    run.written.steps.s6 = { clocks: drawings.clocks, edits: record(edits), posts: record(posts) };
     const writeFailures = [...edits, ...posts].flatMap((one) => one.failures);
     verdict(run, "6", [...s6Opened, ...writeFailures]);
   } finally {
-    await close(run, d);
+    try {
+      const history = await stopDrawings?.();
+      if (history !== undefined) {
+        run.written.steps.s6 = {
+          ...(run.written.steps.s6 as Record<string, unknown>),
+          drawings: run.normalize(history),
+        };
+      }
+    } finally {
+      await close(run, d);
+    }
   }
 }
 
