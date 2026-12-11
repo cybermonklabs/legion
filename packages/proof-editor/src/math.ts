@@ -30,10 +30,12 @@ declare module "mdast" {
   interface PhrasingContentMap {
     math_inline: MathLiteral;
     dispatchMathBrace: Literal & { type: "dispatchMathBrace" };
+    dispatchMathDigit: Literal & { type: "dispatchMathDigit" };
   }
   interface RootContentMap {
     math_block: MathLiteral;
     dispatchMathBrace: Literal & { type: "dispatchMathBrace" };
+    dispatchMathDigit: Literal & { type: "dispatchMathDigit" };
   }
 }
 
@@ -1341,9 +1343,10 @@ function hasTextGroupCandidate(node: MathWriteNode): boolean {
 
 /**
  * A markdown writer's `root` handler: `root`, after the tree's formula boundaries are written
- * (`writeMathBoundaries`), with an image handler that adds the alt escapes they need
- * (`escapedImageAltBraces`). A writer's options replace an extension's handler of the same type,
- * and both entry points give their writer a `root` handler (`hardBreakHandlers` in
+ * (`writeMathBoundaries`) and each digit that opens a text right after a formula is given its
+ * reference (`writeDigitsAfterFormulas`), with an image handler that adds the alt escapes the
+ * boundaries need (`escapedImageAltBraces`). A writer's options replace an extension's handler of
+ * the same type, and both entry points give their writer a `root` handler (`hardBreakHandlers` in
  * ./hard-break-before-html.ts), which therefore composes this one around its own.
  */
 export function withMathBoundaries(root: Handle): Handle {
@@ -1416,6 +1419,7 @@ export function withMathBoundaries(root: Handle): Handle {
       { peek: () => "!" }
     );
     writeMathBoundaries(node as MathWriteNode);
+    writeDigitsAfterFormulas(node as MathWriteNode);
     return root(node, parent, state, info);
   };
 }
@@ -1440,6 +1444,36 @@ function writeMathBoundaries(root: MathWriteNode): void {
     }
   }
   walk(root, false);
+}
+
+/**
+ * Writes only the serializer's mdast, never the live document. A formula's closing `$` right
+ * before an ASCII digit closes nothing (`closingDollar`), so the digit that opens a text right
+ * after a formula, beside it in one parent and so with no mark syntax between them, goes into a
+ * `dispatchMathDigit` node, which writes it as a numeric character reference, as pmdoc's writer
+ * does (escape.go's `afterFormula`). Every other digit keeps its bytes, a price's among them. Each
+ * parent's children are read once, and a parent that gives up no digit keeps its array.
+ */
+function writeDigitsAfterFormulas(node: MathWriteNode): void {
+  const children = node.children;
+  if (children === undefined) return;
+  let written: MathWriteNode[] | undefined;
+  for (const [index, child] of children.entries()) {
+    writeDigitsAfterFormulas(child);
+    const value = child.value ?? "";
+    if (
+      child.type !== "text" ||
+      children[index - 1]?.type !== "math_inline" ||
+      !/^[0-9]/.test(value)
+    ) {
+      written?.push(child);
+      continue;
+    }
+    written ??= children.slice(0, index);
+    written.push({ type: "dispatchMathDigit", value: value.charAt(0) });
+    if (value.length > 1) written.push({ type: "text", value: value.slice(1) });
+  }
+  if (written !== undefined) node.children = written;
 }
 
 class MathBoundaryScan {
@@ -1707,13 +1741,17 @@ function closingDollar(line: DollarLine, at: number): number {
 
 // The token owns its source. Markdown never interprets escapes, marks or HTML inside it. A `$`
 // opens a formula as Pandoc 3.9's tex_math_dollars reads it, as pmdoc's mathInlineParser does:
-// where the try from it fails (`closingDollar`), the `$` is text, and a later `$` may open.
+// where the try from it fails (`closingDollar`), the `$` is text, and a later `$` may open. A `$`
+// right after the closing dollar of a formula opens as any other does: `$x$$y$` is the formulas
+// `x` and `y`.
 const inline: Tokenizer = function (effects, ok, nok) {
   // A `$` written as a backslash escape is text, as one written as a character reference is, and
   // keeps no following `$` from opening a formula, as Pandoc reads it: `a\$$y$` is the text `a$`
-  // and the formula `y`. Only a `$` written bare keeps it from opening.
+  // and the formula `y`. A formula's closing dollar, which that formula took, keeps none from
+  // opening either. Only a text `$` written bare keeps it from opening.
   const last = this.events[this.events.length - 1];
-  if (this.previous === 36 && !(last?.[0] === "exit" && last[1].type === "characterEscape"))
+  const exited = last?.[0] === "exit" ? last[1].type : undefined;
+  if (this.previous === 36 && exited !== "characterEscape" && exited !== "dispatchMathInline")
     return nok;
   const context = this;
   const from = context.now().offset;
@@ -1848,6 +1886,11 @@ export function remarkMath(this: Processor, { enabled = true } = {}): Transforme
   data.toMarkdownExtensions.push({
     handlers: {
       dispatchMathBrace: Object.assign(() => "\\}", { peek: () => "\\" }),
+      // The digit right after a formula (`writeDigitsAfterFormulas`), as pmdoc's numericEntity
+      // writes it.
+      dispatchMathDigit: Object.assign((node: Literal) => `&#${node.value.charCodeAt(0)};`, {
+        peek: () => "&",
+      }),
       math_inline: (node, _parent, state) => {
         // The canonical source reads back as itself; the live editor keeps the source as typed.
         const cell = state.stack.includes("tableCell");

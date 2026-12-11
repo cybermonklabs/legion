@@ -7822,6 +7822,22 @@
         "\\verb|\\text{a|"
       ],
       "written": "Before $\\verb|\\text{a|$ [link](u\\}) after.\n"
+    },
+    {
+      "markdown": "$x$$y$\n",
+      "formulas": [
+        "x",
+        "y"
+      ],
+      "written": "$x$$y$\n"
+    },
+    {
+      "markdown": "a $x$$y$ b\n",
+      "formulas": [
+        "x",
+        "y"
+      ],
+      "written": "a $x$$y$ b\n"
     }
   ]
 }

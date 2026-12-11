@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
-import { documentFromJSON } from "../src/document-json";
+import { type DocumentJSON, documentFromJSON } from "../src/document-json";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
 import { canonicalInlineSource, inlineFormulaMarkdown, readsBackAsItself } from "../src/math";
 import { serverBlockSchema } from "./block-schema-fixture";
@@ -497,6 +497,70 @@ test("a text's line ending before raw HTML keeps the formula boundary on its lin
     expect(withoutIds(current.toJSON())).toEqual(
       withoutIds(documentFromJSON(engine.schema, paragraph("\\text {a", "x ")).toJSON())
     );
+  }
+});
+
+// The browser's twin of Go's TestMathDigitRightAfterAFormulaIsWrittenAsAReference: a formula's
+// closing `$` before a digit closes nothing, so the creating engine writes the digit that opens a
+// text right after a formula, with no mark syntax between, as the reference Go writes. It reads
+// that writing, Go's bytes, back as the same tree, and a second save writes the same bytes. A digit
+// that a mark's syntax, a space or a text dollar keeps apart from a formula is written as it is,
+// and so is a price in the base grammar.
+test("a digit right after a formula is written as Go's reference and reads back", async () => {
+  const creating = await creatingEngine();
+  const base = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  const strong = [{ type: "strong", attrs: { marker: "*" } }];
+  const formula = (marks?: DocumentJSON["marks"]): DocumentJSON => ({
+    type: "math_inline",
+    marks,
+    content: [{ type: "text", text: "x" }],
+  });
+  const text = (value: string, marks?: DocumentJSON["marks"]): DocumentJSON => ({
+    type: "text",
+    text: value,
+    marks,
+  });
+  const paragraph = (...content: DocumentJSON[]): DocumentJSON => ({
+    type: "doc",
+    content: [{ type: "paragraph", content }],
+  });
+  const rows: [string, HeadlessProofEditor, DocumentJSON, string][] = [
+    ["a digit right after a formula", creating, paragraph(formula(), text("1 b")), "$x$&#49; b\n"],
+    [
+      "a digit right after a formula in the same mark",
+      creating,
+      paragraph(formula(strong), text("1", strong)),
+      "**$x$&#49;**\n",
+    ],
+    [
+      "a digit after a mark that opens after a formula",
+      creating,
+      paragraph(formula(), text("1", strong)),
+      "$x$**1**\n",
+    ],
+    [
+      "a digit after a space after a formula",
+      creating,
+      paragraph(formula(), text(" 1 b")),
+      "$x$ 1 b\n",
+    ],
+    ["a digit after a text dollar", creating, paragraph(text("a $1 b")), "a \\$1 b\n"],
+    [
+      "a price in the base grammar",
+      base,
+      paragraph(text("It costs $110 a month and $20 more.")),
+      "It costs $110 a month and $20 more.\n",
+    ],
+  ];
+  for (const [name, engine, json, written] of rows) {
+    const tree = withoutIds(documentFromJSON(engine.schema, json).toJSON());
+    let current = documentFromJSON(engine.schema, json);
+    for (const save of [1, 2]) {
+      const actual = engine.serializeMarkdown(current);
+      expect([name, save, actual]).toEqual([name, save, written]);
+      current = engine.parseMarkdown(actual);
+      expect([name, save, withoutIds(current.toJSON())]).toEqual([name, save, tree]);
+    }
   }
 });
 

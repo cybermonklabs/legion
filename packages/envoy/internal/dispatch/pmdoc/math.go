@@ -288,8 +288,9 @@ func (mathInlineParser) Trigger() []byte { return []byte{'$'} }
 // Parse reads the formula a `$` opens as Pandoc 3.9's tex_math_dollars does (mathInlineWith).
 // Where the try from the `$` fails (closingDollar), the `$` is text and the line reads on after
 // it, where a later `$` may open: `$a $b$` is the text `$a ` and the formula `b`, `$x$5 y$` the
-// text `$x` and the formula `5 y`, and `$\text{if $x>0$}$` one formula. No formula crosses a line
-// ending, a CR among them, as the browser's reader reads one.
+// text `$x` and the formula `5 y`, and `$\text{if $x>0$}$` one formula. A `$` right after the
+// closing dollar of a formula opens as any other does: `$x$$y$` is the formulas `x` and `y`. No
+// formula crosses a line ending, a CR among them, as the browser's reader reads one.
 func (mathInlineParser) Parse(parent ast.Node, reader gmtext.Reader, pc parser.Context) ast.Node {
 	if !readsMath(pc) {
 		return nil
@@ -302,8 +303,11 @@ func (mathInlineParser) Parse(parent ast.Node, reader gmtext.Reader, pc parser.C
 	line = line[:len(line)-(segment.Stop-tries.to)]
 	// A `$` written as a backslash escape is text, as one written as a character reference is,
 	// and keeps no following `$` from opening a formula, as Pandoc reads it: `a\$$y$` is the text
-	// `a$` and the formula `y`. Only a `$` written bare keeps it from opening.
-	if len(line) < 3 || line[1] == '$' || reader.PrecendingCharacter() == '$' && !oddBackslashesBefore(reader.Source(), segment.Start-1) {
+	// `a$` and the formula `y`. A formula's closing dollar, which that formula took, keeps none
+	// from opening either (followsFormula). Only a text `$` written bare keeps it from opening.
+	if len(line) < 3 || line[1] == '$' || reader.PrecendingCharacter() == '$' &&
+		!followsFormula(parent) &&
+		!oddBackslashesBefore(reader.Source(), segment.Start-1) {
 		return nil
 	}
 	next, _ := utf8.DecodeRune(line[1:])
@@ -320,6 +324,15 @@ func (mathInlineParser) Parse(parent ast.Node, reader gmtext.Reader, pc parser.C
 	settleCut(pc, parent)
 	reader.Advance(end + 1)
 	return &mathInline{value: string(line[1:end])}
+}
+
+// followsFormula reports whether the last node goldmark's inline loop gave parent is a formula, so
+// that the `$` right before the character the loop offers next is that formula's closing dollar:
+// the loop appends the text it read since its last inline node as parent's last child before it
+// offers a parser the next character (escapedTilde).
+func followsFormula(parent ast.Node) bool {
+	_, formula := parent.LastChild().(*mathInline)
+	return formula
 }
 
 // dollarLineOf is the piece of the physical line that holds this opener: an earlier try's, or one

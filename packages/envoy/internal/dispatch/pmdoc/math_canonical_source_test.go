@@ -1407,13 +1407,25 @@ type mathKeptFormulaText struct {
 // An isolated source cannot show such a pass. In the first, the formula's `\text{` stands in a verb,
 // whose content KaTeX draws as written, and the link destination's `\}` closes no group of the
 // dollar scan, though the destination reads as `u}`: a space written into that `\text{` would
-// change both the formula's bytes and its drawing.
+// change both the formula's bytes and its drawing. In the next two, a formula opens right after
+// the closing dollar of the formula before it, alone and between words: both readers read the two
+// formulas there, as Pandoc does, and both writers write them with nothing between.
 func mathKeptFormulaTexts() []mathKeptFormulaText {
 	return []mathKeptFormulaText{
 		{
 			Markdown: "Before $\\verb|\\text{a|$ [link](u\\}) after.\n",
 			Formulas: []string{"\\verb|\\text{a|"},
 			Written:  "Before $\\verb|\\text{a|$ [link](u\\}) after.\n",
+		},
+		{
+			Markdown: "$x$$y$\n",
+			Formulas: []string{"x", "y"},
+			Written:  "$x$$y$\n",
+		},
+		{
+			Markdown: "a $x$$y$ b\n",
+			Formulas: []string{"x", "y"},
+			Written:  "a $x$$y$ b\n",
 		},
 	}
 }

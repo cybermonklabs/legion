@@ -42,6 +42,8 @@ body: |-
   Both writers protect formula boundaries from later braces while preserving live typed source and following comment positions.
   Paragraph hard breaks before inline HTML end the formula's written line in both writers.
   HTML on the next line leaves the earlier formula's source unchanged.
+  Both readers read a formula that opens right after another formula's closing dollar, as Pandoc does, so `$x$$y$` is the formulas `x` and `y` and both writers keep two adjacent formulas with nothing between them.
+  The browser's writer, as Go's does, writes a digit that opens a text right after a formula, with no mark syntax between, as a numeric character reference (`$x$&#49;`), since a formula's closing dollar before a digit closes nothing.
   The structural exchange (`dispatch-exchange-v1`) carries both math nodes: a display formula's source is its envelope's body byte for byte, and a header `math` key, written only where the document holds a formula, has every inline body written and read with math, so a formula reads back as one and a text dollar as text; a document holding no formula is exchanged in the same bytes, with no `math` key.
   An exchange with no `math` key reads its inline dollars as text on every build, including a build that creates math.
   The pre-mortem conversion cuts a document's newest version in the grammar of its renderer stamp and writes each cut in the converting build's input grammar, so a base-stamped `$x$` stays text on a build that creates math.
