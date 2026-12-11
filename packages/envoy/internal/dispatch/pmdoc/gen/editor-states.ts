@@ -408,6 +408,7 @@ for (const [name, seed, mark] of [
   ["a bold space before italic More", "X*More*\n", "strong"],
   ["a bold space between italic words", "*Zed*X*More*\n", "strong"],
   ["an italic space before bold More", "X**More**\n", "emphasis"],
+  ["an italic space before bold x", "X**x**\n", "emphasis"],
   ["an italic space after bold Zed", "**Zed**X\n", "emphasis"],
 ] as const)
   add(name, seed, { kind: "replace", word: "X", text: " ", mark });
