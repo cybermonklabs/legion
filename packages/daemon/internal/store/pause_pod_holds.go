@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -459,40 +460,40 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 				(r.first_turn_at is null and r.closed_at is null and r.pod_ready_at is null))
 	) `
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		// The parenthesized part, from `and owed.claim` to `where h.project = $1`, is one constant
-		// that holds the decline's join and its confirmation's (declineConfirmation), so the text is
-		// a chain of no more parts than the claims walk reads (internal/textcheck/claimwalk's
-		// maxDepth).
-		rows, err := tx.Query(ctx, candidates+`select `+pausePodHoldColumns+`,
+		// The claims inventory reads the whole query; Join avoids a left-deep expression.
+		query := strings.Join([]string{
+			candidates, `select `, pausePodHoldColumns, `,
 				o.owed_roles, l.let_out,
-				`+string(holdUnusedSince)+`,
-				`+string(holdRolesOnlySince)+`, ro.roles_only,
+				`, string(holdUnusedSince), `,
+				`, string(holdRolesOnlySince), `, ro.roles_only,
 				case when h.ended_at is null and p.ended_at is not null and k.kept is not null
-					and `+pausePodNeededOnlyByClaims("lower(h.project)", "h.issue", "h.issue = any($4::text[])")+`
-					then `+holdEnded+` end,
+					and `, pausePodNeededOnlyByClaims("lower(h.project)", "h.issue", "h.issue = any($4::text[])"), `
+					then `, holdEnded, ` end,
 				k.kept,
 				d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed,
-				d.role = '`+string(claim.RoleController)+`' and d.told_pod is not null
+				d.role = '`, string(claim.RoleController), `' and d.told_pod is not null
 					and (d.told_pod = '' or d.pod_uid = '' or d.told_pod = d.pod_uid),
 				dc.id, dc.started_row, dc.turn_start
 			from candidate_holds candidate
 			cross join lateral (select * from project_pause_pod_holds h where h.id = candidate.id offset 0) h
 			cross join lateral (select * from project_pauses p where p.id = h.pause_id offset 0) p
-			cross join lateral (select `+owedRolesOfHold+` as owed_roles) o
-			cross join lateral (select `+pausePodRolesNeeded("lower(h.project)", "h.issue")+` as roles_only) ro
+			cross join lateral (select `, owedRolesOfHold, ` as owed_roles) o
+			cross join lateral (select `, pausePodRolesNeeded("lower(h.project)", "h.issue"), ` as roles_only) ro
 			left join lateral (select max(case when r.queued and r.first_turn_at is null and r.closed_at is null
 						then $3::timestamptz else r.clock_at end) as let_out
 				from pod_resumes r
-				where r.project = lower(h.project) and r.issue = h.issue and `+holdsPauses+`) l on true
+				where r.project = lower(h.project) and r.issue = h.issue and `, holdsPauses, `) l on true
 			left join lateral (select array_agg(c.token order by c.token) as kept
 				from claims c
 				where c.project = lower(h.project) and c.issue = h.issue
-					and (`+claimMayRun+` or exists (`+pauseOwesLaunch("lower(h.project)", "h.issue")+(` and owed.claim = c.token))) k on true
+					and (`, claimMayRun, ` or exists (`, pauseOwesLaunch("lower(h.project)", "h.issue"), ` and owed.claim = c.token))) k on true
 			left join idle_release_declines d on d.project = lower(h.project) and d.issue = h.issue
 				and h.ended_at is null and k.kept is not null
-			`+declineConfirmation+`
-			where h.project = $1`)+ofIssues+` and (h.ended_at is null or h.ended_at > $2 or l.let_out > $2 or cardinality(o.owed_roles) > 0)
-			order by h.issue, h.held_at`, args...)
+			`, declineConfirmation, `
+			where h.project = $1`, ofIssues, ` and (h.ended_at is null or h.ended_at > $2 or l.let_out > $2 or cardinality(o.owed_roles) > 0)
+			order by h.issue, h.held_at`,
+		}, "")
+		rows, err := tx.Query(ctx, query, args...)
 		if err != nil {
 			return err
 		}
