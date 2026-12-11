@@ -68,6 +68,20 @@ step_test(
         "//scripts:pi-plugin-prepack.sh",
         "//scripts:third-party-notices.ts",
         "//skills:tree",
+        "//tools:go.mod",
+        "//tools:go.sum",
+        # tools/moves/cmd and tools/moves/internal, which the go-source stage copies for
+        # legion-carry, by the context_files of each package the .dockerignore keeps: not
+        # internal/testrepo or internal/splittest, the test-only packages it drops.
+        "//tools/moves/cmd/legion-carry:context_files",
+        "//tools/moves/internal/carry:context_files",
+        "//tools/moves/internal/check:context_files",
+        "//tools/moves/internal/gitx:context_files",
+        "//tools/moves/internal/manifest:context_files",
+        "//tools/moves/internal/refuse:context_files",
+        "//tools/moves/internal/transform:context_files",
+        "//tools/moves/internal/tsbridge:context_files",
+        "//tools/moves/internal/vcs:context_files",
     ],
     tags = [
         "no-sandbox",
@@ -253,6 +267,7 @@ filegroup(
         "//packages/daemon/internal/credential:all_files",
         "//packages/daemon/internal/daemon:all_files",
         "//packages/daemon/internal/dispatch:all_files",
+        "//packages/daemon/internal/dispatch/dispatchtest:all_files",
         "//packages/daemon/internal/envlisting:all_files",
         "//packages/daemon/internal/execfile:all_files",
         "//packages/daemon/internal/experiment:all_files",
@@ -269,6 +284,7 @@ filegroup(
         "//packages/daemon/internal/intake:all_files",
         "//packages/daemon/internal/issuelock:all_files",
         "//packages/daemon/internal/launcher:all_files",
+        "//packages/daemon/internal/launcher/reviewclonereplay:all_files",
         "//packages/daemon/internal/leakguard:all_files",
         "//packages/daemon/internal/leakguard/leakguardtest:all_files",
         "//packages/daemon/internal/lookpath:all_files",
@@ -336,6 +352,7 @@ filegroup(
         "//packages/daemon/internal/testpg/testdb:all_files",
         "//packages/daemon/internal/testport:all_files",
         "//packages/daemon/internal/testrank:all_files",
+        "//packages/daemon/internal/testrollback:all_files",
         "//packages/daemon/internal/testtmp:all_files",
         "//packages/daemon/internal/testtypes:all_files",
         "//packages/daemon/internal/testwait:all_files",
@@ -384,6 +401,7 @@ filegroup(
         "//packages/daemon/internal/credential:context_files",
         "//packages/daemon/internal/daemon:context_files",
         "//packages/daemon/internal/dispatch:context_files",
+        "//packages/daemon/internal/dispatch/dispatchtest:context_files",
         "//packages/daemon/internal/envlisting:context_files",
         "//packages/daemon/internal/execfile:context_files",
         "//packages/daemon/internal/experiment:context_files",
@@ -400,6 +418,7 @@ filegroup(
         "//packages/daemon/internal/intake:context_files",
         "//packages/daemon/internal/issuelock:context_files",
         "//packages/daemon/internal/launcher:context_files",
+        "//packages/daemon/internal/launcher/reviewclonereplay:context_files",
         "//packages/daemon/internal/leakguard:context_files",
         "//packages/daemon/internal/leakguard/leakguardtest:context_files",
         "//packages/daemon/internal/lookpath:context_files",
@@ -467,6 +486,7 @@ filegroup(
         "//packages/daemon/internal/testpg/testdb:context_files",
         "//packages/daemon/internal/testport:context_files",
         "//packages/daemon/internal/testrank:context_files",
+        "//packages/daemon/internal/testrollback:context_files",
         "//packages/daemon/internal/testtmp:context_files",
         "//packages/daemon/internal/testtypes:context_files",
         "//packages/daemon/internal/testwait:context_files",
@@ -511,15 +531,16 @@ exports_files(
 )
 
 # The daemon's legion, which .github/scripts/check-private-names-port.test.sh,
-# //.github/ci/jobs:lint_release_paths_steps, and the tests of internal/runtime/sandbox,
-# internal/runtime/tmux and internal/stream build with the host go (bazel/go:srcs.bzl): none of
-# them runs a binary Bazel built, so their runs compile none of it.
+# //.github/ci/jobs:lint_release_paths_steps, and the tests of internal/leakguard,
+# internal/runtime/sandbox, internal/runtime/tmux and internal/stream build with the host go
+# (bazel/go:srcs.bzl): none of them runs a binary Bazel built, so their runs compile none of it.
 # keep
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/daemon/internal/leakguard:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/runtime/tmux:__pkg__",
         "//packages/daemon/internal/stream:__pkg__",
