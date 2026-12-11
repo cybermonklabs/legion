@@ -278,6 +278,28 @@ If the answer is still malformed, or no read gives the item text, the pair stays
 It stays at its rank with grade 0 in all scores and can be retried in a later run.
 The run counts and names unjudged pairs under the same rules as refused pairs.
 
+## Candidate result hooks
+
+Python callers of `quality_run.run_set` can pass the keyword-only `result_hook=quality_rerank.measurement_hook(candidate)`.
+The default is `None`; the command-line actions do not select or call a candidate.
+The runner calls a hook only for a successful, nonempty full-search response, before removing result text.
+Keyword-only responses, empty results and failed attempts never call the hook.
+
+The adapter calls `candidate(query, project, documents)`, with the search text and explicit project filter (`None` when absent) as ephemeral inputs.
+Each document contains exactly `position`, `kind`, `owner_key`, `owner_title`, `document_name` and `snippet`.
+Positions start at zero.
+Issue-owned hits use `owner.key` and `owner.title`; an issue document uses `artifact.name`, and a standalone document uses `owner.name`.
+Absent issue fields are empty strings, with no legacy issue-title fallback or extra reads.
+The candidate receives no result IDs, raw response object, caller context or judge context.
+
+The candidate returns a list of positions; omitted hits follow in their original order.
+An empty list, malformed container, duplicate, out-of-bounds position, boolean or other noninteger keeps the whole original order.
+A callback timeout, `OSError` or HTTP transport error also keeps the whole original order without recording the exception body.
+The runner maps positions back to the original hits, preserves identity, owner, score and block ID, then saves each hit through its existing text-free result serializer.
+The saved-run shape is unchanged, and query text, project call inputs and candidate payloads are not saved.
+This adapter includes no provider client or timeout enforcement and records no candidate timing, cost or failure receipt.
+Saved request times still describe the search request, not the candidate call; they are not complete candidate measurement evidence.
+
 ## Candidates for part (c)
 
 `quality_candidates.py` reads people's command bar searches from `GET /api/v2/search-records`, requesting each UTC day as one 24-hour window.

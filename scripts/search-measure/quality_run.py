@@ -227,7 +227,7 @@ class _SearchDispatch(ReadOnlyDispatch):
         super().__init__(base=base, token=token, user_agent=SEARCH_USER_AGENT)
         self.opener = urllib.request.build_opener(NoRedirect())
 
-    def search(self, parameters):
+    def search(self, parameters, *, result_hook=None):
         path = "/api/v1/search/results?" + urllib.parse.urlencode(parameters)
         request = urllib.request.Request(self.base + path, method="GET", headers={
             "Authorization": "Bearer " + self.token, "User-Agent": self.user_agent,
@@ -250,10 +250,13 @@ class _SearchDispatch(ReadOnlyDispatch):
         if status == 200 and not isinstance(body, dict):
             raise RunRefused("search answered 200 without an object")
         body = body or {}
+        results = body.get("results") or []
+        if status == 200 and result_hook is not None and not parameters.get("keywords_only") and results:
+            results = result_hook(parameters["q"], parameters.get("project"), results)
         return started, {
             "at": at, "status": status, "took_ms": body.get("took_ms"), "wall_ms": wall_ms,
             "degraded": body.get("degraded"), "error": error_name,
-        }, [_result(row, rank) for rank, row in enumerate(body.get("results") or [], 1)]
+        }, [_result(row, rank) for rank, row in enumerate(results, 1)]
 
 
 def _result(row, rank):
@@ -303,7 +306,7 @@ def _check_output(path):
 
 
 def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, commit=None, settings=None,
-            limit=50, retry_wait_s=10.0, *, half="all", set_issue=REFERENCE_SET_ISSUE):
+            limit=50, retry_wait_s=10.0, *, half="all", set_issue=REFERENCE_SET_ISSUE, result_hook=None):
     if mode not in MODES:
         raise RunRefused(f"mode: expected one of {', '.join(MODES)}")
     if not all(math.isfinite(wait) and wait >= 0 for wait in (pace_s, retry_wait_s)):
@@ -346,7 +349,7 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
             if remaining > 0:
                 time.sleep(remaining)
             try:
-                last_start, request, results = dispatch.search(parameters)
+                last_start, request, results = dispatch.search(parameters, result_hook=result_hook)
             except RunRefused as error:
                 raise RunRefused(f"query {qid}: {error}") from None
             last_end = last_start + request["wall_ms"] / 1000
