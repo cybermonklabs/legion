@@ -330,7 +330,7 @@ module plan_form {
   pure def waitCycleWith(p: Plan, holds: Set[(int, int, int)]): bool = blockedEvents(p, holds, noWaitContext) != Set()
   pure def waitCycle(p: Plan): bool = waitCycleWith(p, Set())
 
-  // The text of a run (workflow.qnt, `v40`): `approved` states dispatch://INFRA-3570/spec at version 44, retaining
+  // The text of a run (workflow.qnt, `v40`): `approved` states dispatch://INFRA-3570/spec at version 47, retaining
   // every rule of workflow.qnt's RULES and the refusals below; `v37` states version 37, which only the tests of findings 1
   // to 7 run (workflow_test.qnt; README.md, "Findings").
   pure def isV40(text: str): bool = text == "approved"
