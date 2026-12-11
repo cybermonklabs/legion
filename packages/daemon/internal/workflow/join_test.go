@@ -680,3 +680,52 @@ func TestAJoinKeepsOnlyTheCurrentHeadTestersExplicitReturnTarget(t *testing.T) {
 		}
 	}
 }
+
+// The child's completion must start the merger with the same joined evidence
+// that an immediate transition supplies, in either stored join order.
+func TestProbeAHeldFinalJoinKeepsBothReports(t *testing.T) {
+	t.Parallel()
+	for _, reviewerFirst := range []bool{false, true} {
+		order := "tester-first"
+		if reviewerFirst {
+			order = "reviewer-first"
+		}
+		for _, child := range []bool{false, true} {
+			name := order + "/unheld"
+			if child {
+				name = order + "/held"
+			}
+			t.Run(name, func(t *testing.T) {
+				pool, engine, root := joinRootInOrder(t, reviewerFirst)
+				if _, err := pool.Exec(t.Context(), `delete from plan_steps where issue = $1 and position = 5`, root.Key); err != nil {
+					t.Fatal(err)
+				}
+				if child {
+					stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+				}
+				implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
+				testerReports(t, pool, engine, root.Key, "pass", headOne, "test-1", 0)
+				reviewerDecides(t, pool, engine, "approved", headOne, "read the head")
+				if child {
+					if got := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(got) {
+						t.Fatalf("after the final join: phase %s, hold %+v; want held for child", got.Phase, got.Hold)
+					}
+					childLeavesDone(t, pool, engine)
+				}
+				starts := startsIn(t, pool, root.Key, claim.RoleMerger, phase.Merging)
+				if len(starts) != 1 {
+					t.Fatalf("merger starts = %d, want one", len(starts))
+				}
+				for _, want := range []string{
+					"Handoff: test version 1",
+					testerVerdictLabel + ": pass.",
+					reviewerVerdictLabel + ": approved at head " + headOne + ".",
+				} {
+					if !strings.Contains(starts[0].Task, want) {
+						t.Errorf("merger after %s lacks joined evidence %q; task: %s", name, want, starts[0].Task)
+					}
+				}
+			})
+		}
+	}
+}
