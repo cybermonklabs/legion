@@ -957,7 +957,7 @@ func (s *Service) reconcileAskBlocks(
 				continue
 			}
 			var opening openedFollow
-			ask, opening, err = createAskBlock(ctx, tx, artifactID, owner, block, blockActor)
+			ask, opening, err = createAskBlock(ctx, tx, artifactID, owner, block, blockActor, s.chosenBlockAskID(ctx, artifactID, block.id))
 			if err != nil {
 				return settlementReconciliation{}, err
 			}
@@ -1556,7 +1556,9 @@ func recordAskBlock(ctx context.Context, tx pgx.Tx, artifactID string, ask model
 // graph_edges' old arm dates the row (graphstore.AskFacts), by the database's clock, never a
 // host's. The ask.opened that records this ask is appended with the settlement's other events,
 // after this, so the ask's node and the author's node are made at the sentinel and learn it then
-// (causedByEvent).
+// (causedByEvent). id is the ask's id where its caller chose one - a fixture import's, which
+// gives the copy the id its map allocated (WithBlockAskIDs, ImportFixture) - and "" for one minted
+// here, as every other ask block's is.
 func createAskBlock(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -1564,6 +1566,7 @@ func createAskBlock(
 	owner artifactOwner,
 	block askBlock,
 	author model.Actor,
+	id string,
 ) (model.Ask, openedFollow, error) {
 	options, err := json.Marshal(block.options)
 	if err != nil {
@@ -1577,14 +1580,17 @@ func createAskBlock(
 	if owner.IssueKey == nil {
 		ownerArtifactID = new(artifactID)
 	}
-	var ask model.Ask
-	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&ask.ID); err != nil {
-		return model.Ask{}, openedFollow{}, fmt.Errorf("mint ask block id: %w", err)
+	ask := model.Ask{ID: id}
+	if ask.ID == "" {
+		if err := tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&ask.ID); err != nil {
+			return model.Ask{}, openedFollow{}, fmt.Errorf("mint ask block id: %w", err)
+		}
 	}
 	if ask.CreatedAt, err = transactionNow(ctx, tx); err != nil {
 		return model.Ask{}, openedFollow{}, err
 	}
-	id, createdAt := ask.ID, ask.CreatedAt
+	id = ask.ID
+	createdAt := ask.CreatedAt
 	project, parties := owner.Project, []string(nil)
 	if project == "" {
 		if project, parties, err = graphstore.ScopeOf(ctx, tx, owner.IssueKey, &artifactID); err != nil {

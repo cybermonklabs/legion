@@ -499,7 +499,14 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	if err := refuseCICheckText(introduced); err != nil {
 		return err
 	}
-	if err := refuseBlockPointers(ctx, op.tx, artifactID, tree.Node(), weighedFrom, offsets); err != nil {
+	// A fixture import's one write of a document's text, once its source's digest was verified,
+	// keeps a pointer whose target no document holds rather than refuse it, and lists it
+	// (importedText); every other write is held to the pointers' rule.
+	if imported := s.importedTextOf(ctx); imported != nil {
+		if err := imported.notePointers(ctx, op.tx, artifactID, tree.Node(), offsets); err != nil {
+			return err
+		}
+	} else if err := refuseBlockPointers(ctx, op.tx, artifactID, tree.Node(), weighedFrom, offsets); err != nil {
 		return err
 	}
 	if err := refuseCICheckBlocks(ctx, op.tx, artifactID, introduced); err != nil {
@@ -852,11 +859,26 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if err != nil {
 		return "", err
 	}
+	// A fixture import's text takes on its ask blocks the state settlement would write for the
+	// asks the import stored before it (importedText.settle), so settlement finds nothing to
+	// repair; every other seed is the parse as it stands.
+	imported := s.importedTextOf(ctx)
+	if imported != nil {
+		if seeded, err = imported.settle(seeded); err != nil {
+			return "", err
+		}
+	}
 	// A new document holds no pointer, no check block and no reading before this write, so every
 	// one it seeds is checked: a pointer's target, a check's recorded result and the answer of the
 	// ask a reading stands in, which the database holds. The check blocks are found again for the
-	// recorded result, which a create pays once.
-	if err := refuseBlockPointers(ctx, tx, artifactID, seeded.tree, nil, seeded.offsets); err != nil {
+	// recorded result, which a create pays once. A fixture import's verified text keeps, and lists,
+	// a pointer whose target no document holds (importedText.notePointers) and is held to the
+	// other two.
+	if imported != nil {
+		if err := imported.notePointers(ctx, tx, artifactID, seeded.tree, seeded.offsets); err != nil {
+			return "", err
+		}
+	} else if err := refuseBlockPointers(ctx, tx, artifactID, seeded.tree, nil, seeded.offsets); err != nil {
 		return "", err
 	}
 	if err := refuseCICheckBlocks(ctx, tx, artifactID, introducedCIChecks(seeded.tree, nil)); err != nil {
@@ -1014,6 +1036,11 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 				}
 			}
 			roomRead = current
+		}
+		// A fixture import's text takes on its ask blocks the state settlement would write for
+		// the asks the import stored before it, as its seed does (importedText.settled).
+		if imported := s.importedTextOf(ctx); imported != nil && imported.settled != nil {
+			imported.settled(target)
 		}
 		var offsets []pmdoc.BlockOffset
 		var layout *pmdoc.Layout

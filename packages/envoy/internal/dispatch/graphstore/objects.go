@@ -148,6 +148,22 @@ func StatementTime(ctx context.Context, q store.Queryer, kind, id string) (time.
 	return at.UTC(), nil
 }
 
+// OrdersAt reports whether at can date a create's statements about the node kind/id as
+// StatementTime's time would: strictly after every statement the store holds about the node, so a
+// read as of a time still reads them in the order the store appends them. A node the store holds
+// no statement about orders any time. It is for the one writer that dates a create with a time it
+// was given rather than the clock's - a test fixture's import of the creation time its source
+// recorded (docs' creationTime) - which reads it under the same lock StatementTime is read under.
+func OrdersAt(ctx context.Context, q store.Queryer, kind, id string, at time.Time) (bool, error) {
+	var orders bool
+	if err := q.QueryRow(ctx, `
+		select coalesce($3::timestamptz > max(at), true) from graph_tuples where from_kind = $1 and from_id = $2
+	`, kind, id, at).Scan(&orders); err != nil {
+		return false, fmt.Errorf("read whether a write of %s/%s can be dated %s: %w", kind, id, at.UTC().Format(time.RFC3339Nano), err)
+	}
+	return orders, nil
+}
+
 // PartiesValue is the value the `parties` attribute of a node between parties carries: its parties
 // sorted, each once, and joined by one space, which is what graph_nodes.parties is split back from.
 // It is the one place the parties are joined, so it refuses a party that is empty or holds white

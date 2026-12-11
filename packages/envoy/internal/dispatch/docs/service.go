@@ -2654,11 +2654,13 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 }
 
 // referenceSource names the reference source whose mention edges an event introduces: the
-// document for its version event, an ask for its opened or edited event. Other events (answers,
-// resolutions, block repairs) change no text and stamp nothing.
+// document for its version event, and for its creation event, which a fixture import appends
+// through the settlement's event writer as an upload's route appends it (ImportFixture), an ask
+// for its opened or edited event. Other events (answers, resolutions, block repairs) change no
+// text and stamp nothing.
 func referenceSource(event model.Event, artifactID string) (string, string, bool) {
 	switch event.Type {
-	case "artifact.version":
+	case "artifact.version", "artifact.created":
 		return "artifact", artifactID, true
 	case "ask.opened":
 		if opened, ok := event.Payload.(model.AskEventPayload); ok {

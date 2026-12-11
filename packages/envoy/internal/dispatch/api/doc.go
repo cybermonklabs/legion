@@ -355,6 +355,25 @@
 // POST /api/v1/artifacts/_test/quiesce closes all live document rooms and waits for their active
 // settlements. A 200 response means each called process that still holds its lock has quiesced.
 //
+// POST /api/v1/artifacts/_test/import copies one artifact of another Dispatch into this database.
+//
+// The body names its owner (issue or project), the artifact as its source recorded it, every
+// version the copy needs, the complete source-to-copy map of the comments, asks and messages its
+// selected texts cite, and the ask each ask block of the latest selected text has. The copy keeps
+// the artifact's id, slug, name, kind, creator and creation time, and every version's number,
+// authors, name, summary, type, size, file hash and creation time.
+//
+// A selected body is checked against its fixed digest before anything parses it, and a selected
+// Markdown text is derived on the server from that source and the map, keeping its length. An
+// unselected version keeps NULL Markdown and bytes, so its reads refuse it as absent. Answered and
+// resolved asks are stored before the text, and the request settles the document with the open
+// asks' chosen ids.
+//
+// It returns 201 with the receipt: allocated, created and allocated-not-created ids, the opened
+// block asks, the references and pointers left as the source wrote them, and each version's source
+// and stored digests. It returns 404 TEST_HOOKS_OFF where the document service carries no test
+// hooks, and 400 ARTIFACT_INPUT for a request whose content it refuses.
+//
 // GET /api/v1/artifacts/_test/rooms reads the current process.
 //
 // It returns {"rooms": [artifact id, ...]} for the rooms this process holds.

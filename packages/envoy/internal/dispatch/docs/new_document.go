@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -66,6 +67,11 @@ type NewArtifact struct {
 	Kind      string
 	Role      *string
 	CreatedBy model.Actor
+	// ID and CreatedAt are empty for every write but a fixture import's (ImportFixture), which
+	// gives the copy the identity and the creation time its source recorded: an empty ID is
+	// minted and a zero CreatedAt is read off the database's clock (QueueNewArtifact).
+	ID        string
+	CreatedAt time.Time
 }
 
 // LockProjectArtifacts serialises the creation of one project's own documents (not its issues')
@@ -97,7 +103,9 @@ func LockProjectArtifacts(ctx context.Context, tx pgx.Tx, project string) error 
 // row's created_at and its node's statements are both dated with it (graphstore.StatementTime),
 // past every statement about the address, so a read as of a time reads them in the order the
 // store appends them. Which row the node's live statement names is read from its cause, the
-// artifact.created the caller appends (graphcensus's ownLiveStatement), not from this time.
+// artifact.created the caller appends (graphcensus's ownLiveStatement), not from this time. A row
+// that names its own id and creation time (a fixture import's, NewArtifact.ID and CreatedAt)
+// keeps both, and its time is refused where the store cannot order it (creationTime).
 //
 // The node is written in the project of the issue or the project that owns the document, or
 // between the parties of the conversation that does, before the row that names it. A ref_key past
@@ -128,10 +136,13 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 	if err := json.Unmarshal(createdBy, &artifact.CreatedBy); err != nil {
 		return model.Artifact{}, graphstore.Uncaused{}, fmt.Errorf("decode artifact author: %w", err)
 	}
-	if err := ledger.tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&artifact.ID); err != nil {
-		return model.Artifact{}, graphstore.Uncaused{}, err
+	artifact.ID = row.ID
+	if artifact.ID == "" {
+		if err := ledger.tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&artifact.ID); err != nil {
+			return model.Artifact{}, graphstore.Uncaused{}, err
+		}
 	}
-	if artifact.CreatedAt, err = graphstore.StatementTime(ctx, ledger.tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
+	if artifact.CreatedAt, err = creationTime(ctx, ledger.tx, artifact.RefKey, row.CreatedAt); err != nil {
 		return model.Artifact{}, graphstore.Uncaused{}, err
 	}
 	var documentNode graphstore.Uncaused
@@ -180,6 +191,28 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 		`, artifact.ID, row.IssueKey, row.Project, row.Session, row.Slug, row.Name, row.Kind, row.Role, createdBy, artifact.CreatedAt)
 		return nil
 	})
+}
+
+// creationTime is the one time a create of the document at refKey dates its row and its node's
+// statements with: given, where the caller names one, and otherwise the database's clock as
+// graphstore.StatementTime reads it. A given time - a fixture import's, the source's recorded
+// creation - has to fall after every statement the store already holds about the address, or a
+// read as of a time would read the new node's statements before an older one's: such a time is
+// refused as the import's (ImportRefusal), naming the address. It is read under the owner lock
+// the caller holds, as StatementTime is.
+func creationTime(ctx context.Context, tx pgx.Tx, refKey string, given time.Time) (time.Time, error) {
+	if given.IsZero() {
+		return graphstore.StatementTime(ctx, tx, graphstore.KindArtifact, refKey)
+	}
+	orders, err := graphstore.OrdersAt(ctx, tx, graphstore.KindArtifact, refKey, given)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !orders {
+		return time.Time{}, importRefusal("the creation time %s of %s is not after every statement the store already holds about that address, so the store cannot order it",
+			given.UTC().Format(time.RFC3339Nano), refKey)
+	}
+	return given.UTC(), nil
 }
 
 func stringOf(value *string) string {
