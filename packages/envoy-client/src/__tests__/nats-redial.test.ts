@@ -551,7 +551,8 @@ async function runOutage(fixture: OutageFixture): Promise<Outage> {
       refusing.every(refusedThrice)
     );
   } catch (error) {
-    throw new Error(`${String(error)}; hub answers: ${JSON.stringify(hub.answered)}`, {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`${message}; hub answers: ${JSON.stringify(hub.answered)}`, {
       cause: error,
     });
   }

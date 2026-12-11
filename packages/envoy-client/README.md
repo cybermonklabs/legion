@@ -56,6 +56,10 @@ files the envoy-session-stall job runs with a bare `bun test <file>`, the files 
 they had before #4437, declaring it with `useRowGuard` when they use a shared wait.
 No row's own guard is shorter than a shared wait inside it. Each says why beside its number.
 
+The Bun process that `src/__tests__/process-group.test.ts` starts runs its shared wait outside
+`bun test`, so the row passes it one absolute deadline: `LEGION_PROOF_DEADLINE_MS`, the epoch
+milliseconds at which the row's remaining budget ends (`Date.now() + timeLeft()`).
+
 Bun reads the guard from the command line alone.
 `bunfig.toml` has no `[test] timeout` key, a preload that calls `jest.setTimeout` governs the first test file of a run only, and `BUN_TEST_TIMEOUT` is not read, each of the three measured on Bun 1.4.4.
 So a bare `bun test` here runs under Bun's 5,000 ms default and without the row-deadline preload: run the package's script.

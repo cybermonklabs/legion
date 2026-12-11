@@ -155,12 +155,12 @@ function resultArgv(
 async function observeQuietWindow<T>(
   read: () => T | Promise<T>,
   done: (value: T) => boolean,
-  withinMs = 10_000
+  withinMs: number
 ): Promise<T> {
-  const until = Date.now() + withinMs;
+  const endsAt = Date.now() + withinMs;
   for (;;) {
     const value = await read();
-    if (done(value) || Date.now() >= until) return value;
+    if (done(value) || Date.now() >= endsAt) return value;
     await Bun.sleep(100);
   }
 }
@@ -865,27 +865,20 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
           env
         );
         if (ran.code !== 0) throw new Error(`the job's fetch failed: ${JSON.stringify(ran)}`);
+        const resultPosts = (): string[] =>
+          running()
+            .linesSince(mark)
+            .access.filter(
+              (line) => line.includes(" method=POST ") && line.includes(` path=${resultsPath} `)
+            );
         let access: string[];
         if (withPlaceholder) {
           access = await until("Dispatch access log to record placeholder request", () => {
-            const lines = running()
-              .linesSince(mark)
-              .access.filter(
-                (line) => line.includes(" method=POST ") && line.includes(` path=${resultsPath} `)
-              );
+            const lines = resultPosts();
             return lines.length > 0 ? lines : undefined;
           });
         } else {
-          access = await observeQuietWindow(
-            () =>
-              running()
-                .linesSince(mark)
-                .access.filter(
-                  (line) => line.includes(" method=POST ") && line.includes(` path=${resultsPath} `)
-                ),
-            (lines) => lines.length > 0,
-            2_000
-          );
+          access = await observeQuietWindow(resultPosts, (lines) => lines.length > 0, 2_000);
         }
         return { answer: JSON.parse(ran.stdout), access };
       };
@@ -952,7 +945,6 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
       () => undefined,
       () => undefined
     );
-    let cleanupFailure: { error: unknown } | undefined;
     try {
       const first = await until("gated child to write first.exit", () =>
         existsSync(firstExit) ? readFileSync(firstExit, "utf8").trim() : ""
@@ -1017,13 +1009,14 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
         access: [],
       });
     } finally {
+      // The row writes the gate's `go` file before it awaits the step, and nothing removes it, so
+      // it is missing here only while the row's own error propagates.
       try {
         if (!existsSync(go)) writeFileSync(go, "");
-      } catch (error) {
-        cleanupFailure = { error };
+      } catch {
+        // Dropped, so the row's own error propagates and the drain below still runs.
       }
       await stepEnded;
     }
-    if (cleanupFailure !== undefined) throw cleanupFailure.error;
   }, 180_000);
 });

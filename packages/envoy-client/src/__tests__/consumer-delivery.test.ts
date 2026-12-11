@@ -732,8 +732,9 @@ describe("hand-off order", () => {
       delivery.receive(relay({ seq: 2, delivered: 2 }));
       expect(seqs(handed)).toEqual([1]);
 
-      monotonicMs = 40;
       first.resolve();
+      // `settled` waits through the shared wait, which reads performance.now for its deadline.
+      now.mockRestore();
       await settled();
 
       expect(seqs(handed)).toEqual([1, 2]);

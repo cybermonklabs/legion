@@ -534,7 +534,7 @@ describe("a relay socket", () => {
     await until(
       () => connections.length >= 2,
       () =>
-        `the relay made ${connections.length} connection(s) in 30 s to a listener that never answers its upgrade, and logged ${JSON.stringify(logs)}`
+        `the relay made ${connections.length} connection(s) to a listener that never answers its upgrade, and logged ${JSON.stringify(logs)}`
     );
     // The 20 s deadline is the logged line below; the gap only shows it was waited out.
     expect((connections[1] ?? 0) - (connections[0] ?? 0)).toBeGreaterThanOrEqual(20_000);
@@ -857,7 +857,7 @@ describe("a relay socket", () => {
     await until(
       () => upgrades.length >= 2,
       () =>
-        `the deaf socket was not opened again within 45 s; upgrades at ${JSON.stringify(upgrades)}, log ${JSON.stringify(logs)}`
+        `the deaf socket was not opened again; upgrades at ${JSON.stringify(upgrades)}, log ${JSON.stringify(logs)}`
     );
     expect((upgrades[1] ?? 0) - (upgrades[0] ?? 0)).toBeGreaterThanOrEqual(20_000);
     expect(logs.slice(0, 2)).toEqual([
