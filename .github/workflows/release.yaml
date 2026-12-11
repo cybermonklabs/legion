@@ -227,7 +227,6 @@ jobs:
           LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
         run: .github/scripts/release-build-legion.sh
 
-      # why: .github/ci-notes/release.md#how-legion_build-stamps-the-contract-order
       - name: Smoke test
         if: steps.version.outputs.skip != 'true'
         env:
@@ -235,18 +234,7 @@ jobs:
           PI_LEGION_VERSION: ${{ steps.plugin_versions.outputs.pi_legion_version }}
           PI_ENVOY_VERSION: ${{ steps.plugin_versions.outputs.pi_envoy_version }}
           LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
-        run: |
-          version=$(out/legion-linux-amd64/legion version)
-          echo "$version"
-          lines=$(printf '%s\n' "$version" | wc -l)
-          test "$lines" -eq 2
-          test "$(printf '%s\n' "$version" | sed -n '1p')" = "legion v$VERSION commit $GITHUB_SHA"
-          test "$(printf '%s\n' "$version" | sed -n '2p')" = "plugins @sjawhar/pi-legion $PI_LEGION_VERSION @sjawhar/pi-envoy $PI_ENVOY_VERSION"
-          contracts=$(out/legion-linux-amd64/legion version --contracts)
-          echo "$contracts"
-          last=$(jq -e max packages/contracts/fixtures/daemon-api/released-contracts.json)
-          want=$(printf '%s\n' "$LEGION_CONTRACT_ORDER" | awk -F, -v l="$last" 'sub(/^v1:/, "") { print "contract", l + NF; print "order stamped"; for (k = 1; k <= NF; k++) print $k, l + k }')
-          test "$(printf '%s\n' "$contracts" | awk 'NR > 2 && NF == 3 { print $1, $2; next } 1')" = "$want"
+        run: .github/scripts/release-smoke-legion.sh
       # The archives, exactly as built and smoke-tested, for publish.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.version.outputs.skip != 'true'
@@ -361,22 +349,11 @@ jobs:
         if: steps.version.outputs.skip != 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          jq --arg v "$VERSION" '.version = $v' \
-            packages/pi-envoy/package.json > tmp.json \
-            && mv tmp.json packages/pi-envoy/package.json
+        run: .github/scripts/release-pi-envoy-version.sh
 
       - name: Point extensions at the packed bundle
         if: steps.version.outputs.skip != 'true'
-        run: |
-          # The committed manifest keeps the source path (extensions/envoy.ts) so repo checkouts
-          # (dev sessions) load the source without a build. The published tarball ships only the
-          # self-contained dist bundle, and scripts/pi-plugin-prepack.sh refuses to pack any other
-          # omp.extensions. Nothing restores the manifest: this job's tree is discarded, and no job
-          # commits a version, so the committed manifest keeps whatever it last held.
-          jq '.omp.extensions = ["dist/envoy.js"]' \
-            packages/pi-envoy/package.json > tmp.json \
-            && mv tmp.json packages/pi-envoy/package.json
+        run: .github/scripts/release-pi-envoy-extensions.sh
 
       - name: Point the manifest at the publishing repository
         if: steps.version.outputs.skip != 'true'
@@ -389,15 +366,7 @@ jobs:
 
       - name: Check the packed tarball names the publishing repository
         if: steps.version.outputs.skip != 'true'
-        run: |
-          # Read repository.url back out of the tarball the publish job will hand npm, not out of
-          # the working tree the step above wrote: npm refuses a publish with provenance whose url
-          # is not the publishing repository's, so this is the check that catches a regression at
-          # the moment it would refuse the publish, here in the build job rather than in the job
-          # holding the credentials.
-          url=$(.github/scripts/repo-paths.sh repository_url)
-          tar -xzOf packages/pi-envoy/*.tgz package/package.json \
-            | jq -e --arg u "$url" '.repository.url == $u'
+        run: .github/scripts/release-check-packed-repository.sh packages/pi-envoy
 
       # The tarball, exactly as packed, for publish.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -494,11 +463,7 @@ jobs:
         if: steps.version.outputs.skip != 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          contract=$(bash scripts/daemon-contract.sh)
-          jq --arg v "$VERSION" --argjson c "$contract" '.version = $v | .legion.daemonApiVersion = $c' \
-            packages/pi-legion/package.json > tmp.json \
-            && mv tmp.json packages/pi-legion/package.json
+        run: .github/scripts/release-pi-legion-version.sh
 
       - name: Point extensions at the packed bundle
         if: steps.version.outputs.skip != 'true'
@@ -515,12 +480,7 @@ jobs:
 
       - name: Check the packed tarball names the publishing repository
         if: steps.version.outputs.skip != 'true'
-        run: |
-          # pi_envoy_build's check, over this package's tarball: the packed manifest, which is
-          # what npm verifies the provenance against, must name the publishing repository.
-          url=$(.github/scripts/repo-paths.sh repository_url)
-          tar -xzOf packages/pi-legion/*.tgz package/package.json \
-            | jq -e --arg u "$url" '.repository.url == $u'
+        run: .github/scripts/release-check-packed-repository.sh packages/pi-legion
 
       # The tarball, exactly as packed, for publish.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -759,20 +719,13 @@ jobs:
           name: pi-envoy-tarball
           path: ${{ runner.temp }}/pi-envoy-tarball
 
-      # why: .github/ci-notes/release.md#what-the-envoy-plugins-hand-over-check-refuses
       - name: "pi-envoy: Check the hand-over"
         id: pi_envoy_handed
         if: ${{ !cancelled() && steps.pi_envoy_download.outcome == 'success' }}
         env:
           VERSION: ${{ needs.pi_envoy_build.outputs.version }}
         run: |
-          git checkout --force --detach "$GITHUB_SHA"
-          git clean -ffdx
-          name=$(jq -r .name packages/pi-envoy/package.json)
-          stem="${name#@}"
-          stem="${stem//\//-}-$VERSION"
-          tag=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" handed pi-envoy-v "$VERSION" "$RUNNER_TEMP/pi-envoy-tarball" "$stem.tgz")
-          { echo "tag=$tag"; echo "stem=$stem"; } >> "$GITHUB_OUTPUT"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" hand-over packages/pi-envoy/package.json pi-envoy-v "$VERSION" "$RUNNER_TEMP/pi-envoy-tarball" >> "$GITHUB_OUTPUT"
 
       # The tarball is pi_envoy_build's bytes, never a repack here: npm publish is handed the .tgz,
       # so no package script (prepack) runs in this job.
@@ -855,13 +808,7 @@ jobs:
         env:
           VERSION: ${{ needs.pi_legion_build.outputs.version }}
         run: |
-          git checkout --force --detach "$GITHUB_SHA"
-          git clean -ffdx
-          name=$(jq -r .name packages/pi-legion/package.json)
-          stem="${name#@}"
-          stem="${stem//\//-}-$VERSION"
-          tag=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" handed pi-legion-v "$VERSION" "$RUNNER_TEMP/pi-legion-tarball" "$stem.tgz")
-          { echo "tag=$tag"; echo "stem=$stem"; } >> "$GITHUB_OUTPUT"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" hand-over packages/pi-legion/package.json pi-legion-v "$VERSION" "$RUNNER_TEMP/pi-legion-tarball" >> "$GITHUB_OUTPUT"
 
       - name: "pi-legion: Publish to npm"
         id: pi_legion_npm
@@ -941,13 +888,7 @@ jobs:
         env:
           VERSION: ${{ needs.claude_envoy_build.outputs.version }}
         run: |
-          git checkout --force --detach "$GITHUB_SHA"
-          git clean -ffdx
-          name=$(jq -r .name packages/claude-envoy/package.json)
-          stem="${name#@}"
-          stem="${stem//\//-}-$VERSION"
-          tag=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" handed claude-envoy-v "$VERSION" "$RUNNER_TEMP/claude-envoy-tarball" "$stem.tgz")
-          { echo "tag=$tag"; echo "stem=$stem"; } >> "$GITHUB_OUTPUT"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" hand-over packages/claude-envoy/package.json claude-envoy-v "$VERSION" "$RUNNER_TEMP/claude-envoy-tarball" >> "$GITHUB_OUTPUT"
 
       - name: "claude-envoy: Publish to npm"
         id: claude_envoy_npm
@@ -1027,13 +968,7 @@ jobs:
         env:
           VERSION: ${{ needs.claude_envoy_build.outputs.version }}
         run: |
-          git checkout --force --detach "$GITHUB_SHA"
-          git clean -ffdx
-          name=$(jq -r .name packages/claude-envoy/codex/package.json)
-          stem="${name#@}"
-          stem="${stem//\//-}-$VERSION"
-          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" handed claude-envoy-v "$VERSION" "$RUNNER_TEMP/codex-envoy-tarball" "$stem.tgz" >/dev/null
-          { echo "name=$name"; echo "stem=$stem"; } >> "$GITHUB_OUTPUT"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" hand-over packages/claude-envoy/codex/package.json claude-envoy-v "$VERSION" "$RUNNER_TEMP/codex-envoy-tarball" >> "$GITHUB_OUTPUT"
 
       - name: "codex-envoy: Publish to npm"
         if: ${{ !cancelled() && steps.codex_envoy_handed.outcome == 'success' }}
@@ -1056,7 +991,6 @@ jobs:
             npm publish "$RUNNER_TEMP/codex-envoy-tarball/$STEM.tgz" --access public --provenance
           fi
 
-      # why: .github/ci-notes/release.md#what-the-plugin-pair-check-decides
       - name: Check the plugin pair npm carries
         id: pair
         if: ${{ !cancelled() }}
@@ -1070,36 +1004,7 @@ jobs:
           PI_LEGION_VERSION: ${{ needs.pi_legion_build.outputs.version }}
           PI_LEGION_RELEASED: ${{ steps.pi_legion_release.outcome }}
         run: |
-          # pair_member <build result> <skip> <release outcome> <released version> <tag prefix>:
-          # the version npm carries for the package, or nothing when its release did not publish.
-          # This step's own dispatch is which of the three a run is in; release-push.sh
-          # pair-version turns that answer into a version, reading the newest tag for a package
-          # that released nothing in this run.
-          pair_member() {
-            local released=''
-            [ "$1" = success ] || return 0
-            if [ "$2" != true ]; then
-              [ "$3" = success ] || return 0
-              released=$4
-            fi
-            "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" pair-version "$5" "$released"
-          }
-          pi_envoy=$(pair_member "$PI_ENVOY_RESULT" "$PI_ENVOY_SKIP" "$PI_ENVOY_RELEASED" "$PI_ENVOY_VERSION" pi-envoy-v)
-          pi_legion=$(pair_member "$PI_LEGION_RESULT" "$PI_LEGION_SKIP" "$PI_LEGION_RELEASED" "$PI_LEGION_VERSION" pi-legion-v)
-          ok=true
-          if [ -z "$pi_envoy" ]; then
-            echo "::warning::@sjawhar/pi-envoy had a release in this run that did not publish, so legion is not released and the worker image is not attested"
-            ok=false
-          fi
-          if [ -z "$pi_legion" ]; then
-            echo "::warning::@sjawhar/pi-legion had a release in this run that did not publish, so legion is not released and the worker image is not attested"
-            ok=false
-          fi
-          {
-            echo "ok=$ok"
-            echo "pi_envoy_version=$pi_envoy"
-            echo "pi_legion_version=$pi_legion"
-          } >> "$GITHUB_OUTPUT"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" plugin-pair >> "$GITHUB_OUTPUT"
 
       # why: .github/ci-notes/release.md#why-legion-is-released-only-once-both-plugins-are-on-npm
       - name: "legion: Check the linked plugin pair"
@@ -1125,35 +1030,13 @@ jobs:
           name: legion-assets
           path: ${{ runner.temp }}/legion-assets
 
-      # why: .github/ci-notes/release.md#what-legions-hand-over-check-refuses-and-where-sha256sums-is-written
       - name: "legion: Check build's archives and write SHA256SUMS"
         id: legion_assets
         if: ${{ !cancelled() && steps.legion_download.outcome == 'success' }}
         env:
           VERSION: ${{ needs.legion_build.outputs.version }}
         run: |
-          git checkout --force --detach "$GITHUB_SHA"
-          git clean -ffdx
-          dir="$RUNNER_TEMP/legion-assets"
-          archives=()
-          list=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" legion-targets)
-          mapfile -t targets <<<"$list"
-          for target in "${targets[@]}"; do
-            os=${target%/*}
-            arch=${target#*/}
-            archives+=("legion-$os-$arch.tar.gz")
-          done
-          tag=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" handed legion-v "$VERSION" "$dir" "${archives[@]}")
-          (cd "$dir" && sha256sum -- "${archives[@]}" > SHA256SUMS)
-          {
-            echo "tag=$tag"
-            echo "subjects<<SUBJECTS"
-            printf '%s\n' "${archives[@]/#/$dir/}"
-            echo "SUBJECTS"
-            echo "files<<FILES"
-            printf '%s\n' "${archives[@]/#/$dir/}" "$dir/SHA256SUMS"
-            echo "FILES"
-          } >> "$GITHUB_OUTPUT"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" legion-assets "$VERSION" "$RUNNER_TEMP/legion-assets" >> "$GITHUB_OUTPUT"
 
       # why: .github/ci-notes/release.md#why-the-deploy-key-reaches-legions-tag-step-alone
       - name: "legion: Tag release"

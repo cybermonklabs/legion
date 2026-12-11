@@ -26,7 +26,11 @@
 # directories with a checked build and refuses a bad one untouched; for
 # `release-push.sh handed`, which checks the version and the files a build job
 # hands a publish job and prints the release tag; for `release-push.sh
-# legion-targets`, with release.yaml's legion archive check and
+# hand-over`, through release.yaml's four "Check the hand-over" steps, which
+# put the checkout back on the run's commit, name the tarball and print the
+# steps' outputs; for `release-push.sh plugin-pair`, through release.yaml's
+# plugin pair step; for `release-push.sh legion-targets`, with release.yaml's
+# legion archive check (`release-push.sh legion-assets`) and
 # go-release-notices.sh run over what it prints and refuses; for `release-push.sh
 # no-credential`, the build job's tripwire; for `release-push.sh fold-notes`,
 # `fold-check` and `fold-orphans`, the changelog fragments; and for
@@ -99,7 +103,20 @@
 # on a refused tar nothing changes, and on a good one the directories become
 # exactly the tar's files. The `handed` cases fill a directory with the
 # archives a release ships, change one thing as a compromised build job could,
-# and run `handed` on it. The `no-credential`
+# and run `handed` on it. The step cases read each step's own run: text out of
+# release.yaml and run it under `bash -e` from a fixture checkout holding a
+# copy of the script, with the environment the publish job gives it. The
+# hand-over steps get one package's tarball directory: each gives its tag, its
+# name and its stem as the outputs; a checkout an earlier step left dirty is put
+# back on the run's commit first, git's lines kept out of the outputs; a version
+# that is not X.Y.Z and a GITHUB_SHA that is not 40 lower-case hex are refused
+# before the checkout moves; and a tarball of another version or package, a
+# second file, no tarball, a manifest the commit lacks and a missing argument
+# are refused, with no output. The legion archive check's outputs and
+# SHA256SUMS are read whole, from a clean and a dirty checkout, with the same
+# refusals of the version and the arguments. The plugin pair step runs over a
+# repository holding one tag of each plugin, for each build result, skip output
+# and release outcome a plugin can reach it with. The `no-credential`
 # cases run it under `env -i` with a throwaway HOME, plant one credential at a
 # time, and check it is named but never shown. The `fold-notes` cases build one
 # repository holding a released package, with fragments added before, between
@@ -2311,14 +2328,15 @@ check "an argument: exits 1 printing nothing, with the usage" \
   "$(is "$rc|$out|$(contains "$(<"$lt/err")" '^::error::release-push.sh legion-targets takes no argument; usage: release-push.sh legion-targets$')" '1||true')"
 
 echo
-echo "Case: release.yaml's legion archive check names the archives after legion-targets"
+echo "Case: release.yaml's legion archive check runs legion-assets, which names the archives after legion-targets"
 # The step's own run: text, run as the publish job runs it: under `bash -e`, as run_name_step says,
 # from a checkout of the run's commit, with the archives the build job handed over in
 # $RUNNER_TEMP/legion-assets. Each list is committed, since the step checks the commit out again
-# before it reads it.
+# before it reads it. That the targets are read through legion-targets is what the refusals below
+# show: each is legion-targets' own message.
 archive_step=$(workflow_step_run publish "\"legion: Check build's archives and write SHA256SUMS\"")
-check "the step reads the targets through the checkout's release-push.sh legion-targets" \
-  "$(contains "$archive_step" '"\$GITHUB_WORKSPACE/\.github/scripts/release-push\.sh" legion-targets')"
+check "the step runs the checkout's release-push.sh legion-assets over the version and the handed directory, into the step's outputs" \
+  "$(is "$archive_step" '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" legion-assets "$VERSION" "$RUNNER_TEMP/legion-assets" >> "$GITHUB_OUTPUT"')"
 pub="$work/legion-archives"
 mkdir -p "$pub/repo/.github/scripts"
 git init -q -b main "$pub/repo"
@@ -2355,6 +2373,215 @@ check "an empty target: exits 1 naming it, with no output" \
 archive_step_run '[]'
 check "no legion target: exits 1 with legion-targets' message, with no output" \
   "$(is "$rc|$(contains "$out" "^$empty_list\$")|$outputs" '1|true|')"
+# The real list again, then the same commit with a checkout an earlier step left dirty: an
+# untracked file, and the tracked list edited to one target, which the checkout must put back
+# before the targets are read, or the darwin archive would be refused as one the release does not
+# ship.
+archive_step_run '["linux/amd64", "darwin/arm64"]'
+legion_outputs=$(printf '%s\n' "tag=legion-v1.2.3" "subjects<<SUBJECTS" \
+  "$pub/temp/legion-assets/legion-linux-amd64.tar.gz" "$pub/temp/legion-assets/legion-darwin-arm64.tar.gz" \
+  SUBJECTS "files<<FILES" \
+  "$pub/temp/legion-assets/legion-linux-amd64.tar.gz" "$pub/temp/legion-assets/legion-darwin-arm64.tar.gz" \
+  "$pub/temp/legion-assets/SHA256SUMS" FILES)
+check "the real list: the step's outputs are exactly the tag, the subjects and the files" \
+  "$(is "$rc|$outputs" "0|$legion_outputs")"
+check "the real list: SHA256SUMS holds each archive's own sum" \
+  "$( (cd "$pub/temp/legion-assets" && sha256sum --check --quiet SHA256SUMS) >/dev/null 2>&1 && echo true || echo false)"
+# archive_step_again <version>: the step once more over the commit the last run made, from a
+# checkout holding the untracked file `stray` and the list edited to linux/amd64 alone.
+archive_step_again() {
+  rm -rf "$pub/temp"
+  mkdir -p "$pub/temp/legion-assets"
+  for archive in legion-linux-amd64.tar.gz legion-darwin-arm64.tar.gz; do
+    printf 'archive %s\n' "$archive" > "$pub/temp/legion-assets/$archive"
+  done
+  printf 'left by an earlier step\n' > "$pub/repo/stray"
+  printf '{\n  "legion": ["linux/amd64"]\n}\n' > "$pub/repo/.github/go-release-targets.json"
+  : > "$pub/output"
+  set +e
+  out=$(cd "$pub/repo" && env GITHUB_WORKSPACE="$pub/repo" GITHUB_SHA="$(git -C "$pub/repo" rev-parse HEAD)" \
+    RUNNER_TEMP="$pub/temp" GITHUB_OUTPUT="$pub/output" VERSION="$1" bash -e -c "$archive_step" 2>&1)
+  rc=$?
+  set -e
+  outputs=$(<"$pub/output")
+}
+archive_step_again 1.2.3
+check "a checkout left dirty: put back on the run's commit first, so both archives pass, with the same outputs" \
+  "$(is "$rc|$outputs|$(git -C "$pub/repo" status --porcelain)" "0|$legion_outputs|")"
+check "  and git's lines go to the log, never the outputs" "$(contains "$out" '^Removing stray$')"
+for bad in 1.2 01.2.3 1.2.3-rc.1; do
+  archive_step_again "$bad"
+  check "a version that is not X.Y.Z ($bad): refused before the checkout moves, with no output and no SHA256SUMS" \
+    "$(is "$rc|$outputs|$(contains "$out" "^::error::release-push\.sh legion-assets: version $bad is not X\.Y\.Z")|$(git -C "$pub/repo" status --porcelain | tr '\n' ' ')|$([ -e "$pub/temp/legion-assets/SHA256SUMS" ] && echo written)" \
+      "1||true| M .github/go-release-targets.json ?? stray |")"
+done
+git -C "$pub/repo" checkout -q --force HEAD
+git -C "$pub/repo" clean -q -ffdx
+set +e
+out=$(cd "$pub/repo" && GITHUB_SHA="$(git -C "$pub/repo" rev-parse HEAD)" "$pub/repo/.github/scripts/release-push.sh" legion-assets 1.2.3 2>&1)
+rc=$?
+set -e
+check "the handed directory missing: refused naming the usage, printing nothing else" \
+  "$(is "$rc|$out" '1|::error::release-push.sh legion-assets: usage: release-push.sh legion-assets <version> <dir>')"
+
+echo
+echo "Case: release.yaml's four hand-over steps run hand-over, which names the tarball and prints the steps' outputs"
+# Each package's "Check the hand-over" step, its own run: text run as the legion archive check's
+# is, from a checkout of a seed commit holding the four manifests the steps name, with the
+# package's tarball directory under a fresh $RUNNER_TEMP holding the files a case gives it (dummy
+# bytes: the build job chooses them). The publish job's later steps read the outputs `tag` and
+# `stem`, and the Codex steps `name` and `stem`.
+ho="$work/hand-over"
+mkdir -p "$ho/repo/.github/scripts"
+git init -q -b main "$ho/repo"
+identity "$ho/repo"
+cp "$release_push" "$ho/repo/.github/scripts/release-push.sh"
+for manifest in pi-envoy:@sjawhar/pi-envoy pi-legion:@sjawhar/pi-legion \
+  claude-envoy:@sjawhar/claude-envoy claude-envoy/codex:@sjawhar/codex-envoy; do
+  mkdir -p "$ho/repo/packages/${manifest%%:*}"
+  printf '{\n  "name": "%s",\n  "version": "0.0.0"\n}\n' "${manifest#*:}" > "$ho/repo/packages/${manifest%%:*}/package.json"
+done
+git -C "$ho/repo" add -A
+git -C "$ho/repo" commit -q -m seed
+ho_sha=$(git -C "$ho/repo" rev-parse HEAD)
+ho_run_sha=$ho_sha
+# hand_over_run <package> <version> [<file>...]: that step with VERSION=<version> and GITHUB_SHA
+# $ho_run_sha; leaves rc, out (combined) and the step's outputs.
+hand_over_run() {
+  local package=$1 version=$2 file step
+  shift 2
+  step=$(workflow_step_run publish "\"$package: Check the hand-over\"")
+  rm -rf "$ho/temp"
+  mkdir -p "$ho/temp/$package-tarball"
+  for file in "$@"; do
+    printf 'tarball %s\n' "$file" > "$ho/temp/$package-tarball/$file"
+  done
+  : > "$ho/output"
+  set +e
+  out=$(cd "$ho/repo" && env GITHUB_WORKSPACE="$ho/repo" GITHUB_SHA="$ho_run_sha" RUNNER_TEMP="$ho/temp" \
+    GITHUB_OUTPUT="$ho/output" VERSION="$version" bash -e -c "$step" 2>&1)
+  rc=$?
+  set -e
+  outputs=$(<"$ho/output")
+}
+for ho_package in pi-envoy:pi-envoy-v pi-legion:pi-legion-v claude-envoy:claude-envoy-v codex-envoy:claude-envoy-v; do
+  ho_name=${ho_package%%:*}
+  ho_prefix=${ho_package#*:}
+  hand_over_run "$ho_name" 1.2.3 "sjawhar-$ho_name-1.2.3.tgz"
+  check "$ho_name: exits 0 with the tag ${ho_prefix}1.2.3, its own name and the stem of its tarball as the step's outputs" \
+    "$(is "$rc|$outputs" "0|tag=${ho_prefix}1.2.3"$'\n'"name=@sjawhar/$ho_name"$'\n'"stem=sjawhar-$ho_name-1.2.3")"
+done
+# A checkout an earlier step left dirty: the manifest edited to another name and an untracked file.
+jq '.name = "@sjawhar/other"' "$ho/repo/packages/pi-envoy/package.json" > "$ho/edited.json"
+cp "$ho/edited.json" "$ho/repo/packages/pi-envoy/package.json"
+printf 'left by an earlier step\n' > "$ho/repo/stray"
+hand_over_run pi-envoy 1.2.3 sjawhar-pi-envoy-1.2.3.tgz
+check "a checkout left dirty: put back on the run's commit first, so the committed name names the tarball" \
+  "$(is "$rc|$outputs|$(git -C "$ho/repo" status --porcelain)" "0|tag=pi-envoy-v1.2.3"$'\n'"name=@sjawhar/pi-envoy"$'\n'"stem=sjawhar-pi-envoy-1.2.3|")"
+check "  and git's lines go to the log, never the outputs" "$(contains "$out" '^Removing stray$')"
+# Every refusal below prints no output, so no later step reads a tag or a stem from it.
+printf 'left by an earlier step\n' > "$ho/repo/stray"
+for bad in 1.2 01.2.3 1.2.3-rc.1; do
+  hand_over_run pi-envoy "$bad" "sjawhar-pi-envoy-$bad.tgz"
+  check "a version that is not X.Y.Z ($bad): refused before the checkout moves, with no output" \
+    "$(is "$rc|$outputs|$(contains "$out" "^::error::release-push\.sh hand-over: version $bad is not X\.Y\.Z")|$(git -C "$ho/repo" status --porcelain)" \
+      "1||true|?? stray")"
+done
+for bad in '' main "${ho_sha^^}"; do
+  ho_run_sha=$bad
+  hand_over_run pi-envoy 1.2.3 sjawhar-pi-envoy-1.2.3.tgz
+  check "a GITHUB_SHA that is not 40 lower-case hex (${bad:-empty}): refused before the checkout moves, with no output" \
+    "$(is "$rc|$outputs|$(contains "$out" '^::error::release-push\.sh hand-over: GITHUB_SHA names the commit this run releases; .* is not 40 lower-case hex$')|$(git -C "$ho/repo" status --porcelain)" \
+      "1||true|?? stray")"
+done
+ho_run_sha=$ho_sha
+hand_over_run pi-envoy 1.2.3 sjawhar-pi-envoy-1.2.2.tgz
+check "a tarball of another version: refused, naming the tarball it names and the one it was handed, with no output" \
+  "$(is "$rc|$outputs|$(contains "$out" 'lacks sjawhar-pi-envoy-1\.2\.3\.tgz')|$(contains "$out" 'does not ship: sjawhar-pi-envoy-1\.2\.2\.tgz')" "1||true|true")"
+hand_over_run pi-legion 1.2.3 sjawhar-pi-envoy-1.2.3.tgz
+check "another package's tarball: refused, naming the one it names, with no output" \
+  "$(is "$rc|$outputs|$(contains "$out" 'lacks sjawhar-pi-legion-1\.2\.3\.tgz')" "1||true")"
+hand_over_run pi-envoy 1.2.3 sjawhar-pi-envoy-1.2.3.tgz sjawhar-pi-legion-1.2.3.tgz
+check "a second file beside the tarball: refused, naming it, with no output" \
+  "$(is "$rc|$outputs|$(contains "$out" 'does not ship: sjawhar-pi-legion-1\.2\.3\.tgz')" "1||true")"
+hand_over_run pi-envoy 1.2.3
+check "no tarball at all: refused, naming the one it names, with no output" \
+  "$(is "$rc|$outputs|$(contains "$out" 'lacks sjawhar-pi-envoy-1\.2\.3\.tgz')" "1||true")"
+set +e
+out=$(cd "$ho/repo" && GITHUB_SHA=$ho_sha "$ho/repo/.github/scripts/release-push.sh" hand-over packages/none/package.json \
+  pi-envoy-v 1.2.3 "$ho/temp/pi-envoy-tarball" 2>"$ho/err")
+rc=$?
+set -e
+check "a manifest the run's commit lacks: refused, naming it, printing nothing" \
+  "$(is "$rc|$out|$(contains "$(<"$ho/err")" '^::error::release-push\.sh hand-over: reading the package name of packages/none/package\.json failed$')" "1||true")"
+set +e
+out=$(cd "$ho/repo" && GITHUB_SHA=$ho_sha "$ho/repo/.github/scripts/release-push.sh" hand-over packages/pi-envoy/package.json \
+  pi-envoy-v 1.2.3 2>&1)
+rc=$?
+set -e
+check "the tarball directory missing: refused naming the usage, printing nothing else" \
+  "$(is "$rc|$out" '1|::error::release-push.sh hand-over: usage: release-push.sh hand-over <manifest> <tag-prefix> <version> <dir>')"
+
+echo
+echo "Case: release.yaml's plugin pair step runs plugin-pair, which prints the pair npm carries and warns of a plugin that did not publish"
+# The step's own run: text, run as the hand-over steps are, with the environment the publish job
+# gives it: each plugin's build result, skip output, "Create GitHub release" outcome and handed
+# version, over a repository holding one release tag of each plugin, which a plugin that released
+# nothing in the run carries.
+pp="$work/plugin-pair"
+mkdir -p "$pp/repo/.github/scripts"
+git init -q -b main "$pp/repo"
+identity "$pp/repo"
+cp "$release_push" "$pp/repo/.github/scripts/release-push.sh"
+git -C "$pp/repo" add -A
+git -C "$pp/repo" commit -q -m seed
+git -C "$pp/repo" tag pi-envoy-v1.10.0
+git -C "$pp/repo" tag pi-legion-v2.3.0
+pair_step=$(workflow_step_run publish "Check the plugin pair npm carries")
+check "the step runs the checkout's release-push.sh plugin-pair into the step's outputs" \
+  "$(is "$pair_step" '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" plugin-pair >> "$GITHUB_OUTPUT"')"
+# pair_step_run <pi-envoy result> <skip> <released> <version> <pi-legion result> <skip> <released>
+# <version>: the step with those eight values; leaves rc, out (combined) and the step's outputs.
+pair_step_run() {
+  : > "$pp/output"
+  set +e
+  out=$(cd "$pp/repo" && env GITHUB_WORKSPACE="$pp/repo" GITHUB_OUTPUT="$pp/output" \
+    PI_ENVOY_RESULT="$1" PI_ENVOY_SKIP="$2" PI_ENVOY_RELEASED="$3" PI_ENVOY_VERSION="$4" \
+    PI_LEGION_RESULT="$5" PI_LEGION_SKIP="$6" PI_LEGION_RELEASED="$7" PI_LEGION_VERSION="$8" \
+    bash -e -c "$pair_step" 2>&1)
+  rc=$?
+  set -e
+  outputs=$(<"$pp/output")
+}
+pair_outputs() { printf 'ok=%s\npi_envoy_version=%s\npi_legion_version=%s' "$@"; }
+envoy_warning='::warning::@sjawhar/pi-envoy had a release in this run that did not publish, so legion is not released and the worker image is not attested'
+legion_warning='::warning::@sjawhar/pi-legion had a release in this run that did not publish, so legion is not released and the worker image is not attested'
+pair_step_run success false success 1.11.0 success false success 2.4.0
+check "both released and published: ok, with both released versions, and no warning" \
+  "$(is "$rc|$outputs|$out" "0|$(pair_outputs true 1.11.0 2.4.0)|")"
+pair_step_run success true skipped '' success true skipped ''
+check "both had nothing to release: ok, with each one's newest tag's version, and no warning" \
+  "$(is "$rc|$outputs|$out" "0|$(pair_outputs true 1.10.0 2.3.0)|")"
+pair_step_run failure '' '' '' success true skipped ''
+check "pi-envoy's build failed: not ok, its version empty, and its warning alone" \
+  "$(is "$rc|$outputs|$out" "0|$(pair_outputs false '' 2.3.0)|$envoy_warning")"
+pair_step_run success false success 1.11.0 success false failure 2.4.0
+check "pi-legion released but its release step failed: not ok, its version empty, and its warning alone" \
+  "$(is "$rc|$outputs|$out" "0|$(pair_outputs false 1.11.0 '')|$legion_warning")"
+pair_step_run skipped '' '' '' cancelled '' '' ''
+check "neither build succeeded: not ok, both versions empty, and both warnings" \
+  "$(is "$rc|$outputs|$out" "0|$(pair_outputs false '' '')|$envoy_warning"$'\n'"$legion_warning")"
+for bad in 1.11 v1.11.0 01.11.0; do
+  pair_step_run success false success "$bad" success false success 2.4.0
+  check "a released version that is not X.Y.Z ($bad): refused, naming it, with no output" \
+    "$(is "$rc|$outputs|$(contains "$out" "^::error::release-push\.sh plugin-pair: the released version $bad is not X\.Y\.Z")" "1||true")"
+done
+set +e
+out=$(cd "$pp/repo" && "$pp/repo/.github/scripts/release-push.sh" plugin-pair extra 2>&1)
+rc=$?
+set -e
+check "an argument: refused naming the usage, printing nothing else" \
+  "$(is "$rc|$out" '1|::error::release-push.sh plugin-pair: takes no argument, reading PI_ENVOY_* and PI_LEGION_* from the environment; usage: release-push.sh plugin-pair')"
 
 echo
 echo "Case: go-release-notices.sh reads its legion targets through legion-targets"
@@ -3195,4 +3422,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"

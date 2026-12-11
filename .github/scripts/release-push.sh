@@ -5,8 +5,8 @@
 # dependencies' code and holds no credential, and a publish job, which holds
 # the credentials and runs no dependency code. `version`, `check-built`,
 # `extract-built`, `no-credential` and `fold-notes` are the build job's;
-# `release`, `add-asset`, `release-section`, `restart` and `push-tag` the
-# publish job's;
+# `release`, `add-asset`, `release-section`, `restart`, `push-tag`,
+# `hand-over`, `plugin-pair` and `legion-assets` the publish job's;
 # `tag`, `tagged`, `pair-version`, `handed` and `legion-targets` serve both;
 # `fold-orphans`, `fold-check` and `version-paths` are a pull request's.
 #
@@ -108,16 +108,37 @@
 #            version order of the name (`--sort=-v:refname`), picked first and
 #            checked after: a newest tag no release made prints nothing
 #            instead of reaching past it to an older one. release.yaml's
-#            legion_build and publish each decide for themselves which build
-#            result, skip output and step outcome mean "this run released it"
-#            and hand the version over; a package that released nothing in the
-#            run carries the version of its newest tag, since a release
-#            commits nothing and the tags alone say what was published.
+#            legion_build (release-plugin-versions.sh) and `plugin-pair`,
+#            which its publish job runs, each decide for themselves which
+#            build result, skip output and step outcome mean "this run
+#            released it" and hand the version over; a package that released
+#            nothing in the run carries the version of its newest tag, since a
+#            release commits nothing and the tags alone say what was published.
 #            A <released version> that is given and is not X.Y.Z is an
 #            ::error:: and exit 1, never the newest tag: the caller means a
 #            release it just made, and falling through would link the previous
 #            plugin with no word said. Nothing printed is a release that did
 #            not publish, which both callers refuse.
+# plugin-pair: print the plugin pair npm carries for this run, which
+#            release.yaml's publish job checks before legion is released and
+#            the worker image attested: for @sjawhar/pi-envoy and
+#            @sjawhar/pi-legion each, the version it carries once the run is
+#            through, or nothing when its release in this run did not publish.
+#            It takes no argument and reads four variables of the step's env
+#            for each plugin, PI_ENVOY_* and PI_LEGION_*: _RESULT, its build
+#            job's result; _SKIP, that job's skip output; _RELEASED, the
+#            outcome of the publish job's "Create GitHub release" step for it;
+#            and _VERSION, the version its build job handed over. A build that
+#            did not succeed gives nothing, and so does one that released
+#            whose release step did not succeed; one that released gives its
+#            version and one that skipped the version of its newest tag, each
+#            through `pair-version`. Each plugin with nothing is a ::warning::
+#            on stderr. Stdout holds the three lines `ok=` (true only when
+#            both plugins have a version), `pi_envoy_version=` and
+#            `pi_legion_version=`, which the caller appends to $GITHUB_OUTPUT,
+#            on exit 0, and nothing otherwise: a released version that is not
+#            X.Y.Z is `pair-version`'s ::error:: and exit 1.
+# why: .github/ci-notes/release.md#what-the-plugin-pair-check-decides
 # release:   make the GitHub release of <tag>, in $GITHUB_REPOSITORY, carry
 #            this run's <asset>s and be published. A release that does not
 #            exist is created (`--verify-tag`, with generated notes, or the
@@ -224,14 +245,32 @@
 #            not their names; what the publish job writes into <dir> itself,
 #            such as SHA256SUMS, it writes after this check. Every refusal is an
 #            ::error:: on stderr naming what is wrong, and prints no tag.
+# hand-over: the first step of each npm package's publish in release.yaml's
+#            publish job: check what its build job handed over, and print the
+#            three lines `tag=`, `name=` and `stem=` the caller appends to
+#            $GITHUB_OUTPUT, on exit 0, and nothing otherwise. It puts the
+#            checkout back on $GITHUB_SHA, the run's commit, which must be 40
+#            lower-case hex (`git checkout --force --detach`, then `git clean
+#            -ffdx`, whose lines go to stderr), and reads the package's name
+#            from <manifest>, a package.json of that commit. The stem is the
+#            name without its @ and with each / a -, then -<version>, as Bun
+#            names a packed tarball (sjawhar-pi-legion-1.2.3.tgz), so the build
+#            job chooses the tarball's bytes and not its name. `handed`'s
+#            check of <tag-prefix>, <version> and <dir>, holding exactly
+#            <stem>.tgz, then refuses what it refuses and gives the tag. A
+#            <version> that is not X.Y.Z is refused before the checkout moves.
+#            The Codex plugin has no tag of its own: its step passes
+#            claude-envoy-v, and the steps after it read only name and stem.
+# why: .github/ci-notes/release.md#what-the-envoy-plugins-hand-over-check-refuses
 # legion-targets: print the targets .github/go-release-targets.json lists for
 #            legion, one <os>/<arch> a line in the list's order, and nothing
 #            else. Every script and workflow step of this repository that
 #            acts on that list runs it and reads its lines as they are:
 #            release-build-legion.sh, which builds the targets it prints;
 #            check-legion-release-paths.sh, a pull request's release path
-#            check; release.yaml's publish job, which names the archives it
-#            checks after them; and go-release-notices.sh, which writes each
+#            check; `legion-assets`, which release.yaml's publish job runs and
+#            which names the archives it checks after them; and
+#            go-release-notices.sh, which writes each
 #            target's notices in lint and in ci-caches.yaml. No other reader
 #            holds a rule of the list: a list this refuses fails lint's notices
 #            step and its release path check, which a change to the list
@@ -247,6 +286,21 @@
 #            them. It reads the list beside this script, at
 #            ../go-release-targets.json, so the checkout whose copy runs is
 #            the one whose list it reads.
+# legion-assets: the first step of legion's publish in release.yaml's publish
+#            job: put the checkout back on $GITHUB_SHA as `hand-over` does,
+#            name the archives legion-<os>-<arch>.tar.gz after the targets
+#            `legion-targets` prints from that commit's list, run `handed`'s
+#            check of legion-v, <version> and <dir>, holding exactly those
+#            archives, and write <dir>/SHA256SUMS over them. Stdout holds what
+#            the caller appends to $GITHUB_OUTPUT, on exit 0, and nothing
+#            otherwise: `tag=`, then the two multiline outputs `subjects`,
+#            each archive's path, between `subjects<<SUBJECTS` and `SUBJECTS`,
+#            and `files`, those paths and then SHA256SUMS's, between
+#            `files<<FILES` and `FILES`. A <version> that is not X.Y.Z is
+#            refused before the checkout moves; a list `legion-targets`
+#            refuses, and archives `handed` refuses, are their ::error:: and
+#            exit 1, with no SHA256SUMS written.
+# why: .github/ci-notes/release.md#what-legions-hand-over-check-refuses-and-where-sha256sums-is-written
 # no-credential: the tripwire a build job runs last: fail when a credential is
 #            reachable from the job. It prints presence and names, never a
 #            value: git configuration matching credential, insteadOf,
@@ -363,7 +417,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh legion-targets | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
+command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -589,6 +643,46 @@ newest_tag() {
   git for-each-ref --count=1 --sort=-v:refname --format='%(refname:strip=2)' "refs/tags/$1*"
 }
 
+# pair_version <tag-prefix> <released version>: the `pair-version` command,
+# which `plugin-pair` runs for each plugin too.
+pair_version() {
+  local prefix=$1 released=$2 tag version
+  if [ -n "$released" ]; then
+    # The version the caller says this run released, which wins. A value
+    # that is not X.Y.Z is refused rather than falling through to the newest
+    # tag: the caller means a release it just made, and the fall-through
+    # would link the previous plugin with no word said.
+    is_plain_version "$released" ||
+      fail_error "the released version $(quote_all "$released") is not X.Y.Z, each field a number without leading zeros; refusing it"
+    printf '%s\n' "$released"
+  else
+    # A package that released nothing in the run hands over nothing, and
+    # carries the version of its newest tag, which npm has. The newest tag
+    # decides, and is checked after: a name no release made prints nothing
+    # rather than reaching past it to an older tag.
+    tag=$(newest_tag "$prefix")
+    version=${tag#"$prefix"}
+    if is_plain_version "$version"; then
+      printf '%s\n' "$version"
+    fi
+  fi
+}
+
+# pair_member <build result> <skip> <release outcome> <released version> <tag prefix>:
+# the version npm carries for the package, or nothing when its release did not publish.
+# plugin-pair's own dispatch is which of the three a run is in; pair_version turns that
+# answer into a version, reading the newest tag for a package that released nothing in
+# this run.
+pair_member() {
+  local released=''
+  [ "$1" = success ] || return 0
+  if [ "$2" != true ]; then
+    [ "$3" = success ] || return 0
+    released=$4
+  fi
+  pair_version "$5" "$released"
+}
+
 # pushed_tag <tag-prefix>: print the release tag an earlier attempt pushed for
 # this checkout, or nothing (the header's `tagged` paragraph). A tag that is
 # not <tag-prefix>X.Y.Z fails with an ::error::.
@@ -762,6 +856,37 @@ check_hand_over() {
   if "$refused"; then
     exit 1
   fi
+}
+
+# handed_version <version>: refuse a <version> that is not X.Y.Z, each field a
+# number without leading zeros, as `handed` does: it is a build job's output,
+# and the publish job names files and a tag after it.
+handed_version() {
+  is_plain_version "$1" ||
+    fail_error "version $(quote_all "$1") is not X.Y.Z, each field a number without leading zeros; refusing it"
+}
+
+# handed_tag <tag-prefix> <version> <dir> <file>...: the `handed` command, which
+# `hand-over` and `legion-assets` run too: print the release tag once <dir>
+# holds exactly the <file>s.
+handed_tag() {
+  local prefix=$1 version=$2 dir=${3%/}
+  shift 3
+  handed_version "$version"
+  check_hand_over "$dir" "the release does not ship" "$@"
+  printf '%s\n' "$prefix$version"
+}
+
+# checkout_run_commit: put the checkout back on $GITHUB_SHA, the commit the run
+# releases, with nothing untracked left in it, so what a publish step names from
+# the checkout's files is that commit's. git's lines go to stderr: stdout is
+# what the caller appends to $GITHUB_OUTPUT.
+checkout_run_commit() {
+  local sha=${GITHUB_SHA:-}
+  is_commit_sha "$sha" ||
+    fail_error "GITHUB_SHA names the commit this run releases; $(quote_all "$sha") is not 40 lower-case hex"
+  git checkout --force --detach "$sha" >&2
+  git clean -ffdx >&2
 }
 
 # first_added <path>: print the commit that first added <path>, a file HEAD
@@ -1037,27 +1162,23 @@ case "$command" in
   pair-version)
     [ $# -ge 2 ] && [ $# -le 3 ] ||
       fail_error "usage: release-push.sh pair-version <tag-prefix> [<released version>]"
-    prefix=$2
-    released=${3:-}
-    if [ -n "$released" ]; then
-      # The version the caller says this run released, which wins. A value
-      # that is not X.Y.Z is refused rather than falling through to the newest
-      # tag: the caller means a release it just made, and the fall-through
-      # would link the previous plugin with no word said.
-      is_plain_version "$released" ||
-        fail_error "the released version $(quote_all "$released") is not X.Y.Z, each field a number without leading zeros; refusing it"
-      printf '%s\n' "$released"
-    else
-      # A package that released nothing in the run hands over nothing, and
-      # carries the version of its newest tag, which npm has. The newest tag
-      # decides, and is checked after: a name no release made prints nothing
-      # rather than reaching past it to an older tag.
-      tag=$(newest_tag "$prefix")
-      version=${tag#"$prefix"}
-      if is_plain_version "$version"; then
-        printf '%s\n' "$version"
-      fi
+    pair_version "$2" "${3:-}"
+    ;;
+  plugin-pair)
+    [ $# -eq 1 ] ||
+      fail_error "takes no argument, reading PI_ENVOY_* and PI_LEGION_* from the environment; usage: release-push.sh plugin-pair"
+    pi_envoy=$(pair_member "${PI_ENVOY_RESULT:-}" "${PI_ENVOY_SKIP:-}" "${PI_ENVOY_RELEASED:-}" "${PI_ENVOY_VERSION:-}" pi-envoy-v)
+    pi_legion=$(pair_member "${PI_LEGION_RESULT:-}" "${PI_LEGION_SKIP:-}" "${PI_LEGION_RELEASED:-}" "${PI_LEGION_VERSION:-}" pi-legion-v)
+    ok=true
+    if [ -z "$pi_envoy" ]; then
+      echo "::warning::@sjawhar/pi-envoy had a release in this run that did not publish, so legion is not released and the worker image is not attested" >&2
+      ok=false
     fi
+    if [ -z "$pi_legion" ]; then
+      echo "::warning::@sjawhar/pi-legion had a release in this run that did not publish, so legion is not released and the worker image is not attested" >&2
+      ok=false
+    fi
+    printf 'ok=%s\npi_envoy_version=%s\npi_legion_version=%s\n' "$ok" "$pi_envoy" "$pi_legion"
     ;;
   version)
     shift
@@ -1446,16 +1567,23 @@ case "$command" in
       echo "::error::release-push.sh handed: usage: release-push.sh handed <tag-prefix> <version> <dir> <file>..." >&2
       exit 1
     fi
-    prefix=$2
-    version=$3
-    dir=${4%/}
-    shift 4
-    if ! is_plain_version "$version"; then
-      echo "::error::release-push.sh handed: version $(quote_all "$version") is not X.Y.Z, each field a number without leading zeros; refusing it" >&2
-      exit 1
-    fi
-    check_hand_over "$dir" "the release does not ship" "$@"
-    printf '%s\n' "$prefix$version"
+    handed_tag "$2" "$3" "$4" "${@:5}"
+    ;;
+  hand-over)
+    [ $# -eq 5 ] ||
+      fail_error "usage: release-push.sh hand-over <manifest> <tag-prefix> <version> <dir>"
+    manifest=$2
+    prefix=$3
+    version=$4
+    dir=$5
+    handed_version "$version"
+    checkout_run_commit
+    name=$(jq -r .name "$manifest") ||
+      fail_error "reading the package name of $(quote_all "$manifest") failed"
+    stem=${name#@}
+    stem="${stem//\//-}-$version"
+    tag=$(handed_tag "$prefix" "$version" "$dir" "$stem.tgz")
+    printf 'tag=%s\nname=%s\nstem=%s\n' "$tag" "$name" "$stem"
     ;;
   legion-targets)
     if [ $# -ne 1 ]; then
@@ -1463,6 +1591,28 @@ case "$command" in
       exit 1
     fi
     legion_targets
+    ;;
+  legion-assets)
+    [ $# -eq 3 ] || fail_error "usage: release-push.sh legion-assets <version> <dir>"
+    version=$2
+    dir=${3%/}
+    handed_version "$version"
+    checkout_run_commit
+    list=$(legion_targets)
+    mapfile -t targets <<<"$list"
+    archives=()
+    for target in "${targets[@]}"; do
+      archives+=("legion-${target%/*}-${target#*/}.tar.gz")
+    done
+    tag=$(handed_tag legion-v "$version" "$dir" "${archives[@]}")
+    (cd "$dir" && sha256sum -- "${archives[@]}" > SHA256SUMS)
+    echo "tag=$tag"
+    echo "subjects<<SUBJECTS"
+    printf '%s\n' "${archives[@]/#/$dir/}"
+    echo "SUBJECTS"
+    echo "files<<FILES"
+    printf '%s\n' "${archives[@]/#/$dir/}" "$dir/SHA256SUMS"
+    echo "FILES"
     ;;
   fold-orphans)
     shift
