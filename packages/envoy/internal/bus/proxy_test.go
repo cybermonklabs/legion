@@ -8,7 +8,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -17,10 +16,11 @@ import (
 // and the server. Once hold is called it holds each new connection before it dials the server,
 // reporting it on held: the client's dial has connected and waits for the server's INFO, which is
 // how a dial to a server that has not answered yet looks. open relays the connections held and
-// every later one; those still held when the proxy closes are closed. With delay set it holds each
-// new connection that long before it dials the server, reporting it on held too, which is how a
-// slow dial looks. With refuse set it closes each new connection instead of dialling the server,
-// after the hold or the delay when there is one, which is how a dial to a NATS that is gone looks.
+// every later one; those still held when the proxy closes are closed. It reports on heldEnded once
+// the relay of a connection it held has ended, whoever closed it: the client, which is how a dial
+// whose handshake failed, or whose connection the client closed once it connected, ends, or the
+// server, or the proxy itself. With refuse set it closes each new connection instead of dialling
+// the server, after the hold when there is one, which is how a dial to a NATS that is gone looks.
 // Once armed, it forwards nothing more the client sends on the connections it relays at that
 // moment, as a failing link loses a request in flight; drop closes every connection it relays, so
 // nats.go reconnects in place, through a relay that forwards again.
@@ -29,12 +29,13 @@ type relayProxy struct {
 	target   string
 	relayed  string
 	holding  atomic.Bool
-	delay    atomic.Int64
 	refuse   atomic.Bool
-	// held receives once for each connection the relay holds or delays.
-	held   chan struct{}
-	opened chan struct{}
-	open   func()
+	// held receives once for each connection the relay holds, and heldEnded once for each of those
+	// whose relay has ended (heldLinkEnded).
+	held      chan struct{}
+	heldEnded chan struct{}
+	opened    chan struct{}
+	open      func()
 	// done is closed when the proxy closes, which ends every hold.
 	done chan struct{}
 	// swallowed receives once what an armed connection held back carries the trigger arm named.
@@ -79,6 +80,7 @@ func startRelayProxyFrom(t *testing.T, host, uri string) *relayProxy {
 		target:    server.Host,
 		relayed:   relayed.String(),
 		held:      make(chan struct{}, 16),
+		heldEnded: make(chan struct{}, 16),
 		opened:    opened,
 		open:      sync.OnceFunc(func() { close(opened) }),
 		done:      make(chan struct{}),
@@ -110,6 +112,7 @@ func (p *relayProxy) relay(client net.Conn) {
 	p.links = append(p.links, link)
 	p.mu.Unlock()
 	if p.holding.Load() {
+		defer p.heldLinkEnded()
 		select {
 		case p.held <- struct{}{}:
 		case <-p.done:
@@ -118,20 +121,6 @@ func (p *relayProxy) relay(client net.Conn) {
 		}
 		select {
 		case <-p.opened:
-		case <-p.done:
-			_ = client.Close()
-			return
-		}
-	}
-	if delay := time.Duration(p.delay.Load()); delay > 0 {
-		select {
-		case p.held <- struct{}{}:
-		case <-p.done:
-			_ = client.Close()
-			return
-		}
-		select {
-		case <-time.After(delay):
 		case <-p.done:
 			_ = client.Close()
 			return
@@ -154,6 +143,17 @@ func (p *relayProxy) relay(client net.Conn) {
 		_ = client.Close()
 	}()
 	p.forward(link)
+}
+
+// heldLinkEnded reports on heldEnded that the relay of a connection the proxy held has ended: the
+// proxy closed the connection (its close, refuse, or a dial of the server that failed), or forward
+// returned once the client or the server closed the link, or drop closed it. It gives up once the
+// proxy has closed, so a row that reads no heldEnded leaves no relay waiting past its end.
+func (p *relayProxy) heldLinkEnded() {
+	select {
+	case p.heldEnded <- struct{}{}:
+	case <-p.done:
+	}
 }
 
 // forward copies what the client sends to the server until either side ends, holding it back

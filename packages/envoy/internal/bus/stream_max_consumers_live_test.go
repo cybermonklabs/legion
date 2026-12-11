@@ -72,7 +72,7 @@ func liveServerJetStream(t *testing.T, image string) (string, nats.JetStreamCont
 	_, uri := testnats.StartImageConfig(t, image, config, liveServerArgs, true)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereAL
 			t.Fatalf("the deployed stream's consumer cap = %d, want the -1 or 0 a server answers for a stream deployed without one", deployed)
 		}
 
-		client, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment), WithKeepInterval(testKeepInterval))
+		client, err := ConnectOwningStream([]string{uri}, answered(t, WithEnvironment(liveServerEnvironment), keptOnFake())...)
 		if err != nil {
 			t.Fatalf("start owning the stream: %v", err)
 		}
@@ -135,13 +135,15 @@ func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereAL
 		}
 
 		// An operator lowers the cap the start wrote; the client's keeper raises it back
-		// within a period, as it does every other setting this binary owns (keepStream).
+		// within a period, as it does every other setting this binary owns (keepStream). Its
+		// period runs on a fake clock of its own (keptOnFake), which the wait moves to each
+		// period the keeper arms until the cap is back (awaitKeptBy).
 		lowered := capped.Config
 		lowered.MaxConsumers = streamMaxConsumers / 2
 		if _, err := js.UpdateStream(&lowered); err != nil {
 			t.Fatalf("operator lowering of the cap: %v", err)
 		}
-		raised := awaitKept(t, js, Stream, "the consumer cap", func(info *nats.StreamInfo) bool {
+		raised := awaitKeptBy(t, []*Client{client}, js, Stream, "the consumer cap", func(info *nats.StreamInfo) bool {
 			return info.Config.MaxConsumers == streamMaxConsumers
 		})
 
@@ -159,14 +161,16 @@ func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereAL
 		if off.Config.MaxConsumers != -1 {
 			t.Fatalf("the stream's consumer cap after the operator unset it = %d, want the -1 this server answers for a stream with no cap", off.Config.MaxConsumers)
 		}
-		awaitKept(t, js, Stream, "the consumer cap over a stream the operator uncapped", func(info *nats.StreamInfo) bool {
+		awaitKeptBy(t, []*Client{client}, js, Stream, "the consumer cap over a stream the operator uncapped", func(info *nats.StreamInfo) bool {
 			return info.Config.MaxConsumers == streamMaxConsumers
 		})
 	})
 
 	t.Run("2.10", func(t *testing.T) {
 		t.Run("a stream with no cap is left exactly as it is", func(t *testing.T) {
-			// The client's logger, so every keeper pass of this subtest logs into it.
+			// The client's logger, so every keeper pass of this subtest logs into it. The keeper's
+			// period runs on a fake clock of its own (keptOnFake), which heldFor moves to each period
+			// it arms, one pass at a time (keeperPasses).
 			logs := captureLogs()
 			uri, js := liveServerJetStream(t, testnats.LegacyImage)
 			deployed := deployStreamWithCap(t, js, 0)
@@ -174,7 +178,7 @@ func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereAL
 				t.Fatalf("the deployed stream's consumer cap = %d, want the -1 or 0 a server answers for a stream deployed without one", deployed)
 			}
 
-			client, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment), WithKeepInterval(testKeepInterval), WithLogger(logs.logger))
+			client, err := ConnectOwningStream([]string{uri}, answered(t, WithEnvironment(liveServerEnvironment), keptOnFake(), WithLogger(logs.logger))...)
 			if err != nil {
 				t.Fatalf("the start against a stream with no cap on a server that caps none: %v, want no update and no refusal", err)
 			}
@@ -197,7 +201,7 @@ func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereAL
 				t.Fatalf("the deployed stream's consumer cap = %d, want the %d it was deployed with", deployed, olderServerDeployedCap)
 			}
 
-			client, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment), WithKeepInterval(testKeepInterval))
+			client, err := ConnectOwningStream([]string{uri}, answered(t, WithEnvironment(liveServerEnvironment), keptOnFake())...)
 			if err == nil {
 				client.Close()
 				t.Fatal("the start raised the cap on a server that cannot take the change, want a refusal")

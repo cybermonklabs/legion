@@ -358,7 +358,7 @@ func awaitClientConnected(t *testing.T, client *Client, cut *natsgo.Conn, reconn
 				least = 0
 			}
 			var back bool
-			if reading, back = connectedAgain(conn, least); back {
+			if reading, back = connectedAgain(ctx, conn, least); back {
 				_, err := client.JS().AccountInfo(natsgo.Context(ctx))
 				if err == nil {
 					return

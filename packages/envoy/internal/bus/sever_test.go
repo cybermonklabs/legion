@@ -23,7 +23,7 @@ func TestASeverableDialThroughTheProxyKeepsItsTCPSocket(t *testing.T) {
 		t.Fatalf("parse the server's URL: %v", err)
 	}
 	proxy := testsocks5.Start(t, parsed.Host)
-	proxied, err := socks5Proxy(proxiedLookup(proxy.Addr))
+	proxied, err := socks5Proxy(proxiedLookup(proxy.Addr), UntilGiveUp(t))
 	if err != nil {
 		t.Fatalf("read the proxy setting: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestASeveredConnectionSendsNothingAPublishWaitedBehindAHeldWrite(t *testing
 		if _, err := subscriber.ChanSubscribe(subject, received); err != nil {
 			t.Fatalf("subscribe to the marker: %v", err)
 		}
-		if err := subscriber.Flush(); err != nil {
+		if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the marker's subscription: %v", err)
 		}
 		conn := client.Connection()
@@ -121,7 +121,7 @@ func TestASeveredConnectionSendsNothingAPublishWaitedBehindAHeldWrite(t *testing
 		if err := replacement.Publish(subject, []byte("after")); err != nil {
 			t.Fatalf("publish the second marker on the replacement connection: %v", err)
 		}
-		if err := replacement.Flush(); err != nil {
+		if err := replacement.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the replacement connection: %v", err)
 		}
 		if msg := testwait.Receive(t, "control: the second marker to reach the subscriber", received); string(msg.Data) != "after" {

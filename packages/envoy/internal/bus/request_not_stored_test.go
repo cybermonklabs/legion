@@ -24,6 +24,7 @@ func TestAForwardRequestTheFullClusterStreamRefusedIsStoredOnceTheStreamHasRoom(
 	t.Parallel()
 	const limit = 16 << 10
 	cluster := testnats.StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
 	client := startOnCluster(t, cluster, answered(t, WithReplicas(3), WithStreamMaxBytes(limit))...)
 	// The row's own reads and purges of the stream need answers, so its JetStream context waits to
 	// the test's give-up (testnats.MaxWait), not Cluster.JetStream's ten seconds, which a loaded

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -26,18 +27,89 @@ import (
 // proxy that ignores the name reaches the server.
 const unresolvable = "nats.example.test:4222"
 
-// waitForConnects waits for the proxy to have received n requests, every one of them want.
-func waitForConnects(t *testing.T, proxy *testsocks5.Server, n int, want testsocks5.Request) {
+// waitForTunnels waits until the proxy relays exactly open tunnels (testsocks5.Tunnels), each one
+// the tunnel of a request it received at index from or later, and returns how many requests it had
+// received by then. Given connected, it holds only while connected reports the step's connection
+// up, which it reads before the tunnels, so the tunnel that connection opened before its handshake
+// is in the read. Every request the proxy has received must be want, at every read: a request for
+// another server, or one handed an address in place of the name the URL spells, fails the row at
+// once.
+//
+// A row counts open tunnels and not requests, since a bound of the real clock can add a request on
+// correct code: the SOCKS5 dialer bounds each dial through the proxy by the bus's connect timeout
+// (connectTimeout, 5 s; socks5Proxy), and nats.go bounds each handshake by the same timeout
+// (options). These rows leave WithConnectTimeout unset, so their first and replacement connects
+// retain both real-clock bounds. A try that either one ends is tried again (connectTrying,
+// nats.go's reconnect), each try with a request of its own.
+// A try that a bound ended leaves its request but no open tunnel: the SOCKS5 dialer closes the
+// socket of a dial it gives up, nats.go closes the socket of a connect whose handshake failed, and
+// the proxy closes the tunnel once it has read that close, which this waits for. A reconnect in
+// place is the exception: nats.go leaves the socket of one whose handshake failed to the garbage
+// collector (severableDialer), so a row that reconnects in place first gives its connection's
+// handshakes the test's own bound (testnats.OwnConnectTimeout).
+//
+// What this cannot tell apart: a client that hands the proxy a request it does not need, drops it
+// at once and connects over the next looks the same as a correct retry after a try a bound ended.
+func waitForTunnels(t *testing.T, proxy *testsocks5.Server, want testsocks5.Request, open, from int, connected func() bool) int {
 	t.Helper()
-	waitFor(t, fmt.Sprintf("%d requests at the proxy", n), func() bool { return len(proxy.Requests()) >= n })
-	requireConnects(t, proxy, slices.Repeat([]testsocks5.Request{want}, n))
+	what := fmt.Sprintf("the proxy to relay exactly %d open tunnels, each of a request from index %d on", open, from)
+	if connected != nil {
+		what += ", with the step's connection up"
+	}
+	tunnels := testwait.Until(t, what, func() ([]testsocks5.Tunnel, bool) {
+		up := connected == nil || connected()
+		tunnels := proxy.Tunnels()
+		if i := slices.IndexFunc(tunnels, func(tunnel testsocks5.Tunnel) bool { return tunnel.Request != want }); i >= 0 {
+			t.Fatalf("the proxy received request %d %+v, want every one %+v; every request with its tunnel: %+v", i, tunnels[i].Request, want, tunnels)
+		}
+		opened, since := 0, 0
+		for i, tunnel := range tunnels {
+			if tunnel.Open {
+				opened++
+				if i >= from {
+					since++
+				}
+			}
+		}
+		return tunnels, up && opened == open && since == open
+	})
+	return len(tunnels)
 }
 
-func requireConnects(t *testing.T, proxy *testsocks5.Server, want []testsocks5.Request) {
+// requireNoRequestSince fails the row unless the proxy has received exactly n requests, the count
+// the row read at since, a moment at which the step's connection was up: its connect had returned,
+// nats.go had reconnected it in place, or the client had installed it (waitForTunnels returns the
+// count it read at the last two). No try is in flight from such a moment, so no bound of the real
+// clock can end one, and correct code hands the proxy no request until the row's next step.
+func requireNoRequestSince(t *testing.T, proxy *testsocks5.Server, n int, since string) {
 	t.Helper()
-	if got := proxy.Requests(); !slices.Equal(got, want) {
-		t.Fatalf("the proxy received %+v, want %+v", got, want)
+	if got := proxy.Requests(); len(got) != n {
+		t.Fatalf("the proxy received %d requests since %s, want none; every request: %+v", len(got)-n, since, got)
 	}
+}
+
+// reconnectedSince reads conn's count of reconnects and returns a report of whether nats.go has
+// reconnected conn in place since then and conn is connected again. nats.go counts a reconnect once
+// its dial has connected, before the handshake (nats.go v1.55.0 doReconnect), and reads connected
+// only once a handshake has succeeded, so the two read in that order mean a redial's handshake is
+// done.
+func reconnectedSince(conn *natsgo.Conn) func() bool {
+	before := conn.Stats().Reconnects
+	return func() bool { return conn.Stats().Reconnects > before && conn.IsConnected() }
+}
+
+// requestFor is the request the proxy is handed for a connection to server, host:port as the URL
+// spells it: an IPv4 address as one (0x01), an IPv6 address as one (0x04), and any other host as a
+// name (0x03), unresolved.
+func requestFor(server string) testsocks5.Request {
+	host, _, _ := net.SplitHostPort(server)
+	request := testsocks5.Request{AddressType: 0x03, Address: server}
+	if ip := net.ParseIP(host); ip.To4() != nil {
+		request.AddressType = 0x01
+	} else if ip != nil {
+		request.AddressType = 0x04
+	}
+	return request
 }
 
 // lookupOf is a connect's environment (WithEnvironment, Dial's environment) holding values and
@@ -96,11 +168,33 @@ type clientConnect func([]string, ...bus.ConnectOption) (*bus.Client, error)
 // for a Client the replacement its recovery dials once the connection is closed. The name resolves
 // nowhere, so a connection that went around the proxy would reach nothing.
 //
-// nats.go waits shortReconnectWait, not the bus's second, before it redials in place
-// (WithReconnectWait): the row waits for the redial to reach the proxy and reads no duration. A
-// round trip publishes its marker again at each ask until the marker comes back, since a publish
-// made before the server holds the subscription again is lost, and reads what has come back so far
-// without waiting for more.
+// At each step the row waits for the proxy to relay exactly one open tunnel, the step's
+// connection's, with every request it has received naming the server (waitForTunnels): once the
+// connect has returned; after the drop, once nats.go reports the connection reconnected in place
+// (reconnectedSince); and after the close, once the client is connected over a connection other
+// than the one closed. From then until the step's round trip has come back, the proxy receives no
+// request (requireNoRequestSince). The row counts no requests besides: a try that a 5 s bound of
+// the real clock ends on correct code hands the proxy one more, and waitForTunnels says why that
+// bound cannot change what the row reads instead. So a client that hands the proxy a request it
+// does not need, drops it at once and connects over the next passes the row, as a correct retry
+// after a try the bound ended does. The reconnect in place's handshake is bounded by the test's
+// give-up (testnats.OwnConnectTimeout), not by the 5 s connect timeout, since nats.go leaves the
+// socket of a reconnect whose handshake failed open.
+//
+// nats.go waits bus.ShortReconnectWait, not the bus's second, before it redials in place
+// (WithReconnectWait): the row waits for the reconnect and reads no duration. A round trip
+// publishes its marker again at each ask until the marker comes back, since a publish made before
+// the server holds the subscription again is lost, and reads what has come back so far without
+// waiting for more.
+//
+// A client's round trip publishes on a role lane, over core NATS: Publish arms its bound
+// (publishBound) on the client's clock (WithClock), and the core publish under it arms it there
+// again as the window its flush waits for the server's answer within (PublishCoreContext). That
+// clock is a fake whose moment stands still and that nothing moves before the test's give-up
+// (clocktest.New, bus.MovedAtTheGiveUp), so no bound ends a publish before the server has answered
+// its flush. The row needs none of the client's timers to fire: nats.go's redial waits on nats.go's
+// own timer, and the recovery that dials the replacement makes its first attempt at once, waiting
+// on the client's clock only after an attempt that failed (recoverUntilHealthy).
 func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 	t.Parallel()
 	want := testsocks5.Request{AddressType: 0x03, Address: unresolvable}
@@ -109,12 +203,14 @@ func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
 			fake := testsocks5.Start(t, hostOf(t, uri))
-			client, err := connect([]string{withHost(t, uri, unresolvable)}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)), bus.WithReconnectWait(shortReconnectWait))...)
+			client, err := connect([]string{withHost(t, uri, unresolvable)}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)), bus.WithReconnectWait(bus.ShortReconnectWait), bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 			if err != nil {
 				t.Fatalf("connect through the proxy: %v", err)
 			}
 			t.Cleanup(client.Close)
-			requireConnects(t, fake, []testsocks5.Request{want})
+			connected := len(fake.Requests())
+			waitForTunnels(t, fake, want, 1, 0, nil)
+			testnats.OwnConnectTimeout(t, client.Conn)
 
 			const topic = "notifications.role.socks5"
 			received := make(chan []byte, 64)
@@ -140,17 +236,25 @@ func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 				})
 			}
 			roundTrip("after-the-first-connect")
+			requireNoRequestSince(t, fake, connected, "the connect returned")
 
+			from, conn := len(fake.Requests()), client.Conn
+			reconnected := reconnectedSince(conn)
 			fake.DropAll()
-			waitForConnects(t, fake, 2, want)
+			connected = waitForTunnels(t, fake, want, 1, from, reconnected)
 			roundTrip("after-the-reconnect-in-place")
+			requireNoRequestSince(t, fake, connected, "nats.go reconnected in place")
 
 			// A connection nats.go has closed is replaced by the client's recovery, which dials
 			// with the same proxy.
-			client.Conn.Close()
-			waitForConnects(t, fake, 3, want)
-			waitFor(t, "the replacement connection", client.Connected)
+			from = len(fake.Requests())
+			conn.Close()
+			connected = waitForTunnels(t, fake, want, 1, from, func() bool {
+				replacement := client.ConnectedConn()
+				return replacement != nil && replacement != conn
+			})
 			roundTrip("after-the-replacement")
+			requireNoRequestSince(t, fake, connected, "the client installed the replacement")
 		})
 	}
 
@@ -158,12 +262,14 @@ func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 		t.Parallel()
 		uri := testnats.URL(t)
 		fake := testsocks5.Start(t, hostOf(t, uri))
-		conn, err := bus.Dial("socks5-test", []string{withHost(t, uri, unresolvable)}, proxied(fake.Addr), bus.WithReconnectWait(shortReconnectWait))
+		conn, err := bus.Dial("socks5-test", []string{withHost(t, uri, unresolvable)}, proxied(fake.Addr), bus.WithReconnectWait(bus.ShortReconnectWait))
 		if err != nil {
 			t.Fatalf("dial through the proxy: %v", err)
 		}
 		t.Cleanup(conn.Close)
-		requireConnects(t, fake, []testsocks5.Request{want})
+		connected := len(fake.Requests())
+		waitForTunnels(t, fake, want, 1, 0, nil)
+		testnats.OwnConnectTimeout(t, conn)
 
 		const subject = "socks5.dial"
 		received := make(chan *natsgo.Msg, 64)
@@ -187,16 +293,26 @@ func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 			})
 		}
 		roundTrip("after-the-first-connect")
+		requireNoRequestSince(t, fake, connected, "the dial returned")
 
+		from := len(fake.Requests())
+		reconnected := reconnectedSince(conn)
 		fake.DropAll()
-		waitForConnects(t, fake, 2, want)
+		connected = waitForTunnels(t, fake, want, 1, from, reconnected)
 		roundTrip("after-the-reconnect-in-place")
+		requireNoRequestSince(t, fake, connected, "nats.go reconnected in place")
 	})
 }
 
 // Handed a name this machine resolves, the bus still hands the proxy the name, never an address:
 // nats.go resolves a URL's host itself unless told not to, and the address it found would reach
-// nothing through a proxy that knows names this machine's resolver does not.
+// nothing through a proxy that knows names this machine's resolver does not. Once the connect has
+// returned, the proxy relays exactly one open tunnel, every request it has received is the name,
+// and it receives no request while the row waits for that tunnel. The row counts open tunnels and
+// not requests, since a 5 s bound of the real clock can add a request on correct code
+// (waitForTunnels says why it cannot change an open tunnel), so a client that hands the proxy a
+// request it does not need, drops it at once and connects over the next passes the row, as a
+// correct retry does.
 func TestSOCKS5ProxyIsHandedANameTheResolverKnows(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -211,12 +327,20 @@ func TestSOCKS5ProxyIsHandedANameTheResolverKnows(t *testing.T) {
 		t.Fatalf("connect through the proxy: %v", err)
 	}
 	t.Cleanup(client.Close)
-	requireConnects(t, fake, []testsocks5.Request{{AddressType: 0x03, Address: "localhost:" + port}})
+	connected := len(fake.Requests())
+	waitForTunnels(t, fake, testsocks5.Request{AddressType: 0x03, Address: "localhost:" + port}, 1, 0, nil)
+	requireNoRequestSince(t, fake, connected, "the connect returned")
 }
 
 // A connect handed an environment that does not set the proxy dials the server directly, whatever
 // the process environment names; one left on the process environment goes through the proxy it
-// names. The connect's own lookup decides, never the process environment beside it.
+// names: once that connect has returned, the proxy relays exactly one open tunnel, every request
+// it has received is for the server as its URL spells it, and it receives no request while the row
+// waits for that tunnel. The row counts open tunnels and not requests, since a 5 s bound of the
+// real clock can add a request on correct code (waitForTunnels says why it cannot change an open
+// tunnel), so a client that hands the proxy a request it does not need, drops it at once and
+// connects over the next passes the row, as a correct retry does. The connect's own lookup decides,
+// never the process environment beside it.
 func TestNoProxyIsDialedWhenTheSettingIsUnset(t *testing.T) {
 	// Not parallel: it sets ENVOY_NATS_SOCKS5_PROXY and ENVOY_ALLOW_REMOTE_NATS on the process
 	// environment (t.Setenv), the very thing a connect's own lookup is held apart from and the one
@@ -249,15 +373,12 @@ func TestNoProxyIsDialedWhenTheSettingIsUnset(t *testing.T) {
 		t.Fatalf("connect on the process environment: %v", err)
 	}
 	t.Cleanup(throughProxy.Close)
+	connected := len(fake.Requests())
 	if got := throughProxy.Conn.ConnectedAddr(); got != fake.Addr {
 		t.Fatalf("connected to %s, want the proxy %s", got, fake.Addr)
 	}
-	host, _, _ := net.SplitHostPort(server)
-	addressType := byte(0x03)
-	if net.ParseIP(host) != nil {
-		addressType = 0x01
-	}
-	requireConnects(t, fake, []testsocks5.Request{{AddressType: addressType, Address: server}})
+	waitForTunnels(t, fake, requestFor(server), 1, 0, nil)
+	requireNoRequestSince(t, fake, connected, "the connect on the process environment returned")
 	// The count the direct connect read as zero counts this one, so a direct connect that dialled
 	// the proxy too would have shown there.
 	if accepted := fake.Accepted(); accepted < 1 {
@@ -273,30 +394,32 @@ func TestNoProxyIsDialedWhenTheSettingIsUnset(t *testing.T) {
 // setting. Each connect makes the bus's ten attempts, a wait after each, on a dial clock of the
 // row's own (WithDialClock) that the row moves past each wait once the connect has armed it
 // (connectOnClock); the subtests run in parallel. Every proxy is a loopback address: nothing is
-// looked up.
+// looked up. The proxy nothing listens on is a port the test holds refusing (testport.Refused),
+// and the silent proxy relays to that same port, so no other process can answer there.
 func TestAFailedConnectThroughAProxyNamesIt(t *testing.T) {
 	t.Parallel()
 	urls := []string{"nats://" + unresolvable}
-	silent := testsocks5.Start(t, "127.0.0.1:1")
+	refused := testport.Refused(t)
+	silent := testsocks5.Start(t, refused)
 	unreachable := testsocks5.StartRefusing(t, 0x04)
 	for _, proxy := range []struct {
 		name, address string
 		also          []string
 	}{
-		{"nothing listens", "127.0.0.1:1", []string{"connection refused"}},
+		{"nothing listens", refused, []string{"connection refused"}},
 		{"closes without answering", silent.Addr, nil},
 		{"answers host unreachable", unreachable.Addr, []string{"host unreachable"}},
 	} {
 		for name, connect := range map[string]func(address string, clock *clocktest.Fake) error{
 			"Connect": func(address string, clock *clocktest.Fake) error {
-				client, err := bus.Connect(urls, bus.WithEnvironment(proxied(address)), bus.WithDialClock(clock))
+				client, err := bus.Connect(urls, bus.WithEnvironment(proxied(address)), bus.WithDialClock(clock), bus.WithConnectTimeout(bus.UntilGiveUp(t)))
 				if err == nil {
 					client.Close()
 				}
 				return err
 			},
 			"Dial": func(address string, clock *clocktest.Fake) error {
-				conn, err := bus.Dial("socks5-test", urls, proxied(address), bus.WithDialClock(clock))
+				conn, err := bus.Dial("socks5-test", urls, proxied(address), bus.WithDialClock(clock), bus.WithConnectTimeout(bus.UntilGiveUp(t)))
 				if err == nil {
 					conn.Close()
 				}

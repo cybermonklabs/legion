@@ -32,6 +32,7 @@ import (
 func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
 	ctx := context.Background()
 	const session = "ses_a"
 	agent := contracts.LegacyAgentSubject(session)
@@ -60,9 +61,10 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 	// an answer, so the publish can time out (nats.ErrTimeout) rather than be answered no-responders
 	// (nats.ErrNoStreamResponse). A server that stored the message and never answered would time out
 	// too, so the publish's result decides nothing: the step reads the stream's last sequence before
-	// and after it. The publish is a write the server may apply, sent once, so it keeps the bus's
-	// ten seconds (RequestTimeout, nats.AckWait on the call) rather than the context's wait to the
-	// give-up, which a publish that draws no answer would wait out whole.
+	// and after it. The publish is a write the server may apply, sent once (nats.RetryAttempts(0):
+	// nats.go would otherwise send it again up to twice, 250 ms after each no-responders answer),
+	// so it keeps the bus's ten seconds (RequestTimeout, nats.AckWait on the call) rather than the
+	// context's wait to the give-up, which a publish that draws no answer would wait out whole.
 	original := info.Config
 	narrowed := original
 	narrowed.Subjects = slices.Clone(original.Subjects)
@@ -76,15 +78,13 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 		narrowed.Metadata[key] = value
 	}
 	narrowed.Metadata[generationKey] = frozenGeneration
-	if _, err := js.UpdateStream(&narrowed); err != nil {
-		t.Fatalf("narrow notifications.team.>: %v", err)
-	}
+	testnats.UpdateStream(t, js, narrowed)
 	settled := testnats.AwaitSettledStream(t, js, Stream)
 	if read := settled.Config.Subjects; slices.Contains(read, "notifications.team.>") ||
 		!slices.Contains(read, "notifications.team.__envoy_move_frozen.>") {
 		t.Fatalf("the server reads the stream's subjects as %v, want notifications.team.> narrowed", read)
 	}
-	_, err = js.Publish(teamT, []byte("narrowed"), nats.AckWait(RequestTimeout))
+	_, err = js.Publish(teamT, []byte("narrowed"), nats.AckWait(RequestTimeout), nats.RetryAttempts(0))
 	if last := testnats.AwaitSettledStream(t, js, Stream).State.LastSeq; last != settled.State.LastSeq {
 		t.Fatalf("a JetStream publish on %s while narrowed returned %v, and the stream's last sequence moved from %d to %d: the stream stored it",
 			teamT, err, settled.State.LastSeq, last)
@@ -105,11 +105,7 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 	// The create and the update go through the stream's Raft group, and the Info that follows one
 	// can reach a member that has not applied it yet: a read of the filter waits for the group to
 	// hold what the call sent (a run beside 11 others read the filter without notifications.team.u
-	// a moment after UpdateFilter returned). The wait is Eventually's minute and not the test
-	// binary's deadline: a subject the server truly dropped never arrives, and that is the
-	// regression this row is here to catch, so it fails the row a minute in rather than hold a
-	// lane until the binary's alarm. Eventually's failure names what it waited for and not what it
-	// read, so the defer names the filter the server last answered.
+	// a moment after UpdateFilter returned).
 	requireFilters := func(step string, subjects []string) {
 		t.Helper()
 		want := slices.Sorted(slices.Values(SessionConsumerFilters(subjects)))
@@ -119,14 +115,14 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 				t.Logf("%s: the filter last read from the server was %v", step, read)
 			}
 		}()
-		testwait.Eventually(t, step+": the server to hold the filter "+strings.Join(want, " "), func() bool {
+		testwait.Until(t, step+": the server to hold the filter "+strings.Join(want, " "), func() ([]string, bool) {
 			info, err := consumers.Info(ctx, session)
 			if err != nil {
 				read = []string{"the consumer could not be read: " + err.Error()}
-				return false
+				return read, false
 			}
 			read = slices.Sorted(slices.Values(info.Config.FilterSubjects))
-			return slices.Equal(read, want)
+			return read, slices.Equal(read, want)
 		})
 		if !slices.Contains(read, teamT) {
 			t.Fatalf("%s: the server holds the filter %v, without %s", step, read, teamT)
@@ -147,9 +143,7 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 	// Step 4: the restore, and delivery on the filter in stream order.
 	restored := original
 	restored.Metadata = narrowed.Metadata
-	if _, err := js.UpdateStream(&restored); err != nil {
-		t.Fatalf("restore the stream's subjects: %v", err)
-	}
+	testnats.UpdateStream(t, js, restored)
 	if read := testnats.AwaitSettledStream(t, js, Stream).Config.Subjects; !slices.Contains(read, "notifications.team.>") {
 		t.Fatalf("the server reads the restored subjects as %v, want notifications.team.> back", read)
 	}

@@ -7,6 +7,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // connectedAnswerWithin is how long Connected may take while nats.go holds its connection's lock.
@@ -24,7 +26,7 @@ func TestConnectedAnswersWhileAReconnectDialHangs(t *testing.T) {
 	// wall-clock bound.
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.WithName(t.Name()))
+	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithName(t.Name()), bus.WithReconnectWait(bus.ShortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -35,9 +37,9 @@ func TestConnectedAnswersWhileAReconnectDialHangs(t *testing.T) {
 
 	// Every connection from here is held before the proxy dials the server, so the reconnect
 	// reaches no INFO and hangs with the connection's lock held.
-	proxy.delay.Store(int64(time.Minute))
+	proxy.hold()
 	proxy.drop()
-	awaitHeldConnectionLock(t, client.Conn)
+	awaitHeldConnectionLock(t, proxy, client.Conn)
 
 	read := time.Now()
 	connected := client.Connected()
@@ -50,28 +52,16 @@ func TestConnectedAnswersWhileAReconnectDialHangs(t *testing.T) {
 
 	// The reconnect that lands is what puts the answer back: a flag the callbacks stopped keeping
 	// current would leave the client reading disconnected for the rest of its life.
-	proxy.delay.Store(0)
+	proxy.open()
 	waitFor(t, "the client to read connected again once its link is back", client.Connected)
 }
 
-// awaitHeldConnectionLock returns once a read of conn's state has gone unanswered for
-// connectedAnswerWithin, which is nats.go holding the connection's lock across a reconnect dial
-// that hangs (doReconnect, processConnectInit). Each read is left on its own goroutine: it
-// returns when the lock is let go.
-func awaitHeldConnectionLock(t *testing.T, conn *natsgo.Conn) {
+// awaitHeldConnectionLock returns once nats.go holds conn's connection lock across a reconnect dial
+// that hangs (doReconnect, processConnectInit): the proxy has reported the dial it holds (held),
+// which nats.go makes with that lock taken and keeps it through, and the lock reads taken
+// (testnats.AwaitLockHeld). Both are states the row reads, through the shared wait.
+func awaitHeldConnectionLock(t *testing.T, proxy *relayProxy, conn *natsgo.Conn) {
 	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			_ = conn.Status()
-		}()
-		select {
-		case <-done:
-			time.Sleep(10 * time.Millisecond)
-		case <-time.After(connectedAnswerWithin):
-			return
-		}
-	}
-	t.Fatal("nats.go never held the connection's lock across a hanging reconnect dial")
+	testwait.Receive(t, "the proxy to hold the reconnect's dial", proxy.held)
+	testnats.AwaitLockHeld(t, conn)
 }

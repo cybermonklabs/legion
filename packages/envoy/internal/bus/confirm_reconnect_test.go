@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -88,6 +90,7 @@ func TestConfirmPublishedRefusesADenialAReconnectCleared(t *testing.T) {
 	var once sync.Once
 	disconnected := make(chan struct{})
 	conn, err := nats.Connect(denyThenDrop(t, subject, false),
+		nats.Timeout(UntilGiveUp(t)),
 		nats.ReconnectWait(time.Hour),
 		nats.MaxReconnects(-1),
 		nats.DisconnectErrHandler(func(*nats.Conn, error) { once.Do(func() { close(disconnected) }) }),
@@ -102,8 +105,7 @@ func TestConfirmPublishedRefusesADenialAReconnectCleared(t *testing.T) {
 		t.Fatalf("publish: %v", err)
 	}
 	// No span of its own: the flush's answer can come late on a loaded machine with nothing wrong.
-	// forgedWait, since FlushWithContext refuses a context with no deadline (-timeout 0).
-	if err := conn.FlushWithContext(forgedWait(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 	// nats.go queues the disconnect callback after the reconnect has cleared the last error
@@ -124,6 +126,7 @@ func TestConfirmPublishedRefusesADenialACompletedReconnectCleared(t *testing.T) 
 	var once sync.Once
 	reconnected := make(chan struct{})
 	conn, err := nats.Connect(denyThenDrop(t, subject, true),
+		nats.Timeout(UntilGiveUp(t)),
 		nats.ReconnectWait(10*time.Millisecond),
 		nats.MaxReconnects(-1),
 		nats.ReconnectHandler(func(*nats.Conn) { once.Do(func() { close(reconnected) }) }),
@@ -138,8 +141,7 @@ func TestConfirmPublishedRefusesADenialACompletedReconnectCleared(t *testing.T) 
 		t.Fatalf("publish: %v", err)
 	}
 	// No span of its own: the flush's answer can come late on a loaded machine with nothing wrong.
-	// forgedWait, since FlushWithContext refuses a context with no deadline (-timeout 0).
-	if err := conn.FlushWithContext(forgedWait(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 	// nats.go queues the reconnect callback once the new connection is marked connected.
@@ -236,7 +238,7 @@ func answeringServer(t *testing.T, deny string, ack string) *nats.Conn {
 			}
 		}
 	}()
-	conn, err := nats.Connect("nats://"+listener.Addr().String(), nats.MaxReconnects(0))
+	conn, err := nats.Connect("nats://"+listener.Addr().String(), nats.MaxReconnects(0), nats.Timeout(UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -251,17 +253,17 @@ func TestPublishConfirmedReadsTheStateBeforeThePublish(t *testing.T) {
 	subject := "notifications.role.reviewer"
 	conn := answeringServer(t, subject, "")
 	client := &Client{Conn: conn}
+	// testnats.Context reports a deadline even under -timeout 0, so publishConfirmed does not
+	// read the window as spent, and the flush below accepts it.
+	ctx := testnats.Context(t)
 	// A publish whose own flush has the server's violation recorded before it returns.
 	answered := func(msg *nats.Msg) error {
 		if err := conn.PublishMsg(msg); err != nil {
 			return err
 		}
-		return conn.Flush()
+		return conn.FlushWithContext(ctx)
 	}
 
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong. forgedWait,
-	// since publishConfirmed reads a context with no deadline (-timeout 0) as a spent window.
-	ctx := forgedWait(t)
 	err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, answered)
 	if !errors.Is(err, ErrPublishDenied) {
 		t.Fatalf("a publish the server denied while it ran returned %v, want ErrPublishDenied", err)
@@ -276,27 +278,42 @@ func TestAnUnconfirmedForwardTheStreamStoredIsDelivered(t *testing.T) {
 	conn := answeringServer(t, "notifications.other", storedAck)
 	client := &Client{Conn: conn}
 
-	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 2*time.Second, Keep{})
+	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 24*time.Hour, Keep{})
 	if err != nil {
 		t.Fatalf("an unconfirmed forward was refused outright: %v", err)
 	}
-	if _, err := forward.Wait(); err != nil {
+	testwait.Returns(t, "the unconfirmed forward's wait to end on the stream's acknowledgement", func() { _, err = forward.Wait() })
+	if err != nil {
 		t.Fatalf("an unconfirmed forward the stream acknowledged returned %v, want nil", err)
 	}
 }
 
 // An unconfirmed forward the stream never acknowledged is not stored, and says why it is
-// unconfirmed: the listener reports it delivery_failed rather than delivered.
+// unconfirmed: the listener reports it delivery_failed rather than delivered. The forward's window
+// runs on the client's clock (WithClock), a clocktest.Fake the row moves to the window's end once
+// Wait has armed it there: the flush the forward makes first is answered however late a loaded
+// machine lets it, and only the row's move ends the window.
 func TestAnUnconfirmedForwardWithoutTheStreamsAcknowledgementIsNotStored(t *testing.T) {
 	t.Parallel()
 	conn := answeringServer(t, "notifications.other", "")
-	client := &Client{Conn: conn}
+	start := time.Now()
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
+	client := &Client{Conn: conn, clock: fake}
 
-	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 300*time.Millisecond, Keep{})
+	const window = 300 * time.Millisecond
+	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), window, Keep{})
 	if err != nil {
 		t.Fatalf("an unconfirmed forward was refused outright: %v", err)
 	}
-	_, err = forward.Wait()
+	waited := make(chan error, 1)
+	go func() {
+		_, err := forward.Wait()
+		waited <- err
+	}()
+	end := start.Add(window)
+	fake.AwaitArmedAt(t, "the forward's wait for the end of its window", end)
+	fake.Set(end)
+	err = testwait.Receive(t, "the unconfirmed forward's wait to end at the end of its window", waited)
 	if !errors.Is(err, ErrPublishUnconfirmed) || !errors.Is(err, ErrForwardNotStored) {
 		t.Fatalf("an unconfirmed forward with no acknowledgement returned %v, want the unconfirmed error wrapped by ErrForwardNotStored", err)
 	}
@@ -309,23 +326,30 @@ const storedAck = `{"stream":"ENVOY_NOTIFICATIONS","seq":1}`
 // a role send answers the stored forward by. A stream's duplicate that names no sequence is no
 // stored forward: Wait says so at once, as ErrForwardNotStored wrapping
 // ErrDuplicateWithoutSequence, rather than wait out the forward's window for an answer that does
-// not come; the check is that Wait returned before the forward's own deadline, which a wait for
-// the window's end cannot. A reply that names no stream is no acknowledgement, whatever else it
-// says, and Wait passes it over for the stream's acknowledgement after it.
+// not come. Each forward's window runs on its client's clock (WithClock), a clocktest.Fake that
+// nothing moves before the test's give-up (movedAtTheGiveUp), and the row waits for Wait through
+// testwait: a wait for the window's end would end only at that give-up, where movedAtTheGiveUp
+// fails the row before it moves the fake past every deadline armed on it, the window's end among
+// them. The check is that the fake still stands before the forward's own deadline once Wait has
+// returned, where a wait for the window's end cannot leave it. A reply that names no stream is no
+// acknowledgement, whatever else it says, and Wait passes it over for the stream's acknowledgement
+// after it.
 func TestAForwardsWaitReturnsTheStreamsVerdict(t *testing.T) {
 	t.Parallel()
-	// window is long beside any answer's time on a loaded runner, so only a wait that does not end
-	// on the answer reaches it.
+	// window is the forward's, armed on a fake nothing moves before the test's give-up, so only a
+	// wait that does not end on the answer reaches it, and only at that give-up.
 	const window = 30 * time.Second
 	forward := func(t *testing.T, ack string) (StoredAck, bool, error) {
 		t.Helper()
-		client := &Client{Conn: answeringServer(t, "", ack)}
+		fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+		client := &Client{Conn: answeringServer(t, "", ack), clock: fake}
 		pending, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), window, Keep{})
 		if err != nil {
 			t.Fatalf("the forward was refused outright: %v", err)
 		}
-		got, err := pending.Wait()
-		return got, time.Now().Before(pending.deadline), err
+		var got StoredAck
+		testwait.Returns(t, "the forward's wait to end on the stream's answer", func() { got, err = pending.Wait() })
+		return got, fake.Now().Before(pending.deadline), err
 	}
 	if got, _, err := forward(t, `{"stream":"ENVOY_NOTIFICATIONS","seq":7,"duplicate":true}`); err != nil || got != (StoredAck{Sequence: 7, Duplicate: true}) {
 		t.Fatalf("a duplicate forward's wait = %+v (%v), want sequence 7 and Duplicate", got, err)

@@ -8,11 +8,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -28,26 +31,54 @@ import (
 
 const serviceTokenAccount = "system:serviceaccount:example-ns:example-listener"
 
-// unsignedToken is a platform token naming serviceTokenAccount and lapsing at expiry, which the
-// test's ServiceToken reads unverified.
-func unsignedToken(expiry time.Time) string {
+// unsignedToken is a platform token naming serviceTokenAccount, issued at issued and lapsing at
+// expiry, which the test's ServiceToken reads unverified.
+func unsignedToken(issued, expiry time.Time) string {
 	encode := func(v any) string {
 		raw, _ := json.Marshal(v)
 		return base64.RawURLEncoding.EncodeToString(raw)
 	}
 	return encode(map[string]string{"alg": "none"}) + "." +
-		encode(map[string]any{"sub": serviceTokenAccount, "iat": time.Now().Unix(), "exp": expiry.Unix()}) + ".unsigned"
+		encode(map[string]any{"sub": serviceTokenAccount, "iat": issued.Unix(), "exp": expiry.Unix()}) + ".unsigned"
 }
 
 // A bus connection presenting a service's token file moves to the later token the file holds,
 // natscred.ServiceRenewBefore ahead of the one it connected with, by one reconnect, and stays up.
-// The keeper first dials a throwaway connection with the later token and reconnects only once
-// that is admitted, so the auth service is presented the later token twice, by that probe and by
-// the connection's one reconnect.
+// The keeper first dials a throwaway connection (a probe) with the later token and reconnects only
+// once that is admitted. The test moves the keeper's clock through the first renewal and any polls
+// for the reconnect. Once the keeper arms the later token's renewal, it has finished the first and
+// waits for the next; the test then reads what the server admitted and what the auth service was
+// presented, and checks that the connection is up.
+//
+// The row counts what the server admitted, not presentations or reconnects. Two bounds on the
+// real clock can refuse a presentation of the later token on correct code, and the row can take
+// neither off: the server refuses a client whose callout the auth service has not answered within
+// its 2 s authorization timeout (testnats.CalloutAuthTimeout), and the auth service refuses a
+// decision past its own budget. A probe so refused is tried again, and so is a reconnect, which
+// nats.go counts at its dial (nats.go v1.55.0 doReconnect), so on correct code the auth service
+// can be presented the later token more than twice and nats.go can count more than one reconnect.
+// Neither bound can admit a client, so neither can add to a count of admissions. The server closes
+// each client it refuses at authorization with the reason AuthenticationViolation, whichever bound
+// refused it, so the row reads each connection whose CONNECT named the client or its probe, and
+// that the server's record lists open or closed with any other reason, as admitted
+// (serviceTokenAdmissionsOf). From that record it requires exactly one probe admitted; after
+// Dial, exactly one connection of the client's own admitted, the one whose server-assigned client
+// ID the client is on at the end; and that probe taken before every connection the client made
+// after Dial (the server numbers its connections in the order it takes them), so the keeper
+// reconnected only once its probe was admitted. It also requires that no call after Dial presented
+// the first token to the auth service: the file only ever holds the two tokens, so each client the
+// server admitted after Dial presented the later one. The first token is counted from after Dial,
+// since Dial tries its connect again after a failed try (connectTrying), which presents it once
+// more.
+//
+// Dial uses the test's give-up (bus.WithConnectTimeout) for its TCP/SOCKS5 dials and handshakes,
+// not the client's 5 s connect timeout. The probe inherits that bound, so no client gives up on a
+// handshake the server has yet to answer.
 func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	t.Parallel()
+
 	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys)
+	server, url := testnats.StartWithCalloutServer(t, keys)
 	dir := t.TempDir()
 	write := func(name, text string) string {
 		path := filepath.Join(dir, name)
@@ -58,10 +89,11 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	var presented []string
 	services, err := config.ParseNATSServices("listener/example-hub/*="+serviceTokenAccount, boot.Settings{})
 	require.NoError(t, err)
-	service, err := natscallout.Start(t.Context(), natscallout.Settings{
+	settings := natscallout.Settings{
 		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
-	}, natscallout.Deps{
+	}
+	deps := natscallout.Deps{
 		ServiceToken: func(_ context.Context, raw string) (identity.Caller, error) {
 			mu.Lock()
 			presented = append(presented, raw)
@@ -83,7 +115,8 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 			return identity.Caller{Account: account, IssuedAt: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
 		},
 		Log: slog.New(slog.DiscardHandler),
-	})
+	}
+	service, err := natscallout.Start(t.Context(), settings, deps)
 	require.NoError(t, err)
 	t.Cleanup(service.Close)
 	// No span of its own: the service can report ready late on a loaded machine with nothing wrong.
@@ -101,26 +134,120 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 		return n
 	}
 
-	first := unsignedToken(time.Now().Add(natscred.ServiceRenewBefore + 2*time.Second))
+	// Keep both expiries far in the wall-clock future but inside the auth service's
+	// one-hour limit from issue. The token stores both times in whole seconds.
+	fake := clocktest.New(time.Now().Truncate(time.Second))
+	issued := fake.Now()
+	firstExpiry, laterExpiry := issued.Add(40*time.Minute), issued.Add(55*time.Minute)
+	first := unsignedToken(issued, firstExpiry)
 	tokenFile := write("token", first)
 	environment := map[string]string{bus.ServiceTokenFileEnvVar: tokenFile, bus.AllowRemoteEnvVar: "1"}
 	nc, err := bus.Dial("service-token-test", []string{url}, func(name string) (string, bool) {
 		value, set := environment[name]
 		return value, set
-	})
+	}, bus.WithClock(fake), bus.WithConnectTimeout(bus.UntilGiveUp(t)))
 	require.NoError(t, err)
 	defer nc.Close()
 	require.True(t, nc.IsConnected())
+	dialled, err := nc.GetClientID()
+	require.NoError(t, err)
+	// Finish every decision from Dial before counting the first token. Close ends delivery and
+	// waits for every started decision, including verifications delayed past their client's
+	// failed handshake. It leaves the admitted client connected to the same server.
+	service.Close()
+	service, err = natscallout.Start(t.Context(), settings, deps)
+	require.NoError(t, err)
+	t.Cleanup(service.Close)
+	require.NoError(t, service.Ready(ready))
+	presentedByDial := count(first)
 
-	later := unsignedToken(time.Now().Add(50 * time.Minute))
+	firstRenewal := firstExpiry.Add(-natscred.ServiceRenewBefore)
+	fake.AwaitArmedAt(t, "the keeper's renewal of the first token", firstRenewal)
+	later := unsignedToken(issued, laterExpiry)
 	require.NoError(t, os.WriteFile(tokenFile, []byte(later), 0o600))
-	testwait.Until(t, "the probe and the reconnect with the later token", func() (string, bool) {
-		presented, reconnects := count(later), nc.Stats().Reconnects
-		return fmt.Sprintf("the later token presented %d time(s), %d reconnect(s)", presented, reconnects), presented == 2 && reconnects == 1
+	fake.Set(firstRenewal)
+
+	laterRenewal := laterExpiry.Add(-natscred.ServiceRenewBefore)
+	testwait.Until(t, fmt.Sprintf("the keeper's renewal of the later token armed for %s", laterRenewal), func() ([]time.Time, bool) {
+		armed := fake.Armed()
+		if slices.ContainsFunc(armed, laterRenewal.Equal) {
+			return armed, true
+		}
+		// The keeper can poll at one-second intervals until the reconnect presents its token.
+		// Check under the fake's lock so an armed renewal can never be mistaken for a poll.
+		fake.SetWhen(func(now time.Time, pending []time.Time) (time.Time, bool) {
+			if len(pending) > 0 && pending[0].Before(laterRenewal) && pending[0].Equal(now.Add(time.Second)) {
+				return pending[0], true
+			}
+			return time.Time{}, false
+		})
+		return armed, false
 	})
 	testwait.Until(t, "the connection to be back up", func() (fmt.Stringer, bool) { return nc.Status(), nc.IsConnected() })
-	require.Never(t, func() bool { return count(later) > 2 || nc.Stats().Reconnects > 1 }, 3*time.Second, 100*time.Millisecond, "the client reconnected more than once")
-	require.Equal(t, 1, count(first))
+	require.Equal(t, presentedByDial, count(first), "no call after Dial presents the first token to the auth service")
+	current, err := nc.GetClientID()
+	require.NoError(t, err)
+	admissions := serviceTokenAdmissionsOf(t, server, nc.Opts.Name, dialled, current)
+	require.Len(t, admissions.probes, 1, "the server admits exactly one probe of the keeper: %+v", admissions)
+	require.Equal(t, []uint64{current}, admissions.reconnects,
+		"after Dial the server admits exactly one connection of the client, the one it is on at the end: %+v", admissions)
+	require.Less(t, admissions.probes[0], admissions.tries[0],
+		"the server takes the probe it admitted before every connection the client makes after Dial: %+v", admissions)
+}
+
+// serviceTokenAdmissions is what a callout server's record of its connections says of a service
+// token client and its keeper's probes, each connection by the client ID the server gave it, in
+// the order the server took them. probes holds each probe the server admitted. Of the client's own
+// connections after the one its Dial ended on, tries holds each the server took, and reconnects
+// each it admitted. open holds each of those, and each probe, that the record still lists open,
+// the connection the client is on aside.
+type serviceTokenAdmissions struct {
+	probes, tries, reconnects, open []uint64
+}
+
+// serviceTokenAdmissionsOf reads server's record of every connection it took
+// (testnats.Server.Connections) for the client named name, whose Dial ended on the connection
+// dialled and which is now on current, and for the probes its keeper dialled, which natscred names
+// after the client with " probe" added. It reads that record once it lists every such probe, and
+// every connection of the client after dialled but current, as closed: a connection's reason is
+// final once it is closed, and until then a refused one can still be listed open, since nats-server
+// v2.15.1 lets the client read its refusal before it takes the connection off its list of open
+// ones (closeConnection, client.go:6296-6335). On correct code each of them closes: the server
+// closes each client it refuses at authorization itself, and the keeper closes each probe the
+// server admits, and the client its connection as it reconnects. A connection counts as admitted
+// when it is current, which the client is connected on, or closed with any reason but
+// AuthenticationViolation, the one the server closes a refused client with. The wait goes through
+// the shared wait (testwait.Until), whose one end is the give-up.
+func serviceTokenAdmissionsOf(t *testing.T, server *testnats.Server, name string, dialled, current uint64) serviceTokenAdmissions {
+	t.Helper()
+	probe := name + " probe"
+	refused := natsserver.AuthenticationViolation.String()
+	what := fmt.Sprintf("the server to list each probe of %q, and each connection of it after %d but %d, as closed", name, dialled, current)
+	return testwait.Until(t, what, func() (serviceTokenAdmissions, bool) {
+		var read serviceTokenAdmissions
+		for _, connection := range server.Connections(t) {
+			own := connection.Name == name && connection.Cid > dialled
+			if connection.Name != probe && !own {
+				continue
+			}
+			if own {
+				read.tries = append(read.tries, connection.Cid)
+			}
+			if connection.Stop == nil && connection.Cid != current {
+				read.open = append(read.open, connection.Cid)
+				continue
+			}
+			if connection.Reason == refused {
+				continue
+			}
+			if own {
+				read.reconnects = append(read.reconnects, connection.Cid)
+			} else {
+				read.probes = append(read.probes, connection.Cid)
+			}
+		}
+		return read, len(read.open) == 0
+	})
 }
 
 // natscredDump is what one dump of every goroutine says of natscred's goroutines
@@ -236,12 +363,14 @@ func requireNoNatscredGoroutine(t *testing.T, when string) {
 // until its token's renewal, and the row fails on it as soon as the client's Close has returned
 // (requireNoNatscredGoroutine), not when a span runs out.
 func TestADiscardedReplacementConnectionLeavesNoKeeperRunning(t *testing.T) {
-	// Not parallel: it changes something the whole process shares: it calls t.Setenv (the two
-	// seed variables, in unsetNkeyEnvironment).
+	// Not parallel: it reads back every goroutine of the process (natscredGoroutines), so a
+	// parallel test's keeper would count as its own, and it calls t.Setenv (the two seed variables,
+	// in unsetNkeyEnvironment).
 	unsetNkeyEnvironment(t)
 	requireNoNatscredGoroutine(t, "before the test, left by an earlier one")
 	tokenFile := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(tokenFile, []byte(unsignedToken(time.Now().Add(50*time.Minute))), 0o600))
+	issued := time.Now()
+	require.NoError(t, os.WriteFile(tokenFile, []byte(unsignedToken(issued, issued.Add(50*time.Minute))), 0o600))
 	environment := map[string]string{bus.ServiceTokenFileEnvVar: tokenFile, bus.AllowRemoteEnvVar: "1"}
 	lookup := func(name string) (string, bool) {
 		value, ok := environment[name]
@@ -256,7 +385,7 @@ func TestADiscardedReplacementConnectionLeavesNoKeeperRunning(t *testing.T) {
 	// callback, which is the stuck state the row fails on once the connection has closed. So the dump
 	// must show the keeper, a dispatcher and stuck, or the rule cannot fire with this nats.go and this
 	// runtime (a dispatcher name or a wait state it does not know), and every row it judges would pass.
-	testwait.UntilPolling(t, 50*time.Millisecond, "the live connection's keeper, its callback dispatcher and the stuck state", func() (string, bool) {
+	testwait.Until(t, "the live connection's keeper, its callback dispatcher and the stuck state", func() (string, bool) {
 		dump := natscredGoroutines()
 		return fmt.Sprintf("%+v", dump), dump.keepers == 1 && dump.dispatchers >= 1 && dump.stuck
 	})

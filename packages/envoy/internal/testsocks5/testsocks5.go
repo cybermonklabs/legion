@@ -28,11 +28,22 @@ type Request struct {
 	Address     string
 }
 
+// Tunnel is one request a Server received (Request) and whether the tunnel it asked for is open:
+// the server has answered it success and relays between the client and the target, and neither
+// side has closed. A tunnel is closed when the server refused the request (StartRefusing), when it
+// never relayed it (its dial of the target or its answer to the client failed), and once its relay
+// has ended: either side closed, or DropAll or Close closed it.
+type Tunnel struct {
+	Request
+	Open bool
+}
+
 // Server is a SOCKS5 server on a loopback port. Started with Start, it serves every request from
 // one target, whatever address the request names, so a name that resolves nowhere is served; started
 // with StartRefusing, it answers every request with one reply code and relays nothing; started with
 // StartClosed, it refuses every dial until Open, then serves as Start's does. However it started, it
-// records each request (Requests) and counts every connection it accepts (Accepted).
+// records each request (Requests) with whether its tunnel is open (Tunnels), and counts every
+// connection it accepts (Accepted).
 type Server struct {
 	// Addr is the server's host:port, the value an ENVOY_NATS_SOCKS5_PROXY names.
 	Addr string
@@ -50,7 +61,9 @@ type Server struct {
 	// closes it; nil on every other server, and on that one after either.
 	held     *os.File
 	requests []Request
-	relayed  []net.Conn
+	// open holds, for each of requests at the same index, whether its tunnel is open (Tunnels).
+	open    []bool
+	relayed []net.Conn
 }
 
 // Start serves until the test ends, relaying every request to target (host:port).
@@ -145,6 +158,24 @@ func (s *Server) Requests() []Request {
 	return slices.Clone(s.requests)
 }
 
+// Tunnels returns every request the server has received, oldest first and in the order Requests
+// returns them, each with whether its tunnel is open now. A tunnel opens once the server has
+// answered its request success, before it relays the first byte, so by the time a client has read
+// anything the target sent through it (a NATS client's connect has read the server's INFO), it
+// reads open, and it stays open until its relay ends. It closes once the relay has ended and the
+// server has closed both connections, after the side that closed first: a client that has closed
+// its connection finds the tunnel open until the server has read that close, so a test waits for a
+// tunnel to close.
+func (s *Server) Tunnels() []Tunnel {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tunnels := make([]Tunnel, len(s.requests))
+	for i, request := range s.requests {
+		tunnels[i] = Tunnel{Request: request, Open: s.open[i]}
+	}
+	return tunnels
+}
+
 // Accepted is how many connections the server has accepted, whether or not each spoke SOCKS5.
 func (s *Server) Accepted() int64 {
 	return s.accepted.Load()
@@ -186,9 +217,10 @@ func (s *Server) serve(listener net.Listener) {
 	}
 }
 
-// handle reads the request and records it. Refusing, it answers the reply code with a zero bound
-// address and closes. Relaying, it dials the target whatever the request named, answers success with
-// a zero bound address, then copies bytes both ways until either side closes.
+// handle reads the request and records it, its tunnel closed. Refusing, it answers the reply code
+// with a zero bound address and closes. Relaying, it dials the target whatever the request named,
+// answers success with a zero bound address, marks the tunnel open (Tunnels), then copies bytes
+// both ways until either side closes, closes both connections, and marks the tunnel closed.
 func (s *Server) handle(client net.Conn) {
 	// A client that does not speak SOCKS5 first (a NATS client dialling the server directly waits
 	// for the server's INFO) is dropped rather than held.
@@ -200,7 +232,9 @@ func (s *Server) handle(client net.Conn) {
 	}
 	_ = client.SetDeadline(time.Time{})
 	s.mu.Lock()
+	index := len(s.requests)
 	s.requests = append(s.requests, request)
+	s.open = append(s.open, false)
 	s.mu.Unlock()
 	if s.reply != 0 {
 		_, _ = client.Write([]byte{0x05, s.reply, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
@@ -219,15 +253,25 @@ func (s *Server) handle(client net.Conn) {
 	}
 	s.mu.Lock()
 	s.relayed = append(s.relayed, client, server)
+	s.open[index] = true
 	s.mu.Unlock()
+	// Whichever copy ends first closes both connections, which ends the other copy, and marks the
+	// tunnel closed; the other marks it again.
+	closed := func() {
+		s.mu.Lock()
+		s.open[index] = false
+		s.mu.Unlock()
+	}
 	go func() {
 		_, _ = io.Copy(server, client)
 		_ = server.Close()
 		_ = client.Close()
+		closed()
 	}()
 	_, _ = io.Copy(client, server)
 	_ = client.Close()
 	_ = server.Close()
+	closed()
 }
 
 // readConnect reads a client's greeting (05 <n> <methods>), answers that it needs no

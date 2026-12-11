@@ -1,0 +1,79 @@
+# A test of `internal/bus` sets the bus's durations on its own client
+
+A test of `packages/envoy/internal/bus` waits out no duration of the bus's own code that it depends on.
+The two exceptions are `pause(bucketAppliedInterval)` and the per-try real-clock bound of `resentWriteWait`, described below.
+
+Each other timer of the bus's own code that a test depends on runs on a clock that the test gives its client.
+The test uses `clock.Clock`, which `clocktest` fakes.
+The test moves that clock after the code has armed the timer.
+The clock options are `WithClock`, `WithDialClock`, `WithStartClock`, `WithKeepClock`, `WithPullClock`, `WithStreamSubjectsRefreshClock`, `WithWindowClock` and `WithPublishAcknowledgementClock`.
+`WithReconnectErrClock` is not a clock with timers: it takes a function that reads the present, `time.Now` by default.
+The throttle of the warning that a failed reconnect attempt logs, and the stall that `HookStall` reports, read that function, so a test gives it the `Now` of a moment it holds (`reconnectErrClock` in the bus's tests) and advances that moment, with no timer to fire.
+
+No clock option reaches `pause(bucketAppliedInterval)` in `start_wait.go`, a 25 ms timer of the bus's own code on the wall clock: the pause between two sends of a request the server left unanswered and between two reads of a stream or bucket a start waits for, such as a raised stream's copies.
+A test that drops a send or a read on purpose, such as the dropped-raise row of `TestABucketStartOnAClusterOfThreeMembers` or `TestAStartThatFindsItsBucketSendsTheStreamReadAgain`, waits that pause out, and no verdict reads how long it took.
+
+`resentWriteWait` bounds each send on both the context's clock and the real clock.
+The wait is the shorter of a configured positive `WithResentWriteWait` and `RequestTimeout`.
+Without a positive setting, the wait is `RequestTimeout`.
+Each send ends when the wait passes on either clock, whichever comes first.
+This bound ends one try, not the start step or test row.
+
+The real-clock bound can trigger a resend while the client clock stays held.
+A fake-clock row can still end the try first by moving its fake after the code arms the timer.
+No verdict depends on elapsed duration.
+A row that drops a write and needs the real-clock bound to send it again keeps that bound, its shorter `WithResentWriteWait` included, whatever its clock.
+Such a row requires at least one resend and no exact number of tries, and it must not set `WithoutRealClockBound`.
+Every other row whose verdict the real-clock bound could change sets `WithoutRealClockBound` on the context it passes, whether it moves its clock or not.
+Such a row counts tries, reads a deadline, moves its fake only after another fact, or drops no write and compares its requests exactly.
+`WithoutRealClockBound` turns the real-clock bound off on a clock other than the real one, so only the row's own move, an answer or the give-up ends a try.
+Without it, a stall of the wall clock between a send and the row's move lets the real-clock bound end the try, and the row then counts a send or reads a deadline that correct code does not make.
+A test outside `internal/bus` whose row opens a bucket through the bus follows the same rule with `bus.WithoutRealClockBound`, as `TestAKnownBucketCreateSentAgainWaitsTheOpenWait` in `internal/session` does.
+
+No clock reaches a timer that nats.go runs itself.
+The test sets such a timer short on its own client, or gives it the test's own give-up, only where no verdict reads how long the timer took.
+Examples of shortened timers are `WithReconnectWait` for the 1 s `ReconnectWait`, `WithRequestWait` for the 10 s request wait, and `WithSilentCutPingInterval` for the pings of `WithSilentCutDetection`.
+A test that needs nats.go to redial soon gives `WithReconnectWait` the package's short wait by default, `shortReconnectWait` (`bus.ShortReconnectWait` in package `bus_test`), and waits for the reconnect it needs.
+Some rows give their own client 5 ms or 10 ms instead (`keeper_test.go`, `stream_cap_reconnect_test.go`, `stream_flap_request_test.go`, `stream_generation_test.go`).
+Each of those values is set on that one client, and no verdict of those rows reads how long a reconnect took.
+
+The connect timeout (`Options.Timeout`) defaults to `connectTimeout` (5 s) on a bus connection, or nats.go's `DefaultTimeout` (2 s) on a raw connection.
+It runs on the real clock and can end a dial or handshake on correct code.
+A row whose verdict it could change counts only facts the timeout cannot change, not an exact number of dials or requests.
+Those facts include connections that sent the server a request, open tunnels, and the first dial closed with the last relayed.
+A row that counts admitted connections gives its connection the test's own give-up.
+The handshake can time out after the server admits CONNECT but before the client reads PONG.
+A row that reads exactly one reconnect, or holds a handshake, gives its connection the test's own give-up with `testnats.OwnConnectTimeout` for an existing connection, `WithConnectTimeout` for a bus client's first and fresh recovery or replacement connections, or `nats.Timeout(UntilGiveUp(t))` when creating a raw connection.
+`WithConnectTimeout` also sets the direct and SOCKS5 dial bounds and applies to `Dial`; a shorter caller deadline still wins.
+The stopped-dial row, `TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError`, sets `WithConnectTimeout` to its give-up and always awaits the abandoned connection's close callbacks before reading its error log.
+
+No option sets the flush of a subscription's drain: nats.go's `checkDrained` flushes with its own fixed 10 s (`nc.Flush()`, nats.go v1.55.0 `nats.go:5516` and `:6162-6164`).
+The rows whose verdict needs that flush to end, `TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery` and `TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound`, wait it out through `testwait`, and no verdict reads how long it took.
+A client whose requests, start, bucket reads, core subscriptions and stored writes the test needs answered takes its waits through `answered` (`bus.Answered`).
+With a test give-up, `answered` samples the time left once for its request wait, start guard, bucket-read bound and core subscription-confirmation wait.
+Each later call reuses that duration, so it can run past the original give-up.
+It also supplies an acknowledgement fake whose moment stands still, wrapped by `movedAtTheGiveUp` (`bus.MovedAtTheGiveUp`).
+It also supplies a pull fake of its own whose moment stands still, wrapped by `movedAtTheGiveUp`, on which a session consumer pull times its stall.
+At the give-up, `movedAtTheGiveUp` marks the test failed.
+It then moves each fake through the deadlines armed on it at that moment, up to the last one.
+This ends stored acknowledgement waits that are pending on the acknowledgement fake.
+It also ends a pull's stall wait that is pending on the pull fake.
+With no deadline armed, it moves nothing.
+Under `-timeout 0`, `answered` sets none of these options, so the client keeps the bus's waits, guard and acknowledgement clock, and the real pull clock.
+
+`WithCoreSendAnswerWait` sets only one client's subscription-confirmation flush wait in `sendCore`, in place of `coreSendAnswerWait`'s two seconds.
+Zero or less keeps two seconds.
+It changes no other flush, request or publish-window bound.
+No deployment sets this option.
+Production keeps two seconds.
+
+A test on the real clock sets `WithCorePublishWait(UntilGiveUp(t))` when it needs a core publish answered.
+This sets the publish budget to the time left when the option is made, instead of `publishBound`'s 5 s.
+A later publish reuses that duration, not the original absolute give-up.
+No deployment sets this option.
+
+An option that sets a duration of the bus's own code, such as `WithKeepInterval` or `WithStreamSubjectsRefresh`, is not a way to shorten a wait: the test moves the timer's clock.
+
+Each of these goes through the options of one client, never through a variable of the package.
+So no duration keeps a test from running beside the others, and each test calls `t.Parallel()` first or says why not, as "[A test in a package whose tests run beside each other](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other)" asks and `TestEveryTestCallsParallelOrSaysWhyNot` checks.
+A `natslive` file of the package follows the same rule.

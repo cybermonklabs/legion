@@ -206,15 +206,23 @@ func connectInBackground(lines *callbackLines, name string, urls []string, refus
 // connection, at ERROR and on refusals' throttle, and returns once nc has connected or closed.
 // nats.go tells no callback of a refusal before a connection has first connected (it reports only
 // a dial that failed, through ReconnectErrCB), but keeps it as the connection's last error until
-// its next attempt, a reconnect wait later, so a read each second sees every run of refusals.
-func reportRefusalsUntilConnected(logger *slog.Logger, nc *nats.Conn, name string, urls []string, refusals *reconnectErrThrottle) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for !nc.IsConnected() && !nc.IsClosed() {
+// its next attempt, a reconnect wait later, so a read each second sees every run of refusals. The
+// reads are the ticks of a clock.Ticker on readClock, the client's own clock (WithClock): the first
+// at once, and each later one armed only once the read before it has returned, so a test that sees
+// the next tick armed on a clocktest.Fake knows the read before it is done.
+func reportRefusalsUntilConnected(logger *slog.Logger, nc *nats.Conn, name string, urls []string, refusals *reconnectErrThrottle, readClock clock.Clock) {
+	ticks := clock.NewTicker(readClock, time.Second, true)
+	defer ticks.Stop()
+	for {
+		<-ticks.C()
+		ticks.Took()
+		if nc.IsConnected() || nc.IsClosed() {
+			return
+		}
 		if err := nc.LastError(); authorizationRefusal(err) && refusals.allow() {
 			logRefusal(logger, name, urls, err)
 		}
-		<-ticker.C
+		ticks.Next()
 	}
 }
 
@@ -222,7 +230,8 @@ func reportRefusalsUntilConnected(logger *slog.Logger, nc *nats.Conn, name strin
 // dial connects with the option it is handed added to the constructor's own settings, and here
 // that option is connectInBackground, so nats.go dials alone until the connection first connects.
 // The refusals of the credential before then are logged by reportRefusalsUntilConnected, on the
-// throttle connectInBackground logs the later ones on, a throttle on now (newReconnectErrThrottle).
+// throttle connectInBackground logs the later ones on, a throttle on now (newReconnectErrThrottle),
+// each read a tick of readClock, the client's own clock (WithClock).
 // lines is the writer of the connection's lines, the one dial's connect gives options' callbacks
 // (connectTrying): connectInBackground's callbacks hand their lines to it too, and
 // reportRefusalsUntilConnected, which runs on a goroutine of its own rather than on nats.go's
@@ -232,7 +241,7 @@ func reportRefusalsUntilConnected(logger *slog.Logger, nc *nats.Conn, name strin
 // connection and is returned. connected, when not nil, runs on the first connection, and never
 // before install has returned: nats.go can connect the connection as soon as dial returns, and
 // connected may read what install records.
-func connectFirstInBackground(lines *callbackLines, name string, urls []string, now func() time.Time, dial func(nats.Option) (*nats.Conn, error), connected func(*nats.Conn), install func(*nats.Conn) error) (*nats.Conn, error) {
+func connectFirstInBackground(lines *callbackLines, name string, urls []string, now func() time.Time, readClock clock.Clock, dial func(nats.Option) (*nats.Conn, error), connected func(*nats.Conn), install func(*nats.Conn) error) (*nats.Conn, error) {
 	refusals := newReconnectErrThrottle(now)
 	installed := make(chan struct{})
 	defer close(installed)
@@ -252,7 +261,7 @@ func connectFirstInBackground(lines *callbackLines, name string, urls []string, 
 			return nil, err
 		}
 	}
-	go reportRefusalsUntilConnected(lines.logger, nc, name, urls, refusals)
+	go reportRefusalsUntilConnected(lines.logger, nc, name, urls, refusals, readClock)
 	return nc, nil
 }
 
@@ -527,9 +536,10 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 	return opts
 }
 
-// connectTimeout bounds each dial of a NATS server and its handshake: the bus's direct dialer's for
-// a direct dial, the bus's SOCKS5 dialer's for one through a proxy (socks5Proxy), and nats.go's own
-// for the handshake (options). A connect with a deadline cuts each to what remains of it.
+// connectTimeout is the default bound of each dial of a NATS server and its handshake: the bus's
+// direct dialer's for a direct dial, the bus's SOCKS5 dialer's for one through a proxy
+// (socks5Proxy), and nats.go's own for the handshake (options). WithConnectTimeout replaces it on
+// a test's client. A connect with a deadline cuts each to what remains of it.
 const connectTimeout = 5 * time.Second
 
 // connectTries is how many times a connect dials before it ends with the last dial's error, and

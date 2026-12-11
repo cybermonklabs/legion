@@ -29,8 +29,9 @@ import (
 // of any notification topic, and the request of a JetStream publish of one too, so what it is
 // handed tells a send that went nowhere from one that went out over core NATS. The listener's
 // client reads the deployed subjects every 100 ms (newNotDeployedRig), or every refresh a row gives
-// (newNotDeployedRigReading), beside the reads a judgement makes, on a ticker of its own and within
-// a wait of nats.go's, neither of which a clock of the module reaches, and the rig waits for each
+// (newNotDeployedRigReading), beside the reads a judgement makes: each period on the refresh's own
+// clock (bus.WithStreamSubjectsRefreshClock), which the rig leaves real, not on the client's clock,
+// which it holds (bus.WithClock), and each read within a wait of nats.go's; the rig waits for each
 // such read it needs through the shared wait (awaitDeployedCapture). The client's JetStream
 // requests and each read of the subjects wait to the shared give-up (answeredRequests); its own
 // timers, its start's hang guard (startGuardAtGiveUp) among them, its bound on an acknowledgement
@@ -55,7 +56,7 @@ func newNotDeployedRig(t *testing.T) *notDeployedRig {
 }
 
 // newNotDeployedRigReading is newNotDeployedRig whose listener's client reads the deployed subjects
-// every refresh on its own, beside the reads a judgement makes.
+// every refresh of the real clock on its own, beside the reads a judgement makes.
 func newNotDeployedRigReading(t *testing.T, refresh time.Duration) *notDeployedRig {
 	t.Helper()
 	url := testnats.URL(t)

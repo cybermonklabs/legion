@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -49,27 +48,30 @@ const otherSessionsTraffic = 24
 // first case on nats-server v2.10.29 with the refusal stepped past.
 func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTraffic(t *testing.T) {
 	t.Parallel()
+	// The cases share one hub server, its stream and the session consumers. Each case follows a
+	// session of its own, so it keeps its own consumer and stream position, and the other case's
+	// messages are on subjects outside its filter. The stream holds seven subjects at most (the
+	// two other sessions', each case's two agent subjects, and the resume record of the case that
+	// releases its session), fewer than the otherSessionsTraffic messages stored between a case's
+	// position and its own messages, so the server still reads that traffic by subject.
+	owner, consumers := liveSessionConsumers(t, testnats.HubImage)
 	t.Run("stored while the session was released", func(t *testing.T) {
-		owner, consumers := liveSessionConsumers(t, testnats.HubImage)
-		pull, own := releasedAndRegisteredAgain(t, owner, consumers)
-		requireHandedOver(t, pull, own)
+		pull, own := releasedAndRegisteredAgain(t, owner, consumers, "ses_scan_released")
+		requireHandedOver(t, owner, pull, own)
 	})
 	t.Run("sent while the pull waits", func(t *testing.T) {
-		owner, consumers := liveSessionConsumers(t, testnats.HubImage)
-		ctx := context.Background()
+		const session = "ses_scan_waiting"
 		publishOthers(t, owner, 2)
-		if _, err := consumers.Ensure(ctx, scanSession, scanSubjects, 0); err != nil {
-			t.Fatalf("ensure the consumer of %s: %v", scanSession, err)
-		}
-		if _, err := consumers.RestartAtFloor(ctx, scanSession, scanSubjects); err != nil {
-			t.Fatalf("restart the consumer of %s at its floor: %v", scanSession, err)
-		}
-		pull := pullSession(t, consumers, scanSession)
+		pull := registerSession(t, consumers, session)
 		// The pull request reaches the server and the consumer reads to the stream's end before
-		// the traffic is stored: nothing is handed over meanwhile.
-		requireNoMessage(t, pull, liveQuietWindow)
+		// the traffic is stored: the pull is handed a marker stored on the session's own agent
+		// subject with nothing ahead of it (requireMarkerNext), and waits at the stream's end.
+		marker := requireMarkerNext(t, owner, pull, contracts.LegacyAgentSubject(session))
+		if err := marker.Ack(); err != nil {
+			t.Fatalf("ack the marker %d: %v", marker.StreamSeq, err)
+		}
 		publishOthers(t, owner, otherSessionsTraffic)
-		requireHandedOver(t, pull, publishOwn(t, owner, scanSession))
+		requireHandedOver(t, owner, pull, publishOwn(t, owner, session))
 	})
 }
 
@@ -81,7 +83,7 @@ func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTr
 func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
 	t.Parallel()
 	_, refused := testnats.StartImageConfig(t, testnats.LegacyImage, "jetstream {}\n", liveServerArgs, true)
-	consumers, err := ConnectSessionConsumers([]string{refused}, 0, nil, WithEnvironment(liveServerEnvironment))
+	consumers, err := ConnectSessionConsumers([]string{refused}, 0, nil, answered(t, WithEnvironment(liveServerEnvironment))...)
 	if err == nil {
 		consumers.Close()
 		t.Fatal("ConnectSessionConsumers to nats:2.10 connected, want a refusal naming its version")
@@ -90,7 +92,7 @@ func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
 		t.Fatalf("the refusal = %q, want it to name 2.10.29 and %q", err, natsversion.FixedReleases)
 	}
 	_, taken := testnats.StartImageConfig(t, testnats.HubImage, "jetstream {}\n", liveServerArgs, true)
-	control, err := ConnectSessionConsumers([]string{taken}, 0, nil, WithEnvironment(liveServerEnvironment))
+	control, err := ConnectSessionConsumers([]string{taken}, 0, nil, answered(t, WithEnvironment(liveServerEnvironment))...)
 	if err != nil {
 		t.Fatalf("ConnectSessionConsumers to the hub's image: %v, want a connection", err)
 	}
@@ -107,12 +109,12 @@ func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
 func TestASessionConsumerOnAServerThatSkipsAFilterLosesItsOldFormMessage(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.StartImageConfig(t, testnats.LegacyImage, "jetstream {}\n", liveServerArgs, true)
-	owner, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment))
+	owner, err := ConnectOwningStream([]string{uri}, answered(t, WithEnvironment(liveServerEnvironment))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	client, err := Connect([]string{uri}, WithName("envoy-session-consumers"), WithEnvironment(liveServerEnvironment))
+	client, err := Connect([]string{uri}, answered(t, WithName("envoy-session-consumers"), WithEnvironment(liveServerEnvironment))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -125,66 +127,70 @@ func TestASessionConsumerOnAServerThatSkipsAFilterLosesItsOldFormMessage(t *test
 	if err := natsversion.Refusal(version); err == nil {
 		t.Fatalf("the pinned nats:2.10 image reports %s, which natsversion takes; this control needs a server it refuses", version)
 	}
-	pull, _ := releasedAndRegisteredAgain(t, owner, consumers)
+	pull, _ := releasedAndRegisteredAgain(t, owner, consumers, scanSession)
 	got := next(t, pull)
 	if got.Subject != contracts.AgentSubject("INFRA", scanSession) {
 		t.Fatalf("handed over %d on %s first, want the new-form message: the old-form one stored before it is skipped on this server", got.StreamSeq, got.Subject)
 	}
 }
 
-// scanSession is the session every case of this file follows its own messages for.
+// scanSession is the session the nats:2.10 control follows.
 const scanSession = "ses_scan"
 
-// scanSubjects is what scanSession registers: its own agent subject in the old form, as a plugin
-// does on every heartbeat.
-var scanSubjects = []string{contracts.LegacyAgentSubject(scanSession)}
-
-// releasedAndRegisteredAgain drives the idle release the Legion daemon makes: a registration
-// (Ensure, RestartAtFloor, Pull), a release (Delete), other sessions' traffic and one message on
-// the session's agent subject in each form stored while it had no consumer, more traffic, and a
-// registration again. It returns the new pull and the session's own messages, in stream order.
-func releasedAndRegisteredAgain(t *testing.T, owner *Client, consumers *SessionConsumers) (*SessionPull, []ownMessage) {
+// registerSession drives a registration of session as cmd/listener makes it (Ensure,
+// RestartAtFloor, Pull), on its own agent subject in the old form, as a plugin registers on every
+// heartbeat. It returns the pull.
+func registerSession(t *testing.T, consumers *SessionConsumers, session string) *SessionPull {
 	t.Helper()
 	ctx := context.Background()
-	register := func() *SessionPull {
-		t.Helper()
-		if _, err := consumers.Ensure(ctx, scanSession, scanSubjects, 0); err != nil {
-			t.Fatalf("ensure the consumer of %s: %v", scanSession, err)
-		}
-		if _, err := consumers.RestartAtFloor(ctx, scanSession, scanSubjects); err != nil {
-			t.Fatalf("restart the consumer of %s at its floor: %v", scanSession, err)
-		}
-		return pullSession(t, consumers, scanSession)
+	subjects := []string{contracts.LegacyAgentSubject(session)}
+	if _, err := consumers.Ensure(ctx, session, subjects, 0); err != nil {
+		t.Fatalf("ensure the consumer of %s: %v", session, err)
 	}
-	publishOthers(t, owner, 2)
-	register().Stop()
-	if _, err := consumers.Delete(ctx, scanSession, nil); err != nil {
-		t.Fatalf("delete the consumer of %s at its release: %v", scanSession, err)
+	if _, err := consumers.RestartAtFloor(ctx, session, subjects); err != nil {
+		t.Fatalf("restart the consumer of %s at its floor: %v", session, err)
 	}
-	publishOthers(t, owner, otherSessionsTraffic)
-	own := publishOwn(t, owner, scanSession)
-	publishOthers(t, owner, 4)
-	return register(), own
+	return pullSession(t, consumers, session)
 }
 
-// liveQuietWindow is how long a case waits to see that a pull hands over nothing.
-const liveQuietWindow = 500 * time.Millisecond
+// releasedAndRegisteredAgain drives the idle release the Legion daemon makes for session: a
+// registration (Ensure, RestartAtFloor, Pull), a release (Delete), other sessions' traffic and one
+// message on the session's agent subject in each form stored while it had no consumer, more
+// traffic, and a registration again. It returns the new pull and the session's own messages, in
+// stream order.
+func releasedAndRegisteredAgain(t *testing.T, owner *Client, consumers *SessionConsumers, session string) (*SessionPull, []ownMessage) {
+	t.Helper()
+	ctx := context.Background()
+	publishOthers(t, owner, 2)
+	registerSession(t, consumers, session).Stop()
+	if _, err := consumers.Delete(ctx, session, nil); err != nil {
+		t.Fatalf("delete the consumer of %s at its release: %v", session, err)
+	}
+	publishOthers(t, owner, otherSessionsTraffic)
+	own := publishOwn(t, owner, session)
+	publishOthers(t, owner, 4)
+	return registerSession(t, consumers, session), own
+}
 
 // liveSessionConsumers starts image, owns the stream on it and connects SessionConsumers beside
-// the owner, both closed when the test ends.
+// the owner, both closed when the test ends, whose JetStream requests and starts wait to the
+// test's give-up (answered). The consumers carry an ack wait past the test binary's deadline
+// (pastTheDeadline), so no message the pull took comes again ahead of a marker
+// (requireMarkerNext) while the test runs.
 func liveSessionConsumers(t *testing.T, image string) (*Client, *SessionConsumers) {
 	t.Helper()
 	_, uri := testnats.StartImageConfig(t, image, "jetstream {}\n", liveServerArgs, true)
-	owner, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment))
+	owner, err := ConnectOwningStream([]string{uri}, answered(t, WithEnvironment(liveServerEnvironment))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, WithEnvironment(liveServerEnvironment))
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithEnvironment(liveServerEnvironment))...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
+	consumers.ackWait = pastTheDeadline(t)
 	return owner, consumers
 }
 
@@ -213,8 +219,10 @@ func publishOwn(t *testing.T, owner *Client, session string) []ownMessage {
 	return own
 }
 
-// requireHandedOver requires pull to hand over want, in order, and nothing after it.
-func requireHandedOver(t *testing.T, pull *SessionPull, want []ownMessage) {
+// requireHandedOver requires pull to hand over want, in order, acking each, and nothing after it:
+// a marker owner stores on the last wanted message's subject is the next message the pull is
+// handed (requireMarkerNext).
+func requireHandedOver(t *testing.T, owner *Client, pull *SessionPull, want []ownMessage) {
 	t.Helper()
 	for _, message := range want {
 		got := next(t, pull)
@@ -225,5 +233,5 @@ func requireHandedOver(t *testing.T, pull *SessionPull, want []ownMessage) {
 			t.Fatalf("ack %d: %v", got.StreamSeq, err)
 		}
 	}
-	requireNoMessage(t, pull, liveQuietWindow)
+	requireMarkerNext(t, owner, pull, want[len(want)-1].subject)
 }

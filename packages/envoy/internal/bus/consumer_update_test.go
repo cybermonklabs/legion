@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -10,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // An update of a consumer the stream does not hold is the server's refusal, and creates nothing:
@@ -18,7 +18,7 @@ import (
 // durable lost before its update to the next take-over (keepDurable).
 func TestAnUpdateOfAConsumerTheStreamDoesNotHoldIsRefusedAndCreatesNothing(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -32,7 +32,7 @@ func TestAnUpdateOfAConsumerTheStreamDoesNotHoldIsRefusedAndCreatesNothing(t *te
 		FilterSubject:  DispatchTopicPrefix + ">",
 	}
 
-	info, err := client.UpdateExistingConsumer(t.Context(), Stream, config)
+	info, err := client.UpdateExistingConsumer(testwait.Context(t), Stream, config)
 	var refusal *nats.APIError
 	if !errors.As(err, &refusal) || refusal.ErrorCode != nats.ErrorCode(jetstream.JSErrCodeConsumerDoesNotExist) {
 		t.Fatalf("an update of a consumer the stream does not hold = %+v, %v; want the server's refusal %d (consumer does not exist)",
@@ -56,14 +56,13 @@ func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>")
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := Connect([]string{grant.URL})
+	client, err := Connect([]string{grant.URL}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the granted client: %v", err)
 	}
 	t.Cleanup(client.Close)
 	requireConsumerActions(t, client)
-	ctx, cancel := context.WithTimeout(t.Context(), RequestTimeout)
-	defer cancel()
+	ctx := testwait.Context(t)
 	config := nats.ConsumerConfig{
 		Durable:        durable,
 		DeliverSubject: "deliver." + durable,
@@ -82,8 +81,8 @@ func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 		t.Fatalf("the refused update = %v, want it to name %q", err, want)
 	}
 	if waited {
-		t.Fatalf("the refused update = %v only after it began its wait for a reply: the refusal answers the request as it arrives, not at the end of its own %s wait",
-			err, RequestTimeout)
+		t.Fatalf("the refused update = %v only after it began its wait for a reply: the refusal answers the request as it arrives, not at the end of a wait for a reply that runs to the test's give-up",
+			err)
 	}
 }
 

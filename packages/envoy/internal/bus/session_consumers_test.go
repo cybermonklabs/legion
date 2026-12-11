@@ -101,19 +101,19 @@ func TestReduceFilterSubjects(t *testing.T) {
 	}
 }
 
-// INFRA-1555. A registration reduces its topics to its consumer's filters (SessionConsumerFilters)
+// A registration reduces its topics to its consumer's filters (SessionConsumerFilters)
 // inside its own 3.5 s budget, and its role claim renewal runs on what that leaves. At the largest
-// registration production had seen, the reduction spent that budget: it went back to the first
-// pair after every subject it dropped, so the renewal's claim read ran out of time on every
-// heartbeat and the holder's claim was never renewed. The reduction now goes on from a drop
+// shape in production, a reduction that went back to the first pair after every subject it
+// dropped would spend that budget, so the renewal's claim read would run out of time on every
+// heartbeat and the holder's claim would never be renewed. The reduction goes on from a drop
 // (reduceFilterPairs), so between merges it weighs no pair twice. A merge does start the scan
 // again, by design: the merged subject is new and must be weighed against every other.
 //
 // This case holds that by the pairs the reduction weighs, which are the same on every machine, and
 // not by a clock. cmd/listener's TestReducingTheLargestShapeInProductionAllocatesPerSubjectNotPerPair
 // counts the allocations of a registration's reductions. Those see a split of both subjects of
-// every pair weighed, the other half of INFRA-1555, and not a scan started again on tokens already
-// split, which allocates nothing: this count sees that scan.
+// every pair weighed, and not a scan started again on tokens already split, which allocates
+// nothing: this count sees that scan.
 //
 // The bound, n(n-1)/2 for n subjects, is the pairs there are, and it holds only within one pass, a
 // scan of the pairs that ends in no merge. So the case runs one pass of the reduction
@@ -393,21 +393,6 @@ func nextUntilCancelled(t *testing.T, pull *SessionPull, during func(answered <-
 	return SessionMessage{}, false
 }
 
-// requireNoMessage requires pull's Next to answer nothing for window, neither a message nor an
-// error, and to end once its context is cancelled after it (nextUntilCancelled): the span
-// testwait.Quiet holds, whose why says why neither a state the server reports nor a later message
-// proves the absence.
-func requireNoMessage(t *testing.T, pull *SessionPull, window time.Duration) {
-	t.Helper()
-	msg, handed := nextUntilCancelled(t, pull, func(answered <-chan nextAnswer) {
-		t.Helper()
-		testwait.Quiet(t, "the Next of consumer "+pull.name, answered, window, "the consumer delivers on nats-server's own schedule, which no state the server reports shows, and a message stored later orders only what the stream held before it, not a redelivery or a second delivery of a message the pull already took")
-	})
-	if handed {
-		t.Fatalf("the Next of consumer %s was handed sequence %d (delivery %d) as its quiet span ended, want nothing until its context was cancelled", pull.name, msg.StreamSeq, msg.Delivered)
-	}
-}
-
 // requireMarkerNext publishes one marker on subject, a subject pull's consumer filters (normally
 // the session's own agent subject), and requires the pull's next message to be that marker on its
 // first delivery, failing by name with what was handed over ahead of it; it returns the marker.
@@ -520,15 +505,14 @@ func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 // delivered nothing, not when its first delivery is still unacked, and not once everything it
 // delivered is acked. nats-server v2.15.1 reports the ack floor of a consumer that has acked
 // nothing as the sequence before the consumer's start, the same value the start-sequence clause
-// of ackFloor answers (both logged below); nats-server 2.10.29 reported 0 there
-// (docs/solutions/envoy/a-fresh-jetstream-consumer-reports-ack-floor-0-so-create-it-at-a-start-sequence-INFRA-594.md),
-// and the clause is what keeps the floor right under either.
+// of ackFloor answers (both logged below); nats-server 2.10.29 reported 0 there, and the clause is
+// what keeps the floor right under either.
 //
 // What the stream holds before the consumer is on a topic the session follows, not on its own
 // agent subject: a create with no position starts at the first message stored on that agent
 // subject, since that message is the session's own and nothing else would ever deliver it
-// (Ensure, dispatch://INFRA-771). A followed topic's history from before the session is not the
-// session's, and this is the test that it is never delivered.
+// (Ensure). A followed topic's history from before the session is not the session's, and this is
+// the test that it is never delivered.
 //
 // That the restart with the first delivery unacked hands over nothing after it is shown by a
 // marker stored on the session's agent subject and handed over next (requireMarkerNext). The
@@ -1143,11 +1127,33 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 		t.Fatalf("ensure: %v", err)
 	}
 	requireAckWait(t, consumers, session, consumers.ackWait)
-	consumers.pullExpires, consumers.pullHeartbeat = time.Second, 400*time.Millisecond
+	// 800 ms is the shortest expiry nats-server takes beside a 400 ms heartbeat: it refuses a pull
+	// request whose heartbeat is over half its expiry (nextReqFromMsg).
+	consumers.pullExpires, consumers.pullHeartbeat = 800*time.Millisecond, 400*time.Millisecond
 	consumers.pullClock = clocktest.New(time.Now())
-	var want []uint64
+	// The messages are stored without waiting for each one's answer before the next is sent. They
+	// go out in order on one connection, so the server stores them in that order, and once nats.go
+	// has every answer (PublishAsyncComplete) each future holds its own, so want is in stream
+	// order. nats.go times no answer out on owner's context (jetStreamOn, under answered's
+	// acknowledgement clock), so the wait for them is testwait's alone.
+	js := owner.JS()
+	futures := make([]nats.PubAckFuture, 0, sessionPullBatch+76)
 	for i := range sessionPullBatch + 76 {
-		want = append(want, publishStored(t, owner, agent, strconv.Itoa(i)))
+		future, err := js.PublishAsync(agent, []byte(strconv.Itoa(i)))
+		if err != nil {
+			t.Fatalf("publish %d: %v", i, err)
+		}
+		futures = append(futures, future)
+	}
+	testwait.Receive(t, "the server to answer every message stored", js.PublishAsyncComplete())
+	var want []uint64
+	for i, future := range futures {
+		select {
+		case ack := <-future.Ok():
+			want = append(want, ack.Sequence)
+		case err := <-future.Err():
+			t.Fatalf("publish %d: %v", i, err)
+		}
 	}
 	pull := pullSession(t, consumers, session)
 	var got []uint64
@@ -1224,24 +1230,31 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 	}
 }
 
-// A pull times its stall on the clock its connection's WithPullClock gave it: on a fake that
-// nothing moves, a pull whose server stops answering never calls itself stalled, however long the
-// machine waits. The control, a pull on the real clock behind the same frozen server, calls itself
-// stalled once two of its heartbeats are missed, which is the marker that the held pull's
-// heartbeats were missed on the machine's clock too. The held pull's stall is seen armed on the
-// fake first, so the row shows where the pull times it, and its Next answers only the cancel.
+// A pull times its stall on the clock its connection's WithPullClock gave it. A move of that
+// clock makes a silent pull call itself stalled. The held pull's fake never moves: its stall is
+// seen armed at twice its heartbeat before the server is frozen, and Next answers only the cancel.
+// The control has its own fake behind the same frozen server: its Next is still waiting
+// with that fake a nanosecond short of twice its heartbeat, and answers ErrSessionPullStalled once
+// the fake reaches it. So a pull on a fake does call itself stalled when its clock gets there, and
+// the held pull, whose clock that move left where it stood, has answered nothing by then.
+//
+// The control's pull starts only once the server is frozen. Pull asks nothing of the server: the
+// connection stays CONNECTED behind the freeze, and its subscribe and its pull request only go to
+// the connection's buffer, so the request waits in the relay and the server sends this pull
+// nothing, not even a heartbeat. A heartbeat heard after the move to just short of the deadline
+// would be stamped at that moment and put the stall past the deadline the row moves to.
 func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(func() { closeClient(t, owner) })
-	held := clocktest.New(time.Now())
+	held, control := clocktest.New(time.Now()), clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	connect := func(options ...ConnectOption) *SessionConsumers {
 		t.Helper()
-		consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, options...)
+		consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, options...)...)
 		if err != nil {
 			t.Fatalf("connect session consumers: %v", err)
 		}
@@ -1249,23 +1262,29 @@ func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 		consumers.pullHeartbeat = 200 * time.Millisecond
 		return consumers
 	}
-	onHeld, onReal := connect(WithPullClock(held)), connect()
+	onHeld, onControl := connect(WithPullClock(held)), connect(WithPullClock(control))
 	ctx := context.Background()
-	const heldSession, realSession = "ses_pull_on_held_clock", "ses_pull_on_real_clock"
+	const heldSession, controlSession = "ses_pull_on_held_clock", "ses_pull_on_control_clock"
 	if _, err := onHeld.Ensure(ctx, heldSession, []string{contracts.LegacyAgentSubject(heldSession)}, 0); err != nil {
 		t.Fatalf("ensure %s: %v", heldSession, err)
 	}
-	if _, err := onReal.Ensure(ctx, realSession, []string{contracts.LegacyAgentSubject(realSession)}, 0); err != nil {
-		t.Fatalf("ensure %s: %v", realSession, err)
+	if _, err := onControl.Ensure(ctx, controlSession, []string{contracts.LegacyAgentSubject(controlSession)}, 0); err != nil {
+		t.Fatalf("ensure %s: %v", controlSession, err)
 	}
-	heldPull, realPull := pullSession(t, onHeld, heldSession), pullSession(t, onReal, realSession)
+	heldPull := pullSession(t, onHeld, heldSession)
 	_, handed := nextUntilCancelled(t, heldPull, func(answered <-chan nextAnswer) {
 		t.Helper()
 		held.AwaitArmedAt(t, "the held pull's stall, twice its heartbeat on its pull clock", held.Now().Add(2*onHeld.pullHeartbeat))
 		thaw := server.Freeze(t)
 		defer thaw()
-		if _, err := realPull.Next(testwait.Context(t)); !errors.Is(err, ErrSessionPullStalled) {
-			t.Fatalf("control: the pull on the real clock behind the frozen server answered %v, want ErrSessionPullStalled", err)
+		controlPull := pullSession(t, onControl, controlSession)
+		waited := testwait.Context(t)
+		stalled := runCall(func() (SessionMessage, error) { return controlPull.Next(waited) })
+		stallAt := control.Now().Add(2 * onControl.pullHeartbeat)
+		awaitArmedWhileRunning(t, control, stallAt, "control: the stall of the pull on its own clock, twice its heartbeat, to be armed", stalled)
+		endsOnlyAt(t, control, stallAt, "control: the stall of the pull on its own clock, twice its heartbeat", stalled.done)
+		if err := stalled.err; !errors.Is(err, ErrSessionPullStalled) {
+			t.Fatalf("control: the pull on its own clock behind the frozen server answered %v once that clock reached twice its heartbeat, want ErrSessionPullStalled", err)
 		}
 		select {
 		case got := <-answered:
@@ -1809,12 +1828,12 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 func TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
@@ -2167,12 +2186,12 @@ func TestAnAdoptionReadWithoutTheInfoGrantIsErrConsumerNotGranted(t *testing.T) 
 			}
 			uri := testnats.StartNkeyGranted(t, public, grants...).URL
 			t.Setenv("NATS_NKEY_SEED", seed)
-			owner, err := ConnectOwningStream([]string{uri})
+			owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 			if err != nil {
 				t.Fatalf("connect the stream's owner: %v", err)
 			}
 			t.Cleanup(owner.Close)
-			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
 			if err != nil {
 				t.Fatalf("connect session consumers: %v", err)
 			}
@@ -2462,8 +2481,8 @@ func TestAConsumerCreatedAgainStartsAtTheRecordedResumeFloor(t *testing.T) {
 // A resume record naming another stream's identity names sequences of a stream this one is not,
 // so it is ignored and the consumer is created where a session with no record at all is created:
 // at the first message this stream holds on the session's own agent subject, which is what hands
-// a session what was stored for it before it could register (create, dispatch://INFRA-771), and
-// at the stream's end only where it holds none.
+// a session what was stored for it before it could register (create), and at the stream's end
+// only where it holds none.
 func TestAResumeRecordOfAnotherStreamIsIgnored(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -2472,8 +2491,8 @@ func TestAResumeRecordOfAnotherStreamIsIgnored(t *testing.T) {
 	agent := contracts.LegacyAgentSubject(session)
 	// Floor 7 is no sequence this fixture's start could be by accident: a trusted record would
 	// start the consumer at 8, while the agent-subject start is the second sequence the stream
-	// holds. With a floor of 1 the two were the same number, so the case passed whether the
-	// record was ignored or trusted (dispatch://INFRA-771, the tester's reading of this round).
+	// holds. A floor of 1 would make the two the same number, and the case would pass whether the
+	// record was ignored or trusted.
 	record, err := json.Marshal(SessionResumeRecord{Floor: 7, StreamID: "a stream this is not"})
 	if err != nil {
 		t.Fatalf("marshal the resume record: %v", err)

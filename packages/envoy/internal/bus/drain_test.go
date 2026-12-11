@@ -209,7 +209,7 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 	}, "drain-test"); err != nil {
 		t.Fatalf("role subscribe: %v", err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush role subscription: %v", err)
 	}
 	for _, body := range []string{"first", "second"} {
@@ -217,7 +217,7 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 			t.Fatalf("publish %s: %v", body, err)
 		}
 	}
-	if err := publisher.Flush(); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush publishes: %v", err)
 	}
 	testwait.Receive(t, "the first role message to reach its handler", started)
@@ -416,7 +416,7 @@ func TestADrainWhileReconnectingRunsItsHooksOnAnEndedContext(t *testing.T) {
 // subscription that delivers nothing yet. Drain returns once the connection has drained, and the
 // close ends the bind, which binds nothing: nats.go ends a request still waiting at a close with
 // ErrConnectionClosed, where the lost lookup left to itself ends with its context's
-// DeadlineExceeded once its wait has passed. The client waits shortReconnectWait between its
+// DeadlineExceeded once its wait has passed. The client waits bus.ShortReconnectWait between its
 // rounds of reconnect attempts, and its JetStream requests, the bind's lookup among them, wait to
 // the test's give-up (bus.Answered), past every wait of the row, so the lost lookup still holds
 // the bind in flight at the drain however late a loaded runner reaches it. Drain's deadline and its
@@ -429,7 +429,7 @@ func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithReconnectWait(shortReconnectWait), bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithReconnectWait(bus.ShortReconnectWait), bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -490,7 +490,11 @@ func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 // give-up (bus.MovedAtTheGiveUp), so the timer Drain arms from it does not end before the give-up,
 // however long the row's own work takes on the wall clock: no verdict reads it, and its end on the
 // real clock, while the delivery is still held, would fail a drain that a loaded runner had only
-// slowed.
+// slowed. The forced reconnect's handshake waits until the test's give-up
+// (testnats.OwnConnectTimeout), not the client's 5 s connect timeout: nats.go counts a reconnect as
+// its dial connects, before the handshake (nats.go v1.55.0 doReconnect), so an attempt that timeout
+// ended would leave the count at two by the time the connection reads CONNECTED, and the wait for
+// the one in-place reconnect would never pass.
 func TestDrainKeepsAConnectionThatReconnectedBeforeIt(t *testing.T) {
 	t.Parallel()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
@@ -529,6 +533,7 @@ func TestDrainKeepsAConnectionThatReconnectedBeforeIt(t *testing.T) {
 	}
 	testwait.Receive(t, "the delivery to reach its handler", inHandler)
 
+	testnats.OwnConnectTimeout(t, conn)
 	if err := conn.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect: %v", err)
 	}

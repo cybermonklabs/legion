@@ -20,10 +20,10 @@ import (
 // reconnectWaitFixture is a client that reaches NATS through a proxy the test can cut, a subscriber
 // on topic connected to NATS directly, and the envelope to publish there. onTick is what the
 // client's reconnect wait runs at each of its passes, its ticks (bus.WithReconnectWaitTick); nil
-// runs nothing. The client waits shortReconnectWait between its rounds of reconnect attempts: the
-// proxy closes every dial while refuse is set, and refuse stays set until the test lets the link
-// forward again, so the client reconnects no sooner than the test allows. The rows publish on a
-// role lane, so over core NATS (PublishCoreContext), whose bound (publishBound) runs on the
+// runs nothing. The client waits bus.ShortReconnectWait between its rounds of reconnect attempts:
+// the proxy closes every dial while refuse is set, and refuse stays set until the test lets the
+// link forward again, so the client reconnects no sooner than the test allows. The rows publish
+// on a role lane, so over core NATS (PublishCoreContext), whose bound (publishBound) runs on the
 // client's clock (WithClock), a fake whose Now stands still until the test's give-up
 // (bus.MovedAtTheGiveUp), so the timer the publish arms from it does not end before the give-up,
 // however long the row's own work takes on the wall clock: no verdict reads it, and its end on the
@@ -43,7 +43,7 @@ func newReconnectWaitFixture(t *testing.T, name string) *reconnectWaitFixture {
 	t.Helper()
 	uri := testnats.URL(t)
 	f := &reconnectWaitFixture{proxy: startRelayProxy(t, uri)}
-	client, err := bus.ConnectOwningStream([]string{f.proxy.url()}, bus.Answered(t, bus.WithReconnectWait(shortReconnectWait), bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))), bus.WithReconnectWaitTick(func() {
+	client, err := bus.ConnectOwningStream([]string{f.proxy.url()}, bus.Answered(t, bus.WithReconnectWait(bus.ShortReconnectWait), bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))), bus.WithReconnectWaitTick(func() {
 		if tick := f.onTick.Load(); tick != nil {
 			(*tick)()
 		}
@@ -60,7 +60,7 @@ func newReconnectWaitFixture(t *testing.T, name string) *reconnectWaitFixture {
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := subscriber.Flush(); err != nil {
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	f.envelope = contracts.Envelope{
@@ -106,7 +106,7 @@ func (f *reconnectWaitFixture) awaitAnswer(t *testing.T, answer <-chan error) er
 // is the marker only when that publish sent nothing.
 func (f *reconnectWaitFixture) requireNothingReceived(t *testing.T, what string, publishErr error) {
 	t.Helper()
-	if err := f.client.Conn.Flush(); err != nil {
+	if err := f.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the publisher's connection: %v", err)
 	}
 	marker := "the marker published after " + what
@@ -168,8 +168,8 @@ func TestAPublishCancelledWhileWaitingForAReconnectSendsNothing(t *testing.T) {
 	// (bus.MovedAtTheGiveUp), so the timer the publish arms from it does not end before the give-up,
 	// however long the row's own work takes on the wall clock, and the deadline PublishCoreContext
 	// keeps is still ahead when the cancel lands one tick into the wait and when the reconnect
-	// follows, a round of the client's reconnect attempts (shortReconnectWait and nats.go's jitter)
-	// later.
+	// follows, a round of the client's reconnect attempts (bus.ShortReconnectWait and nats.go's
+	// jitter) later.
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	publishErr := publishDuringReconnect(ctx, cancel)
@@ -252,7 +252,7 @@ func TestAPublishCancelledAsTheReconnectCompletesSendsNothing(t *testing.T) {
 	// (bus.MovedAtTheGiveUp), so the timer the publish arms from it does not end before the give-up,
 	// however long the row's own work takes on the wall clock, and the deadline PublishCoreContext
 	// keeps is still ahead when the reconnect completes, a round of the client's reconnect attempts
-	// (shortReconnectWait and nats.go's jitter) into the wait.
+	// (bus.ShortReconnectWait and nats.go's jitter) into the wait.
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	publishErr := publishAsTheReconnectCompletes(ctx, cancel)

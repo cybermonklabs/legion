@@ -51,6 +51,7 @@ go_test(
         "instance_test.go",
         "known_chunks_test.go",
         "known_move_run_over_test.go",
+        "known_open_wait_test.go",
         "known_principal_test.go",
         "known_test.go",
         "known_touch_test.go",

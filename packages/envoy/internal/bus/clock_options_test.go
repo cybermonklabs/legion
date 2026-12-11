@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -19,20 +20,25 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
 // The rows of this file hold the per-client options a test sets on a client of this package
-// (WithClock, WithDialClock, WithReconnectWait, WithRequestWait, withConnectedVersion) to what each
-// option says: a client built without the option, or with its zero value, reads the bus's own
-// clock, duration or read, and one built with it reads what it set. Then, for each timer WithClock
-// moves, a client given a clocktest.Fake arms that timer on the fake, and the wait the timer ends is
-// still pending, read off the fake (requireArmed) and off what the wait would do next, while the
-// fake stands just before the timer's deadline; it ends once the fake reaches it. Each wait for a
-// fact is testwait's or the fake's (AwaitArmedAt), so a timer that is not on the fake fails its row
-// naming the deadline the row waited to see armed. WithDialClock's one timer, the wait between a
-// connect's tries, is held so in connect_trailing_wait_test.go.
+// (WithClock, WithDialClock, WithStreamSubjectsRefreshClock, WithConnectTimeout, WithReconnectWait,
+// WithRequestWait, WithCoreSendAnswerWait, withConnectedVersion) to what each option says: a client
+// built without the option, or with its zero value, reads the bus's own clock, duration or read,
+// and one built with it reads what it set.
+// Then, for each timer WithClock moves, a client given a clocktest.Fake arms that timer on the
+// fake, and the wait the timer ends is still pending, read off the fake (requireArmed) and off what
+// the wait would do next, while the fake stands just before the timer's deadline; it ends once the
+// fake reaches it. Each wait for a fact is testwait's or the fake's (AwaitArmedAt), so a timer that
+// is not on the fake fails its row naming the deadline the row waited to see armed. WithDialClock's
+// one timer, the wait between a connect's tries, is held so in connect_trailing_wait_test.go, and
+// WithStreamSubjectsRefreshClock's, the period of the client's reads of the deployed subjects,
+// armed on the fake with no read before the fake reaches it, in
+// TestAClientFollowsASubjectANewerBuildAddsWhileItRuns.
 
 // WithClock sets the clock a client's own timers run on: a client built without it, or with nil,
 // runs them on the real clock, and one built with a fake on that fake. The row reads the clock the
@@ -67,6 +73,46 @@ func TestWithClockSetsTheClockOfAClientsTimers(t *testing.T) {
 	}
 	if got := clientOwning(nil).ownClock(); got != clock.Real() {
 		t.Fatalf("the clock of a connection no client owns = %T, want the real clock", got)
+	}
+}
+
+// WithStreamSubjectsRefreshClock sets the clock a client arms each period of its reads of the
+// deployed subjects on: a client built without it, or with nil, arms them on the real clock, as
+// does one given a fake as its own clock alone (WithClock), since the refresh does not take the
+// client's clock, and one built with a fake arms them on that fake. The row reads the refresh's
+// clock the constructor left on the client and its nil-safe read (ownSubjectsRefreshClock). A
+// zero-value client and a nil one read the real clock.
+func TestWithStreamSubjectsRefreshClockSetsTheClockOfTheSubjectsRefresh(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	fake := clocktest.New(time.Now())
+	for _, row := range []struct {
+		name    string
+		options []ConnectOption
+		want    clock.Clock
+	}{
+		{name: "without the option", want: clock.Real()},
+		{name: "with nil", options: []ConnectOption{WithStreamSubjectsRefreshClock(nil)}, want: clock.Real()},
+		{name: "with a fake client clock alone", options: []ConnectOption{WithClock(fake)}, want: clock.Real()},
+		{name: "with a fake", options: []ConnectOption{WithStreamSubjectsRefreshClock(fake)}, want: fake},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, err := Connect([]string{uri}, append(answered(t, WithName(t.Name())), row.options...)...)
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(func() { closeClient(t, client) })
+			if client.subjectsRefreshClock != row.want || client.ownSubjectsRefreshClock() != row.want {
+				t.Fatalf("the client's refresh clock = %T %v (ownSubjectsRefreshClock %T), want %T %v", client.subjectsRefreshClock, client.subjectsRefreshClock, client.ownSubjectsRefreshClock(), row.want, row.want)
+			}
+		})
+	}
+	if got := (&Client{}).ownSubjectsRefreshClock(); got != clock.Real() {
+		t.Fatalf("a zero-value client's refresh clock = %T, want the real clock", got)
+	}
+	if got := (*Client)(nil).ownSubjectsRefreshClock(); got != clock.Real() {
+		t.Fatalf("a nil client's refresh clock = %T, want the real clock", got)
 	}
 }
 
@@ -124,6 +170,83 @@ func TestWithDialClockSetsTheClockOfAConnectsTries(t *testing.T) {
 	}
 	if got := (*Client)(nil).ownDialClock(); got != clock.Real() {
 		t.Fatalf("a nil client's dial clock = %T, want the real clock", got)
+	}
+}
+
+// WithConnectTimeout sets the dial and handshake bound on every connection of one client: the
+// first, the fresh connection its recovery dials to replace a closed one, and Dial's connection,
+// directly and through SOCKS5. The rows read nats.go's actual Options.Timeout, which also bounds
+// the direct net.Dialer, and the client's SOCKS5 dialer's stored TCP/handshake bound. A longer
+// option must lengthen both bounds, not leave SOCKS5 on the deployed five seconds.
+func TestWithConnectTimeoutSetsEachConnectionsTimeout(t *testing.T) {
+	t.Parallel()
+	for _, proxied := range []bool{false, true} {
+		name := "direct"
+		if proxied {
+			name = "SOCKS5"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, row := range []struct {
+				name    string
+				options []DialOption
+				want    time.Duration
+			}{
+				{name: "without the option", want: connectTimeout},
+				{name: "with 0", options: []DialOption{WithConnectTimeout(0)}, want: connectTimeout},
+				{name: "with 1m", options: []DialOption{WithConnectTimeout(time.Minute)}, want: time.Minute},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					t.Parallel()
+					uri := testnats.URL(t)
+					environment := lookupOf(nil)
+					if proxied {
+						server, err := url.Parse(uri)
+						if err != nil {
+							t.Fatalf("parse the server URL: %v", err)
+						}
+						proxy := testsocks5.Start(t, server.Host)
+						environment = lookupOf(map[string]string{SOCKS5ProxyEnvVar: proxy.Addr, AllowRemoteEnvVar: "1"})
+					}
+					options := answered(t, WithName(t.Name()), WithEnvironment(environment))
+					for _, option := range row.options {
+						options = append(options, option)
+					}
+					client, err := Connect([]string{uri}, options...)
+					if err != nil {
+						t.Fatalf("connect: %v", err)
+					}
+					t.Cleanup(func() { closeClient(t, client) })
+					requireTimeout := func(what string, conn *nats.Conn) {
+						t.Helper()
+						if got := conn.Opts.Timeout; got != row.want {
+							t.Fatalf("%s connect timeout = %s, want %s", what, got, row.want)
+						}
+					}
+					first := client.Connection()
+					requireTimeout("the client's first connection", first)
+					if proxied {
+						if client.dialer == nil || client.dialer.timeout != row.want {
+							t.Fatalf("the client's SOCKS5 dialer = %+v, want timeout %s", client.dialer, row.want)
+						}
+					} else if client.dialer != nil {
+						t.Fatal("the direct client has a SOCKS5 dialer")
+					}
+					first.Close()
+					replacement := testwait.Until(t, "the client to dial a fresh connection in place of the one the row closed", func() (*nats.Conn, bool) {
+						conn := client.Connection()
+						return conn, conn != first && conn != nil && conn.IsConnected()
+					})
+					requireTimeout("the client's replacement connection", replacement)
+					dialled, err := Dial(t.Name(), []string{uri}, environment, row.options...)
+					if err != nil {
+						t.Fatalf("dial: %v", err)
+					}
+					t.Cleanup(dialled.Close)
+					requireTimeout("Dial's connection", dialled)
+				})
+			}
+		})
 	}
 }
 
@@ -239,6 +362,44 @@ func TestWithRequestWaitSetsTheWaitOfAClientsJetStreamRequests(t *testing.T) {
 	}
 	if got := (*Client)(nil).RequestWait(); got != 0 {
 		t.Fatalf("a nil client's RequestWait is %s, want 0", got)
+	}
+}
+
+// WithCoreSendAnswerWait sets one client's subscription-confirmation flush wait in sendCore.
+// The rows read the bound copied by the constructor, without waiting it out: no option, zero and
+// a negative value keep two seconds, as do a zero-value client and a nil one.
+func TestWithCoreSendAnswerWaitSetsTheWaitOfAClientsSubscriptionConfirmation(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	for _, row := range []struct {
+		name    string
+		options []ConnectOption
+		want    time.Duration
+	}{
+		{name: "without the option", want: 2 * time.Second},
+		{name: "with 0", options: []ConnectOption{WithCoreSendAnswerWait(0)}, want: 2 * time.Second},
+		{name: "with -1s", options: []ConnectOption{WithCoreSendAnswerWait(-time.Second)}, want: 2 * time.Second},
+		{name: "with 1m", options: []ConnectOption{WithCoreSendAnswerWait(time.Minute)}, want: time.Minute},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, err := Connect([]string{uri}, append([]ConnectOption{WithName(t.Name())}, row.options...)...)
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(func() { closeClient(t, client) })
+			if got := client.ownCoreSendAnswerWait(); got != row.want {
+				t.Fatalf("the client's subscription-confirmation flush waits %s for an answer, want %s", got, row.want)
+			}
+		})
+	}
+	for _, row := range []struct {
+		name   string
+		client *Client
+	}{{"a zero-value client", &Client{}}, {"a nil client", nil}} {
+		if got := row.client.ownCoreSendAnswerWait(); got != 2*time.Second {
+			t.Fatalf("%s's subscription-confirmation flush waits %s for an answer, want 2s", row.name, got)
+		}
 	}
 }
 
@@ -499,19 +660,25 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 				start := time.Now()
 				fake := clocktest.New(start)
 				var (
-					client *Client
 					server *testnats.Server
+					uri    string
 				)
-				options := append([]ConnectOption{WithClock(fake)}, bound.options...)
 				if row.freezes {
-					client, server = ownServerClient(t, options...)
+					server, uri = testnats.Start(t)
 				} else {
-					client = sharedServerClient(t, options...)
+					uri = testnats.URL(t)
 				}
+				// Do not use answered: the default row must leave WithBucketReadTimeout unset.
+				options := append([]ConnectOption{WithName(t.Name()), WithClock(fake)}, bound.options...)
+				client, err := Connect([]string{uri}, options...)
+				if err != nil {
+					t.Fatalf("connect: %v", err)
+				}
+				t.Cleanup(func() { closeClient(t, client) })
 				call := row.call(t, client.Connection(), server)
 				ended := runCall(func() (struct{}, error) { return struct{}{}, call() })
 				endsOnlyAt(t, fake, start.Add(bound.ends), "the call's "+bound.name, ended.done)
-				_, err := ended.await(t, "the call that its "+bound.name+" ended")
+				_, err = ended.await(t, "the call that its "+bound.name+" ended")
 				if !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("the call ended with %v, want its deadline passed", err)
 				}
@@ -522,22 +689,34 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 
 // The bound of a publish that names no deadline (PublishReportingDuplicate, which Publish calls),
 // and of a core publish (PublishCoreContext), runs on the client's clock: a core publish while the
-// client reconnects waits for the reconnect, still waiting while the fake stands just before
-// publishBound, and ends with ErrReconnecting and context.DeadlineExceeded once the fake reaches it.
-// PublishReportingDuplicate arms its own bound beside the one PublishCoreContext arms under it, so
-// two are due then.
+// client reconnects waits for the reconnect, still waiting while the fake stands just before its
+// bound, and ends with ErrReconnecting and context.DeadlineExceeded once the fake reaches it. The
+// bound is publishBound, and PublishReportingDuplicate arms its own beside the one
+// PublishCoreContext arms under it, so two are due then. A client that set WithCorePublishWait
+// arms that wait in publishBound's place for PublishCoreContext, so with a wait of a minute the
+// core publish is still waiting at publishBound and ends at the minute; a wait of zero keeps
+// publishBound.
+// A stored publish whose server's replies are held arms its outer bound on the client's clock
+// and its acknowledgement bound on a separate fake. The publish remains pending just before the
+// acknowledgement deadline and ends with ErrUnacknowledged and context.DeadlineExceeded at that
+// deadline, while the client's clock stands still.
 func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	item := contracts.Envelope{EventID: "evt-clock-options", Topic: "notifications.role.clock-options"}
+	core := func(client *Client) error {
+		return client.PublishCoreContext(context.Background(), item.Topic, item)
+	}
 	for _, row := range []struct {
 		name    string
+		options []ConnectOption
 		bounds  int
+		ends    time.Duration
 		publish func(client *Client) error
 	}{
-		{name: "PublishCoreContext", bounds: 1, publish: func(client *Client) error {
-			return client.PublishCoreContext(context.Background(), item.Topic, item)
-		}},
-		{name: "PublishReportingDuplicate", bounds: 2, publish: func(client *Client) error {
+		{name: "PublishCoreContext", bounds: 1, ends: publishBound, publish: core},
+		{name: "PublishCoreContext on WithCorePublishWait(0)", options: []ConnectOption{WithCorePublishWait(0)}, bounds: 1, ends: publishBound, publish: core},
+		{name: "PublishCoreContext on WithCorePublishWait(1m)", options: []ConnectOption{WithCorePublishWait(time.Minute)}, bounds: 1, ends: time.Minute, publish: core},
+		{name: "PublishReportingDuplicate", bounds: 2, ends: publishBound, publish: func(client *Client) error {
 			_, err := client.PublishReportingDuplicate(item)
 			return err
 		}},
@@ -546,13 +725,13 @@ func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 			t.Parallel()
 			start := time.Now()
 			fake := clocktest.New(start)
-			client, server := ownServerClient(t, WithClock(fake))
+			client, server := ownServerClient(t, append([]ConnectOption{WithClock(fake)}, row.options...)...)
 			if !client.UsesCoreTransport(item.Topic) {
 				t.Fatalf("control: %s does not travel over core NATS", item.Topic)
 			}
 			cutUntilDisconnected(t, client, server)
 			ended := runCall(func() (struct{}, error) { return struct{}{}, row.publish(client) })
-			end := start.Add(publishBound)
+			end := start.Add(row.ends)
 			fake.AwaitArmedCountAt(t, "the publish's bound", end, row.bounds)
 			endsOnlyAt(t, fake, end, "the publish's bound", ended.done)
 			_, err := ended.await(t, "the publish that its bound ended")
@@ -561,6 +740,39 @@ func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 			}
 		})
 	}
+	t.Run("PublishReportingDuplicate stored acknowledgement on a separate clock", func(t *testing.T) {
+		t.Parallel()
+		start := time.Now()
+		fake := clocktest.New(start)
+		acknowledgements := clocktest.New(start)
+		server, uri := testnats.Start(t)
+		client, err := ConnectOwningStream([]string{uri}, answered(t, WithName(t.Name()), WithClock(fake), WithPublishAcknowledgementClock(acknowledgements))...)
+		if err != nil {
+			t.Fatalf("connect owning the stream: %v", err)
+		}
+		t.Cleanup(func() { closeClient(t, client) })
+		stored := contracts.Envelope{EventID: "evt-clock-options-stored", Topic: contracts.LegacyAgentSubject("ses_clock_options_stored")}
+		if client.UsesCoreTransport(stored.Topic) {
+			t.Fatalf("control: %s does not travel over JetStream", stored.Topic)
+		}
+		t.Cleanup(server.FreezeReplies(t))
+		ended := runCall(func() (bool, error) { return client.PublishReportingDuplicate(stored) })
+		end := start.Add(publishBound)
+		fake.AwaitArmedAt(t, "the stored publish's outer bound on WithClock", end)
+		acknowledgements.AwaitArmedAt(t, "the stored publish's acknowledgement bound on WithPublishAcknowledgementClock", end)
+		reads := testwait.Context(t)
+		testwait.Until(t, "the stream to store the publish whose acknowledgement is held", func() (string, bool) {
+			requireNothingYet(t, ended.done, "the stored publish's end")
+			count := server.StoredOn(t, reads, Stream, stored.Topic)
+			return fmt.Sprintf("the stream holds %d messages on %s", count, stored.Topic), count == 1
+		})
+		requireArmed(t, fake, end, "the stored publish's outer bound")
+		endsOnlyAt(t, acknowledgements, end, "the stored publish's acknowledgement bound", ended.done)
+		_, err = ended.await(t, "the stored publish that its acknowledgement bound ended")
+		if !errors.Is(err, ErrUnacknowledged) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the stored publish ended with %v, want ErrUnacknowledged with its deadline passed", err)
+		}
+	})
 }
 
 // The back-off between two attempts of a recovery runs on the client's clock: a recovery whose
@@ -778,8 +990,8 @@ func sharedServerClient(t *testing.T, options ...ConnectOption) *Client {
 }
 
 // serverClient is a client (Connect) of the server at uri, named after the row and closed when it
-// ends, with options, whose JetStream requests wait to the test's give-up (answered) unless options
-// set a wait of their own.
+// ends, with options and JetStream request budgets sampled from the time left to the test's
+// give-up (answered), unless options set a wait of their own.
 func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 	t.Helper()
 	client, err := Connect([]string{uri}, answered(t, append([]ConnectOption{WithName(t.Name())}, options...)...)...)
@@ -790,46 +1002,96 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 	return client
 }
 
-// answered is options with a request wait (WithRequestWait) and a start's hang guard
-// (WithStartHangGuard), each of the time left to the test's give-up (testwait.GiveUpAt), put
-// first, for a client whose JetStream requests and start the row needs answered. The bus's own
-// wait, RequestTimeout's ten seconds, which a client that sets none takes (jetStreamWait), is a
-// margin a loaded runner can pass: a request answered after it would end as one nobody answered
-// and fail the row on a timeout of no one's making. The bus's own guard, startHangGuard's 36 s,
-// which a client that sets none takes (ownStartGuard), is such a margin too: a step of a start
-// that waits on the cluster and is answered after it would fail the row the same way. The time left
-// to the give-up is past every guard of the row, so a request left unanswered ends at the shared
-// give-up, where the row's own wait fails naming what it waited for, and a start whose server never
-// answers ends there too, with the guard's error naming what it waited for, on the real clock or on
-// a fake that movedAtTheGiveUp wraps: on a fake or held client clock (WithClock) the guard fires
-// only when that clock moves, so such a client also takes movedAtTheGiveUp, and other rows of the
-// package that pass a raw fake still run such a start to the binary's -timeout. The span is read
-// once, here: nats.go gives it to every request of the client, and each step a start makes on the
-// client's connection, or its keeper's passes make, arms it on the client's clock (WithClock) as
-// the step begins, so a request or a step made later can run past the give-up by that much, where
-// the test binary's -timeout still ends it. Under -timeout 0, whose waits have no end, it puts
-// neither first and the client keeps the bus's wait and guard. An option the row names in options
-// wins over it, a WithRequestWait of its own among them, such as the short wait of a client whose
-// requests the row expects to go unanswered, or the WithStartHangGuard(startHangGuard) of a row
-// that asserts the bus's own guard: parseConnectOptions applies the options in order, each over
-// what the ones before it set.
+// shortReconnectWait is the wait between two rounds of nats.go's redials that a test sets with
+// WithReconnectWait in place of the bus's second, so its client redials soon after a loss. A test
+// uses it only where no verdict reads how long the reconnect took or how many tries it made, each
+// waiting for the reconnect it needs, with one exception: the guard that the reconnect came within
+// a quarter of a read's bound (requireLostBeforeHalfItsBound in request_lost_test.go), which a
+// shorter wait can only pass sooner and cannot fail.
+const shortReconnectWait = 20 * time.Millisecond
+
+// answered puts the time left to the test's give-up (testwait.GiveUpAt) first as the client's
+// request wait (WithRequestWait), start's hang guard (WithStartHangGuard), bucket-read bound
+// (WithBucketReadTimeout) and core subscription-confirmation wait (WithCoreSendAnswerWait).
+// It also puts an acknowledgement clock (WithPublishAcknowledgementClock) first that nothing moves
+// before that give-up (movedAtTheGiveUp), for a client whose JetStream requests, start, bucket reads,
+// core subscriptions and stored writes the row needs answered. The bus's own wait,
+// RequestTimeout's ten seconds, which a client that sets none takes (jetStreamWait), is a margin
+// a loaded runner can pass: a request answered after
+// it would end as one nobody answered and fail the row on a timeout of no one's making. The bus's
+// own guard, startHangGuard's 36 s, which a client that sets none takes (ownStartGuard), is such a
+// margin too: a step of a start that waits on the cluster and is answered after it would fail the
+// row the same way. So is the bound of a stored write, publishBound's 5 s, which a client that sets
+// no acknowledgement clock arms on the wall clock (publishStoredEnvelope, publishStoredRaw), and a
+// publish window's wait for the stream's acknowledgement, which such a client also runs on the
+// wall clock (window.acknowledged, window.requestTimeout): a stored write the server answers after
+// it would end as one nobody answered (ErrUnacknowledged) and fail the row the same way.
+// A bucket read's own RequestTimeout bound (ownBucketReadTimeout) and a core subscription's
+// confirmation flush (sendCore, coreSendAnswerWait's 2 s) get the same give-up span. The time
+// left to the give-up is past every guard of the row, so a request left unanswered ends at the
+// shared give-up, where the row's own wait fails naming what it waited for, and a start whose
+// server never answers ends there too, with the guard's error naming what it waited for, on the
+// real clock or on a fake that movedAtTheGiveUp wraps: on a fake or held client clock (WithClock)
+// the guard fires only when that clock moves, so such a client also takes movedAtTheGiveUp. A row
+// of the package that passes a raw fake still runs such a start to the binary's -timeout when the
+// start's context does not end with the row; a start on t.Context() that the row waits for through
+// testwait ends at the give-up, where that wait fails the row and t.Context() ends with it. The
+// span is read once, here: nats.go gives it to every request of the client, and each step a start
+// makes on the client's connection, or its keeper's passes make, arms it on the client's clock
+// (WithClock) as the step begins, so a request or a step made later can run past the give-up by
+// that much, where the test binary's -timeout still ends it. Bucket reads and core subscription
+// confirmations reuse the span too. The acknowledgement clock is a fake
+// whose Now stands still (clocktest.New), so a stored write the server never answers ends at the
+// give-up too: movedAtTheGiveUp first fails the row, naming the move, and then fires the write's
+// bound, which ends the write with its error rather than at the binary's -timeout. A write's other
+// bounds stay where they are: its own ctx's deadline, and the bound that Publish and
+// PublishReportingDuplicate arm before they write and that a core publish arms (PublishCoreContext),
+// both on the client's clock (WithClock), which answered leaves alone, since a start's read limits,
+// Drain, the life check and a recovery's back-off run there too and many rows need them on the
+// real clock. A row that needs a stored write answered calls PublishWithin or
+// PublishReportingDuplicateWithin on testwait.Context instead, and a core row that needs its
+// publish confirmed gives the client a fake that movedAtTheGiveUp wraps (WithClock).
+// The pull clock (WithPullClock) is a second such fake, apart from the acknowledgement clock. Each
+// session consumer pull of the client times its stall, twice sessionPullHeartbeat, on it
+// (SessionPull.take), so a pull whose heartbeats a loaded machine delays is not called stalled
+// before the give-up, where movedAtTheGiveUp fails the row and then fires the stall.
+// Under -timeout 0, whose waits have no end, it puts none of these options first and the client
+// keeps the bus's waits, guard, acknowledgement clock and pull clock, the wall clock. An option
+// the row names in options wins over it, a WithRequestWait of its own among them, such as the
+// short wait of a client whose requests the row expects to go unanswered, the
+// WithStartHangGuard(startHangGuard) of a row that asserts the bus's own guard, the
+// WithPublishAcknowledgementClock of a row that expects a stored write or a window's
+// acknowledgement to end at its bound, or the WithPullClock of a row that times a pull's stall or
+// reads HeardServer itself: parseConnectOptions applies the options in order, each over what the
+// ones before it set. A row that sets SessionConsumers.pullClock once it has built its consumers
+// wins too, since each pull reads that field when it starts (Pull).
 func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return options
 	}
 	left := time.Until(end)
-	return append([]ConnectOption{WithStartHangGuard(left), WithRequestWait(left)}, options...)
+	return append([]ConnectOption{
+		WithStartHangGuard(left),
+		WithRequestWait(left),
+		WithBucketReadTimeout(left),
+		WithCoreSendAnswerWait(left),
+		WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		WithPullClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+	}, options...)
 }
 
 // movedAtTheGiveUp is fake, for a client whose own clock (WithClock) a row holds or moves itself,
-// moved once the test's give-up (testwait.GiveUpAt) has come. A function on the real clock runs
-// then: it reads what is armed on fake, a reading that moves nothing, first fails the test, naming
-// the move and those deadlines, and only then moves fake, on a goroutine of its own (StartMove),
-// to the last of those deadlines, so every bound armed on it fires; with nothing armed it fails
-// the test all the same, saying so, and moves nothing. A fake fires no timer by itself, so without
-// the move a start's hang guard armed on it, the time left to the give-up that answered gives it,
-// would never fire. The clock stays exactly as the row holds it until the give-up, so the verdict
+// or whose acknowledgement clock (WithPublishAcknowledgementClock) or pull clock (WithPullClock)
+// answered gives it, moved once the test's give-up (testwait.GiveUpAt) has come. A function on
+// the real clock runs then: it reads what is armed on fake, a reading that moves nothing, first
+// fails the test, naming the move and those deadlines, and only then moves fake, on a goroutine
+// of its own (StartMove), to the last of those deadlines, so every bound armed on it fires; with
+// nothing armed it fails the test all the same, saying so, and moves nothing. A fake fires no
+// timer by itself, so without the move a start's hang guard armed on it, the time left to the
+// give-up that answered gives it, would never fire, nor would a stored write's bound
+// (publishBound) armed on an acknowledgement clock, nor a pull's stall armed on a pull clock.
+// The clock stays exactly as the row holds it until the give-up, so the verdict
 // of a row that ends before then does not change, and a row still running then fails. The failure
 // comes before the move so that nothing the move makes happen can turn into a pass: a row's own
 // waits (testwait) give up at the same moment and read their condition once more, and a bound that

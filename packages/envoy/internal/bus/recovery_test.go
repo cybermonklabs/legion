@@ -118,11 +118,12 @@ func callbackLinesWritten() bool {
 	return true
 }
 
-// subscriptionsOn lists the subscriptions the server srv runs holds that a message published to
-// subject reaches, each as its subject and connection, read from its monitoring endpoint (/subsz).
-func subscriptionsOn(t *testing.T, srv *testnats.Server, subject string) []string {
+// subscriptionsOn lists the subscriptions a server holds that a message published to subject
+// reaches, each as its subject and connection, read from monitor, its monitoring endpoint (/subsz):
+// testnats.Server's MonitorURL, or testnatscallout.Hub's.
+func subscriptionsOn(t *testing.T, monitor, subject string) []string {
 	t.Helper()
-	endpoint := srv.MonitorURL() + "/subsz?subs=1&test=" + url.QueryEscape(subject)
+	endpoint := monitor + "/subsz?subs=1&test=" + url.QueryEscape(subject)
 	response, err := http.Get(endpoint)
 	if err != nil {
 		t.Fatalf("read %s: %v", endpoint, err)
@@ -150,7 +151,7 @@ func subscriptionsOn(t *testing.T, srv *testnats.Server, subject string) []strin
 func awaitOneSubscriptionOn(t *testing.T, srv *testnats.Server, subject string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the server to hold one subscription on %s", subject), func() ([]string, bool) {
-		held := subscriptionsOn(t, srv, subject)
+		held := subscriptionsOn(t, srv.MonitorURL(), subject)
 		return held, len(held) == 1
 	})
 }
@@ -320,7 +321,10 @@ func TestCoreSubscriptionRestoresAfterConnectionRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("subscribe core role lane: %v", err)
 	}
-	if err := publisher.Flush(); err != nil {
+	// One context for every flush below, the passes of the wait among them, rather than a context
+	// and its cleanup on each.
+	flushing := testnats.Context(t)
+	if err := publisher.FlushWithContext(flushing); err != nil {
 		t.Fatalf("flush core publisher: %v", err)
 	}
 
@@ -329,7 +333,7 @@ func TestCoreSubscriptionRestoresAfterConnectionRecovery(t *testing.T) {
 		if err := publisher.Publish("notifications.role.recovery", []byte("recovered")); err != nil {
 			t.Fatalf("publish to recovered core role lane: %v", err)
 		}
-		if err := publisher.Flush(); err != nil {
+		if err := publisher.FlushWithContext(flushing); err != nil {
 			t.Fatalf("flush recovered core role publish: %v", err)
 		}
 		return received.Load() > 0
@@ -369,11 +373,14 @@ func TestCoreSubOKReportsTheReplacementAfterTheClientReplacesAClosedConnection(t
 	if returned.IsValid() {
 		t.Fatal("the handle SubscribeCore returned is still valid after its connection closed; the test proves nothing")
 	}
+	// One context for every flush of the wait below, rather than a context and its cleanup on each
+	// of its passes.
+	flushing := testnats.Context(t)
 	waitFor(t, "the replacement core subscription to deliver", func() bool {
 		if err := publisher.Publish(subject, []byte("recovered")); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
-		if err := publisher.Flush(); err != nil {
+		if err := publisher.FlushWithContext(flushing); err != nil {
 			t.Fatalf("flush: %v", err)
 		}
 		return received.Load() > 0
@@ -402,11 +409,14 @@ func TestACoreSubscriptionRecoversWhileTheJetStreamOneCannotBind(t *testing.T) {
 	}
 
 	client.Conn.Close()
+	// One context for every flush of the wait below, rather than a context and its cleanup on each
+	// of its passes.
+	flushing := testnats.Context(t)
 	waitFor(t, "core role subscription to recover beside a durable that refuses the bind", func() bool {
 		if err := publisher.Publish("notifications.role.held-durable", []byte("recovered")); err != nil {
 			t.Fatalf("publish to the core role lane: %v", err)
 		}
-		if err := publisher.Flush(); err != nil {
+		if err := publisher.FlushWithContext(flushing); err != nil {
 			t.Fatalf("flush the core role publish: %v", err)
 		}
 		return received.Load() > 0
@@ -590,6 +600,12 @@ func TestReconnectHooksRunOneAtATimeOnceForEachEventBetweenRuns(t *testing.T) {
 // reason to start one, so without it a failed run stayed failed, the state the hooks move left on
 // what it last followed, until the next connection event. Here the hooks fail once after an
 // in-place reconnect and run again with no other connection event.
+//
+// The in-place reconnect's handshake waits until the test's give-up (testnats.OwnConnectTimeout),
+// not the client's 5 s connect timeout: nats.go counts a reconnect as its dial connects, before
+// the handshake (nats.go v1.55.0 doReconnect), so an attempt that timeout ended would be counted,
+// the attempt after it counted again, and the row, which reads exactly the one reconnect, would
+// fail on correct code.
 func TestAFailedRunOfTheReconnectHooksRunsAgainWithoutAnotherConnectionEvent(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
@@ -612,6 +628,7 @@ func TestAFailedRunOfTheReconnectHooksRunsAgainWithoutAnotherConnectionEvent(t *
 		return nil
 	})
 
+	testnats.OwnConnectTimeout(t, client.Conn)
 	if err := client.Conn.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect in place: %v", err)
 	}
@@ -710,7 +727,7 @@ func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 // would, and the bind returns that error at once rather than at the end of its wait; a restore
 // that waited for the bind would have run the hooks only after that. Every request of the client
 // waits to the test's give-up (bus.Answered), since the row needs the others answered and answers
-// the lost lookup itself. nats.go waits shortReconnectWait, not the bus's second, before it
+// the lost lookup itself. nats.go waits bus.ShortReconnectWait, not the bus's second, before it
 // redials in place (WithReconnectWait): the row waits for the reconnect and reads no duration. The
 // recovery's back-off runs on the client's clock (WithClock), a fake the row moves past it once it
 // is armed.
@@ -721,7 +738,7 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 	sent := startSentRecorder(t, proxy.url())
 	clientLogs := captureBusLogs()
 	clock := clocktest.New(time.Now())
-	client, err := bus.ConnectOwningStream([]string{sent.url()}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithClock(clock), bus.WithReconnectWait(shortReconnectWait))...)
+	client, err := bus.ConnectOwningStream([]string{sent.url()}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithClock(clock), bus.WithReconnectWait(bus.ShortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -987,7 +1004,7 @@ func TestCoreSubscriptionsShareQueueGroup(t *testing.T) {
 	// the publisher's, so the server holds both queue members before the first
 	// publish. Core NATS drops a message with no subscriber.
 	for name, client := range map[string]*bus.Client{"first": first, "second": second} {
-		if err := client.Conn.Flush(); err != nil {
+		if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush %s subscription: %v", name, err)
 		}
 	}
@@ -996,7 +1013,7 @@ func TestCoreSubscriptionsShareQueueGroup(t *testing.T) {
 			t.Fatalf("publish queue test message: %v", err)
 		}
 	}
-	if err := publisher.Flush(); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush queue test messages: %v", err)
 	}
 	waitFor(t, "one queue delivery per role event", func() bool {
@@ -1292,10 +1309,11 @@ func TestJetStreamPublishDeduplicatesAStableEnvelopeDestination(t *testing.T) {
 		PayloadSummary: "TEST-1 ask answered",
 		TraceID:        "dispatch-42",
 	}
-	if err := client.Publish(item); err != nil {
+	ctx := testwait.Context(t)
+	if err := client.PublishWithin(ctx, item); err != nil {
 		t.Fatalf("first publish: %v", err)
 	}
-	if err := client.Publish(item); err != nil {
+	if err := client.PublishWithin(ctx, item); err != nil {
 		t.Fatalf("retry publish: %v", err)
 	}
 
@@ -1335,7 +1353,7 @@ func TestJetStreamPublishRetainsLegionIssueNotices(t *testing.T) {
 		PayloadSummary: "pr-blocked on LEGION-208",
 		TraceID:        "notice-42",
 	}
-	if err := client.Publish(item); err != nil {
+	if err := client.PublishWithin(testwait.Context(t), item); err != nil {
 		t.Fatalf("publish Legion notice: %v", err)
 	}
 	retained, err := client.JS().GetLastMsg(bus.Stream, item.Topic)

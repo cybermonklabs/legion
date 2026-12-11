@@ -13,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -22,7 +23,7 @@ import (
 // it is nats.ErrMsgNotFound, and with no stream nats.ErrStreamNotFound.
 func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -49,8 +50,12 @@ func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
 	if stored.Sequence != third || stored.Subject != "notifications.dispatch.issue.KEY-1.ask.answered" || string(stored.Data) != `{"n":3}` {
 		t.Fatalf("stored = %+v, want seq %d on the answered subject with its body", stored, third)
 	}
-	if time.Since(stored.Time) > time.Minute || stored.Time.After(time.Now()) {
-		t.Fatalf("stored time %s is not when it was stored", stored.Time)
+	raw, err := js.GetMsg(Stream, third, nats.Context(ctx))
+	if err != nil {
+		t.Fatalf("read sequence %d back: %v", third, err)
+	}
+	if !stored.Time.Equal(raw.Time) {
+		t.Fatalf("stored time %s, want %s, the time the stream stored it at", stored.Time, raw.Time)
 	}
 
 	if _, err := client.NextStoredMessage(ctx, "notifications.dispatch.issue.KEY-1.>", third+1); !errors.Is(err, nats.ErrMsgNotFound) {
@@ -73,7 +78,7 @@ var probeHeader = nats.Header{"Envoy-Probe": []string{"1"}}
 func requestCoreClient(t *testing.T) (*Client, *nats.Conn) {
 	t.Helper()
 	uri := testnats.URL(t)
-	client, err := Connect([]string{uri})
+	client, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -104,7 +109,7 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 	if _, err := responder.SubscribeSync(DeliverSubject("ses_silent")); err != nil {
 		t.Fatalf("subscribe the silent subject: %v", err)
 	}
-	if err := responder.Flush(); err != nil {
+	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscriptions: %v", err)
 	}
 
@@ -127,10 +132,15 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 		t.Fatalf("request to a subject nobody subscribes = %v, want nats.ErrNoResponders", err)
 	}
 
-	// A window, not a wait: the silent subscriber must not answer, and 300 ms is how long the
-	// request waits for it before its context ends it.
-	silentCtx, silentCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	// The silent subscriber never answers. Advance the fake clock once the request starts
+	// waiting for its reply, so its fake deadline cannot end the publish or flush. The
+	// context reports its parent's deadline to those calls.
+	silentClock := clocktest.New(time.Time{})
+	silentCtx, silentCancel := silentClock.WithTimeout(testnats.Context(t), time.Second)
 	defer silentCancel()
+	replyWait := func() { silentClock.Advance(time.Second) }
+	client.replyWaitBegins.Store(&replyWait)
+	defer client.replyWaitBegins.Store(nil)
 	if _, err := client.RequestCore(silentCtx, DeliverSubject("ses_silent"), SessionReplySubject(nats.NewInbox(), "ses_silent"), probeHeader); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("request to a subscriber that keeps silent = %v, want context.DeadlineExceeded", err)
 	}
@@ -150,7 +160,7 @@ func TestARequestCoreAllocatesNoSubscriptionChannelOfTheDefaultSize(t *testing.T
 	if _, err := responder.Subscribe(subject, func(msg *nats.Msg) { _ = msg.Respond(nil) }); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := responder.Flush(); err != nil {
+	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	const requests = 64
@@ -271,8 +281,8 @@ func TestControllerNoticeRolePairsALaneWithItsRoleToken(t *testing.T) {
 // whose controller role it does not hold, and wildcards reaching any of those. Its own agent
 // subject is its own only when it is one literal subject, and so is the notice lane of the
 // project whose controller role its claims name: the holder registers that lane because the
-// notices reach it through its own consumer alone (INFRA-771), while another project's
-// controller lane, and every other private subject, stay out of a controller's registration too.
+// notices reach it through its own consumer alone, while another project's controller lane, and
+// every other private subject, stay out of a controller's registration too.
 // The cases are testdata/private-stream-subjects.json, which @legion/envoy-client's mirror of this
 // rule runs too (stream-topics.test.ts): one file, read by both, so a case added for either is run
 // by both on the next test run and neither can drift from a hand copy. Each case is a session id,

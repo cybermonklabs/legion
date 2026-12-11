@@ -20,11 +20,11 @@ import (
 // A KV watcher's ordered consumer reports nats.ErrConsumerNotActive only while its connection is
 // not connected - connected, nats.go resets the consumer instead - and every consumer Envoy runs
 // with idle heartbeats is such a watcher. The report restates a disconnect the bus has already
-// logged, once per watcher: six ERROR lines in one NATS gap of a deployment pin rehearsal. It is a
-// WARN. Every other async error stays an ERROR (LEGION-278), "consumer not found" among them,
-// bare or wrapped: a shutdown ends each KV watcher and deletes its consumer itself, before the
-// connection's drain (kvwatch.Watcher.End), so a delete nats.go's drain reports belongs to a
-// watcher nothing ended, and an ordered consumer nats.go failed to recreate wraps the error.
+// logged, once per watcher. It is a WARN. Every other async error stays an ERROR,
+// "consumer not found" among them, bare or wrapped: a shutdown ends each KV watcher and deletes
+// its consumer itself, before the connection's drain (kvwatch.Watcher.End), so a delete nats.go's
+// drain reports belongs to a watcher nothing ended, and an ordered consumer nats.go failed to
+// recreate wraps the error.
 func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 	t.Parallel()
 	logs := captureLogs()
@@ -53,8 +53,9 @@ func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 // throttle, never an ERROR, which an operator's alert reads as a fault. The server here is a fake
 // that completes the first handshake, drops that connection, and closes or resets every later one
 // after reading its CONNECT, so the client's real reconnect loop reports exactly that read's
-// error. Every other async error stays an ERROR: the same EOF reported for a connected
-// connection, and a slow consumer.
+// error. The first connect's handshake is setup the row needs answered, so it waits to the
+// test's give-up (UntilGiveUp) rather than connectTimeout's 5 s. Every other async error stays an
+// ERROR: the same EOF reported for a connected connection, and a slow consumer.
 func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -110,12 +111,13 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 			url := "nats://" + listener.Addr().String()
 			opts := options(newCallbackLines(logs.logger, name), name, []string{url}, connectCallbacks{}, nil)
 			opts.ReconnectWait = 50 * time.Millisecond
+			opts.Timeout = UntilGiveUp(t)
 			nc, err := opts.Connect()
 			if err != nil {
 				t.Fatalf("connect to the fake server: %v", err)
 			}
 			t.Cleanup(nc.Close)
-			_ = (<-connected).Close()
+			_ = testwait.Receive(t, "the fake server's first connection, its handshake answered", connected).Close()
 
 			lines := func() []string {
 				var out []string
@@ -129,7 +131,7 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 				}
 				return out
 			}
-			testwait.UntilPolling(t, 20*time.Millisecond, "the client to report the handshake the server "+row.name, func() ([]string, bool) {
+			testwait.Until(t, "the client to report the handshake the server "+row.name, func() ([]string, bool) {
 				reported := lines()
 				return reported, len(reported) > 0
 			})
@@ -183,7 +185,7 @@ func TestAHandshakeReadFailsTheWaysARealReadFails(t *testing.T) {
 			t.Fatalf("dial: %v", err)
 		}
 		t.Cleanup(func() { _ = conn.Close() })
-		server := <-accepted
+		server := testwait.Receive(t, "the listener to accept the dialed connection", accepted)
 		t.Cleanup(func() { _ = server.Close() })
 		peer(server)
 		if !deadline.IsZero() {
@@ -197,7 +199,7 @@ func TestAHandshakeReadFailsTheWaysARealReadFails(t *testing.T) {
 		_ = conn.(*net.TCPConn).SetLinger(0)
 		_ = conn.Close()
 	}, time.Time{})
-	timedOut := readOf(t, func(net.Conn) {}, time.Now().Add(-time.Second))
+	timedOut := readOf(t, func(net.Conn) {}, time.Unix(1, 0)) // a moment long past, read from no clock
 	for _, row := range []struct {
 		name string
 		err  error

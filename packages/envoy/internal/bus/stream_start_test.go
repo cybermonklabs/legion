@@ -20,6 +20,7 @@ import (
 func TestTwoStartsOnAFreshClusterBothReadTheStreamOneOfThemCreated(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
 	type start struct {
 		member string
 		client *Client
@@ -28,8 +29,11 @@ func TestTwoStartsOnAFreshClusterBothReadTheStreamOneOfThemCreated(t *testing.T)
 	starts := make(chan start, 2)
 	for i := range 2 {
 		member, url := cluster.Name(i), cluster.Servers[i].URL()
+		// answered samples the give-up and registers a cleanup on t (movedAtTheGiveUp), so each
+		// start's options are made here, on the test goroutine, before its goroutine begins.
+		options := answered(t, WithReplicas(3))
 		go func() {
-			client, err := ConnectOwningStream([]string{url}, WithReplicas(3))
+			client, err := ConnectOwningStream([]string{url}, options...)
 			starts <- start{member, client, err}
 		}()
 	}
@@ -45,7 +49,9 @@ func TestTwoStartsOnAFreshClusterBothReadTheStreamOneOfThemCreated(t *testing.T)
 		var info *nats.StreamInfo
 		testwait.Until(t, "a read of the stream through "+started.member+" to answer with it", func() (error, bool) {
 			var err error
-			info, err = js.StreamInfo(Stream)
+			// pollWait bounds each unanswered read to RequestTimeout so this poll retries
+			// rather than waiting to the test's give-up on one read.
+			info, err = js.StreamInfo(Stream, pollWait(js)...)
 			return err, err == nil
 		})
 		ids[started.member] = info.Config.Metadata[StreamIDMetadataKey]

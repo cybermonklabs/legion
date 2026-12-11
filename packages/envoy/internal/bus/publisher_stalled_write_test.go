@@ -49,10 +49,10 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 	// Not parallel: each size diagnostic must answer within 1 s on the wall clock when its wait is over.
 	testnats.RequireSocketQueues(t)
 	start := time.Now()
-	fake := clocktest.New(start)
-	client, hold := heldHandshakeClient(t, WithClock(fake))
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
+	client, hold := heldHandshakeClient(t, WithClock(fake), WithBucketReadTimeout(0))
 	conn := client.Connection()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -186,7 +186,7 @@ func TestTheMaxPayloadDiagnosticFollowsTheInstalledConnection(t *testing.T) {
 func TestABackgroundInstallDoesNotWaitForAHeldHandshake(t *testing.T) {
 	// Not parallel: the background install must return within 1 s on the wall clock during the held handshake.
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
-	conn, err := nats.Connect(hold.URL(), nats.ReconnectWait(10*time.Millisecond))
+	conn, err := nats.Connect(hold.URL(), nats.Timeout(UntilGiveUp(t)), nats.ReconnectWait(10*time.Millisecond))
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}

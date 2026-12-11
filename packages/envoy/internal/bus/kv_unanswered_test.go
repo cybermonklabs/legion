@@ -2,13 +2,16 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -74,10 +77,14 @@ func awaitSent(t *testing.T, relay *testnats.UnansweredRelay, n int, what string
 // fake, a clock that moves only where the row moves it. The connection is a client's whose own
 // timers run on fake (WithClock): a start's read limits and hang guard, and the RequestTimeout of a
 // handle's open. The start's create, raise and new age wait RequestTimeout, the MaxWait the listener
-// and Dispatch open their contexts with, on fake too (fakeWaitJetStream). Every other request of the
-// context, a start's reads among them, waits to the test's give-up (untilGiveUp), and a read is
-// given up first at its read limit, on fake. So no wait of a start on this connection ends but where
-// the row moves fake past it, and a request that is answered is never sent again. A single server
+// and Dispatch open their contexts with, on fake too (resentWriteWait), and on the real clock as
+// well unless the row's ctx turns that bound off (WithoutRealClockBound). Each row whose verdict
+// that bound could change turns it off, whether it moves fake or not, as each row that counts
+// those sends does; a row that drops a write and needs that bound to send it again keeps it,
+// whatever its clock. Every other request of the client's context, a start's reads among them, waits
+// to the test's give-up (answered), and a read is given up first at its read limit, on fake. So,
+// with the real-clock bound off, no wait of a start on this connection ends but where the row moves
+// fake past it, and a request that is answered is never sent again. A single server
 // answers every request the relay passes on, which is what lets a row leave fake where it stands
 // until it moves it past the wait of the request the relay drops. options are the client's own,
 // such as the seed lookup of a granted user (WithEnvironment).
@@ -91,7 +98,7 @@ func awaitSent(t *testing.T, relay *testnats.UnansweredRelay, n int, what string
 func relayedJetStream(t *testing.T, relay *testnats.UnansweredRelay, fake *clocktest.Fake, options ...ConnectOption) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	client := relayedClient(t, relay, append([]ConnectOption{WithClock(fake)}, options...)...)
-	return client.Conn, fakeWaitJetStreamOn(t, client.Conn, fake)
+	return client.Conn, client.JS()
 }
 
 // relayedClient is a client connected through relay with options, closed when the row ends, whose
@@ -106,37 +113,6 @@ func relayedClient(t *testing.T, relay *testnats.UnansweredRelay, options ...Con
 	return client
 }
 
-// fakeWaitJetStream is js whose requests below each wait RequestTimeout on fake, rather than js's
-// MaxWait on the wall clock: RequestTimeout is the MaxWait every production caller of
-// EnsureKeyValue opens its JetStream context with (EnsureKeyValue's doc), and each request is given
-// a context of its own (fakeWait), which nats.go reads in place of the context's MaxWait
-// (nats.go@v1.55.0 jsm.go:1821-1850). They are the requests a start sends again whole when the
-// server leaves them unanswered (sentAgain, updateStream): the create's account info and stream
-// create (createBucketStream) and a raise's or a new age's update. Every other method is js's own:
-// a start's reads, which a start gives up at their read limit, on the clock of the client that owns
-// the connection. The waits end where the row moves fake past them, or when the row ends
-// (t.Context).
-func fakeWaitJetStream(t *testing.T, js nats.JetStreamContext, fake *clocktest.Fake) nats.JetStreamContext {
-	return fakeWaitRequests{JetStreamContext: js, rowEnded: t.Context(), fake: fake}
-}
-
-// fakeWaitJetStreamOn is fakeWaitJetStream over a JetStream context of the row's own on conn,
-// whose every other request waits to the test's give-up (untilGiveUp), a wait no fake reaches.
-func fakeWaitJetStreamOn(t *testing.T, conn *nats.Conn, fake *clocktest.Fake) nats.JetStreamContext {
-	t.Helper()
-	js, err := conn.JetStream(nats.MaxWait(untilGiveUp(t)))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	return fakeWaitJetStream(t, js, fake)
-}
-
-type fakeWaitRequests struct {
-	nats.JetStreamContext
-	rowEnded context.Context
-	fake     *clocktest.Fake
-}
-
 // fakeWait is the wait of one JetStream request on fake: a context that ends once fake has passed
 // RequestTimeout from its present, or when rowEnded does, shown to nats.go as a deadline
 // (clock.WithShownTimeout) and handed to the request as its own (nats.Context), with the function
@@ -146,35 +122,11 @@ func fakeWait(rowEnded context.Context, fake *clocktest.Fake) (nats.JSOpt, conte
 	return nats.Context(ctx), cancel
 }
 
-// with is opts and the wait of one request (fakeWait), with the function that releases it.
-func (r fakeWaitRequests) with(opts []nats.JSOpt) ([]nats.JSOpt, context.CancelFunc) {
-	wait, release := fakeWait(r.rowEnded, r.fake)
-	return append(slices.Clone(opts), wait), release
-}
-
-func (r fakeWaitRequests) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error) {
-	opts, release := r.with(opts)
-	defer release()
-	return r.JetStreamContext.AccountInfo(opts...)
-}
-
-func (r fakeWaitRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	opts, release := r.with(opts)
-	defer release()
-	return r.JetStreamContext.AddStream(cfg, opts...)
-}
-
-func (r fakeWaitRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	opts, release := r.with(opts)
-	defer release()
-	return r.JetStreamContext.UpdateStream(cfg, opts...)
-}
-
 // untilGiveUp is the wait of a nats.go request that no fake reaches, for a row in which no such
 // wait may end: it runs to the moment the test's own waits give up (testwait.GiveUpAt), so a request
 // that waited it out would end only once no wait of the row is left to see it end, and a request the
 // row sees end ends on something else, an answer or a refusal. Under -timeout 0, whose waits have no
-// end, it is a day in place of none, as heldKeeperStepGuard's is.
+// end, it is a day in place of none.
 func untilGiveUp(t *testing.T) time.Duration {
 	if end, bounded := testwait.GiveUpAt(t); bounded {
 		return time.Until(end)
@@ -188,6 +140,23 @@ func moveTo(t *testing.T, fake *clocktest.Fake, at time.Time, what string) {
 	t.Helper()
 	fake.AwaitArmedAt(t, what, at)
 	fake.Set(at)
+}
+
+// moveToEarliest moves fake to its earliest pending deadline and returns that deadline.
+// If none is pending, it fails the test at once with what as the failure message.
+// It does not wait for a timer to be armed, as moveTo does.
+func moveToEarliest(t *testing.T, fake *clocktest.Fake, what string) time.Time {
+	t.Helper()
+	pending, moved := fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+		if len(armed) == 0 {
+			return time.Time{}, false
+		}
+		return armed[0], true
+	})
+	if !moved {
+		t.Fatal(what)
+	}
+	return pending[0]
 }
 
 // running is a call made on a goroutine of its own (runCall), which the row reads while it moves
@@ -246,6 +215,78 @@ func moveToUnlessEnded(t *testing.T, fake *clocktest.Fake, at time.Time, what st
 	if untilOrEnded(t, what+" armed", ended, func() bool { return slices.ContainsFunc(fake.Armed(), at.Equal) }) {
 		fake.Set(at)
 	}
+}
+
+// retryReadsOnceServing waits for the stream group to serve because it can leave reads
+// unanswered during its election. It advances fake once so the start retries any still
+// pending reads. Reads sent while the group serves get answers without advancing fake again.
+// The move fires every wait pending before the guard, including any resent write's wait.
+// If a later change of leader loses a read, the start does not resend it and the row fails at the
+// test's give-up.
+func retryReadsOnceServing(t *testing.T, fake *clocktest.Fake, guard time.Time, ended func() bool, cluster *testnats.Cluster, stream string, want int) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	if !untilOrEnded(t, stream+" to serve with all copies current", ended, func() bool {
+		for _, server := range cluster.Servers {
+			if ended() {
+				return false
+			}
+			serving, err := jszStreamServing(ctx, server, stream, want)
+			if err != nil {
+				t.Fatalf("read %s /jsz for %s: %v", server.MonitorURL(), stream, err)
+			}
+			if serving {
+				return true
+			}
+		}
+		return false
+	}) {
+		return
+	}
+	fake.SetWhen(func(_ time.Time, pending []time.Time) (time.Time, bool) {
+		if !ended() {
+			for _, at := range slices.Backward(pending) {
+				if at.Before(guard) {
+					return at, true
+				}
+			}
+		}
+		return time.Time{}, false
+	})
+}
+
+func jszStreamServing(ctx context.Context, server *testnats.Server, stream string, want int) (bool, error) {
+	// stream-leader-only selects the stream leader. leader-only selects the metadata leader.
+	endpoint := server.MonitorURL() + "/jsz?acc=$G&accounts=true&streams=true&config=true&stream-leader-only=true"
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return false, err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return false, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("GET returned %s", response.Status)
+	}
+	var jsz struct {
+		Accounts []struct {
+			Streams []nats.StreamInfo `json:"stream_detail"`
+		} `json:"account_details"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&jsz); err != nil {
+		return false, fmt.Errorf("decode response: %w", err)
+	}
+	for _, account := range jsz.Accounts {
+		for i := range account.Streams {
+			info := &account.Streams[i]
+			if info.Config.Name == stream {
+				return copiesBehind(info, want) == "", nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // lookupsUntilTheGuard moves fake, from start, through a start's lookups of a bucket that the relay
@@ -377,8 +418,9 @@ func TestABucketLookupTheServerNeverAnswersEndsAtTheHangGuard(t *testing.T) {
 // the program with "open envoy_unanswered_create KV bucket: KV_envoy_unanswered_create create:
 // context deadline exceeded", which is what it does today. The first create never reaches the
 // server, so the bucket is the second create's, and the handle on it is usable. The lost create
-// waits its own RequestTimeout on the row's clock (fakeWaitJetStream), which the row moves there
-// once the relay has seen the create.
+// waits its own RequestTimeout on the row's clock (resentWriteWait), which the row moves there
+// once the relay has seen the create. The row counts the creates exactly, so it turns that wait's
+// real-clock bound off (WithoutRealClockBound): only its move ends the try.
 func TestAnUnansweredBucketCreateIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_create"
@@ -393,7 +435,7 @@ func TestAnUnansweredBucketCreateIsSentAgainAndTheStartGoesOn(t *testing.T) {
 
 	relay.Arm(1)
 	opened := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+		return EnsureKeyValue(WithoutRealClockBound(t.Context()), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	})
 	awaitSent(t, relay, 1, "the start's first create, which the relay drops")
 	moveTo(t, fake, start.Add(RequestTimeout), "the lost create's wait")
@@ -420,36 +462,46 @@ func TestAnUnansweredBucketCreateIsSentAgainAndTheStartGoesOn(t *testing.T) {
 // ENVOY_NATS_REPLICAS=3: context deadline exceeded", which is what it did. nats-server drops an
 // update with no answer when its metadata proposal fails (updateStream); here the first raise
 // never reaches the server, so the stream, read again, still has one copy, and the raise is sent
-// again from that read and lands. The lost raise waits its own RequestTimeout on the row's clock
-// (fakeWaitJetStream), which the row moves there once the relay has seen the raise; every other
-// request of the context waits until the test's own waits give up (untilGiveUp), since the row
-// needs each answered. The start's own clock is the wall's here: a member of a cluster can leave a
-// read of the raised stream unanswered while its group changes, which the start's read limit gives
-// up and reads again, and a read limit on a clock the row does not move would hold such a read to
-// nats.go's own wait.
+// again from that read and lands. The start's clock is the row's: the lost raise waits its own
+// RequestTimeout there (resentWriteWait), which the row moves once the relay has seen the raise;
+// every other request of the client waits until the test's own waits give up (answered), since
+// the row needs each answered. The read after the lost raise and the raise sent again go to a
+// stream of one copy, which has no election to wait for, so the row waits until that raise is
+// answered and its wait released: moving the clock past that wait would end the try before its
+// answer, and the start would send the raise a third time. Then the row waits for the raised
+// stream to serve and advances the clock once, before the guard, to retry any pending reads
+// the group may have left unanswered during its election (retryReadsOnceServing).
+// The move fires every wait pending before the guard, including any resent write's wait.
+// The row requires exactly two raises, so it waits for the second raise's wait to be released
+// before this move, and it turns the real-clock bound of each raise's wait off
+// (WithoutRealClockBound): only its moves end a try. If a later change of leader loses a read,
+// the start does not resend it and the row fails at the test's give-up.
 func TestAnUnansweredRaiseIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_raise"
 	start := time.Now()
 	fake := clocktest.New(start)
 	cluster := testnats.StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
 	relay := testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), updateSubject(bucket))
-	conn := relayedClient(t, relay).Conn
-	raw, err := conn.JetStream(nats.MaxWait(untilGiveUp(t)))
-	if err != nil {
-		t.Fatalf("open JetStream through the relay: %v", err)
-	}
-	js := fakeWaitJetStream(t, raw, fake)
+	client := relayedClient(t, relay, WithClock(fake))
+	js := client.JS()
 	if _, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket the start raises: %v", err)
 	}
+	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, "KV_"+bucket)
 
 	relay.Arm(1)
 	raised := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
+		return EnsureKeyValue(WithoutRealClockBound(t.Context()), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 	})
 	awaitSent(t, relay, 1, "the start's first raise, which the relay drops")
 	moveTo(t, fake, start.Add(RequestTimeout), "the lost raise's wait")
+	replyBy := start.Add(2 * RequestTimeout)
+	untilOrEnded(t, "the second raise to be sent and its wait released", raised.ended, func() bool {
+		return relay.Sent() >= 2 && !slices.ContainsFunc(fake.Armed(), replyBy.Equal)
+	})
+	retryReadsOnceServing(t, fake, start.Add(startHangGuard), raised.ended, cluster, "KV_"+bucket, 3)
 	if _, err := raised.await(t, "the start to go on once the lost raise's wait passed"); err != nil {
 		t.Fatalf("a start whose first raise drew no answer = %v, want it to go on", err)
 	}
@@ -473,10 +525,11 @@ func TestAnUnansweredRaiseIsSentAgainAndTheStartGoesOn(t *testing.T) {
 // second wait with "raise KV_envoy_unanswered_raise_never: ENVOY_NATS_REPLICAS=3: context
 // deadline exceeded", which named a setting the server never saw. The guard is the start's own
 // (startHangGuard), on the client's clock, and each raise waits its own RequestTimeout on the same
-// clock (fakeWaitJetStream), read again after it and sent again: the row moves the clock to the end
+// clock (resentWriteWait), read again after it and sent again: the row moves the clock to the end
 // of each raise's wait once the relay has seen that raise, so raises go at 0, 10, 20 and 30 s, and
 // the guard passes during the fourth. Every raise is dropped, so a single server serves: no raise
-// reaches it.
+// reaches it. The row counts the raises exactly, so it turns the real-clock bound of each raise's
+// wait off (WithoutRealClockBound): only its moves end a try.
 func TestARaiseTheServerNeverAnswersEndsAtTheHangGuardNamingNoSetting(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_raise_never"
@@ -492,7 +545,7 @@ func TestARaiseTheServerNeverAnswersEndsAtTheHangGuardNamingNoSetting(t *testing
 
 	relay.Arm(1 << 30)
 	raised := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(context.Background(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Replicas: 3})
+		return EnsureKeyValue(WithoutRealClockBound(context.Background()), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Replicas: 3})
 	})
 	guard := start.Add(startHangGuard)
 	for sends := 1; ; sends++ {
@@ -524,8 +577,9 @@ func TestARaiseTheServerNeverAnswersEndsAtTheHangGuardNamingNoSetting(t *testing
 // A setting of a bucket's age whose update draws no answer sends the update again and lands,
 // rather than failing the session registry's start at the update's own ten second wait with "set
 // KV_envoy_unanswered_age max age: context deadline exceeded", which is what it did. The lost update
-// waits its own RequestTimeout on the row's clock (fakeWaitJetStream), which the row moves there
-// once the relay has seen the update.
+// waits its own RequestTimeout on the row's clock (resentWriteWait), which the row moves there
+// once the relay has seen the update. The row counts the updates exactly, so it turns that wait's
+// real-clock bound off (WithoutRealClockBound): only its move ends the try.
 func TestAnUnansweredMaxAgeUpdateIsSentAgain(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_age"
@@ -539,7 +593,9 @@ func TestAnUnansweredMaxAgeUpdateIsSentAgain(t *testing.T) {
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
 
 	relay.Arm(1)
-	set := runCall(func() (time.Duration, error) { return SetKeyValueMaxAge(t.Context(), conn, js, bucket, time.Hour) })
+	set := runCall(func() (time.Duration, error) {
+		return SetKeyValueMaxAge(WithoutRealClockBound(t.Context()), conn, js, bucket, time.Hour)
+	})
 	awaitSent(t, relay, 1, "the first update of the age, which the relay drops")
 	moveTo(t, fake, start.Add(RequestTimeout), "the lost update's wait")
 	age, err := set.await(t, "the setting of the age to land once the lost update's wait passed")
@@ -566,7 +622,9 @@ func TestAnUnansweredMaxAgeUpdateIsSentAgain(t *testing.T) {
 // metadata leader leaves it unanswered behind the same gate it leaves the create behind
 // (sentAgain). The first account info never reaches the server, so the bucket is the second
 // send's, and the handle on it is usable. The lost account info waits its own RequestTimeout on the
-// row's clock (fakeWaitJetStream), which the row moves there once the relay has seen it.
+// row's clock (resentWriteWait), which the row moves there once the relay has seen it. The row
+// counts the account infos exactly, so it turns that wait's real-clock bound off
+// (WithoutRealClockBound): only its move ends the try.
 func TestAnUnansweredAccountInfoIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_info"
@@ -581,7 +639,7 @@ func TestAnUnansweredAccountInfoIsSentAgainAndTheStartGoesOn(t *testing.T) {
 
 	relay.Arm(1)
 	opened := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+		return EnsureKeyValue(WithoutRealClockBound(t.Context()), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	})
 	awaitSent(t, relay, 1, "the start's first account info, which the relay drops")
 	moveTo(t, fake, start.Add(RequestTimeout), "the lost account info's wait")
@@ -611,9 +669,9 @@ func TestAnUnansweredAccountInfoIsSentAgainAndTheStartGoesOn(t *testing.T) {
 // comes to open the jetstream handle of it. The connection is a client's, so a row that drives the
 // whole of EnsureKeyValue on it reads the refusal record that call reads (refusedBy, clientOwning)
 // rather than the early exit a connection no client owns takes.
-func unansweredKeyValue(t *testing.T, relay *testnats.UnansweredRelay, fake *clocktest.Fake) (*nats.Conn, nats.JetStreamContext, nats.KeyValue) {
+func unansweredKeyValue(t *testing.T, relay *testnats.UnansweredRelay, fake *clocktest.Fake, options ...ConnectOption) (*nats.Conn, nats.JetStreamContext, nats.KeyValue) {
 	t.Helper()
-	conn, js := relayedJetStream(t, relay, fake)
+	conn, js := relayedJetStream(t, relay, fake, options...)
 	kv, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: unansweredBucket, Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
@@ -716,7 +774,7 @@ func TestAnUnansweredHandleOpenOffAStartIsSentOnce(t *testing.T) {
 	start := time.Now()
 	fake := clocktest.New(start)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), openSubject(unansweredBucket))
-	conn, _, kv := unansweredKeyValue(t, relay, fake)
+	conn, _, kv := unansweredKeyValue(t, relay, fake, WithBucketReadTimeout(0))
 
 	relay.Arm(1)
 	opened := runCall(func() (KeyValue, error) { return WrapKeyValue(conn, kv) })

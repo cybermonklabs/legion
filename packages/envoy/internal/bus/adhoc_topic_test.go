@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -183,13 +184,16 @@ func TestEveryStreamSubjectIsALiteralPrefixAndWildcard(t *testing.T) {
 }
 
 // An ad-hoc topic, one no stream subject captures, is published over core NATS: the publish
-// answers at once, a subscriber receives the envelope, and the stream retains nothing for it. Before
-// the fix the publish went to JetStream, which never answers it while a core subscriber holds the
-// subject, so it failed at its five-second acknowledgement deadline.
+// answers with no error and no reply inbox, a subscriber receives the envelope, and the stream
+// retains nothing for it. Each publish is answered by the server alone: the bound a publish takes
+// on the client's clock (publishBound, which also bounds a core publish's wait for its flush,
+// PublishCoreContext) runs on a fake (WithClock) that nothing moves before the test's give-up
+// (movedAtTheGiveUp), and the stored control's own bound on the acknowledgement clock answered
+// gives the client, so no bound ends a publish however long the server takes.
 func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -202,7 +206,7 @@ func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := subscriber.Flush(); err != nil {
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 
@@ -216,13 +220,9 @@ func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T
 		PayloadSummary: "deploy complete",
 		TraceID:        "trace-adhoc",
 	}
-	started := time.Now()
 	duplicate, err := client.PublishReportingDuplicate(envelope)
 	if err != nil {
 		t.Fatalf("publish to an ad-hoc topic: %v", err)
-	}
-	if elapsed := time.Since(started); elapsed >= time.Second {
-		t.Fatalf("publish to an ad-hoc topic took %s; a core publish answers once the server confirms it", elapsed)
 	}
 	if duplicate {
 		t.Fatal("a core publish has no stream verdict and reports no duplicate")
@@ -252,13 +252,19 @@ func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T
 }
 
 // A publish to an ad-hoc topic the server denies the publisher is a refusal naming the subject, not
-// a five-second wait: a listener whose grant leaves the topic out reports that at once.
+// a five-second wait: a listener whose grant leaves the topic out reports that at once. The
+// publish's bound (publishBound) runs on the client's clock (WithClock), a fake that nothing moves
+// before the test's give-up (movedAtTheGiveUp), so a denial that waited for that bound would end
+// only at the give-up, where movedAtTheGiveUp fails the row, naming the move, before it moves the
+// fake past every deadline armed on it; the check of ErrPublishDenied then reads what the publish
+// answered once that move ended it. The row reads no duration. The granted publish after it, which
+// the server must confirm, is ended by the server's answer alone.
 func TestAnAdHocPublishNATSDeniesReturnsTheDenial(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, grantedTopic, "_INBOX.>").URL
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := Connect([]string{uri})
+	client, err := Connect([]string{uri}, answered(t, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -274,13 +280,9 @@ func TestAnAdHocPublishNATSDeniesReturnsTheDenial(t *testing.T) {
 		PayloadSummary: "denied",
 		TraceID:        "trace-denied",
 	}
-	started := time.Now()
 	err = client.Publish(envelope)
 	if !errors.Is(err, ErrPublishDenied) {
 		t.Fatalf("denied ad-hoc publish returned %v, want ErrPublishDenied", err)
-	}
-	if elapsed := time.Since(started); elapsed >= 5*time.Second {
-		t.Fatalf("denied ad-hoc publish waited %s", elapsed)
 	}
 	envelope.Topic = grantedTopic
 	if err := client.Publish(envelope); err != nil {

@@ -13,17 +13,13 @@ import (
 
 // TestAnotherSubscriptionOnOneTransportIsRefused: a client holds one subscription per transport, so
 // a registration on another subject, or the same subject in another queue group, than the one it
-// holds is refused with ErrSubscriptionHeld and leaves the held subscription delivering. Replacing it
-// silently is how two of Dispatch's delivery intakes on one client lost one of their durables
-// (LEGION-690). A registration of the same subject and queue still replaces the held one, as the
-// listener's self-health rebuild relies on.
+// holds is refused with ErrSubscriptionHeld and leaves the held subscription delivering. A
+// registration of the same subject and queue still replaces the held one, as the listener's
+// self-health rebuild relies on.
 func TestAnotherSubscriptionOnOneTransportIsRefused(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	publisher, err := nats.Connect(uri)
-	if err != nil {
-		t.Fatalf("connect the publisher: %v", err)
-	}
+	publisher := testnats.Connect(t, uri)
 	t.Cleanup(publisher.Close)
 
 	const held = "notifications.role.held"
@@ -37,7 +33,7 @@ func TestAnotherSubscriptionOnOneTransportIsRefused(t *testing.T) {
 		{name: "another queue group", queue: "held-queue", otherSubject: held, otherQueue: "other-queue"},
 	} {
 		t.Run(refused.name, func(t *testing.T) {
-			client, err := bus.Connect([]string{uri})
+			client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -56,7 +52,7 @@ func TestAnotherSubscriptionOnOneTransportIsRefused(t *testing.T) {
 			}
 			// A SUB is asynchronous on the wire: flush it, so the server holds it before the
 			// publisher's message arrives from another connection.
-			if err := client.Conn.Flush(); err != nil {
+			if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the subscription: %v", err)
 			}
 			if _, err := subscribe(refused.otherSubject, refused.otherQueue, func(*nats.Msg) {}); !errors.Is(err, bus.ErrSubscriptionHeld) {

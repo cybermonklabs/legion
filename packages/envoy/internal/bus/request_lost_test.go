@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -29,13 +31,10 @@ const lostRequestAfterReconnect = 500 * time.Millisecond
 // awaitRelaySent waits until relay has counted want sends of its subject since it was armed.
 func awaitRelaySent(t *testing.T, relay *testnats.UnansweredRelay, want int) {
 	t.Helper()
-	deadline := time.Now().Add(lostRequestWait)
-	for relay.Sent() < want {
-		if time.Now().After(deadline) {
-			t.Fatalf("the relay counted %d sends of %s, want %d", relay.Sent(), relay.Subject(), want)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testwait.Until(t, fmt.Sprintf("the relay to count %d sends of %s", want, relay.Subject()), func() (int, bool) {
+		sent := relay.Sent()
+		return sent, sent >= want
+	})
 }
 
 // awaitFlushedSinceDrop waits until the server's answer to the flush behind the request relay
@@ -44,13 +43,10 @@ func awaitRelaySent(t *testing.T, relay *testnats.UnansweredRelay, want int) {
 // which nats.go would fail at the cut on its own.
 func awaitFlushedSinceDrop(t *testing.T, relay *testnats.UnansweredRelay) {
 	t.Helper()
-	deadline := time.Now().Add(lostRequestWait)
-	for !relay.FlushedSinceDrop() {
-		if time.Now().After(deadline) {
-			t.Fatalf("the server did not answer the flush behind the dropped %s within %s", relay.Subject(), lostRequestWait)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testwait.Until(t, "the server's answer to the flush behind the dropped "+relay.Subject(), func() (bool, bool) {
+		flushed := relay.FlushedSinceDrop()
+		return flushed, flushed
+	})
 }
 
 // lostAnswer is what a call whose request a row lost answered, and when.
@@ -59,32 +55,49 @@ type lostAnswer struct {
 	at  time.Time
 }
 
-// cutAndAwaitReconnect cuts every link of relay once its dropped request is out, and returns when
-// conn has reconnected through it.
-func cutAndAwaitReconnect(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn) time.Time {
+// reconnectMoments is when the wait of cutAndAwaitReconnect read a reconnect: notYet, the start of
+// the last read of the reconnect count that still found the count it had before the cut, or the
+// cut's start when none did, and seen, the end of the first read that found the count changed.
+// The reconnect came after notYet and by seen.
+type reconnectMoments struct {
+	notYet, seen time.Time
+}
+
+// cutAndAwaitReconnect cuts every link of relay once its dropped request is out, waits until conn
+// has reconnected through it, and returns when the wait read the reconnect (reconnectMoments). A
+// row times what follows the reconnect from notYet, as the answer's lostRequestAfterReconnect, and
+// the reconnect itself to seen, as a quarter of a read's bound: neither bound is looser for the
+// wait's pace than one read at the reconnect itself, and each is at most one pace stricter.
+//
+// The wait reads the reconnect as the first rise of conn's reconnect count, which nats.go makes as
+// an attempt's dial connects, before its handshake (nats.go v1.55.0 doReconnect). So before the cut
+// it gives conn's handshakes a bound of the test's own (testnats.OwnConnectTimeout) in place of the
+// client's 5 s connect timeout: the attempt whose dial it reads then ends at its handshake's
+// answer, never at that timeout with the reconnect left to a later attempt the count does not show.
+func cutAndAwaitReconnect(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn) reconnectMoments {
 	t.Helper()
+	testnats.OwnConnectTimeout(t, conn)
 	before := conn.Stats().Reconnects
+	read := reconnectMoments{notYet: time.Now()}
 	relay.Drop()
-	deadline := time.Now().Add(lostRequestWait)
-	for conn.Stats().Reconnects == before {
-		if time.Now().After(deadline) {
-			t.Fatalf("the connection did not reconnect through the relay within %s", lostRequestWait)
+	testwait.Until(t, "the connection to reconnect through the relay", func() (uint64, bool) {
+		at := time.Now()
+		reconnects := conn.Stats().Reconnects
+		if reconnects == before {
+			read.notYet = at
+			return reconnects, false
 		}
-		time.Sleep(time.Millisecond)
-	}
-	return time.Now()
+		read.seen = time.Now()
+		return reconnects, true
+	})
+	return read
 }
 
 // requireLostAtTheReconnect requires the call to have answered ErrRequestLostWithConnection
 // within lostRequestAfterReconnect of the reconnect.
 func requireLostAtTheReconnect(t *testing.T, what string, answers <-chan lostAnswer, reconnected time.Time) {
 	t.Helper()
-	var answer lostAnswer
-	select {
-	case answer = <-answers:
-	case <-time.After(lostRequestWait + time.Second):
-		t.Fatalf("%s whose connection was cut has not answered %s after the reconnect", what, lostRequestWait+time.Second)
-	}
+	answer := testwait.Receive(t, what+" whose connection was cut to answer", answers)
 	after := answer.at.Sub(reconnected)
 	if !errors.Is(answer.err, ErrRequestLostWithConnection) || after > lostRequestAfterReconnect {
 		t.Fatalf("%s whose connection was cut under it answered %v, %s after the reconnect; want %v within %s of it, not the %s deadline",
@@ -94,9 +107,9 @@ func requireLostAtTheReconnect(t *testing.T, what string, answers <-chan lostAns
 
 // loseWithTheConnection arms relay to drop the next send of its subject, makes call within bound on
 // conn's client, and cuts relay's links once that send is out: the order of a request whose bytes
-// reached the socket and then died with it. It returns when call began, when conn reconnected, and
-// where call's answer comes.
-func loseWithTheConnection(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn, bound time.Duration, call func(context.Context) error) (began, reconnected time.Time, answers <-chan lostAnswer) {
+// reached the socket and then died with it. It returns when call began, when the wait read conn's
+// reconnect (reconnectMoments), and where call's answer comes.
+func loseWithTheConnection(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn, bound time.Duration, call func(context.Context) error) (began time.Time, reconnected reconnectMoments, answers <-chan lostAnswer) {
 	t.Helper()
 	relay.Arm(1)
 	began = time.Now()
@@ -120,37 +133,36 @@ func loseWithTheConnection(t *testing.T, relay *testnats.UnansweredRelay, conn *
 func requireLostWithTheConnection(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn, what string, call func(context.Context) error) {
 	t.Helper()
 	_, reconnected, answers := loseWithTheConnection(t, relay, conn, lostRequestWait, call)
-	requireLostAtTheReconnect(t, what, answers, reconnected)
+	requireLostAtTheReconnect(t, what, answers, reconnected.notYet)
 }
 
 // lostReadBound is the bound the reads requireLostBeforeHalfItsBound loses are held to: well above
 // the reconnect the row cuts its connection into (nats.go dials the same server again after its
-// ReconnectWait, 1 s), which the row requires to take at most a quarter of it, so a read that fails
-// before half of it failed at the reconnect and not at its bound. roles.Buckets holds its reads to
-// 2 s (readTimeout), which leaves no such margin over that second; the takeover records are read
-// within their caller's context, the claim route's handover window of 10 minutes among them.
+// ReconnectWait, which each such row's client sets to shortReconnectWait), which the row requires
+// to take at most a quarter of it, so a read that fails before half of it failed at the reconnect
+// and not at its bound. A shorter wait between dials only brings the reconnect sooner, so it cannot
+// fail that check. roles.Buckets holds its reads to 2 s (readTimeout), a quarter of which, 500 ms,
+// leaves the reconnect a narrower margin on a loaded runner than this bound's 2 s; the takeover
+// records are read within their caller's context, the claim route's handover window of 10 minutes
+// among them.
 const lostReadBound = 8 * time.Second
 
 // requireLostBeforeHalfItsBound makes call within bound on conn's client, loses its request with
 // the connection (loseWithTheConnection), and requires the reconnect to come within a quarter of
-// bound from call's start and call to answer ErrRequestLostWithConnection before half of it: a call
-// that fails that soon failed at the reconnect, and one that waited for its bound fails the row.
+// bound from call's start, timed to the first read that saw it (seen), and call to answer
+// ErrRequestLostWithConnection before half of it: a call that fails that soon failed at the
+// reconnect, and one that waited for its bound fails the row.
 func requireLostBeforeHalfItsBound(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn, what string, bound time.Duration, call func(context.Context) error) {
 	t.Helper()
 	began, reconnected, answers := loseWithTheConnection(t, relay, conn, bound, call)
-	if took := reconnected.Sub(began); took > bound/4 {
+	if took := reconnected.seen.Sub(began); took > bound/4 {
 		t.Fatalf("the connection reconnected %s after %s began, past a quarter of its %s bound: the row cannot tell a call that failed at the reconnect from one that failed at its bound",
 			took.Round(time.Millisecond), what, bound)
 	}
-	var answer lostAnswer
-	select {
-	case answer = <-answers:
-	case <-time.After(bound + time.Second):
-		t.Fatalf("%s whose connection was cut has not answered %s after it began", what, bound+time.Second)
-	}
+	answer := testwait.Receive(t, what+" whose connection was cut to answer", answers)
 	if took := answer.at.Sub(began); !errors.Is(answer.err, ErrRequestLostWithConnection) || took >= bound/2 {
 		t.Fatalf("%s whose connection was cut under it answered %v, %s after it began and %s after the reconnect; want %v before half its %s bound",
-			what, answer.err, took.Round(time.Millisecond), answer.at.Sub(reconnected).Round(time.Millisecond), ErrRequestLostWithConnection, bound)
+			what, answer.err, took.Round(time.Millisecond), answer.at.Sub(reconnected.notYet).Round(time.Millisecond), ErrRequestLostWithConnection, bound)
 	}
 }
 
@@ -163,7 +175,7 @@ func requireLostBeforeHalfItsBound(t *testing.T, relay *testnats.UnansweredRelay
 func TestAConsumerCallLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
 	// Not parallel: the call must fail within 500 ms of the reconnect it times.
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -174,7 +186,7 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
 		t.Fatalf("no consumer name for %s", session)
 	}
 	relay := testnats.StartUnansweredRelayOn(t, uri, consumerAPI("INFO", name))
-	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil, answered(t, WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect session consumers through the relay: %v", err)
 	}
@@ -193,22 +205,23 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
 	awaitFlushedSinceDrop(t, relay)
 	reconnected := cutAndAwaitReconnect(t, relay, conn)
 
-	requireLostAtTheReconnect(t, "a consumer info", answers, reconnected)
+	requireLostAtTheReconnect(t, "a consumer info", answers, reconnected.notYet)
 }
 
-// lostRelayedJetStream is a client's connection through relay, on the wall clock, and the
-// JetStream context a start is given on it, opened with the MaxWait the listener and Dispatch open
-// theirs with (RequestTimeout). A row of this file times a request lost with its connection against
-// that wait, which its controls answer at, so neither the client nor the context runs on a test's
-// clock (relayedJetStream's rows do).
+// lostRelayedJetStream is a client's connection through relay, on the wall clock, whose JetStream
+// requests and start wait to the test's give-up (answered), and the JetStream context a start is
+// given on it, whose requests wait there too (testnats.MaxWait). A row of this file times a request
+// lost with its connection on the wall clock, against the bound of its own context
+// (lostRequestWait), so neither the client nor the context runs on a test's clock
+// (relayedJetStream's rows do).
 func lostRelayedJetStream(t *testing.T, relay *testnats.UnansweredRelay) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
-	client, err := Connect([]string{relay.URL()})
+	client, err := Connect([]string{relay.URL()}, answered(t, WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream through the relay: %v", err)
 	}
@@ -290,12 +303,12 @@ func TestALostRequestFailsAtTheReconnectWhileTheReconnectLineIsHeld(t *testing.T
 	)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key)
 	h := &heldReconnectLine{entered: make(chan struct{}), release: make(chan struct{})}
-	client, err := Connect([]string{relay.URL()}, WithLogger(slog.New(h)))
+	client, err := Connect([]string{relay.URL()}, answered(t, WithLogger(slog.New(h)), WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream through the relay: %v", err)
 	}
@@ -319,11 +332,7 @@ func TestALostRequestFailsAtTheReconnectWhileTheReconnectLineIsHeld(t *testing.T
 
 	// The client wrote its reconnect line through this handler, which holds it until the row's
 	// cleanup, so the read failed while the line was not yet written.
-	select {
-	case <-h.entered:
-	case <-time.After(lostRequestWait):
-		t.Fatalf("the client wrote no envoy nats reconnected line within %s of the read's failure", lostRequestWait)
-	}
+	testwait.Receive(t, "the client's envoy nats reconnected line to reach its held handler", h.entered)
 }
 
 // A read through BoundedOn waits for no other client's connection. The listener's self-health
@@ -340,17 +349,21 @@ func TestALostRequestFailsAtTheReconnectWhileTheReconnectLineIsHeld(t *testing.T
 // watch taken before the call started, would keep the read waiting out the role lane's held
 // handshake, up to its connect timeout (5 s), past its own bound: the role lane reads a claim
 // within 2 s (cmd/listener's roleHolderReadTimeout). Here another client's reconnect handshake is
-// held (testnats.HandshakeHold) and its ResendRefusedCore holds that client's lock meanwhile, and
-// the read must answer within that handshake attempt. It reads through a handle on a connection no
-// client owns, for which the lookup reads every live client's copy, the held client's among them.
+// held until the row ends it (testnats.HandshakeHold.HoldReconnectUntilEnded, whose connect timeout
+// runs to the test's give-up) and its ResendRefusedCore holds that client's lock meanwhile, and the
+// read must answer within that handshake attempt: a read that waited for the lock would give no
+// answer while the hold holds, and the wait for its answer fails the row at the give-up
+// (AnswersWithinAttempt). No wall-clock bound decides the row, so it runs beside the package's
+// other tests. It reads through a handle on a connection no client owns, for which the lookup reads
+// every live client's copy, the held client's among them.
 func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) {
-	// Not parallel: its read must answer within the held handshake's attempt, a wall-clock bound.
+	t.Parallel()
 	const (
 		bucket = "envoy_read_beside_held_handshake"
 		key    = "ses_read_beside"
 	)
 	conn := testnats.Connect(t, testnats.URL(t))
-	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -365,40 +378,50 @@ func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) 
 
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
-	lane, err := Connect([]string{hold.URL()})
+	lane, err := Connect([]string{hold.URL()}, answered(t, WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect the other client through the handshake hold: %v", err)
 	}
 	t.Cleanup(lane.Close)
 	t.Cleanup(hold.Release)
 	laneConn := lane.Connection()
-	hold.HoldReconnect(t, laneConn)
+	hold.HoldReconnectUntilEnded(t, laneConn)
 	// The self-health probe's send, made while the lane reconnects, holds the lane's lock until the
 	// held attempt ends; resent closes once it returns.
 	resent := make(chan struct{})
+	resending := make(chan uint64, 1)
 	go func() {
+		resending <- goroutinetest.ID()
 		_ = lane.ResendRefusedCore()
 		close(resent)
 	}()
-	// The other client's lock is held by its ResendRefusedCore once it stays taken across two
-	// looks 50 ms apart: every other hold of it lasts microseconds.
-	deadline := time.Now().Add(lostRequestWait)
-	for taken := 0; taken < 2; time.Sleep(50 * time.Millisecond) {
+	// The other client's lock is held by its ResendRefusedCore once that call waits in nats.go's
+	// status read (Conn.Status), which it makes under the lock and which waits for the held
+	// handshake to let nats.go's connection lock go: its goroutine's stack and the lock's own state
+	// say so, read at once.
+	id := testwait.Receive(t, "the goroutine ID of the other client's ResendRefusedCore", resending)
+	header := fmt.Sprintf("goroutine %d [", id)
+	testwait.Until(t, "the other client's ResendRefusedCore to hold its lock, waiting in nats.go's status read under the held handshake", func() (string, bool) {
 		select {
 		case <-resent:
 			t.Fatal("the other client's ResendRefusedCore returned during its held handshake: it did not hold its lock")
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the other client's ResendRefusedCore did not hold its lock within %s of its held handshake", lostRequestWait)
+		for _, trace := range goroutinetest.Traces() {
+			if !strings.HasPrefix(trace, header) {
+				continue
+			}
+			if !strings.Contains(trace, "(*Conn).Status(") {
+				return trace, false
+			}
+			if lane.mu.TryLock() {
+				lane.mu.Unlock()
+				return "the client's lock free with ResendRefusedCore in nats.go's status read: " + trace, false
+			}
+			return trace, true
 		}
-		if !lane.mu.TryLock() {
-			taken++
-			continue
-		}
-		lane.mu.Unlock()
-		taken = 0
-	}
+		return "no trace for the ResendRefusedCore goroutine", false
+	})
 
 	answers := hold.AnswersWithinAttempt(t, laneConn, "a read through BoundedOn beside another client's held handshake", func() error {
 		entry, answered, err := BoundedOn(t.Context(), kv, func() (nats.KeyValueEntry, error) { return kv.Get(key) })
@@ -425,7 +448,7 @@ func TestARoleReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testi
 	// Not parallel: the reconnect must come within 2 s, a quarter of lostReadBound.
 	const role = "reviewer"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+RoleClaimBucket+".$KV."+RoleClaimBucket+"."+role)
-	client, err := Connect([]string{relay.URL()})
+	client, err := Connect([]string{relay.URL()}, answered(t, WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -451,9 +474,9 @@ func TestARoleReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testi
 		return err
 	})
 
-	// The read made again on the connection that came back is answered.
-	ctx, cancel := context.WithTimeout(context.Background(), lostReadBound)
-	defer cancel()
+	// The read made again on the connection that came back is answered: it waits to the test's
+	// give-up, not a bound of the row's own, since an answer can come late on a loaded machine.
+	ctx := testwait.Context(t)
 	if entry, answered, err := read(ctx); err != nil || !answered || entry.Revision() == 0 {
 		t.Fatalf("the role read again after the reconnect = %v, answered %t; want the claim", err, answered)
 	}
@@ -491,7 +514,7 @@ func TestALeaderReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *tes
 		claim = `{"holder_session_id":"ses_leader_read_lost"}`
 	)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+RoleClaimBucket)
-	client, err := Connect([]string{relay.URL()})
+	client, err := Connect([]string{relay.URL()}, answered(t, WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -517,9 +540,9 @@ func TestALeaderReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *tes
 		return err
 	})
 
-	// The read made again on the connection that came back is answered.
-	ctx, cancel := context.WithTimeout(context.Background(), lostReadBound)
-	defer cancel()
+	// The read made again on the connection that came back is answered: it waits to the test's
+	// give-up, not a bound of the row's own, since an answer can come late on a loaded machine.
+	ctx := testwait.Context(t)
 	if entry, answered, err := read(ctx); err != nil || !answered || string(entry.Value()) != claim {
 		t.Fatalf("the leader read again after the reconnect = %v, answered %t; want the claim", err, answered)
 	}
@@ -532,13 +555,13 @@ func TestALeaderReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *tes
 func streamInfoThroughRelay(t *testing.T) (*testnats.UnansweredRelay, *Client) {
 	t.Helper()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
-	client, err := Connect([]string{relay.URL()}, WithStreamSubjectsRefresh(time.Hour))
+	client, err := Connect([]string{relay.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour), WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -561,9 +584,9 @@ func TestATakeoverRecordsReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBou
 		return err
 	})
 
-	// The read made again on the connection that came back is answered.
-	ctx, cancel := context.WithTimeout(context.Background(), lostReadBound)
-	defer cancel()
+	// The read made again on the connection that came back is answered: it waits to the test's
+	// give-up, not a bound of the row's own, since an answer can come late on a loaded machine.
+	ctx := testwait.Context(t)
 	if _, err := client.TakeoverRecords(ctx, ""); err != nil {
 		t.Fatalf("the read of the takeover records again after the reconnect = %v, want an answer", err)
 	}
@@ -584,9 +607,9 @@ func TestAKeepTimeLanesReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound
 		return err
 	})
 
-	// The read made again on the connection that came back is answered.
-	ctx, cancel := context.WithTimeout(context.Background(), lostReadBound)
-	defer cancel()
+	// The read made again on the connection that came back is answered: it waits to the test's
+	// give-up, not a bound of the row's own, since an answer can come late on a loaded machine.
+	ctx := testwait.Context(t)
 	if _, err := client.KeptRoleForLaneSubjects(ctx, role); err != nil {
 		t.Fatalf("the read of the keep-time lanes again after the reconnect = %v, want an answer", err)
 	}
@@ -604,7 +627,7 @@ func TestAKeepTimeLanesReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound
 func TestAKeptCopyReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
 	// Not parallel: the read must fail within 500 ms of the reconnect it times.
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -615,7 +638,7 @@ func TestAKeptCopyReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *t
 		t.Fatalf("store a kept copy on %s: %v", subject, err)
 	}
 	relay := testnats.StartUnansweredRelayOn(t, uri, storedMessageAPI)
-	client, err := Connect([]string{relay.URL()}, WithStreamSubjectsRefresh(time.Hour))
+	client, err := Connect([]string{relay.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour), WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -634,11 +657,12 @@ func TestAKeptCopyReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *t
 	awaitFlushedSinceDrop(t, relay)
 	reconnected := cutAndAwaitReconnect(t, relay, conn)
 
-	requireLostAtTheReconnect(t, "a read of a kept copy", answers, reconnected)
+	requireLostAtTheReconnect(t, "a read of a kept copy", answers, reconnected.notYet)
 
-	// The read made again on the connection that came back is answered with the copy.
-	ctx, cancel := context.WithTimeout(context.Background(), lostRequestWait)
-	defer cancel()
+	// The read made again on the connection that came back is answered with the copy: it waits to
+	// the test's give-up, not a bound of the row's own, since an answer can come late on a loaded
+	// machine.
+	ctx := testwait.Context(t)
 	read, err := client.NextStoredMessage(ctx, subject, stored.Sequence)
 	if err != nil {
 		t.Fatalf("the read of the kept copy again after the reconnect = %v, want an answer", err)
@@ -651,22 +675,24 @@ func TestAKeptCopyReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *t
 // reconnectAfterTheWatch is a link a row cuts through a proxy that refuses every dial while it is
 // cut, so a watch reads the disconnect before any reconnect can come, and restores from the first
 // watch that goes on past an event that left its request unlost (went, the client's
-// WithWatchWentOn), which then waits for the reconnect's hooks (hook, the client's reconnect hook):
-// those run after the client reported the reconnect's event (queueReconnect), so that watch goes
-// on only once the event has come.
+// WithWatchWentOn), which then waits for the reconnect's hooks (hook, the client's reconnect hook),
+// or for the test's give-up or end (ended): those run after the client reported the reconnect's
+// event (queueReconnect), so that watch goes on only once the event has come.
 type reconnectAfterTheWatch struct {
 	proxy       *testnats.Proxy
 	armed       atomic.Bool
 	restore     sync.Once
 	heard       sync.Once
 	reconnected chan struct{}
+	// ended closes at the test's give-up or once the test has ended (testwait.Context).
+	ended <-chan struct{}
 	// at is when the reconnect's hooks ran, written before reconnected is closed.
 	at time.Time
 }
 
 func newReconnectAfterTheWatch(t *testing.T, uri string) *reconnectAfterTheWatch {
 	t.Helper()
-	return &reconnectAfterTheWatch{proxy: testnats.StartProxy(t, uri), reconnected: make(chan struct{})}
+	return &reconnectAfterTheWatch{proxy: testnats.StartProxy(t, uri), reconnected: make(chan struct{}), ended: testwait.Context(t).Done()}
 }
 
 func (r *reconnectAfterTheWatch) went() {
@@ -677,7 +703,7 @@ func (r *reconnectAfterTheWatch) went() {
 		r.proxy.Restore()
 		select {
 		case <-r.reconnected:
-		case <-time.After(lostRequestWait):
+		case <-r.ended:
 		}
 	})
 }
@@ -698,13 +724,8 @@ func (r *reconnectAfterTheWatch) cut(t *testing.T) time.Time {
 	t.Helper()
 	r.armed.Store(true)
 	r.proxy.Cut()
-	select {
-	case <-r.reconnected:
-		return r.at
-	case <-time.After(2 * lostRequestWait):
-		t.Fatalf("the link was not restored within %s of the cut: no watch went on past the disconnect", 2*lostRequestWait)
-		return time.Time{}
-	}
+	testwait.Receive(t, "the link to be restored and the reconnect's hooks to run: a watch to go on past the disconnect", r.reconnected)
+	return r.at
 }
 
 // A request whose watch wakes at the disconnect and reads its connection unchanged, the reconnect
@@ -721,7 +742,7 @@ func (r *reconnectAfterTheWatch) cut(t *testing.T) time.Time {
 func TestARequestWhoseWatchReadTheDisconnectFailsAtTheReconnectThatFollows(t *testing.T) {
 	// Not parallel: the request must fail within 500 ms of the reconnect it times.
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -737,11 +758,11 @@ func TestARequestWhoseWatchReadTheDisconnectFailsAtTheReconnectThatFollows(t *te
 	}); err != nil {
 		t.Fatalf("subscribe the subscriber that never answers: %v", err)
 	}
-	if err := silent.Flush(); err != nil {
+	if err := silent.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscriber that never answers: %v", err)
 	}
 	link := newReconnectAfterTheWatch(t, uri)
-	client, err := Connect([]string{link.proxy.URL()}, WithStreamSubjectsRefresh(time.Hour), WithWatchWentOn(link.went))
+	client, err := Connect([]string{link.proxy.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour), WithWatchWentOn(link.went), WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)
 	}
@@ -758,11 +779,7 @@ func TestARequestWhoseWatchReadTheDisconnectFailsAtTheReconnectThatFollows(t *te
 		})
 		answers <- lostAnswer{err: err, at: time.Now()}
 	}()
-	select {
-	case <-asked:
-	case <-time.After(lostRequestWait):
-		t.Fatalf("the request never reached the subscriber that never answers")
-	}
+	testwait.Receive(t, "the request to reach the subscriber that never answers", asked)
 	reconnected := link.cut(t)
 
 	requireLostAtTheReconnect(t, "a request to a subscriber that never answers", answers, reconnected)
@@ -780,13 +797,13 @@ func TestARequestWhoseWatchReadTheDisconnectFailsAtTheReconnectThatFollows(t *te
 func TestAPullWhoseWatchReadTheDisconnectEndsAtTheReconnectThatFollows(t *testing.T) {
 	// Not parallel: the pull must end within 500 ms of the reconnect it times.
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
 	link := newReconnectAfterTheWatch(t, uri)
-	consumers, err := ConnectSessionConsumers([]string{link.proxy.URL()}, 0, nil, WithWatchWentOn(link.went))
+	consumers, err := ConnectSessionConsumers([]string{link.proxy.URL()}, 0, nil, answered(t, WithWatchWentOn(link.went), WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect session consumers through the proxy: %v", err)
 	}
@@ -816,12 +833,7 @@ func TestAPullWhoseWatchReadTheDisconnectEndsAtTheReconnectThatFollows(t *testin
 	}()
 	reconnected := link.cut(t)
 
-	var answer lostAnswer
-	select {
-	case answer = <-answers:
-	case <-time.After(lostRequestWait + time.Second):
-		t.Fatalf("the pull whose connection was cut has not answered %s after the reconnect", lostRequestWait+time.Second)
-	}
+	answer := testwait.Receive(t, "the pull whose connection was cut to answer", answers)
 	if after := answer.at.Sub(reconnected); !errors.Is(answer.err, ErrSessionPullReconnected) || after > lostRequestAfterReconnect {
 		t.Fatalf("the pull whose connection was cut under it answered %v, %s after the reconnect; want %v within %s of it",
 			answer.err, after.Round(time.Millisecond), ErrSessionPullReconnected, lostRequestAfterReconnect)

@@ -88,7 +88,7 @@ func TestAServersUnreadableBytesReachNoBusLine(t *testing.T) {
 			logs := captureLogs()
 			name := "server-bytes-" + strings.ReplaceAll(tc.name, " ", "-")
 			address, pong := fakeNATS(t, tc.after)
-			nc, err := Dial(name, []string{"nats://" + address}, lookupOf(nil), WithLogger(logs.logger))
+			nc, err := Dial(name, []string{"nats://" + address}, lookupOf(nil), WithLogger(logs.logger), WithConnectTimeout(UntilGiveUp(t)))
 			require.NoError(t, err)
 			defer nc.Close()
 			disconnect := func() map[string]any {

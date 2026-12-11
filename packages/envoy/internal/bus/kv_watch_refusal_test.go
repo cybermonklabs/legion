@@ -135,7 +135,7 @@ func refuse(t *testing.T, client *Client, subject string) {
 	if err := client.Conn.Publish(subject, nil); err != nil {
 		t.Fatalf("publish to %s: %v", subject, err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the publish to %s: %v", subject, err)
 	}
 }

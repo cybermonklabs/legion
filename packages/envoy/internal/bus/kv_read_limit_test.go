@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -20,9 +21,15 @@ import (
 
 // countedReads is ctx with the first read limit at the caller's whole wait (firstReadLimitKey),
 // for a row that counts a start's requests: a read a loaded machine answers past firstReadLimit is
-// then waited for rather than abandoned and read again, so the count is the requests' own.
+// then waited for rather than abandoned and read again, so the count is the requests' own. The
+// caller's whole wait is the time left to ctx's deadline, the test's give-up for testwait.Context,
+// and RequestTimeout for a ctx with no deadline.
 func countedReads(ctx context.Context) context.Context {
-	return context.WithValue(ctx, firstReadLimitKey{}, RequestTimeout)
+	wait := RequestTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = time.Until(deadline)
+	}
+	return context.WithValue(ctx, firstReadLimitKey{}, wait)
 }
 
 // clockedJetStream is a connection to url, a client's whose own timers run on fake (WithClock),
@@ -58,6 +65,26 @@ func setUpJetStream(t *testing.T, url string) (*nats.Conn, nats.JetStreamContext
 		t.Fatalf("open the set-up JetStream on %s: %v", url, err)
 	}
 	return conn, js
+}
+
+// A start on a set-up connection (setUpJetStream) waits for the fact it needs until the test's own
+// waits give up, as a start on a client answered builds does (WithStartHangGuard): the row needs
+// that create or raise answered, so the start's hang guard may not end it first on a loaded
+// machine. EnsureKeyValue and SetKeyValueMaxAge take the hang guard of the client that owns the
+// connection (clientOwning, ownStartGuard), which is startHangGuard on the wall clock when no
+// client owns it. The guard is read once the helper has returned, so a guard that answered sampled
+// earlier is at least the time left then.
+func TestASetUpConnectionsStartWaitsUntilTheTestGivesUp(t *testing.T) {
+	t.Parallel()
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		t.Skip("under -timeout 0 the test's waits have no end, and a start keeps the bus's own hang guard")
+	}
+	conn, _ := setUpJetStream(t, testnats.URL(t))
+	left := time.Until(end)
+	if guard := clientOwning(conn).ownStartGuard(); guard < left {
+		t.Fatalf("a start on setUpJetStream's connection ends at its hang guard %s after it begins, while the test gives up %s from now", guard, left)
+	}
 }
 
 // readAt receives the next read the row's fixture reports on began, requires it to have begun at
@@ -132,11 +159,13 @@ func TestAStartWhoseReadOfTheLeaderIsLostAnswersWithinTheReadLimit(t *testing.T)
 	start := time.Now()
 	fake := clocktest.New(start)
 	cluster := testnats.StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
 	config := &nats.KeyValueConfig{Bucket: "envoy_held_read_test", Storage: nats.FileStorage, Replicas: 3}
 	setUp, setUpJS := setUpJetStream(t, cluster.Servers[0].URL())
 	if _, err := EnsureKeyValue(t.Context(), setUp, setUpJS, config); err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
+	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, "KV_"+config.Bucket)
 	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
 	held := &heldReplyJetStream{JetStreamContext: js, held: make(chan struct{}, 1), released: t.Context().Done()}
 	opened := runCall(func() (KeyValue, error) { return EnsureKeyValue(t.Context(), conn, held, config) })
@@ -271,11 +300,15 @@ func (js *lostUpdateJetStream) StreamInfo(stream string, opts ...nats.JSOpt) (*n
 // raise that landed as one that failed, "raise KV_<bucket>: ENVOY_NATS_REPLICAS=3: nats: timeout".
 // The lost read is given up at its read limit, firstReadLimit, on the client's clock, which the row
 // moves there once the read is held.
+// It then waits for the raised stream to serve and advances the clock once before the start's
+// guard to retry any pending reads the group left unanswered during its first election
+// (retryReadsOnceServing). A later lost read gets no further move and fails at the test's give-up.
 func TestARaiseWhoseAnswerAndNextReadAreLostStillLands(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	fake := clocktest.New(start)
 	cluster := testnats.StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
 	const bucket = "envoy_lost_update_test"
 	// The bucket is created on a connection of its own, whose start's limits read the wall clock
 	// (setUpJetStream).
@@ -283,6 +316,7 @@ func TestARaiseWhoseAnswerAndNextReadAreLostStillLands(t *testing.T) {
 	if _, err := EnsureKeyValue(t.Context(), setUp, setUpJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
+	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, "KV_"+bucket)
 	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
 	lost := &lostUpdateJetStream{JetStreamContext: js, held: make(chan struct{}, 1), released: t.Context().Done()}
 	raised := runCall(func() (KeyValue, error) {
@@ -290,6 +324,7 @@ func TestARaiseWhoseAnswerAndNextReadAreLostStillLands(t *testing.T) {
 	})
 	testwait.Receive(t, "the first read after the raise, which the server never answers", lost.held)
 	moveTo(t, fake, start.Add(firstReadLimit), "the lost read's limit")
+	retryReadsOnceServing(t, fake, start.Add(startHangGuard), raised.ended, cluster, "KV_"+bucket, 3)
 	if _, err := raised.await(t, "the raise to land once the lost read's limit passed"); err != nil {
 		t.Fatalf("a raise whose answer and next read were lost = %v, want it to land", err)
 	}

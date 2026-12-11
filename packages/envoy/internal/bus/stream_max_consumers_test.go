@@ -1,15 +1,12 @@
 package bus
 
 import (
-	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // deployedStreamFixtureID is the id the deployed fixture already carries, so a start finds the
@@ -40,29 +37,20 @@ func deployStreamWithCap(t *testing.T, js nats.JetStreamContext, maxConsumers in
 // client URL a start takes, and a JetStream context the writes an operator makes by hand go
 // through. A test gets one JetStream account however often it asks for a URL (testnats.URL), so
 // both reach the same stream, and each subtest is a test of its own and gets an account with no
-// stream in it yet. Each request of the context waits for its answer until one deadline, the test
-// binary's less consumerCapWaitMargin, whenever the request is sent (requestsUnder): the one
-// in-process server answers every request, and on a loaded machine later than nats.go's 5 s
-// default, which failed the deploy of the first case ("context deadline exceeded" after 5.02 s, in
-// a -race run at a load of 1,100 to 2,100).
+// stream in it yet. Each request waits for as long as was left when the context was made
+// (testnats.MaxWait). The server can take longer than nats.go's 5 s default: the first case's
+// deploy failed after 5.02 s in a -race run at a load of 1,100 to 2,100.
 func consumerCapFixture(t *testing.T) (string, nats.JetStreamContext) {
 	t.Helper()
 	uri := testnats.URL(t)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(testwait.Remaining(t, consumerCapWaitMargin)))
-	t.Cleanup(cancel)
-	return uri, requestsUnder(ctx, js)
+	return uri, js
 }
-
-// consumerCapWaitMargin is what consumerCapFixture's requests leave of the test binary's deadline:
-// testwait's margin, so a request that is never answered fails its case by name, as the test's
-// other waits do, rather than at go test's timeout.
-const consumerCapWaitMargin = 30 * time.Second
 
 // The consumer cap against the server this binary links, nats-server v2.15.1 (go.mod), the VM
 // hub's release (the clustered hub's 2.15.3 behaves the same way, which the hub half of
@@ -95,9 +83,9 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 			t.Fatalf("the deployed stream's consumer cap = %d, want the -1 or 0 a server answers for a stream deployed without one", deployed)
 		}
 
-		// The start runs with no keeper period of its own, so the keeper's first pass is a
-		// defaultKeepInterval away, 30 seconds, and the cap read below is the start's own write.
-		client, err := ConnectOwningStream([]string{uri})
+		// The start's keeper keeps its period on a clock nobody moves (keptOnFake), so no keeper
+		// pass comes, and the cap read below is the start's own write.
+		client, err := ConnectOwningStream([]string{uri}, answered(t, keptOnFake())...)
 		if err != nil {
 			t.Fatalf("start owning the stream: %v", err)
 		}
@@ -113,14 +101,16 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 		if deployed := deployStreamWithCap(t, js, streamMaxConsumers); deployed != streamMaxConsumers {
 			t.Fatalf("the deployed stream's consumer cap = %d, want the %d it was deployed with", deployed, streamMaxConsumers)
 		}
-		client, err := ConnectOwningStream([]string{uri}, WithKeepInterval(testKeepInterval))
+		client, err := ConnectOwningStream([]string{uri}, answered(t, keptOnFake())...)
 		if err != nil {
 			t.Fatalf("start owning the stream: %v", err)
 		}
 		t.Cleanup(client.Close)
 
 		// An operator lowers the cap the deployment carries; the client's keeper raises it back
-		// within a period, as it does every other setting this binary owns (keepStream).
+		// within a period, as it does every other setting this binary owns (keepStream). Its period
+		// runs on a fake clock of its own (keptOnFake), which the wait moves to each period the
+		// keeper arms until the cap is back (awaitKeptBy).
 		lowered := deployedStream(t, js).Config
 		lowered.MaxConsumers = streamMaxConsumers / 2
 		down, err := js.UpdateStream(&lowered)
@@ -130,7 +120,7 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 		if down.Config.MaxConsumers != streamMaxConsumers/2 {
 			t.Fatalf("the stream's consumer cap after the operator lowered it = %d, want %d", down.Config.MaxConsumers, streamMaxConsumers/2)
 		}
-		awaitKept(t, js, Stream, "the consumer cap over a stream the operator lowered", func(info *nats.StreamInfo) bool {
+		awaitKeptBy(t, []*Client{client}, js, Stream, "the consumer cap over a stream the operator lowered", func(info *nats.StreamInfo) bool {
 			return info.Config.MaxConsumers == streamMaxConsumers
 		})
 	})
@@ -140,7 +130,7 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 		if deployed := deployStreamWithCap(t, js, streamMaxConsumers); deployed != streamMaxConsumers {
 			t.Fatalf("the deployed stream's consumer cap = %d, want the %d it was deployed with", deployed, streamMaxConsumers)
 		}
-		client, err := ConnectOwningStream([]string{uri}, WithKeepInterval(testKeepInterval))
+		client, err := ConnectOwningStream([]string{uri}, answered(t, keptOnFake())...)
 		if err != nil {
 			t.Fatalf("start owning the stream: %v", err)
 		}
@@ -150,7 +140,8 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 		// raises only where the server caps it itself. The update carries the -1 this server
 		// answers for a stream that sets none, so the cap the keeper reads is the one a deployment
 		// that never set one leaves, and the pass's own version read is what makes it a cap to
-		// raise (keepPass).
+		// raise (keepPass). The keeper's period runs on a fake clock of its own (keptOnFake), which
+		// the wait moves to each period the keeper arms until the cap is back (awaitKeptBy).
 		unset := deployedStream(t, js).Config
 		unset.MaxConsumers = -1
 		off, err := js.UpdateStream(&unset)
@@ -160,7 +151,7 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 		if off.Config.MaxConsumers != -1 {
 			t.Fatalf("the stream's consumer cap after the operator unset it = %d, want the -1 this server answers for a stream with no cap", off.Config.MaxConsumers)
 		}
-		awaitKept(t, js, Stream, "the consumer cap over a stream the operator uncapped", func(info *nats.StreamInfo) bool {
+		awaitKeptBy(t, []*Client{client}, js, Stream, "the consumer cap over a stream the operator uncapped", func(info *nats.StreamInfo) bool {
 			return info.Config.MaxConsumers == streamMaxConsumers
 		})
 	})

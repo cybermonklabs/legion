@@ -5,11 +5,13 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -67,12 +69,25 @@ func awaitDeployedCapture(t *testing.T, client *Client, topic string, captures b
 // bound ran out it failed as one the stream may hold (ErrUnacknowledged).
 //
 // The subscriber holds notifications.>, so it receives a core publish of any of these topics and
-// the request of a JetStream publish too: its silence in step 2 is no blindness, which step 3 shows
-// on two topics that still take core NATS.
+// the request of a JetStream publish too. The first message it receives must be a control sent
+// after the refusals.
+//
+// The client's clock (WithClock) and its refresh's clock (WithStreamSubjectsRefreshClock) are one
+// clocktest.Fake the row moves. The period of its read of the deployed subjects every
+// streamSubjectsRefresh is armed there (followDeployedSubjects), so the row reads the narrowed
+// list, and later the restored one, at a refresh it brings itself: once the narrowing or the
+// restore has landed, it waits until the next period is armed on the fake and moves the fake there
+// (refreshDeployedSubjects). The same fake holds the bound of each core publish
+// (publishBound, PublishCoreContext), the step-3 controls' on notifications.lxspec.probe.all and
+// on a role lane among them, which the row wants: nothing moves the fake while a control publish
+// waits, so a control a loaded machine answers late still passes, and one never answered ends at
+// the test's give-up (movedAtTheGiveUp) rather than at 5 s of wall time.
 func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, WithStreamSubjectsRefresh(100*time.Millisecond))
+	start := time.Now()
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithClock(fake), WithStreamSubjectsRefreshClock(fake))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -83,7 +98,18 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 	handoffTopic := "notifications.legion.infra.agents." + session
 	keptLane := KeptRoleSubject("reviewer")
 
+	// period is the client's next read of the deployed subjects on fake: the first is a
+	// streamSubjectsRefresh after it connected, and each read arms the next one that much after it.
+	period := start.Add(streamSubjectsRefresh)
+	refreshDeployedSubjects := func(what string) {
+		t.Helper()
+		fake.AwaitArmedAt(t, "the client's read of the deployed subjects "+what, period)
+		fake.Set(period)
+		period = period.Add(streamSubjectsRefresh)
+	}
+
 	original := narrowStreamAsTheQuiesce(t, js)
+	refreshDeployedSubjects("after the narrowing")
 	awaitDeployedCapture(t, client, agentTopic, false)
 
 	subscriber := testnats.Connect(t, uri)
@@ -92,7 +118,7 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := subscriber.Flush(); err != nil {
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	before := deployedStream(t, js).State.LastSeq
@@ -139,41 +165,48 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 			return client.PublishStoredAs(context.Background(), item.Topic, item, item.DedupeKey)
 		}},
 	}
-	// Step 1: every publish function refuses every topic this build stores.
+	// Step 1: every publish function refuses every topic this build stores. The refusals run at
+	// once, one goroutine for each publish function and topic. Each waits for a read of the
+	// deployed subjects that started after its publish asked (undeployedOnFreshRead,
+	// subjectsReadSince), and refusals asked before a read started share that read, as judgements
+	// under SubjectsAsk.Uncaptured do. One after another, each would wait out
+	// streamSubjectsRereadGap on the wall clock behind the last one's read: the periodic read
+	// (followDeployedSubjects), which would serve them too, arms its period on the fake
+	// (WithStreamSubjectsRefreshClock), and step 1 does not move it.
+	var refusals sync.WaitGroup
 	for _, publish := range publishes {
 		for _, topic := range []string{agentTopic, "notifications.team.t", ExceptionTopicPrefix + agentTopic, handoffTopic, keptLane} {
-			err := publish.publish(envelope(topic, publish.name+"-"+topic))
-			if !errors.Is(err, ErrSubjectNotDeployed) {
-				t.Errorf("%s of %s: %v, want ErrSubjectNotDeployed", publish.name, topic, err)
-				continue
-			}
-			for _, other := range []error{ErrRefused, ErrUnacknowledged, ErrUnavailable, ErrStreamFull, ErrPublishDenied} {
-				if errors.Is(err, other) {
-					t.Errorf("%s of %s: %v also matches %v", publish.name, topic, err, other)
+			refusals.Go(func() {
+				err := publish.publish(envelope(topic, publish.name+"-"+topic))
+				if !errors.Is(err, ErrSubjectNotDeployed) {
+					t.Errorf("%s of %s: %v, want ErrSubjectNotDeployed", publish.name, topic, err)
+					return
 				}
-			}
-			for _, part := range []string{Stream, topic, "nothing was sent"} {
-				if !strings.Contains(err.Error(), part) {
-					t.Errorf("%s of %s: %q does not name %q", publish.name, topic, err, part)
+				for _, other := range []error{ErrRefused, ErrUnacknowledged, ErrUnavailable, ErrStreamFull, ErrPublishDenied} {
+					if errors.Is(err, other) {
+						t.Errorf("%s of %s: %v also matches %v", publish.name, topic, err, other)
+					}
 				}
-			}
+				for _, part := range []string{Stream, topic, "nothing was sent"} {
+					if !strings.Contains(err.Error(), part) {
+						t.Errorf("%s of %s: %q does not name %q", publish.name, topic, err, part)
+					}
+				}
+			})
 		}
 	}
+	refusals.Wait()
 
-	// Step 2: nothing reached the wire, and the stream stored nothing.
-	if err := subscriber.Flush(); err != nil {
-		t.Fatalf("flush the subscriber: %v", err)
-	}
-	if msg, err := received.NextMsg(500 * time.Millisecond); err == nil {
-		t.Fatalf("the subscriber was handed %s (reply %q); a refused publish sends nothing", msg.Subject, msg.Reply)
-	} else if !errors.Is(err, nats.ErrTimeout) {
-		t.Fatalf("read the subscriber: %v", err)
+	// Step 2: flush any accidental write before checking that the stream stored nothing.
+	if err := client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the publisher: %v", err)
 	}
 	if after := deployedStream(t, js).State.LastSeq; after != before {
 		t.Fatalf("the stream's last sequence moved from %d to %d; a refused publish stores nothing", before, after)
 	}
 
-	// Step 3, the control: a topic that still takes core NATS reaches the same subscriber.
+	// Step 3: the first core control publish follows any accidental writes on the same connection,
+	// so if one reached the subscriber, it would be read before the control.
 	for _, topic := range []string{"notifications.lxspec.probe.all", contracts.RoleTopicPrefix + "reviewer"} {
 		if _, err := client.PublishAckWithin(context.Background(), envelope(topic, "control-"+topic)); err != nil {
 			t.Fatalf("the control publish of %s: %v", topic, err)
@@ -183,7 +216,7 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 			t.Fatalf("the subscriber received nothing of the control publish of %s: %v", topic, err)
 		}
 		if msg.Subject != topic {
-			t.Fatalf("the subscriber received %s, want the control publish of %s", msg.Subject, topic)
+			t.Fatalf("the subscriber received %s (reply %q), want the control publish of %s", msg.Subject, msg.Reply, topic)
 		}
 	}
 
@@ -194,6 +227,7 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 	if _, err := js.UpdateStream(&original); err != nil {
 		t.Fatalf("restore the stream's subjects: %v", err)
 	}
+	refreshDeployedSubjects("after the restore")
 	awaitDeployedCapture(t, client, agentTopic, true)
 	awaitDeployedCapture(t, client, handoffTopic, true)
 	awaitDeployedCapture(t, client, keptLane, true)

@@ -7,6 +7,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The connected flag follows the installed connection's last event, whatever the order of that
@@ -87,22 +88,19 @@ func TestALateEventOfAReplacedConnectionLeavesTheFlagToItsReplacement(t *testing
 
 // downConnection returns a connection to a server that has stopped, which nats.go is trying to
 // reconnect and does not report connected. It carries none of the client's callbacks, so only the
-// test's own calls report its events.
+// test's own calls report its events. Its dial waits to the test's give-up (UntilGiveUp), not
+// nats.go's 2 s, and its next try is an hour away, past every run of the row.
 func downConnection(t *testing.T) *nats.Conn {
 	t.Helper()
 	server, uri := testnats.Start(t)
-	nc, err := nats.Connect(uri, nats.MaxReconnects(-1), nats.ReconnectWait(time.Hour))
+	nc, err := nats.Connect(uri, nats.Timeout(UntilGiveUp(t)), nats.MaxReconnects(-1), nats.ReconnectWait(time.Hour))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(nc.Close)
 	server.Stop(t)
-	deadline := time.Now().Add(10 * time.Second)
-	for nc.IsConnected() {
-		if time.Now().After(deadline) {
-			t.Fatal("the connection still reads connected 10s after its server stopped")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Until(t, "the connection to read disconnected once its server stopped", func() (nats.Status, bool) {
+		return nc.Status(), !nc.IsConnected()
+	})
 	return nc
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // seedFile writes contents to a 0600 file and returns its path.
@@ -33,9 +34,13 @@ func unsetNkeyEnvironment(t *testing.T) {
 	fixtureenv.Unset(t, "NATS_NKEY_SEED_FILE", "NATS_NKEY_SEED")
 }
 
+// publishOnce publishes an envelope named name on a stored GitHub topic and fails t unless the
+// stream answers it. The publish waits to the test's give-up (testwait.Context), and its own
+// bound (publishBound) runs on the acknowledgement clock bus.Answered gives each caller's client,
+// so no 5 s bound of the bus's ends a publish the row needs answered.
 func publishOnce(t *testing.T, client *bus.Client, name string) {
 	t.Helper()
-	err := client.Publish(contracts.Envelope{
+	err := client.PublishWithin(testwait.Context(t), contracts.Envelope{
 		EventID:        "evt-" + name,
 		Source:         "github",
 		SourceEventID:  "source-" + name,
@@ -113,7 +118,7 @@ func TestAClientWithNoSeedIsRefusedByAServerThatRequiresOne(t *testing.T) {
 	uri := testnats.StartNkeyAuthorized(t, public)
 	clock := clocktest.New(time.Now())
 	err := connectOnClock(t, clock, "the connect with no seed", func() error {
-		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(lookupOf(nil)), bus.WithDialClock(clock))
+		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(lookupOf(nil)), bus.WithDialClock(clock), bus.WithConnectTimeout(bus.UntilGiveUp(t)))
 		if err == nil {
 			client.Close()
 		}
@@ -196,7 +201,7 @@ func TestASeedAgainstAServerWithoutUsersIsRefused(t *testing.T) {
 	seed, _ := testnats.User(t)
 	clock := clocktest.New(time.Now())
 	err := connectOnClock(t, clock, "the connect with a seed", func() error {
-		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithDialClock(clock))
+		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithDialClock(clock), bus.WithConnectTimeout(bus.UntilGiveUp(t)))
 		if err == nil {
 			client.Close()
 		}

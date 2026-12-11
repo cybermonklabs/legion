@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -34,17 +36,6 @@ func unacknowledgedEnvelope(topic string) contracts.Envelope {
 	}
 }
 
-// pastTheRunAcknowledgements is the acknowledgement clock (bus.WithPublishAcknowledgementClock) of
-// the clients below whose publishes wait through a reconnect. The bus bounds every stored publish
-// by publishBound, 5 s, whatever its context; a reconnect can take longer than that on a loaded
-// machine with nothing wrong, and no row here races that bound, so each publish ends with its own
-// context instead: testwait.Context, or a window's 500 ms.
-type pastTheRunAcknowledgements struct{}
-
-func (pastTheRunAcknowledgements) WithTimeout(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(parent, testwait.PastTheRun)
-}
-
 // A stored publish that failed after its send went out unanswered may still have put its message
 // in the stream, and its error says so (bus.ErrUnacknowledged) beside the error it wraps; one that
 // sent nothing, or that the server refused, does not. The listener's sender limit charges a
@@ -56,7 +47,16 @@ func (pastTheRunAcknowledgements) WithTimeout(parent context.Context, _ time.Dur
 func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
+	// The shared client's redial wait is shorter because no row checks how long a reconnect takes.
+	// Only the last row asks for a signal when its publish starts waiting for a reconnect.
+	var reconnectWaiting atomic.Pointer[chan struct{}]
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1),
+		bus.WithReconnectWait(bus.ShortReconnectWait),
+		bus.WithReconnectWaitTick(func() {
+			if waiting := reconnectWaiting.Swap(nil); waiting != nil {
+				close(*waiting)
+			}
+		}))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 
 	t.Run("a publish under a context that has already ended sends nothing and is no ErrUnacknowledged", func(t *testing.T) {
 		topic := contracts.LegacyAgentSubject("ses_unacknowledged_ended")
-		ended, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		ended, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
 		defer cancel()
 		_, err := client.PublishAckWithin(ended, unacknowledgedEnvelope(topic))
 		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, bus.ErrUnacknowledged) {
@@ -110,8 +110,9 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 	// client sends makes, so the context ends during the acknowledgement wait, after the send, however
 	// long the send took to go out. A deadline of the row's own could pass before the send on a loaded
 	// machine, and the error would then be the context's alone. The acknowledgement wait ends on the
-	// cancel, or on the publish's own bound (publishBound) should that come first; either is the
-	// context's end.
+	// cancel: the publish's own bound (publishBound) runs on the acknowledgement clock bus.Answered
+	// gives the client, which nothing moves before the test's give-up, where the context's deadline
+	// ends a wait the cancel did not; either is the context's end.
 	t.Run("a publish whose acknowledgement is lost after its send is ErrUnacknowledged and is stored", func(t *testing.T) {
 		topic := contracts.LegacyAgentSubject("ses_unacknowledged_lost")
 		thaw := server.FreezeReplies(t)
@@ -187,7 +188,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 	t.Run("a publish interrupted by reconnect is sent again after its first copy is stored", func(t *testing.T) {
 		topic := contracts.LegacyAgentSubject("ses_unacknowledged_reconnect")
 		proxy := testnats.StartProxy(t, uri)
-		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
+		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.Answered(t, bus.WithReplicas(1))...)
 		if err != nil {
 			t.Fatalf("connect through the reply gate: %v", err)
 		}
@@ -238,7 +239,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 	t.Run("a cursor write stored before a reconnect cut its answer is no ErrCursorMoved", func(t *testing.T) {
 		subject := bus.KeptRoleCursorSubject("unacknowledged-cursor-reconnect")
 		proxy := testnats.StartProxy(t, uri)
-		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
+		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.Answered(t, bus.WithReplicas(1))...)
 		if err != nil {
 			t.Fatalf("connect through the reply gate: %v", err)
 		}
@@ -298,9 +299,9 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 	t.Run("a takeover record stored before a reconnect cut its answer is written", func(t *testing.T) {
 		const role, previous = "unacknowledged-claim", "ses_unacknowledged_previous"
 		subject := bus.TakeoverSubject(role, previous, id.New())
-		record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Now().UnixMilli()}
+		record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Unix(1_700_000_000, 0).UnixMilli()}
 		proxy := testnats.StartProxy(t, uri)
-		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
+		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.Answered(t, bus.WithReplicas(1))...)
 		if err != nil {
 			t.Fatalf("connect through the reply gate: %v", err)
 		}
@@ -347,9 +348,9 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 	t.Run("a handover record stored before a reconnect cut its answer is written once", func(t *testing.T) {
 		const role, previous, successor = "unacknowledged-handover", "ses_unacknowledged_replaced", "ses_unacknowledged_successor"
 		subject := bus.HandoverSubject(role, previous, successor)
-		record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Now().UnixMilli()}
+		record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Unix(1_700_000_000, 0).UnixMilli()}
 		proxy := testnats.StartProxy(t, uri)
-		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
+		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.Answered(t, bus.WithReplicas(1))...)
 		if err != nil {
 			t.Fatalf("connect through the reply gate: %v", err)
 		}
@@ -394,11 +395,22 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 			connected, status := client.Connected(), client.Connection().Status()
 			return fmt.Sprintf("connected %t, status %v", connected, status), !connected && status == nats.RECONNECTING
 		})
-		// A window, not a wait: the stopped server cannot take the publish, which must end at this
-		// context's 500 ms with the context's error.
-		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		// The deadline under test ends the publish, not the test's wait. Move it only after
+		// the publish reports that it is waiting for a reconnect with the server still stopped.
+		const deadline = 500 * time.Millisecond
+		fake := clocktest.New(time.Unix(1_700_000_000, 0))
+		ctx, cancel := fake.WithTimeout(context.Background(), deadline)
 		defer cancel()
-		_, err := client.PublishAckWithin(ctx, unacknowledgedEnvelope(topic))
+		waiting := make(chan struct{})
+		reconnectWaiting.Store(&waiting)
+		published := make(chan error, 1)
+		go func() {
+			_, err := client.PublishAckWithin(ctx, unacknowledgedEnvelope(topic))
+			published <- err
+		}()
+		testwait.Receive(t, "the publish to wait for a reconnect", waiting)
+		fake.Advance(deadline)
+		err := testwait.Receive(t, "the publish to return after its deadline", published)
 		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, bus.ErrUnacknowledged) {
 			t.Fatalf("a publish while the client reconnects = %v, want the context's error and no ErrUnacknowledged", err)
 		}

@@ -15,7 +15,7 @@ import (
 
 // ReconnectRecheck is reconnectRecheck, the longest a send waiting for a reconnect
 // (ensureConnWithContext) goes without reading the connection's status again, for a test outside
-// the package that holds a span past the moment such a send is woken at the latest.
+// the package that reads the recheck armed on a client's clock (WithClock).
 const ReconnectRecheck = reconnectRecheck
 
 // PublishBound is publishBound, the bound of a publish that names no deadline of its own, and
@@ -30,6 +30,10 @@ const (
 	RecoveryFirstBackoff = recoveryFirstBackoff
 	RecoveryMaxBackoff   = recoveryMaxBackoff
 )
+
+// PublishAcknowledgementTimeout is the window's wait for a stream acknowledgement. A test can
+// use it to wait for the deadline to arm before moving the client's acknowledgement clock.
+const PublishAcknowledgementTimeout = publishAcknowledgementTimeout
 
 // RunEventWorkName is the runtime symbol name of (*Client).runEventWork, derived from the method
 // expression so a rename updates every test outside the package that matches it in a goroutine
@@ -65,6 +69,14 @@ func EndsOnlyAt[T any](t *testing.T, fake *clocktest.Fake, end time.Time, what s
 	return endsOnlyAt(t, fake, end, what, ended)
 }
 
+// WindowLifeEnded is lifeEnded of sender, a window (WindowUntil) a send or a Probe has pinned: the
+// channel closed once the life it pinned ends (connLife), which the drain records on a goroutine of
+// its own as it takes nats.go's report of the loss, for a test outside the package whose next step
+// needs that end. It is nil for a window nothing has pinned yet.
+func WindowLifeEnded(sender Sender) <-chan struct{} {
+	return sender.(*window).lifeEnded()
+}
+
 // CallOnDialClock is callOnDialClock, for a test outside the package: it makes call, whose connect
 // waits between its tries on dialClock (WithDialClock), on a goroutine of its own, moves dialClock
 // to each wait call arms on it, once armed, until call returns, and returns what call returned. A
@@ -75,12 +87,17 @@ func CallOnDialClock[T any](t *testing.T, dialClock *clocktest.Fake, what string
 	return callOnDialClock(t, dialClock, what, call)
 }
 
+// ShortReconnectWait is shortReconnectWait, for a test outside the package.
+const ShortReconnectWait = shortReconnectWait
+
 // Answered is answered, for a test outside the package: the row's options with a request wait
 // (WithRequestWait) and a start's hang guard (WithStartHangGuard), each of the time left to the
-// test's give-up, put first, for a client whose JetStream requests and start the row needs
-// answered, since the bus's ten seconds and its 36 s guard are margins a loaded runner can pass,
-// and neither under -timeout 0. An option the row names after it, a WithRequestWait or a
-// WithStartHangGuard of its own among them, wins.
+// test's give-up, and an acknowledgement clock (WithPublishAcknowledgementClock) that nothing moves
+// before that give-up (MovedAtTheGiveUp), put first, for a client whose JetStream requests, start
+// and stored writes the row needs answered, since the bus's ten seconds, its 36 s guard and a
+// stored write's 5 s bound on the wall clock (publishBound) are margins a loaded runner can pass,
+// and none of them under -timeout 0. An option the row names after it, a WithRequestWait, a
+// WithStartHangGuard or a WithPublishAcknowledgementClock of its own among them, wins.
 func Answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	return answered(t, options...)
 }
@@ -114,6 +131,14 @@ func (c *Client) ReconnectWorkDone() bool {
 	c.reconnectQueueMu.Lock()
 	defer c.reconnectQueueMu.Unlock()
 	return !c.reconnectRunning && len(c.reconnectQueue) == 0
+}
+
+// WithFlushTimeout replaces the flush in flushWithin's real-clock path, so a test outside the
+// package can record the timeout the publish path chose and return the flush's result. Nil keeps
+// nats.go's FlushTimeout. It is compiled into the package's tests only; no production connect can
+// set it.
+func WithFlushTimeout(flush func(*nats.Conn, time.Duration) error) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.flushTimeout = flush })
 }
 
 // WithBeforeRequestFlush runs before on the goroutine that flushes a Request's publish, right
@@ -181,19 +206,15 @@ func WithSignalledRecordRead(read func(found error)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.signalledRecordRead = read })
 }
 
-// WithRequestExpiry has each Request's timeout fire when the channel expiry returns for it does,
-// in place of a timer at the request's deadline; a nil channel keeps that timer. The func expiry
-// returns beside it, when not nil, runs once the Request has settled a flush that returned before
-// its timeout fired, on the Request's own goroutine: a test that fires the timeout from it has the
-// Request settle the flush first, every time. A Request whose timeout fires while its flush has
-// not returned waits for the flush. Its deadline bounds what follows the flush's take of nats.go's
-// connection lock, from the moment nats.go lets the flush take it (confirmFlushed): a flush that
-// waited X for the lock waits for the server's answer until X after the deadline. So a test that
-// fires the timeout at once and gives the Request a long deadline has the flush's verdict in the
-// answer however late the scheduler runs the flush. It is compiled into the package's tests only;
-// no production connect can set it.
-func WithRequestExpiry(expiry func(deadline time.Time) (expired <-chan time.Time, flushSettled func())) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.requestExpiry = expiry })
+// WithRequestFlushSettled starts settled, with the Request's subject, on a goroutine of its own
+// once a Request has settled a flush that returned before its timeout fired and left the request
+// unanswered (window.request), so a test that moves the Request's acknowledgement clock
+// (WithPublishAcknowledgementClock) past the timeout only once settled has run for that subject
+// has the Request settle the flush first, every time. It marks the flush alone: the timeout stays
+// on the acknowledgement clock, and the mark neither fires, delays nor replaces it. It is compiled
+// into the package's tests only; no production connect can set it.
+func WithRequestFlushSettled(settled func(subject string)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.requestFlushSettled = settled })
 }
 
 // WithClosedHook runs hook at the start of the client's handling of each close of a connection it

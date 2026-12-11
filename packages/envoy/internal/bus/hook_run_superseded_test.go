@@ -10,7 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -45,12 +44,6 @@ func awaitRunLost(ctx context.Context) error {
 	}
 	return ctx.Err()
 }
-
-// shortReconnectWait is the wait between rounds of reconnect attempts that a test sets with
-// WithReconnectWait in place of the bus's second, so its client redials soon after a loss. No
-// verdict depends on it: each test that sets it waits for the reconnect it needs and reads neither
-// how long it took nor how many attempts it made.
-const shortReconnectWait = 20 * time.Millisecond
 
 // markHooksDue counts a connection event, as countConnectionEvent does, so the next rewatch runs
 // the hooks.

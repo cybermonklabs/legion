@@ -25,13 +25,13 @@ import (
 func TestATakeoverRecordResendThatMeetsAnotherClaimOnItsSubjectIsNoWrite(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	other, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	other, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(other.Close)
 	proxy := testnats.StartProxy(t, uri)
-	claimant, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1))
+	claimant, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.Answered(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestATakeoverRecordResendThatMeetsAnotherClaimOnItsSubjectIsNoWrite(t *test
 	if _, err := other.Connection().ChanSubscribe(subject, sent); err != nil {
 		t.Fatalf("watch %s: %v", subject, err)
 	}
-	if err := other.Connection().Flush(); err != nil {
+	if err := other.Connection().FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("watch %s: %v", subject, err)
 	}
 	proxy.FreezeServerReplies()

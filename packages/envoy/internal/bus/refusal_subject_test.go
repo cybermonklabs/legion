@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -46,7 +47,7 @@ func deniedRelayedClientWith(t *testing.T, options []ConnectOption, dropped stri
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny...)
-	admin, err := nats.Connect(uri)
+	admin, err := nats.Connect(uri, nats.Timeout(UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect as the server's admin: %v", err)
 	}
@@ -388,7 +389,7 @@ func TestAConsumerCreateTakesOnlyTheRefusalOfTheSubjectItSends(t *testing.T) {
 // own error.
 func TestACreateBeforeTheFirstConnectEndsAtOnceWithItsOwnError(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{"nats://127.0.0.1:1"}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())
+	client, err := Connect([]string{"nats://" + testport.Refused(t)}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())
 	if err != nil {
 		t.Fatalf("connect in the background: %v", err)
 	}
@@ -484,8 +485,11 @@ func TestAnAddConsumerTakesOnlyTheRefusalOfTheRequestItIsOn(t *testing.T) {
 // a raise of the same bucket would, while the start's info request, or its stream's create, has
 // lost its answer. The start sends its create again, as it sends any request the server left
 // unanswered, and goes on. The start's waits run on a clock of the row's own (WithClock,
-// fakeWaitJetStream), which the row moves to the end of the lost request's wait once the
-// refusals are in the record.
+// resentWriteWait), which the row moves to the end of the lost request's wait once the
+// refusals are in the record. The row moves its fake only after that fact and counts the lost
+// request's sends, so it takes the real-clock bound off the create step's sends
+// (WithoutRealClockBound): a stall of the wall clock past the lost request's wait cannot end that
+// try before the refusals are in the record and the row moves its fake.
 func TestABucketCreateTakesOnlyTheRefusalOfTheStepItIsOn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -501,11 +505,11 @@ func TestABucketCreateTakesOnlyTheRefusalOfTheStepItIsOn(t *testing.T) {
 			start := time.Now()
 			fake := clocktest.New(start)
 			_, client, relay := deniedRelayedClientWith(t, []ConnectOption{WithClock(fake)}, row.lost(row.bucket), update)
-			js := fakeWaitJetStreamOn(t, client.Conn, fake)
+			js := client.JS()
 
 			relay.Arm(1)
 			requireLeft, err := besideRefusal(t, relay, client, update, lostWaitEnds(t, fake, start.Add(RequestTimeout)), func() error {
-				_, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.MemoryStorage})
+				_, err := EnsureKeyValue(WithoutRealClockBound(t.Context()), client.Conn, js, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.MemoryStorage})
 				return err
 			})
 			if err != nil {

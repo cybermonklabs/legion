@@ -33,10 +33,10 @@ type roomReplyFixture struct {
 func TestRoomReplyShapes(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	requester, err := nats.Connect(url)
+	requester, err := nats.Connect(url, nats.Timeout(UntilGiveUp(t)))
 	require.NoError(t, err)
 	t.Cleanup(requester.Close)
-	responder, err := nats.Connect(url)
+	responder, err := nats.Connect(url, nats.Timeout(UntilGiveUp(t)))
 	require.NoError(t, err)
 	t.Cleanup(responder.Close)
 
@@ -54,6 +54,9 @@ func TestRoomReplyShapes(t *testing.T) {
 		{"no-responders", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			// Each flush and the query's read wait to the test's give-up, not a span of their own
+			// (testnats.Context, which shows nats.go's flush a deadline even under -timeout 0).
+			ctx := testnats.Context(t)
 			answers := make(chan *nats.Msg, 1)
 			sub, err := requester.ChanSubscribe(reply, answers)
 			require.NoError(t, err)
@@ -63,11 +66,11 @@ func TestRoomReplyShapes(t *testing.T) {
 				require.NoError(t, err)
 				t.Cleanup(func() {
 					require.NoError(t, queries.Unsubscribe())
-					require.NoError(t, responder.Flush())
+					require.NoError(t, responder.FlushWithContext(ctx))
 				})
-				require.NoError(t, responder.Flush())
+				require.NoError(t, responder.FlushWithContext(ctx))
 				require.NoError(t, requester.PublishRequest(subject, reply, []byte("query")))
-				query, err := queries.NextMsg(2 * time.Second)
+				query, err := queries.NextMsgWithContext(ctx)
 				require.NoError(t, err)
 				require.NoError(t, query.Respond(row.body))
 			} else {
@@ -211,6 +214,7 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 	started, publisherDone := make(chan error, 1), make(chan error, 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	flushed := testnats.Context(t)
 	go func() {
 		ticker := time.NewTicker(time.Millisecond)
 		defer ticker.Stop()
@@ -226,7 +230,7 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 			}
 			published.Store(number)
 			if number == 1 {
-				started <- publisher.Flush()
+				started <- publisher.FlushWithContext(flushed)
 			}
 			select {
 			case <-ctx.Done():
@@ -244,7 +248,7 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 		if previous := last.Swap(number); previous >= number {
 			t.Errorf("message %d followed %d; want strictly increasing numbers", number, previous)
 		}
-		time.Sleep(5 * time.Millisecond) // Work on each delivery long enough to fill the queue.
+		testwait.Pause(5 * time.Millisecond) // Work on each delivery long enough to fill the queue.
 	}, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -274,7 +278,7 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 		conn := client.Connection()
 		return conn, conn != nil && conn != old
 	})
-	require.NoError(t, next.Flush())
+	require.NoError(t, next.FlushWithContext(testnats.Context(t)))
 	after := published.Load()
 	testwait.Eventually(t, "room deliveries published after replacement", func() bool {
 		checkBound()
@@ -282,17 +286,18 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 	})
 	cancel()
 	require.NoError(t, testwait.Receive(t, "the publisher to stop", publisherDone))
-	_, err = publisher.Request(stoppedSubject, nil, 2*time.Second)
+	// The request waits to the test's give-up for the server's no-responders answer.
+	_, err = publisher.RequestWithContext(testwait.Context(t), stoppedSubject, nil)
 	require.ErrorIs(t, err, nats.ErrNoResponders)
 }
 
 func TestASupersededRebindLeavesTheLostSignalOwed(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	old, err := nats.Connect(url)
+	old, err := nats.Connect(url, nats.Timeout(UntilGiveUp(t)))
 	require.NoError(t, err)
 	t.Cleanup(old.Close)
-	replacement, err := nats.Connect(url)
+	replacement, err := nats.Connect(url, nats.Timeout(UntilGiveUp(t)))
 	require.NoError(t, err)
 	t.Cleanup(replacement.Close)
 	seal, err := newRoomSeal([][]byte{make([]byte, chacha20poly1305.KeySize)})

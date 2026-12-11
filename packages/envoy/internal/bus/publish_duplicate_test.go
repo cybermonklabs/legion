@@ -5,22 +5,28 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// LEGION-271. A Dispatch publish carries a JetStream MsgId built from the envelope's dedupe key,
+// A Dispatch publish carries a JetStream MsgId built from the envelope's dedupe key,
 // so the stream recognises a repeat of a key it already holds: it stores nothing new, and the
 // publish still reaches the agent's subject. Publish throws that verdict away, which is why
 // Dispatch cannot tell a retry the stream already held from one it stored.
 // PublishReportingDuplicate returns it. Publish itself keeps its signature: it is an interface
-// method in cistore, outbox and webhook.
+// method in cistore, outbox and webhook. The row reads that verdict off PublishReportingDuplicate
+// itself, whose bound (publishBound) runs on the client's clock (WithClock), a fake that nothing
+// moves before the test's give-up (movedAtTheGiveUp), and the stored publish's own on the
+// acknowledgement clock answered gives the client, so no bound ends a publish however long the
+// stream takes to answer.
 func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -88,7 +94,7 @@ func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 // rather than waiting out an acknowledgement JetStream never sends.
 func TestPublishRetainedKeepsOneCopyPerMsgID(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

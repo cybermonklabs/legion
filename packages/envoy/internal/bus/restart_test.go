@@ -20,12 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// shortReconnectWait is the wait nats.go makes between two rounds of a client's reconnect attempts,
-// in place of the bus's second (WithReconnectWait), in the tests of package bus_test that need a
-// reconnect, in place or after a restart: each waits for the reconnect it needs and never reads how
-// long it took.
-const shortReconnectWait = 20 * time.Millisecond
-
 // The listener opens its interest registry, session registry and CI store from client.Conn once,
 // at start. A NATS server restart must leave that state working: the connection reconnects in
 // place rather than closing, so a JetStream handle taken from it before the restart is still bound
@@ -33,7 +27,7 @@ const shortReconnectWait = 20 * time.Millisecond
 func TestAServerRestartKeepsJetStreamStateTakenFromTheConnection(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReconnectWait(shortReconnectWait))...)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReconnectWait(bus.ShortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -63,23 +57,23 @@ func TestAServerRestartKeepsJetStreamStateTakenFromTheConnection(t *testing.T) {
 // 500 for the sender to retry), so a copy held and sent after reconnecting would arrive twice. The
 // publish waits for the reconnect until its bound, publishBound on the client's clock (WithClock),
 // which the row moves to the bound. nats.go marks the connection CONNECTED before the client's
-// reconnect callback and reconnect work (onReconnect, afterReconnect) run, so the row registers a
+// reconnect callback and reconnect work (queueReconnect, onReconnect) run, so the row registers a
 // reconnect hook (AddReconnectHook), then once the client has noticed the server is gone (while
 // the relay still refuses reconnects) reads HookedConnectionEvents and empties the hook channel,
 // and after letting the reconnect through waits for both the hook to run and HookedConnectionEvents
 // to rise past that reading before publishing its marker. That ensures both signals come from the
-// reconnect after the outage and afterReconnect (restore, then the hooks) has run to completion
-// first, putting the marker after any copy either nats.go or the client's reconnect work could
-// send, so the observer's first message is the marker. The client reaches the server through a
-// relay that refuses its reconnects until the observer holds its subscription, so neither the
-// reconnect nor its work can send a held copy before the observer is there to see it.
+// reconnect after the outage and onReconnect (restoreSubscriptions, then the hooks) has run to
+// completion first, putting the marker after any copy either nats.go or the client's reconnect
+// work could send, so the observer's first message is the marker. The client reaches the server
+// through a relay that refuses its reconnects until the observer holds its subscription, so
+// neither the reconnect nor its work can send a held copy before the observer is there to see it.
 func TestAPublishThatFailedWhileReconnectingIsNeverSent(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
 	proxy := startRelayProxy(t, uri)
 	start := time.Now()
 	clock := clocktest.New(start)
-	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithClock(clock), bus.WithReconnectWait(shortReconnectWait))...)
+	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithClock(clock), bus.WithReconnectWait(bus.ShortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -127,7 +121,7 @@ func TestAPublishThatFailedWhileReconnectingIsNeverSent(t *testing.T) {
 	if _, err := observer.ChanSubscribe(item.Topic, received); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := observer.Flush(); err != nil {
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush subscription: %v", err)
 	}
 	proxy.refuse.Store(false)
@@ -138,7 +132,7 @@ func TestAPublishThatFailedWhileReconnectingIsNeverSent(t *testing.T) {
 	if err := client.Conn.Publish(item.Topic, []byte("marker")); err != nil {
 		t.Fatalf("publish the marker: %v", err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the marker: %v", err)
 	}
 	if message := testwait.Receive(t, "the marker published after the reconnect", received); string(message.Data) != "marker" {
@@ -159,7 +153,7 @@ func TestAPublishWhileReconnectingWaitsForTheReconnect(t *testing.T) {
 	clock := clocktest.New(time.Now())
 	waiting := make(chan struct{}, 1)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t,
-		bus.WithClock(clock), bus.WithPublishAcknowledgementClock(clock), bus.WithReconnectWait(shortReconnectWait),
+		bus.WithClock(clock), bus.WithPublishAcknowledgementClock(clock), bus.WithReconnectWait(bus.ShortReconnectWait),
 		bus.WithReconnectWaitTick(func() {
 			select {
 			case waiting <- struct{}{}:
@@ -202,7 +196,7 @@ func TestAReconnectDuringDrainClosesQuietly(t *testing.T) {
 	srv, uri := testnats.Start(t)
 	clientLogs := captureBusLogs()
 	clock := clocktest.New(time.Now())
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithClock(clock), bus.WithReconnectWait(shortReconnectWait))...)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithClock(clock), bus.WithReconnectWait(bus.ShortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -351,7 +345,7 @@ func TestAReconnectInPlaceKeepsTheSubscriptionsNATSRestored(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
 	clientLogs := captureBusLogs()
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithReconnectWait(shortReconnectWait))...)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithReconnectWait(bus.ShortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -435,7 +429,7 @@ func TestAReconnectHookFailureIsReportedByItsStallUnlessTheClientStopped(t *test
 			// (WithClock), which the row moves past that back-off rather than wait it out.
 			recoveryClock := clocktest.New(time.Now())
 			clientLogs := captureBusLogs()
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReconnectErrClock(clock.Now), bus.WithClock(recoveryClock), bus.WithReconnectWait(shortReconnectWait), bus.WithLogger(clientLogs.logger))...)
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReconnectErrClock(clock.Now), bus.WithClock(recoveryClock), bus.WithReconnectWait(bus.ShortReconnectWait), bus.WithLogger(clientLogs.logger))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}

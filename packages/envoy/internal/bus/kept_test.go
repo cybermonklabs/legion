@@ -102,10 +102,11 @@ func TestKeepForTakesOnlyWholeMinutes(t *testing.T) {
 }
 
 // keptClient is a client of the package's shared NATS server that owns the notification stream,
-// as every test of the kept lanes needs: the kept subjects are captured by that stream alone.
+// as every test of the kept lanes needs: the kept subjects are captured by that stream alone. Its
+// JetStream requests and start wait to the test's give-up (Answered).
 func keptClient(t *testing.T) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

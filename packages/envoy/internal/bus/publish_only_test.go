@@ -23,7 +23,7 @@ func deployStream(t *testing.T, uri string) nats.JetStreamContext {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -53,14 +53,14 @@ func streamConfig(t *testing.T, js nats.JetStreamContext) nats.StreamConfig {
 
 // A caller that only publishes or only tails - natstail, the MCP bridge, envoy-dispatch's
 // operator commands - owns nothing on the bus it reaches, so its connect leaves the shared
-// stream's configuration exactly as the deployment that owns it left it (LEGION-249).
+// stream's configuration exactly as the deployment that owns it left it.
 func TestConnectLeavesADeployedStreamAlone(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	js := deployStream(t, uri)
 	before := streamConfig(t, js)
 
-	client, err := bus.Connect([]string{uri})
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestConnectLeavesADeployedStreamAlone(t *testing.T) {
 func TestConnectCreatesNoStream(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := bus.Connect([]string{uri})
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
