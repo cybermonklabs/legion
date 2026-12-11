@@ -112,7 +112,7 @@ func Catalogue() []Family {
 		family("review_reasks_total", Counter, Eager, nil),
 		family("phase_changes_total", Counter, Eager, nil, owned("to", "phase", 14)),
 		family("state_page_seconds", Histogram, Eager, HTTPBuckets),
-		family("http_request_seconds", Histogram, Event, HTTPBuckets, route),
+		family("http_request_seconds", Histogram, Eager, HTTPBuckets, route),
 		family("http_requests_total", Counter, Event, nil, route, fixed("code", string(HTTPSuccess), string(HTTPRedirect), string(HTTPClientError), string(HTTPServerError))),
 		family("http_response_bytes", Histogram, Eager, ByteBuckets, route),
 		family("kube_requests_total", Counter, Event, nil, purpose, verb, fixed("trigger", string(KubeTriggerLaunch), string(KubeTriggerPodChange), string(KubeTriggerClock)), resource, fixed("code", "200", "201", "204", "409", "500", "error", "other")),
