@@ -184,6 +184,19 @@ func runSearchTaskOriginCases(t *testing.T, out string) []searchTaskOriginRecord
 			}, "alice")
 			ask := decodeBody[model.Ask](t, opened)
 			id = ask.ID
+			if fixture.Name == "ask-question-crlf" {
+				// Builds before writes stopped storing new carriage returns wrote questions with
+				// these bytes. Seed that stored shape; a current write cannot create it.
+				seedExec(t, database, "an earlier build's CRLF ask question",
+					`update asks set question = $2 where id = $1::uuid`, id, initial.Question)
+				var stored string
+				if err := database.Pool.QueryRow(t.Context(), `select question from asks where id = $1::uuid`, id).Scan(&stored); err != nil {
+					t.Fatal(err)
+				}
+				if stored != initial.Question || strings.Count(stored, "\r") != 5 {
+					t.Fatalf("%s: seeded question = %q, want authored bytes with five carriage returns", fixture.Name, stored)
+				}
+			}
 			if initial.Answer != nil {
 				body := map[string]any{"selected": initial.Answer.Selected}
 				if initial.Answer.Text != nil {

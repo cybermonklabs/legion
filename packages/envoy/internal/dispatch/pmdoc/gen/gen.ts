@@ -34,6 +34,7 @@ import {
 } from "./engine.ts";
 import {
   LIVE_ALIGNMENT_POLICY,
+  LIVE_SCHEMA_DEFAULT_POLICY,
   liveFixtures,
   MAIN,
   mainReadings,
@@ -125,20 +126,14 @@ for (const fixture of nearFixtures) {
 const { schema, readMarkdown } = await createMarkdownReader();
 const mainTrees = mainReadings(join(testdata, "task-form-live-main.json"), taskForm);
 const blockSchema = readBlockSchema();
-// Reuse the generator's schema to apply the editor's own rule. Its JSON round trip must preserve
-// the stored input exactly before that rule runs (toJSON can also carry unwritten undefineds).
-function withLiveAlignments(tree: DocumentJSON): DocumentJSON {
-  const node = documentFromJSON(schema, tree);
-  const rebuilt = JSON.parse(JSON.stringify(node.toJSON()));
-  if (!Bun.deepEquals(rebuilt, JSON.parse(JSON.stringify(tree)), true)) {
-    throw new Error(
-      `the generator's schema changes a live-policy tree before alignment conversion: ${JSON.stringify({ before: tree, after: rebuilt })}`
-    );
-  }
-  return withNullAlignmentsAsNone(node).toJSON() as DocumentJSON;
+// MAIN's raw capture stays unchanged. The head schema supplies plan_task's absent size/skills/docs
+// as null (#8725, c45f34c8); the existing alignment rule supplies "none" for null-aligned cells and
+// headers (#8501, 48cd1b3b8). liveFixtures refuses any other difference in this derivation.
+function deriveLiveTree(tree: DocumentJSON): DocumentJSON {
+  return withNullAlignmentsAsNone(documentFromJSON(schema, tree)).toJSON() as DocumentJSON;
 }
 const liveTrees = await withLiveReader(blockSchema, (read) =>
-  liveFixtures(taskForm, mainTrees, pmJsonOf, read, withLiveAlignments)
+  liveFixtures(taskForm, mainTrees, pmJsonOf, read, deriveLiveTree)
 );
 const pastes = [];
 for (const [index, { name, live_pm_json: tree }] of liveTrees.entries()) {
@@ -161,11 +156,18 @@ const taskFormLive = {
   schema: "pmdoc/task-form-live/v1",
   main: MAIN,
   soft_breaks: "inline",
+  schema_defaults: LIVE_SCHEMA_DEFAULT_POLICY,
   table_alignments: LIVE_ALIGNMENT_POLICY,
   fixtures: liveTrees,
 };
 const nextTaskFormLive = `${JSON.stringify(taskFormLive, null, 2)}\n`;
-const taskFormPaste = { schema: "pmdoc/task-form-paste/v1", fixtures: pastes };
+const taskFormPaste = {
+  schema: "pmdoc/task-form-paste/v1",
+  main: MAIN,
+  schema_defaults: LIVE_SCHEMA_DEFAULT_POLICY,
+  table_alignments: LIVE_ALIGNMENT_POLICY,
+  fixtures: pastes,
+};
 const nextTaskFormPaste = `${JSON.stringify(taskFormPaste, null, 2)}\n`;
 
 let spliceBlockNumber = 0;

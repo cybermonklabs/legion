@@ -2,6 +2,13 @@
   "schema": "pmdoc/task-form-live/v1",
   "main": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
   "soft_breaks": "inline",
+  "schema_defaults": {
+    "rule": "plan_task size/skills/docs absent -> null; preserve every other attribute, text, mark and node",
+    "implementation": "packages/proof-editor/src/document-json.ts#documentFromJSON",
+    "pull_request": "https://github.com/cybermonklabs/legion/pull/8725",
+    "commit": "c45f34c8894d6a032bc1ceb82ce8cdf506eeb754",
+    "raw_capture": "task-form-live-main.json: existing pinned-main captures remain unchanged"
+  },
   "table_alignments": {
     "rule": "table_cell/table_header alignment null -> \"none\"; preserve explicit left/center/right and every other field",
     "implementation": "packages/proof-editor/src/table-cell-alignment.ts#withNullAlignmentsAsNone",
@@ -4748,6 +4755,9 @@
                       "parent": null,
                       "owner": null,
                       "merges": null,
+                      "size": null,
+                      "skills": null,
+                      "docs": null,
                       "blockId": "t1"
                     },
                     "content": [
