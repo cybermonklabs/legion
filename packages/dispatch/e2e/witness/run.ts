@@ -36,13 +36,16 @@ import { Y } from "@legion/proof-editor/sync-wire";
 
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import type { Actor } from "../../web/src/api/types";
-import { createIssue, createProject, e2eAgentToken } from "../api";
+import { baseUrl, createIssue, createProject, e2eAgentToken } from "../api";
 import {
+  apiPinCookie,
   type DispatchProcess,
   entryChunkOf,
   harnessProcessCount,
+  pagePinCookie,
   webDistOf,
 } from "../harness-processes";
+import { startProcess, stopProcess } from "../process-control";
 import { liveWindowSeconds } from "../seed";
 import { type Browser, type BrowserContext, expect, type TestInfo } from "../test";
 import { ordersOf, type WitnessStep, type Writer } from "./cases";
@@ -63,8 +66,15 @@ import {
   type WitnessRecord,
   writeWitnessRecord,
 } from "./record";
+import { rollbackFindings } from "./rollback";
 import { openRoomProbe, type RoomProbe } from "./room-probe";
-import { orderHow, type PreparedStep, type WitnessRun, writerLogins } from "./run-plan";
+import {
+  orderHow,
+  type PreparedStep,
+  pageProcessOf,
+  type WitnessRun,
+  writerLogins,
+} from "./run-plan";
 import {
   applyAndRead,
   containsUpdate,
@@ -146,6 +156,10 @@ interface Driving {
   readonly browser: Browser;
   readonly run: WitnessRun;
   readonly record: WitnessRecord;
+  /** Probes explicitly closed before stopping their process: keep their earlier evidence, not
+   *  their intentional shutdown as an observer failure. */
+  readonly retiredProbes: Set<DispatchProcess>;
+  aStopped: boolean;
   readonly deadline: number;
   readonly processes: readonly DispatchProcess[];
   readonly contexts: BrowserContext[];
@@ -496,16 +510,22 @@ function lastSyncAt(frames: readonly { readonly at: number; readonly frame: { ki
 
 /** Waits until nothing moves: no sync frame on any wire or observer for `QUIET_MS`, and the store,
  *  each process's live text and each room the same on two reads in a row. */
-async function settle(driving: Driving, what: string): Promise<void> {
+async function settle(
+  driving: Driving,
+  what: string,
+  targets: readonly DispatchProcess[] = driving.processes
+): Promise<void> {
   const wires = [...driving.pages.values()].map((page) => page.wire);
-  const probes = [...driving.probes.values()];
+  const probes = [...driving.probes.values()].filter(
+    (probe) => !driving.retiredProbes.has(probe.process)
+  );
   let last: string | undefined;
   await expect
     .poll(
       async () => {
         const stored = await readStored(driving.artifactId);
         const texts = await Promise.all(
-          driving.processes.map((target) => readText(driving.artifactId, target))
+          targets.map((target) => readText(driving.artifactId, target))
         );
         const rooms = probes.map((probe) => Buffer.from(probe.state()).toString("base64"));
         const moved = Math.max(
@@ -516,6 +536,7 @@ async function settle(driving: Driving, what: string): Promise<void> {
         const fingerprint = JSON.stringify([stored.head, stored.state, texts, rooms]);
         const same = fingerprint === last;
         last = fingerprint;
+        stored.doc.destroy();
         return same && Date.now() - moved >= QUIET_MS;
       },
       {
@@ -636,7 +657,15 @@ async function prepare(driving: Driving): Promise<void> {
     }
     builds[target] = { entry, webDist };
   }
-  record.topology = { builds, processes: run.topology.processes, writers: run.topology.writers };
+  record.topology = {
+    builds,
+    name: run.rollback ? "rollback" : run.topology.name,
+    pages: run.topology.pages,
+    ...(run.rollback ? { placement: run.topology.name } : {}),
+    processes: run.topology.processes,
+    writers: run.topology.writers,
+  };
+  if (run.expectation !== undefined) record.expectation = run.expectation;
   for (const prepared of run.steps) {
     record.producer[prepared.step.writer] = {
       does: prepared.step.does,
@@ -704,6 +733,7 @@ async function seedAndOpen(driving: Driving): Promise<void> {
       label: writer,
       login: writerLogins[writer],
       process: processOf(driving, writer),
+      pageFrom: pageProcessOf(run.topology, writer),
     });
     driving.pages.set(writer, page);
     driving.contexts.push(page.context);
@@ -920,6 +950,110 @@ async function observe(driving: Driving): Promise<void> {
   });
 }
 
+/** Reads the carried document with only the previous release serving. The proxy routes around
+ *  a stopped a, including pins that used to name a; explicit b pins also keep every reloaded page
+ *  on b after a restarts in runWitness's finally. No process-local hook is called on stopped a. */
+async function rollBack(driving: Driving): Promise<void> {
+  if (driving.run.topology.processes !== 2) throw new Error("rollback needs two processes");
+  const probe = driving.probes.get("a");
+  if (probe?.failure() !== undefined)
+    throw new Error(`the observer on a failed: ${probe.failure()}`);
+  await probe?.close();
+  driving.retiredProbes.add("a");
+  await Promise.all(driving.readers.map((reader) => reader.context.close()));
+  driving.aStopped = true;
+  await stopProcess("a");
+  const room = driving.probes.get("b");
+  if (room === undefined) throw new Error("rollback has no observer on b");
+  note(driving, "stopped a; only the previous release on b serves");
+  const before = await readStored(driving.artifactId);
+  const fixture = expectationOf(before.tree);
+  before.doc.destroy();
+  // Authorship is provenance, not formatting; Markdown deliberately does not carry it.
+  const wanted = {
+    ...fixture,
+    marks: fixture.marks.filter(({ mark }) => mark !== "proofAuthored"),
+  };
+  const framesAt = new Map<string, number>();
+  const connections = new Map<string, string | undefined>();
+  const pages: Partial<Record<Writer, PageRead>> = {};
+  const began = Date.now();
+  for (const [writer, page] of driving.pages) {
+    await page.context.addCookies([
+      { name: pagePinCookie, url: baseUrl, value: "b" },
+      { name: apiPinCookie, url: baseUrl, value: "b" },
+    ]);
+    const replaced = page.wire.current();
+    framesAt.set(writer, page.wire.frames.length);
+    connections.set(writer, replaced);
+    page.wire.markReload();
+    page.wire.expectNavigation();
+    await page.page.reload();
+    pages[writer] = { ...(await readPage(driving, page, replaced)), process: "b" };
+  }
+  // Rollback must also survive the previous server's periodic schema-admission re-check.
+  await sleep(RECHECK_MS);
+  await settle(driving, "the rollback reload", ["b"]);
+  const markdown = {
+    live: await readText(driving.artifactId, "b"),
+    newest: await newestVersion(driving.artifactId, "b"),
+  };
+  const reader = await freshReader(driving, "b");
+  await settle(driving, "the rollback reader", ["b"]);
+  const after = await readStored(driving.artifactId);
+  after.doc.destroy();
+  const frames = [
+    ...[...driving.pages].flatMap(([writer, page]) =>
+      page.wire.frames
+        .slice(framesAt.get(writer) ?? 0)
+        .filter((entry) => entry.connection !== connections.get(writer))
+    ),
+    ...driving.readers.flatMap((reader) => reader.wire.frames.filter((entry) => entry.at >= began)),
+  ];
+  const closes = [
+    ...[...driving.pages].flatMap(([writer, page]) =>
+      page.wire.closes.filter(
+        (close) => close.at >= began && close.connection !== connections.get(writer)
+      )
+    ),
+    ...room.closes.filter((close) => close.at >= began),
+    ...driving.readers.flatMap((reader) => reader.wire.closes.filter((close) => close.at >= began)),
+  ];
+  const evidence = { after: after.state, before: before.state, closes, frames };
+  const surfaces: SurfaceRead[] = [
+    { name: "rollback:room:b", process: "b", tree: room.tree() },
+    { name: "rollback:stored", tree: after.tree },
+    ...Object.entries(pages).flatMap(([writer, read]) =>
+      read === undefined ? [] : [pageSurface(`rollback:${writer}`, read)]
+    ),
+    pageSurface("rollback:reader", reader),
+    await markdownSurface(
+      driving,
+      "rollback:live",
+      "b",
+      markdown.live.markdown,
+      `status ${markdown.live.status}`
+    ),
+    await markdownSurface(
+      driving,
+      "rollback:version",
+      "b",
+      markdown.newest.markdown,
+      `status ${markdown.newest.status}`
+    ),
+  ];
+  driving.record.rollback = {
+    ...evidence,
+    findings: rollbackFindings(evidence),
+    judgement: judge({ added: [], deleted: [], fixture: wanted, surfaces }),
+    markdown,
+    pages,
+    reader,
+    stored: storedForRecord(after),
+  };
+  note(driving, "read the stored document and every surface with only b serving");
+}
+
 /** Drives the run, filling `driving.record` as it observes. */
 async function drive(driving: Driving): Promise<void> {
   await prepare(driving);
@@ -954,6 +1088,7 @@ async function drive(driving: Driving): Promise<void> {
   recordMerge(driving, baseline);
   await sequenceSteps(driving, "after");
   await observe(driving);
+  if (driving.run.rollback) await rollBack(driving);
 }
 
 /** Everything the run's wires, readers and observers logged, into the record, with each malformed
@@ -988,7 +1123,7 @@ async function collectLogs(driving: Driving): Promise<void> {
       scope: probe.scope() ?? null,
       sent: probe.sent,
     };
-    if (failed !== undefined) {
+    if (failed !== undefined && !driving.retiredProbes.has(probe.process)) {
       record.errors.push(`the observer on ${probe.process} failed: ${failed}`);
     }
   }
@@ -1038,7 +1173,9 @@ export async function runWitness(
     probes: new Map(),
     processes: run.topology.processes === 2 ? ["a", "b"] : ["a"],
     readers: [],
+    aStopped: false,
     record,
+    retiredProbes: new Set(),
     run,
     seed: undefined,
     seededAt: startedAt,
@@ -1068,5 +1205,6 @@ export async function runWitness(
       ...driving.contexts.map((context) => context.close()),
       ...[...driving.probes.values()].map((probe) => probe.close()),
     ]);
+    if (driving.aStopped) await startProcess("a");
   }
 }

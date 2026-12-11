@@ -16,8 +16,10 @@ import {
   witnessCases,
   witnessControls,
 } from "./witness/cases";
+import { crossBuildRun, witnessTitle } from "./witness/expectations";
 import { knownLoss } from "./witness/known-losses";
 import { witnessMode, witnessRow, witnessTimeout } from "./witness/rows";
+import { topologiesOf } from "./witness/run-plan";
 import { runStackControl } from "./witness/stack-controls";
 
 // The database reset is the automatic test fixture. The proxy's socket log is not in that
@@ -48,7 +50,7 @@ const caseRuns: readonly CaseOrder[] = witnessMode
 
 for (const control of witnessMode ? witnessControls : twoProcessCiControls) {
   // SLOW(>=2s): fresh producer trials and a real write, re-check and reloads on two processes.
-  test(`witness ${control.id}`, async ({ browser }, testInfo) => {
+  test(witnessTitle(control, "alone", 2), async ({ browser }, testInfo) => {
     test.setTimeout(witnessTimeout);
     test.skip(harnessProcessCount !== 2, "requires DISPATCH_E2E_PROCESSES=2");
     await witnessRow({ browser, testInfo }, control, "alone", 2);
@@ -56,11 +58,24 @@ for (const control of witnessMode ? witnessControls : twoProcessCiControls) {
 }
 
 for (const { case: witnessCase, order } of caseRuns) {
-  // SLOW(>=2s): pinned writers, proven append order, storage lock, schema re-check and reloads.
-  test(`witness ${witnessCase.id} ${order}`, async ({ browser }, testInfo) => {
-    test.setTimeout(witnessTimeout);
-    test.skip(harnessProcessCount !== 2, "requires DISPATCH_E2E_PROCESSES=2");
-    test.fixme(!witnessMode && knownLoss.has(witnessCase.id), knownLoss.get(witnessCase.id) ?? "");
-    await witnessRow({ browser, testInfo }, witnessCase, order, 2);
-  });
+  const variants = witnessMode ? topologiesOf(witnessCase, 2) : (["default"] as const);
+  for (const variant of variants) {
+    // SLOW(>=2s): pinned writers, proven append order, storage lock, schema re-check and reloads.
+    test(witnessTitle(witnessCase, order, 2, variant), async ({ browser }, testInfo) => {
+      test.setTimeout(witnessTimeout);
+      test.skip(harnessProcessCount !== 2, "requires DISPATCH_E2E_PROCESSES=2");
+      test.fixme(
+        !witnessMode && knownLoss.has(witnessCase.id),
+        knownLoss.get(witnessCase.id) ?? ""
+      );
+      await witnessRow({ browser, testInfo }, witnessCase, order, 2, variant);
+    });
+  }
+  if (witnessMode && crossBuildRun && witnessCase.placement !== undefined) {
+    // SLOW(>=2s): carry, stop a, reload on the previous release, read each surface, then restart a.
+    test(witnessTitle(witnessCase, order, 2, "rollback"), async ({ browser }, testInfo) => {
+      test.setTimeout(witnessTimeout + 60_000);
+      await witnessRow({ browser, testInfo }, witnessCase, order, 2, "rollback");
+    });
+  }
 }

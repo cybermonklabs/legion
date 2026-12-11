@@ -524,12 +524,19 @@ A later check uses it in one of three ways:
 - With one process, the default run, every writer and the API are on Dispatch A, and a case runs in the orders `ordersOf(case, 1)` gives.
   `bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 <spec>`
 
-- With two processes, page A is on Dispatch A, page B on Dispatch B and the API on Dispatch A, and a two-page case also runs `both-local`, both rooms applying before either stores.
+- With two processes, the default placement keeps page A on Dispatch A, page B on Dispatch B and
+  the API on Dispatch A. Structural cases also run the named placements below in witness mode.
+  A two-page case runs `both-local`, both rooms applying before either stores.
   `DISPATCH_E2E_PROCESSES=2 bunx playwright test --config e2e/playwright.config.ts --workers=1 <spec>.multiprocess.e2e.ts`
 
-- With two builds, Dispatch B serves a previous release that `packages/envoy/scripts/build-dispatch-build.sh` built, so page B runs that build's page against that build's server.
-  `DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_BINARY_B=<build>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<build>/web bunx playwright test --config e2e/playwright.config.ts --workers=1 <spec>.multiprocess.e2e.ts`
-  Each record names the commit each process reports on its `/healthz` and the dashboard build it serves, so a record across two builds says which build served which page.
+- With two builds, Dispatch B serves a previous release built with
+  `packages/envoy/scripts/build-dispatch-build.sh --previous-release --out <previous>`.
+  Set `DISPATCH_E2E_BINARY_B=<previous>/envoy-dispatch` and
+  `DISPATCH_E2E_WEB_DIST_B=<previous>/web`, both absolute paths, with
+  `DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1`.
+  The same named placements run, plus the rollback rows below.
+  Each record names the commits, web dists and dashboard entries the two processes serve, and
+  separately records each page's assets process and socket/API process.
 
 Every command runs from this package, after `bun run build:contracts` and a built `web/dist`.
 The rows need Chromium: a writer's tree is read through its ProseMirror view over Chromium's DevTools protocol (`keepDocumentView`, `e2e/unread-caret.ts`).
@@ -542,6 +549,8 @@ The first, `witness-summary.md`, has a table for each class and topology (one pr
 The link is `--link-base`, such as `dispatch://LINUX-3300/artifact/`, followed by the slug Dispatch gives the document's file name (`ArtifactSlug`, `packages/envoy/internal/dispatch/model/model.go`).
 The row also names each word, mark and box state of the class's fixture that the record lost, and each text it duplicated, as its judgement names them, with the surfaces that lost or duplicated it, or `every surface`; a schema result gives its explanation, and an error its errors.
 Then `witness-<class>-one-process.md` and `witness-<class>-two-processes.md` hold each class's records on each process count, and `witness-cross-build.md` holds the runs whose two processes served two commits or two dashboard builds.
+Named placements add `-<topology>` to those document names, the record names and the summary groups.
+Their headings and test titles include `@<topology>`; default names and headings stay unchanged.
 Every document opens with the source, harness and serving commits, the Job, the command and the `--whole-records` text, which names where the whole records are kept: the Jobs' `results.tgz`.
 A record document then has a table of each case, topology and order with its verdict and what it lost or duplicated, and then each record as one line of compact JSON under its heading, with every field but `logs.frames`, every frame of every page's wire, which is replaced by its count, `logs.frameCount`.
 A record document holds its records by case, then topology, then order.
@@ -558,9 +567,12 @@ Outside witness mode, the one-process file's negative controls use one seed shap
 The two-process file runs, outside witness mode, the two real-stack controls, two controls of each class's one shape, its first writer alone and its delete of the whole container (`twoProcessCiControls`), and one case with no measured loss from each class that has one, in an order whose frames cross the relay between the processes (`twoProcessCiCases`).
 The one-process rows guard each case's content, and the witness collection below runs every case in every order on two processes.
 Witness mode runs every control, and every case in every order, in both files.
-Each content-measuring row asserts `no loss` after attaching its record; a row whose order deletes a word on purpose (below) asserts exactly that loss instead.
-Only a measured baseline loss belongs in `knownLoss`, with its record's link; such rows use `test.fixme` outside witness mode.
-A timeout, refused write, failed order or unexercised producer remains an error, not a baseline loss.
+Each content-measuring row asserts its classified result after attaching its record.
+With this release's writers, that is no loss, or exactly the word its order deletes on purpose.
+Cross-build limit rows assert the losses described below; merge-base rows use main's classification.
+Only a measured baseline loss belongs in `knownLoss`, with its record's link; such rows use
+`test.fixme` outside witness mode. The main-results table for compatibility and negative controls
+is separate (`witness/expectations.ts`), so it never skips a fixed case.
 
 The judge finds each word wherever a surface holds it, so a word carried into the wrong cell, text whose words changed places, and the header cell `AA1` that two promotions both wrote read as no loss.
 A case whose step replaces the block a word is typed in (a header-row delete, a Tab, a Shift-Tab, a list's retype or a Markdown replace) therefore also names, for each order it runs in, where that word must stand once the run ends (`placement` in `e2e/witness/cases.ts`), and each of its writer-alone controls names where its writer alone leaves it.
@@ -635,6 +647,116 @@ Intro inside B1's cell, a cell of two paragraphs, the new cell anywhere else or 
 The record names that change of the table's shape in the drag's producer entry (`tableShape`): each row's cell count before and after, the new cell, B1's cell and each padded cell.
 It is no part of the judgement, which counts words, marks and box states as for every case, never cells.
 
+### Named placements and release limits
+
+`default` keeps the existing titles and placements. In witness mode, the two-process file also
+runs each structural case and each order in every placement that applies:
+
+| Suffix | Page assets | Socket/API process |
+| --- | --- | --- |
+| `@replacer-b` | Replacing page b, other page a | Replacing page b, other page a; API a |
+| `@api-b` | Pages a | API b, pages a; only cases with an API structural edit or delete |
+| `@old-page-new-server` | Replacing page b, typist a | Replacing page a, typist b; API a |
+
+The last placement splits `pagePinCookie` from `apiPinCookie`, including in producer trials.
+The raw observer used to prove a writer's release follows its socket, not its assets.
+Keeping those sockets on different processes lets `both-local` prove the same two-room schedule.
+The replacing writer normally makes the first held step: its delete, move, retype or promotion.
+For API-plus-page header promotions, page variants place the page promoter; `api-b` places the
+API promoter. Either new page promoter can remove duplicates.
+Single-writer controls keep their default placement and run on one process and on two.
+
+With `DISPATCH_E2E_BINARY_B` set, a page whose assets come from b is a previous-release page,
+even when its socket goes to a. An API write on b is a previous-release write.
+A new typist carries beside either release's page or server, except an API list-type replace on
+the previous server: that server mints fresh IDs, so the new page finds no target (R4's limit).
+An old typist carries nothing (D1). A new page promoter leaves one copy of matching runs (R2);
+only an API and an old page promoting leave `AA1` and `AA2` (D6).
+The marker-only producer's `page-before-api` rows are preserved controls on both releases:
+the API reads the already-appended `KEPT` before writing, so they need no carry.
+
+`mainResults` in `witness/expectations.ts` keeps #8471's recorded lost words by case, order and
+process count, with each source record. Limit rows with such a record assert exactly those losses
+on every judged surface. New variants that #8471 did not measure assert that the typist's net
+added words are absent on every surface and record the rest without inventing a main placement.
+Their record class is `typed-word loss asserted; rest recorded`. A delete/toggle variant with no
+net added word records the rest only. Deliberate-deletion controls still assert the same delete.
+
+### Rollback
+
+A cross-build collection adds `witness <id> <order> @rollback` for every structural case/order.
+The replacing writer starts on b and the typist on a (`replacer-b`, or `api-b` for API deletes and
+moves). API-retype cases instead start the API and typist on a (`api-retype-on-a`): rollback must
+read the shape this release wrote, including its kept IDs, not R4's old-server limit.
+Each record's `topology.placement` names that source placement and its writer/page pins.
+The row first reads its concurrent result, closes a's raw observer, stops a, reloads the writer
+pages with both pins on b, and reads storage, live and version Markdown, each page and a fresh
+reader on b. The stopped process's intentional observer shutdown is not a probe error.
+No process-local hook runs against stopped a. A restarts in the driver's `finally` before the
+next row, including when an assertion fails.
+
+The rollback judgement requires every stored word, formatting mark and checked state still
+present, with placement checked again for carried rows. Its evidence also requires no schema or
+admission close, no outgoing `update` frame with non-empty deletes, and an unchanged stored
+state vector across reload. Historical deletes in `SyncStep2` state transfer are not a new page
+update. Do not set `DISPATCH_E2E_REUSE_SERVERS=1`: rollback needs the harness process controller.
+
+### Merge-base controls and ordinary edits
+
+`DISPATCH_E2E_WITNESS_MERGE_BASE=1` classifies each row by main's result and selects the full
+inventory within the spec. Also set `DISPATCH_E2E_WITNESS=1` so Playwright selects the witness file.
+The record's `expectation` and the list reporter's title (`[main: <class>]`) say which class:
+
+- `lost as at main`: exactly #8471's recorded word losses, on every judged surface;
+- `doubled header`: `AA1` and `AA2` in the two-header-delete rows;
+- `deletion control`: the same delete as with the change, including the fixture producer's
+  `page-before-api` row and the body-row/list-item deletes beside typing elsewhere;
+- `preserved control`: the marker-only producer's `page-before-api` rows, including their variants,
+  assert the same exact placement, marks and boxes main already keeps; a loss fails the control;
+- `recorded only`: every other row, including other unmeasured variants, records its verdict and
+  passes. A harness error still fails the row.
+
+Build the merge base's server and dashboard, but run this checkout's harness and tests:
+
+```bash
+# From the repository root, in a build Job; BASE is the PR's merge-base commit.
+packages/envoy/scripts/build-dispatch-build.sh --commit "$BASE" --out "$BASE_BUILD"
+# From packages/dispatch; HEAD and previous builds use absolute paths too.
+DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_SERVER_BIN="$BASE_BUILD/envoy-dispatch" DISPATCH_E2E_SERVER_WEB_DIST="$BASE_BUILD/web" bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/witness-base/one e2e/concurrent-witness.e2e.ts
+DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SERVER_BIN="$BASE_BUILD/envoy-dispatch" DISPATCH_E2E_SERVER_WEB_DIST="$BASE_BUILD/web" bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/witness-base/two e2e/concurrent-witness.multiprocess.e2e.ts
+DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_BINARY_B="$PREVIOUS/envoy-dispatch" DISPATCH_E2E_WEB_DIST_B="$PREVIOUS/web" bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/witness-head/cross e2e/concurrent-witness.multiprocess.e2e.ts
+# Cross-build negative control: keep B's previous build, serve A's merge-base build.
+DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SERVER_BIN="$BASE_BUILD/envoy-dispatch" DISPATCH_E2E_SERVER_WEB_DIST="$BASE_BUILD/web" DISPATCH_E2E_BINARY_B="$PREVIOUS/envoy-dispatch" DISPATCH_E2E_WEB_DIST_B="$PREVIOUS/web" bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/witness-base/cross e2e/concurrent-witness.multiprocess.e2e.ts
+```
+
+Set `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` to the build's source and
+`DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the harness commit in every Job.
+`webDistOf("a")` honours `DISPATCH_E2E_SERVER_WEB_DIST`, so records name the dist actually served.
+The full witness inventory is 383 rows on one process, 658 on two of one build, and 766 across
+builds: the latter adds 108 rollback rows. Two-process variants add 194 rows to the 464 defaults.
+Observer/store-gate controls are included in those totals and must pass before collection.
+
+Every ordinary control asserts no loss and that deliberately deleted words stay gone.
+Move controls also assert the item's order/nesting through placement. Retype controls compare
+the kept items' IDs, their unchanged descendants' IDs and paired changed untyped containers' IDs
+unmasked with that row's stored seed (`control-ids.ts`). The outer retyped list is not a kept ID.
+The four deliberate body-row/list-item deletes beside typing elsewhere already live in the case
+table and run with their single-writer controls on both process counts.
+
+After head and merge-base collections, compare the controls from the matching run directories:
+
+```bash
+bun e2e/witness/compare-controls.ts e2e/test-results/witness-head/one e2e/test-results/witness-base/one
+bun e2e/witness/compare-controls.ts e2e/test-results/witness-head/two e2e/test-results/witness-base/two
+```
+
+The command prints one line per control (`same` or its first differing path/byte), and exits 1
+on any difference, missing control or missing/error record. It compares stored final trees with
+every `blockId` masked and each process's live/version Markdown bytes exactly.
+The head's kept retype IDs are checked separately and unmasked against that head's seed, never
+against random IDs from another run. Base has no ID check: fresh IDs there are the intended
+behaviour change. Attachment copies are excluded; for reruns the newest record of each key wins.
+
 Before baseline collection, run the observer and store-gate controls alone, on each topology.
 A Playwright run empties its output directory when it starts, so each run below writes under a directory of its own (`--output`, resolved from this package), and no run deletes another's records:
 
@@ -650,14 +772,14 @@ Both use the default settlement delay.
 After those controls pass, collect every case without stopping at the first preservation assertion:
 
 ```bash
-DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --output=e2e/test-results/witness/one e2e/concurrent-witness.e2e.ts
-DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --output=e2e/test-results/witness/two e2e/concurrent-witness.multiprocess.e2e.ts
+DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/witness-head/one e2e/concurrent-witness.e2e.ts
+DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/witness-head/two e2e/concurrent-witness.multiprocess.e2e.ts
 ```
 
 The report reads both collection runs' records, and none of the controls':
 
 ```bash
-bun e2e/witness/report.ts --records e2e/test-results/witness --out <dir> --job <name> --command <text> --whole-records <text> --link-base <text>
+bun e2e/witness/report.ts --records e2e/test-results/witness-head --out <dir> --job <name> --command <text> --whole-records <text> --link-base <text>
 ```
 
 Preservation assertions alone may make a baseline run exit nonzero.

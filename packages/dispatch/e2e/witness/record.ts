@@ -23,7 +23,9 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { DispatchProcess } from "../harness-processes";
 import type { OrderId, StepEdit, WitnessCase, Writer } from "./cases";
 import type { WireAdmission, WireClose, WireFrame, WireNavigation } from "./doc-wire";
+import type { RowExpectation } from "./expectations";
 import type { Judgement } from "./judge";
+import type { RollbackEvidence } from "./rollback";
 import type { ElementChange, StoredState } from "./shadow";
 import { draggedTableShape, type TableShapeChange } from "./step-edits";
 import type { GateEvent } from "./store-gate";
@@ -158,7 +160,22 @@ export interface WitnessRecord {
     readonly before: readonly { readonly writer: Writer; readonly edit: StepEdit }[];
     readonly after: readonly { readonly writer: Writer; readonly edit: StepEdit }[];
   };
+  /** The classification used by the row; merge-base titles print this class too. */
+  expectation?: RowExpectation;
+  /** Evidence collected with a stopped and both pages reloaded on b. */
+  rollback?: RollbackEvidence & {
+    readonly stored: StoredState;
+    readonly pages: Partial<Record<Writer, PageRead>>;
+    readonly markdown: MarkdownRead;
+    readonly reader: PageRead;
+    readonly judgement: Judgement;
+    readonly findings: readonly string[];
+  };
   topology: {
+    readonly name?: string;
+    /** The placement before stopping a, including the API-retype rollback exception. */
+    readonly placement?: string;
+    readonly pages?: Partial<Record<"A" | "B", DispatchProcess>>;
     readonly processes: 1 | 2;
     readonly writers: Partial<Record<Writer, DispatchProcess>>;
     readonly builds: Partial<Record<DispatchProcess, ProcessBuild>>;
@@ -325,7 +342,12 @@ export function withoutCredentials(
 /** The file name of `record`'s run: its case and order, each run of characters a path would read
  *  otherwise replaced. */
 export function recordName(record: WitnessRecord): string {
-  return `witness-${record.case.id}-${record.order.id}.json`.replace(/[^A-Za-z0-9._-]+/gu, "_");
+  const topology = record.rollback === undefined ? (record.topology.name ?? "default") : "rollback";
+  const suffix = topology === "default" ? "" : `-${topology}`;
+  return `witness-${record.case.id}-${record.order.id}${suffix}.json`.replace(
+    /[^A-Za-z0-9._-]+/gu,
+    "_"
+  );
 }
 
 /** Names, in the producer entry of each page writer whose step drags text onto a cell, the change

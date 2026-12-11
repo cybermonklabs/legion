@@ -25,8 +25,10 @@ import { baseUrl, e2eAgentToken } from "../api";
 import { connectedDot, documentEditor } from "../editor";
 import { harnessPorts } from "../harness-ports";
 import {
+  apiPinCookie,
   type DispatchProcess,
   harnessProcessCount,
+  pagePinCookie,
   pinnedTo,
   processPinCookie,
 } from "../harness-processes";
@@ -290,13 +292,19 @@ export async function openDocumentPage(
   options: {
     readonly label: string;
     readonly process: DispatchProcess;
+    /** Where the page assets come from; its socket and API still go to `process`. */
+    readonly pageFrom?: DispatchProcess;
     readonly login: string;
     readonly issueKey: string;
   }
 ): Promise<DocumentPage> {
   const context = await browser.newContext();
   try {
-    await context.addCookies([{ name: processPinCookie, url: baseUrl, value: options.process }]);
+    await context.addCookies([
+      { name: processPinCookie, url: baseUrl, value: options.process },
+      { name: pagePinCookie, url: baseUrl, value: options.pageFrom ?? options.process },
+      { name: apiPinCookie, url: baseUrl, value: options.process },
+    ]);
     await signIn(context, options.login);
     const page = await context.newPage();
     const wire = await installDocWire(page, options.label);

@@ -3,6 +3,7 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { type DispatchProcess, harnessProcessCount } from "../harness-processes";
 import type { Page } from "../test";
 import type { OrderId, WitnessCase, WitnessStep, Writer } from "./cases";
+import type { RowExpectation } from "./expectations";
 import type { ProducerTrial } from "./record";
 /** How each order makes its sequence, as "Two-process orders" says it. */
 export const orderHow: Readonly<Record<OrderId, string>> = {
@@ -54,32 +55,159 @@ export interface PreparedRun {
   readonly after: readonly PreparedStep[];
 }
 
-/** Each writer's process: one process holds them all, two put page A on a, page B on b and the
- *  API on a. */
+/** The placements a two-process run puts a case's writers in:
+ *
+ *  - `default`: page A on a, page B on b, the API on a (one process holds them all);
+ *  - `replacer-b`: the page whose held step is the structural edit (the case's first held step: a
+ *    delete, a move, a retype or a promotion) on b, every other page on a, the API on a;
+ *  - `api-b`: the API on b and every page on a, for a case whose structural edit or delete is an
+ *    API write;
+ *  - `old-page-new-server`: the replacing page's assets from b with its socket and API on a;
+ *    the typist's assets from a with its socket and API on b, so the rooms stay separate for
+ *    `both-local`. In a cross-build run the previous release's page replaces on this server. */
+export const topologyNames = ["default", "replacer-b", "api-b", "old-page-new-server"] as const;
+export type TopologyName = (typeof topologyNames)[number] | "api-retype-on-a";
+
+/** Each writer's process, and where each page writer's page comes from. */
 export interface Topology {
+  readonly name: TopologyName;
   readonly processes: 1 | 2;
+  /** The process each writer's edits reach: a page's socket and API requests go there
+   *  (`apiPinCookie`, or `processPinCookie` where its page comes from the same process), and the
+   *  API writes there. */
   readonly writers: Partial<Record<Writer, DispatchProcess>>;
+  /** The process each page writer's page assets come from (`pagePinCookie`). */
+  readonly pages: Partial<Record<"A" | "B", DispatchProcess>>;
 }
 
-/** The topology `witnessCase` runs in on `processes` processes, the run's own by default: each
- *  writer of a held step, or of a step before or after them. */
+/** The writer of `witnessCase`'s structural edit: its first held step's. */
+export function replacerOf(witnessCase: WitnessCase): Writer | undefined {
+  return witnessCase.steps[0]?.writer;
+}
+
+/** The page making the structural edit, including the page promoter beside an API promoter. */
+export function replacingPageOf(witnessCase: WitnessCase): "A" | "B" | undefined {
+  const first = replacerOf(witnessCase);
+  if (first === "A" || first === "B") return first;
+  const page = witnessCase.steps.find(
+    ({ edit, writer }) => writer !== "api" && edit.kind === "row-removed" && edit.text === "H1"
+  )?.writer;
+  return page === "A" || page === "B" ? page : undefined;
+}
+
+/** The page that types, deletes or toggles beside the structural edit: the one page writer of the
+ *  case other than the replacer, undefined where there is none or more than one. */
+export function typistOf(witnessCase: WitnessCase): "A" | "B" | undefined {
+  const replacer = replacerOf(witnessCase);
+  const others = new Set<"A" | "B">();
+  for (const { writer } of [...(witnessCase.before ?? []), ...witnessCase.steps]) {
+    if (writer !== "api" && writer !== replacer) others.add(writer);
+  }
+  const [only, ...more] = others;
+  return more.length === 0 ? only : undefined;
+}
+
+/** The topologies `witnessCase` runs in on `processes` processes: `default` always; on two, for a
+ *  case that names where its text stands (`placement`, a case of the structural edits or one of
+ *  their variants), `replacer-b` and `old-page-new-server` where a page makes the structural edit
+ *  and `api-b` where the API writes. */
+export function topologiesOf(witnessCase: WitnessCase, processes: 1 | 2): TopologyName[] {
+  if (processes === 1 || witnessCase.placement === undefined) return ["default"];
+  const replacer = replacingPageOf(witnessCase);
+  const api = witnessCase.steps.some((step) => step.writer === "api");
+  return [
+    "default",
+    ...(replacer === "A" || replacer === "B"
+      ? (["replacer-b", "old-page-new-server"] as const)
+      : []),
+    ...(api ? (["api-b"] as const) : []),
+  ];
+}
+
+/** The API-retype family needs this release's server to keep IDs as well as its page to carry.
+ *  Its rollback starts both writers on a. Other rollbacks put the replacing writer on b and the
+ *  typist on a. These source placements are recorded separately from the row name `rollback`. */
+export function rollbackTopologyOf(witnessCase: WitnessCase): TopologyName {
+  const retype = witnessCase.steps.some(
+    ({ edit, writer }) =>
+      writer === "api" &&
+      (edit.kind === "document-replaced" || edit.kind === "list-retyped-in-turn")
+  );
+  if (retype) return "api-retype-on-a";
+  const replacer = replacerOf(witnessCase);
+  return replacer === "A" || replacer === "B" ? "replacer-b" : "api-b";
+}
+
+/** Where `name` puts each writer on `processes` processes (`topologyNames`). */
+function placedWriters(
+  witnessCase: WitnessCase,
+  processes: 1 | 2,
+  name: TopologyName
+): { writers: Record<Writer, DispatchProcess>; pages: Record<"A" | "B", DispatchProcess> } {
+  if (processes === 1) {
+    if (name !== "default") throw new Error(`the topology ${name} needs two processes`);
+    return { pages: { A: "a", B: "a" }, writers: { A: "a", B: "a", api: "a" } };
+  }
+  const replacer = replacingPageOf(witnessCase);
+  if (name === "default") {
+    return { pages: { A: "a", B: "b" }, writers: { A: "a", B: "b", api: "a" } };
+  }
+  if (name === "api-retype-on-a") {
+    return { pages: { A: "a", B: "a" }, writers: { A: "a", B: "a", api: "a" } };
+  }
+  if (name === "api-b") {
+    if (!witnessCase.steps.some((step) => step.writer === "api")) {
+      throw new Error(`${witnessCase.id} makes no API write, so it runs in no api-b`);
+    }
+    return { pages: { A: "a", B: "a" }, writers: { A: "a", B: "a", api: "b" } };
+  }
+  if (replacer !== "A" && replacer !== "B") {
+    throw new Error(`no page makes ${witnessCase.id}'s structural edit, so it runs in no ${name}`);
+  }
+  const pages = { A: replacer === "A" ? "b" : "a", B: replacer === "B" ? "b" : "a" } as const;
+  return {
+    pages,
+    writers:
+      name === "replacer-b"
+        ? { ...pages, api: "a" }
+        : { A: replacer === "A" ? "a" : "b", B: replacer === "B" ? "a" : "b", api: "a" },
+  };
+}
+
+/** The topology `witnessCase` runs in on `processes` processes, the run's own by default, in the
+ *  placement `name` names (`default` unless named): each writer of a held step, or of a step before
+ *  or after them, with the process its edits reach and, for a page, where its page comes from. */
 export function topologyOf(
   witnessCase: WitnessCase,
-  processes: 1 | 2 = harnessProcessCount
+  processes: 1 | 2 = harnessProcessCount,
+  name: TopologyName = "default"
 ): Topology {
-  const placed: Record<Writer, DispatchProcess> =
-    processes === 1 ? { A: "a", B: "a", api: "a" } : { A: "a", B: "b", api: "a" };
+  const placed = placedWriters(witnessCase, processes, name);
   const writers: Partial<Record<Writer, DispatchProcess>> = {};
+  const pages: Partial<Record<"A" | "B", DispatchProcess>> = {};
   const steps = [...(witnessCase.before ?? []), ...witnessCase.steps, ...(witnessCase.after ?? [])];
-  for (const step of steps) writers[step.writer] = placed[step.writer];
-  return { processes, writers };
+  for (const { writer } of steps) {
+    writers[writer] = placed.writers[writer];
+    if (writer !== "api") pages[writer] = placed.pages[writer];
+  }
+  return { name, pages, processes, writers };
 }
 
-/** One run: a case, its topology, one of its orders, and each of its steps prepared. */
+/** Where page writer `writer`'s page comes from in `topology`: its own process unless the
+ *  topology splits it. */
+export function pageProcessOf(topology: Topology, writer: "A" | "B"): DispatchProcess | undefined {
+  return topology.pages[writer] ?? topology.writers[writer];
+}
+
+/** One run: a case, its topology, one of its orders, and each of its steps prepared; what its row
+ *  expects of it, for the record; and whether it rolls the stack back to process b once its run is
+ *  read (`rollBack`, `run.ts`). */
 export interface WitnessRun extends PreparedRun {
   readonly case: WitnessCase;
   readonly topology: Topology;
   readonly order: OrderId;
+  readonly expectation?: RowExpectation;
+  readonly rollback?: boolean;
 }
 
 /** The login each page writer signs in as. */

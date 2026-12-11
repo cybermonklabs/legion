@@ -35,6 +35,7 @@ import type { ProducerTrial } from "./record";
 import {
   type PreparedRun,
   type PreparedStep,
+  pageProcessOf,
   type StepPlace,
   type Topology,
   writerLogins,
@@ -663,6 +664,7 @@ export async function prepareSteps(
           issueKey: issue.key,
           label: `trial-${step.writer}-${producer}`,
           login: writerLogins[step.writer],
+          pageFrom: pageProcessOf(topology, step.writer),
           process,
         });
         const admission = await awaitAdmission(opened.wire, 30_000);
