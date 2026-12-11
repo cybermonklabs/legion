@@ -264,7 +264,12 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Inside a strong, emphasis or delete mark that holds only spaces or tabs, including nested marks, it writes each space or tab as a character reference.
     A space inside a mark that also holds words keeps its previous text handler and bytes.
     For space-only delimiter marks it encodes neighbouring letters, an astral code point as one reference, where a delimiter beside a character reference would otherwise read as text.
-    Space-only strong and emphasis marks beside another mark's asterisk run use underscores so the runs do not merge.
+    Before any strong or emphasis mark is written, it regroups each run of strong and emphasis siblings that holds one of spaces or tabs alone, dropping the empty texts between them, so that no two delimiter runs merge: touching space-only marks of one type become one mark.
+    Word marks joined by space-only marks form a chain, and a lone word mark is a chain too: each chain writes `*` when any of its own handlers writes `*`, and keeps `_` otherwise; the space-only marks among them take the other delimiter, and those beside no word mark take the writer's option.
+    Where two chains meet with touching word marks of two types, the later chain takes the opposite delimiter to the earlier one, its space-only marks with it, so a closing and opening delimiter run cannot merge at punctuation.
+    Touching word marks of one type that then write one delimiter become one mark; word marks outside such a run keep their nodes and delimiters.
+    The root handler regroups the whole tree first; a tree written from another node is regrouped one parent at a time, at the first strong or emphasis call under that parent.
+    Each writer state keeps its own selections, so reusing a tree and the writer options with changed delimiter options recomputes them.
     Before writing, it removes an empty text immediately before a space-only mark, which Milkdown can leave when it moves an outer mark's edge space, so no reference to a nonexistent character is written.
     The transformer keeps spaces and tabs inside every space-only mark, links and record marks included; marks that also hold words keep Milkdown's edge-space placement.
     Every other text and delimiter mark keeps its previous handler.

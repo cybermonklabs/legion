@@ -71,10 +71,18 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
 import { TextSelection } from "@milkdown/kit/prose/state";
+import { toMarkdown } from "mdast-util-to-markdown";
 import { type DocumentJSON, type DocumentMarkJSON, documentFromJSON } from "../src/document-json";
 import { withoutLeafMarks } from "../src/editor/schema/leaf-marks";
 import { BLOCK_ID_ATTR, createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
+import { markdownWriterOptions } from "../src/markdown-writer-options";
 import { type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
+
+/** The phrasing content of a paragraph, as `toMarkdown` takes it. */
+type PhrasingContent = Extract<
+  Parameters<typeof toMarkdown>[0],
+  { type: "paragraph" }
+>["children"][number];
 
 /** `node` without fresh block ids, with both spellings of no code language compared as empty. */
 function withoutBlockIds(node: DocumentJSON): DocumentJSON {
@@ -828,7 +836,7 @@ for (const [name, content, written] of [
 }
 
 // Space-only marks keep their text and ordered marks without changing spaces inside word marks.
-for (const [name, content, written, read = content] of [
+for (const [name, content, written, read = content, live = written] of [
   [
     "both spaces when an outer bold mark also holds words",
     [
@@ -883,18 +891,338 @@ for (const [name, content, written, read = content] of [
     [textNode("Zed", { type: "strong" }), textNode(" ", { type: "emphasis" })],
     "**Zed**_&#x20;_\n",
   ],
+  [
+    "italic Zed with an underscore marker then a bold space",
+    [
+      textNode("Zed", { type: "emphasis", attrs: { marker: "_" } }),
+      textNode(" ", { type: "strong", attrs: { marker: "*" } }),
+    ],
+    "*Zed*__&#x20;__\n",
+    [textNode("Zed", { type: "emphasis" }), textNode(" ", { type: "strong" })],
+    "_Zed_**&#x20;**\n",
+  ],
+  [
+    "bold Zed with an underscore marker then an italic space and More",
+    [
+      textNode("Zed", { type: "strong", attrs: { marker: "_" } }),
+      textNode(" ", { type: "emphasis" }),
+      textNode("More"),
+    ],
+    "**Zed**_&#x20;_&#x4D;ore\n",
+    [textNode("Zed", { type: "strong" }), textNode(" ", { type: "emphasis" }), textNode("More")],
+    "__Zed__*&#x20;*&#x4D;ore\n",
+  ],
+  [
+    "a bold space before italic More with an underscore marker",
+    [
+      textNode(" ", { type: "strong" }),
+      textNode("More", { type: "emphasis", attrs: { marker: "_" } }),
+    ],
+    "__&#x20;__*More*\n",
+    [textNode(" ", { type: "strong" }), textNode("More", { type: "emphasis" })],
+    "**&#x20;**_More_\n",
+  ],
+  [
+    "an italic space before bold More with an underscore marker",
+    [
+      textNode(" ", { type: "emphasis" }),
+      textNode("More", { type: "strong", attrs: { marker: "_" } }),
+    ],
+    "_&#x20;_**More**\n",
+    [textNode(" ", { type: "emphasis" }), textNode("More", { type: "strong" })],
+    "*&#x20;*__More__\n",
+  ],
+  [
+    "italic word bytes with an underscore marker",
+    [textNode("Zed", { type: "emphasis", attrs: { marker: "_" } })],
+    "*Zed*\n",
+    [textNode("Zed", { type: "emphasis" })],
+    "_Zed_\n",
+  ],
+  [
+    "bold word bytes with an underscore marker",
+    [textNode("Zed", { type: "strong", attrs: { marker: "_" } })],
+    "**Zed**\n",
+    [textNode("Zed", { type: "strong" })],
+    "__Zed__\n",
+  ],
+  [
+    "a bold space then an italic tab",
+    [textNode(" ", { type: "strong" }), textNode("\t", { type: "emphasis" })],
+    "**&#x20;***&#x9;*\n",
+  ],
+  [
+    "an italic space then a bold tab",
+    [textNode(" ", { type: "emphasis" }), textNode("\t", { type: "strong" })],
+    "*&#x20;***&#x9;**\n",
+  ],
+  [
+    "italic Zed, a bold space and italic More with an underscore marker",
+    [
+      textNode("Zed", { type: "emphasis", attrs: { marker: "*" } }),
+      textNode(" ", { type: "strong", attrs: { marker: "*" } }),
+      textNode("More", { type: "emphasis", attrs: { marker: "_" } }),
+    ],
+    "*Zed*__&#x20;__*More*\n",
+    [
+      textNode("Zed", { type: "emphasis" }),
+      textNode(" ", { type: "strong" }),
+      textNode("More", { type: "emphasis" }),
+    ],
+  ],
+  [
+    "italic Zed with an underscore marker, a bold space and italic More",
+    [
+      textNode("Zed", { type: "emphasis", attrs: { marker: "_" } }),
+      textNode(" ", { type: "strong", attrs: { marker: "*" } }),
+      textNode("More", { type: "emphasis", attrs: { marker: "*" } }),
+    ],
+    "*Zed*__&#x20;__*More*\n",
+    [
+      textNode("Zed", { type: "emphasis" }),
+      textNode(" ", { type: "strong" }),
+      textNode("More", { type: "emphasis" }),
+    ],
+  ],
+  [
+    "bold Zed, an italic space and bold More with an underscore marker",
+    [
+      textNode("Zed", { type: "strong", attrs: { marker: "*" } }),
+      textNode(" ", { type: "emphasis", attrs: { marker: "*" } }),
+      textNode("More", { type: "strong", attrs: { marker: "_" } }),
+    ],
+    "**Zed**_&#x20;_**More**\n",
+    [
+      textNode("Zed", { type: "strong" }),
+      textNode(" ", { type: "emphasis" }),
+      textNode("More", { type: "strong" }),
+    ],
+  ],
+  [
+    "italic words joined by bold spaces, the later two with underscore markers",
+    [
+      textNode("Zed", { type: "emphasis", attrs: { marker: "*" } }),
+      textNode(" ", { type: "strong" }),
+      textNode("Mid", { type: "emphasis", attrs: { marker: "_" } }),
+      textNode(" ", { type: "strong" }),
+      textNode("More", { type: "emphasis", attrs: { marker: "_" } }),
+    ],
+    "*Zed*__&#x20;__*Mid*__&#x20;__*More*\n",
+    [
+      textNode("Zed", { type: "emphasis" }),
+      textNode(" ", { type: "strong" }),
+      textNode("Mid", { type: "emphasis" }),
+      textNode(" ", { type: "strong" }),
+      textNode("More", { type: "emphasis" }),
+    ],
+  ],
+  [
+    "an italic space and a bold space between bold Zed and italic More",
+    [
+      textNode("Zed", { type: "strong" }),
+      textNode(" ", { type: "emphasis" }),
+      textNode(" ", { type: "strong" }),
+      textNode("More", { type: "emphasis" }),
+    ],
+    "**Zed**_&#x20;___&#x20;__*More*\n",
+  ],
+  [
+    "a bold space and a bold tab with different markers between italic words",
+    [
+      textNode("Zed", { type: "emphasis", attrs: { marker: "*" } }),
+      textNode(" ", { type: "strong", attrs: { marker: "*" } }),
+      textNode("\t", { type: "strong", attrs: { marker: "_" } }),
+      textNode("More", { type: "emphasis", attrs: { marker: "*" } }),
+    ],
+    "*Zed*__&#x20;&#x9;__*More*\n",
+    [
+      textNode("Zed", { type: "emphasis" }),
+      textNode(" \t", { type: "strong" }),
+      textNode("More", { type: "emphasis" }),
+    ],
+  ],
+  [
+    "italic Zed, italic Mid with an underscore marker, a bold space and italic More",
+    [
+      textNode("Zed", { type: "emphasis", attrs: { marker: "*" } }),
+      textNode("Mid", { type: "emphasis", attrs: { marker: "_" } }),
+      textNode(" ", { type: "strong", attrs: { marker: "*" } }),
+      textNode("More", { type: "emphasis", attrs: { marker: "*" } }),
+    ],
+    "*ZedMid*__&#x20;__*More*\n",
+    [
+      textNode("ZedMid", { type: "emphasis" }),
+      textNode(" ", { type: "strong" }),
+      textNode("More", { type: "emphasis" }),
+    ],
+  ],
+  [
+    "italic Zed. before a normalized bold word, an italic space and bold More",
+    [
+      textNode("Zed.", { type: "emphasis", attrs: { marker: "*" } }),
+      textNode("Mid", { type: "strong", attrs: { marker: "_" } }),
+      textNode(" ", { type: "emphasis", attrs: { marker: "*" } }),
+      textNode("More", { type: "strong", attrs: { marker: "*" } }),
+    ],
+    "*Zed.*__Mid__*&#x20;*__More__\n",
+    [
+      textNode("Zed.", { type: "emphasis" }),
+      textNode("Mid", { type: "strong" }),
+      textNode(" ", { type: "emphasis" }),
+      textNode("More", { type: "strong" }),
+    ],
+  ],
 ] as const) {
   test(`both writers preserve ${name}`, async () => {
     const engine = await createHeadlessProof();
     const tree = rowTree(engine, "at the top level", content);
-    expect(await bothWritings(engine, tree)).toEqual([written, written]);
-    expect(withoutBlockIds(engine.parseMarkdown(written).toJSON() as DocumentJSON)).toEqual(
+    const writings = await bothWritings(engine, tree);
+    expect(writings).toEqual([written, live]);
+    const wanted = withoutBlockIds(
+      documentFromJSON(engine.schema, rowTree(engine, "at the top level", read)).toJSON()
+    );
+    for (const markdown of writings) {
+      expect(
+        withoutBlockIds(engine.parseMarkdown(markdown ?? "").toJSON() as DocumentJSON)
+      ).toEqual(wanted);
+    }
+  });
+}
+
+// The default handlers read their delimiter from options rather than a stored marker attribute.
+for (const [wordMark, spaceMark, wordDelimiter, spaceDelimiter] of [
+  ["emphasis", "strong", "_", "**"],
+  ["strong", "emphasis", "__", "*"],
+] as const) {
+  for (const before of [true, false]) {
+    test(`underscore options keep a ${spaceMark} space ${before ? "after" : "before"} ${wordMark} words`, async () => {
+      const engine = await createHeadlessProof();
+      const word = before ? "Zed" : "More";
+      const children: PhrasingContent[] = [
+        { type: wordMark, children: [{ type: "text", value: word }] },
+        { type: spaceMark, children: [{ type: "text", value: " " }] },
+      ];
+      const read = [textNode(word, { type: wordMark }), textNode(" ", { type: spaceMark })];
+      if (!before) {
+        children.reverse();
+        read.reverse();
+      }
+      const written = before
+        ? `${wordDelimiter}${word}${wordDelimiter}${spaceDelimiter}&#x20;${spaceDelimiter}\n`
+        : `${spaceDelimiter}&#x20;${spaceDelimiter}${wordDelimiter}${word}${wordDelimiter}\n`;
+      const markdown = toMarkdown(
+        { type: "root", children: [{ type: "paragraph", children }] },
+        markdownWriterOptions({ emphasis: "_", strong: "_" })
+      );
+      expect(markdown).toBe(written);
+      expect(withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON)).toEqual(
+        withoutBlockIds(
+          documentFromJSON(engine.schema, rowTree(engine, "at the top level", read)).toJSON()
+        )
+      );
+    });
+  }
+}
+
+/** A strong or emphasis node holding `value`, with the `marker` Milkdown's tree gives such a
+ *  node where one is given; the standard handlers read no marker. */
+function markNode(type: "strong" | "emphasis", value: string, marker?: "*" | "_"): PhrasingContent {
+  const node: PhrasingContent = { type, children: [{ type: "text", value }] };
+  return marker === undefined ? node : Object.assign(node, { marker });
+}
+
+// A paragraph written on its own has no root handler: the first strong or emphasis call under it
+// regroups its children, and the handlers there peek their next sibling again.
+const paragraphRows: readonly (readonly [
+  name: string,
+  children: PhrasingContent[],
+  written: string,
+  read: readonly DocumentJSON[],
+])[] = [
+  [
+    "italic Zed with an underscore marker then a bold space",
+    [markNode("emphasis", "Zed", "_"), markNode("strong", " ", "*")],
+    "*Zed*__&#x20;__\n",
+    [textNode("Zed", { type: "emphasis" }), textNode(" ", { type: "strong" })],
+  ],
+  [
+    "a bold space, an empty text and italic More",
+    [markNode("strong", " "), { type: "text", value: "" }, markNode("emphasis", "More")],
+    "__&#x20;__*More*\n",
+    [textNode(" ", { type: "strong" }), textNode("More", { type: "emphasis" })],
+  ],
+  [
+    "italic Zed, italic Mid with an underscore marker, a bold space and italic More",
+    [
+      markNode("emphasis", "Zed"),
+      markNode("emphasis", "Mid", "_"),
+      markNode("strong", " "),
+      markNode("emphasis", "More"),
+    ],
+    "*ZedMid*__&#x20;__*More*\n",
+    [
+      textNode("ZedMid", { type: "emphasis" }),
+      textNode(" ", { type: "strong" }),
+      textNode("More", { type: "emphasis" }),
+    ],
+  ],
+  [
+    "italic Zed, a bold space, a bold tab with an underscore marker and italic More",
+    [
+      markNode("emphasis", "Zed"),
+      markNode("strong", " "),
+      markNode("strong", "\t", "_"),
+      markNode("emphasis", "More"),
+    ],
+    "*Zed*__&#x20;&#x9;__*More*\n",
+    [
+      textNode("Zed", { type: "emphasis" }),
+      textNode(" \t", { type: "strong" }),
+      textNode("More", { type: "emphasis" }),
+    ],
+  ],
+];
+
+for (const [name, children, written, read] of paragraphRows) {
+  test(`a paragraph written without a root keeps ${name}`, async () => {
+    const engine = await createHeadlessProof();
+    const markdown = toMarkdown({ type: "paragraph", children }, markdownWriterOptions());
+    expect(markdown).toBe(written);
+    expect(withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON)).toEqual(
       withoutBlockIds(
         documentFromJSON(engine.schema, rowTree(engine, "at the top level", read)).toJSON()
       )
     );
   });
 }
+
+test("a reused non-root tree and writer options select delimiters for each writing", async () => {
+  const engine = await createHeadlessProof();
+  const paragraph = {
+    type: "paragraph" as const,
+    children: [markNode("emphasis", "Zed", "_"), markNode("strong", " ", "*")],
+  };
+  const options = markdownWriterOptions();
+  const first = toMarkdown(paragraph, options);
+  options.emphasis = "_";
+  options.strong = "_";
+  const second = toMarkdown(paragraph, options);
+  expect([first, second]).toEqual(["*Zed*__&#x20;__\n", "_Zed_**&#x20;**\n"]);
+  const wanted = withoutBlockIds(
+    documentFromJSON(
+      engine.schema,
+      rowTree(engine, "at the top level", [
+        textNode("Zed", { type: "emphasis" }),
+        textNode(" ", { type: "strong" }),
+      ])
+    ).toJSON()
+  );
+  for (const markdown of [first, second]) {
+    expect(withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON)).toEqual(
+      wanted
+    );
+  }
+});
 
 for (const [name, character, reference] of [
   ["an emoji", "😀", "&#x1F600;"],
