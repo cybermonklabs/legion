@@ -68,7 +68,9 @@ body: |-
   marker made the paragraph a heading.
   Shift+Tab in a writing box also keeps the blocks that follow a moved item in its parent item,
   such as another sublist or a paragraph, in the moved item, as a document does; where the moved
-  item is empty, they start on the line under its marker, where a blank line would end it.
+  item is empty, they start on the line under its marker, where a blank line would end it. An
+  empty task keeps the blank lines before them, so words typed after its box stay in a paragraph
+  of their own.
   Tab that puts an item into an empty item that a blank line ends removes those blank lines, so
   the item lands in the empty item, as a document does. Tab, Shift+Tab and the newline key keep a
   later line that the change would take in, such as an item of the outer list written two spaces

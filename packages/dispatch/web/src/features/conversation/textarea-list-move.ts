@@ -472,8 +472,11 @@ export function joinsList(
  *  ends the list and holds nothing beyond its marker line, its marker on a line of its own or
  *  after `parent`'s, a blank line after it would end it, empty, and leave the blocks out of the
  *  list: the blank lines between its marker line and the blocks go, so they stay in it
- *  (`blanksAfterEmptyItem`). Where `apart`, `parent`'s item, is given, as for the newline key on
- *  that item (`emptyItemEdit` in `textarea-list-newline.ts`), the blocks go in an item of their own
+ *  (`blanksAfterEmptyItem`). A task's box alone on that line is words to CommonMark, so no blank
+ *  line ends that item: where the blocks stay in it, the blank lines stay too, and keep its empty
+ *  first paragraph apart from the blocks, as the Proof editor holds it. Where `apart`, `parent`'s
+ *  item, is given, as for the newline key on that item (`emptyItemEdit` in
+ *  `textarea-list-newline.ts`), the blocks go in an item of their own
  *  right after it, as the Proof editor's Enter lifts the item and puts its parent's later blocks in
  *  a new item that copies `parent`: its marker is the next of the lifted item's list where that
  *  item goes on `parent`'s list (`sameList`), else the next of `parent`'s (`nextMarker`), and a
@@ -649,8 +652,14 @@ export function liftItems(
       shiftLines(text, kept ?? blocksStart, blocksEnd, by, quotes, edits);
       return { column, end: blocksEnd };
     }
-    // The blank lines after the empty item's marker line go.
-    const blanks = blanksAfterEmptyItem(text, empty.head, blocksStart);
+    // The blank lines after the empty item's marker line go, but where the blocks stay in an
+    // empty task: its box is words to CommonMark, so no blank line ends it, and the blank lines
+    // keep its empty first paragraph apart from the blocks.
+    const emptyWords = empty.head.at + empty.head.token.length + empty.head.padding.length;
+    const blanks =
+      token === undefined && emptyWords < empty.head.end
+        ? undefined
+        : blanksAfterEmptyItem(text, empty.head, blocksStart);
     if (blanks !== undefined) edits.push(blanks);
     if (token !== undefined) {
       const parentWords = parent.at + parent.token.length + parent.padding.length;

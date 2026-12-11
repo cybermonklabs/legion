@@ -1,10 +1,13 @@
 /**
  * Shift+Tab's lift, at a caret and over a selection: the refusal of a selection's moves past
  * maxLength, the later siblings a lifted item adopts, the inner item of a line of two markers and
- * of three, what follows the lifted item in its parent, and an empty lifted item.
+ * of three, what follows the lifted item in its parent, an empty lifted item and an empty lifted
+ * task.
  */
 
 import { expect, test } from "bun:test";
+import { createHeadlessProof } from "@legion/proof-editor/headless";
+import { EditorState, listTabTransaction, TextSelection } from "@legion/proof-editor/testing";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 import {
@@ -12,6 +15,7 @@ import {
   firstItem,
   type GfmItem,
   gfmItems,
+  gfmTree,
   itemWords,
   type MarkdownItems,
   markdownItems,
@@ -651,24 +655,6 @@ for (const [before, after, caret, items, lifted, typed] of [
     ],
   ],
   [
-    "- [ ] Alpha\n- [ ] Echo\n\n    - [ ] \n\n  Para\n- [ ] Charlie",
-    "- [ ] Alpha\n- [ ] Echo\n\n- [ ] \n  Para\n- [ ] Charlie",
-    30,
-    [
-      ["Alpha", null, 1, false],
-      ["Echo", null, 1, false],
-      ["Para", null, 1, false],
-      ["Charlie", null, 1, false],
-    ],
-    ["[ ]\nPara", ["[ ]\nPara"]],
-    [
-      ["Alpha", null, 1, false],
-      ["Echo", null, 1, false],
-      ["Zed\nPara", null, 1, false],
-      ["Charlie", null, 1, false],
-    ],
-  ],
-  [
     "- Alpha\n- Echo\n\n    - \n\n  ```\n  code\n  ```\n- Charlie",
     "- Alpha\n- Echo\n\n- \n  ```\n  code\n  ```\n- Charlie",
     18,
@@ -752,11 +738,9 @@ for (const [before, after, caret, items, lifted, typed] of [
 ])[]) {
   for (const mode of ["caret", "selection"] as const) {
     test(`${mode} Shift+Tab keeps the parent's later blocks in an empty lifted item: ${JSON.stringify(before)}`, () => {
-      // The empty item's line holds markers alone, after its quotes, and maybe a box.
+      // The empty item's line holds markers alone, after its quotes.
       const lines = before.split("\n");
-      const index = lines.findIndex((line) =>
-        /^[> ]*(?:(?:[-*]|\d+\.)[ \t]*)+(?:\[[ xX]\][ \t]*)?$/.test(line)
-      );
+      const index = lines.findIndex((line) => /^[> ]*(?:(?:[-*]|\d+\.)[ \t]*)+$/.test(line));
       const lineEnd = lines.slice(0, index + 1).join("\n").length;
       const edit =
         mode === "caret"
@@ -771,6 +755,149 @@ for (const [before, after, caret, items, lifted, typed] of [
       const item = firstItem(fromMarkdown(moved), (node) => itemWords(node) === words);
       expect(blockWords(item)).toEqual(blocks);
       expect(gfmItems(`${moved.slice(0, caret)}Zed${moved.slice(caret)}`)).toEqual(typed);
+    });
+  }
+}
+
+const engine = createHeadlessProof();
+
+/** The Markdown the Proof editor writes after its own Shift+Tab (`listTabTransaction`) in the
+ *  document it opens `markdown` as, with the caret at the start of the first paragraph, in
+ *  document order, whose words are `words`. */
+async function editorLift(markdown: string, words: string): Promise<string> {
+  const proof = await engine;
+  const doc = proof.parseMarkdown(markdown);
+  let at: number | undefined;
+  doc.descendants((node, position) => {
+    if (at !== undefined) return false;
+    if (node.type.name === "paragraph" && node.textContent === words) at = position + 1;
+    return true;
+  });
+  if (at === undefined) throw new Error(`No paragraph holds ${words}`);
+  const selection = TextSelection.create(doc, at);
+  const state = EditorState.create({ doc, schema: proof.schema, selection });
+  const lift = listTabTransaction(state, true);
+  if (lift === undefined || !lift.docChanged)
+    throw new Error(`Shift+Tab lifts no item of ${words}`);
+  return proof.serializeMarkdown(lift.doc);
+}
+
+// An empty task's box alone on its marker line is words to CommonMark, so a blank line after that
+// line does not end the task, as it ends an empty item. Shift+Tab on such a task, the last of its
+// list, keeps the blank lines between its marker line and the parent's later blocks, which then
+// stay in the task after its box, the paragraph CommonMark reads there (`items`). The caret ends
+// after the box, and `Zed` typed there is the task's words, with the later paragraph apart from
+// them in the task (`typed`), as the editor holds them: GFM reads the items and the task's blocks
+// alike in the box's text after the typing and in the Markdown the editor writes after its own
+// Shift+Tab on the task that holds `Zed`. A caret on the task's line and a selection from Alpha's
+// words to that line lift it alike.
+for (const [before, after, caret, items, typed] of [
+  [
+    "- [ ] Alpha\n- [ ] Echo\n\n    - [ ] \n\n  Para\n- [ ] Charlie",
+    "- [ ] Alpha\n- [ ] Echo\n\n- [ ] \n\n  Para\n- [ ] Charlie",
+    30,
+    [
+      ["Alpha", null, 1, false],
+      ["Echo", null, 1, false],
+      ["[ ]", null, 1, null],
+      ["Charlie", null, 1, false],
+    ],
+    [
+      ["Alpha", null, 1, false],
+      ["Echo", null, 1, false],
+      ["Zed", null, 1, false],
+      ["Charlie", null, 1, false],
+    ],
+  ],
+  [
+    "- [x] Alpha\n- [x] Echo\n\n    - [x] \n\n  Para\n- [x] Charlie",
+    "- [x] Alpha\n- [x] Echo\n\n- [x] \n\n  Para\n- [x] Charlie",
+    30,
+    [
+      ["Alpha", null, 1, true],
+      ["Echo", null, 1, true],
+      ["[x]", null, 1, null],
+      ["Charlie", null, 1, true],
+    ],
+    [
+      ["Alpha", null, 1, true],
+      ["Echo", null, 1, true],
+      ["Zed", null, 1, true],
+      ["Charlie", null, 1, true],
+    ],
+  ],
+  [
+    "> - [ ] Alpha\n> - [ ] Echo\n>\n>     - [ ] \n>\n>   Para\n> - [ ] Charlie",
+    "> - [ ] Alpha\n> - [ ] Echo\n>\n> - [ ] \n>\n>   Para\n> - [ ] Charlie",
+    37,
+    [
+      ["Alpha", null, 1, false],
+      ["Echo", null, 1, false],
+      ["[ ]", null, 1, null],
+      ["Charlie", null, 1, false],
+    ],
+    [
+      ["Alpha", null, 1, false],
+      ["Echo", null, 1, false],
+      ["Zed", null, 1, false],
+      ["Charlie", null, 1, false],
+    ],
+  ],
+  [
+    "- [ ] Alpha\n- - [ ] \n\n  Para\n- [ ] Charlie",
+    "- [ ] Alpha\n-\n- [ ] \n\n  Para\n- [ ] Charlie",
+    20,
+    [
+      ["Alpha", null, 1, false],
+      ["", null, 1, null],
+      ["[ ]", null, 1, null],
+      ["Charlie", null, 1, false],
+    ],
+    [
+      ["Alpha", null, 1, false],
+      ["", null, 1, null],
+      ["Zed", null, 1, false],
+      ["Charlie", null, 1, false],
+    ],
+  ],
+] satisfies readonly (readonly [
+  string,
+  string,
+  number,
+  readonly GfmItem[],
+  readonly GfmItem[],
+])[]) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} Shift+Tab keeps an empty lifted task's blank line before the parent's later blocks: ${JSON.stringify(before)}`, async () => {
+      // The task's line holds markers and its box alone, after its quotes.
+      const lines = before.split("\n");
+      const index = lines.findIndex((line) =>
+        /^[> ]*(?:(?:[-*]|\d+\.)[ \t]*)+\[[ x]\][ \t]*$/.test(line)
+      );
+      const lineEnd = lines.slice(0, index + 1).join("\n").length;
+      const box = lines[index].trimEnd().slice(-"[ ]".length);
+      const edit =
+        mode === "caret"
+          ? listTabEdit(before, lineEnd, true)
+          : listSelectionTabEdit(before, before.indexOf("Alpha"), lineEnd, true);
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = applyEdit(before, edit);
+      expect(moved).toBe(after);
+      expect(edit.map(lineEnd)).toBe(caret);
+      expect(gfmItems(moved)).toEqual(items);
+      const task = firstItem(fromMarkdown(moved), (node) => itemWords(node) === box);
+      expect(blockWords(task)).toEqual([box, "Para"]);
+      const text = `${moved.slice(0, caret)}Zed${moved.slice(caret)}`;
+      expect(gfmItems(text)).toEqual(typed);
+      const editor = await editorLift(
+        `${before.slice(0, lineEnd)}Zed${before.slice(lineEnd)}`,
+        "Zed"
+      );
+      expect(gfmItems(editor)).toEqual(typed);
+      for (const markdown of [text, editor]) {
+        const zed = firstItem(gfmTree(markdown), (node) => itemWords(node) === "Zed");
+        expect(blockWords(zed)).toEqual(["Zed", "Para"]);
+      }
     });
   }
 }
