@@ -6279,7 +6279,7 @@ The search coverage report describes embedding freshness, failures and the oldes
 It distinguishes kinds that search does not index from covered kinds with nothing left to embed.
 The report counts the items of every project, so it answers only a caller that may read every project, and `404 NOT_FOUND` to any other, before reading any count.
 This includes a restricted member or a login with no `people` row that cannot see every public project, even while no project is private.
-The session count includes only sessions the caller may read.
+The coverage report includes a session count from `route_roster`.
 The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/) defines the report and its retryable refusals.
 The [embedding queue package](../../internal/dispatch/embedqueue/) defines coverage storage, readiness and read bounds.
 
