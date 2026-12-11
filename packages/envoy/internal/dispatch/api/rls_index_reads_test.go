@@ -1248,6 +1248,9 @@ var indexDisposition = map[string]indexUse{
 			explain: groupDOwnWords(myAgentRowsQuery, []any{groupDPerson, groupDPerson, nil, 50}, "dispatch_person_direct_roots", groupDPerson, nil)},
 		{at: "api/unread_replies.go const unreadDirectRepliesCTE", form: indexFormOwnerCandidates,
 			explain: groupDOwnWords(userAgentStatesQuery, unreadDirectRepliesArgs(groupDPerson, nil), "dispatch_person_direct_roots", groupDPerson, nil)},
+		{at: "api/own_dismiss.go var ownAgentReplyMarksRead", form: indexFormOwnerCandidates,
+			explain: groupDOwnWords(ownAgentReplyMarksRead, []any{groupDPerson, groupDPerson, nil, groupCID("9", groupCRead)},
+				"dispatch_person_direct_roots", groupDPerson, nil)},
 	}},
 
 	// F: project and id joined. Every read compares a component's project and id one by one
@@ -1343,6 +1346,10 @@ var indexDisposition = map[string]indexUse{
 				record: func(ctx context.Context, q store.Queryer) error {
 					return refs.WriteDocumentWindows(ctx, q.(pgx.Tx), groupCArtifact, "# Sheet\n\nA line.\n", nil)
 				}}), "dispatch_owner_windows", refs.DocumentWindowKind, groupCArtifact)},
+		{at: "api/search.go searchOwnWindowLeg, the document counts and nearest-window read", form: indexFormOwnerLookup,
+			explain: groupHOwnWindows(refs.DocumentWindowKind, groupCArtifact)},
+		{at: "api/search.go searchOwnWindowLeg, the comment counts and nearest-window read", form: indexFormOwnerLookup,
+			explain: groupHOwnWindows(refs.ItemComment.WindowKind(), refs.ItemComment.WindowOwnerKey(groupCComment))},
 	}},
 	"events_outbox_fresh": {group: "H", systemOnly: "the outbox reads it on its own system pool"},
 	"events_outbox_owner": {group: "H", systemOnly: "the outbox reads it on its own system pool"},
@@ -1465,6 +1472,17 @@ func groupHWindows(explain *indexExplain) *indexExplain {
 		select '`+refs.DocumentWindowKind+`', %[2]s::text || '#w1', 'Sheet ' || n, 'h' || n, array['b1'], '%[1]s'
 		from generate_series(1, %[3]d) n`, "b"), `analyze embeddings`)
 	return explain
+}
+
+// groupHOwnWindows explains the present search's two counts and nearest-window probe for each
+// keyword candidate, including the owner lookup's body over both kinds' windows.
+func groupHOwnWindows(kind, owner string) *indexExplain {
+	explain := groupHWindows(&indexExplain{statement: searchQueryMeaning,
+		arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit, viewer: groupCViewer}, queryVector(), groupAModel)})
+	explain.fixture = append(explain.fixture, groupCRowsOf(`insert into embeddings (kind, id, text_snapshot, content_hash, covers, project_key)
+		select '`+refs.ItemComment.WindowKind()+`', 'comment/' || %[2]s::text || '#w1', 'Remark ' || n, 'h' || n, array['b1'], '%[1]s'
+		from generate_series(1, %[3]d) n`, "c"), `analyze embeddings`)
+	return withLookup(explain, "dispatch_owner_windows", kind, owner)
 }
 
 // The coverage report's window probes (embedqueue's coverageReadStatement), as it builds them for

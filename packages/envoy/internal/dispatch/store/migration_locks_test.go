@@ -349,6 +349,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261210105051_owner_lookup_session_writes_since_person": {},
 		// The anchor-target lookup likewise creates only a read-only SQL function.
 		"20261210180438_owner_lookup_document_anchor_target_asks": {},
+		"20261210181500_graph_supertags_plan_task_size_skills_docs": {
+			"graph_nodes":  {"RowExclusiveLock"},
+			"graph_tuples": {"RowExclusiveLock"},
+		},
+		"20261211035406_agent_token_scopes_issue_create": {
+			"agent_tokens": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

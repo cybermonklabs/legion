@@ -626,6 +626,29 @@ func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlo
 	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)
 	}
+	for _, row := range []struct {
+		version int
+		tables  []string
+	}{
+		{20261210181500, nil},
+		{20261211035406, []string{`"public"."agent_tokens"`}},
+	} {
+		text, err := MigrationText(row.version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		locks, err := pgmigrate.FirstLockTables(ctx, conn, text)
+		if err != nil {
+			t.Fatalf("first locks of %d: %v", row.version, err)
+		}
+		var tables []string
+		for _, lock := range locks {
+			tables = append(tables, lock.Qualified)
+		}
+		if !slices.Equal(tables, row.tables) {
+			t.Errorf("first locks of %d = %v, want %v", row.version, tables, row.tables)
+		}
+	}
 }
 
 // The migrations that move meaning search onto windows of blocks take one table's ACCESS

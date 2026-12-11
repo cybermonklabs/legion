@@ -502,6 +502,32 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 	v1(http.MethodPost, "/me/inbox/read", personScope(onSetup(func(*testing.T, *actorSweep, string) actorRequest {
 		return actorRequest{body: map[string]any{"read_through": now()}}
 	})))
+	typedInbox := func(mark string) sessionActorWrite {
+		write := onSetup(func(t *testing.T, sweep *actorSweep, who string) actorRequest {
+			issue := sweep.issue(t)
+			thread := sweep.comment(t, issue, who)
+			ownDismissComment(t, sweep.handler, "/api/v1/issues/"+issue.Key+"/comments",
+				map[string]any{"body": "The caller has not read this reply.", "reply_to": thread}, "alice")
+			return actorRequest{body: map[string]any{"type": []string{"comment"}, "issue": issue.Key, mark: now()}}
+		})
+		write.stored = func(t *testing.T, sweep *actorSweep, sent sweepSent) {
+			if sweep.caller.login == "" {
+				return
+			}
+			var changed int
+			if mark == "read_through" {
+				changed = markedBy(t, sent.response)
+			} else {
+				changed = dismissedBy(t, sent.response)
+			}
+			if changed != 1 {
+				t.Errorf("the typed Inbox write changed %d threads, want the caller's one unread comment thread", changed)
+			}
+		}
+		return personScope(write)
+	}
+	v1(http.MethodPost, "/me/inbox/dismiss-by-type", typedInbox("dismiss_through"))
+	v1(http.MethodPost, "/me/inbox/read-by-type", typedInbox("read_through"))
 	both(http.MethodPost, "/agents/{session_id}/messages", personScope(fromTour("POST /api/v2/agents/{session_id}/messages")))
 	// The stop of a turn of the session the tour stops, whose stop the tour's agent stream answers
 	// nothing_to_stop, tied to the phase's project as the message's recipient is to both, so each

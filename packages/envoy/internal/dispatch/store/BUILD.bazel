@@ -80,6 +80,7 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "agent_artifacts_migration_test.go",
+        "agent_token_scopes_issue_create_migration_test.go",
         "agent_token_scopes_p0_migration_test.go",
         "approval_hand_back_migrations_test.go",
         "architecture_sources_per_repo_migration_test.go",
@@ -251,7 +252,6 @@ go_test(
         anchored(GROUPS[0]),
     ],  # keep
     data = glob(["testdata/search-corpus/**"]) + [
-        "//:.dispatch/architecture/dispatch-store.md",  # keep
         "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep
         "//packages/envoy/deploy/scripts:autodeploy_test.sh",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
