@@ -191,14 +191,18 @@ func TestAdvisoryLockWindowsRejectCounterResets(t *testing.T) {
 		{"decrease", false, []float64{100, 5}},
 		{"reset then recovery above the first scrape", false, []float64{100, 5, 150}},
 		{"known restart with larger counters", true, []float64{100, 150}},
+		{"known restart with smaller counters", true, []float64{100, 5}},
+		{"series disappears after a known restart", true, []float64{100, -1}},
 		{"series disappears at restart", false, []float64{100, -1, 150}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := &sampler{}
+			var restartReason string
 			for i, count := range row.counts {
 				if i == 1 && row.restart {
 					s.setRestarting("dispatch")
 					s.setRestarting("")
+					restartReason = s.advisoryLocks().unavailable
 				}
 				series := map[string]float64{}
 				if count >= 0 {
@@ -209,6 +213,10 @@ func TestAdvisoryLockWindowsRejectCounterResets(t *testing.T) {
 			locks := s.advisoryLocks()
 			if got := summarizeAdvisoryLocks(locks); got != nil || locks.unavailable == "" {
 				t.Fatalf("reset window reports locks %v, reason %q; want unavailable", got, locks.unavailable)
+			}
+			// The scrapes after a known restart keep its reason rather than the counter reset's.
+			if row.restart && locks.unavailable != restartReason {
+				t.Fatalf("a scrape after the known restart replaced its reason %q with %q", restartReason, locks.unavailable)
 			}
 			sum := summary{AdvisoryLocks: summarizeAdvisoryLocks(locks), AdvisoryLocksUnavailable: locks.unavailable}
 			data, err := json.Marshal(sum)

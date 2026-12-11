@@ -31,8 +31,8 @@ type advisoryLockTimes struct {
 	WaitShareAtMost50Ms *float64  `json:"wait_share_at_most_50ms,omitempty"`
 }
 
-// lockWaitBound is R1's bound on one wait for a lock, in seconds. The reading R1 judges is the
-// share of a lock's waits at most this long, which the wait histogram's bucket of this upper
+// lockWaitBound is the 50 ms bound on one wait for a lock, in seconds. The reading held to it is
+// the share of a lock's waits at most this long, which the wait histogram's bucket of this upper
 // bound counts (advisorystore's buckets hold 0.05).
 const lockWaitBound = 0.05
 
@@ -49,6 +49,8 @@ type lockTimer struct {
 // lockScrapes keeps only the first and latest successful in-window scrapes.
 // A restart or counter reset makes the whole window unavailable: scrapes cannot
 // recover the observations between the last scrape and the old process's exit.
+// add keeps a reason already set, so a Dispatch restart the sampler saw (setRestarting,
+// refreshPIDs) is not reported as the counter reset that follows it.
 type lockScrapes struct {
 	first, last map[string]float64
 	unavailable string
@@ -63,10 +65,12 @@ func (l *lockScrapes) add(series map[string]float64) {
 	if previous == nil {
 		previous = l.first
 	}
-	for key, before := range previous {
-		if after, ok := series[key]; !ok || after < before {
-			l.unavailable = "advisory-lock counters reset or disappeared within the window; the process boundary was not scraped"
-			break
+	if l.unavailable == "" {
+		for key, before := range previous {
+			if after, ok := series[key]; !ok || after < before {
+				l.unavailable = "advisory-lock counters reset or disappeared within the window; the process boundary was not scraped"
+				break
+			}
 		}
 	}
 	l.last = series

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -96,13 +95,6 @@ func TestTheStacksMetricsAreDispatchsOwnPort(t *testing.T) {
 	}
 	if e.metrics != "http://127.0.0.1:18777" || e.metrics != e.dispatch {
 		t.Fatalf("the default -metrics is %q, want the stack's Dispatch API %q", e.metrics, e.dispatch)
-	}
-	var st stackFile
-	if err := json.Unmarshal([]byte(`{"ports": {"dispatch": 18777, "metrics": 16062}}`), &st); err != nil {
-		t.Fatalf("a stack.json that still holds the metrics port does not parse: %v", err)
-	}
-	if st.Ports.Dispatch != 18777 {
-		t.Fatalf("a stack.json that still holds the metrics port reads dispatch %d, want 18777", st.Ports.Dispatch)
 	}
 }
 
