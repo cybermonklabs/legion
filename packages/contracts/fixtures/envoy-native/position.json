@@ -1,0 +1,209 @@
+{
+  "description": "Session positions (decodeEnvoyLegacyPosition, decodeEnvoyNativePosition, envoyLegacyPositionKey and envoyNativePositionKey in src/envoy-native-records.ts; native.DecodeLegacyPosition, DecodeNativePosition, their encoders, LegacyPositionKey and NativePositionKey in packages/envoy/listenerwire/native). Each valid vector names its key, the exact bytes Go's encoder writes (value) and the record decoded from them. The sequences of each native vector differ from one another, so a decoder that reads one field for another (accounted_seq for mailbox_seq, the mailbox sequence for the read sequence, the read sequence for the source sequence, the registration sequence for either) misses a vector. refused: values both decoders refuse, a client resume hint and a role receipt's sequence among them.",
+  "legacy": [
+    {
+      "name": "a session's legacy position",
+      "sid": "ses_a",
+      "key": "ses_a.legacy",
+      "value": "{\"protocol\":1,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1187}",
+      "record": {
+        "protocol": 1,
+        "source_stream_id": "n7Kd2pQwZr9xLmTa",
+        "source_seq": 1187
+      }
+    },
+    {
+      "name": "a legacy position at the stream's start",
+      "sid": "ses_b",
+      "key": "ses_b.legacy",
+      "value": "{\"protocol\":1,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":0}",
+      "record": {
+        "protocol": 1,
+        "source_stream_id": "n7Kd2pQwZr9xLmTa",
+        "source_seq": 0
+      }
+    }
+  ],
+  "native": [
+    {
+      "name": "a context after a handled copy",
+      "sid": "ses_a",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "key": "ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}",
+      "record": {
+        "protocol": 1,
+        "mailbox_stream_id": "m4Hs8vBnYe2cXqRu",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+        "mailbox_seq": 41,
+        "registration_seq": 7,
+        "read_seq": 39,
+        "source_stream_id": "n7Kd2pQwZr9xLmTa",
+        "source_seq": 1203,
+        "accounted_seq": 30,
+        "accounted_at": "2026-12-11T21:58:03.5Z",
+        "outcome": "handled",
+        "repeats": 2
+      }
+    },
+    {
+      "name": "a second context of the session after a repeat",
+      "sid": "ses_a",
+      "ctx": "27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b",
+      "key": "ses_a.27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b\",\"mailbox_seq\":88,\"registration_seq\":60,\"read_seq\":85,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":2051,\"accounted_seq\":70,\"accounted_at\":\"2026-12-11T22:04:59.123456789Z\",\"outcome\":\"repeat\",\"repeats\":5}",
+      "record": {
+        "protocol": 1,
+        "mailbox_stream_id": "m4Hs8vBnYe2cXqRu",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b",
+        "mailbox_seq": 88,
+        "registration_seq": 60,
+        "read_seq": 85,
+        "source_stream_id": "n7Kd2pQwZr9xLmTa",
+        "source_seq": 2051,
+        "accounted_seq": 70,
+        "accounted_at": "2026-12-11T22:04:59.123456789Z",
+        "outcome": "repeat",
+        "repeats": 5
+      }
+    },
+    {
+      "name": "a registration with no watermark yet, after a gap",
+      "sid": "ses_a",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "key": "ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":0,\"registration_seq\":12,\"read_seq\":0,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":0,\"accounted_seq\":0,\"outcome\":\"gap\",\"repeats\":0}",
+      "record": {
+        "protocol": 1,
+        "mailbox_stream_id": "m4Hs8vBnYe2cXqRu",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+        "mailbox_seq": 0,
+        "registration_seq": 12,
+        "read_seq": 0,
+        "source_stream_id": "n7Kd2pQwZr9xLmTa",
+        "source_seq": 0,
+        "accounted_seq": 0,
+        "outcome": "gap",
+        "repeats": 0
+      }
+    },
+    {
+      "name": "a transfer, with a whole-second watermark and the most repeats",
+      "sid": "ses_a",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "key": "ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03Z\",\"outcome\":\"transfer\",\"repeats\":9007199254740991}",
+      "record": {
+        "protocol": 1,
+        "mailbox_stream_id": "m4Hs8vBnYe2cXqRu",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+        "mailbox_seq": 41,
+        "registration_seq": 7,
+        "read_seq": 39,
+        "source_stream_id": "n7Kd2pQwZr9xLmTa",
+        "source_seq": 1203,
+        "accounted_seq": 30,
+        "accounted_at": "2026-12-11T21:58:03Z",
+        "outcome": "transfer",
+        "repeats": 9007199254740991
+      }
+    }
+  ],
+  "refused": [
+    {
+      "kind": "native",
+      "name": "an accounted_seq above 0 with no accounted_at",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "an unknown outcome",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"acknowledged\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "a role mailbox's subject",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.role.INFRA.legion-infra-controller\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "a mailbox subject with no context id",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "an accounted_at with trailing fractional zeros",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.500Z\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "an accounted_at with an offset",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T22:58:03.5+01:00\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "an accounted_at that is no date",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-02-30T21:58:03Z\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "an unknown protocol version",
+      "value": "{\"protocol\":2,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "a client resume hint",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2,\"resume_hint\":40}"
+    },
+    {
+      "kind": "native",
+      "name": "a role receipt's sequence",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2,\"receipt_seq\":30}"
+    },
+    {
+      "kind": "native",
+      "name": "a sequence past 2^53 - 1",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":9007199254740992,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "a negative sequence",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":-1,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "no read_seq",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "no registration_seq",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "a stream identity with a space",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs 8vBn\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "a stream identity past 64 bytes",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "legacy",
+      "name": "a legacy position with a native field",
+      "value": "{\"protocol\":1,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1187,\"mailbox_seq\":4}"
+    },
+    {
+      "kind": "legacy",
+      "name": "a legacy position with no stream identity",
+      "value": "{\"protocol\":1,\"source_seq\":1187}"
+    },
+    {
+      "kind": "legacy",
+      "name": "a legacy position of protocol 2",
+      "value": "{\"protocol\":2,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1187}"
+    }
+  ]
+}

@@ -1,4 +1,16 @@
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools";
+import {
+  AGENT_INPUT_CUT_SUBJECT,
+  ENVOY_AUTHORITY_PASS_SUBJECT,
+  ENVOY_AUTHORITY_RECORD_PREFIX,
+  ENVOY_CONTEXT_PREFIX,
+  ENVOY_COPY_FENCE_PREFIX,
+  ENVOY_DEAD_LETTER_PREFIX,
+  ENVOY_MAILBOX_FENCE_PREFIX,
+  ENVOY_ROLE_MAILBOX_PREFIX,
+  ENVOY_SESSION_MAILBOX_PREFIX,
+  ENVOY_TRANSFERS_BUCKET,
+} from "./envoy-native-subjects";
 import { DISPATCH_KEY_PATTERN, isLegionProjectToken } from "./legion-roles";
 import {
   AGENT_TOPIC_PREFIX,
@@ -81,7 +93,7 @@ const none = () => ({ project: NO_PROJECT });
  * not. A family with no row reads as no project, which is never a guess at a project: the bus
  * census (packages/envoy/internal/bus/subject_project_coverage_test.go) holds the Go twin of this
  * table to the stream's own subject list, so a family the stream gains has a row before any
- * reader meets it.
+ * reader meets it. A family is a prefix and `>`, every name under it, or one literal subject.
  */
 const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   // Dispatch's issue events: the new form names the project first, and the old form's project is
@@ -152,6 +164,20 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
       project: rest.length === 4 ? projectOfToken(rest[0]) : roleProject(rest[0] ?? ""),
     }),
   },
+  // The native families of the source and mailbox streams (envoyNativeFamilies), and the
+  // transfer keys, which are no notification topic: each names no project, so every reader that
+  // serves a session refuses them. A role mailbox holds its project as a token of its own, but no
+  // session reads that subject.
+  { family: `${ENVOY_SESSION_MAILBOX_PREFIX}>`, read: none },
+  { family: `${ENVOY_ROLE_MAILBOX_PREFIX}>`, read: none },
+  { family: `${ENVOY_MAILBOX_FENCE_PREFIX}>`, read: none },
+  { family: `${ENVOY_CONTEXT_PREFIX}>`, read: none },
+  { family: `${ENVOY_AUTHORITY_RECORD_PREFIX}>`, read: none },
+  { family: ENVOY_AUTHORITY_PASS_SUBJECT, read: none },
+  { family: `${ENVOY_COPY_FENCE_PREFIX}>`, read: none },
+  { family: `${ENVOY_DEAD_LETTER_PREFIX}>`, read: none },
+  { family: AGENT_INPUT_CUT_SUBJECT, read: none },
+  { family: `$KV.${ENVOY_TRANSFERS_BUCKET}.>`, read: none },
 ];
 
 /** The families `subjectProject` has a row for, each as the pattern naming all of it. */
@@ -159,21 +185,32 @@ export function subjectProjectFamilies(): string[] {
   return SUBJECT_PROJECT_ROWS.map((row) => row.family);
 }
 
+/** The tokens after `family`'s prefix in `subject`, when the family names it: every name with
+ *  more after the prefix for a family ending `>`, and the one subject for a literal family, which
+ *  leaves no tokens. */
+function familyRest(family: string, subject: string): string | undefined {
+  if (!family.endsWith(">")) return subject === family ? "" : undefined;
+  const prefix = family.slice(0, -1);
+  return subject.length > prefix.length && subject.startsWith(prefix)
+    ? subject.slice(prefix.length)
+    : undefined;
+}
+
 /**
  * The project a message name belongs to. Every family the stream carries, and the role lanes,
  * have a row (`subjectProjectFamilies`); a family with none, and a wildcard where a project
  * would be, answer `NO_PROJECT`. `ok` is false only for a name that does not begin
- * `notifications.`, which no delivery carries.
+ * `notifications.` and that no row names, which no delivery carries.
  */
 export function subjectProject(subject: string): SubjectProject {
-  if (!subject.startsWith(NOTIFICATIONS)) return { project: "", repo: "", ok: false };
   for (const row of SUBJECT_PROJECT_ROWS) {
-    const prefix = row.family.slice(0, -1);
-    if (subject.length > prefix.length && subject.startsWith(prefix)) {
-      const read = row.read(subject.slice(prefix.length).split("."));
+    const rest = familyRest(row.family, subject);
+    if (rest !== undefined) {
+      const read = row.read(rest.split("."));
       return { project: read.project, repo: read.repo ?? "", ok: true };
     }
   }
+  if (!subject.startsWith(NOTIFICATIONS)) return { project: "", repo: "", ok: false };
   return { project: NO_PROJECT, repo: "", ok: true };
 }
 

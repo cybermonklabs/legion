@@ -1,0 +1,14 @@
+// Package native holds the wire contracts of Envoy's native delivery that every party reads alike:
+// the subject builders of the native families and of the daemon's agent-input family, the context
+// id, the origin a library gives its host, and the codecs and keys of the presence, session
+// position and transfer records, with the encoded maxima the provisioning sizes stores by.
+//
+// Each word, prefix and bound these share with TypeScript has its one source in
+// packages/contracts (src/envoy-native-*.ts), which scripts/gen-go.ts writes into this package's
+// *_generated.go files, and the shared vectors under packages/contracts/fixtures/envoy-native/
+// hold both languages to the same bytes.
+//
+// The package imports the standard library alone, no NATS client and no internal package of the
+// Envoy module, so that Dispatch, the Legion daemon, the client libraries and every Envoy service
+// can link it without linking each other.
+package native

@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // roleGrammar is the name of a role a deployment defines, at most 32 bytes: the role grammar of
@@ -37,8 +39,6 @@ var (
 	// key's two parts hold a "-", so the issue's part is the token's first four fields, and the
 	// agent's name is the rest, which can hold dashes of its own (`code-checker`, `implementer-2`).
 	agentToken = regexp.MustCompile(`^(legion-[a-z0-9]+-[a-z][a-z0-9]*-[0-9]+)-(` + roleGrammar + `)$`)
-	// notAlphanumeric is everything ProjectToken drops.
-	notAlphanumeric = regexp.MustCompile(`[^a-z0-9]`)
 )
 
 // Roles are Legion's six roles, in the order of the default steps (each task names its own). A
@@ -46,15 +46,13 @@ var (
 var Roles = []Role{RoleArchitect, RolePlanner, RoleImplementer, RoleTester, RoleReviewer, RoleMerger}
 
 // ProjectToken is the project as every token, and the private tmux server, spell it: the
-// operator's `project` lowercased with every character outside [a-z0-9] dropped — the shipped
-// daemon's rule (`legionProjectToken`, packages/contracts/src/legion-roles.ts), so `cybermonklabs/legion`
-// names the same role topics under either daemon.
+// operator's `project` lowercased with every character outside [a-z0-9] dropped. It is
+// listenerwire.LegionProjectToken, the Go twin gen-go.ts writes from the shipped daemon's rule
+// (`legionProjectToken`, packages/contracts/src/legion-roles.ts), so `cybermonklabs/legion` names
+// the same role topics under either daemon and the same wake and agent-input lanes Envoy reads. A
+// project that keeps no character is refused, naming it.
 func ProjectToken(project string) (string, error) {
-	token := notAlphanumeric.ReplaceAllString(strings.ToLower(project), "")
-	if token == "" {
-		return "", fmt.Errorf("project %q must include at least one alphanumeric character", project)
-	}
-	return token, nil
+	return listenerwire.LegionProjectToken(project)
 }
 
 // IsIssueKey reports whether key is a Dispatch issue key (`LEGION-208`).

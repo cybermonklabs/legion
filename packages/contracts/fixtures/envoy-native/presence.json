@@ -1,0 +1,174 @@
+{
+  "description": "Presence records (decodeEnvoyPresence and envoyPresenceKey in src/envoy-native-records.ts; native.DecodePresence, EncodePresence and PresenceKey in packages/envoy/listenerwire/native). valid: the key of the record's session and instance, the exact bytes Go's encoder writes (value), and the record a decoder reads from them; two instances of one session have two keys, and a missing instance id keeps the key <sid>._ and instance_missing true, with no id made up. refused: values both decoders refuse, a client timestamp among them: a presence holds no time, and a reader takes its age from the entry's server-stored time.",
+  "valid": [
+    {
+      "name": "an instance of ses_a, with a tmux place",
+      "key": "ses_a.NmYxYzBkOGEyYjNlNGY1MDYxNzI4Mzk0YTViNmM3ZDg",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}",
+      "record": {
+        "protocol": 1,
+        "session_id": "ses_a",
+        "client_instance_id": "6f1c0d8a2b3e4f5061728394a5b6c7d8",
+        "instance_missing": false,
+        "plugin": "@sjawhar/pi-envoy",
+        "plugin_version": "0.42.0",
+        "machine_id": "",
+        "host": "devbox",
+        "dir": "/home/agent/legion",
+        "title": "INFRA-8631 implementer",
+        "capabilities": ["aside", "btw", "steer"],
+        "tmux_place": {
+          "socket": "/tmp/tmux-1000/default",
+          "server_pid": "4242",
+          "session_name": "legion",
+          "window_id": "@3",
+          "window_index": 2,
+          "window_name": "implementer",
+          "pane_id": "%7",
+          "pane_index": 1,
+          "layout": "b25d,80x24,0,0,7",
+          "zoomed": false
+        }
+      }
+    },
+    {
+      "name": "a second instance of ses_a",
+      "key": "ses_a.MGI5ZThkN2M2YjVhNDkzODI3MTZmNWU0ZDNjMmIxYTA",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"0b9e8d7c6b5a49382716f5e4d3c2b1a0\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[]}",
+      "record": {
+        "protocol": 1,
+        "session_id": "ses_a",
+        "client_instance_id": "0b9e8d7c6b5a49382716f5e4d3c2b1a0",
+        "instance_missing": false,
+        "plugin": "@sjawhar/pi-envoy",
+        "plugin_version": "0.42.0",
+        "machine_id": "hub-1",
+        "host": "devbox",
+        "dir": "/home/agent/legion",
+        "title": "INFRA-8631 implementer",
+        "capabilities": []
+      }
+    },
+    {
+      "name": "ses_a with no instance id",
+      "key": "ses_a._",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"\",\"instance_missing\":true,\"plugin\":\"@sjawhar/claude-envoy\",\"plugin_version\":\"0.9.1\",\"machine_id\":\"hub-1\",\"host\":\"laptop\",\"dir\":\"/work\",\"title\":\"\",\"capabilities\":[\"shell-input\"]}",
+      "record": {
+        "protocol": 1,
+        "session_id": "ses_a",
+        "client_instance_id": "",
+        "instance_missing": true,
+        "plugin": "@sjawhar/claude-envoy",
+        "plugin_version": "0.9.1",
+        "machine_id": "hub-1",
+        "host": "laptop",
+        "dir": "/work",
+        "title": "",
+        "capabilities": ["shell-input"]
+      }
+    },
+    {
+      "name": "text JSON writes with escapes, and a place with no layout",
+      "key": "ses_b.YTE",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_b\",\"client_instance_id\":\"a1\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"1.0.0-rc.1\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/café\",\"title\":\"Fix \\\"quoted\\\" <b>&</b> \\\\ path — café\",\"capabilities\":[\"aside\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"zoomed\":true}}",
+      "record": {
+        "protocol": 1,
+        "session_id": "ses_b",
+        "client_instance_id": "a1",
+        "instance_missing": false,
+        "plugin": "@sjawhar/pi-envoy",
+        "plugin_version": "1.0.0-rc.1",
+        "machine_id": "",
+        "host": "devbox",
+        "dir": "/home/agent/café",
+        "title": "Fix \"quoted\" <b>&</b> \\ path — café",
+        "capabilities": ["aside"],
+        "tmux_place": {
+          "socket": "/tmp/tmux-1000/default",
+          "server_pid": "4242",
+          "session_name": "legion",
+          "window_id": "@3",
+          "window_index": 2,
+          "window_name": "implementer",
+          "pane_id": "%7",
+          "pane_index": 1,
+          "zoomed": true
+        }
+      }
+    }
+  ],
+  "refused": [
+    {
+      "name": "an empty instance id that claims an instance",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"\",\"instance_missing\":false,\"plugin\":\"@sjawhar/claude-envoy\",\"plugin_version\":\"0.9.1\",\"machine_id\":\"hub-1\",\"host\":\"laptop\",\"dir\":\"/work\",\"title\":\"\",\"capabilities\":[\"shell-input\"]}"
+    },
+    {
+      "name": "a named instance that claims none",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":true,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}"
+    },
+    {
+      "name": "a client timestamp",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false},\"updated_at\":1765490283}"
+    },
+    {
+      "name": "a client's stored-at time",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"0b9e8d7c6b5a49382716f5e4d3c2b1a0\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[],\"stored_at\":\"2026-12-11T22:00:00Z\"}"
+    },
+    {
+      "name": "an unknown protocol version",
+      "value": "{\"protocol\":2,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}"
+    },
+    {
+      "name": "no protocol",
+      "value": "{\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}"
+    },
+    {
+      "name": "no plugin",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"0b9e8d7c6b5a49382716f5e4d3c2b1a0\",\"instance_missing\":false,\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[]}"
+    },
+    {
+      "name": "no instance_missing",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"\",\"plugin\":\"@sjawhar/claude-envoy\",\"plugin_version\":\"0.9.1\",\"machine_id\":\"hub-1\",\"host\":\"laptop\",\"dir\":\"/work\",\"title\":\"\",\"capabilities\":[\"shell-input\"]}"
+    },
+    {
+      "name": "a session id with a dot",
+      "value": "{\"protocol\":1,\"session_id\":\"ses.a\",\"client_instance_id\":\"0b9e8d7c6b5a49382716f5e4d3c2b1a0\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[]}"
+    },
+    {
+      "name": "an instance id past its bound",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[]}"
+    },
+    {
+      "name": "a title past its bound",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"0b9e8d7c6b5a49382716f5e4d3c2b1a0\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\",\"capabilities\":[]}"
+    },
+    {
+      "name": "a control character in the title",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"0b9e8d7c6b5a49382716f5e4d3c2b1a0\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"a\\u0007b\",\"capabilities\":[]}"
+    },
+    {
+      "name": "a capability that is no capability word",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"0b9e8d7c6b5a49382716f5e4d3c2b1a0\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"Aside\"]}"
+    },
+    {
+      "name": "capabilities that are no list",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"0b9e8d7c6b5a49382716f5e4d3c2b1a0\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":null}"
+    },
+    {
+      "name": "a tmux place with no pane id",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}"
+    },
+    {
+      "name": "a tmux place with an empty layout",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"\",\"zoomed\":false}}"
+    },
+    {
+      "name": "a JSON list",
+      "value": "[]"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}"
+    }
+  ]
+}

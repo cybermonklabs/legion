@@ -1,0 +1,206 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import {
+  AGENT_INPUT_CUT_SUBJECT,
+  agentInputSubject,
+  contextSubject,
+  copyFenceSubject,
+  daemonReadSubject,
+  daemonReplyPrefix,
+  deadLetterSubject,
+  ENVOY_AUTHORITY_PASS_SUBJECT,
+  envoyNativeFamilies,
+  isEnvoySessionId,
+  mailboxFenceSubject,
+  parseAgentInputSubject,
+  projectWakeSubject,
+  readNativeOrigin,
+  repositoryAuthoritySubject,
+  roleMailboxSubject,
+  sessionLiveSubject,
+  sessionMailboxSubject,
+  sessionReplyPrefix,
+  sessionServiceSubject,
+  transferKeySubject,
+} from "./envoy-native-subjects";
+import { agentSubject, NO_PROJECT } from "./subject";
+import { subjectProject, subjectProjectFamilies } from "./subject-project";
+
+// The native subject and agent-input vectors, fixtures/envoy-native/subjects.json and
+// agent-input.json, which the Go builders run too (packages/envoy/listenerwire/native's
+// subjects_vectors_test.go and agent_input_vectors_test.go): a case added for either language is
+// run by both, so the two cannot drift apart.
+
+function vectors<T>(name: string): T {
+  return JSON.parse(
+    readFileSync(path.join(import.meta.dir, `../fixtures/envoy-native/${name}.json`), "utf8")
+  ) as T;
+}
+
+type Args = readonly (string | number)[];
+
+const subjects = vectors<{
+  families: string[];
+  builders: { fn: string; args: Args; want: string }[];
+  refused: { fn: string; args: Args }[];
+  sessionIds: { sid: string; valid: boolean }[];
+  wakes: { project: string; private: boolean; want?: string; refused?: boolean }[];
+}>("subjects");
+
+const agentInput = vectors<{
+  build: { token: string; session: string; kind: string; want?: string; refused?: boolean }[];
+  parse: {
+    subject: string;
+    class: string;
+    input?: Record<string, string>;
+    reason?: string;
+  }[];
+  origin: {
+    name: string;
+    mailbox: string;
+    subject: string;
+    project: string;
+    session: string;
+    agent_input?: Record<string, string>;
+    refused?: string;
+  }[];
+}>("agent-input");
+
+const text = (args: Args, i: number) => args[i] as string;
+
+const builders: Record<string, (args: Args) => string> = {
+  sessionMailboxSubject: (a) => sessionMailboxSubject(text(a, 0), text(a, 1)),
+  roleMailboxSubject: (a) => roleMailboxSubject(text(a, 0), text(a, 1)),
+  sessionLiveSubject: (a) => sessionLiveSubject(text(a, 0), text(a, 1)),
+  repositoryAuthoritySubject: (a) => repositoryAuthoritySubject(text(a, 0), text(a, 1)),
+  contextSubject: (a) => contextSubject(text(a, 0), text(a, 1)),
+  sessionServiceSubject: (a) => sessionServiceSubject(text(a, 0), text(a, 1), text(a, 2)),
+  sessionReplyPrefix: (a) => sessionReplyPrefix(text(a, 0), text(a, 1)),
+  copyFenceSubject: (a) => copyFenceSubject(a[0] as number),
+  mailboxFenceSubject: (a) => mailboxFenceSubject(a[0] as number),
+  deadLetterSubject: (a) => deadLetterSubject(text(a, 0), text(a, 1)),
+  transferKeySubject: (a) => transferKeySubject(text(a, 0)),
+  daemonReadSubject: (a) => daemonReadSubject(text(a, 0)),
+  daemonReplyPrefix: (a) => daemonReplyPrefix(text(a, 0)),
+  agentSubject: (a) => agentSubject(text(a, 0), text(a, 1)),
+  authorityPassSubject: () => ENVOY_AUTHORITY_PASS_SUBJECT,
+  agentInputCutSubject: () => AGENT_INPUT_CUT_SUBJECT,
+};
+
+// Each section held at least this many rows when this was written: a read that finds a handful,
+// or none, passes while covering nothing.
+test("the shared vectors hold every section", () => {
+  expect(subjects.builders.length).toBeGreaterThanOrEqual(23);
+  expect(subjects.refused.length).toBeGreaterThanOrEqual(22);
+  expect(subjects.sessionIds.length).toBeGreaterThanOrEqual(20);
+  expect(subjects.wakes.length).toBeGreaterThanOrEqual(7);
+  expect(agentInput.build.length).toBeGreaterThanOrEqual(10);
+  expect(agentInput.parse.length).toBeGreaterThanOrEqual(22);
+  expect(agentInput.origin.length).toBeGreaterThanOrEqual(11);
+});
+
+test("each native builder writes its vector's subject and refuses each refused argument", () => {
+  for (const { fn, args, want } of subjects.builders) {
+    const build = builders[fn];
+    if (build === undefined) throw new Error(`the vectors name a builder, ${fn}, with no twin`);
+    expect({ fn, args, got: build(args) }).toEqual({ fn, args, got: want });
+  }
+  for (const { fn, args } of subjects.refused) {
+    const build = builders[fn];
+    if (build === undefined) throw new Error(`the vectors name a builder, ${fn}, with no twin`);
+    expect(() => build(args), `${fn}(${JSON.stringify(args)})`).toThrow();
+  }
+});
+
+test("each native family has a row of subjectProject, and each native subject names no project", () => {
+  expect(envoyNativeFamilies()).toEqual(subjects.families);
+  const rows = subjectProjectFamilies();
+  for (const family of subjects.families) {
+    expect(rows).toContain(family);
+    const subject = family.endsWith(">") ? `${family.slice(0, -1)}x` : family;
+    expect({ subject, read: subjectProject(subject) }).toEqual({
+      subject,
+      read: { project: NO_PROJECT, repo: "", ok: true },
+    });
+  }
+  for (const { fn, args, want } of subjects.builders) {
+    if (want.startsWith("notifications.envoy.") || want.startsWith("$KV.")) {
+      expect({ want, project: subjectProject(want).project }).toEqual({
+        want,
+        project: NO_PROJECT,
+      });
+    }
+    if (fn === "roleMailboxSubject") expect(want.split(".")[4]).toBe(text(args, 0));
+  }
+});
+
+test("a session id of the native path is one subject token of at most 253 bytes", () => {
+  for (const { sid, valid } of subjects.sessionIds) {
+    expect({ sid, valid: isEnvoySessionId(sid) }).toEqual({ sid, valid });
+  }
+});
+
+test("a project's wake goes through legionProjectToken, and a private one keeps its prefix", () => {
+  for (const row of subjects.wakes) {
+    const wake = () => projectWakeSubject(row.project, row.private);
+    if (row.refused) {
+      expect(wake, row.project).toThrow();
+    } else {
+      expect<unknown>({ project: row.project, got: wake() }).toEqual({
+        project: row.project,
+        got: row.want,
+      });
+    }
+  }
+});
+
+test("agentInputSubject builds each family subject and refuses what its vector refuses", () => {
+  for (const row of agentInput.build) {
+    const build = () => agentInputSubject(row.token, row.session, row.kind);
+    if (row.refused) {
+      expect(build, JSON.stringify(row)).toThrow();
+    } else {
+      expect<unknown>({ row, got: build() }).toEqual({ row, got: row.want });
+    }
+  }
+});
+
+test("parseAgentInputSubject tells the family, a malformed subject and one outside apart", () => {
+  for (const row of agentInput.parse) {
+    const want: unknown =
+      row.class === "agent_input"
+        ? { class: "agent_input", input: row.input }
+        : row.class === "malformed"
+          ? { class: "malformed", reason: row.reason }
+          : { class: "outside" };
+    expect<unknown>({ subject: row.subject, got: parseAgentInputSubject(row.subject) }).toEqual({
+      subject: row.subject,
+      got: want,
+    });
+    if (row.class === "agent_input") {
+      expect(subjectProject(row.subject).project).toBe(row.input?.project ?? "");
+    }
+  }
+});
+
+test("readNativeOrigin gives each copy its origin, or its agent_input_refused case", () => {
+  for (const row of agentInput.origin) {
+    const got = readNativeOrigin({
+      mailboxSubject: row.mailbox,
+      originSubject: row.subject,
+      originProject: row.project,
+      session: row.session,
+    });
+    const want: unknown = row.refused
+      ? { refused: { reason: "agent_input_refused", case: row.refused } }
+      : {
+          origin: {
+            subject: row.subject,
+            project: row.project,
+            ...(row.agent_input ? { agentInput: row.agent_input } : {}),
+          },
+        };
+    expect<unknown>({ name: row.name, got }).toEqual({ name: row.name, got: want });
+  }
+});

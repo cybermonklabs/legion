@@ -6,6 +6,7 @@ go_library(
     srcs = [
         "envelope_generated.go",
         "expects_reply.go",
+        "legion_project_token_generated.go",
         "listenerwire.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
@@ -46,7 +47,10 @@ go_test(
 # keep
 filegroup(
     name = "reads_contracts",
-    srcs = ["envelope_generated.go"],
+    srcs = [
+        "envelope_generated.go",
+        "legion_project_token_generated.go",
+    ],
     visibility = ["//packages/contracts:__pkg__"],
 )
 

@@ -1,0 +1,218 @@
+package native
+
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// The subject builders of the native families, the twins of packages/contracts'
+// src/envoy-native-subjects.ts, which fixtures/envoy-native/subjects.json holds both to. A
+// project-less direct message keeps today's name, contracts.AgentSubject(contracts.NoProject, sid),
+// so no builder for it is added here.
+
+var (
+	// contextIDPattern is a context id: lowercase hexadecimal SHA-256 (ContextID).
+	contextIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// catchupVerbPattern is a catch-up verb: one lowercase word.
+	catchupVerbPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
+)
+
+// legionTokenAlphabet is every character a Legion project token holds.
+const legionTokenAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+// ValidSubjectToken reports whether token is one NATS subject token that names nothing but itself:
+// non-empty UTF-8 holding no '.', '*', '>', white space or control character. It is the rule of
+// natsgrant.SessionToken, restated because this package imports no other Envoy package.
+func ValidSubjectToken(token string) bool {
+	return token != "" && utf8.ValidString(token) && !strings.ContainsFunc(token, func(r rune) bool {
+		return r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
+	})
+}
+
+// ValidSessionID reports whether sid is a session id of the native path: one subject token
+// (ValidSubjectToken) of at most SessionIDMaxBytes bytes.
+func ValidSessionID(sid string) bool {
+	return len(sid) <= SessionIDMaxBytes && ValidSubjectToken(sid)
+}
+
+// ValidContextID reports whether ctx is a context id: 64 lowercase hexadecimal characters.
+func ValidContextID(ctx string) bool {
+	return contextIDPattern.MatchString(ctx)
+}
+
+// validLegionToken reports whether token is a Legion project token: lowercase letters and digits.
+func validLegionToken(token string) bool {
+	return token != "" && strings.Trim(token, legionTokenAlphabet) == ""
+}
+
+// legionTokenProject is the project a Legion project token names, as the notifications.legion.>
+// row of contracts.SubjectProject reads it: the token's upper case, when the token is lowercase
+// letters and digits and that upper case is a project key.
+func legionTokenProject(token string) (string, bool) {
+	if !validLegionToken(token) {
+		return "", false
+	}
+	project := strings.ToUpper(token)
+	return project, projectKeyPattern.MatchString(project)
+}
+
+// underContext is prefix followed by sid and ctx, the two tokens a context's subjects end in.
+func underContext(prefix, sid, ctx string) (string, error) {
+	if !ValidSessionID(sid) {
+		return "", fmt.Errorf("native: %q is not a session id of the native path", sid)
+	}
+	if !ValidContextID(ctx) {
+		return "", fmt.Errorf("native: %q is not a context id", ctx)
+	}
+	return prefix + sid + "." + ctx, nil
+}
+
+// bounded refuses a subject past the bus's longest.
+func bounded(subject string) (string, error) {
+	if len(subject) > maxSubjectBytes {
+		return "", fmt.Errorf("native: a subject of %d bytes, past %d", len(subject), maxSubjectBytes)
+	}
+	return subject, nil
+}
+
+// SessionMailboxSubject is a session context's mailbox in ENVOY_MAILBOXES.
+func SessionMailboxSubject(sid, ctx string) (string, error) {
+	return underContext(SessionMailboxPrefix, sid, ctx)
+}
+
+// RoleMailboxSubject is a role's mailbox in ENVOY_MAILBOXES, under its project as a token of its
+// own: a project key, or the project-less token for a role of no project.
+func RoleMailboxSubject(project, role string) (string, error) {
+	if project != noProject && !projectKeyPattern.MatchString(project) {
+		return "", fmt.Errorf("native: %q is not a project key", project)
+	}
+	if !ValidSubjectToken(role) {
+		return "", fmt.Errorf("native: role %q is not one subject token", role)
+	}
+	return bounded(RoleMailboxPrefix + project + "." + role)
+}
+
+// SessionLiveSubject is the live subject a session context's copies are republished to.
+func SessionLiveSubject(sid, ctx string) (string, error) {
+	return underContext(SessionLivePrefix, sid, ctx)
+}
+
+// repositoryToken is one part of a repository as an authority record's key holds it: the GitHub
+// producers' own encoding (each of subjectSegmentReplaced written as '_', as
+// contracts.SanitizeSubjectSegment writes it) with its ASCII letters lowered. A GitHub owner and
+// name are ASCII, and both languages lower those alike.
+func repositoryToken(part string) (string, error) {
+	if !utf8.ValidString(part) {
+		return "", fmt.Errorf("native: repository part %q is not UTF-8", part)
+	}
+	token := strings.Map(func(r rune) rune {
+		switch {
+		case strings.ContainsRune(subjectSegmentReplaced, r):
+			return '_'
+		case 'A' <= r && r <= 'Z':
+			return r + ('a' - 'A')
+		}
+		return r
+	}, part)
+	if !ValidSubjectToken(token) {
+		return "", fmt.Errorf("native: repository part %q is not one subject token", part)
+	}
+	return token, nil
+}
+
+// RepositoryAuthoritySubject is a repository's authority record, keyed by the GitHub producers'
+// lower-case encoding of the repository (repositoryToken), so acme/a.b and acme/A_B share one key.
+func RepositoryAuthoritySubject(owner, repo string) (string, error) {
+	ownerToken, err := repositoryToken(owner)
+	if err != nil {
+		return "", err
+	}
+	repoToken, err := repositoryToken(repo)
+	if err != nil {
+		return "", err
+	}
+	return bounded(AuthorityRecordPrefix + ownerToken + "." + repoToken)
+}
+
+// ContextSubject is a session context's own control record.
+func ContextSubject(sid, ctx string) (string, error) {
+	return underContext(ContextPrefix, sid, ctx)
+}
+
+// SessionServiceSubject is a session context's catch-up request,
+// envoy.catchup.v1.<verb>.session.<sid>.<ctx>.
+func SessionServiceSubject(verb, sid, ctx string) (string, error) {
+	if !catchupVerbPattern.MatchString(verb) {
+		return "", fmt.Errorf("native: %q is not a catch-up verb", verb)
+	}
+	subject, err := underContext(CatchupPrefix+verb+".session.", sid, ctx)
+	if err != nil {
+		return "", err
+	}
+	return bounded(subject)
+}
+
+// SessionReplyPrefix is the reply prefix of a session context's requests.
+func SessionReplyPrefix(sid, ctx string) (string, error) {
+	return underContext(SessionInboxPrefix, sid, ctx)
+}
+
+// CopyFenceSubject is the copy fence of fan-out partition on the source stream.
+func CopyFenceSubject(partition uint64) string {
+	return CopyFencePrefix + strconv.FormatUint(partition, 10)
+}
+
+// MailboxFenceSubject is the mailbox stream's fence of fan-out partition.
+func MailboxFenceSubject(partition uint64) string {
+	return MailboxFencePrefix + strconv.FormatUint(partition, 10)
+}
+
+// DeadLetterSubject is a session context's dead letters.
+func DeadLetterSubject(sid, ctx string) (string, error) {
+	return underContext(DeadLetterPrefix, sid, ctx)
+}
+
+// TransferKeySubject is the subject of a session's transfer key, sid in the envoy_transfers bucket.
+func TransferKeySubject(sid string) (string, error) {
+	if !ValidSessionID(sid) {
+		return "", fmt.Errorf("native: %q is not a session id of the native path", sid)
+	}
+	return "$KV." + TransfersBucket + "." + sid, nil
+}
+
+// DaemonReadSubject is a Legion daemon's trusted read, under its project token.
+func DaemonReadSubject(token string) (string, error) {
+	if !validLegionToken(token) {
+		return "", fmt.Errorf("native: %q is not a Legion project token", token)
+	}
+	return CatchupPrefix + "read.daemon." + token, nil
+}
+
+// DaemonReplyPrefix is the reply prefix of a Legion daemon's requests, under its project token.
+func DaemonReplyPrefix(token string) (string, error) {
+	if !validLegionToken(token) {
+		return "", fmt.Errorf("native: %q is not a Legion project token", token)
+	}
+	return DaemonInboxPrefix + token, nil
+}
+
+// Families is every native family of the source and mailbox streams, each as the pattern naming
+// all of it: a prefix and '>', or one literal subject. contracts.SubjectProject has a row for each,
+// answering no project (the bus census holds it to this list). Each call returns a fresh slice.
+func Families() []string {
+	return []string{
+		SessionMailboxPrefix + ">",
+		RoleMailboxPrefix + ">",
+		MailboxFencePrefix + ">",
+		ContextPrefix + ">",
+		AuthorityRecordPrefix + ">",
+		AuthorityPassSubject,
+		CopyFencePrefix + ">",
+		DeadLetterPrefix + ">",
+		AgentInputCutSubject,
+	}
+}

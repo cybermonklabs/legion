@@ -1,0 +1,400 @@
+{
+  "description": "Transfer keys (decodeEnvoyTransfer, decodeEnvoyTransferRegistration, envoyTransferKey, envoyTransitionReason and parseEnvoyTransitionReason in src/envoy-native-records.ts; native.DecodeTransfer, EncodeTransfer, TransferKey, TransitionReason, ParseTransitionReason and Transfer.Registration in packages/envoy/listenerwire/native). valid: one value of each state, committed and open also with floor_unknown and its reason, each with its key (the session id alone, under $KV.envoy_transfers.<sid>, which subjectProject reads as no project's), the exact bytes Go's encoder writes (value) and the record decoded from them; the followed subjects hold an agent subject and two topic forms of one topic. refused: every state's forbidden and missing fields, and each malformed field. reasons: the transfer id a transition reason names, or null for a reason that names no transfer. registration: the transfer member of the registration record that activates the open vector, as Go writes it.",
+  "valid": [
+    {
+      "name": "prepared",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"protocol\":1,\"state\":\"prepared\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\"}",
+      "record": {
+        "protocol": 1,
+        "state": "prepared",
+        "transfer_id": "0123456789abcdef0123456789abcdef",
+        "session_id": "ses_a",
+        "source_stream_id": "n7Kd2pQwZr9xLmTa",
+        "target_profile": "native",
+        "target_profile_version": "2026-12-01"
+      }
+    },
+    {
+      "name": "committed",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}",
+      "record": {
+        "protocol": 1,
+        "state": "committed",
+        "transfer_id": "0123456789abcdef0123456789abcdef",
+        "session_id": "ses_a",
+        "source_stream_id": "n7Kd2pQwZr9xLmTa",
+        "target_profile": "native",
+        "target_profile_version": "2026-12-01",
+        "start": 1186,
+        "floor_unknown": false,
+        "followed": [
+          {
+            "subject": "notifications.agent.INFRA.ses_a",
+            "after": 1186
+          },
+          {
+            "subject": "notifications.dispatch.issue.INFRA.INFRA-12.>",
+            "after": 1186
+          },
+          {
+            "subject": "notifications.dispatch.issue.INFRA-12.>",
+            "after": 1186
+          }
+        ],
+        "transition": {
+          "place": 418,
+          "digest": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "committed_at": "2026-12-11T22:10:00.25Z"
+        }
+      }
+    },
+    {
+      "name": "committed with floor_unknown and its reason",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":902,\"floor_unknown\":true,\"floor_unknown_reason\":\"no server record supports the legacy consumer's acknowledgement floor\",\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":902},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":902},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":902}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}",
+      "record": {
+        "protocol": 1,
+        "state": "committed",
+        "transfer_id": "0123456789abcdef0123456789abcdef",
+        "session_id": "ses_a",
+        "source_stream_id": "n7Kd2pQwZr9xLmTa",
+        "target_profile": "native",
+        "target_profile_version": "2026-12-01",
+        "start": 902,
+        "floor_unknown": true,
+        "floor_unknown_reason": "no server record supports the legacy consumer's acknowledgement floor",
+        "followed": [
+          {
+            "subject": "notifications.agent.INFRA.ses_a",
+            "after": 902
+          },
+          {
+            "subject": "notifications.dispatch.issue.INFRA.INFRA-12.>",
+            "after": 902
+          },
+          {
+            "subject": "notifications.dispatch.issue.INFRA-12.>",
+            "after": 902
+          }
+        ],
+        "transition": {
+          "place": 418,
+          "digest": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "committed_at": "2026-12-11T22:10:00.25Z"
+        }
+      }
+    },
+    {
+      "name": "open",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"protocol\":1,\"state\":\"open\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"},\"role_cut\":\"role-cut.INFRA.7\"}",
+      "record": {
+        "protocol": 1,
+        "state": "open",
+        "transfer_id": "0123456789abcdef0123456789abcdef",
+        "session_id": "ses_a",
+        "source_stream_id": "n7Kd2pQwZr9xLmTa",
+        "target_profile": "native",
+        "target_profile_version": "2026-12-01",
+        "start": 1186,
+        "floor_unknown": false,
+        "followed": [
+          {
+            "subject": "notifications.agent.INFRA.ses_a",
+            "after": 1186
+          },
+          {
+            "subject": "notifications.dispatch.issue.INFRA.INFRA-12.>",
+            "after": 1186
+          },
+          {
+            "subject": "notifications.dispatch.issue.INFRA-12.>",
+            "after": 1186
+          }
+        ],
+        "transition": {
+          "place": 418,
+          "digest": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "committed_at": "2026-12-11T22:10:00.25Z"
+        },
+        "role_cut": "role-cut.INFRA.7"
+      }
+    },
+    {
+      "name": "open with floor_unknown and its reason",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"protocol\":1,\"state\":\"open\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":902,\"floor_unknown\":true,\"floor_unknown_reason\":\"no server record supports the legacy consumer's acknowledgement floor\",\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":902},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":902},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":902}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"},\"role_cut\":\"role-cut.INFRA.7\"}",
+      "record": {
+        "protocol": 1,
+        "state": "open",
+        "transfer_id": "0123456789abcdef0123456789abcdef",
+        "session_id": "ses_a",
+        "source_stream_id": "n7Kd2pQwZr9xLmTa",
+        "target_profile": "native",
+        "target_profile_version": "2026-12-01",
+        "start": 902,
+        "floor_unknown": true,
+        "floor_unknown_reason": "no server record supports the legacy consumer's acknowledgement floor",
+        "followed": [
+          {
+            "subject": "notifications.agent.INFRA.ses_a",
+            "after": 902
+          },
+          {
+            "subject": "notifications.dispatch.issue.INFRA.INFRA-12.>",
+            "after": 902
+          },
+          {
+            "subject": "notifications.dispatch.issue.INFRA-12.>",
+            "after": 902
+          }
+        ],
+        "transition": {
+          "place": 418,
+          "digest": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "committed_at": "2026-12-11T22:10:00.25Z"
+        },
+        "role_cut": "role-cut.INFRA.7"
+      }
+    },
+    {
+      "name": "activated",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"protocol\":1,\"state\":\"activated\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"},\"role_cut\":\"role-cut.INFRA.7\"}",
+      "record": {
+        "protocol": 1,
+        "state": "activated",
+        "transfer_id": "0123456789abcdef0123456789abcdef",
+        "session_id": "ses_a",
+        "source_stream_id": "n7Kd2pQwZr9xLmTa",
+        "target_profile": "native",
+        "target_profile_version": "2026-12-01",
+        "start": 1186,
+        "floor_unknown": false,
+        "followed": [
+          {
+            "subject": "notifications.agent.INFRA.ses_a",
+            "after": 1186
+          },
+          {
+            "subject": "notifications.dispatch.issue.INFRA.INFRA-12.>",
+            "after": 1186
+          },
+          {
+            "subject": "notifications.dispatch.issue.INFRA-12.>",
+            "after": 1186
+          }
+        ],
+        "transition": {
+          "place": 418,
+          "digest": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "committed_at": "2026-12-11T22:10:00.25Z"
+        },
+        "role_cut": "role-cut.INFRA.7"
+      }
+    },
+    {
+      "name": "aborted",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"protocol\":1,\"state\":\"aborted\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\"}",
+      "record": {
+        "protocol": 1,
+        "state": "aborted",
+        "transfer_id": "0123456789abcdef0123456789abcdef",
+        "session_id": "ses_a",
+        "source_stream_id": "n7Kd2pQwZr9xLmTa",
+        "target_profile": "native",
+        "target_profile_version": "2026-12-01"
+      }
+    }
+  ],
+  "refused": [
+    {
+      "name": "a prepared state that carries a start",
+      "value": "{\"protocol\":1,\"state\":\"prepared\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186}"
+    },
+    {
+      "name": "a prepared state that carries a transition",
+      "value": "{\"protocol\":1,\"state\":\"prepared\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a prepared state that carries a role-side cut",
+      "value": "{\"protocol\":1,\"state\":\"prepared\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"role_cut\":\"role-cut.INFRA.7\"}"
+    },
+    {
+      "name": "an aborted state that carries a start",
+      "value": "{\"protocol\":1,\"state\":\"aborted\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186}"
+    },
+    {
+      "name": "an aborted state that carries a transition",
+      "value": "{\"protocol\":1,\"state\":\"aborted\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "an aborted state that carries a role-side cut",
+      "value": "{\"protocol\":1,\"state\":\"aborted\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"role_cut\":\"role-cut.INFRA.7\"}"
+    },
+    {
+      "name": "a prepared state that carries followed subjects",
+      "value": "{\"protocol\":1,\"state\":\"prepared\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}]}"
+    },
+    {
+      "name": "a committed state with no start",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a committed state with no transition",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}]}"
+    },
+    {
+      "name": "a committed state that carries a role-side cut",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"},\"role_cut\":\"role-cut.INFRA.7\"}"
+    },
+    {
+      "name": "an open state with no start",
+      "value": "{\"protocol\":1,\"state\":\"open\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"},\"role_cut\":\"role-cut.INFRA.7\"}"
+    },
+    {
+      "name": "an open state with no transition",
+      "value": "{\"protocol\":1,\"state\":\"open\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}],\"role_cut\":\"role-cut.INFRA.7\"}"
+    },
+    {
+      "name": "an open state with no role-side cut",
+      "value": "{\"protocol\":1,\"state\":\"open\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "an activated state with no start",
+      "value": "{\"protocol\":1,\"state\":\"activated\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"},\"role_cut\":\"role-cut.INFRA.7\"}"
+    },
+    {
+      "name": "an activated state with no transition",
+      "value": "{\"protocol\":1,\"state\":\"activated\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}],\"role_cut\":\"role-cut.INFRA.7\"}"
+    },
+    {
+      "name": "an activated state with no role-side cut",
+      "value": "{\"protocol\":1,\"state\":\"activated\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "floor_unknown with no reason",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":902,\"floor_unknown\":true,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":902},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":902},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":902}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a reason with a known floor",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"},\"floor_unknown_reason\":\"no floor\"}"
+    },
+    {
+      "name": "floor_unknown with an empty reason",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":902,\"floor_unknown\":true,\"floor_unknown_reason\":\"\",\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":902},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":902},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":902}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a committed state with no followed subjects",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "an eligibility interval that begins before the start",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1185}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a subject followed twice",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1190}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a followed subject outside notifications.",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"envoy.live.session.ses_a\",\"after\":1186}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a followed subject with a wildcard inside a token",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.dispatch.issue.IN*\",\"after\":1186}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a followed subject with > before its last token",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.>.ses_a\",\"after\":1186}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a followed subject with no interval",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\"}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a transition with no commit time",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}"
+    },
+    {
+      "name": "a transition digest in upper case",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}],\"transition\":{\"place\":418,\"digest\":\"9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "an unknown state",
+      "value": "{\"protocol\":1,\"state\":\"moving\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\"}"
+    },
+    {
+      "name": "an unknown protocol version",
+      "value": "{\"protocol\":2,\"state\":\"prepared\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\"}"
+    },
+    {
+      "name": "a transfer id of 64 bits",
+      "value": "{\"protocol\":1,\"state\":\"prepared\",\"transfer_id\":\"0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\"}"
+    },
+    {
+      "name": "a transfer id in upper case",
+      "value": "{\"protocol\":1,\"state\":\"prepared\",\"transfer_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\"}"
+    },
+    {
+      "name": "no source stream identity",
+      "value": "{\"protocol\":1,\"state\":\"prepared\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\"}"
+    },
+    {
+      "name": "no target profile version",
+      "value": "{\"protocol\":1,\"state\":\"prepared\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\"}"
+    },
+    {
+      "name": "a session id holding a project token",
+      "value": "{\"protocol\":1,\"state\":\"prepared\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"INFRA.ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\"}"
+    },
+    {
+      "name": "an unknown field",
+      "value": "{\"protocol\":1,\"state\":\"prepared\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"project\":\"INFRA\"}"
+    }
+  ],
+  "reasons": [
+    {
+      "reason": "envoy-transfer:0123456789abcdef0123456789abcdef",
+      "transfer_id": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "reason": "envoy-transfer:0123456789ABCDEF0123456789abcdef",
+      "transfer_id": null
+    },
+    {
+      "reason": "envoy-transfer:0123456789abcdef",
+      "transfer_id": null
+    },
+    {
+      "reason": "envoy-transfer:0123456789abcdef0123456789abcdef0",
+      "transfer_id": null
+    },
+    {
+      "reason": "envoy-transfer:",
+      "transfer_id": null
+    },
+    {
+      "reason": "0123456789abcdef0123456789abcdef",
+      "transfer_id": null
+    },
+    {
+      "reason": "move back after a missed retirement deadline",
+      "transfer_id": null
+    }
+  ],
+  "registration": {
+    "from": "open",
+    "value": "{\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}]}"
+  }
+}

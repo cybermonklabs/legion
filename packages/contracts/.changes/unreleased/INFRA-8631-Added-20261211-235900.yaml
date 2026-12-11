@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  The shared contracts of Envoy's native delivery: `src/envoy-native-subjects.ts` builds the
+  subject of every native family (mailboxes, live subjects, context records, fences, authority
+  records and passes, dead letters, the transfer key, catch-up requests and reply prefixes, and the
+  agent-input cut barrier), a project's wake lane (`projectWakeSubject`, with a private project's
+  `private.<project>.` prefix), and the daemon's agent-input family with its parser, the origin a
+  library gives its host and the `agent_input_refused` refusal's cases;
+  `src/envoy-native-context.ts` computes the context id; and `src/envoy-native-records.ts`
+  decodes presence, session positions and transfer keys, with their key builders and the transfer's
+  transition reason. `subjectProject` gains a row, answering no project, for each native family and
+  for `$KV.envoy_transfers.>`, and a row may name one literal subject. `scripts/gen-go.ts` writes the
+  shared words and bounds into `packages/envoy/listenerwire/native`, and `legionProjectToken` and
+  `projectWakeSubject` into `packages/envoy/listenerwire` as `LegionProjectToken` and
+  `ProjectWakeSubject`. `fixtures/envoy-native/` holds the vectors both languages run.
+time: 2026-12-11T23:59:00Z
+custom:
+    Issue: INFRA-8631
