@@ -110,6 +110,8 @@ label_domain=$(jq -r .labelDomain "$settings")
 owner=$(jq -r .owner "$settings")
 namespace=$(jq -r '.namespace // "builds"' "$settings")
 kube=$(jq -r .managerKubeconfig "$settings")
+worker_kube=$(jq -r '.workerKubeconfig // empty' "$settings")
+worker_kube=${worker_kube:-${KUBECONFIG:-$kube}}
 node_selector=$(jq -c .nodeSelector "$settings")
 suffix=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 run="daemon-go-$(date -u +%Y%m%dT%H%M%SZ)-${ref:0:12}-$suffix"
@@ -164,32 +166,129 @@ job=$(cat "$work/job-name")
 create_pid=''
 [ -n "$job" ] || exit 3
 echo "Job $job: $output"
+failed_details='[]'
+worker_context=''
+worker_cluster=''
+observe_failed_pods() {
+  local snapshot=$1 workload cluster contexts context pods pod name uid node since until pod_events node_events record previous
+  workload=$(jq -r '.spec.template.metadata.annotations["kueue.x-k8s.io/workload"] // .metadata.annotations["kueue.x-k8s.io/prebuilt-workload-name"] // .metadata.labels["kueue.x-k8s.io/prebuilt-workload-name"] // empty' <<<"$snapshot") || return 0
+  if [ -z "$workload" ]; then
+    uid=$(jq -r '.metadata.uid // empty' <<<"$snapshot") || return 0
+    [ -n "$uid" ] || return 0
+    workload=$(kubectl --kubeconfig "$kube" -n "$namespace" get workloads.kueue.x-k8s.io -l "kueue.x-k8s.io/job-uid=$uid" -o json 2>/dev/null |
+      jq -r 'if (.items | length) == 1 then .items[0].metadata.name else empty end') || return 0
+  fi
+  if [ -n "$workload" ]; then
+    cluster=$(kubectl --kubeconfig "$kube" -n "$namespace" get workload "$workload" -o json 2>/dev/null | jq -r '.status.clusterName // empty') || cluster=''
+    if [ -n "$cluster" ] && [ "$cluster" != "$worker_cluster" ]; then
+      contexts=$(KUBECONFIG="$worker_kube" kubectl config get-contexts -o name 2>/dev/null) || contexts=''
+      context=$(jq -Rn --arg cluster "$cluster" '[inputs | select(. == $cluster or endswith("_" + $cluster))] | if length == 1 then .[0] else empty end' <<<"$contexts") || context=''
+      worker_context=$context
+      if [ -n "$context" ]; then worker_cluster=$cluster; else worker_cluster=''; fi
+    fi
+  fi
+  [ -n "$worker_context" ] || return 0
+  pods=$(KUBECONFIG="$worker_kube" kubectl --context "$worker_context" -n "$namespace" get pods -l "job-name=$job" -o json 2>/dev/null) || return 0
+  jq -e '.items | type == "array"' <<<"$pods" >/dev/null || return 0
+  while IFS= read -r pod; do
+    name=$(jq -r '.metadata.name // empty' <<<"$pod")
+    uid=$(jq -r '.metadata.uid // .metadata.name // empty' <<<"$pod")
+    node=$(jq -r '.spec.nodeName // empty' <<<"$pod")
+    [ -n "$name" ] && [ -n "$uid" ] || continue
+    since=$(jq -r '.metadata.creationTimestamp // empty' <<<"$pod")
+    until=$(jq -r '[.status.containerStatuses[]?.state.terminated.finishedAt // empty] | max // empty' <<<"$pod")
+    pod_events='null'
+    if record=$(KUBECONFIG="$worker_kube" kubectl --context "$worker_context" -n "$namespace" get events --field-selector "involvedObject.name=$name" -o json 2>/dev/null); then
+      pod_events=$(jq -c --arg name "$name" --arg uid "$uid" '[.items[]? | select(.involvedObject.name == $name and (.involvedObject.uid // $uid) == $uid) | {reason, message, time:(.lastTimestamp // .eventTime // .metadata.creationTimestamp // null)}]' <<<"$record") || pod_events='null'
+    fi
+    node_events='null'
+    if [ -n "$node" ] && record=$(KUBECONFIG="$worker_kube" kubectl --context "$worker_context" get events -A --field-selector "involvedObject.kind=Node,involvedObject.name=$node" -o json 2>/dev/null); then
+      node_events=$(jq -c --arg node "$node" --arg since "$since" --arg until "$until" '[.items[]? | select(.involvedObject.kind == "Node" and .involvedObject.name == $node and .reason == "Shutdown") | (.lastTimestamp // .eventTime // .metadata.creationTimestamp // "") as $time | select(($since == "" or ($time != "" and $time[0:19] >= $since[0:19])) and ($until == "" or ($time != "" and $time[0:19] <= $until[0:19]))) | {reason, message, time:(if $time == "" then null else $time end)}]' <<<"$record") || node_events='null'
+    fi
+    record=$(jq -cn --argjson pod "$pod" --argjson events "$pod_events" --argjson node_events "$node_events" '{uid:($pod.metadata.uid // $pod.metadata.name), name:$pod.metadata.name, node:($pod.spec.nodeName // null), reason:($pod.status.reason // null), message:($pod.status.message // null), terminated:[$pod.status.containerStatuses[]? | select(.state.terminated != null) | {container:.name, reason:(.state.terminated.reason // null), exitCode:(.state.terminated.exitCode // null), signal:(.state.terminated.signal // null)}], conditions:($pod.status.conditions // []), events:$events, node_shutdown_events:$node_events}') || return 0
+    previous=$(jq -c --arg uid "$uid" '.[] | select(.uid == $uid)' <<<"$failed_details")
+    if [ -n "$previous" ]; then
+      record=$(jq -cn --argjson old "$previous" --argjson new "$record" '$new | .events = (.events // $old.events) | .node_shutdown_events = (.node_shutdown_events // $old.node_shutdown_events)') || return 0
+    fi
+    failed_details=$(jq -cn --argjson old "$failed_details" --argjson new "$record" 'reduce ($old[], $new) as $pod ({}; .[$pod.uid] = $pod) | [.[]] | sort_by(.name)') || return 0
+  done < <(jq -c '.items[] | select(.status.phase == "Failed")' <<<"$pods")
+}
+record_pod_evidence() {
+  local snapshot=$1 base=$2 upload_required=$3
+  failed_pods=$(jq -er '(.status.failed // 0) | select(type == "number" and . >= 0 and floor == .)' <<<"$snapshot") || return 3
+  jq --arg job "$job" --argjson failed "$failed_pods" --argjson details "$failed_details" '.job=$job | .job_failed_pods=$failed | .job_failed_pod_details=$details' "$base" > "$work/run.json" || return 3
+  mv "$work/run.json" "$out/run.json"
+  if ! gcloud storage cp "$out/run.json" "$output/run.json"; then
+    [ "$upload_required" = false ] || return 3
+    echo 'could not upload failed pod evidence' >&2
+  fi
+  echo "Job failed pods: $failed_pods"
+  while IFS= read -r failure; do printf 'FAILED POD %s\n' "$failure"; done < <(jq -c '.[]' <<<"$failed_details")
+}
+validate_pod_evidence() {
+  if [ "$(jq 'length' <<<"$failed_details")" -ne "$failed_pods" ]; then
+    echo "failed pod evidence incomplete: recorded $(jq 'length' <<<"$failed_details") of $failed_pods" >&2
+    return 1
+  fi
+  if ! jq -e 'all(.[]; any(.terminated[]; (.reason | type) == "string" and (.exitCode | type) == "number") or ((.node_shutdown_events // []) | length > 0))' <<<"$failed_details" >/dev/null; then
+    echo 'failed pod termination and node-shutdown evidence unavailable' >&2
+    return 1
+  fi
+}
+record_failed_job() {
+  local snapshot=$1
+  printf '{}\n' > "$work/run-base.json"
+  if record_pod_evidence "$snapshot" "$work/run-base.json" false; then
+    validate_pod_evidence || true
+  else
+    echo 'could not record failed pod evidence' >&2
+  fi
+}
+complete=false
+last_state=''
 read_failures=0
 wait_end=$((SECONDS + deadline + 3600))
 admission=''
 while [ "$SECONDS" -lt "$wait_end" ]; do
-  if gcloud storage cp "$output/verdict.tsv" "$out/verdict.tsv" 2>/dev/null; then downloaded=true; break; fi
   if ! state=$(kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json); then
     read_failures=$((read_failures + 1))
-    if [ "$read_failures" -ge 3 ]; then echo 'cannot read Job state' >&2; exit 3; fi
+    if [ "$read_failures" -ge 3 ]; then
+      [ -z "$last_state" ] || record_failed_job "$last_state"
+      echo 'cannot read Job state' >&2
+      exit 3
+    fi
     sleep 15
     continue
   fi
   read_failures=0
+  last_state=$state
+  observe_failed_pods "$state"
+  if gcloud storage cp "$output/verdict.tsv" "$out/verdict.tsv" 2>/dev/null; then downloaded=true; fi
   current_admission=$(jq -r '"suspended=\(.spec.suspend // false) start=\(.status.startTime // "not-started")"' <<<"$state")
   if [ "$current_admission" != "$admission" ]; then
     echo "Job admission: $current_admission"
     admission=$current_admission
   fi
-  if jq -e '[.status.conditions[]? | select((.type == "Failed" or .type == "Complete") and .status == "True")] | length > 0' <<<"$state" >/dev/null; then
-    if gcloud storage cp "$output/verdict.tsv" "$out/verdict.tsv" 2>/dev/null; then downloaded=true; break; fi
+  if jq -e '[.status.conditions[]? | select(.type == "Failed" and .status == "True")] | length > 0' <<<"$state" >/dev/null; then
+    record_failed_job "$state"
+    if gcloud storage cp "$output/bootstrap.log" "$work/bootstrap.log" 2>/dev/null && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
+    echo 'Job failed before completion' >&2
+    exit 3
+  fi
+  if jq -e '[.status.conditions[]? | select(.type == "Complete" and .status == "True")] | length > 0' <<<"$state" >/dev/null; then
+    if gcloud storage cp "$output/verdict.tsv" "$out/verdict.tsv" 2>/dev/null; then downloaded=true; complete=true; break; fi
+    record_failed_job "$state"
     if gcloud storage cp "$output/bootstrap.log" "$work/bootstrap.log" 2>/dev/null && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
     echo 'Job ended before verdict' >&2
     exit 3
   fi
   sleep 15
 done
-[[ $downloaded = true && -s "$out/verdict.tsv" ]] || { echo 'no verdict' >&2; exit 3; }
+if [[ $complete != true || $downloaded != true || ! -s "$out/verdict.tsv" ]]; then
+  [ -z "$last_state" ] || record_failed_job "$last_state"
+  echo 'no completed verdict' >&2
+  exit 3
+fi
 jq -r 'to_entries[] as $s | $s.value.tests[] | "\($s.key + 1)\t\(.)"' <<<"$step_json" > "$work/expected"
 awk -F '\t' 'NF != 4 { exit 1 }' "$out/verdict.tsv" || { echo 'malformed verdict' >&2; exit 3; }
 cut -f 1,2 "$out/verdict.tsv" > "$work/actual"
@@ -205,12 +304,10 @@ archive_size=$(stat -c %s "$work/artifacts.tar")
 mkdir -p "$out/artifacts"
 tar -xf "$work/artifacts.tar" -C "$out/artifacts" --strip-components=1 || exit 3
 state=$(kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json) || exit 3
-failed_pods=$(jq -er '(.status.failed // 0) | select(type == "number" and . >= 0 and floor == .)' <<<"$state") || exit 3
-echo "Job failed pods: $failed_pods"
+observe_failed_pods "$state"
 jq -e --argjson count "${#steps[@]}" '.step_exit_codes | type == "array" and length == $count and all(.[]; type == "number" and . >= 0 and floor == .)' "$out/run.json" >/dev/null || exit 3
-jq --arg job "$job" --argjson failed "$failed_pods" '.job=$job | .job_failed_pods=$failed' "$out/run.json" > "$work/run.json"
-mv "$work/run.json" "$out/run.json"
-gcloud storage cp "$out/run.json" "$output/run.json" || exit 3
+record_pod_evidence "$state" "$out/run.json" true || exit 3
+validate_pod_evidence || exit 3
 result=0
 if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
 while IFS=$'\t' read -r number name verdict packages || [ -n "$number" ]; do
