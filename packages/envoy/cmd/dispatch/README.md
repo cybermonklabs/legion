@@ -11800,7 +11800,9 @@ It also checks `kind=result` keeps each result under its check and `kind=constra
 `TestNodeReadTreeScopes` (`node_read_tree_scopes_test.go`) uses the same RU1 baseline as the default comparison and requires `EVIDENCE_DIR`.
 It checks both fixed scopes, descendant placement and results, cold-filter frames, counts, memo marks and bounded pages through the real server.
 `TestNodeReadTreeScopesKeepRU2Answers`, in the same file, requires the RU2 baseline `3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63` and `EVIDENCE_DIR`.
-It compares each existing unframed view and kind selector on one database, allowing only the descendant issue's empty author and lifecycle status to differ on its fixture.
+It compares each existing unframed view and kind selector on one database.
+Only the descendant issue's empty author and lifecycle status may differ, together with the `kinds` echo on kind-filter answers.
+The echo must equal the requested kinds, sorted and deduplicated; answers without a kind filter must omit `kinds`.
 Run these as separate `BASELINE_SHA` invocations, rebuilding `$TMPDIR/base-dispatch` from each run's stated baseline as the named-build procedure requires:
 
 ```sh

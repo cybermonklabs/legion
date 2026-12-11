@@ -14,12 +14,7 @@ import (
 )
 
 // IssueDepthCap is the most links an issue may sit below its root: a create or reparent that
-// would put an issue deeper is refused (the api package's refuseParentTooDeep), so it bounds
-// every recursive issue walk — the ancestor walk below, the children subtree walk and its
-// inheriting form, the components, repository and priority walks that climb a whole read's
-// chains together, the architecture tree's containment walks, and the legion-label walk — so the
-// queries terminate even if a raced reparent ever commits a cycle. api's parentDepthCap is this
-// number, and the walks it builds as SQL text splice it in.
+// would put an issue deeper is refused (the api package's refuseParentTooDeep).
 const IssueDepthCap = 32
 
 // issueDepthCapSQL is IssueDepthCap spliced into the walks built as SQL text.
@@ -68,11 +63,6 @@ func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string,
 // q: its children, their children, and so on, with no read-depth bound and one distinct visit per
 // key so cycles terminate without repeating any key. The key itself is not in the answer. An issue
 // with no child, an issue no row has, and the empty key answer [].
-// This is the server's one recursive descendant walk over whole subtrees that answers a reader:
-// api's coverage read and issue tree read use it. IssueDescendantRows is the same walk for a rule
-// of a write, which answers no reader and so binds no visibility predicate. api's
-// issueChildrenStatement is a different read — one row per direct child, with a rollup over that
-// child's own subtree — and stays its own.
 //
 // It answers for who: the walk discovers through issues who may not see and emits only visible
 // ones (VisibleKind), so a visible descendant below a hidden intermediate is still reached without
