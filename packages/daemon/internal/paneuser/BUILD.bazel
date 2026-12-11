@@ -1,0 +1,62 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "paneuser",
+    srcs = [
+        "deployment.go",
+        "end_linux.go",
+        "end_other.go",
+        "logbound.go",
+        "modes.go",
+        "nofollow.go",
+        "nofollow_linux.go",
+        "nofollow_other.go",
+        "paneuser.go",
+        "statedir.go",
+        "switch.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/paneuser",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/programbound",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/rolefile",
+        "//packages/daemon/internal/shimwire",
+        "@org_golang_x_sys//unix",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/daemon/internal/backoff",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/daemon/internal/backoff",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "paneuser_test",
+    srcs = [
+        "bound_test.go",
+        "deployment_test.go",
+        "logbound_test.go",
+        "makedir_test.go",
+        "modes_test.go",
+        "nofollow_test.go",
+        "statedir_aside_test.go",
+        "statedir_race_test.go",
+        "statedir_symlink_test.go",
+        "switch_test.go",
+        "writefile_forklock_test.go",
+        "writefile_symlink_test.go",
+    ],
+    embed = [":paneuser"],
+    deps = [
+        "//packages/daemon/internal/paneuser/paneusertest",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/testexec",
+    ],
+)

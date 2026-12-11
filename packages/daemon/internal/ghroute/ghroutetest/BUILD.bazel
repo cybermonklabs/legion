@@ -19,6 +19,7 @@ go_library(
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/runtime/shellprefix",
     ] + select({
         "@rules_go//go/platform:android": [

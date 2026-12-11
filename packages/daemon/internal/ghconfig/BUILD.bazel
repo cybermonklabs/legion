@@ -11,6 +11,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/yamlerr",
         "@in_gopkg_yaml_v3//:yaml_v3",
@@ -26,6 +27,7 @@ go_test(
     embed = [":ghconfig"],
     deps = [
         "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/testfifo",
         "//packages/daemon/internal/testwait",
     ],

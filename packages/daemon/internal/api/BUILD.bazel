@@ -38,6 +38,7 @@ go_library(
         "contract_20261129202346_status-writes-name-their-reading.go",
         "contract_20261130013039_reviewer-own-clone.go",
         "contract_20261130093045_owner-acts-task.go",
+        "contract_20261130223940_tmux-pane-environment.go",
         "contract_20261130235917_verifying.go",
         "contract_20261201103851_review-shared-workspace.go",
         "contract_20261201105125_retro-beside-merge.go",

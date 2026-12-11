@@ -128,6 +128,7 @@ go_test(
         "outside_restart_walk_test.go",
         "owedreports_test.go",
         "owedwrite_test.go",
+        "paneregistration_test.go",
         "pause_holds_test.go",
         "pause_outside_test.go",
         "pause_test.go",

@@ -7,8 +7,8 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/lookpath",
+        "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/runtime/shellprefix",
-        "//packages/envoy/programfile",
     ],
 )
 
@@ -23,6 +23,7 @@ go_test(
     ],
     embed = [":workerbin"],
     deps = [
+        "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/envoy/testexec",
     ],
