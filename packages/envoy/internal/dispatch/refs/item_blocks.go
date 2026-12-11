@@ -779,11 +779,11 @@ func (i ItemIndexing) BlockText(blockID string) (text string, found bool) {
 }
 
 // SettlingForms is the index settling what the forms queues hold for the item (RefsFormsOwed, and
-// RefsStoreFormsOwed and RefsDecisionsFormsOwed, which a delete from it relays into) in the
-// statement that records it indexed (queueRecordIndexed) and the one after it, so the settle costs
-// the write one statement beyond its own. A writer asks for it where this index is the last of the
-// writes that index the item's whole text, queued after the reconciliation of the item's own
-// references: an ask's parts after its question's (Replacement.SettlingForms is the other order).
+// RefsResultFormsOwed, RefsStoreFormsOwed and RefsDecisionsFormsOwed, which a delete from it relays
+// into) in the statement that records it indexed (queueRecordIndexed) and the one after it, so the
+// settle costs the write one statement beyond its own. A writer asks for it where this index is
+// the last of the writes that index the item's whole text, queued after the reconciliation of the
+// item's own references: an ask's parts after its question's (Replacement.SettlingForms is the other order).
 // That statement is the index's last, so the settle follows every delete of its block edges and
 // the references' delete before it, each of which owes the first queue the item (migrations
 // 20261117025906-20261117025910).
@@ -823,11 +823,10 @@ func (i ItemIndexing) Queue(b *store.WriteBatch) {
 // settleForms it also deletes the item's row of refs_forms_owed, in the same statement
 // (SettlingForms): the statement is the index's last, so the delete follows every delete of its
 // block edges. With settleGrammar it deletes the item's row of refs_grammar_owed there too
-// (SettlingGrammar), which relays nothing. The item's rows of refs_store_forms_owed and
-// refs_decisions_forms_owed, which the forms delete relays (migrations 20261206140100 and
-// 20261126040100) at the end of its statement, and its row of the Decisions page's bootstrap
-// queue are deleted by a statement after it (settleRelayedFormsStatement), never by the one that
-// relays them.
+// (SettlingGrammar), which relays nothing. The item's rows of refs_result_forms_owed,
+// refs_store_forms_owed and refs_decisions_forms_owed, which the forms delete relays at the end of
+// its statement, and its row of the Decisions page's bootstrap queue are deleted by a statement
+// after it (settleRelayedFormsStatement), never by the one that relays them.
 //
 // The windows of these blocks are not written by this index. The block-index tick's window arm
 // writes them in a transaction of its own (docs.windowItem, WriteItemWindows), so a write holds
@@ -890,6 +889,7 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 	b.Queue(what, statement, args...)
 	// kept for one release: decisions-ref-repair
 	// kept for one release: store-forms-ref-repair
+	// kept for one release: result-forms-ref-repair
 	if i.settleForms {
 		b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", i.kind, i.itemID),
 			settleRelayedFormsStatement, string(i.kind), i.itemID)

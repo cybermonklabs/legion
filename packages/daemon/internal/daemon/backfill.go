@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -212,10 +213,7 @@ func fillOf(ctx context.Context, issue record.Issue, repo ghrepo.Repository, pul
 		return filling{}, fmt.Errorf("Dispatch resolves it to %s, but its pull request #%d is on %s: set the issue's repository in Dispatch to %s (dispatch issue-update --issue %s --repo %s)",
 			repo, pull.Number, pull.Repo, pull.Repo, issue.Key, pull.Repo)
 	}
-	workspaces, err := issueWorkspaces(stateDir, issue.Key)
-	if err != nil {
-		return filling{}, err
-	}
+	workspaces := issueWorkspaces(stateDir, issue.Key)
 	if dir, in, ok := workspaceElsewhere(workspaces, repo, read.Name, renames); ok {
 		return filling{}, fmt.Errorf("Dispatch resolves it to %s, but its workspace %s is in %s: set the issue's repository in Dispatch to %s (dispatch issue-update --issue %s --repo %s)",
 			repo, dir, in, in, issue.Key, in)
@@ -308,18 +306,27 @@ func (w *workflowRuntime) hearBackfilled(ctx context.Context, spelled string) er
 
 // issueWorkspaces is every workspace a tmux daemon provisioned for issue under stateDir, by the
 // repository its path names (workspace.Location: <state>/workspaces/<owner>/<name>/<issue>).
-// Kubernetes pods provision their own, so a daemon on that runtime has none.
-func issueWorkspaces(stateDir, issue string) (map[string]string, error) {
-	dirs, err := filepath.Glob(filepath.Join(stateDir, "workspaces", "*", "*", strings.ToLower(issue)))
-	if err != nil {
-		return nil, fmt.Errorf("list the workspaces of %s: %w", issue, err)
-	}
+// Kubernetes pods provision their own, so a daemon on that runtime has none. An unreadable
+// directory contributes no workspace.
+func issueWorkspaces(stateDir, issue string) map[string]string {
+	root := filepath.Join(stateDir, "workspaces")
+	issue = strings.ToLower(issue)
 	workspaces := map[string]string{}
-	for _, dir := range dirs {
-		name := filepath.Dir(dir)
-		workspaces[filepath.Base(filepath.Dir(name))+"/"+filepath.Base(name)] = dir
+	owners, _ := os.ReadDir(root)
+	for _, owner := range owners {
+		ownerDir := filepath.Join(root, owner.Name())
+		repos, _ := os.ReadDir(ownerDir)
+		for _, repo := range repos {
+			repoDir := filepath.Join(ownerDir, repo.Name())
+			entries, _ := os.ReadDir(repoDir)
+			for _, entry := range entries {
+				if name := entry.Name(); name == issue {
+					workspaces[owner.Name()+"/"+repo.Name()] = filepath.Join(repoDir, name)
+				}
+			}
+		}
 	}
-	return workspaces, nil
+	return workspaces
 }
 
 // workspaceElsewhere is a workspace of workspaces in another repository than resolved or GitHub's
