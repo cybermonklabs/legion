@@ -1,0 +1,5 @@
+kind: Fixed
+body: Workers retry an unanswered role claim without replacing a competing session.
+time: 2026-12-11T12:47:47.478445029Z
+custom:
+    Issue: pr8959

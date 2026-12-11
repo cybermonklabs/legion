@@ -1,0 +1,5 @@
+kind: Fixed
+body: Claude workers retry unanswered role claims without taking roles from another session.
+time: 2026-12-11T12:47:47.492848874Z
+custom:
+    Issue: pr8959

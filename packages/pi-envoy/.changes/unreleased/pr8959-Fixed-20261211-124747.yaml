@@ -1,0 +1,5 @@
+kind: Fixed
+body: Worker role claims use a holder condition so a retry cannot take another session’s role.
+time: 2026-12-11T12:47:47.491691453Z
+custom:
+    Issue: pr8959
