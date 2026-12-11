@@ -5,12 +5,12 @@
  *  refusal line, a reference's answer, a status, a read mark, a turn of the session's, a read that
  *  folds, hides or moves a node. A pause longer than 500 ms, a caret key, Select All and a deletion
  *  of a selection end a run; a pick, a Quote reply and an attachment's reference are steps of their
- *  own, whose undo puts back the text and selection the box held just before them, redo gives back
- *  what undo took, two boxes of one ask's draft keep one history, and Chromium's own Undo command
- *  acts as the key does. A row that holds a run whole across a page change reads when each input
- *  was typed, as the box's history times it, and plays again until each key of the run came within
- *  500 ms of the one before, failing when no play of a bounded few does. Each row writes out the
- *  text and caret after each step and each undo. */
+ *  own, whose undo puts back the text and, for an already drawn box, the selection it held just
+ *  before them; redo gives back what undo took, two boxes of one ask's draft keep one history,
+ *  and Chromium's own Undo command acts as the key does. A row that holds a run whole across a
+ *  page change times its direct keyboard inputs by their key events and plays again until each
+ *  input of the run came within 500 ms of the one before, failing when no play of a bounded few
+ *  does. Rows assert text and, where checked, caret or selection after edits and undo. */
 import { setTimeout as sleep } from "node:timers/promises";
 import { CONTROL } from "../web/src/components/control-names";
 import { CLEARANCE_PROPERTY, MARK_ATTRIBUTE } from "../web/src/hooks/useFootInset";
@@ -198,10 +198,10 @@ async function pressKey(page: Page, key: string): Promise<void> {
 /** What a row types, a letter a key, while it waits for a change to land between two keys. */
 const LANDING_KEYS = "fghijklmnopqrstuvwxy".repeat(3);
 
-/** Starts `land` and types at most `LANDING_KEYS.length` letters into whatever holds the focus
+/** Starts `land` and types at most 60 letters (`LANDING_KEYS.length`) into whatever holds the focus
  *  while the action and its settled page assertions are pending. Answers the letters typed once
- *  both have finished; the caller then types its next key after the observed change. The existing
- *  input recorder and `withinRunPause` still decide whether every input came within RUN_PAUSE.
+ *  both have finished; the caller then types its next key after the observed change. The caller
+ *  records input times with `inputClock`, and `withinRunPause` checks the gaps against RUN_PAUSE.
  *  Fails if the change is still pending after the last letter, joining both promises on failure
  *  too, so neither an action nor a key is left running. */
 async function typeWhileLanding(page: Page, land: () => Promise<void>): Promise<string> {
@@ -243,14 +243,15 @@ interface TimedKeys {
   readonly readings: readonly Reading[];
 }
 
-/** Starts timing each input of `field` as the box's history does (`typedTime` in
- *  `features/conversation/textarea-history.ts`): the first input after a keydown that no handler
- *  cancelled, before its keyup, takes the keydown's `timeStamp`, and any other input its own, on
- *  the page's clock. A page busy between two keys handles them late, so a run is timed by when its
- *  keys were typed, not by when the page handled them (R1). `times` holds each time read since
- *  the caller last emptied it, `stop` takes the listeners off, and `node` is the box itself, which
- *  a row reads through the handle rather than by looking the box up again: in a large page the
- *  look-up's accessibility query can take longer than a run's pause. */
+/** Times the direct keyboard inputs used in the claimed runs. The first input after the latest
+ *  keydown, before keyup, takes that keydown's `timeStamp` if it was not cancelled; any other input
+ *  takes its own. Each stamp is converted with the page's fixed time origin. This recorder does
+ *  not reproduce `typedTime`'s input matching or focus rules in
+ *  `features/conversation/textarea-history.ts`. A busy page can handle keys late; these runs are
+ *  timed by when their keys were typed (R1). `times` holds each time read since the caller last
+ *  emptied it, `stop` takes the listeners off, and `node` is the box itself, which a row reads
+ *  through the handle rather than by looking the box up again: in a large page the look-up's
+ *  accessibility query can take longer than a run's pause. */
 function inputClock(field: Locator) {
   return field.evaluateHandle((node) => {
     if (!(node instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
