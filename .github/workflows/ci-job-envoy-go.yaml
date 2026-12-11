@@ -51,10 +51,11 @@ jobs:
       matrix:
         leg: [1, 2, 3, 4, 5]
     # The unit step's -timeout must fire before the runner cancels the job, so a hung test prints
-    # the dump that names it: about 2 minutes of setup, then the unit step's own timeout-minutes of
-    # 30 (its comment below says why 30), then the connections report's own 1, and the CPU
-    # record's 3 (its start's 1 and its report's 2), then the round-trip probe's 7 (5+2), within 45.
-    timeout-minutes: 45
+    # the dump that names it: about 2 minutes of setup, legs 1 and 2's PostgreSQL 18 install's own
+    # 5, then the unit step's own timeout-minutes of 30 (its comment below says why 30), then the
+    # connections report's own 1, and the CPU record's 3 (its start's 1 and its report's 2), then
+    # the round-trip probe's 7 (5+2), within 50.
+    timeout-minutes: 50
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -73,7 +74,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 50 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
@@ -137,6 +138,39 @@ jobs:
         uses: ./.github/actions/install-model-tools
         with:
           java: 'false'
+      # Legs 1 and 2 run the broker's role tests, which start PostgreSQL 18 clusters of their own.
+      # why: .github/ci-notes/ci.md#why-envoy-go-legs-1-and-2-install-postgresql-18
+      - name: Install PostgreSQL 18 for the broker's role tests
+        if: matrix.leg == 1 || matrix.leg == 2
+        timeout-minutes: 5
+        run: |
+          dockerfile=packages/daemon/docker/worker.Dockerfile
+          sha256=$(sed -n 's/^ARG PGDG_KEY_SHA256=//p' "$dockerfile")
+          if ! [[ $sha256 =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error file=$dockerfile::$dockerfile holds no ARG PGDG_KEY_SHA256=<64 hex>, the SHA-256 of apt.postgresql.org's signing key (it read '$sha256')" >&2
+            exit 1
+          fi
+          sudo install -d -m 0755 /etc/apt/keyrings /etc/postgresql-common
+          sudo curl -fsSL --retry 3 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          if ! echo "$sha256  /etc/apt/keyrings/pgdg.asc" | sha256sum --check --strict; then
+            echo "::error file=$dockerfile::apt.postgresql.org's signing key is not the one ARG PGDG_KEY_SHA256 of $dockerfile pins, so apt reads nothing it signs" >&2
+            exit 1
+          fi
+          echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          echo 'create_main_cluster = false' | sudo tee -a /etc/postgresql-common/createcluster.conf
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-18
+          bin=/usr/lib/postgresql/18/bin
+          for program in initdb postgres; do
+            version=$("$bin/$program" --version)
+            echo "$version"
+            if ! [[ $version =~ \(PostgreSQL\)\ 18\. ]]; then
+              echo "::error::$bin/$program is '$version', not 18, the major the broker's role tests require" >&2
+              exit 1
+            fi
+          done
+          # The unit step's pg_config, initdb and postgres are 18's: pgcluster reads pg_config --bindir.
+          echo "$bin" >> "$GITHUB_PATH"
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5

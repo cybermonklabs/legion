@@ -2915,6 +2915,18 @@ The install step runs only in leg 5 and does not install Java. The `modelreplay/
 is a target of the formal-models unit, not of envoy-go's, and runs in the formal-models fixture
 leg, which installs its own tools.
 
+## Why envoy-go legs 1 and 2 install PostgreSQL 18
+
+Legs 1 and 2 run the secrets broker's packages (.github/go-legs.yaml), among them the role tests of cmd/cipherd, internal/cipher/store and internal/cipher/store/storetest.
+Those tests create, change and drop cluster-wide roles, so each starts an isolated native PostgreSQL cluster through internal/testpg/pgcluster and leaves the job's shared service untouched.
+pgcluster runs the initdb and postgres of the directory that `pg_config --bindir` names, or PATH's own where PATH holds no pg_config.
+The tests refuse a server whose major is not 18, the major of the job's service image.
+The runner image's own server is PostgreSQL 16, so with its programs those tests fail with `required isolated PostgreSQL 18 fixture: version=160016`.
+The step installs postgresql-18 from apt.postgresql.org, with the signing key held to `packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256` as daemon-go's install holds it.
+It checks that the initdb and postgres of /usr/lib/postgresql/18/bin print 18, and puts that directory first on PATH for the steps after it, so the unit step's pg_config, initdb and postgres are 18's.
+It writes `create_main_cluster = false` before the install, so apt starts no cluster: the tests make each cluster themselves from those programs, and a cluster apt started would serve nothing and only hold memory beside the service.
+Legs 3 to 5 run no package that starts such a cluster, so they skip the step.
+
 ## Why envoy's Go tests run in legs
 
 A go test step lasts as long as its longest package, or as its packages' sum over the runner's
