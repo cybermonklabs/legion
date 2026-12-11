@@ -464,15 +464,20 @@ async function introspects(
     })
   );
   if (validityMatches) want.valid_for = validFor;
-  // credential_created_at is this run's own, held to a minute of now as the Go fixture holds it.
-  const made = answer.credential_created_at;
-  if (
-    (kind === "machine-login" || kind === "machine-login-with-a-cut") &&
-    typeof made === "number" &&
-    Number.isInteger(made) &&
-    Math.abs(made - Date.now() / 1000) <= 60
-  ) {
-    want.credential_created_at = made;
+  if (kind === "machine-login" || kind === "machine-login-with-a-cut") {
+    // credential_created_at is this run's own, held to a minute of now as the Go fixture holds it.
+    const made = answer.credential_created_at;
+    const madeMatches =
+      typeof made === "number" &&
+      Number.isInteger(made) &&
+      Math.abs(made - Date.now() / 1000) <= 60;
+    report(
+      `POST /v1/oauth/introspect [${what}] credential time`,
+      madeMatches,
+      `credential_created_at=${String(made)}`,
+      "an integer within 60 seconds of now"
+    );
+    if (madeMatches) want.credential_created_at = made;
   }
   const differ = [...new Set([...Object.keys(want), ...Object.keys(answer)])]
     .filter((name) => JSON.stringify(want[name]) !== JSON.stringify(answer[name]))
