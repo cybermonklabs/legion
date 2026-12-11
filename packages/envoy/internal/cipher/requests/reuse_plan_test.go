@@ -60,6 +60,7 @@ type reuseCallTrace struct {
 	internal  int
 	actual    map[uint32]map[string]*reuseStatementHistory
 	sent      []*reuseExecution
+	err       error
 }
 
 func (c *reuseCallTrace) statementHistory(conn *pgx.Conn, sql string) *reuseStatementHistory {
@@ -85,12 +86,46 @@ func (c *reuseCallTrace) internalTraffic(ctx context.Context, conn *pgx.Conn, ki
 	return true
 }
 
-func (c *reuseCallTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+// Fatal must unwind only the measurement, not pgxpool's acquired connection.
+// QueryStart catches this private panic, records it and cancels the SQL context.
+type reuseTraceFailure struct{ err error }
+type reuseTraceTB struct{ testing.TB }
+
+func (t reuseTraceTB) Fatal(args ...any) {
+	panic(reuseTraceFailure{fmt.Errorf("%s", fmt.Sprint(args...))})
+}
+
+func (t reuseTraceTB) Fatalf(format string, args ...any) {
+	panic(reuseTraceFailure{fmt.Errorf(format, args...)})
+}
+
+func (c *reuseCallTrace) refuse(ctx context.Context, err error) context.Context {
+	if c.err == nil {
+		c.err = err
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	return cancelled
+}
+
+func (c *reuseCallTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) (traced context.Context) {
 	if c.internalTraffic(ctx, conn, "query", data.SQL) {
 		return ctx
 	}
+	defer func() {
+		if p := recover(); p != nil {
+			failure, ok := p.(reuseTraceFailure)
+			if !ok {
+				panic(p)
+			}
+			traced = c.refuse(ctx, failure.err)
+		}
+	}()
+	if c.armed && c.err != nil {
+		return c.refuse(ctx, c.err)
+	}
 	if c.armed && ctx.Value(reuseCallKey{}) != c {
-		c.t.Fatalf("unmarked SQL while reuse recorder armed: %s", data.SQL)
+		return c.refuse(ctx, fmt.Errorf("unmarked SQL while reuse recorder armed: %s", data.SQL))
 	}
 	ctx = context.WithValue(ctx, reuseHistoryKey{}, c.statementHistory(conn, data.SQL))
 	if !c.armed {
@@ -98,7 +133,7 @@ func (c *reuseCallTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	}
 	bindings, err := json.Marshal(data.Args)
 	if err != nil {
-		c.t.Fatalf("retain reuse bindings: %v", err)
+		return c.refuse(ctx, fmt.Errorf("retain reuse bindings: %w", err))
 	}
 	e := &reuseExecution{
 		statement: explaintest.Statement{SQL: data.SQL, Args: slices.Clone(data.Args)},
@@ -132,6 +167,7 @@ func (c reuseEnvelopeConn) QueryRow(ctx context.Context, sql string, args ...any
 func (c reuseEnvelopeConn) Conn() *pgx.Conn { return c.conn }
 
 func (c *reuseCallTrace) measure(ctx context.Context, conn *pgx.Conn, e *reuseExecution) {
+	t := reuseTraceTB{c.t}
 	// Explicitly mark all replay/setup traffic, with neither actual-call nor
 	// outer-execution markers inherited by recursive tracing.
 	internal := context.WithValue(ctx, reuseCallKey{}, nil)
@@ -142,11 +178,11 @@ func (c *reuseCallTrace) measure(ctx context.Context, conn *pgx.Conn, e *reuseEx
 	case 'I':
 		tx, err := conn.Begin(internal)
 		if err != nil {
-			c.t.Fatalf("begin same-connection reuse measurement: %v", err)
+			t.Fatalf("begin same-connection reuse measurement: %v", err)
 		}
 		defer func() {
 			if err := tx.Rollback(cleanup); err != nil {
-				c.t.Fatalf("roll back reuse measurement: %v", err)
+				t.Fatalf("roll back reuse measurement: %v", err)
 			}
 		}()
 	case 'T':
@@ -154,31 +190,31 @@ func (c *reuseCallTrace) measure(ctx context.Context, conn *pgx.Conn, e *reuseEx
 		// Roll back only the measurement, preserving the actual UPDATE that
 		// preceded the audit INSERT in this very transaction.
 		if _, err := conn.Exec(internal, "savepoint reuse_measurement"); err != nil {
-			c.t.Fatalf("begin reuse measurement savepoint: %v", err)
+			t.Fatalf("begin reuse measurement savepoint: %v", err)
 		}
 		defer func() {
 			if _, err := conn.Exec(cleanup, "rollback to savepoint reuse_measurement"); err != nil {
-				c.t.Fatalf("restore actual reuse transaction: %v", err)
+				t.Fatalf("restore actual reuse transaction: %v", err)
 			}
 			if _, err := conn.Exec(cleanup, "release savepoint reuse_measurement"); err != nil {
-				c.t.Fatalf("release reuse measurement savepoint: %v", err)
+				t.Fatalf("release reuse measurement savepoint: %v", err)
 			}
 		}()
 	default:
-		c.t.Fatalf("reuse measurement cannot preserve transaction state %c", e.txBefore)
+		t.Fatalf("reuse measurement cannot preserve transaction state %c", e.txBefore)
 	}
 	if c.dropIndex {
 		if e.txBefore != 'I' {
-			c.t.Fatal("dropped-index control cannot run inside the actual writing transaction")
+			t.Fatal("dropped-index control cannot run inside the actual writing transaction")
 		}
 		if _, err := conn.Exec(internal, "drop index grants_enrollment_live_expiry"); err != nil {
-			c.t.Fatalf("drop grants index for control: %v", err)
+			t.Fatalf("drop grants index for control: %v", err)
 		}
 	}
-	e.envelope = explaintest.ExplainEnvelopeIn(c.t, internal, reuseEnvelopeConn{conn}, e.statement, c.mode, "text", c.warmups)
+	e.envelope = explaintest.ExplainEnvelopeIn(t, internal, reuseEnvelopeConn{conn}, e.statement, c.mode, "text", c.warmups)
 	use := e.envelope.PreparedPlanUse
 	if use == nil || use.GenericPlans+use.CustomPlans != int64(c.warmups+1) {
-		c.t.Fatalf("reuse diagnostic prepared execution history=%+v, want %d executions", use, c.warmups+1)
+		t.Fatalf("reuse diagnostic prepared execution history=%+v, want %d executions", use, c.warmups+1)
 	}
 	types := make([]string, len(e.statement.Args))
 	for i, arg := range e.statement.Args {
@@ -202,7 +238,7 @@ func (c *reuseCallTrace) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data
 		e.err, e.rows = data.Err, data.CommandTag.RowsAffected()
 		e.completed = true
 		if conn.PgConn().PID() != e.backend || conn.PgConn().TxStatus() != e.txBefore && !e.control {
-			c.t.Fatalf("measurement changed actual backend/transaction: backend=%d/%d tx=%c/%c", e.backend, conn.PgConn().PID(), e.txBefore, conn.PgConn().TxStatus())
+			c.err = fmt.Errorf("measurement changed actual backend/transaction: backend=%d/%d tx=%c/%c", e.backend, conn.PgConn().PID(), e.txBefore, conn.PgConn().TxStatus())
 		}
 		c.t.Logf("reuse actual_end statement=%d backend=%d tx_before=%c tx_after=%c tag=%q rows=%d actual_prepared_name=%q actual_observed_executions=%d actual_plan_use=unobserved diagnostic_history=separate err=%v",
 			slices.Index(c.sent, e)+1, e.backend, e.txBefore, conn.PgConn().TxStatus(), data.CommandTag.String(), e.rows, history.name, history.executions, e.err)
@@ -214,7 +250,7 @@ func (c *reuseCallTrace) TracePrepareStart(ctx context.Context, conn *pgx.Conn, 
 		return ctx
 	}
 	if c.armed && ctx.Value(reuseCallKey{}) != c {
-		c.t.Fatalf("unmarked preparation while reuse recorder armed: %s", data.SQL)
+		return c.refuse(ctx, fmt.Errorf("unmarked preparation while reuse recorder armed: %s", data.SQL))
 	}
 	return context.WithValue(ctx, reusePrepareKey{}, data)
 }
@@ -232,7 +268,7 @@ func (c *reuseCallTrace) TracePrepareEnd(ctx context.Context, conn *pgx.Conn, da
 
 func (c *reuseCallTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
 	if c.armed {
-		c.t.Fatal("batch traffic while reuse recorder armed has no per-statement envelope")
+		return c.refuse(ctx, fmt.Errorf("batch traffic while reuse recorder armed has no per-statement envelope"))
 	}
 	return ctx
 }
@@ -241,7 +277,7 @@ func (*reuseCallTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchE
 
 func (c *reuseCallTrace) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromStartData) context.Context {
 	if c.armed {
-		c.t.Fatal("COPY traffic while reuse recorder armed has no per-statement envelope")
+		return c.refuse(ctx, fmt.Errorf("COPY traffic while reuse recorder armed has no per-statement envelope"))
 	}
 	return ctx
 }
@@ -249,6 +285,9 @@ func (*reuseCallTrace) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCop
 
 func (c *reuseCallTrace) total(t testing.TB) float64 {
 	t.Helper()
+	if c.err != nil {
+		t.Fatal(c.err)
+	}
 	var total, planning float64
 	var statements, controls int
 	for i, e := range c.sent {
@@ -291,7 +330,7 @@ func requireReuseCallBelowFifty(t testing.TB, total float64) {
 }
 
 var reusePlanCases = []string{
-	"lookup_only", "candidate_recheck", "grant_ending", "human_success",
+	"lookup_only", "lookup_only_human_nonmatch", "candidate_recheck", "grant_ending", "human_success",
 	"newest_rejected_then_older_success", "judged_approval",
 }
 
@@ -343,6 +382,10 @@ func newReusePlanFixture(t *testing.T, st *store.Store, name string) reusePlanFi
 				t.Fatal("candidate_recheck did not change the policy version")
 			}
 		}
+	case "lookup_only_human_nonmatch":
+		r, grant := approvedGrant(t, m, testAudience, holder, key, approver, "DEEL_API_KEY")
+		f.requestID, f.grantID, f.lifetime = r.ID, grant, r.LifetimeSeconds
+		f.wantReuse = false
 	case "grant_ending":
 		f.names, f.lifetime = []string{"LISTED_KEY"}, new(anHour)
 		retag(t, m, listedSecret("LISTED_KEY", fixtureOperator, policy.TierAgent, fixtureOperator))
@@ -431,11 +474,17 @@ func traceReuseFixture(t *testing.T, trace *reuseCallTrace, f reusePlanFixture, 
 		defer func() { trace.armed = false }()
 		return m.reuseLiveGrant(ctx, f.enrollment, sortedCopy(f.names), f.lifetime, set, record.Target{}, facts, nil)
 	}()
+	if trace.err != nil {
+		t.Fatal(trace.err)
+	}
 	if err != nil || ok != f.wantReuse {
 		t.Fatalf("actual reuseLiveGrant = %+v, %v, %v; want reused=%v", r, ok, err, f.wantReuse)
 	}
 	if ok && (r.ID != f.requestID || r.GrantID == nil || *r.GrantID != f.grantID) {
 		t.Fatalf("reused %+v, want request=%s grant=%s", r, f.requestID, f.grantID)
+	}
+	if !f.wantReuse && !f.ending && (len(trace.sent) != 1 || trace.sent[0].rows == 0) {
+		t.Fatalf("non-matching grant lookup must read a live candidate and run no further SQL: %+v", trace.sent)
 	}
 	if ok {
 		verifier := &Machine{Store: verification}
@@ -584,28 +633,77 @@ func TestReuseMeasurementPreservesEndingTransaction(t *testing.T) {
 
 func TestReuseRecorderRejectsUnmarkedBatchAndCopy(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"unmarked SQL", "unmarked preparation", "batch", "COPY"} {
+	st := storetest.Open(t)
+	for _, kind := range []string{"unmarked SQL/Exec", "unmarked SQL/Query", "unmarked SQL/QueryRow", "unmarked SQL/Begin", "unmarked preparation", "batch", "COPY", "measurement failure"} {
 		t.Run(kind, func(t *testing.T) {
-			recorder := &fatalRecorder{TB: t}
-			trace := &reuseCallTrace{t: recorder, armed: true}
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				switch kind {
-				case "unmarked SQL":
-					trace.TraceQueryStart(t.Context(), nil, pgx.TraceQueryStartData{SQL: "select 1"})
-				case "unmarked preparation":
-					trace.TracePrepareStart(t.Context(), nil, pgx.TracePrepareStartData{SQL: "select 1"})
-				case "batch":
-					trace.TraceBatchStart(t.Context(), nil, pgx.TraceBatchStartData{})
-				case "COPY":
-					trace.TraceCopyFromStart(t.Context(), nil, pgx.TraceCopyFromStartData{})
-				}
-			}()
-			<-done
-			if recorder.message == "" || !strings.Contains(recorder.message, kind) {
-				t.Fatalf("unaccounted %s was not refused: %q", kind, recorder.message)
+			trace := &reuseCallTrace{t: t, mode: "auto"}
+			config := st.Pool.Config()
+			config.ConnConfig.Tracer = trace
+			config.MaxConns, config.MinConns = 1, 0
+			pool, err := pgxpool.NewWithConfig(t.Context(), config)
+			if err != nil {
+				t.Fatal(err)
 			}
+			defer pool.Close()
+			if _, err := pool.Exec(t.Context(), "create temporary table reuse_copy_probe (n int)"); err != nil {
+				t.Fatal(err)
+			}
+			trace.armed = true
+			ctx := t.Context()
+			switch kind {
+			case "unmarked SQL/Exec":
+				_, err = pool.Exec(ctx, "select 1")
+			case "unmarked SQL/Query":
+				var rows pgx.Rows
+				rows, err = pool.Query(ctx, "select 1")
+				if rows != nil {
+					rows.Close()
+				}
+			case "unmarked SQL/QueryRow", "measurement failure":
+				if kind == "measurement failure" {
+					trace.mode = "invalid"
+					ctx = context.WithValue(ctx, reuseCallKey{}, trace)
+				}
+				var n int
+				err = pool.QueryRow(ctx, "select 1").Scan(&n)
+			case "unmarked SQL/Begin":
+				var tx pgx.Tx
+				tx, err = pool.Begin(ctx)
+				if tx != nil {
+					_ = tx.Rollback(ctx)
+				}
+			case "unmarked preparation":
+				conn, acquireErr := pool.Acquire(ctx)
+				if acquireErr != nil {
+					t.Fatal(acquireErr)
+				}
+				_, err = conn.Conn().Prepare(ctx, "unmarked_probe", "select 1")
+				conn.Release()
+			case "batch":
+				batch := &pgx.Batch{}
+				batch.Queue("select 1")
+				err = pool.SendBatch(ctx, batch).Close()
+			case "COPY":
+				_, err = pool.CopyFrom(ctx, pgx.Identifier{"reuse_copy_probe"}, []string{"n"}, pgx.CopyFromRows([][]any{{1}}))
+			}
+			trace.armed = false
+			want, _, _ := strings.Cut(kind, "/")
+			if kind == "measurement failure" {
+				want = "unknown prepared plan mode"
+			}
+			if err == nil || trace.err == nil || !strings.Contains(trace.err.Error(), want) {
+				t.Fatalf("unaccounted %s was not refused: call=%v recorder=%v", kind, err, trace.err)
+			}
+			if _, err := pool.Exec(t.Context(), "select 1"); err != nil {
+				t.Fatalf("pool cannot execute after recorder refusal: %v", err)
+			}
+			// A refused BEGIN can destroy its connection asynchronously.
+			// Close must finish before checking that no acquisition remains.
+			pool.Close()
+			if pool.Stat().AcquiredConns() != 0 {
+				t.Fatal("refused call left a pool connection acquired")
+			}
+			t.Logf("refused %s: %v; pool reuse and Close completed; acquired connections=0", kind, trace.err)
 		})
 	}
 }

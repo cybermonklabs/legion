@@ -1711,7 +1711,7 @@ func matchingRequests(ctx context.Context, q querier, query, enrollmentID string
 		var kind []byte
 		r := &match.request
 		if err := rows.Scan(&match.requestID, &match.grantID, &match.rulesVersion,
-			&r.State, &r.LifetimeSeconds, &r.DecidedAt, &r.DecidedBy, &r.Detail, &r.RecordID, &r.Approver,
+			&r.State, &r.LifetimeSeconds, &r.DecidedAt, &r.DecidedBy, &r.Detail, &r.RecordID,
 			&g.name, &g.source, &g.decision, &g.profileDigest, &kind, &g.target.Account,
 			&g.target.Repositories, &g.gitHubAppField, &g.gitHubAppReadOnly); err != nil {
 			return nil, err
@@ -1756,16 +1756,16 @@ func writtenBeforeMigration13(alias string) string {
 // reuseLookupQuery reads live grants of enrollment $1, newest first, and each
 // grant's granted request for lifetime $2 (including writtenBeforeMigration13).
 // It carries the request's response fields and every per-name authorization fact
-// out of those same probes. The record's approver is its stored column, as Get
-// answers it; chain verification still independently reads and verifies the full
-// signed record and all terminal events. A secretless request answers no row.
+// out of those same probes. Chain verification supplies the approver: createPending
+// stores body.Approver verbatim in the append-only record's approver column, which
+// Get reads. A secretless request answers no row.
 //
 // The lateral over requests ends in `offset 0`, which keeps the planner from pulling it up into a
 // plain join of the statement. Pulled up, the generic plan a prepared statement settles on reads
 // every request of the enrollment through requests_enrollment and hashes them against the
 // grants, which is the read of every request this statement exists to avoid.
 var reuseLookupQuery = `select r.id, g.id::text, r.rules_version,
-		r.state, r.lifetime_seconds, r.decided_at, r.decided_by, r.decision_detail, r.record_id, cr.approver,
+		r.state, r.lifetime_seconds, r.decided_at, r.decided_by, r.decision_detail, r.record_id,
 		s.name as secret_name, s.source, s.decision, s.airlock_digest, s.airlock_kind,
 		coalesce(s.target_account, ''), s.target_repositories, s.github_app_field, s.github_app_read_only
 	from grants g
@@ -1776,7 +1776,6 @@ var reuseLookupQuery = `select r.id, g.id::text, r.rules_version,
 		)
 		offset 0
 	) r
-	left join credential_requests cr on cr.id=r.record_id
 	left join request_secrets s on s.request_id=r.id
 	where g.enrollment_id=$1 and g.revoked_at is null and ` + grantUnexpiredIndexed("g") + ` and s.name is not null
 	order by g.created_at desc, g.id, s.name`
@@ -1875,7 +1874,7 @@ candidates:
 		// The chain first, as a release checks it: one that fails, or a group approval that has
 		// lapsed, is passed over for the next candidate, its lines written as a release writes
 		// them.
-		recordID, chainErr := m.verifyRequestChain(ctx, match.request.RecordID, granted)
+		recordID, approver, chainErr := m.verifyRequestChain(ctx, match.request.RecordID, granted)
 		if recordID, err := m.checkedChainForRelease(ctx, match.grantID, enr.ID, "reuse", recordID, chainErr); err != nil {
 			m.noteLapsedApprover(match.grantID, recordID, "reuse", granted, err)
 			if errors.Is(err, ErrGrantChainInvalid) || errors.Is(err, ErrGrantNotLive) {
@@ -1928,6 +1927,9 @@ candidates:
 				}
 				return Request{}, false, nil
 			}
+		}
+		if match.request.RecordID != nil {
+			match.request.Approver = &approver
 		}
 		return match.request, true, nil
 	}

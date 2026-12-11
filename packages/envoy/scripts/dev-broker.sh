@@ -171,7 +171,9 @@
 # dev-postgres.sh creates, starts or reuses, and refuses when it runs an image other than that
 # script's pinned pgvector one, or, with DEV_BROKER_POSTGRES_URL set
 # (postgres://<user>@<host>:<port>/<database>, a role that may create databases), on that server
-# through psql, with no Docker at all. cmd/cipherd binds before it reports anything and
+# through psql, with no Docker at all. The broker's explicit migrate command prepares membership
+# and concurrent indexes before the serving process starts.
+# cmd/cipherd binds before it reports anything and
 # logs the address it actually bound; this script waits for that line and reads the real port from
 # it, so a curl success can only ever mean this instance's own broker answered. It reads the
 # metrics port from the broker's "broker metrics listening" line the same way, and prints it in
@@ -830,6 +832,13 @@ broker_run() {
     exec "$BROKER_BIN"
   fi
 }
+
+# Complete membership initialization and concurrent indexes before the server starts.
+echo "dev-broker: migrating broker database..." >&2
+if ! (exec_with_env PATH="$PATH" BROKER_DATABASE_URL="$POSTGRES_URL" -- "$BROKER_BIN" migrate); then
+  echo "dev-broker: database migration failed; broker was not started" >&2
+  exit 1
+fi
 
 # --- Start the broker: BROKER_LISTEN_ADDR/BROKER_PUBLIC_URL of port 0 (above); its own log names
 # the real address once Listen succeeds. Output is teed to BROKER_LOG (read below) and to this

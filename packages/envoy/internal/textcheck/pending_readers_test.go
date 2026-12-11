@@ -161,9 +161,17 @@ var pendingReaderContracts = []callerRow{
 		why: "test-only exact-candidate source/binary builder: retained private overlays mutate Client.Pending and the complete in-process reader; source strings describe causal controls rather than introducing a serving reader or writer",
 	},
 	{
-		files: pendingFiles("packages/envoy/cmd/cipherd/", `membership_process_fixture_test.go membership_process_scenarios_test.go`),
+		files: []string{"packages/envoy/cmd/cipherd/membership_process_scenarios_test.go"},
 		tests: []namedTest{goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipMigrateProcess")},
-		why:   "tagged actual-process membership-migrate driver: compares explicit keyset pages against the legacy complete reader across all state filters and verifies unready-generation legacy fallback and same-process activation",
+		why:   "tagged actual-process membership-migrate driver: compares explicit keyset pages against the same-database complete in-process reader and authoritative SQL order across all state filters, and verifies the typed unready-generation refusal, zero unready anchor reads and same-process activation",
+	},
+	{
+		files: []string{"packages/envoy/cmd/cipherd/README.md"},
+		tests: []namedTest{
+			goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipMigrateProcess"),
+			goTest("packages/envoy/cmd/cipherd", "TestMembershipDriverSmoke"),
+		},
+		why: "process-proof invocation documentation: describes the same-database complete-reader oracle, retained process inputs and causal controls; contains no independent executable pending-list client",
 	},
 	{
 		files: []string{"packages/envoy/internal/dispatch/cipher/client_test.go"},
@@ -203,7 +211,7 @@ var pendingReaderContracts = []callerRow{
 	},
 	{
 		files: pendingFiles("packages/envoy/.changes/unreleased/", `INFRA-5943-Added-20261126-085740.yaml INFRA-6421-Fixed-20261128-174755.yaml INFRA-8218-Added-20261208-122417.yaml INFRA-8218-Changed-20261208-110010.yaml pr4148-shared-request-responsible.yaml pr4195-pending-and-drain.yaml pr4374-expired-credential-requests.yaml pr4838-Fixed-20261121-131608.yaml pr8081-pending-pages.yaml`),
-		why:   "release-note artifacts: describe pending state/responsibility/refusal behavior and the relays' request-line fields, contain no executable list reader",
+		why:   "release-note artifacts: describe earlier and current pending state/responsibility/refusal/paging behavior, including the bounded unmarked read's 409 PENDING_PAGING_REQUIRED and unready-generation 503 refusals, and the relays' request-line fields; contain no executable list reader",
 	},
 	{
 		files: pendingFiles("packages/contracts/.changes/unreleased/", `INFRA-5943-Added-20261126-113742.yaml pr6663-pending-request-ended.yaml`),
