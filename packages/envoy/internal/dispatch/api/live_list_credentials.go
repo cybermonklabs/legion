@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -175,7 +176,7 @@ func credentialLogin(actor model.Actor) string {
 type credentialBrokerReaders struct {
 	server *server
 	// work counts each reader's loop and the intake, which waitBackground waits out.
-	work backgroundWork
+	work duty.Work
 	// observe, when set, is told of each read and each decision heard; tests set it before any
 	// view starts.
 	observe func(credentialReaderNote)
@@ -284,7 +285,7 @@ func (b *credentialBrokerReaders) start(view *listView) func() {
 		ctx, cancel := context.WithCancel(b.server.lifetime)
 		reader = &credentialBrokerReader{login: login, reader: view.reader, ctx: ctx, cancel: cancel, kick: make(chan struct{}, 1)}
 		b.readers[login] = reader
-		b.work.goDetached(func() { b.run(reader) })
+		b.work.Go(func() { b.run(reader) })
 	}
 	reader.views++
 	return func() { b.leave(reader) }
@@ -415,7 +416,7 @@ func (b *credentialBrokerReaders) takeDecisionsLocked() {
 	decisions.take()
 	ctx, stop := context.WithCancel(b.server.lifetime)
 	b.stopIntake = stop
-	b.work.goDetached(func() {
+	b.work.Go(func() {
 		for {
 			select {
 			case <-ctx.Done():
@@ -480,7 +481,7 @@ func (b *credentialBrokerReaders) decided(ctx context.Context, login string) {
 	// The hold mark is the goroutine's own: the request's may still hold a connection of the pool
 	// while the notification runs (store.ErrNestedAcquire).
 	notifying := store.ForConcurrentWorker(detachedFrom(ctx))
-	b.server.detached.goDetached(func() {
+	b.server.detached.Go(func() {
 		ctx, cancel := context.WithTimeout(notifying, credentialsDecidedNotifyBound)
 		defer cancel()
 		if _, err := database.Pool.Exec(ctx, `select pg_notify($1, json_build_object('login', $2::text, 'process', $3::text)::text)`,
@@ -491,7 +492,7 @@ func (b *credentialBrokerReaders) decided(ctx context.Context, login string) {
 }
 
 // wait returns once every reader's loop and the intake have, after the lifetime ended.
-func (b *credentialBrokerReaders) wait() { b.work.wait() }
+func (b *credentialBrokerReaders) wait() { b.work.Wait() }
 
 func (b *credentialBrokerReaders) note(n credentialReaderNote) {
 	if b.observe != nil {

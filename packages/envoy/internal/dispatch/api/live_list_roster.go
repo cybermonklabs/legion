@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -53,7 +54,7 @@ const listRosterReadsMetric = "envoy_dispatch_list_roster_reads_total"
 type rosterRefresher struct {
 	server *server
 	// work counts its loop, which waitBackground waits out.
-	work  backgroundWork
+	work  duty.Work
 	reads *metrics.Counter
 	// observe, when set, is told of each read once its next is armed; tests set it before any view
 	// starts.
@@ -113,7 +114,7 @@ func (r *rosterRefresher) start(*listView) func() {
 		current := &rosterRun{ready: make(chan struct{})}
 		r.stop, r.current = stop, current
 		r.turnLocked()
-		r.work.goDetached(func() { r.run(ctx, current) })
+		r.work.Go(func() { r.run(ctx, current) })
 	}
 	return sync.OnceFunc(r.leave)
 }
@@ -290,7 +291,7 @@ func (seen rosterSeen) wait(period time.Duration) time.Duration {
 }
 
 // wait returns once the loop has, after the lifetime ended.
-func (r *rosterRefresher) wait() { r.work.wait() }
+func (r *rosterRefresher) wait() { r.work.Wait() }
 
 func (r *rosterRefresher) note(n rosterRefresherNote) {
 	if r.observe != nil {
