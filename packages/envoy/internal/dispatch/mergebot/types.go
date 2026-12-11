@@ -236,6 +236,7 @@ const (
 	StagingUnknown         StagingVerdict = "unknown"
 	StagingNotReady        StagingVerdict = "not_ready"
 	StagingStalled         StagingVerdict = "stalled"
+	StagingRetryUnproven   StagingVerdict = "retry_unproven"
 )
 
 // Reasons a member leaves a staging.
@@ -311,6 +312,9 @@ type RetryPair struct {
 	Target  string
 	Key     string
 	Members []int
+	// PassedRun supplied an executed pass at this key on an earlier push of
+	// this same staging. Zero (including older JSON rows) proves nothing.
+	PassedRun int64 `json:",omitempty"`
 }
 
 // StagingLeft is one member's notice. Unknown notices come from staging members,

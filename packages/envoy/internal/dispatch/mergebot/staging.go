@@ -355,6 +355,14 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		failedJobs = failures.Jobs
 	}
 	if recovery := recoveryOf(jobs, failedJobs); recovery.Restart {
+		if len(push.Retry) > 0 {
+			executed, readErr := b.StagingGitHub.ExecutedTargets(ctx, s.Repo, push.Run)
+			if readErr != nil {
+				b.log().Warn("dispatch: merge bot: read retry execution before recovery", "repo", s.Repo, "staging", s.ID, "run", push.Run, "error", readErr)
+			} else {
+				push.Retry = retryPasses(push.Retry, push.Run, executed)
+			}
+		}
 		return b.cancelStaging(ctx, s, push, recovery.Works, PushOutsideCancel)
 	}
 	if push.CompletedAt.IsZero() {
@@ -390,8 +398,18 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		if err != nil {
 			return false, err
 		}
+		push.Retry = retryPasses(push.Retry, push.Run, executed)
+		if unprovenRetryCache(s, push, executed) {
+			if state == RunRed {
+				record := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
+				if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
+					return false, err
+				}
+			}
+			return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingRetryUnproven, nil, nil, b.Modes[s.Repo]))
+		}
 		var admitted bool
-		admitted, cause = admitRetry(push.Retry, state, cause, executed)
+		admitted, cause = admitRetry(s, push, state, cause, executed)
 		if admitted {
 			return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingPassed, nil, nil, b.Modes[s.Repo]))
 		}
