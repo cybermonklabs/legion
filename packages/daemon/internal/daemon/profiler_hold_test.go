@@ -74,7 +74,7 @@ func TestProfilerStopsBeforeProjectHoldRelease(t *testing.T) {
 		listener, err := net.Listen("tcp4", <-profilerAddress)
 		releaseResult <- err
 		if err == nil {
-			defer listener.Close()
+			defer func() { _ = listener.Close() }()
 		}
 		<-continueRelease
 	}
