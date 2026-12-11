@@ -190,8 +190,9 @@ vet and build, such as `go -C packages/daemon test ./...`, `go -C packages/envoy
 Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEGION_TEST_PG_DSN`
 set, to CI. It names no other whole-package
 `(cd packages/<package> && bun run typecheck && bun run test)`, whose test run is a whole-package
-suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It leaves the
-place of those heavy runs to the project's deployment instructions. These whole runs leave the
+suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It sends those
+heavy runs to the deployment repository's `legion/remote-test/legion-remote-test.sh`, at a pushed
+commit (its guide is beside it). These whole runs leave the
 pod, and CI runs each of them, on the pull request or, for a slow suite the pull request holds
 back, in the merge queue. CI's run of `packages/dispatch`'s `test` script, whose lanes run in two
 jobs, has no Postgres, so its cases that need `LEGION_TEST_PG_DSN` skip there. A role whose change

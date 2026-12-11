@@ -74,12 +74,16 @@ export function AskThreadDisclosure({
   // the field and a screen reader meets the expanded panel right after its button. The control is
   // "Write a reply" so a screen reader can tell it from the form's own "Reply" submit button.
   // The pair sits where the order puts a reply box: next to the newest message.
+  // A change of order swaps the thread with the composer, so the thread is keyed: React moves the
+  // same `AskThread` rather than drawing a new one in its slot, and the replies the reader
+  // unfolded (`showAllReplies`) stay unfolded.
   const threadNode =
     replyCount === 0 ? null : (
       <AskThread
         ask={ask}
         currentReplyId={currentReplyId}
         embedded={embedded}
+        key="thread"
         markNewest={markNewest}
         order={order}
         owner={owner}

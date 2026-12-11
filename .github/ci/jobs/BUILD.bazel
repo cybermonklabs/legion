@@ -121,6 +121,15 @@ filegroup(
 )
 
 filegroup(
+    name = "action_install_codex",
+    srcs = [
+        ":ci_tools",
+        "//:.codex-pin",
+        "//.github/actions/install-codex:all_files",
+    ],
+)
+
+filegroup(
     name = "action_install_crane",
     srcs = [
         ":ci_tools",
@@ -490,6 +499,7 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_claude_code",
+        ":action_install_codex",
         ":action_install_zsh",
         ":action_private_names_packed_plugin",
         ":action_pull_test_images",
@@ -1267,7 +1277,8 @@ job_steps_test(
 # temurin-jre and apalache rows). It also holds the filegroup of each action its steps use, and of
 # each other action that names a file outside its own directory (architecture-check, bazel-test,
 # ci-unit-result, go-cpu-report, go-cpu-start, spec-check), since job-steps.sh holds every action of
-# the target to the files it names.
+# the target to the files it names. The script also reads MODULE.bazel for the rows a Bazel
+# repository rule reads (its `row = "<row>",` lines), so this target holds that file too.
 job_steps_test(
     name = "tool-fallback_steps",
     data = [
@@ -1290,6 +1301,7 @@ job_steps_test(
         ":action_setup_bun",
         ":action_spec_check",
         ":ci_tools_proof",
+        "//:MODULE.bazel",
         "//.github/actions:tree",
         "//.github/scripts:check-ci-tools.sh",
         "//.github/scripts:disk_watch.py",

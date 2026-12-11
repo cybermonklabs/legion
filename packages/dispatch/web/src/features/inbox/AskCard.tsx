@@ -3,7 +3,6 @@ import { askUrgencyAccent } from "@legion/design/theme/classes";
 import { card } from "@legion/design/theme/shell-classes";
 import type { MutationKey } from "@tanstack/react-query";
 import {
-  Fragment,
   type ReactNode,
   useCallback,
   useContext,
@@ -104,12 +103,15 @@ const PAGE_URGENCY_ACCENT: Record<AskUrgency, string> = {
  * question, options and answer parts, its split button and its settled record, and the ask's one
  * header on their first line (`ask-body/AskHeader.tsx`), inside the card's own frame. The card
  * holds what its surfaces alone draw - the urgency accent, the edit history, the references and
- * the ask's thread - and draws each above the body or below it, never between its parts: the
- * thread above it where the reader's thread order puts the answer box at the foot (Oldest first),
- * else below it. The urgency is the card's coloured edge alone, and its name for a screen reader:
- * no label on the card repeats it, in a phone's reading view either. It also holds the form that
- * holds the ask's state (`useAskAnswerForm`), which reads the ask's thread while the card stands
- * on screen or near it (`useQueriesOnScreen`).
+ * the ask's thread - and draws the edit history and the references below the body. The thread
+ * goes under a settled ask's record; an ask that takes an answer, open or with its answer being
+ * changed, hands its thread to the body (`AskBodyProps.thread`), which draws it under the
+ * question, as every thread draws its root first, on the side of the options and the answer box
+ * the reader's thread order puts a reply box (`AskBodyProps.answerFirst`): above them in Oldest
+ * first, below them in Newest first. The urgency is the card's coloured edge alone, and its name
+ * for a screen reader: no label on the card repeats it, in a phone's reading view either. It also
+ * holds the form that holds the ask's state (`useAskAnswerForm`), which reads the ask's thread
+ * while the card stands on screen or near it (`useQueriesOnScreen`).
  */
 export function AskCard({
   artifactSlug,
@@ -298,6 +300,7 @@ export function AskCard({
   const body = (
     <AskBody
       agentNames="live"
+      answerFirst={answerFirst}
       artifactSlug={artifactSlug}
       ask={ask}
       documentLink={documentLink}
@@ -310,6 +313,7 @@ export function AskCard({
       quote={{ answer: answerQuoteKey, record: settledRef }}
       renderText={markdownText}
       rewrite={rewriteAsk}
+      thread={completed === null ? threadNode : undefined}
     />
   );
   const readNotice =
@@ -329,21 +333,6 @@ export function AskCard({
       </>
     );
   }
-
-  // The thread, and the body that holds the form that answers the ask with the way out of it,
-  // each as one keyed block, so the card moves them past each other when the order changes (below).
-  const threadBlock = <Fragment key="thread">{threadNode}</Fragment>;
-  const answerBlock = (
-    <Fragment key="answer">
-      {body}
-      {readNotice}
-      {/* A rewrite is an edit of the ask, which its badge already marks. */}
-      {displayedAsk.rewrite?.state === "rewritten" ? null : (
-        <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
-      )}
-      {referencedByNode}
-    </Fragment>
-  );
 
   return (
     <article
@@ -368,11 +357,13 @@ export function AskCard({
       tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
     >
       {questionReads}
-      {/* The options and the answer box sit on the side of the thread the order puts its reply
-          box: before the thread in Newest first, after it in Oldest first. The two blocks
-          are one keyed list, so a change of order moves the thread to the other side of the
-          answer block rather than drawing it again: its fold stays as the reader left it. */}
-      {answerFirst ? [answerBlock, threadBlock] : [threadBlock, answerBlock]}
+      {body}
+      {readNotice}
+      {/* A rewrite is an edit of the ask, which its badge already marks. */}
+      {displayedAsk.rewrite?.state === "rewritten" ? null : (
+        <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
+      )}
+      {referencedByNode}
     </article>
   );
 }
