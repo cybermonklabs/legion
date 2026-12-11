@@ -44,9 +44,9 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 	return result
 }
 
-// buildsOnImplementations follows R24's builds-on rule through every need, in plan order.
-// Stored plans hold no parts: the validator refuses them.
-func (p *StoredPlan) buildsOnImplementations(task string) []string {
+// buildsOnImplementations is the set of implementing tasks task builds on by R24's rule, through
+// every need, task itself excluded. Stored plans hold no parts: the validator refuses them.
+func (p *StoredPlan) buildsOnImplementations(task string) map[string]bool {
 	if p == nil {
 		return nil
 	}
@@ -61,13 +61,8 @@ func (p *StoredPlan) buildsOnImplementations(task string) []string {
 		visited[id] = true
 		stack = append(stack, p.NeedsOf(id)...)
 	}
-	var result []string
-	for _, row := range p.Tasks {
-		if row.Task != task && visited[row.Task] && p.Implements(row.Task) {
-			result = append(result, row.Task)
-		}
-	}
-	return result
+	maps.DeleteFunc(visited, func(id string, _ bool) bool { return id == task || !p.Implements(id) })
+	return visited
 }
 
 // AttestedInputs is the work this step reads: its own implementation, or the resolved needs
@@ -339,7 +334,7 @@ func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation)
 	heads := map[string]string{}
 	inputs := p.buildsOnImplementations(task)
 	for _, a := range evidence {
-		if !slices.Contains(inputs, a.Task) || a.Verdict != "pass" || p.reads(a.Attester, task) {
+		if !inputs[a.Task] || a.Verdict != "pass" || p.reads(a.Attester, task) {
 			continue
 		}
 		if !p.Implements(task) && !p.Implements(a.Attester) && !p.reads(task, a.Attester) {

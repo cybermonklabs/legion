@@ -302,8 +302,8 @@ func TestEveryAttesterAndEveryCoReadInputMustPassBeforeDone(t *testing.T) {
 // R24 keeps passed f from done until its join holds a's attestation head, even though f builds
 // on a only through implementing d. The other gates hold: d is done, g passed f, and f's join
 // holds d's review and its own head proof. The one-site control makes NeededAttestationHeads
-// read p.ImplementationInputs(task) again and fails at the assertion that f stays TaskPassed
-// while its join lacks attestation:a:t:1.
+// read the nearest implementations, plan.ImplementationsReached(p, p.NeedsOf(task)), and fails at
+// the assertion that f stays TaskPassed while its join lacks attestation:a:t:1.
 func TestAPassedTaskWaitsForAttestedHeadsBeyondItsImplementingNeed(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,

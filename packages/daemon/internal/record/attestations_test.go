@@ -226,8 +226,9 @@ func TestParallelAttestersRequireTheirSourcesNotEachOthersReadHeads(t *testing.T
 
 // R24's ancestry fence holds the attested heads of every implementing task a task builds on,
 // including a reached through implementing d, but never a head of g, which reads f.
-// The one-site control makes NeededAttestationHeads read p.ImplementationInputs(task) again:
-// f's fence then lacks attestation:a:t:1 and fails at the f's fence assertion.
+// The one-site control makes NeededAttestationHeads read the nearest implementations,
+// plan.ImplementationsReached(p, p.NeedsOf(task)): f's fence then lacks attestation:a:t:1 and
+// fails at the f's fence assertion.
 func TestTheAncestryFenceIncludesAttestedHeadsBeyondImplementingNeeds(t *testing.T) {
 	t.Parallel()
 	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
