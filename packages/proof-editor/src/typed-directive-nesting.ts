@@ -12,8 +12,7 @@ export function typedDirectiveNestingReason(line: string, directives: number): s
   if (!/^:::[A-Za-z0-9_-]+\{.*\}$/.test(text)) {
     return undefined;
   }
-  // The source guard splits at LF; a CR in its trimmed prefix starts a tokenizer line too.
   const prefix = line.slice(0, line.length - text.length);
-  if (!/^[\t ]*$/.test(prefix.slice(prefix.lastIndexOf("\r") + 1))) return undefined;
+  if (!/^[\t ]*$/.test(prefix)) return undefined;
   return `a typed block opens inside ${maxDirectiveNesting} typed blocks; a document nests at most ${maxDirectiveNesting} typed blocks`;
 }
