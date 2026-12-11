@@ -1,0 +1,5 @@
+kind: Fixed
+body: A turn-end activity report that arrives after its claim retires no longer logs an invalid-session-secret warning.
+time: 2026-12-11T12:25:56.331758241Z
+custom:
+    Issue: pr8953
