@@ -1,15 +1,16 @@
 package bus
 
 import (
-	"context"
 	"errors"
 	"sync/atomic"
 	"testing"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // withBeforeStoredSend has the client run before in sendStored (beforeStoredSend): between its
@@ -21,7 +22,7 @@ func withBeforeStoredSend(before func(resend bool)) ConnectOption {
 }
 
 // newestMsgID is the Nats-Msg-Id of the newest message the stream holds on subject, read on a
-// connection of its own.
+// connection of its own, with its request ending at the test's shared give-up.
 func newestMsgID(t *testing.T, subject string) string {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
@@ -30,7 +31,8 @@ func newestMsgID(t *testing.T, subject string) string {
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}
-	msg, err := js.GetLastMsg(Stream, subject, nats.Context(testnats.Context(t)))
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t)) // the view arms nothing
+	msg, err := js.GetLastMsg(Stream, subject, nats.Context(ctx))
 	if err != nil {
 		t.Fatalf("read the newest message on %s: %v", subject, err)
 	}
@@ -68,8 +70,7 @@ func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *te
 		t.Fatalf("connect session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
-	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
-	defer cancel()
+	ctx := testwait.Context(t)
 	const session = "ses_resume_closed"
 	agent := contracts.LegacyAgentSubject(session)
 	subject := SessionResumeSubject(session)
