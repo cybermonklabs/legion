@@ -127,7 +127,7 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 					t.Errorf("%s answered the %ss %v by meaning; a search of the present finds no %s by meaning alone", row.target, kind, hits, kind)
 				}
 			}
-			w.served.detached.wait()
+			w.served.detached.Wait()
 			if record := oneSearchRecord(t, w.database, "id = $1::uuid", answer.record); record.Shape != row.shape {
 				t.Errorf("%s ran the shape %q, want %q", row.target, record.Shape, row.shape)
 			}
@@ -213,7 +213,7 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 			t.Errorf("%s, every meaning slot held, asked the embedder for %q, want no embedding call", row.target, text)
 		default:
 		}
-		served.detached.wait()
+		served.detached.Wait()
 		if record := oneSearchRecord(t, database, "id = $1::uuid", answer.record); record.Shape != searchShapeKeyword {
 			t.Errorf("%s ran the shape %q, want %q", row.target, record.Shape, searchShapeKeyword)
 		}
@@ -260,7 +260,7 @@ func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *te
 		!maps.EqualFunc(answer.hits, want, slices.Equal[[]string]) {
 		t.Errorf("%s answered %v, degraded %q, want %v marked %q", target, answer.hits, answer.degraded, want, contracts.SearchDegradedEmbedderUnavailable)
 	}
-	served.detached.wait()
+	served.detached.Wait()
 	if record := oneSearchRecord(t, database, "id = $1::uuid", answer.record); deref(record.FallbackReason) != searchFallbackEmbedTimeout {
 		t.Errorf("%s records the fallback reason %q, want %q", target, deref(record.FallbackReason), searchFallbackEmbedTimeout)
 	}

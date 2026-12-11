@@ -163,7 +163,7 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 			if fmt.Sprint(answer.hits) != fmt.Sprint(row.want) {
 				t.Errorf("%s answered %v, want %v: the item whose own window means the query leads its kind", row.target, answer.hits, row.want)
 			}
-			served.detached.wait()
+			served.detached.Wait()
 			record := oneSearchRecord(t, database, "id = $1::uuid", answer.record)
 			if record.Shape != searchShapeMeaningEvery || !slices.Contains(searchStepNames(record.Steps), searchStepEmbed) {
 				t.Errorf("%s ran the shape %q with the steps %v, want %q with an embedding step",
