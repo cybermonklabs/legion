@@ -9,7 +9,6 @@ filegroup(
 exports_files(
     [
         "go-test-events-check/action.yml",
-        "pgvector-textsearch-image/action.yml",
     ],
     visibility = ["//.github/ci/jobs:__pkg__"],
 )

@@ -1581,8 +1581,8 @@ and two payload reads take the pull request's values on an approval's run, where
 take the group's.
 The browser and PostgreSQL candidate builders use `github.event.pull_request.head.sha || github.sha`.
 ci-job-tool-fallback.yaml's checkout of the base checks out the pull request's `base.sha`.
-The browser builder stages the run revision's metadata reader outside its build context.
-The reader validates six outputs over the built checkout before exposing any output.
+The shared candidate workflow stages the run revision's metadata reader outside either build context.
+The reader validates exactly six outputs over the selected image's built checkout before exposing any output.
 A registered image without a row has an empty digest for first publication.
 The later report checkout is not a recipe input.
 The other suites test the head merged with its base as GitHub last merged it, not with entries ahead in the queue.
@@ -3802,7 +3802,7 @@ A failed `changes` job does not suppress it.
 ci-ok reads the caller's output through the shared selected-job classification, so a selected caller must succeed and an unselected caller's skip is accepted.
 A failed selector still fails ci-ok.
 The workflow builds and probes a real local candidate without registry login, push or attestation.
-Its concurrency group includes event and head SHA, with cancellation disabled.
+Its concurrency group includes the caller's Dockerfile, event and head SHA, or run ID for a schedule, with cancellation disabled.
 The browser jobs continue to consume their pinned image until a later pin-only change.
 
 ## Why the browser-image job grants every scope the called workflow declares
@@ -3817,29 +3817,39 @@ Remote-cache OIDC grants remain unchanged.
 
 ## Why the pgvector-textsearch image build runs
 
-The inline `.github/workflows/ci.yaml#pgvector-textsearch-image` matrix job uses the `pgvector_textsearch_image` output to select an admitted non-draft run.
+The `.github/workflows/ci.yaml#pgvector-textsearch-image` caller uses the `pgvector_textsearch_image` output to select an admitted non-draft run.
 That output reads `${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.pgvector_textsearch_image }}`.
 Every-job runs select the whole job; other runs use the existing Bazel selector.
 The caller still runs if `changes` fails.
 ci-ok requires a selected caller to succeed while accepting an unselected caller's skip.
 A skipped, failed, cancelled or absent selected job, or a failed selector, fails the verdict.
-Each native leg builds and loads the fixed PostgreSQL candidate.
-The probe starts its actual server and queries vector and pg_textsearch.
+Both image callers use `browser-image.yaml`, passing their own Dockerfile, context and job ID as literal strings.
+Each caller also supplies `native-platforms` as literal JSON so the selector can resolve native runner shapes statically.
+The prepare row process rejects a list that differs from the selected image's registered platforms before exposing any metadata.
+Each invocation builds only that image, with the registered native platform list.
+Each PostgreSQL leg loads its local candidate and starts its actual server to query vector and pg_textsearch.
 It never logs into a registry, pushes an image or signs an attestation.
-Its build and probe steps live in `.github/actions/pgvector-textsearch-image`.
-The job checks out the run revision to load that action, which checks out the pull request's head or the run's SHA for the candidate.
-The action always restores the run revision's `.github` before the job's final top-level ci-ok report, including after a failed probe.
+The shared workflow's native build job declares the static `browser-image/browser-image` and `pgvector-textsearch-image/pgvector-textsearch-image` Bazel units against each image's own image and step targets.
+Its prepare job and each native build leg report under the caller's job ID.
+Before each report, an always-run checkout restores the run revision's `.github`, including after a failed build or probe.
 
 Each image has its own image target and `//.github/ci/jobs:<job>_steps` target.
 The image targets name their Dockerfiles.
 Each step target includes its image's complete hashed context: the browser uses `//:github_docker`, and PostgreSQL uses `//:github_pgvector_textsearch`.
 A new or edited file anywhere inside either context changes that image's Bazel input closure without adding files from the other context.
-The browser step target includes its registered `browser-image.yaml` recipe workflow and `browser-image.sh` probe, with no PostgreSQL context dependency.
-The PostgreSQL step target includes its native `ci.yaml` job, composite action, `pgvector-textsearch-image.sh` probe and registered `ci-image-build.yaml` recipe workflow.
+The browser step target includes its registered `browser-image.yaml` recipe workflow, `browser-image-publish.yaml` entry and `browser-image.sh` probe.
+The PostgreSQL step target includes the shared `browser-image.yaml` candidate workflow, `pgvector-textsearch-image.sh` probe, registered `ci-image-build.yaml` recipe workflow and `pgvector-textsearch-image-publish.yaml` entry.
 Both step targets include the image manifest and shared reader.
 The manifest is `.github/ci-images.yaml`, and the reader is `.github/scripts/ci_images.py`.
 The ci-ok-report action is also an input to both step targets.
+The step-file reader follows each literal caller's Dockerfile registration and omits only steps whose exact input-to-string comparison is false for that caller.
+Those string comparisons are case-insensitive, as GitHub's are.
+Unresolved inputs and unknown or compound step conditions keep every applicable dependency.
+An omitted required file still fails the declaration check; the other image's files do not become caller inputs.
 The PostgreSQL context remains separate from `.github/docker`, so its files do not change the browser image's recipe hash.
+The shared candidate workflow is a registered browser recipe input, so edits to its PostgreSQL candidate code also change the browser recipe hash.
+That coupling does not add the PostgreSQL context or probe to the browser step target.
+The PostgreSQL registration still hashes its publisher workflow and probe, not the shared candidate workflow.
 
 ## Why the CI images build on native runners
 
@@ -3854,6 +3864,8 @@ The `attest` job inside `ci-image-build.yaml` signs the index digest.
 It never treats a previous recipe label as a new publication.
 
 The browser builder uses one amd64 runner.
+Only its browser invocation can request OCI export; the PostgreSQL candidate refuses that request before exposing metadata.
+The browser-only `browser-image-publish.yaml` caller passes literal browser paths and requests the same build's archive.
 Its publisher copies the exported OCI archive with `skopeo copy --preserve-digests`.
 It hashes each registry-served raw manifest and requires the exported digest before attestation.
 The browser row keeps a manifest digest, not a multi-platform index.

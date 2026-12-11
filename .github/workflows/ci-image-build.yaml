@@ -1,7 +1,7 @@
 name: Build CI Image
 
 # PostgreSQL-only publisher. Only pgvector-textsearch-image-publish.yaml calls this workflow.
-# Candidates use ci.yaml's pgvector-textsearch-image job and receive no publication credentials.
+# Candidates call browser-image.yaml and receive no publication credentials.
 on:
   workflow_call:
     outputs:
@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   prepare:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:

@@ -24,6 +24,10 @@ jobs:
       actions: read
       checks: write
     with:
+      dockerfile: .github/docker/browser.Dockerfile
+      context: .github/docker
+      native-platforms: '["linux/amd64"]'
+      job: browser-image
       export: true
   push:
     needs: build

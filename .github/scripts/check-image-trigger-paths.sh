@@ -768,14 +768,9 @@ COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
         ".github/workflows/browser-image.yaml",
         "build",
         ".github/scripts/ci_images.py",
-        "the staged run-revision reader computes the candidate's registered recipe label.",
-    ),
-    (
-        ".github/workflows/browser-image.yaml",
-        "build",
-        ".github/scripts/browser-image.sh",
-        "the build probes the candidate with this registered helper, whose bytes are hashed "
-        "into the recipe label.",
+        "the staged run-revision reader computes the candidate's registered recipe label. "
+        "This job is shared by both images, so per-image helpers stay in their own step "
+        "targets and registered recipes rather than this job-wide input list.",
     ),
     (
         ".github/workflows/worker-image.yaml",

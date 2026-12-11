@@ -462,8 +462,9 @@ job_steps_test(
         ":action_ci_ok_report",
         "//:.github/ci-images.yaml",
         "//:.github/workflows/browser-image.yaml",
-        "//.github/scripts:ci_images.py",
+        "//:.github/workflows/browser-image-publish.yaml",
         "//.github/scripts:browser-image.sh",
+        "//.github/scripts:ci_images.py",
         "//:github_docker",
     ],
 )
@@ -1082,15 +1083,15 @@ job_steps_test(
     ],
 )
 
-# pgvector-textsearch-image: the native matrix job in .github/workflows/ci.yaml.
+# pgvector-textsearch-image: .github/workflows/browser-image.yaml.
 job_steps_test(
     name = "pgvector-textsearch-image_steps",
     data = [
         ":action_ci_ok_report",
         "//:.github/ci-images.yaml",
+        "//:.github/workflows/browser-image.yaml",
         "//:.github/workflows/ci-image-build.yaml",
-        "//:.github/workflows/ci.yaml",
-        "//.github/actions:pgvector-textsearch-image/action.yml",
+        "//:.github/workflows/pgvector-textsearch-image-publish.yaml",
         "//.github/scripts:ci_images.py",
         "//.github/scripts:pgvector-textsearch-image.sh",
         "//:github_pgvector_textsearch",

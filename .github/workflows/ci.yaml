@@ -920,31 +920,24 @@ jobs:
       actions: read
       checks: write
     with:
+      dockerfile: .github/docker/browser.Dockerfile
+      context: .github/docker
+      native-platforms: '["linux/amd64"]'
+      job: browser-image
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#why-the-pgvector-textsearch-image-build-runs
   pgvector-textsearch-image:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.pgvector_textsearch_image == 'true') }}
+    uses: ./.github/workflows/browser-image.yaml
     permissions: *image-probe
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [linux/amd64, linux/arm64]
-    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - uses: ./.github/actions/pgvector-textsearch-image
-      - if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: pgvector-textsearch-image
-          changes: ${{ toJSON(needs.changes) }}
-          job-status: ${{ job.status }}
+    with:
+      dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+      context: .github/pgvector-textsearch
+      native-platforms: '["linux/amd64","linux/arm64"]'
+      job: pgvector-textsearch-image
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
   merge-window-image:

@@ -1,10 +1,26 @@
-name: Browser Image
+name: CI Image Candidate
 
-# Build and probe the candidate without publication credentials. The main-only publisher
-# requests the same build's OCI archive and publishes it in a separate job.
+# Build and probe one caller-selected image without publication credentials.
+# Only the browser caller can export an OCI archive for its separate main-only publisher.
 on:
   workflow_call:
     inputs:
+      dockerfile:
+        description: Registered Dockerfile to build
+        type: string
+        required: true
+      context:
+        description: Directory containing the Dockerfile
+        type: string
+        required: true
+      native-platforms:
+        description: JSON array of the selected image's registered native platforms
+        type: string
+        required: true
+      job:
+        description: Caller job ID for the ci-ok report
+        type: string
+        required: true
       ci-ok-changes:
         description: ci.yaml's toJSON(needs.changes); empty for the publisher
         type: string
@@ -27,10 +43,15 @@ on:
         value: ${{ jobs.build.outputs.recipe-tag }}
       registry:
         description: Package from .github/ci-images.yaml
-        value: ${{ jobs.build.outputs.registry }}
+        value: ${{ jobs.prepare.outputs.registry }}
       source:
         description: Recipe SHA-256
-        value: ${{ jobs.build.outputs.source }}
+        value: ${{ jobs.prepare.outputs.source }}
+
+concurrency:
+  # Separate images and events must not cancel each other's candidate or publication build.
+  group: ci-image-candidate-${{ inputs.dockerfile }}-${{ github.event_name }}-${{ github.event_name == 'schedule' && github.run_id || github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -38,21 +59,16 @@ permissions:
   checks: write
 
 jobs:
-  build:
+  prepare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    concurrency:
-      group: browser-image-${{ github.event_name }}-${{ github.event.pull_request.head.sha || github.sha }}
-      cancel-in-progress: false
+    timeout-minutes: 2
     env:
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-      BROWSER_CANDIDATE: browser-candidate:${{ github.sha }}
     outputs:
-      digest: ${{ steps.export.outputs.digest }}
-      tag: ${{ steps.export.outputs.tag }}
-      recipe-tag: ${{ steps.export.outputs.recipe-tag }}
       registry: ${{ steps.row.outputs.registry }}
       source: ${{ steps.row.outputs.source }}
+      label: ${{ steps.row.outputs.label }}
+      image-key: ${{ steps.row.outputs.image-key }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,8 +87,10 @@ jobs:
       - name: Read the package and recipe
         id: row
         env:
-          DOCKERFILE: .github/docker/browser.Dockerfile
-          CONTEXT: .github/docker
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          CONTEXT: ${{ inputs.context }}
+          EXPORT: ${{ inputs.export }}
+          NATIVE_PLATFORMS: ${{ inputs.native-platforms }}
         run: |
           output=$(python3 "$GITHUB_WORKSPACE/.ci-image-run-reader/.github/scripts/ci_images.py" "$DOCKERFILE" "$CONTEXT")
           ROW_OUTPUT="$output" python3 - <<'PY'
@@ -80,6 +98,27 @@ jobs:
           import os
           import re
           import sys
+          from pathlib import PurePosixPath
+
+          expected = {
+              "browser": (
+                  "legion.browser-image.source-sha256", ["linux/amd64"]
+              ),
+              "pgvector-textsearch": (
+                  "legion.pgvector-textsearch-image.source-sha256",
+                  ["linux/amd64", "linux/arm64"]
+              ),
+          }
+          image_key = PurePosixPath(os.environ["DOCKERFILE"]).stem
+          label, native_platforms = expected[image_key]
+          try:
+              requested_platforms = json.loads(os.environ["NATIVE_PLATFORMS"])
+          except json.JSONDecodeError:
+              sys.exit("::error::native-platforms must be a JSON array of the registered native platforms.")
+          if requested_platforms != native_platforms:
+              sys.exit("::error::native-platforms must match the selected image's registered native platforms.")
+          if os.environ["EXPORT"] == "true" and image_key != "browser":
+              sys.exit("::error::Only the browser candidate can export an OCI archive.")
 
           required = ("registry", "digest", "label", "platforms", "image-key", "source")
           values, invalid = {}, []
@@ -106,9 +145,9 @@ jobs:
               "digest": values.get("digest", "") == "" or re.fullmatch(
                   r"sha256:[0-9a-f]{64}", values["digest"]
               ) is not None,
-              "label": values.get("label") == "legion.browser-image.source-sha256",
-              "platforms": platforms == ["linux/amd64"],
-              "image-key": values.get("image-key") == "browser",
+              "label": values.get("label") == label,
+              "platforms": platforms == native_platforms,
+              "image-key": values.get("image-key") == image_key,
               "source": re.fullmatch(r"[0-9a-f]{64}", values.get("source", "")) is not None,
           }
           invalid.extend(key for key, valid in checks.items() if key in values and not valid)
@@ -122,6 +161,45 @@ jobs:
           PY
           printf '%s\n' "$output" >> "$GITHUB_OUTPUT"
           printf '%s\n' "$output"
+      - if: always() && inputs.ci-ok-changes != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always() && inputs.ci-ok-changes != ''
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: ${{ inputs.job }}
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.native-platforms) }}
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    env:
+      BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      IMAGE_CANDIDATE: ${{ needs.prepare.outputs.image-key }}-candidate:${{ github.sha }}
+      BAZEL_UNIT: browser-image/browser-image
+      BAZEL_TARGETS: //:browser_image //.github/ci/jobs:browser-image_steps
+      BAZEL_UNIT_2: pgvector-textsearch-image/pgvector-textsearch-image
+      BAZEL_TARGETS_2: //:pgvector_textsearch_image //.github/ci/jobs:pgvector-textsearch-image_steps
+    outputs:
+      digest: ${{ steps.export.outputs.digest }}
+      tag: ${{ steps.export.outputs.tag }}
+      recipe-tag: ${{ steps.export.outputs.recipe-tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILT_SHA }}
+          sparse-checkout: .github
+          persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # why: .github/ci-notes/ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown
@@ -136,25 +214,31 @@ jobs:
           BUILDX_METADATA_PROVENANCE: disabled
           DOCKER_BUILD_SUMMARY: "false"
         with:
-          context: .github/docker
-          file: .github/docker/browser.Dockerfile
-          platforms: linux/amd64
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: ${{ matrix.platform }}
           provenance: false
-          labels: ${{ steps.row.outputs.label }}=${{ steps.row.outputs.source }}
+          labels: ${{ needs.prepare.outputs.label }}=${{ needs.prepare.outputs.source }}
           outputs: |
-            type=docker,name=${{ env.BROWSER_CANDIDATE }}
+            type=docker,name=${{ env.IMAGE_CANDIDATE }}
             ${{ inputs.export && format('type=oci,dest={0}/browser-image.oci.tar', runner.temp) || '' }}
           # No cross-run layer cache: untrusted candidates must not supply main's layers.
-      - name: Probe the image
+      - name: Probe the browser image
+        if: inputs.dockerfile == '.github/docker/browser.Dockerfile'
         timeout-minutes: 2
-        run: bash .github/scripts/browser-image.sh "$BROWSER_CANDIDATE"
+        run: bash .github/scripts/browser-image.sh "$IMAGE_CANDIDATE"
+      - name: Start PostgreSQL and query vector and textsearch
+        if: inputs.dockerfile == '.github/pgvector-textsearch/pgvector-textsearch.Dockerfile'
+        timeout-minutes: 2
+        run: bash .github/scripts/pgvector-textsearch-image.sh "$IMAGE_CANDIDATE"
       - name: Record the exported image
         id: export
         if: inputs.export
         timeout-minutes: 2
         env:
           ARCHIVE: ${{ runner.temp }}/browser-image.oci.tar
-          SOURCE: ${{ steps.row.outputs.source }}
+          SOURCE: ${{ needs.prepare.outputs.source }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
         run: |
           digest=$(tar -xOf "$ARCHIVE" index.json | jq -r 'if (.manifests | length) == 1 then .manifests[0].digest else error("expected one manifest") end')
           if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
@@ -164,7 +248,7 @@ jobs:
           tags=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts DIGEST="$digest" python3 -c '
           import os
           from ci_images import BUILT, recipe_tag, row_tag
-          dockerfile = ".github/docker/browser.Dockerfile"
+          dockerfile = os.environ["DOCKERFILE"]
           print(row_tag(BUILT, dockerfile, os.environ["DIGEST"]), recipe_tag(dockerfile, os.environ["SOURCE"]))
           ')
           read -r tag recipe_tag <<<"$tags"
@@ -184,10 +268,10 @@ jobs:
           ref: ${{ github.sha }}
           sparse-checkout: .github
           persist-credentials: false
-      - name: Report ci-ok when this is the run's last job
+      - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
         with:
-          job: browser-image
+          job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}

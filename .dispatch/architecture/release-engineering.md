@@ -1,18 +1,22 @@
 ---
 title: Release engineering
 parent: legion
-paths: [.github/workflows, .github/scripts, .github/ci-images.yaml, .github/actions/install-crane, .github/actions/pgvector-textsearch-image, bazel/ci_tools.bzl, BUILD.bazel]
+paths: [.github/workflows, .github/scripts, .github/ci-images.yaml, .github/actions/install-crane, bazel/ci_tools.bzl, BUILD.bazel]
 ---
 
 ## Registered CI image producers
 
 `ci_images.py` registers each built Dockerfile's build workflow, helper, entry workflow, signer, recipe label and native platforms.
-The browser uses `browser-image.yaml` for an uncredentialed build and probe.
+Both image candidates use `browser-image.yaml`, with literal Dockerfile, context, native-platform JSON and caller job ID inputs.
+Literal platform lists let the selector resolve native runner shapes statically.
+The prepare row process requires the selected image's registered list before exposing metadata.
 Only `browser-image-publish.yaml`, on a push to main, publishes its exported OCI archive and attests its manifest digest.
 The PostgreSQL main-only entry is `pgvector-textsearch-image-publish.yaml`.
 It calls the PostgreSQL-only `ci-image-build.yaml`, which builds native amd64 and arm64 manifests, assembles their index, and attests that index.
-The inline `.github/workflows/ci.yaml#pgvector-textsearch-image` native matrix job uses `.github/actions/pgvector-textsearch-image` to build and probe without login, push or signing rights.
-The action checks out the built head and always restores the run revision's `.github` for the job's final top-level ci-ok report.
+Each candidate invocation builds and probes only the selected image without login, push or signing rights.
+The shared workflow runs the browser on native amd64 and PostgreSQL on native amd64 and arm64.
+Its prepare job and every build leg restore the run revision's `.github` before reporting ci-ok under the caller's job ID, including after failure.
+Only the browser invocation accepts OCI export for its main-only publisher.
 `ci.yaml` runs only candidate routes for these images.
 Its worker-image call and remote-cache OIDC grants remain separate and unchanged.
 
@@ -21,6 +25,9 @@ Its worker-image call and remote-cache OIDC grants remain separate and unchanged
 `recipe_inputs(dockerfile)` enumerates the context files, registered build workflow and helper.
 `recipe_sha256` also hashes the Dockerfile's path and native platform list.
 It does not hash the publisher entry or `ci_images.py` bytes.
+The shared candidate workflow remains a registered browser recipe input.
+An edit to its PostgreSQL candidate code therefore changes the browser recipe hash too, without adding the PostgreSQL context or probe to the browser recipe.
+The PostgreSQL registration still hashes `ci-image-build.yaml` and its probe, not the shared candidate workflow.
 `publisher_identity` fixes the registered signer's certificate identity at `refs/heads/main`.
 `attestation_verify_args` binds verification to that identity, repository, source ref and a GitHub-hosted runner.
 Neither a candidate label nor a mutable recipe tag chooses the trusted signer.
@@ -65,18 +72,22 @@ An ask-card, embedder, visual, or multiprocess failure still fails its caller ev
 ## CI image input closure
 
 The router's `browser_image` and `pgvector_textsearch_image` outputs read the existing Bazel selector's corresponding outputs, with `steps.scope.outputs.every_job` selecting both whole jobs.
-The browser caller starts `browser-image.yaml`; the PostgreSQL candidate remains the inline native matrix job in `ci.yaml` and uses its composite action.
+Both callers start `browser-image.yaml` with their own literal image paths and job IDs.
 Both callers retain fail-open admission when `changes` fails and whole-job admission on every-job runs.
 CI candidates do not publish; only the registered per-image main-only entries start publication.
 
 Each image has its own image target and `//.github/ci/jobs:<job>_steps` target.
+The shared native build job declares the static `browser-image/browser-image` and `pgvector-textsearch-image/pgvector-textsearch-image` Bazel units against those targets.
 The image targets name their Dockerfiles.
 The step targets also hold the complete build contexts hashed by `.github/scripts/ci_images.py`: `//:github_docker` for the browser image and `//:github_pgvector_textsearch` for the pgvector-textsearch image.
 A new or edited file anywhere inside one context changes that image's Bazel input closure without adding files from the other context.
-The browser step target includes its registered `browser-image.yaml` recipe workflow and `browser-image.sh` helper.
-The PostgreSQL step target includes the native `ci.yaml` job, its composite action and probe, and the registered `ci-image-build.yaml` recipe workflow.
+The browser step target includes its registered `browser-image.yaml` recipe workflow, `browser-image-publish.yaml` entry and `browser-image.sh` helper.
+The PostgreSQL step target includes the shared `browser-image.yaml` candidate workflow, its own probe, registered `ci-image-build.yaml` recipe workflow and `pgvector-textsearch-image-publish.yaml` entry.
 Both step targets include `.github/ci-images.yaml`, `.github/scripts/ci_images.py` and the ci-ok-report action.
 These shared files are inputs to both images' step targets, while each image's context remains separate.
+The step-file reader restricts each literal caller to its own Dockerfile registration and skips only an exact caller-input comparison that is provably false.
+Known string comparisons are case-insensitive.
+Unresolved inputs and unknown or compound conditions retain every applicable file, and required-file coverage remains strict.
 Browser suites still use pinned image digests and do not wait for these image builds.
 
 `ci-ok` accepts an unselected caller's skip.

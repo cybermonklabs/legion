@@ -1299,29 +1299,33 @@ check "naming them" "$(contains "$out" 'this check takes one mode')"
 
 # ---------------------------------------------------------------- the real metadata row steps
 # Execute the workflows' shell bodies, rather than checking their spelling or wiring.
-for image in browser pgvector-textsearch; do
-  echo "case: $image validates the staged reader's six outputs before exposing any"
-  root=$(fixture "row-$image")
-  mkdir -p "$root/.ci-image-run-reader/.github/scripts" "$work/row-$image"
+for route in browser pgvector-textsearch pgvector-textsearch-publish; do
+  image=${route%-publish}
+  echo "case: $route validates the staged reader's six outputs before exposing any"
+  root=$(fixture "row-$route")
+  mkdir -p "$root/.ci-image-run-reader/.github/scripts" "$work/row-$route"
   staged="$root/.ci-image-run-reader/.github/scripts/ci_images.py"
   cp "$script_dir/ci_images.py" "$staged"
   # An old built-tree reader must not replace the run-revision reader.
   rm "$root/.github/scripts/ci_images.py"
   printf '# import-only built-tree reader\n' > "$root/.github/scripts/ci_images.py"
+  workflow="$script_dir/../workflows/browser-image.yaml"
+  job=prepare
   if [ "$image" = browser ]; then
-    workflow="$script_dir/../workflows/browser-image.yaml"
-    job=build
     dockerfile=.github/docker/browser.Dockerfile
     context=.github/docker
+    native_platforms='["linux/amd64"]'
   else
-    workflow="$script_dir/../workflows/ci-image-build.yaml"
-    job=prepare
     dockerfile=$PGVECTOR_DOCKERFILE
     context=${PGVECTOR_DOCKERFILE%/*}
+    native_platforms='["linux/amd64","linux/arm64"]'
   fi
-  body="$work/row-$image/body.sh"
-  record="$work/row-$image/output"
-  baseline="$work/row-$image/baseline"
+  if [ "$route" = pgvector-textsearch-publish ]; then
+    workflow="$script_dir/../workflows/ci-image-build.yaml"
+  fi
+  body="$work/row-$route/body.sh"
+  record="$work/row-$route/output"
+  baseline="$work/row-$route/baseline"
   python3 - "$workflow" "$job" "$body" <<'PY'
 import sys
 from pathlib import Path
@@ -1334,7 +1338,8 @@ PY
   : > "$record"
   set +e
   out=$(cd "$root" && GITHUB_WORKSPACE="$root" GITHUB_OUTPUT="$record" \
-    DOCKERFILE="$dockerfile" CONTEXT="$context" PYTHONDONTWRITEBYTECODE=1 bash -e "$body" 2>&1)
+    DOCKERFILE="$dockerfile" CONTEXT="$context" EXPORT=false NATIVE_PLATFORMS="$native_platforms" \
+    PYTHONDONTWRITEBYTECODE=1 bash -e "$body" 2>&1)
   status=$?
   set -e
   check "the real row step accepts first publication" "$(is "$status" 0)"
@@ -1351,7 +1356,44 @@ print("valid")
 PY
   )
   check "the answer has exactly six keys and built-tree first-publication data" "$(is "$answer" valid)"
-  for mutation in empty missing duplicate seventh registry digest label platforms image-key source reader-exit; do
+  if [ "$route" != pgvector-textsearch-publish ]; then
+    : > "$record"
+    set +e
+    out=$(cd "$root" && GITHUB_WORKSPACE="$root" GITHUB_OUTPUT="$record" \
+      DOCKERFILE="$dockerfile" CONTEXT="$context" EXPORT=true NATIVE_PLATFORMS="$native_platforms" \
+      PYTHONDONTWRITEBYTECODE=1 bash -e "$body" 2>&1)
+    status=$?
+    set -e
+    if [ "$image" = browser ]; then
+      check "the browser row accepts OCI export" "$(is "$status" 0)"
+      check "export exposes the same six validated fields" "$(is "$(cat "$record")" "$(cat "$baseline")")"
+    else
+      check "the PostgreSQL candidate refuses OCI export" "$(is "$(is "$status" 0)" false)"
+      check "the refused export exposes zero output bytes" "$(is "$(wc -c < "$record")" 0)"
+    fi
+    if [ "$image" = browser ]; then
+      wrong_platforms='["linux/arm64"]'
+      extra_platforms='["linux/amd64","linux/arm64"]'
+    else
+      wrong_platforms='["linux/amd64"]'
+      extra_platforms='["linux/amd64","linux/arm64","linux/s390x"]'
+    fi
+    for requested_platforms in '' '[' 'null' '{}' '"linux/amd64"' '[]' \
+      "$wrong_platforms" "$extra_platforms" '["linux/amd64","linux/amd64"]'; do
+      : > "$record"
+      set +e
+      out=$(cd "$root" && GITHUB_WORKSPACE="$root" GITHUB_OUTPUT="$record" \
+        DOCKERFILE="$dockerfile" CONTEXT="$context" EXPORT=false NATIVE_PLATFORMS="$requested_platforms" \
+        PYTHONDONTWRITEBYTECODE=1 bash -e "$body" 2>&1)
+      status=$?
+      set -e
+      check "caller native-platforms=$requested_platforms refuses in the actual row step" \
+        "$(is "$(is "$status" 0)" false)"
+      check "the refusal names the caller's native-platforms input" "$(contains "$out" 'native-platforms')"
+      check "a refused caller platform list exposes zero output bytes" "$(is "$(wc -c < "$record")" 0)"
+    done
+  fi
+  for mutation in empty missing duplicate seventh malformed registry digest label platforms image-key source reader-exit; do
     python3 - "$baseline" "$staged" "$mutation" "$image" <<'PY'
 import sys
 from pathlib import Path
@@ -1377,6 +1419,8 @@ elif mutation == "duplicate":
     lines.append(lines[0])
 elif mutation == "seventh":
     lines.append("recipe-tag=unvalidated")
+elif mutation == "malformed":
+    lines.append("not-an-assignment")
 elif mutation in invalid:
     lines = [f"{mutation}={invalid[mutation]}" if line.startswith(mutation + "=") else line for line in lines]
 text = "\n".join(lines)
@@ -1386,7 +1430,8 @@ PY
     : > "$record"
     set +e
     out=$(cd "$root" && GITHUB_WORKSPACE="$root" GITHUB_OUTPUT="$record" \
-      DOCKERFILE="$dockerfile" CONTEXT="$context" PYTHONDONTWRITEBYTECODE=1 bash -e "$body" 2>&1)
+      DOCKERFILE="$dockerfile" CONTEXT="$context" EXPORT=false NATIVE_PLATFORMS="$native_platforms" \
+      PYTHONDONTWRITEBYTECODE=1 bash -e "$body" 2>&1)
     status=$?
     set -e
     check "$mutation refuses in the actual row step" "$(is "$(is "$status" 0)" false)"

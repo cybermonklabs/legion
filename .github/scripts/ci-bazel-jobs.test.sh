@@ -29,6 +29,12 @@
 #                              modules beside it) is a source file of
 #                              //.github/ci/jobs:<job>_steps. A test file (*.test.sh,
 #                              *.test.ts, *_test.go) is its test target's input, not a step's.
+#   image-step-files-required  The real image callers accept complete declarations and reject
+#                              each omitted Dockerfile, probe, registered workflow or reader input.
+#   image-step-files-isolated  Each literal image caller accepts declarations without the other
+#                              image's files; an injected foreign file read fails those declarations.
+#   image-step-conditions-conservative Exact caller-string comparisons ignore case; unresolved
+#                              inputs and unknown or compound step conditions retain dependencies.
 #   step-directories-declared  a directory a step reads is declared whole: each file under
 #                              .dispatch/architecture (envoy-go-build's architecture-check step)
 #                              and under .github/workflows, .github/actions, .github/scripts and
@@ -93,8 +99,9 @@
 # changes no repository go_deps makes, so a Go test that reads only those repositories is not
 # reached, rightly: under Bazel the go command reads go.sum only in the tests that run it.
 #
-# The cases read the tree they run in and ask Bazel about it, so they need a Bazel server and the
-# graph's external repositories, as ci.yaml's first job does.
+# The graph-backed cases read the tree they run in and ask Bazel about it, so they need a Bazel
+# server and the graph's external repositories, as ci.yaml's first job does.
+# The image-step-* reader regressions need no Bazel query.
 #
 # Usage: .github/scripts/ci-bazel-jobs.test.sh [case...]   (no case: every case)
 # BAZEL names the Bazel command to run (default: bazel).
@@ -473,15 +480,30 @@ def inner_jobs(path, caller):
             yield name, job
 
 
-def job_steps(job):
-    """Every step a job of ci.yaml runs, through each local workflow it calls."""
+def job_steps(job, caller=None):
+    """Every step a job of ci.yaml may run, skipping only a provably false caller-literal if:."""
     uses = job.get("uses")
     if isinstance(uses, str) and uses.startswith("./"):
         for _, inner in inner_jobs(uses[2:], job):
-            yield from job_steps(inner)
+            yield from job_steps(inner, job)
         return
+    given = (caller or {}).get("with") or {}
     for step in job.get("steps") or []:
         if isinstance(step, dict):
+            condition = step.get("if")
+            if isinstance(condition, str):
+                condition = condition.strip()
+                if condition.startswith("${{") and condition.endswith("}}"):
+                    condition = condition[3:-2].strip()
+                compared = re.fullmatch(r"inputs\.([A-Za-z_][A-Za-z0-9_-]*)\s*==\s*'((?:[^']|'')*)'", condition)
+                if compared and "${{" not in compared[2]:
+                    value = given.get(compared[1])
+                    if (
+                        isinstance(value, str)
+                        and "${{" not in value
+                        and value.casefold() != compared[2].replace("''", "'").casefold()
+                    ):
+                        continue
             yield step
 
 
@@ -505,9 +527,12 @@ def step_files(name):
     jobs, _, _ = ci_context()
     tracked_files = tracked()
     caller = jobs[name]
+    workflow = caller.get("uses")
+    if workflow == "./.github/workflows/browser-image.yaml":
+        add(workflow[2:], f"its steps run in {workflow}")
     dockerfile = (caller.get("with") or {}).get("dockerfile")
     if (
-        caller.get("uses") != "./.github/workflows/ci-image-build.yaml"
+        workflow != "./.github/workflows/browser-image.yaml"
         or not isinstance(dockerfile, str)
         or "${{" in dockerfile
     ):
@@ -637,6 +662,11 @@ def step_closures():
     return closures(sorted(f"//.github/ci/jobs:{name}_steps" for name in modelled if f"//.github/ci/jobs:{name}_steps" in declared))
 
 
+def undeclared_step_files(name, held):
+    """The actual step reads absent from a caller's declared source files."""
+    return {path: reason for path, reason in step_files(name).items() if path not in held}
+
+
 def every_step_file_declared():
     _, _, modelled = ci_context()
     declared, error = jobs_package()
@@ -654,9 +684,115 @@ def every_step_file_declared():
                 problems.append(f"{name}: bazel query of {target} fails: {query_error}")
                 continue
         held = {path_of(label) for label in sources}
-        for path, reason in sorted(step_files(name).items()):
-            if path not in held:
-                problems.append(f"{name}: {path} is no source file of {target} ({reason})")
+        for path, reason in sorted(undeclared_step_files(name, held).items()):
+            problems.append(f"{name}: {path} is no source file of {target} ({reason})")
+
+
+# Independent expectations for the real callers, not a second copy of the reader's mapping.
+IMAGE_STEP_INPUTS = {
+    "browser-image": {
+        ".github/docker/browser.Dockerfile",
+        ".github/scripts/browser-image.sh",
+        ".github/workflows/browser-image.yaml",
+        ".github/workflows/browser-image-publish.yaml",
+    },
+    "pgvector-textsearch-image": {
+        ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile",
+        ".github/scripts/pgvector-textsearch-image.sh",
+        ".github/workflows/browser-image.yaml",
+        ".github/workflows/ci-image-build.yaml",
+        ".github/workflows/pgvector-textsearch-image-publish.yaml",
+    },
+}
+
+
+def image_step_files_required():
+    """An omitted real dependency fails the same required-file comparison CI uses."""
+    complete = tracked()
+    for name, own in IMAGE_STEP_INPUTS.items():
+        missing = undeclared_step_files(name, complete)
+        if missing:
+            problems.append(f"{name}: complete declarations reject {', '.join(sorted(missing))}")
+        required = own | {".github/ci-images.yaml", ".github/scripts/ci_images.py"}
+        for path in sorted(required):
+            missing = undeclared_step_files(name, complete - {path})
+            if set(missing) != {path}:
+                problems.append(f"{name}: omitting required {path} rejects {sorted(missing)}, not just that file")
+
+
+def image_step_files_isolated():
+    """An isolated declaration passes until a real step reads a foreign image's file."""
+    document = load(".github/workflows/browser-image.yaml")
+    steps = document["jobs"]["build"]["steps"]
+    for name, own in IMAGE_STEP_INPUTS.items():
+        foreign = set().union(*(paths for other, paths in IMAGE_STEP_INPUTS.items() if other != name)) - own
+        contexts = [str(Path(path).parent) + "/" for path in foreign if path.endswith(".Dockerfile")]
+        held = tracked() - foreign - {path for path in tracked() if path.startswith(tuple(contexts))}
+        missing = undeclared_step_files(name, held)
+        if missing:
+            problems.append(f"{name}: isolated declarations reject {', '.join(sorted(missing))}")
+        foreign_probe = next(path for path in foreign if path.endswith(".sh"))
+        # Change only the parsed workflow fixture, never the shared working-copy file.
+        steps.append({"run": f"cat {foreign_probe}"})
+        step_files.cache_clear()
+        try:
+            missing = undeclared_step_files(name, held)
+            if set(missing) != {foreign_probe}:
+                problems.append(
+                    f"{name}: attributing foreign {foreign_probe} rejects {sorted(missing)}, not just that file"
+                )
+        finally:
+            steps.pop()
+            step_files.cache_clear()
+
+
+def image_step_conditions_conservative():
+    from unittest.mock import patch
+
+    browser = ".github/docker/browser.Dockerfile"
+    postgres = ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile"
+    literal = {"dockerfile": browser}
+    rows = [
+        ("no condition", None, literal, True),
+        ("matching literal", f"inputs.dockerfile == '{browser}'", literal, True),
+        ("false literal", f"inputs.dockerfile == '{postgres}'", literal, False),
+        ("case-insensitive match", f"inputs.dockerfile == '{browser.upper()}'", literal, True),
+        ("wrapped match", "${{ inputs.dockerfile == '" + browser + "' }}", literal, True),
+        ("wrapped mismatch", "${{ inputs.dockerfile == '" + postgres + "' }}", literal, False),
+        ("escaped quote match", "inputs.name == 'browser''s'", {"name": "BROWSER'S"}, True),
+        ("unresolved input", f"inputs.dockerfile == '{postgres}'", {"dockerfile": "${{ inputs.image }}"}, True),
+        ("absent input", f"inputs.dockerfile == '{postgres}'", {}, True),
+        ("non-string input", "inputs.dockerfile == 'other'", {"dockerfile": False}, True),
+        ("nonliteral comparison", "inputs.dockerfile == inputs.other", literal, True),
+        ("interpolated comparison", "inputs.dockerfile == '${{ inputs.other }}'", literal, True),
+        ("unknown condition", "contains(inputs.dockerfile, 'other')", literal, True),
+        ("boolean condition", False, literal, True),
+        ("parenthesized condition", f"(inputs.dockerfile == '{postgres}')", literal, True),
+        ("OR can still run", f"inputs.dockerfile == '{postgres}' || github.event_name == 'push'", literal, True),
+        ("OR matches later", f"inputs.dockerfile == '{postgres}' || inputs.dockerfile == '{browser}'", literal, True),
+        ("compound AND", f"inputs.dockerfile == '{postgres}' && github.event_name == 'push'", literal, True),
+    ]
+    for description, condition, given, keep in rows:
+        step = {"if": condition, "run": f"cat {browser}"}
+        got = list(job_steps({"steps": [step]}, {"with": given}))
+        if got != ([step] if keep else []):
+            problems.append(f"{description}: caller-literal step retention is {bool(got)}, not {keep}")
+
+    jobs, _, _ = ci_context()
+    required = set().union(*IMAGE_STEP_INPUTS.values())
+    for description, dockerfile in (("unresolved", "${{ inputs.image }}"), ("absent", None)):
+        caller = dict(jobs["browser-image"])
+        caller["with"] = dict(caller["with"])
+        if dockerfile is None:
+            caller["with"].pop("dockerfile")
+        else:
+            caller["with"]["dockerfile"] = dockerfile
+        name = f"image-step-files-{description}-fixture"
+        with patch.dict(jobs, {name: caller}):
+            missing = required - step_files(name).keys()
+            if missing:
+                problems.append(f"{description} caller loses applicable files: {', '.join(sorted(missing))}")
+        step_files.cache_clear()
 
 
 @cache
@@ -889,6 +1025,9 @@ def ignored_directories_untracked():
 CASES = {
     "every-job-has-a-class": every_job_has_a_class,
     "every-step-file-declared": every_step_file_declared,
+    "image-step-files-required": image_step_files_required,
+    "image-step-files-isolated": image_step_files_isolated,
+    "image-step-conditions-conservative": image_step_conditions_conservative,
     "every-test-target-in-a-unit": every_test_target_in_a_unit,
     "lock-inputs": lock_inputs,
     "pin-inputs": pin_inputs,
@@ -969,14 +1108,14 @@ run_case() {
 
 cases=("$@")
 if [ "${#cases[@]}" -eq 0 ]; then
-  cases=(every-job-has-a-class every-step-file-declared step-directories-declared ignored-directories-untracked every-test-target-in-a-unit every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists)
+  cases=(every-job-has-a-class every-step-file-declared image-step-files-required image-step-files-isolated image-step-conditions-conservative step-directories-declared ignored-directories-untracked every-test-target-in-a-unit every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists)
 fi
 
 py_cases=()
 for name in "${cases[@]}"; do
   case "$name" in
     every-test-file-in-a-target | tree-aggregates-complete | go-name-lists) ;;
-    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
+    every-job-has-a-class | every-step-file-declared | image-step-files-required | image-step-files-isolated | image-step-conditions-conservative | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
       py_cases+=("$name")
       ;;
     *)
@@ -1048,7 +1187,7 @@ for name in "${cases[@]}"; do
     every-test-file-in-a-target) run_case "$name" bazel/test-inventory.sh ;;
     tree-aggregates-complete) run_case "$name" tree_aggregates_complete ;;
     go-name-lists) run_case "$name" env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py ;;
-    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
+    every-job-has-a-class | every-step-file-declared | image-step-files-required | image-step-files-isolated | image-step-conditions-conservative | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
       echo "case: $name"
       if [ -f "$py_dir/$name.status" ]; then
         out=$(cat "$py_dir/$name.out")
