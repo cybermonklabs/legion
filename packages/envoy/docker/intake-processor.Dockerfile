@@ -30,6 +30,7 @@ RUN go-third-party-notices.sh --install
 # The packages the processor compiles, and nothing else of the module.
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
 COPY packages/envoy/cmd/intake-processor ./cmd/intake-processor
+COPY packages/envoy/cievidence/*.go ./cievidence/
 COPY packages/envoy/cipheraddr ./cipheraddr
 COPY packages/envoy/cipherclient ./cipherclient
 COPY packages/envoy/consumernames ./consumernames
