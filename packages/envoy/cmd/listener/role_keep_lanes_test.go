@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -386,10 +387,29 @@ func TestAKeptLaneLookupThatFailsOtherwiseIsNotSentAgain(t *testing.T) {
 	relay.pause(trigger, 2, cancel)
 	cfg := listenerDeliveryHandlerConfig{client: client, clock: clocktest.New(time.Now())}
 	result := testwait.Receive(t, "the failed lookup to return", startLaneLookup(ctx, cfg, role))
-	attempts := relay.countSeen(trigger)
+	relay.mu.Lock()
+	attempts := 0
+	for _, link := range relay.links {
+		attempts += bytes.Count(link.seen, []byte(trigger))
+	}
+	relay.mu.Unlock()
 	if !errors.Is(result.err, natsgo.ErrStreamNotFound) || attempts != 1 {
 		t.Fatalf("lookup of missing stream = %v after %d attempts; want stream-not-found after one attempt", result.err, attempts)
 	}
+}
+
+// dropLookupAndKeepHold closes the links while keeping the current hold for the next connection.
+func dropLookupAndKeepHold(relay *listenerRelay) {
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	for _, link := range relay.links {
+		_ = link.client.Close()
+		if link.server != nil {
+			_ = link.server.Close()
+		}
+	}
+	relay.links = nil
+	relay.heldBy = nil
 }
 
 // discoveryDeadlineClock records when a caller reads DeadlineExceeded on its discovery context.
@@ -442,7 +462,7 @@ func TestAKeptLaneLookupLostUntilItsWindowEndsEndsAtTheWindow(t *testing.T) {
 	checkDeadline()
 	for lost := range 2 {
 		fake.Advance(roleKeepDrainWindow / 3)
-		relay.dropKeepingHold()
+		dropLookupAndKeepHold(relay)
 		testwait.Until(t, "the next lookup to reach the relay or discovery to return", func() (string, bool) {
 			select {
 			case result := <-done:
