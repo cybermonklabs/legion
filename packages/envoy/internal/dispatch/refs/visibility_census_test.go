@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -83,10 +84,11 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 			strings.Join(problems, "\n  "), resolved, declared)
 	}
 
-	// The document BlockLinks reads is written before any read runs: the reads share the
-	// seeded database, and none of them writes to it.
+	// The documents BlockLinks and the reads of a deleted block's history read are written
+	// before any read runs: the reads share the seeded database, and none of them writes to it.
 	linked := seedBlockLink(t, ctx, database)
-	families := graphReads(ctx, database, linked)
+	removed := seedRemovedBlock(t, ctx, database)
+	families := graphReads(ctx, database, linked, removed)
 	// Each family of reads runs in a subtest of its own, on a recorder of its own, beside the
 	// other families and beside the parse of the package's source (storeReads). The group
 	// returns once every one of them has, and each hands what it read to the checks after it.
@@ -339,6 +341,12 @@ func checkGraphRead(t *testing.T, read graphRead, declared []string) {
 				index+1, read.call, markers, columns, statement)
 		}
 		statementTests := strings.Count(statement, ".visibility") - columns
+		// The shared project resolver reads projects.visibility, not graph_nodes.visibility.
+		// Recognize only that exact statement: a local rule or an added graph visibility test
+		// still has to bind the registry's predicate. Its SQL remains recorded and checked.
+		if statement == access.VisibleProjectsSQL() {
+			statementTests = 0
+		}
 		marks, tests = marks+statementMarks, tests+statementTests
 		// A statement may bind no predicate where another statement of its read filters
 		// its rows, but a test of `visibility` that no marker opens is a rule the
@@ -429,9 +437,10 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 // queryer that records their statements (graphReadFamily.record), so the test reads what
 // Postgres was asked rather than a copy of it. A read whose answer depends on the kind it is
 // asked for is called once for each kind it answers, and each call is held to the registry on
-// its own, so none of them can bind no predicate. linked is the document seedBlockLink wrote.
-// No read writes, so the families share the database.
-func graphReads(ctx context.Context, database *store.Store, linked string) []graphReadFamily {
+// its own, so none of them can bind no predicate. linked is the document seedBlockLink wrote, and
+// removed the deleted block seedRemovedBlock wrote. No read writes, so the families share the
+// database.
+func graphReads(ctx context.Context, database *store.Store, linked string, removed removedBlock) []graphReadFamily {
 	who := model.Actor{Kind: "user", ID: "alice"}
 	var families []graphReadFamily
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
@@ -542,6 +551,28 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	family("OwedBlockNode", func(recorder *recordingQueryer, record recordCall) {
 		record("OwedBlockNode", "OwedBlockNode of a block of CORE-1/spec", func() error {
 			_, _, err := OwedBlockNode(ctx, recorder, who, "CORE-1/spec#no-such-block")
+			return err
+		})
+	})
+	// Each history call needs a request credential to resolve project access before it reads
+	// the document's and the block's predicates. The broker-proved person reads as a full member
+	// even if no people row names it. Both calls must answer the seeded history, or the
+	// statements after authorization would never be sent and so never checked.
+	historyReader := who
+	historyReader.Credential = &model.Credential{Session: "census-history"}
+	family("block history", func(recorder *recordingQueryer, record recordCall) {
+		record("CanReadBlockHistory", "CanReadBlockHistory of a deleted block", func() error {
+			readable, err := CanReadBlockHistory(ctx, recorder, historyReader, removed.document, removed.node)
+			if err == nil && !readable {
+				err = fmt.Errorf("the reader may not read the history of %s, which the reader's project holds", removed.node)
+			}
+			return err
+		})
+		record("LastHeldBlockVersion", "LastHeldBlockVersion of a deleted block", func() error {
+			version, err := LastHeldBlockVersion(ctx, recorder, historyReader, removed.document, removed.node, removed.block)
+			if err == nil && version != 1 {
+				err = fmt.Errorf("the last version holding %s is %d, want 1: a read that stops before the history sends none of its statements", removed.node, version)
+			}
 			return err
 		})
 	})
@@ -714,6 +745,61 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 		t.Fatalf("commit the block link seed: %v", err)
 	}
 	return artifact
+}
+
+// removedBlockProject is the project of the document seedRemovedBlock writes.
+const removedBlockProject = "HIST"
+
+// removedBlock is a block of a document that a later indexed version deleted: the document's
+// id, the block's node id and its block id.
+type removedBlock struct {
+	document, node, block string
+}
+
+// seedRemovedBlock indexes a document of removedBlockProject whose version 1 holds the blocks
+// held and kept, and whose version 2 holds kept alone, so held is a deleted block that version 1
+// last held. A read of its history reads past its authorization only where such a history exists.
+func seedRemovedBlock(t *testing.T, ctx context.Context, database *store.Store) removedBlock {
+	t.Helper()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the removed block seed: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, removedBlockProject)
+	artifact, refKey := createReferenceArtifact(t, tx, "", removedBlockProject, "history-md")
+	const held, kept = "The held block.\n\n", "The kept block.\n"
+	versions := []struct {
+		markdown string
+		blocks   []model.ArtifactBlock
+	}{
+		{held + kept, []model.ArtifactBlock{
+			{ID: "held", Type: "paragraph", From: 0, To: len(held)},
+			{ID: "kept", Type: "paragraph", From: len(held), To: len(held + kept)},
+		}},
+		{kept, []model.ArtifactBlock{{ID: "kept", Type: "paragraph", From: 0, To: len(kept)}}},
+	}
+	at := time.Now()
+	for index, version := range versions {
+		number, versionAt := index+1, at.Add(time.Duration(index)*time.Second)
+		if _, err := tx.Exec(ctx, `
+			insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
+			values ($1, $2, $3, '[{"kind":"user","id":"alice"}]', $4)
+		`, artifact, number, version.markdown, versionAt); err != nil {
+			t.Fatalf("write version %d of the removed block's document: %v", number, err)
+		}
+		_, won, write, err := IndexBlocks(ctx, tx, artifact, number, versionAt, version.markdown, version.blocks, nil, nil, text.Origins{}, TypedFacts{})
+		if err != nil || !won {
+			t.Fatalf("index version %d of the removed block's document (won %v): %v", number, won, err)
+		}
+		if err := graphstore.Caused(ctx, tx, write, graphstore.NoEvent); err != nil {
+			t.Fatalf("append what version %d of the removed block's document stated: %v", number, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the removed block seed: %v", err)
+	}
+	return removedBlock{document: artifact, node: refKey + "#held", block: "held"}
 }
 
 // writerSigned names each exported read of the store whose model.Actor is the writer that signs

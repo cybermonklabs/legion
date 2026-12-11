@@ -35,6 +35,9 @@
     "kind": {
       "type": "string"
     },
+    "last_held": {
+      "type": "string"
+    },
     "name": {
       "type": "string"
     },
