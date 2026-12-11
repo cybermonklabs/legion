@@ -706,20 +706,21 @@ func delimiterBesidePunctuation(nodes []*Node, escapePipes bool) bool {
 }
 
 // letterBesideDelimiter reports whether a flanking spelling can write a character of nodes as a
-// reference (writeInlineNodes' flankFirst and flankLast): a text's first character, not
-// outsideNeutral, after a text under a delimiter mark that carries every delimiter and code mark
-// it does, so that the marks it closes there are the text's alone; or its last such character
-// before a text so, which opens a delimiter run before whitespace, punctuation, a link or code.
-// Where there is none, each flanking spelling writes the run as the spelling without flanking does.
+// reference (writeInlineNodes' flankFirst and flankLast): a text's first character that it writes
+// as one (flanksAsReference), after a text under a delimiter mark that carries every delimiter and
+// code mark it does, so that the marks it closes there are the text's alone; or its last such
+// character before a text so, which opens a delimiter run before whitespace, punctuation, a link or
+// code. Where there is none, each flanking spelling writes the run as the spelling without flanking
+// does.
 func letterBesideDelimiter(nodes []*Node) bool {
 	for index, node := range nodes {
 		if node.Type != "text" {
 			continue
 		}
-		if index > 0 && closesOrOpensDelimiterBeside(nodes[index-1], node) && !outsideNeutral(firstRune(node.Text)) {
+		if index > 0 && closesOrOpensDelimiterBeside(nodes[index-1], node) && flanksAsReference(firstRune(node.Text)) {
 			return true
 		}
-		if index+1 < len(nodes) && closesOrOpensDelimiterBeside(nodes[index+1], node) && !outsideNeutral(lastRune(node.Text)) &&
+		if index+1 < len(nodes) && closesOrOpensDelimiterBeside(nodes[index+1], node) && flanksAsReference(lastRune(node.Text)) &&
 			(edgeNeutral(firstRune(nodes[index+1].Text)) || HasMark(nodes[index+1], "link") || HasMark(nodes[index+1], "inlineCode")) {
 			return true
 		}
@@ -768,13 +769,23 @@ func outsideNeutral(char rune) bool {
 
 // flanksOutside reports whether char, right outside a delimiter run that opens or closes only
 // beside whitespace or punctuation (writeInlineNodes' flankFirst and flankLast), is written as a
-// reference, which both readers read as punctuation: where the spelling flanks that run, wherever
-// either reader takes char for a letter (outsideNeutral); and in every spelling where only the
-// browser editor's engine does. The readers a run is read back under (readsBackUnder) classify as
-// goldmark does, so they take such a character for punctuation and keep a writing beside which
-// the engine opens or closes no run.
+// reference, which both readers read as punctuation, where char may be (flanksAsReference): where
+// the spelling flanks that run; and in every spelling where only the browser editor's engine takes
+// char for a letter. The readers a run is read back under (readsBackUnder) classify as goldmark
+// does, so they take such a character for punctuation and keep a writing beside which the engine
+// opens or closes no run.
 func flanksOutside(flanking bool, char rune) bool {
-	return !outsideNeutral(char) && (flanking || flankingNeutral(char))
+	return flanksAsReference(char) && (flanking || flankingNeutral(char))
+}
+
+// flanksAsReference reports whether char, written right beside a delimiter run, may be written as
+// its numeric reference, punctuation to both readers, for the run to open or close: where either
+// reader takes char for a letter as it is (outsideNeutral) and both decode its reference back to
+// it (numericReferenceCharacter). Both decode a reference to a control character other than a tab,
+// a line feed, a form feed and a carriage return, such as U+0085, or to a noncharacter as U+FFFD,
+// so such a character is written as it is, and the run beside it may stay literal delimiters.
+func flanksAsReference(char rune) bool {
+	return !outsideNeutral(char) && numericReferenceCharacter(int(char)) == char
 }
 
 // edgeNeutral reports whether char, the first or last character of a text written right inside a

@@ -517,7 +517,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				}
 				r.recordMarkRuns(marksFrom, closed)
 				wroteRun := r.b.Len() > marksFrom && (r.endsWith('*') || r.endsWith('~'))
-				flankFirst = flankFirst || first.flankingAll && wroteRun && !outsideNeutral(firstRune(n.Text))
+				flankFirst = flankFirst || first.flankingAll && wroteRun && flanksAsReference(firstRune(n.Text))
 				if position.atLineStart && (len(active) != common || len(next) != common) {
 					position.afterMarker = true
 				}

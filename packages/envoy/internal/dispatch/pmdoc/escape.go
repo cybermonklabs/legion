@@ -99,16 +99,15 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 	textLineStart := context.textLineStart
 	switch char {
 	case '\\':
-		// Before a character written as a reference (a carriage return always, a space, a tab or
-		// whitespace outside ASCII where it needs one), a backslash would escape the reference's
-		// `&`; before a line feed it would form a hard break.
+		// Before a character an escape writes as a reference (escapedAsReference: a carriage
+		// return always, a space, a tab or whitespace outside ASCII where it needs one), a
+		// backslash would escape the reference's `&`; before a line feed it would form a hard
+		// break.
 		next := firstRune(value[offset+1:])
 		return offset+1 < len(value) && isASCIIPunctuation(value[offset+1]) ||
-			offset+1 < len(value) && value[offset+1] == '\r' ||
 			offset+1 < len(value) && value[offset+1] == '\n' ||
 			offset+1 == len(value) && context.followed ||
-			offset+1 < len(value) && (next == ' ' || next == '\t' || markEdgeSpace(next)) &&
-				needsInlineEscape(value, offset+1, next, context)
+			offset+1 < len(value) && escapedAsReference(next) && needsInlineEscape(value, offset+1, next, context)
 	case '*':
 		return (blockStart(value, textLineStart, offset) && markerTerminator(value, offset+1)) ||
 			emphasisDelimiter(value, offset, '*', context.scan) || besideDelimiter(value, offset, '*', context) ||
@@ -160,16 +159,21 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 		return offset == textLineStart && !context.afterMarker && !context.marked ||
 			offset+1 == len(value) && !context.followed ||
 			offset+1 < len(value) && value[offset+1] == '\n' ||
-			offset == 0 && context.opener != 0 ||
-			offset+1 == len(value) && context.closer != 0
+			context.atMarkEdge(value, offset, char)
 	case '.', ')':
 		return orderedListMarkerPunctuation(value, offset, textLineStart) || char == '.' && context.wwwDots && wwwDot(value, offset)
 	default:
 		// Whitespace outside ASCII keeps a delimiter beside it from opening or closing as a space
 		// does, so at a mark's edge it is written as the reference too.
-		return markEdgeSpace(char) &&
-			(offset == 0 && context.opener != 0 || offset+utf8.RuneLen(char) == len(value) && context.closer != 0)
+		return markEdgeSpace(char) && context.atMarkEdge(value, offset, char)
 	}
+}
+
+// atMarkEdge reports whether char, at offset in value, is written right inside a delimiter run:
+// first after the run of a mark opened right before the text (opener), or last before the run of
+// one closed right after it (closer). A delimiter beside whitespace there opens or closes no mark.
+func (c *escapeContext) atMarkEdge(value string, offset int, char rune) bool {
+	return offset == 0 && c.opener != 0 || offset+utf8.RuneLen(char) == len(value) && c.closer != 0
 }
 
 // markEdgeSpace reports whether char is whitespace outside ASCII to the browser editor's flanking
@@ -185,17 +189,24 @@ func markEdgeSpace(char rune) bool {
 
 // escaped is how an escaped character is written: `&` as the `&amp;` reference; whitespace, which
 // takes no backslash, as the numeric reference the parser decodes back to it, which it neither
-// trims nor reads as the indentation that opens indented code; and anything else behind a
-// backslash.
+// trims nor reads as the indentation that opens indented code (escapedAsReference); and anything
+// else behind a backslash.
 func escaped(char rune) string {
 	switch {
 	case char == '&':
 		return "&amp;"
-	case char == ' ' || char == '\t' || char == '\r' || markEdgeSpace(char):
+	case escapedAsReference(char):
 		return numericEntity(char)
 	default:
 		return "\\" + string(char)
 	}
+}
+
+// escapedAsReference reports whether escaped writes char as its numeric reference: a space, a
+// tab, a carriage return and whitespace outside ASCII (markEdgeSpace), none of which a backslash
+// escapes.
+func escapedAsReference(char rune) bool {
+	return char == ' ' || char == '\t' || char == '\r' || markEdgeSpace(char)
 }
 
 // textEscape is how the text writer spells an escaped character: a tilde as its numeric reference,

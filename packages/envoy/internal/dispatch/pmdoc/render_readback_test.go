@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // A document the browser editor holds is stored as its rendering, so the rendering must read back,
@@ -977,21 +980,22 @@ func everyWriterReadsBack(t *testing.T, names, sources []string, trees []*Node) 
 // there loses its mark for one reader. Each row is one paragraph whose strong, emphasis or
 // strikethrough run has such a symbol at an edge beside a letter: plain `see a`, the mark over the
 // symbol and `Zed`, plain ` here`; or plain `see `, the mark over `Zed` and the symbol, plain
-// `a here`. Its seed, every character of the plain and marked text written as a numeric character
-// reference and each delimiter as it is, must first read in Go and in the engine as the row's
-// tree. Then each of this repository's three writers must write the tree as Markdown both read
-// back as it (everyWriterReadsBack).
+// `a here`. Its seed, the paragraph of the corpus entry astral-symbol-run-edges in the row's place,
+// every character of the plain and marked text written as a numeric character reference and each
+// delimiter as it is, must first read in Go and in the engine as the row's tree. Then each of this
+// repository's three writers must write the tree as Markdown both read back as it
+// (everyWriterReadsBack).
 func TestRenderAstralSymbolRunEdges(t *testing.T) {
 	t.Parallel()
 	marks := []struct {
-		name, delimiter string
-		mark            jsonMark
+		name string
+		mark jsonMark
 	}{
-		{"strong", "**", jsonMark{Type: "strong", Attrs: map[string]any{"marker": "*"}}},
-		{"emphasis", "*", jsonMark{Type: "emphasis", Attrs: map[string]any{"marker": "*"}}},
-		{"strikethrough", "~~", jsonMark{Type: "strike_through"}},
+		{"strong", jsonMark{Type: "strong", Attrs: map[string]any{"marker": "*"}}},
+		{"emphasis", jsonMark{Type: "emphasis", Attrs: map[string]any{"marker": "*"}}},
+		{"strikethrough", jsonMark{Type: "strike_through"}},
 	}
-	var names, seeds []string
+	var names []string
 	var trees []*Node
 	for _, mark := range marks {
 		for _, symbol := range []rune{0x1F600, 0x1D11E} {
@@ -1001,45 +1005,43 @@ func TestRenderAstralSymbolRunEdges(t *testing.T) {
 			}
 			for _, edge := range edges {
 				name := fmt.Sprintf("%s U+%X %s", mark.name, symbol, edge.name)
-				encoded, err := json.Marshal(&jsonNode{Type: "doc", Content: []*jsonNode{{Type: "paragraph", Content: []*jsonNode{
-					{Type: "text", Text: edge.before},
-					{Type: "text", Text: edge.marked, Marks: []jsonMark{mark.mark}},
-					{Type: "text", Text: edge.after},
-				}}}})
-				if err != nil {
-					t.Fatalf("%s: the input tree's JSON: %v", name, err)
-				}
-				doc, err := FromJSON(encoded)
-				if err != nil {
-					t.Fatalf("%s: the input tree: %v", name, err)
-				}
-				seed := characterReferences(edge.before) + mark.delimiter + characterReferences(edge.marked) +
-					mark.delimiter + characterReferences(edge.after)
-				names, seeds, trees = append(names, name), append(seeds, seed), append(trees, doc)
+				names, trees = append(names, name), append(trees, markedParagraph(t, name, edge.before, edge.marked, edge.after, mark.mark))
 			}
 		}
+	}
+	seeds := strings.Split(strings.TrimSuffix(fixtureNamed(t, "astral-symbol-run-edges").Markdown, "\n"), "\n\n")
+	if len(seeds) != len(trees) {
+		t.Fatalf("the corpus entry astral-symbol-run-edges holds %d paragraphs, want one for each of the %d rows", len(seeds), len(trees))
 	}
 	everyWriterReadsBack(t, names, seeds, trees)
 }
 
-// characterReferences writes each character of text as its hexadecimal numeric character
-// reference.
-func characterReferences(text string) string {
-	var out strings.Builder
-	for _, char := range text {
-		fmt.Fprintf(&out, "&#x%X;", char)
+// markedParagraph is a document of one paragraph: plain before, marked under mark, plain after.
+func markedParagraph(t *testing.T, name, before, marked, after string, mark jsonMark) *Node {
+	t.Helper()
+	encoded, err := json.Marshal(&jsonNode{Type: "doc", Content: []*jsonNode{{Type: "paragraph", Content: []*jsonNode{
+		{Type: "text", Text: before},
+		{Type: "text", Text: marked, Marks: []jsonMark{mark}},
+		{Type: "text", Text: after},
+	}}}})
+	if err != nil {
+		t.Fatalf("%s: the input tree's JSON: %v", name, err)
 	}
-	return out.String()
+	doc, err := FromJSON(encoded)
+	if err != nil {
+		t.Fatalf("%s: the input tree: %v", name, err)
+	}
+	return doc
 }
 
 // A run whose words start or end with Unicode whitespace has the letter outside it written as a
 // character reference, and a letter outside the Basic Multilingual Plane, such as U+10400, is two
-// UTF-16 units to the browser editor's writers. They wrote one of those units as a reference and
-// left the other alone, which both readers read as U+FFFD beside a lone half, so the letter was
-// lost (packages/proof-editor/src/whole-character-references.ts). Each markdown is such a letter
-// right before or right after a strong, emphasis or strikethrough run whose words open or close
-// with U+00A0, U+3000 or U+FEFF; both parsers read it alike, and each writer's writing of its
-// reading must read back as it.
+// UTF-16 units to the browser editor's writers, which must write the whole letter as one
+// reference: a reference to one unit beside the other unit alone reads in both readers as U+FFFD
+// beside a lone half (packages/proof-editor/src/whole-character-references.ts). Each markdown is
+// such a letter right before or right after a strong, emphasis or strikethrough run whose words
+// open or close with U+00A0, U+3000 or U+FEFF; both parsers read it alike, and each writer's
+// writing of its reading must read back as it.
 func TestALetterOutsideTheBMPBesideAWhitespaceEdgedRunReadsBackFromEveryWriter(t *testing.T) {
 	t.Parallel()
 	var markdowns []string
@@ -1089,4 +1091,135 @@ func TestAByteOrderMarkOutsideADelimiterRunReadsBackInBothParsers(t *testing.T) 
 		}
 	}
 	rendersBackInBothParsers(t, names, read)
+}
+
+// Both readers decode a numeric character reference to a control character other than a tab, a
+// line feed, a form feed and a carriage return, to a surrogate, to a noncharacter or to a code
+// past U+10FFFF as U+FFFD, so the writer writes such a character as it is, even right beside a
+// delimiter run that a reference, punctuation to the flanking rules, would open or close
+// (flanksAsReference). Both readers take U+000B for whitespace; goldmark takes U+0085 for
+// whitespace where the browser editor's engine takes it for a letter; both take the noncharacter
+// U+1FFFE for a letter. Each row is one paragraph: plain `Alpha`, then a strong, emphasis or
+// strikethrough mark over U+000B or U+0085 and `text`, or over the mark's word (`Bold`, `em`,
+// `del`) and that character, then plain `Omega`; or the character right before a strong run over
+// `!Zed` or `!x`, or right after one over `Zed!` or `x!`. Its rendering must hold no numeric
+// reference that both readers decode as U+FFFD, and each reader must read it back as one
+// paragraph whose text holds the character once and no U+FFFD. The mark may be lost.
+func TestRenderWritesNoReplacementReference(t *testing.T) {
+	t.Parallel()
+	strong := jsonMark{Type: "strong", Attrs: map[string]any{"marker": "*"}}
+	marks := []struct {
+		name, word string
+		mark       jsonMark
+	}{
+		{"strong", "Bold", strong},
+		{"emphasis", "em", jsonMark{Type: "emphasis", Attrs: map[string]any{"marker": "*"}}},
+		{"strikethrough", "del", jsonMark{Type: "strike_through"}},
+	}
+	type row struct {
+		name                  string
+		character             rune
+		before, marked, after string
+		mark                  jsonMark
+	}
+	var rows []row
+	for _, character := range []rune{0x0B, 0x85} {
+		for _, mark := range marks {
+			rows = append(rows,
+				row{fmt.Sprintf("U+%04X leading inside %s", character, mark.name), character, "Alpha", string(character) + "text", "Omega", mark.mark},
+				row{fmt.Sprintf("U+%04X trailing inside %s", character, mark.name), character, "Alpha", mark.word + string(character), "Omega", mark.mark})
+		}
+	}
+	for _, character := range []rune{0x0B, 0x85} {
+		rows = append(rows,
+			row{fmt.Sprintf("U+%04X before strong", character), character, "x" + string(character), "!Zed", " y", strong},
+			row{fmt.Sprintf("U+%04X after strong", character), character, "y ", "Zed!", string(character) + "x", strong})
+	}
+	rows = append(rows,
+		row{"U+1FFFE before strong", 0x1FFFE, "a\U0001FFFE", "!x", "b", strong},
+		row{"U+1FFFE after strong", 0x1FFFE, "a", "x!", "\U0001FFFEb", strong})
+	names := make([]string, len(rows))
+	trees := make([]*Node, len(rows))
+	for index, row := range rows {
+		names[index], trees[index] = row.name, markedParagraph(t, row.name, row.before, row.marked, row.after, row.mark)
+	}
+	writings := renderings(t, names, trees)
+	readings := engineReadings(t, writings)
+	for index, row := range rows {
+		var faults []string
+		if references := replacementReferences(writings[index]); len(references) > 0 {
+			faults = append(faults, fmt.Sprintf("the writing holds %s, which both readers decode as U+FFFD", strings.Join(references, ", ")))
+		}
+		goRead, err := Parse(writings[index])
+		if err != nil {
+			faults = append(faults, fmt.Sprintf("Parse: %v", err))
+		}
+		goText, goFault := keptCharacterText(goRead, row.character)
+		engineText, engineFault := keptCharacterText(readings[index], row.character)
+		if goFault != "" {
+			faults = append(faults, "Go reads "+goFault)
+		}
+		if engineFault != "" {
+			faults = append(faults, "the engine reads "+engineFault)
+		}
+		if len(faults) > 0 {
+			t.Errorf("%s: %s\nwriting %+q\nGo reads %s\nthe engine reads %s", row.name, strings.Join(faults, "; "),
+				writings[index], codePoints(goText), codePoints(engineText))
+		}
+	}
+}
+
+// numericReference is a numeric character reference, decimal or hexadecimal, with any number of
+// leading zeros.
+var numericReference = regexp.MustCompile(`&#(?:[0-9]+|[xX][0-9a-fA-F]+);`)
+
+// replacementReferences is each numeric character reference in markdown whose code point both
+// readers decode as U+FFFD (numericReferenceCharacter).
+func replacementReferences(markdown string) []string {
+	var found []string
+	for _, reference := range numericReference.FindAllString(markdown, -1) {
+		digits, base := reference[2:len(reference)-1], 10
+		if digits[0] == 'x' || digits[0] == 'X' {
+			digits, base = digits[1:], 16
+		}
+		code, err := strconv.ParseInt(digits, base, 32)
+		if err != nil {
+			// Too many digits for 32 bits: a code past U+10FFFF.
+			code = 0x110000
+		}
+		if numericReferenceCharacter(int(code)) == utf8.RuneError {
+			found = append(found, reference)
+		}
+	}
+	return found
+}
+
+// keptCharacterText is the text of doc, and what is wrong with it where doc is not one paragraph
+// whose text holds character once and no U+FFFD.
+func keptCharacterText(doc *Node, character rune) (text, fault string) {
+	if doc == nil {
+		return "", "no document"
+	}
+	text = TextContent(doc)
+	if len(doc.Children) != 1 || doc.Children[0].Type != "paragraph" {
+		encoded, _ := doc.JSON()
+		return text, fmt.Sprintf("%s, not one paragraph", encoded)
+	}
+	var faults []string
+	if count := strings.Count(text, string(character)); count != 1 {
+		faults = append(faults, fmt.Sprintf("U+%04X %d times", character, count))
+	}
+	if strings.ContainsRune(text, utf8.RuneError) {
+		faults = append(faults, "U+FFFD")
+	}
+	return text, strings.Join(faults, " and ")
+}
+
+// codePoints is text as its code points, `U+0078 U+0085`.
+func codePoints(text string) string {
+	points := make([]string, 0, utf8.RuneCountInString(text))
+	for _, char := range text {
+		points = append(points, fmt.Sprintf("U+%04X", char))
+	}
+	return strings.Join(points, " ")
 }

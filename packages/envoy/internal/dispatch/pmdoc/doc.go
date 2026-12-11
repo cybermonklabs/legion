@@ -64,7 +64,7 @@
 // the browser row of each markdown parity family whose shapes the corpus holds
 // (seven of the eight) read the same file through
 // packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts, and none of the three
-// keeps a copy of a shape but for three, each of which the table cannot hold:
+// keeps a copy of a shape but for four, each of which the table cannot hold:
 //
 //   - writer_spelling_test.go spells its rows itself - corpus blocks among
 //     them, and the bodies two deleted browser rows wrote - because what
@@ -86,6 +86,15 @@
 //     TestRenderParseRoundTrip hold every corpus file to the engine's parse. A
 //     priority's description, which the editor loads with setMarkdown, holds
 //     them as written.
+//   - packages/proof-editor/tests/fixtures/inline-unicode-boundaries.json keeps
+//     192 seeds, which this package's TestRenderInlineUnicodeBoundaryFixtures,
+//     packages/proof-editor/tests/inline-unicode-boundaries.test.ts and the
+//     browser rows of packages/dispatch/e2e/inline-writer-boundaries.e2e.ts
+//     read, because each member's input is a tree that no parse of its text as
+//     written gives - its mark holds whitespace at an edge, which a parse never
+//     puts under a mark from whitespace written as it is - and its seed is that
+//     tree's spelling as references: the tree comes first and the seed from it,
+//     where a corpus file's tree is the engine's parse of its markdown.
 //
 // testdata/fixtures.json and testdata/splices.json are generated, not
 // hand-written. To add a document fixture, drop a markdown file in
