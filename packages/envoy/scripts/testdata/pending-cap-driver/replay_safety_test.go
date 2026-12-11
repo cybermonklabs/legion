@@ -92,20 +92,27 @@ func TestPendingCapEvidenceBackgroundSideEffectsAreNotReplayed(t *testing.T) {
 	}
 }
 
-func TestPendingCapEvidenceForbiddenUnreplayableReadKeepsItsFail(t *testing.T) {
-	forbidden := pgrelay.Execution{
-		SQL: "select cr.id from credential_requests cr for update", Transaction: 2,
-		Results: []pgrelay.Result{{Tag: "SELECT 0"}},
-	}
-	c := makeSealedCapture(1,
-		txControlExec("begin isolation level repeatable read read only"), selectorExec(true), txControlExec("commit"), forbidden)
-	r, pageTxs, err := inspect(c, 1, false, pgtype.NewMap())
-	if err != nil || anyUnknown(r) || !hasJudgment(r, "no-forbidden-read", "FAIL") {
-		t.Fatalf("forbidden judgment lost: err=%v judgments=%+v", err, r.Judgments)
-	}
-	replay, err := shouldReplay(c.Executions[3], pageTxs)
-	if err != nil || replay {
-		t.Fatalf("unsafe forbidden read: replay=%v err=%v", replay, err)
+func TestPendingCapEvidenceForbiddenReadKeepsItsFailWithoutReplay(t *testing.T) {
+	for name, sql := range map[string]string{
+		"locking":        "select cr.id from credential_requests cr for update",
+		"unordered_read": "select cr.id from credential_requests cr order by cr.created_at desc",
+	} {
+		t.Run(name, func(t *testing.T) {
+			forbidden := pgrelay.Execution{
+				SQL: sql, Transaction: 2,
+				Results: []pgrelay.Result{{Tag: "SELECT 0"}},
+			}
+			c := makeSealedCapture(1,
+				txControlExec("begin isolation level repeatable read read only"), selectorExec(true), txControlExec("commit"), forbidden)
+			r, pageTxs, err := inspect(c, 1, false, pgtype.NewMap())
+			if err != nil || anyUnknown(r) || !hasJudgment(r, "no-forbidden-read", "FAIL") {
+				t.Fatalf("forbidden judgment lost: err=%v judgments=%+v", err, r.Judgments)
+			}
+			replay, err := shouldReplay(c.Executions[3], pageTxs)
+			if err != nil || replay {
+				t.Fatalf("forbidden read scheduled for replay: replay=%v err=%v", replay, err)
+			}
+		})
 	}
 }
 

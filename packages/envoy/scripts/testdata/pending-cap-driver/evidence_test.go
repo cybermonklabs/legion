@@ -631,10 +631,12 @@ func inspect(c pgrelay.Capture, expectedPages int, probe bool, m *pgtype.Map) (r
 
 func shouldReplay(e pgrelay.Execution, pageTxs map[txKey]bool) (bool, error) {
 	knd := kind(e)
-	// A known forbidden read is still a structural FAIL even when its locking
-	// clause or side effect prevents safe replay.
+	// A known forbidden read is already a structural FAIL from inspect. Do not
+	// replay it: an arbitrary forbidden query (such as an unordered complete
+	// read with equal-timestamp ties) can fail semantic replay or exhaust the
+	// budget and turn that structural FAIL into UNKNOWN.
 	if knd == "forbidden" {
-		return sideEffectFreeSQL(e.SQL), nil
+		return false, nil
 	}
 	if knd == "control" || knd == "ping" {
 		return false, nil
