@@ -910,6 +910,69 @@ func TestMathDigitRightAfterAFormulaIsWrittenAsAReference(t *testing.T) {
 	})
 }
 
+// A run the writer writes again in another spelling (inlineWithEscapes) writes each formula of it
+// as its source between dollars in every spelling it tries. Here the run's strong text holds a
+// formula and ends in a `.` before a letter, so the run's first writing, `a **$x$.**b`, closes no
+// strong text: its `**` stands between punctuation and a letter. The writer writes the run again,
+// and the writing it keeps reads back as the tree, the formula's source with it.
+func TestMathARunWrittenAgainWritesItsFormulaAsItsSource(t *testing.T) {
+	restore := CreateStagedForTest()
+	defer restore()
+	strong := []Mark{{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}}
+	tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
+		{Type: "text", Text: "a "},
+		{Type: "math_inline", Marks: strong, Children: mathText("x")},
+		{Type: "text", Text: ".", Marks: strong},
+		{Type: "text", Text: "b"},
+	}}}}
+	EnsureBlockIDs(tree)
+	written, err := Render(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first := "a **$x$.**b\n"; written == first {
+		t.Fatalf("the run is written %q, its first writing, whose `**` closes nothing", written)
+	}
+	back, err := ReadBack(tree)
+	if err != nil || !back.Equal(tree) {
+		again, _ := Render(back)
+		t.Fatalf("%q reads back as a tree written %q, %v", written, again, err)
+	}
+	if got := formulaSources(back, "math_inline"); !slices.Equal(got, []string{"x"}) {
+		t.Fatalf("%q reads back the formulas %q, want %q", written, got, []string{"x"})
+	}
+}
+
+// A text `<` whose tag the bytes written after it would close, through a formula's dollars, is
+// written escaped (writeInlineRun's openers): unescaped, `<i title="$x$">` reads as one tag whose
+// attribute holds the dollars, and no formula. Escaped, the writing reads back as the tree, the
+// formula's source with it.
+func TestMathALessThanSignWhoseTagWouldHoldAFormulaIsWrittenEscaped(t *testing.T) {
+	restore := CreateStagedForTest()
+	defer restore()
+	tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
+		{Type: "text", Text: `<i title="`},
+		{Type: "math_inline", Children: mathText("x")},
+		{Type: "text", Text: `">`},
+	}}}}
+	EnsureBlockIDs(tree)
+	written, err := Render(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasPrefix(written, "<") || !strings.Contains(written, "$x$") {
+		t.Fatalf("the text is written %q, want its `<` escaped and the formula written `$x$`", written)
+	}
+	back, err := ReadBack(tree)
+	if err != nil || !back.Equal(tree) {
+		again, _ := Render(back)
+		t.Fatalf("%q reads back as a tree written %q, %v", written, again, err)
+	}
+	if got := formulaSources(back, "math_inline"); !slices.Equal(got, []string{"x"}) {
+		t.Fatalf("%q reads back the formulas %q, want %q", written, got, []string{"x"})
+	}
+}
+
 // A replacement of one paragraph that holds an inline formula is inline content, as one of text
 // and marks is: over a range inside a textblock, at a point inside one and over a range across two,
 // it continues the text where it lands, and writes no paragraph of its own.

@@ -510,6 +510,35 @@ func TestAcceptSuggestionWithAnInlineFormulaContinuesTheTextblock(t *testing.T) 
 	}
 }
 
+// An accepted suggestion whose replacement is a display formula sent with a CR LF and a lone
+// carriage return in its body, as a suggestion created before its creation wrote line feeds holds
+// it, reaches the document with each other line ending a line feed and every byte of the body: the
+// document holds the formula with the source the replacement's bytes read as.
+func TestAcceptSuggestionKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
+	// Not parallel: the fixture temporarily enables staged creation in pmdoc's process-wide policy.
+	service, artifactID := seedHoldingMath(t, "Lead $a$.\n\nBody.\n")
+	onMathBuild(t, true)
+	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}, "Body.", nil); err != nil {
+		t.Fatal(err)
+	}
+	const replaceWith = "$$\r\na\r\nb\rc\n$$\r\n"
+	if err := joinedAcceptSuggestion(service, artifactID, "s1", replaceWith, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		t.Fatalf("accept the display formula %q: %v", replaceWith, err)
+	}
+	tree := liveTree(t, service, artifactID)
+	var sources []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type == "math_block" {
+			sources = append(sources, pmdoc.MathSource(node))
+		}
+		return true
+	})
+	if want := []string{"a\r\nb\rc"}; !reflect.DeepEqual(sources, want) {
+		rendered, _ := pmdoc.Render(tree)
+		t.Fatalf("accepting %q leaves %q, whose display sources are %q, want %q", replaceWith, rendered, sources, want)
+	}
+}
+
 // mathBuilds is a build that may only read math and one that creates it, for a row that must
 // hold on both.
 var mathBuilds = []struct {

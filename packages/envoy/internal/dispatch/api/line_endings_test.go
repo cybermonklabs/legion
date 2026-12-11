@@ -301,3 +301,112 @@ func TestACommentBodyKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 		t.Errorf("the stored body %q draws the display sources %q, want %q", comments[0].Body, sources, want)
 	}
 }
+
+// On a build that creates math, each other write of a body a reader is shown keeps every byte of
+// the body of its display formula, as a comment's creation does: an edited comment's body, a
+// message's body, an edited message's body and an ask's answer are each stored with the formula's
+// CR LF and lone carriage return as they were sent and each other line ending a line feed, and the
+// display read of what is stored gives the formula the source it was sent with.
+func TestEachBodyWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes pmdoc's process-wide creation policy.
+	handler, _ := blockAskHandler(t)
+	defer pmdoc.CreateStagedForTest()()
+	const sent = "Lead.\r\n\r\n$$\r\na\r\nb\rc\n$$\r\n\r\nAfter.\r\n"
+	const stored = "Lead.\n\n$$\na\r\nb\rc\n$$\n\nAfter.\n"
+	projects := 0
+	issueKey := func(t *testing.T) string {
+		t.Helper()
+		projects++
+		return createInteractionIssue(t, handler, fmt.Sprintf("FBA%c", 'A'+projects), "line endings of a formula", "Intro.\n").Key
+	}
+	listedComment := func(t *testing.T, key string) string {
+		t.Helper()
+		listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/comments", nil, "alice")
+		if listed.Code != http.StatusOK {
+			t.Fatalf("list comments: status=%d body=%s", listed.Code, listed.Body.String())
+		}
+		comments := decodeBody[[]model.Comment](t, listed)
+		if len(comments) != 1 {
+			t.Fatalf("the issue lists %d comments, want the one written", len(comments))
+		}
+		return comments[0].Body
+	}
+	listedMessage := func(t *testing.T, key string) string {
+		t.Helper()
+		rows := issueMessageRows(t, handler, key)
+		if len(rows) != 1 {
+			t.Fatalf("the issue lists %d messages, want the one sent", len(rows))
+		}
+		return rows[0].Message.Body
+	}
+	for _, entry := range []struct {
+		name  string
+		write func(t *testing.T) string
+	}{
+		{"an edited comment body", func(t *testing.T) string {
+			key := issueKey(t)
+			written := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Before the edit.\n"}, "alice")
+			if written.Code != http.StatusCreated {
+				t.Fatalf("create comment: status=%d body=%s", written.Code, written.Body.String())
+			}
+			created := decodeBody[model.Comment](t, written)
+			edited := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+created.ID, map[string]any{"body": sent}, "alice")
+			if edited.Code != http.StatusOK {
+				t.Fatalf("edit comment: status=%d body=%s", edited.Code, edited.Body.String())
+			}
+			return listedComment(t, key)
+		}},
+		{"a message body", func(t *testing.T) string {
+			key := issueKey(t)
+			posted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/messages", map[string]any{"body": sent}, "alice")
+			if posted.Code != http.StatusCreated {
+				t.Fatalf("create message: status=%d body=%s", posted.Code, posted.Body.String())
+			}
+			return listedMessage(t, key)
+		}},
+		{"an edited message body", func(t *testing.T) string {
+			key := issueKey(t)
+			posted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/messages", map[string]any{"body": "Before the edit.\n"}, "alice")
+			if posted.Code != http.StatusCreated {
+				t.Fatalf("create message: status=%d body=%s", posted.Code, posted.Body.String())
+			}
+			created := decodeBody[model.Message](t, posted)
+			edited := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/messages/"+created.ID, map[string]any{"body": sent}, "alice")
+			if edited.Code != http.StatusOK {
+				t.Fatalf("edit message: status=%d body=%s", edited.Code, edited.Body.String())
+			}
+			return listedMessage(t, key)
+		}},
+		{"an ask answer", func(t *testing.T) string {
+			ask := createChangeableAsk(t, handler, issueKey(t))
+			answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
+				"selected": []string{"Ship"}, "text": sent, "expected_answer_at": nil,
+			}, "alice")
+			if answered.Code != http.StatusOK {
+				t.Fatalf("answer the ask: status=%d body=%s", answered.Code, answered.Body.String())
+			}
+			read := decodeBody[model.Ask](t, answered)
+			if read.Answer == nil || read.Answer.Text == nil {
+				t.Fatalf("the answered ask holds no answer text: %+v", read.Answer)
+			}
+			return *read.Answer.Text
+		}},
+	} {
+		t.Run(entry.name, func(t *testing.T) {
+			body := entry.write(t)
+			if body != stored {
+				t.Fatalf("the store holds %q, want %q", body, stored)
+			}
+			var sources []string
+			pmdoc.Walk(pmdoc.ReadForDisplay(body, pmdoc.DisplayBody), func(node *pmdoc.Node) bool {
+				if node.Type == "math_block" {
+					sources = append(sources, pmdoc.MathSource(node))
+				}
+				return true
+			})
+			if want := []string{"a\r\nb\rc"}; !slices.Equal(sources, want) {
+				t.Errorf("the stored body %q draws the display sources %q, want %q", body, sources, want)
+			}
+		})
+	}
+}

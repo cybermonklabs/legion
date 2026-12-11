@@ -2085,6 +2085,48 @@ func TestMathRoomKeepsATypedSourceAWriteOfItsCanonicalFormLeaves(t *testing.T) {
 	}
 }
 
+// A write that creates an inline formula in a room (createTypeFromElementNode) writes its source in
+// its canonical form, the one every writer writes and every reader reads: a source with edge spaces
+// is held without them, so the room holds no form of a new formula that no reader reads.
+func TestMathRoomWritesANewFormulaInItsCanonicalForm(t *testing.T) {
+	restore := CreateStagedForTest()
+	defer restore()
+	for _, row := range []struct{ source, canonical string }{
+		{"a ", "a"},
+		{" a", "a"},
+		{"a + ", "a +"},
+	} {
+		t.Run(row.source, func(t *testing.T) {
+			tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
+				{Type: "text", Text: "Before "},
+				{Type: "math_inline", Children: mathText(row.source)},
+				{Type: "text", Text: " after."},
+			}}}}
+			EnsureBlockIDs(tree)
+			doc, fragment := writeTree(t, tree)
+			formula, _ := formulaElement(t, fragment)
+			if held := roomSource(doc, formula); held != row.canonical {
+				t.Fatalf("a new formula whose source is %q is written into the room as %q, want its canonical form %q", row.source, held, row.canonical)
+			}
+		})
+	}
+}
+
+// In a cell, an unclosed verb whose content holds every listed delimiter takes a fallback one
+// (respelledVerbs), and the escaped pipe of its content is then written `\Vert` (cellVerts), which
+// leaves the `|` free: the verb takes that `|`, the first listed delimiter its written content
+// leaves it (settledOpenVerbs). That form is its own canonical form and reads back as the cell's
+// one formula. The source's last space keeps it from reading back as itself, so the passes write it.
+func TestMathCellVertLeavesTheBarFreeForAnUnclosedVerbsDelimiter(t *testing.T) {
+	restore := CreateStagedForTest()
+	defer restore()
+	const source, canonical = "\\verb#!+/:;=\\|x ", "\\verb|!+/:;=\\Vert x"
+	if got := CanonicalInlineSource(source, true); got != canonical {
+		t.Fatalf("the cell source %q has the canonical form %q, want %q", source, got, canonical)
+	}
+	requireCanonicalReadsBack(t, "an unclosed verb a cell's \\Vert leaves the bar", canonical, true)
+}
+
 // Go finds a quote in the tree it reads, which holds each inline source in its canonical form and
 // no formula whose canonical source is empty, and writes a mark over it into the room, which holds
 // the source as a person typed it. The mark lands on the words quoted after such a formula, in its

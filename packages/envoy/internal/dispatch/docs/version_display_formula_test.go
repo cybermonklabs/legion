@@ -99,3 +99,79 @@ func TestAVersionReadWithBlocksKeepsEachCarriageReturnOfItsDisplayFormula(t *tes
 		})
 	}
 }
+
+// A version stamped in the math grammar whose display formula holds a CR LF and a lone CR is
+// served without blocks with every byte of the formula's body. A version holding no ask block is
+// served as it is stored, with no parse; one whose ask block holds no attribute the read takes off
+// is read back (pmdoc.RenderingLineFeeds, pmdoc.ParseStoredRendering) and served as it is stored;
+// one whose ask block holds one is rendered again with that attribute taken off, and the
+// rendering's display formula keeps each CR. The read of the latest version that serves a room
+// whose history does not decode (storedAskedText) gives each version so too.
+func TestAVersionReadWithoutBlocksKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	ctx := context.Background()
+	stamp := pmdoc.MathRendererVersion
+	want := []string{"a\r\nb\rc"}
+	const lead = "Lead.\n\n$$\na\r\nb\rc\n$$\n\n"
+	held := strings.Replace(shipBlock, `multiple="false"}`, `multiple="false" state="open"}`, 1)
+	if held == shipBlock {
+		t.Fatalf("the ask block %q took no state, so no read takes an attribute off it", shipBlock)
+	}
+	for _, row := range []struct {
+		name, stored string
+		// rendered is whether a read renders the version again, having taken an attribute off its
+		// ask block (servedAskTree).
+		rendered bool
+	}{
+		{"no ask block", strings.TrimSuffix(lead, "\n"), false},
+		{"an ask block the read takes nothing off", lead + shipBlock, false},
+		{"an ask block holding a state the read takes off", lead + held, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for _, read := range []struct {
+				name string
+				read func() (AskedText, error)
+			}{
+				{"VersionAskedText", func() (AskedText, error) {
+					return service.VersionAskedText(ctx, artifactID, row.stored, &stamp, false, false)
+				}},
+				{"storedAskedText", func() (AskedText, error) {
+					return service.storedAskedText(ctx, artifactID, AskedText{Markdown: row.stored}, &stamp, ErrDocumentUnloadable, false)
+				}},
+			} {
+				text, err := read.read()
+				if err != nil {
+					t.Fatalf("%s without blocks of %q: %v", read.name, row.stored, err)
+				}
+				switch {
+				case row.rendered && (text.Markdown == row.stored || strings.Contains(text.Markdown, `state="open"`)):
+					t.Errorf("%s serves %q as %q, want it rendered again with no state on its ask block", read.name, row.stored, text.Markdown)
+				case !row.rendered && text.Markdown != row.stored:
+					t.Errorf("%s serves %q as %q, want the stored bytes", read.name, row.stored, text.Markdown)
+				}
+				if got := displayFormulaSources(t, text.Markdown); !slices.Equal(got, want) {
+					t.Errorf("%s serves %q as %q, whose display sources are %q, want %q", read.name, row.stored, text.Markdown, got, want)
+				}
+			}
+		})
+	}
+}
+
+// A closed issue's version stamped in the math grammar, whose display formula holds a CR LF and a
+// lone CR, is read back by its stamp (pmdoc.ParseStoredRendering, which reads no line ending of a
+// stored rendering as another) and rendered again for the read of its blocks (closedVersionBlocks)
+// with every byte of that formula's body.
+func TestAClosedVersionsBlocksKeepEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
+	t.Parallel()
+	stamp := pmdoc.MathRendererVersion
+	const stored = "Lead.\n\n$$\na\r\nb\rc\n$$\n"
+	markdown, _, err := closedVersionBlocks(stored, &stamp, "", nil, false, nil)
+	if err != nil {
+		t.Fatalf("read the closed version %q: %v", stored, err)
+	}
+	if got, want := displayFormulaSources(t, markdown), []string{"a\r\nb\rc"}; !slices.Equal(got, want) {
+		t.Errorf("the closed version %q is rendered %q, whose display sources are %q, want %q", stored, markdown, got, want)
+	}
+}

@@ -15,8 +15,11 @@ import "github.com/sjawhar/envoy/internal/dispatch/bytelru"
 // caller that lets a reader edit a stored text reads this beside its tree, and fills a writer's
 // editor from the markdown only where it is true.
 //
-// The text is read as ReadForDisplay reads it, with line feeds alone (LineFeeds), and no id is
-// minted, since the verdict is all this keeps. The verdict is kept by sum (displayExactCache),
+// The text is read with line feeds alone (LineFeeds), and no id is minted, since the verdict is
+// all this keeps. ReadForDisplay reads it so too but in the body of a display formula the read's
+// grammar reads, whose carriage returns it keeps (DisplayGrammar.LineFeeds): there a carriage
+// return ends the body's line as a line feed does, so the two texts differ in the formula's bytes
+// alone, which Parse takes as they are. The verdict is kept by sum (displayExactCache),
 // whichever way the text's tree reached the answer - read here, held in the display cache, or
 // copied from the stored trees - so a text whose verdict this process holds is not read again,
 // and a list read again parses nothing. Two callers asking at once about a text not yet held each

@@ -123,6 +123,29 @@ func TestAWrittenTextKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 	}
 }
 
+// A whole document's replacement text on a build that creates math (ParseWrittenAsReplacement)
+// keeps every byte of its display formula's body and reads each line ending around it as a line
+// feed, as a fragment's write does: the tree it gives and the read-back of the rendering it is
+// stored as both hold the formula with the source its own bytes read as, at the top level, in a
+// list item, a quote and a footnote.
+func TestAReplacementTextKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer CreateStagedForTest()()
+	for _, row := range dollarFenceLineEndingRows() {
+		want := []string{row.source}
+		doc, read, err := ParseWrittenAsReplacement(row.text)
+		if err != nil {
+			t.Fatalf("%s: replace with %q: %v", row.name, row.text, err)
+		}
+		if got := formulaSources(doc, "math_block"); !slices.Equal(got, want) {
+			t.Errorf("%s: a replacement %q reads the display sources %q, want %q", row.name, row.text, got, want)
+		}
+		if got := formulaSources(read.Tree, "math_block"); !slices.Equal(got, want) {
+			t.Errorf("%s: the replacement %q is stored as %q, which reads back the display sources %q, want %q", row.name, row.text, read.Markdown, got, want)
+		}
+	}
+}
+
 // A text in the base grammar, with CR LF line endings and a paragraph between `$$` lines, reads
 // exactly as it read before display formulas kept their bytes: each reader reads LineFeeds of it,
 // and the write and the display read make the trees they make of that copy.

@@ -304,6 +304,19 @@ test("joined lines that reserve all but one delimiter keep closed verb content a
   }
 });
 
+// pmdoc's TestMathCellVertLeavesTheBarFreeForAnUnclosedVerbsDelimiter: in a cell, an unclosed verb
+// whose content holds every listed delimiter takes a fallback one, and the escaped pipe of its
+// content is then written `\Vert`, which leaves the `|` free: the verb takes that `|`, as Go's
+// canonical form does. That form is its own and reads back as the cell's one formula.
+test("in a cell an unclosed verb takes the bar a written Vert leaves free, as Go writes it", async () => {
+  const engine = await creatingEngine();
+  const source = "\\verb#!+/:;=\\|x ";
+  const canonical = "\\verb|!+/:;=\\Vert x";
+  expect(canonicalInlineSource(source, true)).toBe(canonical);
+  expect(canonicalInlineSource(canonical, true)).toBe(canonical);
+  expectCanonicalReadBack(engine, canonical, true);
+});
+
 // Go's unicode.IsSpace answer for each character of pmdoc's TestMathCanonicalInlineSource, which
 // holds its own rule and parser to it: the canonical form drops exactly the whitespace the dollar
 // rule refuses beside a dollar.
