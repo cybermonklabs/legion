@@ -360,7 +360,7 @@ func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]
 	if nodes == 0 {
 		return nil, nil
 	}
-	response, err := srv.runKeywordSearch(ctx, searchParameters{text: query, project: project, limit: suggestionSearchDepth}, searchStatementBound)
+	response, err := srv.runKeywordSearch(ctx, searchParameters{text: query, project: project, limit: suggestionSearchDepth, viewer: everyProjectViewer}, searchStatementBound)
 	return response.Results, err
 }
 
@@ -376,7 +376,7 @@ func recallNewSearch(ctx context.Context, srv *server, project string, picked re
 	if picked.NoLexemes || len(picked.Terms) == 0 {
 		return nil, nil
 	}
-	response, err := srv.relatedSearch(ctx, srv.deps.Store.Pool, relatedKeywordStatement, project, picked, nil)
+	response, err := srv.relatedSearch(ctx, srv.deps.Store.Pool, relatedKeywordStatement, project, everyProjectViewer, picked, nil)
 	return response.Results, err
 }
 
@@ -1086,7 +1086,7 @@ func (m *recallMeaning) rank(t *testing.T, srv *server, vectors embed.Embedder, 
 	close(pick.ready)
 	input := relatedInput{project: project, text: text, source: suggestionSource{kind: "issue", issueKey: query}}
 	read := vectorsets.Snapshot{Set: m.set, Embedder: vectors, Floor: floor}
-	stage := srv.relatedMeaningStage(context.Background(), nil, read, project, text, pick, input.excluded())
+	stage := srv.relatedMeaningStage(context.Background(), nil, read, project, text, everyProjectViewer, pick, input.excluded())
 	if stage.reason != "" {
 		t.Fatalf("the check's meaning stage for %s at the floor %v did not answer: %s", query, floor, stage.reason)
 	}

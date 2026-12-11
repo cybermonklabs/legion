@@ -5,11 +5,13 @@ with q as not materialized (select
               else websearch_to_tsquery('english', $12) && websearch_to_tsquery('english', $13)
          end as tsq,
          $4::text as term, $14::text[] as own_keys,
-         $15::text as status_filter, $16::text as author_filter, $17::timestamptz as updated_since),
+         $15::text as status_filter, $16::text as author_filter, $17::timestamptz as updated_since,
+         $19::jsonb as viewer),
 meaning_issue_walk as materialized (
   select e.id as issue_key, e.embedding <=> $9::vector as distance
     from embeddings e
    where e.kind = 'issue' and e.embedding is not null and e.model = $11 and e.project_key = any($2::text[])
+     and (e.project_key is not null and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (e.project_key)), false), false) is not null))
      and /* visibility predicate: issue */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
@@ -32,6 +34,7 @@ meaning_issue_walk_full as materialized (
   select e.id as issue_key, e.embedding <=> $9::vector as distance
     from embeddings e
    where e.kind = 'issue' and e.embedding is not null and e.model = $11 and e.project_key = any($2::text[])
+     and (e.project_key is not null and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (e.project_key)), false), false) is not null))
      and /* visibility predicate: issue */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
@@ -57,6 +60,7 @@ meaning_issue_candidates as (
   select e.id as issue_key, e.embedding <=> $9::vector as distance
     from embeddings e
    where e.kind = 'issue' and e.embedding is not null and e.model = $11 and e.project_key = any($2::text[])
+     and (e.project_key is not null and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (e.project_key)), false), false) is not null))
      and /* visibility predicate: issue */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
@@ -76,12 +80,45 @@ meaning_issue_candidates as (
    order by scored.distance + 0
    limit $7)
 ),
+meaning_issue_unlabelled as materialized (
+  select e.id as issue_key, e.embedding <=> $9::vector as distance
+    from embeddings e
+    join issues i on i.key = e.id
+   where e.kind = 'issue' and e.project_key is null and e.embedding is not null and e.model = $11 and e.project_key = any($2::text[])
+     and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (i.project_key)), false), false) is not null)
+     and /* visibility predicate: issue */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'issue' and visible_node.id = e.id), true) and true)
+     and (select q.status_filter = '' and q.author_filter = '' and q.updated_since is null from q)
+     and (not (select complete from meaning_issue_walk_full) or not (select done from embeddings_project_key_backfill))
+   order by (e.embedding <=> $9::vector) + 0
+   limit $7
+),
+meaning_issue_nearest as (
+  select issue_key, distance from (
+    select issue_key, distance from meaning_issue_candidates
+    union all
+    select issue_key, distance from meaning_issue_unlabelled
+  ) nearest
+   order by distance
+   limit $7
+),
 meaning_issue_filtered_walk as materialized (
   select i.key as issue_key, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
     join issues i on i.key = e.id, q
    where e.kind = 'issue' and e.embedding is not null and e.model = $11 and e.project_key = any($2::text[])
+     and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce((q.viewer::jsonb->>'all')::boolean, false) or (q.viewer::jsonb->'sees') ? ((case when e.id is not null then i.project_key end))), false), false) is not null)
      and /* visibility predicate: issue */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
@@ -109,6 +146,7 @@ meaning_issue_filtered_walk_full as materialized (
     from embeddings e
     join issues i on i.key = e.id, q
    where e.kind = 'issue' and e.embedding is not null and e.model = $11 and e.project_key = any($2::text[])
+     and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce((q.viewer::jsonb->>'all')::boolean, false) or (q.viewer::jsonb->'sees') ? ((case when e.id is not null then i.project_key end))), false), false) is not null)
      and /* visibility predicate: issue */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
@@ -139,6 +177,7 @@ meaning_issue_filtered_candidates as (
     from embeddings e
     join issues i on i.key = e.id, q
    where e.kind = 'issue' and e.embedding is not null and e.model = $11 and e.project_key = any($2::text[])
+     and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce((q.viewer::jsonb->>'all')::boolean, false) or (q.viewer::jsonb->'sees') ? ((case when e.id is not null then i.project_key end))), false), false) is not null)
      and /* visibility predicate: issue */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
@@ -166,9 +205,10 @@ meaning_issue as (
          null::text as window_id, null::text[] as covers,
          i.title as issue_title, i.status as issue_status, null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
          false as own, 1 - distance as r
-    from meaning_issue_candidates
-    join issues i on i.key = meaning_issue_candidates.issue_key
+    from meaning_issue_nearest
+    join issues i on i.key = meaning_issue_nearest.issue_key
    where 1 - distance >= $10
+     and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (i.project_key)), false), false) is not null)
   union all
   select 'issue', 'meaning', issue_key, null::uuid, null::uuid, issue_key, null::text,
          null::text, null::text[],
@@ -187,6 +227,8 @@ meaning_ask_walk as materialized (
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $11 and e.project_key = any($2::text[])
+     and /* access test */ (nullif((coalesce(i.project_key, p.key) is null or /* project access: ProjectClause */ coalesce((coalesce((q.viewer::jsonb->>'all')::boolean, false) or (q.viewer::jsonb->'sees') ? ((case when e.id is not null then coalesce(i.project_key, p.key) end))), false)), false) is not null)
+     and /* access test */ (nullif((e.project_key is null or /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (e.project_key)), false)), false) is not null)
      and /* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
@@ -218,6 +260,8 @@ meaning_ask_walk_full as materialized (
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $11 and e.project_key = any($2::text[])
+     and /* access test */ (nullif((coalesce(i.project_key, p.key) is null or /* project access: ProjectClause */ coalesce((coalesce((q.viewer::jsonb->>'all')::boolean, false) or (q.viewer::jsonb->'sees') ? ((case when e.id is not null then coalesce(i.project_key, p.key) end))), false)), false) is not null)
+     and /* access test */ (nullif((e.project_key is null or /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (e.project_key)), false)), false) is not null)
      and /* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
@@ -252,6 +296,8 @@ meaning_ask_candidates as (
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $11 and e.project_key = any($2::text[])
+     and /* access test */ (nullif((coalesce(i.project_key, p.key) is null or /* project access: ProjectClause */ coalesce((coalesce((q.viewer::jsonb->>'all')::boolean, false) or (q.viewer::jsonb->'sees') ? ((case when e.id is not null then coalesce(i.project_key, p.key) end))), false)), false) is not null)
+     and /* access test */ (nullif((e.project_key is null or /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (e.project_key)), false)), false) is not null)
      and /* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
@@ -280,6 +326,29 @@ meaning_ask as (
          issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
          false, 1 - distance as r
     from meaning_ask_candidates where 1 - distance >= $10
+     and (owner_project is not null or issue_key is not null or /* project access: ItemOwnerClause */ coalesce(/* project access: OwnedRowClause */ coalesce((case when (coalesce((select clause_issue.project_key from issues clause_issue where clause_issue.key = issue_key),
+		(select item_document.project_key from artifacts item_document where item_document.id = coalesce(artifact_id, block_artifact_id)))) is not null then /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (coalesce((select clause_issue.project_key from issues clause_issue where clause_issue.key = issue_key),
+		(select item_document.project_key from artifacts item_document where item_document.id = coalesce(artifact_id, block_artifact_id))))), false)
+		else /* project access: PartyClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false)
+		or ((('person:' || ((select q.viewer from q)::jsonb->>'person')) = any((case when ((select item_file.session_id from artifacts item_file where item_file.id = coalesce(artifact_id, block_artifact_id))) is not null then array['session:' || ((select item_file.session_id from artifacts item_file where item_file.id = coalesce(artifact_id, block_artifact_id)))] end)::text[])
+				or ('session:' || ((select q.viewer from q)::jsonb->>'session')) = any((case when ((select item_file.session_id from artifacts item_file where item_file.id = coalesce(artifact_id, block_artifact_id))) is not null then array['session:' || ((select item_file.session_id from artifacts item_file where item_file.id = coalesce(artifact_id, block_artifact_id)))] end)::text[])
+				or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and (not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false) or coalesce(cardinality((case when ((select item_file.session_id from artifacts item_file where item_file.id = coalesce(artifact_id, block_artifact_id))) is not null then array['session:' || ((select item_file.session_id from artifacts item_file where item_file.id = coalesce(artifact_id, block_artifact_id)))] end)::text[]), 0) > 0))
+				or (not coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and coalesce(cardinality((case when ((select item_file.session_id from artifacts item_file where item_file.id = coalesce(artifact_id, block_artifact_id))) is not null then array['session:' || ((select item_file.session_id from artifacts item_file where item_file.id = coalesce(artifact_id, block_artifact_id)))] end)::text[]), 0) > 0 and not exists (
+					select 1 from unnest((case when ((select item_file.session_id from artifacts item_file where item_file.id = coalesce(artifact_id, block_artifact_id))) is not null then array['session:' || ((select item_file.session_id from artifacts item_file where item_file.id = coalesce(artifact_id, block_artifact_id)))] end)::text[]) party
+					where party not like 'session:%'
+					offset 0)))
+			and not exists (
+				select 1 from unnest((case when ((select item_file.session_id from artifacts item_file where item_file.id = coalesce(artifact_id, block_artifact_id))) is not null then array['session:' || ((select item_file.session_id from artifacts item_file where item_file.id = coalesce(artifact_id, block_artifact_id)))] end)::text[]) party
+				where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
+		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
+		or session_clause_visible((substr(party, 9)), (select q.viewer from q)::jsonb,
+			case when coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false) then exists (
+				select 1 from session_projects_filled
+				offset 0)
+			else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
+		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
+		or session_content_visible((substr(party, 9)), (select q.viewer from q)::jsonb)), false))
+				offset 0))), false) end), false), false))
    order by meaning_ask_candidates.id, r desc, window_id
 ),
 meaning_message_walk as materialized (
@@ -289,6 +358,8 @@ meaning_message_walk as materialized (
     join lateral (select * from messages m where m.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) limit 1) m on true
     join issues i on i.key = m.issue_key, q
    where e.kind = 'message_block' and e.embedding is not null and e.model = $11 and e.project_key = any($2::text[])
+     and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce((q.viewer::jsonb->>'all')::boolean, false) or (q.viewer::jsonb->'sees') ? ((case when e.id is not null then i.project_key end))), false), false) is not null)
+     and /* access test */ (nullif((e.project_key is null or /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (e.project_key)), false)), false) is not null)
      and /* visibility predicate: message */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
@@ -316,6 +387,8 @@ meaning_message_walk_full as materialized (
     join lateral (select * from messages m where m.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) limit 1) m on true
     join issues i on i.key = m.issue_key, q
    where e.kind = 'message_block' and e.embedding is not null and e.model = $11 and e.project_key = any($2::text[])
+     and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce((q.viewer::jsonb->>'all')::boolean, false) or (q.viewer::jsonb->'sees') ? ((case when e.id is not null then i.project_key end))), false), false) is not null)
+     and /* access test */ (nullif((e.project_key is null or /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (e.project_key)), false)), false) is not null)
      and /* visibility predicate: message */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
@@ -346,6 +419,8 @@ meaning_message_candidates as (
     join lateral (select * from messages m where m.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) limit 1) m on true
     join issues i on i.key = m.issue_key, q
    where e.kind = 'message_block' and e.embedding is not null and e.model = $11 and e.project_key = any($2::text[])
+     and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce((q.viewer::jsonb->>'all')::boolean, false) or (q.viewer::jsonb->'sees') ? ((case when e.id is not null then i.project_key end))), false), false) is not null)
+     and /* access test */ (nullif((e.project_key is null or /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (e.project_key)), false)), false) is not null)
      and /* visibility predicate: message */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
@@ -382,7 +457,7 @@ kinds as (select * from (
          null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
          false as own, ts_rank_cd(i.search, q.tsq, 32) as r
     from issues i, q
-   where i.search @@ q.tsq and not (i.key = any(q.own_keys)) and i.project_key = any($2::text[])
+   where i.search @@ q.tsq and not (i.key = any(q.own_keys)) and i.project_key = any($2::text[]) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (i.project_key)), false), false) is not null)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or i.created_by->>'id' = q.author_filter)
      and (q.updated_since is null or i.updated_at >= q.updated_since)
@@ -392,7 +467,7 @@ kinds as (select * from (
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
          true, ts_rank_cd(i.search, q.tsq, 32)
     from q, unnest(q.own_keys) as named(key), issues i
-   where i.key = named.key and i.project_key = any($2::text[])
+   where i.key = named.key and i.project_key = any($2::text[]) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (i.project_key)), false), false) is not null)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or i.created_by->>'id' = q.author_filter)
      and (q.updated_since is null or i.updated_at >= q.updated_since)
@@ -406,7 +481,7 @@ kinds as (select * from (
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and v.search @@ q.tsq and p.key = any($2::text[])
+   where a.kind = 'doc' and v.search @@ q.tsq and p.key = any($2::text[]) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (p.key)), false), false) is not null)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or a.created_by->>'id' = q.author_filter)
      and (q.updated_since is null or v.created_at >= q.updated_since)
@@ -420,7 +495,27 @@ kinds as (select * from (
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
-   where c.search @@ q.tsq and coalesce(i.project_key, p.key) = any($2::text[])
+   where c.search @@ q.tsq and coalesce(i.project_key, p.key) = any($2::text[]) and /* access test */ (nullif(/* project access: OwnedRowClause */ coalesce((case when (coalesce(i.project_key, p.key)) is not null then /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (coalesce(i.project_key, p.key))), false)
+		else /* project access: PartyClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false)
+		or ((('person:' || ((select q.viewer from q)::jsonb->>'person')) = any((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[])
+				or ('session:' || ((select q.viewer from q)::jsonb->>'session')) = any((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[])
+				or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and (not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false) or coalesce(cardinality((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[]), 0) > 0))
+				or (not coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and coalesce(cardinality((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[]), 0) > 0 and not exists (
+					select 1 from unnest((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[]) party
+					where party not like 'session:%'
+					offset 0)))
+			and not exists (
+				select 1 from unnest((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[]) party
+				where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
+		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
+		or session_clause_visible((substr(party, 9)), (select q.viewer from q)::jsonb,
+			case when coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false) then exists (
+				select 1 from session_projects_filled
+				offset 0)
+			else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
+		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
+		or session_content_visible((substr(party, 9)), (select q.viewer from q)::jsonb)), false))
+				offset 0))), false) end), false), false) is not null)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or c.author->>'id' = q.author_filter)
      and (q.updated_since is null or coalesce(c.edited_at, c.created_at) >= q.updated_since)
@@ -434,7 +529,27 @@ kinds as (select * from (
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
-   where k.search @@ q.tsq and coalesce(i.project_key, p.key) = any($2::text[])
+   where k.search @@ q.tsq and coalesce(i.project_key, p.key) = any($2::text[]) and /* access test */ (nullif(/* project access: OwnedRowClause */ coalesce((case when (coalesce(i.project_key, p.key)) is not null then /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (coalesce(i.project_key, p.key))), false)
+		else /* project access: PartyClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false)
+		or ((('person:' || ((select q.viewer from q)::jsonb->>'person')) = any((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[])
+				or ('session:' || ((select q.viewer from q)::jsonb->>'session')) = any((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[])
+				or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and (not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false) or coalesce(cardinality((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[]), 0) > 0))
+				or (not coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and coalesce(cardinality((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[]), 0) > 0 and not exists (
+					select 1 from unnest((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[]) party
+					where party not like 'session:%'
+					offset 0)))
+			and not exists (
+				select 1 from unnest((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[]) party
+				where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
+		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
+		or session_clause_visible((substr(party, 9)), (select q.viewer from q)::jsonb,
+			case when coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false) then exists (
+				select 1 from session_projects_filled
+				offset 0)
+			else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
+		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
+		or session_content_visible((substr(party, 9)), (select q.viewer from q)::jsonb)), false))
+				offset 0))), false) end), false), false) is not null)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or k.author->>'id' = q.author_filter)
      and (q.updated_since is null or coalesce(k.edited_at, k.created_at) >= q.updated_since)
@@ -444,7 +559,7 @@ kinds as (select * from (
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
          false, ts_rank_cd(m.search, q.tsq, 32)
     from messages m join issues i on i.key = m.issue_key, q
-   where m.search @@ q.tsq and i.project_key = any($2::text[])
+   where m.search @@ q.tsq and i.project_key = any($2::text[]) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (i.project_key)), false), false) is not null)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or m.author->>'id' = q.author_filter)
      and (q.updated_since is null or coalesce(m.edited_at, m.created_at) >= q.updated_since)

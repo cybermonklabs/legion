@@ -26,6 +26,19 @@ with other_project_walk as materialized (
 			order by t.kind, t.seq desc) f where f.asserted offset 0) end, '')) <> ''
      and coalesce(i.project_key, a.project_key) is not null
      and coalesce(i.project_key, a.project_key) <> $2
+     and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(($7::jsonb->>'all')::boolean, false) or ($7::jsonb->'sees') ? (coalesce(i.project_key, a.project_key))), false), false) is not null)
+     and /* access test */ (nullif(/* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($6::jsonb -> 'author')->>'kind', 'id', case when ($6::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($6::jsonb -> 'author')->>'id') else ($6::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = (case when e.id is not null then k.id end)::text), true) and true), false) is not null)
    order by e.embedding <=> $1::vector
    limit 1000
 ),
@@ -59,6 +72,19 @@ other_project_walk_full as materialized (
 			order by t.kind, t.seq desc) f where f.asserted offset 0) end, '')) <> ''
      and coalesce(i.project_key, a.project_key) is not null
      and coalesce(i.project_key, a.project_key) <> $2
+     and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(($7::jsonb->>'all')::boolean, false) or ($7::jsonb->'sees') ? (coalesce(i.project_key, a.project_key))), false), false) is not null)
+     and /* access test */ (nullif(/* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($6::jsonb -> 'author')->>'kind', 'id', case when ($6::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($6::jsonb -> 'author')->>'id') else ($6::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = (case when e.id is not null then k.id end)::text), true) and true), false) is not null)
      limit walked.n + 1
     ) exact_scope
   ) end as complete
@@ -95,6 +121,19 @@ other_project_candidates as (
 			order by t.kind, t.seq desc) f where f.asserted offset 0) end, '')) <> ''
      and coalesce(i.project_key, a.project_key) is not null
      and coalesce(i.project_key, a.project_key) <> $2
+     and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(($7::jsonb->>'all')::boolean, false) or ($7::jsonb->'sees') ? (coalesce(i.project_key, a.project_key))), false), false) is not null)
+     and /* access test */ (nullif(/* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($6::jsonb -> 'author')->>'kind', 'id', case when ($6::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($6::jsonb -> 'author')->>'id') else ($6::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = (case when e.id is not null then k.id end)::text), true) and true), false) is not null)
      and not (select complete from other_project_walk_full)
      offset 0
   ) scored

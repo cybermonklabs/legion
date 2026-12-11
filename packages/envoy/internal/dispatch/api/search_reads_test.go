@@ -325,7 +325,8 @@ func TestSearchReadsNoMoreBuffersThanMain(t *testing.T) {
 	for _, form := range forms {
 		var mainCommon, mainRare float64
 		for _, query := range queries {
-			base := searchQueryArguments(searchParameters{text: query.text, project: form.project, limit: searchDefaultLimit})
+			base := searchQueryArguments(searchParameters{text: query.text, project: form.project,
+				limit: searchDefaultLimit, viewer: everyProjectViewer})
 			withVector := func(vector, identity string) []any {
 				return slices.Concat(base[:8], []any{vector, vectorsets.DefaultFloor, identity}, base[8:])
 			}

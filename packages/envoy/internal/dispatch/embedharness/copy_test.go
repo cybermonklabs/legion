@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -214,7 +215,12 @@ const meaningScan = `set local hnsw.ef_search = 400; set local hnsw.iterative_sc
 //
 // It binds what a search of the query binds (api's searchMeaningQueryArguments) but for the text:
 // the arms read no word of it, so the query's text is not sent. The acting credential is no
-// proved author's, as the copy run's runner is none on the shared bearer.
+// proved author's, as the copy run's runner is none on the shared bearer, and the viewer every
+// arm holds its rows' projects to (api's searchReadable, access.VisibilityArgument) is the
+// server's own (model.ServerViewer), which reads every project: the keyword answer this list is
+// fused with reads the corpus through each item's search column with no access test
+// (keywordAnswerOf), so a meaning list of fewer projects would rank against another corpus. A run
+// of the harness reads a copy of the corpus, never a caller's request.
 func meaningOnlyRows(ctx context.Context, database *store.Store, statement string, vector []float32, floor float64, identity, project string) ([]Row, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -226,7 +232,8 @@ func meaningOnlyRows(ctx context.Context, database *store.Store, statement strin
 	}
 	found, err := tx.Query(ctx, statement,
 		"", project, 0, "", "", 0, KindDepth, FusionK, embed.Literal(vector), floor, identity,
-		"", "", []string{}, "", "", (*time.Time)(nil), refs.VisibilityArg(model.Actor{}))
+		"", "", []string{}, "", "", (*time.Time)(nil), refs.VisibilityArg(model.Actor{}),
+		access.VisibilityArgument(*model.ServerViewer))
 	if err != nil {
 		return nil, fmt.Errorf("read the meaning list: %w", err)
 	}

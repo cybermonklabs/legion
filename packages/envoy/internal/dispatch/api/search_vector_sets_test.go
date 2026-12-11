@@ -560,11 +560,18 @@ func (e nextSetEmbedder) Embed(_ context.Context, texts []string, inputType embe
 				}
 			}
 		}
-		vectors[i] = make([]float32, nextSetSize)
-		vectors[i][0] = float32(similarity)
-		vectors[i][1] = float32(math.Sqrt(1 - similarity*similarity))
+		vectors[i] = nextSetVector(similarity)
 	}
 	return vectors, nil
+}
+
+// nextSetVector is a vector of nextSetSize whose cosine similarity to nextSetEmbedder's query
+// vector is similarity.
+func nextSetVector(similarity float64) []float32 {
+	vector := make([]float32, nextSetSize)
+	vector[0] = float32(similarity)
+	vector[1] = float32(math.Sqrt(1 - similarity*similarity))
+	return vector
 }
 
 // watchedEmbedder is an embedder whose calls a test reads: the texts the queue had it embed, and
@@ -744,7 +751,8 @@ func relatedIssuesOf(t *testing.T, what string, suggestions *model.Suggestions) 
 // relatedIssues is the issues the related-item check of the check's text offers on srv.
 func relatedIssues(t *testing.T, what string, srv *server) []string {
 	t.Helper()
-	return relatedIssuesOf(t, what, srv.relatedCheck(context.Background(), relatedInput{project: setSearchProject, text: setRelatedText}))
+	return relatedIssuesOf(t, what, srv.relatedCheck(context.Background(), relatedInput{
+		project: setSearchProject, text: setRelatedText, viewer: fixedRelatedViewer(everyProjectViewer)}))
 }
 
 // commentBlocksEmbedding is where meaning search stands on the first block of comment, as
@@ -975,7 +983,8 @@ func TestNoSearchMixesTwoSets(t *testing.T) {
 		checked := make(chan *model.Suggestions, 1)
 		go func() { searched <- dispatchRequest(t, w.handler, http.MethodGet, setSearchTarget, nil, "alice") }()
 		go func() {
-			checked <- checker.relatedCheck(context.Background(), relatedInput{project: setSearchProject, text: setRelatedText})
+			checked <- checker.relatedCheck(context.Background(), relatedInput{
+				project: setSearchProject, text: setRelatedText, viewer: fixedRelatedViewer(everyProjectViewer)})
 		}()
 		testwait.Receive(t, "the search's or the check's query embedding", held)
 		testwait.Receive(t, "the other of the two query embeddings", held)
@@ -1239,7 +1248,8 @@ func TestTheClosingSetupAnswersFromTheMovedSetAndReadsNoOldRow(t *testing.T) {
 	}
 	checked := make(chan *model.Suggestions, 1)
 	go func() {
-		checked <- checker.relatedCheck(ctx, relatedInput{project: setSearchProject, text: setRelatedText})
+		checked <- checker.relatedCheck(ctx, relatedInput{
+			project: setSearchProject, text: setRelatedText, viewer: fixedRelatedViewer(everyProjectViewer)})
 	}()
 	var suggestions *model.Suggestions
 	if waiting := testwait.Until(t, "the closing setup's first check to answer, or to wait on the lock of embeddings", func() (string, bool) {
@@ -1319,8 +1329,8 @@ func TestWithNoNextEmbedderTheFloorAndEveryAnswerAreMains(t *testing.T) {
 	}
 	checker := directServer(deps).withRelatedBound(meaningVerdictBound(t))
 	for _, input := range []relatedInput{
-		{project: setSearchProject, text: setRelatedText},
-		{project: setSearchProject, text: setRelatedText, question: true},
+		{project: setSearchProject, text: setRelatedText, viewer: fixedRelatedViewer(everyProjectViewer)},
+		{project: setSearchProject, text: setRelatedText, question: true, viewer: fixedRelatedViewer(everyProjectViewer)},
 	} {
 		if offered := relatedIssuesOf(t, "the check", checker.relatedCheck(context.Background(), input)); !slices.Contains(offered, near) {
 			t.Errorf("the check %+v offers %v, want %s", input, offered, near)
