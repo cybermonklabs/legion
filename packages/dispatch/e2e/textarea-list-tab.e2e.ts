@@ -172,20 +172,23 @@ for (const box of boxes) {
 
 // SLOW(>=2s): Opens a real comment and moves a bare marker, with no space after it, in and out.
 // Nested on the line after its parent's words, `-` is no list item to CommonMark but a heading's
-// underline. Shift+Tab still outdents it, rather than letting the browser move the focus out.
+// underline. Tab leaves the caret at the start of that empty item, so it writes the space after
+// the marker, where the newline key leaves it, and words typed there are the item's. Shift+Tab
+// still outdents it, rather than letting the browser move the focus out.
 test("Tab and Shift+Tab move a bare marker and keep the focus", async ({ page }) => {
   const world = await seedWritingBoxes();
   const { field } = await openBox(page, world, "comment");
   const source = "- Parent\n-";
-  const nested = "- Parent\n  -";
+  const nested = "- Parent\n  - ";
+  const outdented = "- Parent\n- ";
   await field.fill(source);
   await caret(field, source.length);
   await field.press("Tab");
   await expect(field).toHaveValue(nested);
   await expectCaret(field, nested.length);
   await field.press("Shift+Tab");
-  await expect(field).toHaveValue(source);
-  await expectCaret(field, source.length);
+  await expect(field).toHaveValue(outdented);
+  await expectCaret(field, outdented.length);
 });
 
 // SLOW(>=2s): Opens a real comment and presses Tab, Shift+Tab and Enter with the caret before an
