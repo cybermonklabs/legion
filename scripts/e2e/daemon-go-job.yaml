@@ -66,16 +66,26 @@ spec:
             - {name: TMPDIR, value: /scratch/tmp}
             - {name: GOCACHE, value: /scratch/gocache}
             - {name: GOMODCACHE, value: /scratch/gomod}
-            - {name: INPUT, value: ${INPUT}}
-            - {name: OUTPUT, value: ${OUTPUT}}
-            - {name: REF, value: ${REF}}
-            - {name: BUNDLE_GENERATION, value: ${BUNDLE_GENERATION}}
-            - {name: BUNDLE_SHA256, value: ${BUNDLE_SHA256}}
-            - {name: PATCH_GENERATION, value: ${PATCH_GENERATION}}
-            - {name: PATCH_SHA256, value: ${PATCH_SHA256}}
-            - {name: TOOLS_GENERATION, value: ${TOOLS_GENERATION}}
-            - {name: TOOLS_SHA256, value: ${TOOLS_SHA256}}
-            - {name: CONFIG, value: ${CONFIG}}
+            - name: INPUT
+              value: ${INPUT}
+            - name: OUTPUT
+              value: ${OUTPUT}
+            - name: REF
+              value: ${REF}
+            - name: BUNDLE_GENERATION
+              value: ${BUNDLE_GENERATION}
+            - name: BUNDLE_SHA256
+              value: ${BUNDLE_SHA256}
+            - name: PATCH_GENERATION
+              value: ${PATCH_GENERATION}
+            - name: PATCH_SHA256
+              value: ${PATCH_SHA256}
+            - name: TOOLS_GENERATION
+              value: ${TOOLS_GENERATION}
+            - name: TOOLS_SHA256
+              value: ${TOOLS_SHA256}
+            - name: CONFIG
+              value: ${CONFIG}
             - name: JOB_NAME
               valueFrom: {fieldRef: {fieldPath: "metadata.labels['job-name']"}}
           volumeMounts:
@@ -109,5 +119,11 @@ spec:
               printf '%s' "$CONFIG" | base64 -d > /scratch/run.json
               bash /scratch/tools/daemon-go-job-run.sh /scratch/run.json /scratch/out "$OUTPUT"
           resources:
-            requests: {cpu: ${CPU}, memory: ${MEMORY}, ephemeral-storage: 60Gi}
-            limits: {cpu: ${CPU}, memory: ${MEMORY}, ephemeral-storage: 60Gi}
+            requests:
+              cpu: ${CPU}
+              memory: ${MEMORY}
+              ephemeral-storage: 60Gi
+            limits:
+              cpu: ${CPU}
+              memory: ${MEMORY}
+              ephemeral-storage: 60Gi

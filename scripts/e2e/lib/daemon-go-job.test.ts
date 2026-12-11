@@ -985,6 +985,11 @@ test("the client refuses a nonempty output directory without changing it", () =>
   expect(readFileSync(join(out, "old.txt"), "utf8")).toBe("old data\n");
 });
 
+test("the Job template is valid YAML before substitution", () => {
+  const template = readFileSync(join(root, "scripts/e2e/daemon-go-job.yaml"), "utf8");
+  expect(Bun.YAML.parse(template)).toMatchObject({ kind: "Job" });
+});
+
 test("dry-run carries steps, environment and race into its Job", () => {
   const dir = scratch();
   const repo = checkout(dir);
@@ -1031,7 +1036,12 @@ test("dry-run carries steps, environment and race into its Job", () => {
     spec: {
       backoffLimit: number;
       podFailurePolicy: { rules: unknown[] };
-      template: { spec: { securityContext: unknown; containers: { securityContext: unknown }[] } };
+      template: {
+        spec: {
+          securityContext: unknown;
+          containers: { securityContext: unknown; env: { name: string; value?: string }[] }[];
+        };
+      };
     };
   };
   expect(parsed.spec.backoffLimit).toBe(3);
@@ -1052,7 +1062,9 @@ test("dry-run carries steps, environment and race into its Job", () => {
   });
   expect(parsed.metadata.annotations["example.org/omp-session-title"]).toBe(sessionTitle);
   expect(manifest).toContain(sessionTitle);
-  const encoded = manifest.match(/name: CONFIG, value: "([^"]+)"/)?.[1];
+  const encoded = parsed.spec.template.spec.containers[0]?.env.find(
+    (entry) => entry.name === "CONFIG"
+  )?.value;
   if (encoded === undefined) throw new Error("the Job has no configuration");
   const config = JSON.parse(Buffer.from(encoded, "base64").toString());
   expect(config.env).toEqual({ LEGION_EXAMPLE: "hello world" });
@@ -1080,7 +1092,10 @@ test("dry-run carries steps, environment and race into its Job", () => {
   );
   expect(second.exitCode).toBe(0);
   const secondManifest = readFileSync(join(secondOut, "job.yaml"), "utf8");
-  const secondEncoded = secondManifest.match(/name: CONFIG, value: "([^"]+)"/)?.[1];
+  const secondParsed = Bun.YAML.parse(secondManifest) as typeof parsed;
+  const secondEncoded = secondParsed.spec.template.spec.containers[0]?.env.find(
+    (entry) => entry.name === "CONFIG"
+  )?.value;
   if (secondEncoded === undefined) throw new Error("the second Job has no configuration");
   const secondConfig = JSON.parse(Buffer.from(secondEncoded, "base64").toString());
   expect(secondConfig.run).not.toBe(config.run);
