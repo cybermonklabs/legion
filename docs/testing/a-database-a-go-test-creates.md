@@ -211,7 +211,8 @@ It is a public package of the Envoy module, so the daemon module's tests import 
 It imports the standard library, `packages/envoy/migrationtime` and pgx's `pgconn`.
 The typed `*pgconn.PgError` supplies a statement's SQLSTATE and the server's source location.
 The record is opt-in: a span records only where `DATABASE_COST_DIR` names a directory.
-Set that variable explicitly for an on-demand run. Required CI jobs leave it unset.
+Set that variable explicitly for an on-demand run.
+Required CI jobs leave it unset.
 Without it, `testdbcost.Start` returns a nil span, its `End` does nothing, and no file is written.
 A span sends no statement to any server.
 Use constant helper labels and generated database names in spans, never a URL, DSN, host, password or error text.
