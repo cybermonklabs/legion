@@ -10,9 +10,6 @@ The Job checks these values and records them in `run.json`.
 `LEGION_BUILD_JOB_SETTINGS` names an untracked JSON file with `bucket`, `labelDomain`, `managerKubeconfig`, `nodeSelector`, `owner` and `project`.
 The optional `namespace` defaults to `builds`.
 The bucket holds Job inputs and output, and the kubeconfig names the MultiKueue manager.
-The optional `workerKubeconfig` names a kubeconfig with contexts for the build workers.
-Without it, the client uses `KUBECONFIG` when set, else `managerKubeconfig`.
-The client needs access to the worker's pods and events to explain a retried Job.
 
 ```sh
 scripts/e2e/daemon-go-job.sh --ref HEAD \
@@ -54,7 +51,9 @@ A name that appears in no listed package is missing.
 The package list names the packages that emitted a result for that name.
 A nonzero Go exit makes the overall verdict fail even if every named test emitted a pass.
 The client waits for the Job to complete before it reports the final failed-pod count.
-The client prints each failed pod's termination, conditions, and available pod and node-shutdown events, and records them in `run.json`.
-If it cannot account for every failed pod or cannot read a termination or shutdown event, it exits 3.
+The client prints the final failed-pod count and records it in `run.json`.
+The Job counts disruptions and retries them within its backoff limit.
+A nonzero test-container exit that is not a disruption fails the Job without retry.
+The client prints the failed Job's reason and message and exits 3.
 The client refuses an artifact archive larger than 1 GiB before it extracts the archive.
 The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input, and 3 when the Job cannot provide evidence.

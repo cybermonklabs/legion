@@ -70,7 +70,6 @@ function validSettings(dir: string): string {
       bucket: "example",
       labelDomain: "example.org",
       managerKubeconfig: "/example",
-      workerKubeconfig: "/worker-config",
       nodeSelector: { "cloud.google.com/compute-class": "spot" },
       owner: "owner",
       project: "infra",
@@ -689,53 +688,6 @@ test("the client downloads the step's artifacts to its output directory", () => 
   writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[0]}\n');
   writeFileSync(join(fixture, "step-1.log"), "completed\n");
   writeFileSync(join(fixture, "step-1.stderr.log"), "");
-  writeFileSync(
-    join(fixture, "pods.json"),
-    JSON.stringify({
-      items: [
-        {
-          metadata: { name: "job-first", uid: "uid-first" },
-          spec: { nodeName: "node-one" },
-          status: {
-            phase: "Failed",
-            reason: "Error",
-            containerStatuses: [
-              { name: "test", state: { terminated: { reason: "OOMKilled", exitCode: 137 } } },
-            ],
-            conditions: [{ type: "DisruptionTarget", status: "False" }],
-          },
-        },
-        {
-          metadata: {
-            name: "job-second",
-            uid: "uid-second",
-            creationTimestamp: "2026-12-11T08:02:48Z",
-          },
-          spec: { nodeName: "node-two" },
-          status: {
-            phase: "Failed",
-            reason: "Terminated",
-            conditions: [
-              { type: "DisruptionTarget", status: "True", reason: "TerminationByKubelet" },
-            ],
-          },
-        },
-      ],
-    })
-  );
-  writeFileSync(
-    join(fixture, "events.json"),
-    JSON.stringify({
-      items: [
-        {
-          involvedObject: { kind: "Node", name: "node-two" },
-          reason: "Shutdown",
-          message: "Shutdown manager detected shutdown event",
-          eventTime: "2026-12-11T08:02:48.171041Z",
-        },
-      ],
-    })
-  );
   const forged = join(dir, "forged");
   mkdirSync(join(forged, "artifacts"), { recursive: true });
   writeFileSync(join(forged, "artifacts/evidence.txt"), "step evidence\n");
@@ -750,11 +702,7 @@ test("the client downloads the step's artifacts to its output directory", () => 
     `#!/bin/bash
 case "$*" in
   *--dry-run=server*) printf kueue.x-k8s.io/multikueue;;
-  *"config get-contexts"*) [ "$KUBECONFIG" = /worker-config ] || exit 1; echo gke_project_region_worker-a;;
-  *"get workload"*) printf '{"status":{"clusterName":"worker-a"}}';;
-  *"get pods"*) [ "$KUBECONFIG" = /worker-config ] || exit 1; if [ -n "\${POD_ONCE:-}" ]; then if [ -e "$POD_ONCE" ]; then echo '{"items":[]}'; else touch "$POD_ONCE"; cat "$FIXTURE/pods.json"; fi; else cat "$FIXTURE/pods.json"; fi;;
-  *"get events"*) [ "$KUBECONFIG" = /worker-config ] || exit 1; cat "$FIXTURE/events.json";;
-  *"get job"*) if [ "\${JOB_FAILED:-0}" = 1 ]; then state=Failed; else state=Complete; fi; printf '{"metadata":{"uid":"job-uid"},"spec":{"template":{"metadata":{"annotations":{"kueue.x-k8s.io/workload":"work"}}}},"status":{"failed":2,"conditions":[{"type":"%s","status":"True"}]}}' "$state";;
+  *"get job"*) if [ "\${JOB_FAILED:-0}" = 1 ]; then state=Failed; else state=Complete; fi; printf '{"metadata":{"uid":"job-uid"},"spec":{"template":{"metadata":{"annotations":{"kueue.x-k8s.io/workload":"work"}}}},"status":{"failed":2,"conditions":[{"type":"%s","status":"True","reason":"PodFailurePolicy","message":"test process exited 137"}]}}' "$state";;
   *) printf job;;
 esac
 `,
@@ -794,7 +742,6 @@ esac
     {
       LEGION_BUILD_JOB_SETTINGS: settings,
       FIXTURE: fixture,
-      POD_ONCE: join(dir, "pod-seen"),
       PATH: `${bin}:${process.env.PATH}`,
     }
   );
@@ -802,18 +749,6 @@ esac
   expect(result.stdout.toString()).toContain("VERDICT pass");
   expect(result.stdout.toString()).toContain("Job failed pods: 2");
   expect(JSON.parse(readFileSync(join(out, "run.json"), "utf8")).job_failed_pods).toBe(2);
-  const failures = JSON.parse(readFileSync(join(out, "run.json"), "utf8")).job_failed_pod_details;
-  expect(failures).toHaveLength(2);
-  expect(failures[0].name).toBe("job-first");
-  expect(failures[0].terminated[0]).toMatchObject({ reason: "OOMKilled", exitCode: 137 });
-  expect(failures[0].conditions[0]).toMatchObject({ type: "DisruptionTarget", status: "False" });
-  expect(failures[1].name).toBe("job-second");
-  expect(failures[1].node_shutdown_events[0]).toMatchObject({
-    reason: "Shutdown",
-    message: "Shutdown manager detected shutdown event",
-  });
-  expect(result.stdout.toString()).toContain("OOMKilled");
-  expect(result.stdout.toString()).toContain("Shutdown manager detected shutdown event");
   expect(JSON.parse(readFileSync(join(out, "run.json"), "utf8")).forged).toBeUndefined();
   expect(readFileSync(join(out, "artifacts/evidence.txt"), "utf8")).toBe("step evidence\n");
   expect(result.stdout.toString()).toContain("RESULT TestArtifact pass packages=./internal/intake");
@@ -840,44 +775,8 @@ esac
   );
   expect(failedJob.exitCode).toBe(3);
   expect(failedJob.stdout.toString()).not.toContain("VERDICT pass");
-  expect(failedJob.stdout.toString()).toContain("OOMKilled");
-  expect(
-    JSON.parse(readFileSync(join(dir, "failed-job", "run.json"), "utf8")).job_failed_pod_details
-  ).toHaveLength(2);
-  writeFileSync(join(fixture, "events.json"), '{"items":[]}\n');
-  const unexplained = client(
-    repo,
-    [
-      "--ref",
-      "HEAD",
-      "--step",
-      "packages/daemon:./internal/intake:TestArtifact",
-      "--session",
-      "abc",
-      "--session-title",
-      "fixture",
-      "--out",
-      join(dir, "unexplained"),
-    ],
-    { LEGION_BUILD_JOB_SETTINGS: settings, FIXTURE: fixture, PATH: `${bin}:${process.env.PATH}` }
-  );
-  expect(unexplained.exitCode).toBe(3);
-  expect(unexplained.stderr.toString()).toContain(
-    "termination and node-shutdown evidence unavailable"
-  );
-  writeFileSync(
-    join(fixture, "events.json"),
-    JSON.stringify({
-      items: [
-        {
-          involvedObject: { kind: "Node", name: "node-two" },
-          reason: "Shutdown",
-          message: "Shutdown manager detected shutdown event",
-          eventTime: "2026-12-11T08:02:48.171041Z",
-        },
-      ],
-    })
-  );
+  expect(failedJob.stderr.toString()).toContain("PodFailurePolicy");
+  expect(failedJob.stderr.toString()).toContain("test process exited 137");
   for (const verdict of ["FAIL", "SKIP", "MISSING"]) {
     writeFileSync(
       join(fixture, "verdict.tsv"),
@@ -924,28 +823,6 @@ esac
   expect(broken.exitCode).toBe(1);
   expect(broken.stdout.toString()).toContain("VERDICT fail");
   writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[0]}\n');
-  writeFileSync(join(fixture, "pods.json"), '{"items":[]}\n');
-  const unseen = client(
-    repo,
-    [
-      "--ref",
-      "HEAD",
-      "--step",
-      "packages/daemon:./internal/intake:TestArtifact",
-      "--session",
-      "abc",
-      "--session-title",
-      "fixture",
-      "--out",
-      join(dir, "unseen"),
-    ],
-    { LEGION_BUILD_JOB_SETTINGS: settings, FIXTURE: fixture, PATH: `${bin}:${process.env.PATH}` }
-  );
-  expect(unseen.exitCode).toBe(3);
-  expect(unseen.stderr.toString()).toContain("failed pod evidence incomplete");
-  expect(
-    JSON.parse(readFileSync(join(dir, "unseen", "run.json"), "utf8")).job_failed_pod_details
-  ).toEqual([]);
   writeFileSync(join(bin, "stat"), "#!/bin/sh\necho 1073741825\n", { mode: 0o755 });
   const oversized = client(
     repo,
@@ -1040,7 +917,15 @@ test("dry-run carries steps, environment and race into its Job", () => {
   expect(result.exitCode).toBe(0);
   const manifest = readFileSync(join(out, "job.yaml"), "utf8");
   expect(() => Bun.YAML.parse(manifest)).not.toThrow();
-  const parsed = Bun.YAML.parse(manifest) as { metadata: { annotations: Record<string, string> } };
+  const parsed = Bun.YAML.parse(manifest) as {
+    metadata: { annotations: Record<string, string> };
+    spec: { backoffLimit: number; podFailurePolicy: { rules: unknown[] } };
+  };
+  expect(parsed.spec.backoffLimit).toBe(3);
+  expect(parsed.spec.podFailurePolicy.rules).toEqual([
+    { action: "Count", onPodConditions: [{ type: "DisruptionTarget" }] },
+    { action: "FailJob", onExitCodes: { containerName: "test", operator: "NotIn", values: [0] } },
+  ]);
   expect(parsed.metadata.annotations["example.org/omp-session-title"]).toBe(sessionTitle);
   expect(manifest).toContain(sessionTitle);
   const encoded = manifest.match(/name: CONFIG, value: "([^"]+)"/)?.[1];
@@ -1112,6 +997,7 @@ case "$*" in
     if [ -f "$LEGION_GO_JOB_ARTIFACTS/../verdict.pending" ]; then printf '1\\tTestFirst\\tPASS\\t./internal/admit\\n' > "$LEGION_GO_JOB_ARTIFACTS/../verdict.pending"; fi
     if [ -f "$LEGION_GO_JOB_ARTIFACTS/../step-statuses.jsonl" ]; then printf '0\\n' > "$LEGION_GO_JOB_ARTIFACTS/../step-statuses.jsonl"; fi
     echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestSecond"}'; exit 1;;
+  *TestThird*) echo '{"Action":"fail","Package":"example.test/daemon/internal/intake","Test":"TestThird"}'; exit 1;;
 esac`
   );
   program(
@@ -1129,6 +1015,7 @@ esac`
       steps: [
         { dir: "packages/daemon", packages: ["./internal/admit"], tests: ["TestFirst"] },
         { dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestSecond"] },
+        { dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestThird"] },
       ],
     })
   );
@@ -1149,7 +1036,7 @@ esac`
   expect(result.stderr.toString()).toBe("");
   expect(result.exitCode).toBe(0);
   expect(readFileSync(join(remote, "artifacts/env.txt"), "utf8")).toBe(
-    "value with spaces\nvalue with spaces\n"
+    "value with spaces\nvalue with spaces\nvalue with spaces\n"
   );
   expect(readFileSync(join(remote, "artifacts/args.txt"), "utf8")).not.toContain("-race");
   expect(
@@ -1158,9 +1045,9 @@ esac`
       .split("\n")
       .every((line) => line.includes("-p 1"))
   ).toBe(true);
-  expect(readFileSync(join(remote, "artifacts/cgo.txt"), "utf8")).toBe("1\n1\n");
+  expect(readFileSync(join(remote, "artifacts/cgo.txt"), "utf8")).toBe("1\n1\n1\n");
   expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
-    "1\tTestFirst\tSKIP\t./internal/admit\n2\tTestSecond\tPASS\t./internal/intake\n"
+    "1\tTestFirst\tSKIP\t./internal/admit\n2\tTestSecond\tPASS\t./internal/intake\n3\tTestThird\tFAIL\t./internal/intake\n"
   );
   expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8")).postgresql).toEqual({
     rolsuper: true,
@@ -1168,7 +1055,7 @@ esac`
     max_prepared_transactions: 10,
   });
   expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8")).step_exit_codes).toEqual([
-    0, 1,
+    0, 1, 1,
   ]);
   expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8")).env).toEqual({
     LEGION_EXAMPLE: "value with spaces",
