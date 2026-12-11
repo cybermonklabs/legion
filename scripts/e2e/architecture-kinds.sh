@@ -183,12 +183,12 @@ empty_public_schema "$database_url" || fail "could not empty the database's publ
 pass
 
 begin nats
-# The port is the kernel's pick (`-p -1`), read back from the line the server logs once it listens.
+# Read natsd's claimed loopback address and kernel-selected port from its listening line.
 start_process nats "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
 await_start nats "$nats_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$work/logs/nats.log"
-nats_port=$(report_port "$work/logs/nats.log" 'Listening for client connections on [^ ]*:') ||
-  fail "natsd logged no client port; see $work/logs/nats.log"
-nats_url=nats://127.0.0.1:$nats_port
+nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connections on ') ||
+  fail "natsd logged no client address; see $work/logs/nats.log"
+nats_url=nats://$nats_address
 note "JetStream on $nats_url"
 pass
 
@@ -247,7 +247,17 @@ start_with_settings dispatch \
   -- "$dispatch_bin"
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \
   curl -fsS --max-time 2 "$dispatch_url/healthz"
-note "envoy-dispatch on $dispatch_url, NATS on $nats_url"
+# HTTP readiness alone permits a disconnected bus. Require this publisher's actual connection.
+await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to connect to its NATS server" \
+  bun -e '
+    const [url, evidence] = process.argv.slice(-2);
+    const response = await fetch(url, { signal: AbortSignal.timeout(2000) });
+    const health = await response.json();
+    await Bun.write(evidence, JSON.stringify({ status: response.status, ok: health.ok, nats: health.nats }) + "\n");
+    if (!response.ok || health.nats !== true) process.exit(1);
+  ' "$dispatch_url/healthz" "$work/nats-health.json"
+note "publisher health $(<"$work/nats-health.json")"
+note "envoy-dispatch on $dispatch_url, publisher connected to NATS on $nats_url"
 pass
 
 check=cases
