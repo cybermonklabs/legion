@@ -97,6 +97,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	actor := caller.actor
 	blockers, err := normalizeIssueBlockers(input.BlockedBy)
 	if err != nil {

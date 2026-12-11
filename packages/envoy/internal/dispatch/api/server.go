@@ -192,6 +192,9 @@ type Deps struct {
 	// status write of the architect of an issue above (legion_status_scope.go). False refuses none
 	// of them, which is every deployment that has not turned it on.
 	LegionStatusScope bool
+	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
+	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
+	IssueCreateScope bool
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
@@ -463,6 +466,8 @@ type DepsInput struct {
 	AgentSecretsTokenFile string
 	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See Deps.LegionStatusScope.
 	LegionStatusScope bool
+	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See Deps.IssueCreateScope.
+	IssueCreateScope bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
@@ -601,6 +606,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentPublisher:         input.AgentPublisher,
 		AgentSecrets:           agentSecretsClient,
 		LegionStatusScope:      input.LegionStatusScope,
+		IssueCreateScope:       input.IssueCreateScope,
 		SearchHedgeAfter:       input.SearchHedgeAfter,
 		Files:                  input.Files,
 		TestHooksEnabled:       input.TestHooksEnabled,
@@ -1624,9 +1630,9 @@ func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 
 // The two credentials every request of their kind shares. Each is a fact of the deployment
 // rather than of one request — a browser's cookie holds every scope (model.Scopes: person,
-// approve and p0), and the shared token and a service-account token hold none — and the cookie's
-// is on the dashboard's hottest path, so allocating either per request would be waste. Nothing
-// writes a Credential or appends to its Scopes: Holds reads, actScopes copies the slice header
+// approve, p0 and issue-create), and the shared token and a service-account token hold none.
+// The cookie's credential is on the dashboard's hottest path, so allocating either per request
+// would be waste. Nothing writes a Credential or appends to its Scopes: Holds reads, actScopes copies the slice header
 // onto the act it records, and tokenScopes builds a set of its own.
 var (
 	scopelessCredential = &model.Credential{}

@@ -340,6 +340,12 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 	withP0.Scope = oauthwire.ScopePerson + " " + oauthwire.ScopeP0
 	p0Alone := consented
 	p0Alone.Scope = oauthwire.ScopeP0
+	issueCreate := consented
+	issueCreate.Scope = oauthwire.ScopeIssueCreate
+	issueCreatePerson := consented
+	issueCreatePerson.Scope = oauthwire.ScopeIssueCreate + " " + oauthwire.ScopePerson
+	issueCreateP0 := consented
+	issueCreateP0.Scope = oauthwire.ScopeIssueCreate + " " + oauthwire.ScopeP0
 	for name, tc := range map[string]struct {
 		answer ciphertoken.Introspection
 		want   ciphertoken.Caller
@@ -349,6 +355,12 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 		"person and p0": {withP0, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
 			Consented: []string{oauthwire.ScopePerson, oauthwire.ScopeP0}, SignIn: signIn}},
 		"p0 alone": {p0Alone, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson, Consented: []string{oauthwire.ScopeP0}, SignIn: signIn}},
+		"issue-create alone": {issueCreate, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopeIssueCreate}, SignIn: signIn}},
+		"issue-create and person": {issueCreatePerson, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopeIssueCreate, oauthwire.ScopePerson}, SignIn: signIn}},
+		"issue-create and p0": {issueCreateP0, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopeIssueCreate, oauthwire.ScopeP0}, SignIn: signIn}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			token := "consented-" + strings.ReplaceAll(name, " ", "-")
@@ -374,6 +386,10 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 	twice.Scope = oauthwire.ScopePerson + " " + oauthwire.ScopePerson
 	withRun := consented
 	withRun.CI = resultsRun()
+	issueCreateTwice := consented
+	issueCreateTwice.Scope = oauthwire.ScopeIssueCreate + " " + oauthwire.ScopeIssueCreate
+	readIssueCreate := consented
+	readIssueCreate.Scope = ciphertoken.ScopeRead + " " + oauthwire.ScopeIssueCreate
 	for name, answer := range map[string]ciphertoken.Introspection{
 		"without a person":                noPerson,
 		"without a sign-in":               noSignIn,
@@ -382,6 +398,8 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 		"with a word no sign-in may hold": nonConsentable,
 		"with a word named twice":         twice,
 		"with a run":                      withRun,
+		"with issue-create named twice":   issueCreateTwice,
+		"with read and issue-create":      readIssueCreate,
 	} {
 		t.Run(name, func(t *testing.T) {
 			token := "invalid-consented-" + strings.ReplaceAll(name, " ", "-")

@@ -34,7 +34,7 @@ import type { MyReplyAgentRow, MyReplyThreadRow } from "./dispatch-api-inbox";
 import { outage } from "./http-status";
 
 /** The OAuth scopes a Dispatch credential can hold, mirroring Go's `model.ScopePerson`,
- *  `model.ScopeApprove` and `model.ScopeP0` and the `agent_tokens.scopes` check that stores them.
+ *  `model.ScopeApprove`, `model.ScopeP0` and `model.ScopeIssueCreate` and the agent token check.
  *  `person` acts as the credential's own person on every route a person reaches through the
  *  dashboard. `approve` settles what a person settles: a document review, a decision's Keep, the
  *  answer of an approval ask, a machine-login decision, a credential-grant, machine-login or
@@ -47,14 +47,17 @@ import { outage } from "./http-status";
  *  The project's registered Legion controller can make all four writes in its own project
  *  without `p0` when its broker credential proves the registered session.
  *  A move that sets no parent, and a status change's `unlink_children`, need no `p0`.
- *  A browser sign-in holds all three. A personal token holds `p0` only where its maker gave it, and
+ *  `issue-create` permits issue creation when `DISPATCH_ISSUE_CREATE_SCOPE` is on; `person` also
+ *  permits it, and every existing access, P0 and parent rule still applies. Readers accept it
+ *  before sign-in and token APIs can grant it.
+ *  A browser sign-in holds them all. A personal token holds `p0` only where its maker gave it, and
  *  may hold it alone: no mint gives `p0` by default. A credential holding `approve` holds `person`
  *  too. Of the broker-issued tokens, only a Dispatch sign-in's holds `p0`, where its person ticked
  *  it (`DISPATCH_SIGN_IN_SCOPES`). A confirmed box sign-in's token holds `approve` but creates and
  *  approves no credential. The approve-only token calls the approve list's routes and
  *  caller-introspection routes. The broker's proxy spends it and never gives it to the box.
  *  No shared or service-account token holds `p0`. */
-export const DISPATCH_SCOPES = ["person", "approve", "p0"] as const;
+export const DISPATCH_SCOPES = ["person", "approve", "p0", "issue-create"] as const;
 
 /** The scopes of `DISPATCH_SCOPES` a person may approve for a Dispatch sign-in (a device login
  *  its person approves for Dispatch alone), in the order a page lists them: `person`, which lets
@@ -62,18 +65,17 @@ export const DISPATCH_SCOPES = ["person", "approve", "p0"] as const;
  *  lets it make work P0 as `DISPATCH_SCOPES` says: set P0, or move, clear or file work under a P0
  *  issue. The consent page starts `p0` unticked, so the sign-in holds it only where its person
  *  ticks it. `approve` is never among them, since it settles what only the person settles. The
- *  broker (`oauthwire.ConsentableScopes`), the token verifier (`ciphertoken`'s `shapeOf`), the
- *  clients and the machine-login page each read this one list; `scripts/gen-go.ts` emits it as
- *  `contracts.DispatchSignInScopes`. */
+ *  broker (`oauthwire.ConsentableScopes`), the clients and the machine-login page each read this
+ *  writer list; `scripts/gen-go.ts` emits it as `contracts.DispatchSignInScopes`. Token readers
+ *  also retain `issue-create`, so they can deploy before a flow that grants it. */
 export const DISPATCH_SIGN_IN_SCOPES = ["person", "p0"] as const satisfies readonly DispatchScope[];
 export type DispatchSignInScope = (typeof DISPATCH_SIGN_IN_SCOPES)[number];
 
-/** The scope words a personal token can carry, which the agent token list names and `scopes` in
- *  `GET /api/v1/whoami` names for it: the three of `DISPATCH_SCOPES` and `read`. A token that
+/** The scope words the personal token APIs accept: `person`, `approve`, `p0` and `read`.
+ *  Readers also accept stored `issue-create`, before these APIs can grant it. A token that
  *  holds `read` is read-only (`DISPATCH_READ_ONLY_TOKEN`): a personal token holds it alone or
  *  beside `person`, never beside `approve` or `p0`. No mint gives `p0` by default. `read` is a
- *  mark on the token and not a scope a credential acts under, so no act records it, and
- *  `DISPATCH_SCOPES` and `ActorActSchema` keep `person`, `approve` and `p0` alone.
+ *  mark on the token and not a scope a credential acts under, so no act records it.
  *  `GET /api/v1/whoami` also names `legion-status` for a Legion daemon's own
  *  broker token, which holds it alone (`WhoamiResponse`): it is that token's leave to write a
  *  Legion issue's status where Dispatch runs with `DISPATCH_LEGION_STATUS_SCOPE` on, so no act

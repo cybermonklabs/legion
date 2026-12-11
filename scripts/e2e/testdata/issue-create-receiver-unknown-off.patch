@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/dispatch/boot_config_features.go
++++ b/packages/envoy/cmd/dispatch/boot_config_features.go
+@@ -171,8 +171,6 @@
+ 	case "", "off":
+ 	case "on":
+ 		boot.IssueCreateScope = true
+-	default:
+-		return bootConfig{}, fmt.Errorf("DISPATCH_ISSUE_CREATE_SCOPE=%q (expected on, off or unset)", value)
+ 	}
+ 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
+ 	if err != nil {

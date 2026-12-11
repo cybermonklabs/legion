@@ -132,6 +132,17 @@
       "jj": false
     },
     {
+      "script": "issue-create-receiver.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": ["libpq5", "patch"],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "ISSUE_CREATE_EVIDENCE_DIR",
+      "timeout_minutes": 120,
+      "why_hosted": "The hosted pgvector service supplies the loopback database server. The proof builds real Dispatch and broker binaries, uses local OIDC/Kubernetes issuers, runs the repository CLI, and repeats the same process check under five independent source patches. It needs no outside credential or container.",
+      "jj": false
+    },
+    {
       "script": "dispatch-openapi-document.sh",
       "go_version_file": "packages/envoy/go.mod",
       "needs": "Go, git, tar, curl, jq, python3, libpq and a loopback PostgreSQL server with pgvector (LEGION_TEST_PG_DSN)",

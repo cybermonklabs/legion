@@ -167,6 +167,13 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	default:
 		return bootConfig{}, fmt.Errorf("DISPATCH_LEGION_STATUS_SCOPE=%q (expected on, off or unset)", value)
 	}
+	switch value := env.get("DISPATCH_ISSUE_CREATE_SCOPE"); value {
+	case "", "off":
+	case "on":
+		boot.IssueCreateScope = true
+	default:
+		return bootConfig{}, fmt.Errorf("DISPATCH_ISSUE_CREATE_SCOPE=%q (expected on, off or unset)", value)
+	}
 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
 	if err != nil {
 		return bootConfig{}, err

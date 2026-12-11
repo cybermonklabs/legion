@@ -127,6 +127,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
 
+## [issue-create-receiver.sh](docs/issue-create-receiver.md)
+
 ## [step-records.sh](docs/step-records.md)
 
 ## [step-records-read.sh](docs/step-records-read.md)
