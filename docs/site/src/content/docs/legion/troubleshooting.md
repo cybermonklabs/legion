@@ -1404,7 +1404,8 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
   - **`suspendedBy: unknown`** (suspended before this release recorded who did): let the
     workflow start it. Stop the project's daemon, mark the claim as the daemon's, and start the
     daemon again. At boot it queues the workflow's own start for the worker's phase, with the
-    right run and phase:
+    right run and phase (it starts a worker whose current session already completed that phase
+    task without sending the task again):
 
     ```sql
     update claims set suspended_by = 'daemon' where token = 'legion-widgets-widgets-12-implementer' and state = 'suspended';

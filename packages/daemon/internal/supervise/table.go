@@ -119,6 +119,7 @@ type StreamPromptResult struct {
 	Claim        claim.Token
 	DeliveryID   string
 	AgentInvoked bool
+	Status       string
 	Error        string
 	Retryable    bool
 	HTTPStatus   int
@@ -937,6 +938,10 @@ type RequestDeliver struct {
 	// claim is serving alone. It is also what decides a repeat: a request whose entry the claim
 	// has already been queued a task of (Claim.GivenEntry) queues nothing (queue).
 	Entry int64
+	// PhaseAssignment identifies a workflow phase task independently of Entry, which is zero
+	// for a level-entry resume. PhaseAssignmentEntry is the entry that task belongs to.
+	PhaseAssignment      bool
+	PhaseAssignmentEntry int64
 	// ResendEntry marks a request that hands the role the work of the entry its phases row
 	// already names (record.SuperviseRequest.ResendEntry, set by the held phase's retry): the
 	// entry test above would decline it, so queue decides such a request by its outbox row
@@ -3117,6 +3122,9 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		send.resulted = true
 	}
 	if !r.AgentInvoked {
+		if r.DeliveryID == m.claim.Pending.ID {
+			m.completedTask = ""
+		}
 		outcome := m.agentRefusalOutcome(ctx, r.Outcome)
 		if r.DeliveryID != m.claim.Pending.ID {
 			why := "acknowledged, and Oh My Pi ran no turn for it"
@@ -3149,6 +3157,10 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	// fenceOutcome then drops).
 	if _, err := m.recordSessionAgent(ctx, m.claim.Pending); err != nil {
 		return err
+	}
+	m.completedTask = ""
+	if r.Status == "completed" && r.Error == "" {
+		m.completedTask = m.claim.Pending.ID
 	}
 	if r.Error != "" {
 		if err := m.providerErrored(ctx, r); err != nil {

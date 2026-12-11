@@ -905,14 +905,12 @@ type AgentEnd struct{}
 // either as `data.agentInvoked: false` on its response — it finished locally and started no turn
 // — or as this frame, always written after that response.
 //
-// AgentInvoked is false for a prompt that ran no turn of its own, and Error is Oh My Pi's reason
-// when the work ended in one — an object, never a string (PromptError). Oh My Pi's own
-// prompt_result carries more than these three members — `status`, its word for how the work
-// ended, and `sessionSettled` among them — which nothing in the daemon reads; the decode drops
-// them.
+// AgentInvoked is false for a prompt that ran no turn. Status is the optional result status
+// the sender reports; older senders omit it. Error is the sender's error object, when present.
 type PromptResult struct {
 	ID           string       `json:"id"`
 	AgentInvoked bool         `json:"agentInvoked"`
+	Status       string       `json:"status,omitempty"`
 	Error        *PromptError `json:"error,omitempty"`
 }
 

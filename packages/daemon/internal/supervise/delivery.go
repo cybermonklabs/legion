@@ -87,6 +87,22 @@ func retroWakeTask(id string) bool { return strings.HasPrefix(id, retroWakeTaskP
 // (RetroWakeTaskID).
 func (d Delivery) RetroWake() bool { return retroWakeTask(d.ID) }
 
+// PhaseCompletion is a phase assignment settled by one registered session.
+type PhaseCompletion struct {
+	Session    string
+	Generation uint64
+	Phase      phase.Phase
+	PlanTask   string
+	Entry      int64
+}
+
+// Matches reports whether this record proves that session completed this exact assignment.
+func (p PhaseCompletion) Matches(session string, generation uint64, current phase.Phase, task string, entry int64) bool {
+	return session != "" && generation != 0 && current != "" &&
+		(current != phase.Step || entry > 0) &&
+		p.Session == session && p.Generation == generation && p.Phase == current && p.PlanTask == task && p.Entry == entry
+}
+
 // Delivery is a claim's pending task: at most one per claim, persisted, and sent only when the
 // claim is ready or idle and its connection is registered.
 //
@@ -135,6 +151,10 @@ type Delivery struct {
 	// was upgraded to number them. The promotion's resume of a mid-phase worker is no such task:
 	// it carries the entry it raised (workflow.Engine.StartPromotedWorker).
 	Entry int64
+	// PhaseAssignment says this delivery is a workflow phase assignment. Its entry is kept
+	// separately because a resume still has Entry zero for the existing entry handshake.
+	PhaseAssignment      bool
+	PhaseAssignmentEntry int64
 	// CheckLook is the look and check instance this task gives the worker. ServingCheck reads it
 	// for the owed route (api/owed.go) and for what the claim is left serving when the task
 	// retires (retirePending); no report reads it, since a report's look id names its look. The
@@ -925,6 +945,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	}
 	d := Delivery{ID: id, Task: request.Task, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry,
+		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask,
 		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, Agent: request.Agent, StartAt: StartAt{StartAt: request.StartAt}}
 	if request.Row > 0 || request.Entry > 0 {
@@ -933,6 +954,9 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		// so its retry queues the task. Memory changes only once the store has taken the write,
 		// so a failure the rule owes leaves nothing to make again (writeFailed).
 		stored := m.stored()
+		if request.PhaseAssignment {
+			stored.CompletedPhase = PhaseCompletion{}
+		}
 		if request.Row > 0 {
 			stored.DeliveredRows = append(slices.Clone(m.claim.DeliveredRows), request.Row)
 		}
@@ -946,6 +970,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 			return err
 		}
 		m.claim.DeliveredRows, m.claim.GivenEntry, m.claim.Handshake = stored.DeliveredRows, stored.GivenEntry, stored.Handshake
+		m.claim.CompletedPhase = stored.CompletedPhase
 	} else if err := m.writeFailed("PutDelivery", m.putDelivery(ctx, d)); err != nil {
 		return err
 	}
@@ -2256,6 +2281,10 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 // (ErrNoSuchDelivery, ErrOtherDelivery) whole. A stop that fails again stops the retirement here,
 // with nothing retired, for the next decision's repair and settle to make in that same order.
 func (m *Machine) retirePending(ctx context.Context) error {
+	return m.retirePendingWithCompletion(ctx, false)
+}
+
+func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed bool) error {
 	if len(m.owedStops()) > 0 {
 		if err := m.putClaimAndPending(ctx); err != nil {
 			return m.claimWriteFailed("PauseStopped", err)
@@ -2267,6 +2296,16 @@ func (m *Machine) retirePending(ctx context.Context) error {
 	m.disarm(TimerPromptRetry)
 	m.disarm(TimerAdoptionRetry)
 	retired := m.stored()
+	var completion PhaseCompletion
+	if completed && p.PhaseAssignment {
+		completion = PhaseCompletion{Session: m.claim.Session, Generation: p.Generation, Phase: p.Phase,
+			PlanTask: p.PlanTask, Entry: p.PhaseAssignmentEntry}
+		if completion.Matches(m.claim.Session, p.Generation, p.Phase, p.PlanTask, p.PhaseAssignmentEntry) {
+			retired.CompletedPhase = completion
+		} else {
+			completion = PhaseCompletion{}
+		}
+	}
 	if !p.ConfirmedAt.IsZero() {
 		retired.ServingGeneration, retired.ServedEntry, retired.ServingCheckLook, retired.ServingRetroRun =
 			m.claim.ServingRun(), m.claim.ServingEntry(), m.claim.ServingCheck(), m.claim.ServingRetro()
@@ -2292,11 +2331,16 @@ func (m *Machine) retirePending(ctx context.Context) error {
 		m.recorded(ctx, err)
 		return err
 	}
+	if err != nil {
+		retired.CompletedPhase = m.claim.CompletedPhase
+	}
 	// The prompts the retired task waited on a result for go with it (Machine.outstanding): their
 	// results answer a task the claim no longer holds, and the fence drops them, so a newer task
 	// queue puts in its place is never taken for the turn one of them runs. So does the doubt of
 	// its confirmation (Machine.restoredDoubt), which names a task the claim no longer holds.
 	m.claim, m.unsaved = retired, false
+	m.completedTask = ""
+	m.owedCompletion = PhaseCompletion{}
 	m.forgetOutstanding()
 	m.clearRestoredDoubt()
 	switch {
@@ -2309,6 +2353,7 @@ func (m *Machine) retirePending(ctx context.Context) error {
 	case err != nil:
 		// Owed: the retirement stands in memory and on the mark, for the repair to make.
 		m.oweWrite("RetireDelivery", err)
+		m.owedCompletion = completion
 		m.owedWrite.retire = p.ID
 		m.recorded(ctx, err)
 		return err
@@ -2946,7 +2991,9 @@ func (m *Machine) settle(ctx context.Context) error {
 			return nil
 		}
 	}
-	return m.retirePending(ctx)
+	completed := turnOver && !suspended && p.Ran && m.completedTask == p.ID &&
+		m.claim.State != StateFailed && m.claim.State != StateRetired
+	return m.retirePendingWithCompletion(ctx, completed)
 }
 
 // sendUnproven is whether the pending task's confirmation is in doubt (confirmationInDoubt, which

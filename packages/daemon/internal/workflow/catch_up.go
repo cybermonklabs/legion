@@ -262,13 +262,8 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 	return stop != 0 || queuedStartActs(run, stop, current)
 }
 
-// readyWorkerTask gives a phase worker whose claim has just become ready its phase's task again,
-// when it holds that phase and has nothing pending. Every start of a worker is a start of work it
-// must be told to do: the start row that moved the issue into this phase ran once, long before
-// this launch, and after a restart — the worker's process relaunched, its claim retried, its
-// session resumed — nothing else sends it anything. A tester that came back from a restart with no
-// task waited, and its issue waited with it, for 301 hours across 48 waits
-// (dispatch://INFRA-714 R7).
+// readyWorkerTask gives a phase worker its owed entry, or its phase resume when this session has
+// no recorded completion of that assignment.
 //
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
 // one claim: the issue is recorded and in the workflow, the worker of one of its steps that take
@@ -323,11 +318,9 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // on the wrong prompt, since the completion it answers with is refused as behind that entry and
 // the entry's own task follows from the next admission pass or the entry sweep anyway.
 //
-// A claim level with its row is sent the phase's resume task, enqueued here and marked as a
-// resume task, so the one rule about already-delivered work stays the outbox's: it does not
-// deliver a resume task to a claim that by then holds its phase's task for this run. That row
-// reads no slot and carries no entry, the claim being on the entry its row names already; the
-// owed entry's start takes the slot mark the slot rule gives its phase, as every start
+// A level claim with no matching completion is sent the phase's resume task. The row names its
+// current entry for fencing and provenance; its delivery keeps entry zero for the handshake.
+// An owed entry's start takes the slot mark the slot rule gives its phase, as every start
 // Engine.started builds does (StartOrOwe), so it waits for the issue's admission slot in a phase
 // that keeps a slot and for none in accepting, retro or merging (record.KeepsSlot). Most often such an issue
 // holds that slot already: a claim whose agent has just said it is ready is running, and
@@ -385,6 +378,9 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 			"issue", issue.Key, "role", role, "phase", issue.Phase, "entry", row.Entry, "launch", fact.Launch)
 		return nil
 	}
+	if held.CompletedPhase.Matches(held.Session, issue.GenerationOf("start", role), issue.Phase, scope.pullRequestTask(), row.Entry) {
+		return nil
+	}
 	// The resume task writes the reports of the steps before from the ready's read of the rows
 	// (standingPart), so the composition reads them no second time.
 	resume, err := e.resumeTaskFrom(ctx, tx, scope, &workers)
@@ -407,7 +403,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	// its worker, the agent of its step and the generation of its role's start
 	// (record.Issue.GenerationOf) as every other start of the step does; a reviewer's carries its
 	// round named, so the queue adds none (startMarks.roundNamed).
-	if err := e.enqueue(ctx, tx, issue.Key, startRequest(scope, role, worker, resume, 0, startMarks{resumeTask: true, roundNamed: named})); err != nil {
+	if err := e.enqueue(ctx, tx, issue.Key, startRequest(scope, role, worker, resume, row.Entry, startMarks{resumeTask: true, resend: true, roundNamed: named})); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a ready worker that holds its issue's phase with no work pending is given its phase's task",

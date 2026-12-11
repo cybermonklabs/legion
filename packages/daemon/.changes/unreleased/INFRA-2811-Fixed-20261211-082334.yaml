@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A phase worker that completed its phase task and comes back on the same saved session is no longer given that task again. When the worker''s prompt result reports `status: completed`, the daemon now records the session, issue run, phase, plan task and entry in the same write that retires the delivery. The ready rule and the boot''s resume of a suspended owner skip the automatic level-entry resume when that record matches the worker''s current session. An aborted or errored result, a result with no status from an older sender, a prompt that ran no turn, a provider error, an interruption, a newer entry and a fresh session still get the task. The prompt result''s existing optional `status` field now reaches the supervisor, and new columns on `claims` and `pending_task_deliveries` hold the record; no existing column changes meaning.'
+time: 2026-12-11T08:23:34.628211257Z
+custom:
+    Issue: INFRA-2811

@@ -312,9 +312,8 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 // id?, agentInvoked, status, error?: PromptError, sessionSettled }`, `PromptError { message,
 // provider?, model?, httpStatus?, retryable, code? }`, read in
 // packages/coding-agent/src/modes/rpc/wire/frames.ts of cybermonklabs/oh-my-pi at the pinned tag).
-// The daemon reads three of those members, so the decode must take the rest without being handed
-// them and without refusing them: a frame it refuses is a prompt whose end the daemon never
-// learns, and a claim that waits for that end forever.
+// The daemon reads the result status as well as the delivery and error fields. An absent status
+// remains distinct from a completed turn.
 func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -324,7 +323,7 @@ func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
 		{
 			"a turn that completed",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"completed","sessionSettled":false}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: true},
+			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Status: "completed"},
 		},
 		{
 			// What a turn whose provider request ran out of retries ends with: the last assistant
@@ -333,7 +332,7 @@ func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"error",` +
 				`"error":{"message":"429 Too Many Requests","provider":"anthropic","model":"claude-opus-4-5","httpStatus":429,"retryable":true},` +
 				`"sessionSettled":true}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Error: &PromptError{
+			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Status: "error", Error: &PromptError{
 				Message: "429 Too Many Requests", Provider: "anthropic", Model: "claude-opus-4-5",
 				HTTPStatus: 429, Retryable: true,
 			}},
@@ -344,7 +343,7 @@ func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
 			"a prompt that failed before any turn",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":false,"status":"error",` +
 				`"error":{"message":"no model","retryable":false},"sessionSettled":true}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: false, Error: &PromptError{Message: "no model"}},
+			PromptResult{ID: "d1.XYZ", AgentInvoked: false, Status: "error", Error: &PromptError{Message: "no model"}},
 		},
 		{
 			// Oh My Pi's refusal of a prompt sent with no streamingBehavior while a turn streams,
@@ -356,7 +355,7 @@ func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
 			"a prompt refused because the agent was busy",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":false,"status":"error","sessionSettled":false,` +
 				`"error":{"message":"` + agentBusyMessage + `","retryable":false,"code":"session_busy"}}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: false, Error: &PromptError{Message: agentBusyMessage, Code: "session_busy"}},
+			PromptResult{ID: "d1.XYZ", AgentInvoked: false, Status: "error", Error: &PromptError{Message: agentBusyMessage, Code: "session_busy"}},
 		},
 		{
 			// A refusal of the provider's content filter: Oh My Pi sets retryable for its own
@@ -366,7 +365,7 @@ func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"error",` +
 				`"error":{"message":"Output blocked by content filtering policy","provider":"anthropic","model":"claude-opus-4-5","retryable":false},` +
 				`"sessionSettled":true}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Error: &PromptError{
+			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Status: "error", Error: &PromptError{
 				Message: "Output blocked by content filtering policy", Provider: "anthropic", Model: "claude-opus-4-5",
 			}},
 		},
@@ -380,7 +379,7 @@ func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
 			"a turn OpenAI refused for cyber policy, relayed as a 503",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"error","sessionSettled":true,` +
 				`"error":{"message":"503 cyber_policy: This content was flagged for possible cybersecurity risk.","provider":"openai","model":"gpt-5.5","retryable":false,"code":"cyber_policy","httpStatus":503}}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Error: &PromptError{
+			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Status: "error", Error: &PromptError{
 				Message: "503 cyber_policy: This content was flagged for possible cybersecurity risk.", Provider: "openai",
 				Model: "gpt-5.5", HTTPStatus: 503, Code: "cyber_policy",
 			}},
@@ -392,7 +391,7 @@ func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
 			"a turn the session's cost cap stopped",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"error","sessionSettled":true,` +
 				`"error":{"message":"Cost cap reached: this session spent $5.01 of its $5.00 cap (--max-cost / session.maxCost), so the next model request was not sent.","retryable":false,"code":"cost_cap"}}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Error: &PromptError{
+			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Status: "error", Error: &PromptError{
 				Message: "Cost cap reached: this session spent $5.01 of its $5.00 cap (--max-cost / session.maxCost), so the next model request was not sent.",
 				Code:    "cost_cap",
 			}},
@@ -402,7 +401,7 @@ func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
 			// delivery either; it still decodes, and the daemon drops it downstream.
 			"a result of no request of the daemon's",
 			`{"type":"prompt_result","agentInvoked":true,"status":"aborted","sessionSettled":true}`,
-			PromptResult{AgentInvoked: true},
+			PromptResult{AgentInvoked: true, Status: "aborted"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -444,6 +443,33 @@ func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
 						t.Errorf("error %s = %v, want %v", member.name, member.got, member.want)
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestPromptResultRetainsItsCompletionStatus(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"completed", "aborted", "error", ""} {
+		t.Run(status, func(t *testing.T) {
+			line := `{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true`
+			if status != "" {
+				line += `,"status":"` + status + `"`
+			}
+			frame, err := Decode([]byte(line + `}`))
+			if err != nil {
+				t.Fatalf("decode %q: %v", status, err)
+			}
+			encoded, err := json.Marshal(frame)
+			if err != nil {
+				t.Fatalf("encode %q: %v", status, err)
+			}
+			var fields map[string]any
+			if err := json.Unmarshal(encoded, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := fields["status"].(string); got != status {
+				t.Fatalf("status after decoding and encoding = %q, want %q", got, status)
 			}
 		})
 	}

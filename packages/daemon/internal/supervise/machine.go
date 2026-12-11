@@ -207,6 +207,8 @@ type Claim struct {
 	// Session and SessionFile are the agent's reported session id and absolute transcript path.
 	Session     string
 	SessionFile string
+	// CompletedPhase records a phase assignment that this registered session completed.
+	CompletedPhase PhaseCompletion
 	// SessionAgent is the agent whose session the claim holds, in the identity a workflow start
 	// names it by (plan.Agent.ID, StartWork.Agent): the agent of a key, or of a step with no key.
 	// One name can go to two agents of an issue in turn — a later version of a plan can give the
@@ -2183,6 +2185,11 @@ type Machine struct {
 	// only: the stored row records the result too (Delivery.Ran), and a build from the store reads
 	// that alone.
 	ranTask string
+	// completedTask is the pending delivery whose own result reported status completed. It is
+	// memory-only until the delivery is retired with the claim's CompletedPhase record.
+	completedTask string
+	// owedCompletion is retained only while a completed delivery's fenced retirement is owed.
+	owedCompletion PhaseCompletion
 	// restoredDoubt is the pending delivery whose confirmation is in doubt where this machine holds
 	// no send or prompt of its own whose answer could settle it, and the event that left it so. Two
 	// things leave such a confirmation. One is a build from the store over a row whose delivery is
@@ -2713,6 +2720,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.resulted, m.ranTask, m.carryPending = nil, "", "", "", false
+	m.completedTask, m.owedCompletion = "", PhaseCompletion{}
 	m.askFirst, m.unansweredAsks = false, 0
 	m.held, m.heldLaunch, m.staleRelaunch, m.busyTurn = nil, false, nil, false
 	m.turnsDelivery, m.cutTurnOf, m.carried = "", "", sentences{}

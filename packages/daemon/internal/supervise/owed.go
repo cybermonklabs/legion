@@ -342,16 +342,23 @@ func (m *Machine) repairWrite(ctx context.Context) bool {
 // rather than made again at every decision.
 func (m *Machine) repairRetirement(ctx context.Context) {
 	id, c := m.owedWrite.retire, m.stored()
+	if m.owedCompletion.Session != "" {
+		c.CompletedPhase = m.owedCompletion
+	}
 	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.RetireDelivery(ctx, c, id) })
 	switch {
 	case err == nil:
+		m.claim.CompletedPhase = c.CompletedPhase
+		m.owedCompletion = PhaseCompletion{}
 		m.retirementLanded(ctx, c.State)
 	case errors.Is(err, ErrNoSuchDelivery):
+		m.owedCompletion = PhaseCompletion{}
 		m.log.Warn("supervise: the owed retirement's delivery is no longer in the row; the claim write it carried is made alone",
 			"delivery", id, "error", err)
 		m.owedWrite.retire = ""
 		m.repairWrite(ctx)
 	case errors.Is(err, ErrOtherDelivery):
+		m.owedCompletion = PhaseCompletion{}
 		m.dropOwedWrite("RetireDelivery", err)
 	default:
 		m.recorded(ctx, err)

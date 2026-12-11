@@ -1,19 +1,19 @@
 package daemon
 
-// Every way a phase holder's claim comes back to ready ends in its phase's task, within two
-// minutes of that ready: dispatch://INFRA-714 R7, acceptance A9. An operator's resume on
-// 2026-10-30 brought about eight phase holders back ready with no task, and each sat idle for two
-// to five hours. The three come-backs here are the ones a claim has — an operator's suspend and
-// resume, a relaunch after a death, and a resume after the daemon replaced the pod (the displaced
-// path) — each driven through the supervisor that observes it, the ready fact it fires
-// (workflowRuntime.terminal), the workflow's readyWorkerTask and the outbox row it queues, to the
-// task the agent is prompted with.
+// These tests drive a worker's return through its supervisor, the ready fact, and the outbox.
+// They distinguish an already completed task from work that still needs delivery.
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -22,16 +22,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
-
-// taskWithinOfReady is how long a phase holder may stand ready with no task before the daemon has
-// failed it (dispatch://INFRA-714 acceptance A9). It is measured where an operator reads it, over
-// the two times the claim view carries: the claim's last ready (supervise.Claim.LastReady) and the
-// acknowledgement of the task's prompt (supervise.Delivery.DeliveredAt).
-const taskWithinOfReady = 2 * time.Minute
 
 // readyWorkerRig is a tester at work in its issue's testing phase, as the daemon leaves one: the
 // start row that moved the issue into testing created and launched its claim, its agent said it
@@ -73,6 +68,15 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	if _, err := st.OpenTreeLifecycle(ctx, "legion", issue.Key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("admit the tree: %v", err)
 	}
+	token := mustClaimToken(t, issue.Key, claim.RoleTester)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
+			return err
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: token, Entry: 1, EntryTask: "Test it."})
+	}); err != nil {
+		t.Fatalf("give the running tree its admission slot: %v", err)
+	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = st
 	sup.deps.ClaimActivity = st.ClaimActivity
@@ -90,13 +94,13 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 			},
 		},
 	}
-	rig.token = mustClaimToken(t, issue.Key, claim.RoleTester)
+	rig.token = token
 	rig.conn = fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)
 	// The start that moved the issue into testing: it creates the claim, launches it and hands it
 	// the phase's task, which waits for the agent to be ready.
 	if err := rig.runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
-		Role: claim.RoleTester, Generation: issue.Generation, Phase: phase.Testing, Task: "Test it."}, time.Now())); err != nil {
+		Role: claim.RoleTester, Generation: issue.Generation, Entry: 1, Phase: phase.Testing, Task: "Test it."}, time.Now())); err != nil {
 		t.Fatalf("start the tester: %v", err)
 	}
 	machine, found := sup.Machine(rig.token)
@@ -111,16 +115,17 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	return rig
 }
 
-// boot drives the launched process through its shim's hello, its agent's registration and its
-// ready, at the generation the claim is launching, and waits for what the ready set going.
-func (r *readyWorkerRig) boot() {
+// boot drives the launch through hello, registration and ready on the kept session.
+func (r *readyWorkerRig) boot() { r.bootSession("ses-tester") }
+
+func (r *readyWorkerRig) bootSession(session string) {
 	r.t.Helper()
 	ctx := context.Background()
 	generation := r.claim().Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: r.token, Generation: generation},
-		supervise.RequestRegister{Claim: r.token, Generation: generation, Session: "ses-tester", SessionFile: "/tmp/tester.jsonl"},
-		supervise.RequestReady{Claim: r.token, Generation: generation, Session: "ses-tester"},
+		supervise.RequestRegister{Claim: r.token, Generation: generation, Session: session, SessionFile: "/tmp/tester.jsonl"},
+		supervise.RequestReady{Claim: r.token, Generation: generation, Session: session},
 	} {
 		if err := r.machine.Handle(ctx, ev); err != nil {
 			r.t.Fatalf("boot the tester: handle %T: %v", ev, err)
@@ -136,7 +141,9 @@ func (r *readyWorkerRig) boot() {
 // reports that nothing of its own runs, as Oh My Pi's does at every turn's end, so a come-back
 // ends no work of it. The tester is then the phase holder the issue waits on, idle with nothing
 // pending, where CI, a review or an operator's resume leaves one.
-func (r *readyWorkerRig) workTheTask() {
+func (r *readyWorkerRig) workTheTask() { r.workTheTaskWithStatus("completed") }
+
+func (r *readyWorkerRig) workTheTaskWithStatus(status string) {
 	r.t.Helper()
 	ctx := context.Background()
 	pending := r.claim().Pending
@@ -146,7 +153,7 @@ func (r *readyWorkerRig) workTheTask() {
 	for _, ev := range []supervise.Event{
 		supervise.StreamTurnStart{Claim: r.token},
 		supervise.StreamTurnEnd{Claim: r.token},
-		supervise.StreamPromptResult{Claim: r.token, DeliveryID: pending.ID, AgentInvoked: true},
+		supervise.StreamPromptResult{Claim: r.token, DeliveryID: pending.ID, AgentInvoked: true, Status: status},
 	} {
 		if err := r.machine.Handle(ctx, ev); err != nil {
 			r.t.Fatalf("work the task: handle %T: %v", ev, err)
@@ -287,5 +294,262 @@ func TestAComeBackWithATaskStillPendingGivesNoSecondCopy(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAReplacementWithAMissingSessionReceivesThePhaseTask(t *testing.T) {
+	t.Parallel()
+	rig := newReadyWorkerRig(t)
+	rig.workTheTask()
+	prompts := len(rig.conn.Prompts())
+	rig.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
+	rig.observe(runtime.Gone, true)
+	rig.bootSession("ses-replacement")
+	rig.run()
+	if held := rig.claim().Pending; held == nil || held.Phase != phase.Testing {
+		t.Fatalf("the replacement session holds %+v, want its testing task", held)
+	}
+	if got := len(rig.conn.Prompts()); got <= prompts {
+		t.Fatalf("the replacement received no task: %d prompts before and %d after", prompts, got)
+	}
+}
+
+func TestAnInterruptedPhaseTaskIsDeliveredAfterReplacement(t *testing.T) {
+	t.Parallel()
+	rig := newReadyWorkerRig(t)
+	ctx := context.Background()
+	pending := rig.claim().Pending
+	if err := rig.machine.Handle(ctx, supervise.StreamTurnStart{Claim: rig.token}); err != nil {
+		t.Fatalf("start the task's turn: %v", err)
+	}
+	rig.machine.Wait()
+	before := len(rig.conn.Prompts())
+	comeBacks["a resume after a pod replacement"](rig)
+	rig.run()
+	if held := rig.claim().Pending; held == nil || held.Task != pending.Task || !held.Interrupted {
+		t.Fatalf("after replacement the claim holds %+v, want interrupted task %q", held, pending.Task)
+	}
+	if got := len(rig.conn.Prompts()); got <= before {
+		t.Fatalf("the interrupted task was not redelivered: %d prompts before and %d after", before, got)
+	}
+}
+
+func TestAProviderErrorKeepsAndRedeliversThePhaseTask(t *testing.T) {
+	t.Parallel()
+	rig := newReadyWorkerRig(t)
+	ctx := context.Background()
+	pending := rig.claim().Pending
+	for _, event := range []supervise.Event{
+		supervise.StreamTurnStart{Claim: rig.token},
+		supervise.StreamTurnEnd{Claim: rig.token},
+		supervise.StreamPromptResult{Claim: rig.token, DeliveryID: pending.ID, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529},
+	} {
+		if err := rig.machine.Handle(ctx, event); err != nil {
+			t.Fatalf("handle %T: %v", event, err)
+		}
+	}
+	rig.machine.Wait()
+	held := rig.claim().Pending
+	if held == nil || held.Task != pending.Task || held.ProviderErrorRetries != 1 {
+		t.Fatalf("after the provider error the claim holds %+v, want the phase task waiting for retry", held)
+	}
+	before := len(rig.conn.Prompts())
+	clock := rig.sup.deps.Clock.(*hourClock)
+	now := clock.Now()
+	var due time.Time
+	clock.mu.Lock()
+	for _, timer := range clock.timers {
+		if !timer.stopped && timer.due.After(now.Add(20*time.Second)) && timer.due.Before(now.Add(40*time.Second)) {
+			due = timer.due
+			break
+		}
+	}
+	clock.mu.Unlock()
+	if due.IsZero() {
+		t.Fatal("the provider error armed no retry timer")
+	}
+	clock.passTheHold(due)
+	rig.machine.Wait()
+	if got := len(rig.conn.Prompts()); got <= before {
+		t.Fatalf("the provider-error task was not redelivered: %d prompts before and %d after", before, got)
+	}
+}
+
+func TestANewerPhaseEntryIsDeliveredAfterACompletedTask(t *testing.T) {
+	t.Parallel()
+	rig := newReadyWorkerRig(t)
+	rig.workTheTask()
+	const newTask = "Test the revised entry."
+	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{
+			Issue: rig.issue.Key, Role: claim.RoleTester, Claim: rig.token, Entry: 2, EntryTask: newTask,
+		})
+	}); err != nil {
+		t.Fatalf("raise the tester's entry: %v", err)
+	}
+	before := len(rig.conn.Prompts())
+	comeBacks["a relaunch after a death"](rig)
+	rig.run()
+	if held := rig.claim().Pending; held == nil || !strings.Contains(held.Task, newTask) || held.Entry != 2 {
+		t.Fatalf("the tester holds %+v, want the newer entry's task", held)
+	}
+	if got := len(rig.conn.Prompts()); got <= before {
+		t.Fatalf("the newer entry was not delivered: %d prompts before and %d after", before, got)
+	}
+}
+
+func bootAfterCompletedTask(t *testing.T, missing bool) (*readyWorkerRig, int) {
+	t.Helper()
+	rig := newReadyWorkerRig(t)
+	rig.workTheTask()
+	ctx := context.Background()
+	if err := rig.machine.Handle(ctx, supervise.RequestSuspend{Claim: rig.token, By: supervise.SuspendedByDaemon, NeverHold: true}); err != nil {
+		t.Fatalf("suspend the tester: %v", err)
+	}
+	rig.machine.Wait()
+	saved, found, err := rig.st.ReadClaim(ctx, rig.token)
+	if err != nil || !found || saved.State != supervise.StateSuspended {
+		t.Fatalf("stored claim = %+v, found %v, err %v; want the suspended tester", saved, found, err)
+	}
+	rig.sup.stop()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.deps.Runtime = rig.rt
+	sup.deps.Store = rig.st
+	sup.deps.ClaimActivity = rig.st.ClaimActivity
+	records := record.NewStore()
+	sup.deps.PhaseHolds = (&workflowRuntime{pool: rig.pool, records: records}).phaseHolds
+	sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)
+	sup.OnDurableState((&workflowRuntime{pool: rig.pool, records: records, handlers: []intake.Handler{rig.engine}, log: quietLogger()}).terminal)
+	if _, err := sup.restore(ctx, []supervise.Claim{saved}); err != nil {
+		t.Fatalf("restore the tester: %v", err)
+	}
+	rig.sup = sup
+	rig.runner.supervisor = sup
+	rig.machine, found = sup.Machine(rig.token)
+	if !found {
+		t.Fatal("the restored supervisor has no tester")
+	}
+	if missing {
+		rig.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
+	}
+	before := len(rig.conn.Prompts())
+	if _, err := intake.ApplyFact(ctx, rig.pool, "daemon", "resume-proof-boot", intake.DaemonBooted{Boot: 1}, rig.engine); err != nil {
+		t.Fatalf("apply the daemon boot: %v", err)
+	}
+	rig.run()
+	if missing {
+		rig.bootSession("ses-boot-replacement")
+	} else {
+		rig.boot()
+	}
+	rig.run()
+	return rig, before
+}
+
+func TestDaemonBootRestoresTheWorkerWithoutRepeatingItsCompletedTask(t *testing.T) {
+	t.Parallel()
+	rig, before := bootAfterCompletedTask(t, false)
+	if held := rig.claim().Pending; held != nil {
+		t.Fatalf("the restored tester holds %+v, want no repeated task", held)
+	}
+	if got := len(rig.conn.Prompts()); got != before {
+		t.Fatalf("daemon boot sent %d prompts, want %d without a repeated task", got, before)
+	}
+}
+
+func TestDaemonBootDeliversWorkWhenTheSavedSessionIsMissing(t *testing.T) {
+	t.Parallel()
+	rig, before := bootAfterCompletedTask(t, true)
+	if held := rig.claim().Pending; held == nil || held.Phase != phase.Testing {
+		t.Fatalf("the replacement session holds %+v, want its testing task", held)
+	}
+	if got := len(rig.conn.Prompts()); got <= before {
+		t.Fatalf("the replacement received no task after boot: %d prompts before and %d after", before, got)
+	}
+}
+
+func TestAPromptThatRanNoTurnKeepsItsPhaseTask(t *testing.T) {
+	t.Parallel()
+	rig := newReadyWorkerRig(t)
+	before := len(rig.conn.Prompts())
+	pending := rig.claim().Pending
+	if err := rig.machine.Handle(context.Background(), supervise.StreamPromptResult{
+		Claim: rig.token, DeliveryID: pending.ID, Status: "completed", Outcome: runtime.OutcomeNoTurnRun,
+	}); err != nil {
+		t.Fatalf("report the prompt that ran no turn: %v", err)
+	}
+	rig.machine.Wait()
+	comeBacks["a relaunch after a death"](rig)
+	rig.run()
+	if held := rig.claim().Pending; held == nil || held.Task != pending.Task {
+		t.Fatalf("the claim holds %+v, want the phase task that ran no turn", held)
+	}
+	if got := len(rig.conn.Prompts()); got <= before {
+		t.Fatalf("the phase task was not delivered after no turn: %d prompts before and %d after", before, got)
+	}
+}
+
+func TestAnUnprovenResultDoesNotSuppressTheNextPhaseTask(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"aborted", "error", ""} {
+		t.Run(status, func(t *testing.T) {
+			rig := newReadyWorkerRig(t)
+			rig.workTheTaskWithStatus(status)
+			before := len(rig.conn.Prompts())
+			comeBacks["a relaunch after a death"](rig)
+			rig.run()
+			if held := rig.claim().Pending; held == nil || held.Phase != phase.Testing {
+				t.Fatalf("after %q the claim holds %+v, want the phase task", status, held)
+			}
+			if got := len(rig.conn.Prompts()); got <= before {
+				t.Fatalf("after %q the phase task was not delivered: %d prompts before and %d after", status, before, got)
+			}
+		})
+	}
+}
+
+func TestTheDaemonDoesNotRepeatACompletedTaskOnResume(t *testing.T) {
+	t.Parallel()
+	rig := newStepRecordsRig(t, 1)
+	rig.plan()
+	rig.implement()
+	tester := rig.worker(claim.RoleTester)
+	tester.take()
+	tester.endTurn()
+	testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the tester's completed task to retire", func() bool {
+		held, found, err := rig.st.ReadClaim(context.Background(), tester.token)
+		return err == nil && found && held.Pending == nil && held.State == supervise.StateIdle
+	})
+	previous := lastLaunch(t, rig.rt, tester.token)
+	route := "/legion/v1/operator/claims/" + string(tester.token)
+	if status, body := rig.d.request(http.MethodPost, route+"/suspend", nil, true); status != http.StatusOK && status != http.StatusAccepted {
+		t.Fatalf("suspend the tester = %d %s", status, body)
+	}
+	tester.waitState(supervise.StateSuspended)
+	if status, body := rig.d.request(http.MethodPost, route+"/resume", nil, true); status != http.StatusOK && status != http.StatusAccepted {
+		t.Fatalf("resume the tester = %d %s", status, body)
+	}
+	var launch runtime.SpawnSpec
+	testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the tester's new launch", func() bool {
+		launch = lastLaunch(t, rig.rt, tester.token)
+		return launch.Generation > previous.Generation
+	})
+	tester.attach(launch)
+	eventID := fmt.Sprintf("supervise:%s:%d:%s", tester.token, launch.Generation, supervise.StateReady)
+	testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the new ready fact and its outbox work", func() bool {
+		var applied bool
+		err := rig.st.Pool().QueryRow(context.Background(), "select exists (select 1 from processed_events where source = $1 and event_id = $2)", "supervise", eventID).Scan(&applied)
+		return err == nil && applied && rig.unfinishedRows(record.OutboxKindSupervise) == 0
+	})
+	held, found, err := rig.st.ReadClaim(context.Background(), tester.token)
+	if err != nil || !found || held.Pending != nil {
+		t.Fatalf("the resumed tester holds %+v, found %v, err %v; want no repeated task", held.Pending, found, err)
+	}
+	const control = "An explicit task after resume."
+	if status, body := rig.d.request(http.MethodPost, route+"/deliver", api.DeliverRequest{Task: control}, true); status != http.StatusOK {
+		t.Fatalf("deliver the explicit control = %d %s", status, body)
+	}
+	if prompt := tester.receive(); prompt.Message != control {
+		t.Fatalf("the tester received %+v, want the explicit control %q", prompt, control)
 	}
 }

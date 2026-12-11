@@ -5258,10 +5258,12 @@ type RoleClaim struct {
 	// Launch is the claim's launch (claims.generation, supervise.Claim.Generation). Its one reader
 	// is the move into merging, which tells the merger's launch the merge forward it owes
 	// (workflow's askMergerAtEntry).
-	Launch       uint64
-	Tree         string
-	SuspendedBy  supervise.SuspendSource
-	LastStartRow int64
+	Launch         uint64
+	Tree           string
+	Session        string
+	CompletedPhase supervise.PhaseCompletion
+	SuspendedBy    supervise.SuspendSource
+	LastStartRow   int64
 	// UpdateRound is the round the claim is in, "" when none is open: a pod round over its pod
 	// or its own plugin round (supervise.Claim.UpdateRound). A rule over a run reads it to tell
 	// a worker the round itself prompts, whose replacement is what starts it again, from one
