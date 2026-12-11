@@ -34,6 +34,7 @@ import { useDecisionHeadingWords } from "./decision-heading";
 import {
   blocksBelowHeading,
   isUnsureBlock,
+  pieceMarkdown,
   plainParagraph,
   UNSURE_PREFIX,
   wordsOf,
@@ -45,8 +46,8 @@ import {
 interface DecisionBlock {
   /** This block's own text and no more of the decision's: what `MarkdownBody` shows where it
    *  can draw neither a tree nor a parse. Where the answer carried a reading it is the block's
-   *  flattened words; where it carried none it is the block's own markdown, since there is no
-   *  reading to flatten. */
+   *  flattened words; where it carried none it is the block's own markdown, spelled for the
+   *  browser's parse as the piece it is (`pieceMarkdown`), since there is no reading to flatten. */
   readonly text: string;
   /** The markdown this block's references are read from (`MarkdownBody`'s `referenceText`): the
    *  whole decision where the answer carried a reading, since a block of that reading holds a
@@ -57,40 +58,46 @@ interface DecisionBlock {
   readonly references: string;
   readonly tree: DisplayTree | undefined;
   readonly unsure: boolean;
-  /** Whether `references` is read as a whole stored text (`MarkdownBody`'s `wholeText`). Only the
-   *  first block can carry the text's own byte order mark, so it is read with the decision's
-   *  extent and every later block as a piece, whose leading U+FEFF is its first character. */
+  /** Whether `references` is read as a whole stored text (`MarkdownBody`'s `wholeText`): the
+   *  decision's own extent where `references` is the whole decision, below a reading or for an
+   *  ask's chosen labels; false where it is this block's own markdown, a piece of the text, since
+   *  the split drops a whole text's one leading byte order mark first (`blocksBelowHeading`) and
+   *  a U+FEFF a block starts with is its first character. */
   readonly wholeText: boolean;
 }
 
 /** The blocks of a decision whose answer carried no reading of its text: a pod of the build
  *  before this one serves none during a rolling deploy, and the markdown split the browser has
  *  always made is what draws the decision then, as every other view falls back to parsing. The
- *  blocks are those `blocksBelowHeading` keeps of the markdown, the first read with the
- *  decision's extent (`wholeText`). */
+ *  blocks are those `blocksBelowHeading` keeps of the markdown read with the decision's extent
+ *  (`wholeText`), each a piece of the text, drawn and read as one. */
 function markdownBlocks(
   text: string,
   name: string | undefined,
   wholeText: boolean
 ): DecisionBlock[] {
-  return blocksBelowHeading(text, name).map((markdown, index) => ({
+  return blocksBelowHeading(text, name, { wholeText }).map((block) => {
     // The block's own markdown is its text here: with no reading there is nothing to flatten. It
     // is what the references are read from as well, because it is what the browser parsed to
     // draw this block: a reference some other block of the decision cites is no reference of
-    // this one.
-    text: markdown,
-    references: markdown,
-    tree: undefined,
-    unsure: markdown.startsWith(UNSURE_PREFIX),
-    wholeText: wholeText && index === 0,
-  }));
+    // this one. The parse reads a whole text, so the block is spelled as the piece it is, which
+    // keeps a U+FEFF it starts with as its first character.
+    const markdown = pieceMarkdown(block);
+    return {
+      text: markdown,
+      references: markdown,
+      tree: undefined,
+      unsure: block.startsWith(UNSURE_PREFIX),
+      wholeText: false,
+    };
+  });
 }
 
 /** The blocks of a decision's text, each marked unsure or not, taken from the tree Go read its
  *  text into: the top-level blocks of that tree are the paragraphs the markdown would have been
  *  split into, already divided, so the browser splits nothing and parses nothing. The blocks are
- *  those `blocksBelowHeading` keeps of the tree, the first read with the decision's extent
- *  (`wholeText`). */
+ *  those `blocksBelowHeading` keeps of the tree, each reading its references from the decision's
+ *  whole markdown with the decision's extent (`wholeText`). */
 function readDecisionBlocks(
   markdown: string,
   tree: DisplayTree | undefined,
@@ -101,7 +108,7 @@ function readDecisionBlocks(
   if (tree === undefined || !Array.isArray(content)) {
     return markdownBlocks(markdown, name, wholeText);
   }
-  return blocksBelowHeading(content as DisplayTree[], name).map((node, index) => ({
+  return blocksBelowHeading(content as DisplayTree[], name).map((node) => ({
     // What this block draws is the block alone, so its text is the words that block holds and
     // never the whole field's markdown: the field is passed beside it as the text the
     // references are read from (`MarkdownBody`'s `referenceText`), since a link's target and
@@ -110,7 +117,7 @@ function readDecisionBlocks(
     references: markdown,
     tree: { ...tree, content: [node] },
     unsure: isUnsureBlock(node),
-    wholeText: wholeText && index === 0,
+    wholeText,
   }));
 }
 
@@ -151,9 +158,9 @@ function Section({
  *  in full, and drawing an `Unsure:` doubt paragraph in the unsure accent. An ask answered by its
  *  chosen options alone holds plain labels with no stored text, so it is drawn from a single
  *  plain-text reading rather than parsed. The blocks are read once per answer of the decisions
- *  read, so a repaint of the tab repaints no body it already drew. The first block's references
- *  are read with the decision's extent and every later block's as a piece
- *  (`DecisionBlock.wholeText`). */
+ *  read, so a repaint of the tab repaints no body it already drew. Below a reading every block's
+ *  references are read from the decision's whole markdown with the decision's extent; with none,
+ *  each block's from its own markdown as a piece (`DecisionBlock.wholeText`). */
 function DecisionBlocks({
   markdown,
   name,

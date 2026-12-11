@@ -1,7 +1,7 @@
 import type { Actor, Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { isPersonDecision } from "../issue/decision-entries";
 import { decisionHeading } from "../issue/decision-heading";
-import { blocksBelowHeading, holdsUnsureParagraph } from "../issue/decision-text";
+import { blocksBelowHeading, holdsUnsureParagraph, pieceMarkdown } from "../issue/decision-text";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath } from "../refs/page-routes";
 import { documentItemPath, parseDispatchReference, referenceHref } from "../refs/routes";
@@ -33,11 +33,12 @@ function deciderOf(decider: NonNullable<DecisionEntry["decided_by"]>): Actor {
  * answered ask, or a `decision` block whose `decided_by` names a person. Its author, its level and
  * its reason are its node's (`decided_by`, `uncertainty`, `uncertainty_reason`), and the reason is
  * left to the text where the text still holds its `Unsure:` paragraph, so a doubt is never drawn
- * twice. A Keep names its person by login. Only a tie to a block is a statement it shaped, and
- * whether its statement changed since the tie is the read's own word (`changed_since_tie`). An
- * ask's text, its answer or the labels chosen, is read as a whole stored text, as the server reads
- * an ask's parts, and an agent's decision's own content as a piece cut from inside its document
- * (`whole_text`).
+ * twice: the entry's own text is read for that paragraph with its extent, an ask's question whole
+ * and a decision block's markdown as a piece (`holdsUnsureParagraph`). A Keep names its person by
+ * login. Only a tie to a block is a statement it shaped, and whether its statement changed since
+ * the tie is the read's own word (`changed_since_tie`). An ask's text, its answer or the labels
+ * chosen, is read as a whole stored text, as the server reads an ask's parts, and an agent's
+ * decision's own content as a piece cut from inside its document (`whole_text`).
  */
 export function fromEntry(entry: DecisionEntry): CardDecision {
   const ask = entry.node.kind === "ask";
@@ -70,7 +71,7 @@ export function fromEntry(entry: DecisionEntry): CardDecision {
     text,
     ...(tree === undefined ? {} : { text_tree: tree }),
     ...(entry.uncertainty === null ? {} : { uncertainty: entry.uncertainty }),
-    ...(reason === "" || holdsUnsureParagraph(entry.text_tree, entry.text)
+    ...(reason === "" || holdsUnsureParagraph(entry.text_tree, entry.text, { wholeText: ask })
       ? {}
       : { uncertainty_reason: reason }),
     unsure: entry.uncertainty === "high",
@@ -101,19 +102,29 @@ export function withStatementTexts(
 /** A decision's text as a card's host draws it below the heading the card draws (R21): its
  *  top-level blocks by the rule the Decisions tab draws them by (`blocksBelowHeading`), over its
  *  reading, or over its markdown where the answer carried no reading. The margin and the
- *  Dashboard read it, so a decision's name is drawn once, in the card's own heading. */
+ *  Dashboard read it, so a decision's name is drawn once, in the card's own heading. Below a
+ *  reading the text keeps its whole markdown, which its references are read from, and its extent
+ *  (`wholeText`). With none it is the blocks kept of the markdown read with that extent, joined,
+ *  each a piece of the text, since a whole text's one leading byte order mark is dropped before
+ *  the split: so the joined blocks are a piece too, and carry no `wholeText`. A host parses that
+ *  markdown to draw it, and the parse reads a whole text, so the joined blocks are spelled as the
+ *  piece they are (`pieceMarkdown`), which keeps a U+FEFF they start with as their first
+ *  character. */
 export function textBelowHeading(
-  { markdown, tree }: DecisionText,
+  { markdown, tree, wholeText }: DecisionText,
   name: string | undefined
 ): DecisionText {
   if (tree === undefined) {
-    return { markdown: blocksBelowHeading(markdown, name).join("\n\n") };
+    return {
+      markdown: pieceMarkdown(blocksBelowHeading(markdown, name, { wholeText }).join("\n\n")),
+    };
   }
   const content = tree.content;
-  if (!Array.isArray(content)) return { markdown, tree };
+  if (!Array.isArray(content)) return { markdown, tree, wholeText };
   return {
     markdown,
     tree: { ...tree, content: blocksBelowHeading(content as DisplayTree[], name) },
+    wholeText,
   };
 }
 

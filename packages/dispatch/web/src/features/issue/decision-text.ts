@@ -1,6 +1,7 @@
 import { goTrimSpace } from "@legion/contracts/go-blank";
 
 import type { DecisionEntry, DisplayTree } from "../../api/types";
+import { leadingMarkLength, type TextExtent } from "../refs/code-ranges";
 import { readTextReferences } from "../refs/text-references";
 import { ownWords } from "./decision-words";
 
@@ -104,6 +105,37 @@ function holdsNoReference(text: string): boolean {
  *  one paragraph the server reads into two blocks. */
 const BLANK_LINE = /\n[ \t\r]*\n/;
 
+/** The blocks of a decision's markdown as the server's Markdown parser divides them, for an
+ *  answer that carried no reading of it. A whole stored text (`extent.wholeText`) is read past
+ *  the one byte order mark it may start with (`leadingMarkLength`), as the server reads it; the
+ *  rest is split at its blank lines (`BLANK_LINE`), each block is trimmed as Go's
+ *  `strings.TrimSpace` trims it (`goTrimSpace`), and an empty block is left out. So every block
+ *  is a piece of the text: a U+FEFF a block starts with is its first character, never a byte
+ *  order mark, and a read of the block as a piece judges it as the server judges that character
+ *  in its place. `trim` would cut every leading U+FEFF, so a block would lose that character. A
+ *  view that hands a block to the browser's Markdown parse spells it first (`pieceMarkdown`). */
+function markdownPieces(markdown: string, { wholeText = false }: TextExtent): string[] {
+  return markdown
+    .slice(wholeText ? leadingMarkLength(markdown) : 0)
+    .split(BLANK_LINE)
+    .map((block) => goTrimSpace(block))
+    .filter((block) => block !== "");
+}
+
+/** `piece`, a text cut from inside a whole text, spelled so that a reader of a whole text reads
+ *  it as the piece, as the server's `pmdoc.PieceMarkdown` spells one: where it starts with U+FEFF,
+ *  with one line feed before it. The browser's Markdown parse reads every text it is handed as a
+ *  whole text and drops a U+FEFF at its first byte as a byte order mark, so a piece handed to it
+ *  as it stands would lose a character the server reads as content: `\uFEFF# Why` would draw a
+ *  heading where the server reads a paragraph, and a key right after the character would be
+ *  drawn bare and linked where another block cites it. Behind the line feed the character stands
+ *  at no text's first byte, so the parse keeps it, the piece's first line still starts with it,
+ *  and the blank line before it draws nothing. A read of the spelling's references, as a whole
+ *  text or a piece, finds what a read of the piece as a piece finds. */
+export function pieceMarkdown(piece: string): string {
+  return leadingMarkLength(piece) === 0 ? piece : `\n${piece}`;
+}
+
 /** The top-level blocks of a decision's text that a view draws below the card's heading (R21):
  *  the Decisions tab, the margin and the Dashboard each draw these, so a decision's name is drawn
  *  once, in the card's own heading. A heading is left out: the decision's own, which the card
@@ -113,29 +145,29 @@ const BLANK_LINE = /\n[ \t\r]*\n/;
  *  blocks (`text` as nodes), that is the naming block (`nameBlock`) where `isPlainTitleBlock`
  *  holds, as a converted section's plain first paragraph is. Where the answer carried no reading -
  *  a pod of the build before this one serves none during a rolling deploy - `text` is the
- *  markdown: it is split at its blank lines (`BLANK_LINE`), a block that opens with `#` is a
- *  heading, and the first block names the decision where it equals `name` and holds plain text
- *  alone (`isPlainTitleMarkdown`), since the name there is the first line of the markdown
- *  (`decisionName`). A multi-line paragraph, a directive fence, or a block with a link, mark,
- *  image or reference stays in the body. Each block is trimmed as Go's `strings.TrimSpace` trims
- *  it (`goTrimSpace`), not by `trim`, which also cuts every leading U+FEFF: a leading U+FEFF
- *  stays for the block's reference read to judge as the server judges it, which reads the first
- *  block of a whole text past one byte order mark and finds no key right after a U+FEFF that is
- *  a character of the text. */
-export function blocksBelowHeading(text: string, name: string | undefined): string[];
+ *  markdown, with the extent the decision's text has (`extent`): it is divided into blocks by
+ *  `markdownPieces`, which drops a whole text's one leading byte order mark before it splits, so
+ *  every block is a piece of the text and a view reads each as a piece. A block that opens with
+ *  `#` is a heading, and the first block names the decision where it equals `name` and holds
+ *  plain text alone (`isPlainTitleMarkdown`), since the name there is the first line of the
+ *  markdown (`decisionName`). A multi-line paragraph, a directive fence, or a block with a link,
+ *  mark, image or reference stays in the body. */
+export function blocksBelowHeading(
+  text: string,
+  name: string | undefined,
+  extent: TextExtent
+): string[];
 export function blocksBelowHeading(
   text: readonly DisplayTree[],
   name: string | undefined
 ): DisplayTree[];
 export function blocksBelowHeading(
   text: string | readonly DisplayTree[],
-  name: string | undefined
+  name: string | undefined,
+  extent: TextExtent = {}
 ): string[] | DisplayTree[] {
   if (typeof text === "string") {
-    const blocks = text
-      .split(BLANK_LINE)
-      .map((block) => goTrimSpace(block))
-      .filter((block) => block !== "");
+    const blocks = markdownPieces(text, extent);
     const named = name !== undefined && blocks[0] === name && isPlainTitleMarkdown(name);
     return blocks.filter((block, index) => !block.startsWith("#") && !(named && index === 0));
   }
@@ -151,8 +183,10 @@ export function blocksBelowHeading(
  *  that holds anything but a directive's fence, its heading marker taken off with the spaces and
  *  tabs after it, the only characters Markdown reads as the marker's: a U+FEFF or U+00A0 after
  *  it stays a character of the name. The name is trimmed as Go trims it (`goTrimSpace`), as
- *  `blocksBelowHeading` trims the block the first line must equal to name the decision: a
- *  heading reads the name's references, and a leading U+FEFF stays for that read to judge. */
+ *  `markdownPieces` trims the block the first line must equal to name the decision: a heading
+ *  reads the name's references, and a leading U+FEFF stays for that read to judge.
+ *  An ask is named by its question instead (`decisionHeading`), so the words named here are a
+ *  decision block's own content, a piece of its document, of which no byte order mark is dropped. */
 export function decisionName(tree: DisplayTree | undefined, text: string): string {
   const content = ownTree(tree)?.content;
   if (tree !== undefined && Array.isArray(content)) {
@@ -188,17 +222,20 @@ export function isUnsureBlock(node: DisplayTree): boolean {
 }
 
 /** Whether a decision's own words hold their `Unsure:` paragraph: a top-level block of their
- *  reading that is one, or, for an answer that carried no reading, a block of their markdown,
- *  split at its blank lines as `blocksBelowHeading` splits it (`BLANK_LINE`), that starts with
- *  the word. */
-export function holdsUnsureParagraph(tree: DisplayTree | undefined, text: string): boolean {
+ *  reading that is one, or, for an answer that carried no reading, a block of their markdown that
+ *  starts with the word, over the blocks `blocksBelowHeading` gives the views (`markdownPieces`,
+ *  with the extent the words have, `extent`), so this agrees with the block the Decisions tab
+ *  marks unsure. */
+export function holdsUnsureParagraph(
+  tree: DisplayTree | undefined,
+  text: string,
+  extent: TextExtent
+): boolean {
   const content = ownTree(tree)?.content;
   if (tree !== undefined && Array.isArray(content)) {
     return (content as DisplayTree[]).some(isUnsureBlock);
   }
-  return ownWords(text)
-    .split(BLANK_LINE)
-    .some((block) => block.trim().startsWith(UNSURE_PREFIX));
+  return markdownPieces(ownWords(text), extent).some((block) => block.startsWith(UNSURE_PREFIX));
 }
 
 /** The words of the `Unsure:` paragraph a decision's node holds as values: converting a
