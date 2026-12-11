@@ -1,7 +1,6 @@
 package mergewindow_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1534,7 +1533,7 @@ func TestEvaluatorPostOrderHoldsAMintForTheWaitGitHubNames(t *testing.T) {
 func TestATokenThatCannotWriteChecksPostsNothing(t *testing.T) {
 	t.Parallel()
 	x := newPair(t)
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	x.h.Evaluator.Log = slog.New(slog.NewJSONHandler(&logged, nil))
 	x.h.GitHub.SetChecksPermission("read")
 	x.h.Approve(2, x.q)
