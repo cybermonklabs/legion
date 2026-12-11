@@ -15,6 +15,7 @@ go_library(
         "lockwait.go",
         "log.go",
         "machine_login_revocations.go",
+        "migration_deadline.go",
         "plans.go",
         "question_map_revisions.go",
         "rollback.go",
@@ -43,6 +44,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testcleanup",

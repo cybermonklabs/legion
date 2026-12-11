@@ -97,7 +97,7 @@ const LiveSocketRoute = "/ws/live"
 
 // fieldBytes bounds the caller-written text the line keeps (the request path and a named
 // session's id), as the previous-token log bounds the caller fields it writes
-// (auth.previousTokenCallerBytes).
+// (auth.PreviousTokenCallerBytes).
 const fieldBytes = 256
 
 // StatusClientClosed is the status the line gives a request whose client closed it before its

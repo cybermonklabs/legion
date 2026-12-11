@@ -138,7 +138,7 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 // context, and so no such bound.
 //
 // takeOverFirstRetry and takeOverLastRetry are the waits between tries, on the hold's clock, that
-// retryHeld starts at and doubles up to.
+// retryHeld reads from takeOverBackoff, starting at the first and doubling up to the last.
 const (
 	takeOverFinishWithin = 10 * time.Second
 	takeOverCallTimeout  = 3 * time.Second
@@ -340,7 +340,7 @@ var errHoldNotHeld = errors.New("the intake no longer holds its hold")
 // It returns nil once step succeeds, and otherwise the last try's error, or errHoldNotHeld.
 // attributes are the caller's own on that ERROR line.
 func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(context.Context) error, attributes ...any) error {
-	wait := takeOverFirstRetry
+	wait := takeOverBackoff.Next(0)
 	for {
 		if !d.holds() {
 			return d.failedStep(doing, errHoldNotHeld, attributes)
@@ -370,7 +370,7 @@ func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(
 			return d.failedStep(doing, err, attributes)
 		}
 		if retryIn > 0 {
-			wait = min(2*wait, takeOverLastRetry)
+			wait = takeOverBackoff.Next(wait)
 		}
 	}
 }

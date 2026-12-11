@@ -3015,7 +3015,7 @@ func newDispatchDrain(args *DispatchArgs) (preStop, grace int, err error) {
 //   - [0, 1] to [1], the same skip from the other end: the old key is dropped in the very apply
 //     that promotes the new one.
 //   - dropping the old generation sooner than 30 days after the promote, a session cookie's life
-//     (auth's sessionMaxAgeSeconds): every cookie and every refresh token still under that key
+//     (auth.SessionMaxAgeSeconds): every cookie and every refresh token still under that key
 //     dies with it.
 //   - a rollback to a generation the list already dropped, whose key the random provider
 //     destroyed and which no later apply brings back.
