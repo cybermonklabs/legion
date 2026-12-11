@@ -484,7 +484,7 @@ for (const box of ["agent live composer", "issue page composer"] as const) {
 
 for (const { after, before, keys, paragraph, quote } of [
   {
-    after: "- \n- [ ]\n  words",
+    after: "- \n- [ ] words",
     before: "- [ ]\n  words",
     keys: [],
     paragraph: "words",
@@ -544,8 +544,14 @@ for (const { after, before, keys, paragraph, quote } of [
     await expect(field).toHaveValue(after);
     expect(gfmItems(after)).toEqual(editorItems);
     await expect(field).toBeFocused();
-    // The caret ends at the end of the new item's marker line, after its box where it has one.
-    await expectCaret(field, after.indexOf("\n", after.indexOf("\n") + 1));
+    // The caret ends where the editor's stands, at the start of the new item's words: on its
+    // marker line, after its box where it has one, or at that line's end where it holds none.
+    await expectCaret(
+      field,
+      after.endsWith("words")
+        ? after.indexOf("words")
+        : after.indexOf("\n", after.indexOf("\n") + 1)
+    );
     await field.press("ControlOrMeta+z");
     await expect(field).toHaveValue(before);
   });
