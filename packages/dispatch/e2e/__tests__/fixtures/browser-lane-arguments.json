@@ -1,5 +1,5 @@
 {
-  "commit": "69dae6245ca1d8b91d10e078379e7af1e5d15a22",
+  "commit": "2c63e973bb8504e7f39561372548d63fd70fd1af",
   "shardLanes": {
     "full": [
       "playwright",
@@ -74,7 +74,7 @@
   "aloneProjects": ["chromium-alone", "chromium-bus", "firefox-alone", "webkit-alone"],
   "singleLegScripts": {
     "e2e:ask-card:run": "playwright test --config e2e/playwright.config.ts --project=chromium --project=iphone e2e/ask-card-rewrite.e2e.ts e2e/ask-card-define.e2e.ts e2e/ask-card-menu.e2e.ts e2e/ask-card-quote.e2e.ts",
-    "e2e:embedder:run": "DISPATCH_E2E_EMBEDDER=fake playwright test --config e2e/playwright.config.ts --project=chromium search-tiers",
-    "e2e:multiprocess:run": "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_EMBEDDER=1 playwright test --config e2e/playwright.config.ts"
+    "e2e:embedder:run": "DISPATCH_E2E_EMBEDDER=fake NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--require \\\"$PWD/e2e/tools/module-timing-preload.cjs\\\"\" playwright test --config e2e/playwright.config.ts --project=chromium search-tiers",
+    "e2e:multiprocess:run": "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_EMBEDDER=1 NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--require \\\"$PWD/e2e/tools/module-timing-preload.cjs\\\"\" playwright test --config e2e/playwright.config.ts"
   }
 }

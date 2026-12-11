@@ -256,6 +256,7 @@ filegroup(
     srcs = [
         ":ci_tools",
         "//:bazel_pins",
+        "//.github/actions/remote-cache-drain:all_files",
         "//.github/actions/setup-bazel:all_files",
     ],
 )
@@ -466,10 +467,9 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_install_crane",
         "//:.github/ci-images.yaml",
-        "//:.github/docker/browser.Dockerfile",
         "//:.github/workflows/ci-image-build.yaml",
         "//.github/scripts:ci_images.py",
-        "//:github_pgvector_textsearch",
+        "//:github_docker",
     ],
 )
 
@@ -1082,7 +1082,6 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_install_crane",
         "//:.github/ci-images.yaml",
-        "//:.github/docker/browser.Dockerfile",
         "//:.github/workflows/ci-image-build.yaml",
         "//.github/scripts:ci_images.py",
         "//:github_pgvector_textsearch",

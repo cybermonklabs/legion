@@ -118,6 +118,7 @@ Only the full lane's longer rows need the 34-minute guard.
 The pull-request lane's own rows took 155 s at most over 18 legs (155 x 1.15 = 178 s, 3 min), and the reference rows' step 92 s (92 x 1.15 = 106 s, 2 min; the hang guard from the runners' spread, 1.75 x the p90 of 90 s x 1.115, is 176 s, 3 min).
 The pull-request browser and reference steps, and the 17 s for uploading the second run's output, give the lane a sum without the wait and checks of 840 + 180 + 480 + 503 + 4 + 59 + 180 + 120 = 2,366 s, 39 min 26 s, under its 56-minute ceiling; the full lane's corresponding sum is 3,369 s.
 A browser step cut at its bound is a failure by name; the wait allowance is separate from every test budget.
+The remote cache's drain, the post step "Set up Bazel" adds ([the remote cache](ci-caches.md#the-remote-cache)), is in no step's bound and in no sum above: it runs after the job's last step, under the bound of "Set up Bazel", which sets none, waits only while the job's uploads stay queued, at most 60 s, and then counts the job's remote hits.
 
 The slowest measured alone leg took 3.88 minutes.
 The embedder job took 4.00 minutes and the visual job took 4.52 minutes.
@@ -166,6 +167,8 @@ Its units. The first job lists `dispatch-browser-pr/references` beside `dispatch
 and the two units' targets read one list of data (`:e2e_data`), so they are reached by the same
 changes and the job's shard job runs both steps or neither. No unit, job or output of the router
 is the reference rows' alone.
+Each step still tests its own unit, so a selection that lists `references` without `shard` starts the shard job, and both producers it waits on, for the reference step alone.
+That leg skips the lane's own browser step, the shard artifacts and the shard leg checks; `dispatch-browser-pr-report` skips, and `dispatch-references-report` publishes.
 
 Their report runs as the exempt `dispatch-references-report` job of `ci.yaml`.
 It reads `dispatch-browser-pr` jobs and downloads only `dispatch-browser-pr-references-blob-*`.
@@ -191,10 +194,14 @@ The original build and connections command texts remain identical to the cache f
 A separate step packages the positive whole-number connection limit into `connections.txt`.
 
 Normally `build-job` is empty and this call builds both artifacts.
+The binaries and dashboard jobs then carry one selection: the caller's units select shard or embedder work, pull-request references or ask-card work, or full-lane alone, multiprocess or visual work.
+That is every consumer's selection, since every consumer waits on both builds, and a consumer that runs while either producer is skipped fails in its wait.
+An empty `ci-ok-changes` runs both producers, as every job of the caller's lane runs then.
 The PR caller passes `dispatch-browser` as `build-job` whenever the full caller is selected in the same run.
 That skips the PR call's producers and makes all its consumers wait for and fetch the full caller's builds.
 The callers' conditions outside the daily audit are mutually exclusive; this also prevents duplicate builds if a router admits both.
-All seven logical consumers, including references and ask-card, remain supplied: producers are otherwise unconditional.
+The daily audit runs every job whole, which lists every unit of both callers, so the full caller's producers run whenever the PR caller borrows them.
+All seven logical consumers, including references and ask-card, remain supplied: each consumer's own `if:` implies the producers' selection.
 
 The suite executes the placed binaries through `DISPATCH_E2E_SERVER_BIN`, `DISPATCH_E2E_ISSUER_BIN` and `DISPATCH_E2E_BROKER_BIN_DIR`.
 The shared action prints the prebuilt server path for every consumer.
@@ -262,7 +269,7 @@ A rerun that rebuilds a producer replaces its named artifact, while a carried su
 
 ## Dashboard
 
-Unless `build-job` names another caller, the dashboard job builds the primary dashboard (`packages/dispatch/web/dist`) once and uploads it as `<job>-dashboard`.
+Unless `build-job` names another caller, the dashboard job builds the primary dashboard (`packages/dispatch/web/dist`) once, for the selection [the binaries section](#binaries) names, and uploads it as `<job>-dashboard`.
 Its thirteen consumers in the full lane are six shard legs, four alone legs (including `chromium-bus`), and the visual, multiprocess and embedder jobs.
 In the pull-request lane they are the six shard legs and the embedder and ask-card jobs.
 
@@ -1699,13 +1706,8 @@ Its Bazel invocation forwards `DISPATCH_E2E_SERVER_BIN`.
 
 ## Ask card
 
-The ask card's rows (e2e/ask-card-rewrite.e2e.ts, ask-card-define.e2e.ts, ask-card-menu.e2e.ts and ask-card-quote.e2e.ts), which a pull request must see on every push, where the shard job's lane cannot hold them: its real-stack share is full, at the 150 rows e2e/__tests__/pull-request-lane.test.ts holds it to, so they carry no `@pr` and the pull-request lane runs them here.
-On the full lane the shard job runs them with every untagged row, so this job runs on the pull-request lane alone, and no row runs twice in one run.
-Not on `references` either: that lane runs the spec files its arm of .github/scripts/dispatch-browser-shard-suite.sh names, and these four are none of them.
-The router admits this native job's pull-request caller even when Bazel reaches no browser target.
-It uses the full-lane replacement rule and the `inputs.lane == 'pull-request'` condition.
-No prepared target declaration is used to select or execute ask-card.
-`bazel/coverage-list.py` lists the native command with Playwright's `--list --reporter=json`, retaining its files, projects and pull-request-only eligibility.
+It retains the existing full-lane replacement rule and the `inputs.lane == 'pull-request'` condition.
+`bazel/coverage-list.py` lists the native command with Playwright's `--list --reporter=json`.
 
 It keeps the embedder job's shape: one Chromium install, its own contracts build, and a harness stack on the pinned Postgres image.
 Its server, connection limit and dashboard come from the shared build artifacts after the independent wait.
@@ -2084,7 +2086,8 @@ After uploads, each shard and alone leg runs `.github/scripts/dispatch-browser-l
 The check requires this attempt's blob artifact, a readable whole-number count and a single zip holding that many rows.
 A shard leg must also have uploaded `<job>-rows-shard-<n>-<attempt>`; an alone leg uploads no separate row lists.
 Both jobs then run the same script as `rows <job>`.
-Once all owed shard lists are usable, it compares them through `packages/dispatch/e2e/tools/leg-rows.ts`, failing on absent, unreadable, missing, duplicate or unexpected rows.
+A shard leg runs its row-list upload and both checks only where its caller selected shard work or passed no `ci-ok-changes`: a references-only selection runs none of the lane's own rows, so those steps skip there.
+Once all owed shard lists are usable, the `rows` check compares them through `packages/dispatch/e2e/tools/leg-rows.ts`, failing on absent, unreadable, missing, duplicate or unexpected rows.
 A carried completed-success leg with no usable list fails the check rather than disappearing from the comparison.
 An unfinished leg can still upload; the check names it and leaves the comparison to a leg that finds every list.
 An ended failed leg's own result already fails the caller.

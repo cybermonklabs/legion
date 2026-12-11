@@ -4,38 +4,25 @@ name: Dispatch browser suite
 # why: .github/ci-notes/dispatch-browser.md#the-third-lane-references
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       lane:
-        description: >-
-          Which projects run, and over which rows: `pull-request` for `chromium`, `iphone`
-          and the three stubbed projects, held to the rows tagged `@pr`, and after them the
-          reference rows, `chromium` alone over the spec files the `references)` arm of
-          .github/scripts/dispatch-browser-shard-suite.sh names, which gate nothing; or `full`
-          for every project, the `-alone` ones and the two-process job among them, over every
-          row. Each caller passes it as a literal: ci.yaml's dispatch-browser-pr job
-          `pull-request`, its dispatch-browser job and the nightly's `full`. The shard job reads
-          it for the browser step of its lane, and the jobs only one lane runs read it to skip
-          themselves; no job reads it to install a browser, since the image the shard and alone
-          jobs run in carries all three engines. In a call that passes ci-ok-changes, the shard
-          job's browser step runs the job's own unit whatever the value; in a call that passes
-          none, the value names the leg's target, and a value that names no target fails that
-          step before it starts a row.
+        description: "Browser lane: pull-request runs @pr rows and references. Full runs every project. Empty ci-ok-changes runs lane targets directly."
         type: string
         required: true
       job:
-        description: >-
-          The id of the job that calls this file: dispatch-browser or dispatch-browser-pr of
-          ci.yaml, or dispatch-browser of the nightly. GitHub names each job of this file
-          `<that id> / <job>`, or `<outer> / <that id> / <job>` where ci.yaml is itself called
-          (`.github/workflows/large-pr-lanes.yaml#approval`). Each leg's ci-ok report names this
-          caller, and its report jobs read only that caller's jobs and artifacts.
+        description: Caller job ID for unit selection, artifact names and ci-ok reporting.
         type: string
         required: true
       ci-ok-changes:
-        description: >-
-          `.github/workflows/ci.yaml#toJSON(needs.changes)`: each required subjob ends with
-          ci-ok's report for the caller. Its outputs.bazel_units decides which legs run.
-          Empty for the nightly, which reports no ci-ok and runs every leg of its lane.
+        description: ci.yaml's toJSON(needs.changes), including Bazel units. Empty for direct calls that run every job of their lane.
         type: string
         default: ""
       build-job:
@@ -50,7 +37,7 @@ env:
 jobs:
   # why: .github/ci-notes/dispatch-browser.md#binaries
   binaries:
-    if: inputs.build-job == ''
+    if: inputs.build-job == '' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null || inputs.lane == 'pull-request' && (fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['ask-card'] != null) || inputs.lane == 'full' && (fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['alone'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['multiprocess'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['visual'] != null))
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#binaries-budget
     timeout-minutes: 10
@@ -115,7 +102,7 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#dashboard
   dashboard:
-    if: inputs.build-job == ''
+    if: inputs.build-job == '' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null || inputs.lane == 'pull-request' && (fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['ask-card'] != null) || inputs.lane == 'full' && (fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['alone'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['multiprocess'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['visual'] != null))
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#dashboard-budget
     timeout-minutes: 6 # 110 s + 220 s for Bun (2 × (105 s + 5 s)) = 330 s < 360 s.
@@ -151,11 +138,11 @@ jobs:
   shard:
     name: shard-share (${{ matrix.shard }})
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
-    if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null
+    if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null || inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#shard-container
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:7c4d03e468d209edf2ccbb0f685808b8e13ca1683581aa73f69f8fb359d44ad6
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:07fa0af15ce30a7a27920cc57e375b40c610038821083c51aab244a429a3f57a
       options: --user 1001 --ipc=host --init
       volumes:
         - /usr/bin/gh:/usr/local/bin/gh:ro
@@ -209,10 +196,14 @@ jobs:
         run: bun run build:dispatch
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Set up Bazel
+      - &setup_bazel
+        name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: ${{ inputs.job }}
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
@@ -272,7 +263,7 @@ jobs:
             --test_env=DISPATCH_E2E_FILE_STORE_BUCKET --test_env=GITHUB_WORKSPACE
             --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
-        if: inputs.ci-ok-changes != '' && inputs.lane == 'pull-request'
+        if: inputs.ci-ok-changes != '' && inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null
         # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
         timeout-minutes: 14
         uses: ./.github/actions/bazel-test
@@ -309,42 +300,42 @@ jobs:
           "//packages/dispatch:e2e_${LANE//-/_}_shard_${SHARD}"
       # why: .github/ci-notes/dispatch-browser.md#shard-blobs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
+        if: always() && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null)
         with:
           name: ${{ inputs.job }}-blob-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/leg-report
       # why: .github/ci-notes/dispatch-browser.md#what-the-shard-job-collects-after-a-run
       - name: What the run left behind
-        if: always()
+        if: always() && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null)
         run: .github/scripts/dispatch-browser-shard-record.sh
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
+        if: always() && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null)
         with:
           name: ${{ inputs.job }}-record-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/dispatch-e2e-record
       # why: .github/ci-notes/dispatch-browser.md#shard-traces
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
+        if: always() && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null)
         with:
           name: ${{ inputs.job }}-test-results-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
           if-no-files-found: ignore
       - name: Upload this shard's row lists
-        if: always()
+        if: always() && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ inputs.job }}-rows-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/leg-report/rows
           if-no-files-found: error
       - name: Check this leg's own blob report and row lists
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null) }}
         timeout-minutes: 4
         env:
           GH_TOKEN: ${{ github.token }}
           STEP_TIMEOUT_MINUTES: 4
         run: .github/scripts/dispatch-browser-leg-check.sh own "shard-${{ matrix.shard }}" "${{ inputs.job }}"
       - name: Compare the shard legs' row ids
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null) }}
         timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
@@ -409,7 +400,7 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#alone-jobs
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:7c4d03e468d209edf2ccbb0f685808b8e13ca1683581aa73f69f8fb359d44ad6
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:07fa0af15ce30a7a27920cc57e375b40c610038821083c51aab244a429a3f57a
       options: --user 1001 --ipc=host --init
       volumes:
         - /usr/bin/gh:/usr/local/bin/gh:ro
@@ -445,10 +436,7 @@ jobs:
         run: bun run build:dispatch
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: ${{ inputs.job }}
+      - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
@@ -614,12 +602,9 @@ jobs:
         working-directory: packages/dispatch
       - name: Pull the multiprocess stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: ${{ inputs.job }}
+      - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
@@ -662,7 +647,7 @@ jobs:
         timeout-minutes: 10
         uses: ./.github/actions/bazel-test
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.builds.outputs.connections }}
           DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
           DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
@@ -681,7 +666,7 @@ jobs:
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 10
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.builds.outputs.connections }}
           DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
           DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
@@ -739,12 +724,9 @@ jobs:
         working-directory: packages/dispatch
       - name: Pull the embedder stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: ${{ inputs.job }}
+      - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
@@ -773,7 +755,7 @@ jobs:
         timeout-minutes: 3
         uses: ./.github/actions/bazel-test
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.builds.outputs.connections }}
         with:
           workflow: ${{ job.workflow_file_path }}
@@ -789,7 +771,7 @@ jobs:
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 3
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.builds.outputs.connections }}
         run: >-
           bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
@@ -812,11 +794,13 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#ask-card
   ask-card:
-    if: inputs.lane == 'pull-request'
+    if: inputs.lane == 'pull-request' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['ask-card'] != null)
     runs-on: ubuntu-24.04
     timeout-minutes: 55 # 20 setup/tests + max(10, 6) producers + 25 wait.
     env:
       JOB_TIMEOUT_MINUTES: 55
+      BAZEL_UNIT: dispatch-browser-pr/ask-card
+      BAZEL_TARGETS: //packages/dispatch:e2e_ask_card
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -834,7 +818,7 @@ jobs:
         working-directory: packages/dispatch
       - name: Pull the ask-card stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
       - name: Wait in place for binaries and dashboard
         id: wait
         timeout-minutes: 35 # max(10, 6) + 25.
@@ -858,7 +842,7 @@ jobs:
         # why: .github/ci-notes/dispatch-browser.md#ask-card-rows
         timeout-minutes: 5 # 258 s × 1.15 = 297 s -> 5 min.
         run: |
-          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
           export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.builds.outputs.connections }}
           bun run e2e:ask-card:run
         working-directory: packages/dispatch
@@ -906,12 +890,9 @@ jobs:
         run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
       - name: Pull the stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#visual-postgres
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: ${{ inputs.job }}
+      - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
