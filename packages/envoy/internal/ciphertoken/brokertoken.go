@@ -128,7 +128,9 @@ var (
 // when the introspection that produced it completes, and an introspection already in flight
 // when the token is revoked may take up to introspectTimeout to complete. So a revoked token
 // stops resolving within this window of the last introspection that called it live, which is up
-// to introspectTimeout later than the revocation itself.
+// to introspectTimeout later than the revocation itself. A broker token, a read-only one
+// included, is therefore served at most ten seconds after the broker ends it: this window, five
+// seconds, and introspectTimeout, five seconds.
 const AffirmativeCacheTTL = 5 * time.Second
 
 // AffirmativeCacheSize bounds how many answers are remembered at once, so a flood of distinct

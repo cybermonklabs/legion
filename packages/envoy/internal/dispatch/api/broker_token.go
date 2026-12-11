@@ -172,7 +172,8 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 //     revoked or expired).
 //   - 401 BROKER_TOKEN_PROOF_INVALID — the proof did not meet RFC 9449 Section 4.3: a bad
 //     signature, a method or target URI that is not this request's, an 'iat' outside the window,
-//     a missing or wrong 'ath', or a proof already spent.
+//     a missing or wrong 'ath', or a proof presented twice (a proof is single use by its 'jti'
+//     and target URI).
 //   - 401 BROKER_TOKEN_KEY_MISMATCH — a sound proof signed by a key that is not the token's
 //     'jkt', which is what makes a stolen token useless.
 //   - 401 BROKER_TOKEN_NOT_A_SESSION — the broker holds the token live, but it is not a
@@ -188,8 +189,11 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 //     every write under the session its credential proved, so it never lets a request body
 //     name a session for a credential that names none.
 //   - 429 BROKER_TOKEN_RATE_LIMITED — this source address has no introspection left in its
-//     bucket; nothing was asked of the broker. It carries the wait in Retry-After as well as in
-//     its prose, as the broker's own 429s do.
+//     bucket; nothing was asked of the broker. The address is the one the router resolved under
+//     DISPATCH_TRUSTED_PROXY_RANGES (auth.ForwardedAddress, which cmd/dispatch's
+//     brokerTokenVerifier gives the verifier; the setting is in the configuration reference,
+//     https://cybermonklabs.github.io/legion/dispatch/reference/configuration/). It carries the
+//     wait in Retry-After as well as in its prose, as the broker's own 429s do.
 //   - 503 BROKER_UNAVAILABLE — the broker produced no answer, so the token was never judged. It
 //     is a 503 for the reason OIDC_ISSUER_UNAVAILABLE is: a caller told its token was refused
 //     would discard a token that may be perfectly live, where a 503 asks it to come back. Where
