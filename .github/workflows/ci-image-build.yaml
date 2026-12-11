@@ -26,7 +26,6 @@ jobs:
       contents: read
     outputs:
       registry: ${{ steps.row.outputs.registry }}
-      digest: ${{ steps.row.outputs.digest }}
       source: ${{ steps.row.outputs.source }}
       label: ${{ steps.row.outputs.label }}
       platforms: ${{ steps.row.outputs.platforms }}
@@ -35,6 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          sparse-checkout: .github
           persist-credentials: false
       - name: Stage the run revision's image reader
         timeout-minutes: 1
@@ -118,6 +118,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          sparse-checkout: .github
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:

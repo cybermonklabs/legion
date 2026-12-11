@@ -36,13 +36,9 @@ It passes the same resolved SHA as `CI_BASE_SHA` and `RECIPE_BASE` through Bazel
 Bazel keys both values, and rule 10 reads `RECIPE_BASE`.
 The package check runs in the checkout outside the sandbox so it can read the base Git objects.
 
-## Publication and pin sequence
+## Publication and pins
 
-Merge the producer recipe change without changing existing pins.
-Wait for both main-only publishers to succeed at the merge.
-Run `mirror-ci-images.sh pin-built <registered-Dockerfile>` for each image from a main checkout with the published recipes.
-The command verifies every native label and the immutable subject's exact registered main-only attestation before writing any file.
+`pin-built` verifies every native label and the immutable subject's exact registered main-only attestation before writing any file.
 It updates only the selected manifest row and tracked regular UTF-8 consumers of that row's complete old digest.
-Merge ONE combined pin-only pull request for both images.
-Consumer package-attestation enforcement follows as a separate change, after that pin-only pull request merges.
-`.github/ci-notes/ci.md` documents the commands and trust boundary.
+`.github/ci-notes/ci.md`, "Publishing and pinning registered CI images", is the canonical procedure for first publication and existing-row moves.
+It covers per-image publication and attestation, the combined pin-only pull request when both recipes change, and the separate later consumer package-attestation enforcement.

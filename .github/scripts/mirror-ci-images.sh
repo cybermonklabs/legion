@@ -77,8 +77,8 @@ if ! command -v crane >/dev/null 2>&1; then
   exit 1
 fi
 
-# Adapted from the main-only browser mover: resolve the recipe tag, verify every native
-# child and the immutable subject's attestation, then prepare all edits before writing any.
+# Resolve the registered recipe tag, verify every native child and the immutable subject's
+# attestation, then prepare all edits before writing any.
 pin_built() {
   DOCKERFILE="$1" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - <<'PY'
 import json
@@ -184,6 +184,7 @@ tracked = subprocess.run(
     ["git", "ls-files", "--stage", "-z"], capture_output=True, check=True,
 ).stdout
 old_pin = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(old_digest) + r"(?![A-Za-z0-9_])")
+old_digest_bytes = old_digest.encode("ascii")
 for entry in tracked.split(b"\0"):
     if not entry:
         continue
@@ -197,7 +198,7 @@ for entry in tracked.split(b"\0"):
     if path == images or any(parent.is_symlink() for parent in (path, *path.parents)):
         continue
     content = path.read_bytes()
-    if b"\0" in content:
+    if old_digest_bytes not in content or b"\0" in content:
         continue
     try:
         text = content.decode("utf-8")

@@ -95,9 +95,10 @@
 #      Main's publisher stamps the recipe into each platform's own registered label.
 #
 #      A recipe-changing head can retain the immutable base's pin while main's publication
-#      waits for merge. The ci-images job selects and fetches that base with
-#      edited-migrations-base.sh and passes its full SHA through Bazel as CI_BASE_SHA.
-#      RECIPE_BASE can also name that immutable commit on a direct run.
+#      waits for merge. On every run, the ci-images job selects and fetches that base with
+#      edited-migrations-base.sh and passes its full SHA through Bazel as both CI_BASE_SHA and
+#      RECIPE_BASE. A direct run can set either; RECIPE_BASE takes precedence.
+#      .github/ci-notes/ci.md, "Publishing and pinning registered CI images", gives the procedure.
 #      The base's own hash implementation runs over the base's inputs, including old hash
 #      signatures. Only differing base/head hashes AND an unchanged base digest admit the
 #      exception, and every native child must carry exactly the base recipe hash.
@@ -248,10 +249,10 @@ import yaml
 from ci_images import (
     BUILT,
     BUILT_IMAGES,
-    recipe_inputs,
     DIGEST,
     UPSTREAM,
     built_image,
+    recipe_inputs,
     recipe_sha256,
     row_kind,
     row_tag,
@@ -1025,7 +1026,7 @@ if MODE == PACKAGE:
             if not carried:
                 compared += 1
                 continue
-            base_note = " No immutable RECIPE_BASE was given."
+            base_note = "" if RECIPE_BASE else " No immutable RECIPE_BASE was given."
             if RECIPE_BASE and not read.trouble:
                 base_sha256, trouble = base_recipe(source)
                 if trouble:

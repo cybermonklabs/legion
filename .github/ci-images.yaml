@@ -37,19 +37,20 @@
 #             upstream's are one string, and a built row's digest is the one its build pushed.
 #             Every consumer names this digest.
 #
-# To add an image: add its row and push. ci.yaml's ci-images job copies the rows the package
+# To add a copied image: add its row and push. ci.yaml's ci-images job copies the rows the package
 # does not hold yet, and then reads the package, which is the half of the gate that answers for
 # it. That job is the one copy path, and it runs on every event ci.yaml runs on. The gate refuses
 # a consumer that names anything but a digest this file holds.
 #
-# To add or change a built image, merge its recipe first. Its main-only publisher builds and
-# attests the new recipe after merge. From a checkout of main with that recipe, run:
-#   .github/scripts/mirror-ci-images.sh pin-built <registered-Dockerfile>
-# The command verifies all native recipe labels and the registered main-only signer before
-# changing the row and every tracked text consumer. After both publishers succeed, merge ONE
-# combined pin-only pull request for the built rows. Keep consumer attestation enforcement in
-# a separate later change. .github/ci-notes/ci.md, "Publishing and pinning registered CI images",
-# gives the procedure and the bounded immutable-base exception used by recipe changes.
+# For a new built image with no row, register and merge its recipe first. Wait for its registered
+# main-only publisher AND its attestation to succeed, then add the first row from that
+# publication's reported tag and digest before consumers use it.
+# For an existing row, use `pin-built` after each changed image's main publication and attestation
+# succeed. It requires exactly one existing row and verifies every native recipe label and the
+# registered main-only signer before changing any file.
+# .github/ci-notes/ci.md, "Publishing and pinning registered CI images", gives the canonical
+# procedure, including ONE combined pin-only pull request when both recipes change and the
+# bounded immutable-base exception used by recipe changes.
 #
 # To move a copied image to a new version, push two commits. The first adds the new version's row and
 # leaves every consumer on the row it has, so the ci-images job of that run copies the new

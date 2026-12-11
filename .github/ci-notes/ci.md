@@ -23,7 +23,7 @@ Their prepared graph declarations do not select or execute those native units.
 Each modelled job declares its runner shape as one or
 more Bazel *units* in the `env:` of the sub-job that runs it (in the workflow its ci.yaml job
 calls, a `.github/workflows/ci-job-*.yaml` file, dispatch-browser.yaml, docs-site.yaml,
-worker-image.yaml or ci-image-build.yaml, or in a workflow that one calls; an inline job of
+worker-image.yaml or browser-image.yaml, or in a workflow that one calls; an inline job of
 `ci.yaml` may declare one too): `BAZEL_UNIT` is `<ci.yaml job id>/<unit>[<legs>]` (default 1 leg) and `BAZEL_TARGETS`
 its whitespace-separated Bazel target patterns (a leading `-` subtracts); a sub-job running more
 than one unit on the same runner declares `BAZEL_UNIT_<n>` / `BAZEL_TARGETS_<n>` for `<n>` from 2
@@ -508,9 +508,8 @@ not the commit, because main can stay at one commit for a day and a re-run of an
 run keeps that run's id, so no two scheduled runs share a group either. No run of another event
 can have such a group: a pull request keys on its number, a merge group and a dispatch of main on
 a commit, and a dispatch of any other ref on that ref.
-The browser candidate's group includes event and head SHA and never cancels the current head.
-The two main-only publication routes use separate per-commit groups with cancellation disabled.
-ci-router-outputs.test.sh holds the router's scheduled groups to this policy.
+ci-router-outputs.test.sh holds the group of a scheduled run, two scheduled runs at one commit,
+and a copy of this file whose group has no schedule arm, which keys a scheduled run on its commit.
 A `formal-models-deep` dispatch is the exception to the dispatch rule above: of main or of another
 branch, it uses `ci-formal-models-deep-<run id>`.
 
@@ -856,8 +855,8 @@ These checkers honour the fact, and each one's header says which of its rules ru
 
 ## The commit main pointed at before the push the bypass check read
 
-The commit main pointed at before the push the bypass check read. It has two readers, and a
-change to the input's name or to what the bypass check passes changes both.
+The commit main pointed at before the push the bypass check read.
+A change to the input's name or to what the bypass check passes affects these readers:
 
 - envoy-go-build and text-checks take it as an input ci.yaml passes their jobs, and
   .github/scripts/edited-migrations-base.sh: envoy-go-build compares every migration it holds,
@@ -865,6 +864,10 @@ change to the input's name or to what the bypass check passes changes both.
   push landed. A dispatch on main without it fails envoy-go-build's check, which cannot tell what
   the run lands. A dispatch on another branch without it compares with the branch's merge base
   with main.
+- ci-images takes it as an input ci.yaml passes its job.
+  `edited-migrations-base.sh` selects and fetches that immutable base for rule 10's recipe-pin exception.
+  The package check reads the base's own recipe and pin through `CI_BASE_SHA` and `RECIPE_BASE`.
+  Without an available base, old recipe labels cannot pass; current labels need no exception.
 - The clone gate of dispatch-ui (`packages/dispatch/web/scripts/clone-gate.ts#baseCommit`)
   reads `inputs.migration-base` from the event payload at GITHUB_EVENT_PATH, not as an input
   ci.yaml passes its job, and compares the head's clone baseline with that commit's, so a bypass
@@ -1541,12 +1544,18 @@ Two workflows make it:
     a time tests a head, unless transient refusals exhaust `lead`'s read ladder, and later
     approvals of it, a third as much as a second, conclude as that run does. A known permanent
     refusal fails `lead` without writing either decision or making a diagnostic re-read.
-    Two approval-time runs at once would meet in ci.yaml's concurrency group.
-    GitHub keeps one running and one pending run per group.
-    A third arrival can cancel the pending one even when `cancel-in-progress` is false.
-    Following the existing run avoids a second run of the suites and conflicting ci-ok results.
-    The browser candidate has its own noncancelling event/head group.
-    Registered image publication never runs on this event.
+    Two runs at once would meet in ci.yaml's concurrency group, which on this event is the
+    merge commit (`ci-<merge commit>`): GitHub keeps one running and one pending run per group,
+    and a third arrival cancels the pending one, whatever `cancel-in-progress` says.
+    A second call that starts after a refused read lists no job while it waits in that group,
+    so its own ci-ok fails 300 seconds after its `lead` ended.
+    The group keeps that call waiting rather than cancelling it (`cancel-in-progress` is false;
+    only a third call would cancel it), so it starts once the first run ends and runs every suite again.
+    Its failed ci-ok stays until that run has ended and its failed jobs are re-run
+    (`gh run rerun <run> --failed`, which GitHub refuses with HTTP 403 while the run is still running).
+    The new attempt concludes as the suites that ran did.
+    Its `lead`'s warning and its hold's error give this remedy.
+    Following the existing run avoids a second run of the suites.
   - `approval` calls this file, through its `workflow_call` trigger, when `lead` says to run. A
     called workflow runs under its caller's event, and on pull_request_review the lane term
     of every held-back output (`!steps.event.outputs.pull_request || …`) is true, so each takes its
@@ -2211,7 +2220,7 @@ The copy of every tool asset is filled here too, in the step after the image hal
 tool-fallback and tool-fallback-arm jobs read what this step filled, so that copy must
 land before them.
 
-For a recipe change, this job selects and fetches the immutable base with `edited-migrations-base.sh`.
+On every run, this job selects and fetches the immutable base with `edited-migrations-base.sh`.
 It passes that full SHA as both `CI_BASE_SHA` and `RECIPE_BASE` through Bazel's test environment.
 Bazel keys both values through `--test_env=CI_BASE_SHA` and `--test_env=RECIPE_BASE`; rule 10 reads `RECIPE_BASE`.
 `check_ci_images_package` runs in the checkout with `no-sandbox` and `requires-network` tags.
@@ -2219,6 +2228,7 @@ It can therefore read the base Git objects, and its undeclared registry/history 
 Rule 10 accepts old labels only for an edited recipe retaining the base's exact digest.
 Every native child must carry the base's own recipe hash.
 Current labels need no exception.
+If no base is available, the job warns and passes an empty base; old labels still fail.
 Unreadable children, stale labels, unedited recipes and substituted digests still fail.
 
 The tree-mode image check accepts `${{ matrix.model.postgres && '<pinned image>' || '' }}`
@@ -3802,6 +3812,7 @@ A cancelled run and a merge-group re-run attempt do not start it.
 A failed `changes` job does not suppress it.
 ci-ok reads the caller's policy output through the shared selected-job classification, so an admitted caller must succeed and an alone-dispatch skip is accepted.
 The workflow builds and probes a real local candidate without registry login, push or attestation.
+Its concurrency group includes event and head SHA, with cancellation disabled.
 The browser jobs continue to consume their pinned image until a later pin-only change.
 
 ## Why the browser-image job grants every scope the called workflow declares
@@ -3862,12 +3873,21 @@ Both entry trigger lists still include `ci_images.py`, the entry and every recip
 `publisher_identity` and `attestation_verify_args` derive trust only from the registration.
 Verification requires the exact main-only certificate identity, repository and source ref, on a GitHub-hosted runner.
 
+For a new image with no row, register and merge its recipe first.
+Wait for its registered main-only publisher and its attestation to succeed at that merge.
+Then add the first `built:` row using that publication's reported tag and digest, before consumers use it.
+`pin-built` requires exactly one existing row; it does not create the first row.
+
+For recipe changes to existing rows:
+
 1. Merge the recipe change without changing existing digests.
    Rule 10 can retain only the immutable base pin for the recipe that change edits.
    It executes the base's own hash implementation over the base's files, including older two-argument hash functions.
-2. Wait for both main-only publisher runs at that merge to succeed.
-   Confirm every PostgreSQL native child carries the new recipe label.
-3. From a main checkout with those recipes, run both commands:
+2. Wait for each changed image's registered main-only publisher and attestation at that merge to succeed.
+   A one-image recipe change starts only its own path-filtered publisher.
+   For PostgreSQL, confirm every native child carries the new recipe label.
+3. From a main checkout with those recipes, run the mover command for each changed image.
+   When both recipes change, run both mover commands:
 
    ```sh
    .github/scripts/mirror-ci-images.sh pin-built .github/docker/browser.Dockerfile
@@ -3885,7 +3905,8 @@ Verification requires the exact main-only certificate identity, repository and s
    This includes `.bazelrc`, configurations, Go strings and bare-digest tests.
    It leaves other manifest rows, untracked files, binary files and symlinks unchanged.
    It prints sorted `changed <path>` lines.
-4. Merge ONE combined pin-only pull request containing both verified moves.
+4. Merge a pin-only pull request containing the verified move.
+   If both recipes changed, put BOTH verified moves into ONE combined pin-only pull request.
 5. Add consumer package-attestation enforcement in a separate change after the pin-only pull request merges.
 
 ## The merge window worker's image is built on every change to what it builds from

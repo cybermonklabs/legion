@@ -556,9 +556,14 @@ LABELS="$labels $PGVECTOR_TEXTSEARCH:$BROWSER_LABEL=$published" run_check packag
 check "the browser label alone cannot satisfy rule 10 for pgvector-textsearch" "$(is "$status" 1)"
 check "the refusal names the missing label" "$(contains "$out" "no $PGVECTOR_LABEL label")"
 
+LABELS="$labels $PGVECTOR_TEXTSEARCH:$PGVECTOR_LABEL=$published" run_check package "$root"
+check "both rows pass before the PostgreSQL workflow edit" "$(is "$status" 0)"
 printf '\n# changed PostgreSQL builder\n' >> "$root/$PG_BUILD"
 LABELS="$labels $PGVECTOR_TEXTSEARCH:$PGVECTOR_LABEL=$published" run_check package "$root"
 check "a PostgreSQL workflow edit refuses its old label" "$(is "$status" 1)"
+check "the refusal includes the edited PostgreSQL recipe hash" \
+  "$(contains "$out" "$(recipe "$root" "$PGVECTOR_DOCKERFILE")")"
+check "the refusal includes the published PostgreSQL recipe hash" "$(contains "$out" "$published")"
 check "the browser recipe stays unchanged" "$(is "$(recipe "$root")" "${labels#*=}")"
 
 published=$(recipe "$root")
@@ -588,14 +593,16 @@ echo "case: rule 8 — a built row naming a Dockerfile the build workflow does n
 # every change.
 root=$(fixture built-other-dockerfile)
 cp "$root/.github/docker/browser.Dockerfile" "$root/.github/docker/other.Dockerfile"
-cat >> "$root/.github/ci-images.yaml" <<YAML
-  - built: .github/docker/other.Dockerfile
-    tag: other-60718293
-    digest: $BROWSER
-YAML
+browser_row "$root"
 browser_job "$root" "$BROWSER"
 run_check tree "$root"
+check "the registered Dockerfile row passes before replacement" "$(is "$status" 0)"
+sed -i -e 's|built: .github/docker/browser.Dockerfile|built: .github/docker/other.Dockerfile|' \
+  -e 's|tag: browser-60718293|tag: other-60718293|' "$root/.github/ci-images.yaml"
+run_check tree "$root"
 check "fails" "$(is "$status" 1)"
+check "the refusal includes the unregistered Dockerfile path" \
+  "$(contains "$out" '.github/docker/other.Dockerfile')"
 
 echo "case: rule 10 — two Dockerfiles of one directory are two recipes"
 # What rule 8 says rule 10 does, done. The two files share a context directory, so the files
@@ -607,11 +614,7 @@ echo "case: rule 10 — two Dockerfiles of one directory are two recipes"
 # from passing on the browser image's sha256.
 root=$(fixture built-two-dockerfiles)
 cp "$root/.github/docker/browser.Dockerfile" "$root/.github/docker/other.Dockerfile"
-cat >> "$root/.github/ci-images.yaml" <<YAML
-  - built: .github/docker/other.Dockerfile
-    tag: other-60718293
-    digest: $BROWSER
-YAML
+browser_row "$root"
 browser_job "$root" "$BROWSER"
 published=$(recipe "$root")
 other=$(cd "$root" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 -c '
@@ -621,6 +624,10 @@ print(recipe_sha256(".github/docker/other.Dockerfile"))
 ')
 check "the two Dockerfiles of one directory hash to two recipes" \
   "$(is "$(is "$published" "$other")" false)"
+LABELS="$BROWSER=$published" run_check package "$root"
+check "the package accepts the registered row before replacement" "$(is "$status" 0)"
+sed -i -e 's|built: .github/docker/browser.Dockerfile|built: .github/docker/other.Dockerfile|' \
+  -e 's|tag: browser-60718293|tag: other-60718293|' "$root/.github/ci-images.yaml"
 LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
 check "the package mode refuses the row whose Dockerfile has no registered label" \
@@ -668,12 +675,15 @@ browser_row "$root"
 browser_job "$root" "$BROWSER"
 # The label the build wrote when it pushed: the recipe's hash before the edit below.
 published=$(recipe "$root")
+LABELS="$BROWSER=$published" run_check package "$root"
+check "the published label passes before the Dockerfile edit" "$(is "$status" 0)"
 echo 'RUN echo a layer the published image does not carry' \
   >> "$root/.github/docker/browser.Dockerfile"
 edited=$(recipe "$root")
 check "the edit moved the recipe's hash" "$(is "$(is "$published" "$edited")" false)"
 LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
+check "the refusal includes the edited recipe hash" "$(contains "$out" "$edited")"
 check "and the sha256 the published image carries" \
   "$(contains "$out" "the image at that digest carries sha256 $published in its legion.browser-image.source-sha256 label")"
 # The tree mode reads the same edited Dockerfile and passes: the label is on the published
@@ -694,12 +704,16 @@ root=$(fixture built-label-workflow-moved)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
 published=$(recipe "$root")
+LABELS="$BROWSER=$published" run_check package "$root"
+check "the published label passes before the workflow edit" "$(is "$status" 0)"
 echo '      - run: echo a build input the published image was not built with' \
   >> "$root/$BROWSER_BUILD"
 edited=$(recipe "$root")
 check "the workflow edit moved the recipe's hash" "$(is "$(is "$published" "$edited")" false)"
 LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
+check "the refusal includes the edited recipe hash" "$(contains "$out" "$edited")"
+check "the refusal includes the published recipe hash" "$(contains "$out" "$published")"
 
 echo "case: rule 10 — a built row whose context directory grew a file"
 # The other half: the build context is the directory, not the Dockerfile, so a file added
@@ -709,11 +723,16 @@ root=$(fixture built-label-context-grew)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
 published=$(recipe "$root")
+LABELS="$BROWSER=$published" run_check package "$root"
+check "the published label passes before the context grows" "$(is "$status" 0)"
 echo 'the entrypoint a later COPY takes' > "$root/.github/docker/entrypoint.sh"
-check "the new context file moved the recipe's hash" \
-  "$(is "$(is "$published" "$(recipe "$root")")" false)"
+edited=$(recipe "$root")
+check "the new context file moved the recipe's hash" "$(is "$(is "$published" "$edited")" false)"
 LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
+check "the refusal includes the new context path" "$(contains "$out" '.github/docker/entrypoint.sh')"
+check "the refusal includes the edited recipe hash" "$(contains "$out" "$edited")"
+check "the refusal includes the published recipe hash" "$(contains "$out" "$published")"
 
 echo "case: rule 10 — a tree holding no build workflow"
 # Half the recipe is that workflow's own text, so a tree without it is a tree this rule cannot
@@ -722,9 +741,12 @@ root=$(fixture built-workflow-missing)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
 published=$(recipe "$root")
+LABELS="$BROWSER=$published" run_check package "$root"
+check "the published label passes before the workflow is removed" "$(is "$status" 0)"
 rm "$root/$BROWSER_BUILD"
 LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
+check "the refusal includes the missing workflow path" "$(contains "$out" "$BROWSER_BUILD")"
 check "without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
 echo "case: rule 10 — a stand-in that answers for the manifest and not for the label"
@@ -735,8 +757,12 @@ echo "case: rule 10 — a stand-in that answers for the manifest and not for the
 root=$(fixture built-label-unanswered)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+LABELS="$BROWSER=$published" run_check package "$root"
+check "the stand-in passes when it answers with the recipe label" "$(is "$status" 0)"
 run_check package "$root"
 check "fails" "$(is "$status" 1)"
+check "the refusal includes the expected recipe hash" "$(contains "$out" "$published")"
 check "names the stand-in and what it left out" \
   "$(contains "$out" "the CI_IMAGES_MANIFEST_HEAD stand-in .* printed a status and no legion.browser-image.source-sha256 label after it")"
 check "and says how to answer for the label" \

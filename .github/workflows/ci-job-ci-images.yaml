@@ -61,8 +61,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: ci-images
-      # check-ci-images.sh package, after the copy above: its reads of the package are anonymous
-      # (its header, "CHECKS 9 AND 10 AND THE NETWORK"), with the crane install-crane put on PATH.
       - name: Select the immutable base for recipe edits
         id: recipe-base
         env:
@@ -73,6 +71,8 @@ jobs:
             base=
           fi
           echo "base=$base" >> "$GITHUB_OUTPUT"
+      # check-ci-images.sh package, after the copy above: its reads of the package are anonymous
+      # (its header, "CHECKS 9 AND 10 AND THE NETWORK"), with the crane install-crane put on PATH.
       - name: Check the package holds every row of .github/ci-images.yaml
         uses: ./.github/actions/bazel-test
         env:

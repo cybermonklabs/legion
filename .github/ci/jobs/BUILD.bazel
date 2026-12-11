@@ -271,7 +271,7 @@ filegroup(
 )
 
 # check-ci-images.sh's shared inputs: its tree mode scans image references for lint, and its
-# package mode hashes the shared publishing workflow and both registered image contexts.
+# package mode hashes each registered image's build workflow, helper and context files.
 # .github/scripts/check-ci-images.sh
 filegroup(
     name = "check_ci_images",
