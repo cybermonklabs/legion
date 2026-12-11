@@ -10,6 +10,12 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# The image-input check reads the context trees declared by this script.
+exports_files(
+    ["tree-aggregates.sh"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # Job test: coverage-list.py, which compares the tests a run ran with the tests the head's targets
 # hold (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip): each
 # shape of a run's record, the lines of the first daily run's logs and records that only a log

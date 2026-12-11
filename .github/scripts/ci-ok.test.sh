@@ -823,6 +823,21 @@ for result in success skipped failure; do
     "$(contains "$out" "^worker-image: $result (selected: needs.changes.outputs.worker_image is true on a schedule)\$")"
 done
 
+echo "case: selected image callers and standalone browser work require success without blaming unrelated callers"
+for caller in browser-image pgvector-textsearch-image dispatch-browser-pr; do
+  run_real_classes "$caller" success pull_request
+  check "$caller: selected success passes" "$(is "$status" 0)"
+  check "$caller: no held-work notice is invented" "$(is "$(contains "$out" 'not run at this head:')" false)"
+  for result in skipped failure cancelled absent; do
+    run_real_classes "$caller" "$result" pull_request
+    check "$caller: selected $result fails" "$(is "$status" 1)"
+    check "$caller: its own error is present" "$(contains "$out" "^::error::$caller ")"
+    check "$caller: no other job is blamed" \
+      "$(is "$(grep '^::error::' <<<"$out" | grep -vc "^::error::$caller " || true)" 0)"
+    check "$caller: no held-work notice is invented" "$(is "$(contains "$out" 'not run at this head:')" false)"
+  done
+done
+
 echo "case: PR whole-held matrix jobs resolve full matrices when PR-filtered bazel_units omits the held unit"
 daemon_classes=$("$script_dir/ci-ok-classes.sh" "$script_dir/../workflows/ci.yaml")
 daemon_needs=$(jq -c '

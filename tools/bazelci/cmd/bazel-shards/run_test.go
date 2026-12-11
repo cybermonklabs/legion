@@ -161,17 +161,22 @@ printf '{"id":{"started":{}},"started":{"command":"test"}}\n{"id":{"buildFinishe
 }
 
 func TestRunLocalTakesALocalPlanAndNoDiskCache(t *testing.T) {
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "not-for-bazel")
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://oidc.invalid/token")
 	p := &shardPlan{Head: testHead, Comparison: &comparison{Kind: "none"}, RegistryMode: "head"}
 	env := commandEnvironment(p)
 	if !slices.Contains(env, "CI_COMPARISON_KIND=none") {
 		t.Fatal("local no-base fact is missing")
 	}
 	for _, value := range env {
-		if strings.HasPrefix(value, "CI_BASE_SHA=") {
-			t.Fatal("local plan inherited a base")
+		if strings.HasPrefix(value, "CI_BASE_SHA=") || strings.HasPrefix(value, "ACTIONS_ID_TOKEN_REQUEST_") {
+			t.Fatal("native Bazel client inherited a base or OIDC request credential")
 		}
 	}
 	args := groupCommand(group{Command: "build", Flags: []string{"--config=race"}}, "/workspace", "/plan/labels.txt", "/evidence")
+	if !slices.Contains(args, "--nobuild_event_json_file_path_conversion") {
+		t.Fatal("remote-cache test logs lost their local file paths")
+	}
 	for _, arg := range args {
 		if strings.Contains(arg, "--cache=") || strings.Contains(arg, "bundle") || strings.Contains(arg, "uploader") {
 			t.Fatalf("legacy cache payload in native command: %s", arg)

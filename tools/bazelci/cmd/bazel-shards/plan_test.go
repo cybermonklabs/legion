@@ -390,3 +390,266 @@ esac
 		})
 	}
 }
+
+func TestPlanPositivePRReachPreservesSourceLegsAndOutputs(t *testing.T) {
+	_, fixture := planFixture(t, "pull_request")
+	source := fixture.Configurations[0]
+	source.Name = "suite"
+	source.PatternSets = []configurations.PatternSet{{From: "shared/suite", Patterns: []string{"//p/..."}}}
+	sibling := source
+	sibling.Name = "sibling"
+	sibling.Executor.Matrix = []map[string]any{{"leg": 1}}
+	sibling.PatternSets = []configurations.PatternSet{{From: "shared/sibling", Patterns: []string{"//sibling/..."}}}
+	other := sibling
+	other.Name = "other"
+	other.PatternSets = []configurations.PatternSet{{From: "other/other", Patterns: []string{"//other/..."}}}
+	build := sibling
+	build.Name = "binary"
+	build.Command = "build"
+	build.PatternSets = []configurations.PatternSet{{From: "builds/binary", Patterns: []string{"//bin:app"}}}
+	catalog := &configurations.File{Configurations: []configurations.Configuration{source, sibling, other, build}}
+	query := func(expression string) ([]target, error) {
+		switch expression {
+		case source.Expression():
+			return []target{{Label: "//p:f_test"}, {Label: "//p:b_test"}, {Label: "//p:a_test"},
+				{Label: "//p:e_test"}, {Label: "//p:c_test"}, {Label: "//p:b_test"}, {Label: "//p:d_test"}}, nil
+		case sibling.Expression():
+			return []target{{Label: "//sibling:a_test"}}, nil
+		case other.Expression():
+			return []target{{Label: "//other:a_test"}}, nil
+		case build.Expression():
+			return []target{{Label: "//bin:app"}}, nil
+		default:
+			t.Fatalf("unexpected catalog expression %s", expression)
+			return nil, nil
+		}
+	}
+	for _, tc := range []struct {
+		name       string
+		reached    []string
+		held       string
+		population map[string][]string
+		outputs    [3]string
+	}{
+		{
+			name:       "positive leaf stays on its original third leg",
+			reached:    []string{"//p:e_test"},
+			population: map[string][]string{"suite-3": {"//p:e_test"}},
+			outputs:    [3]string{"true", "false", "false"},
+		},
+		{
+			name:       "test and build reach admit only their own units",
+			reached:    []string{"//p:b_test", "//bin:app"},
+			population: map[string][]string{"suite-1": {"//p:b_test"}, "binary-1": {"//bin:app"}},
+			outputs:    [3]string{"true", "false", "true"},
+		},
+		{
+			name:    "unit steps invalidate the whole unit but not its sibling",
+			reached: []string{"//.github/ci/jobs:suite_steps"},
+			population: map[string][]string{
+				"suite-1": {"//p:a_test", "//p:b_test"},
+				"suite-2": {"//p:c_test", "//p:d_test"},
+				"suite-3": {"//p:e_test", "//p:f_test"},
+			},
+			outputs: [3]string{"true", "false", "false"},
+		},
+		{
+			name:    "caller steps invalidate all its units but not another caller",
+			reached: []string{"//.github/ci/jobs:shared_steps"},
+			population: map[string][]string{
+				"suite-1":   {"//p:a_test", "//p:b_test"},
+				"suite-2":   {"//p:c_test", "//p:d_test"},
+				"suite-3":   {"//p:e_test", "//p:f_test"},
+				"sibling-1": {"//sibling:a_test"},
+			},
+			outputs: [3]string{"true", "false", "false"},
+		},
+		{
+			name:       "withheld reached labels never move into the fast second leg",
+			reached:    []string{"//p:b_test", "//p:c_test", "//p:f_test"},
+			held:       `{"shared":{"producer":[1,3]}}`,
+			population: map[string][]string{"suite-2": {"//p:c_test"}},
+			outputs:    [3]string{"true", "false", "false"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reached := map[string]bool{}
+			for _, label := range tc.reached {
+				reached[label] = true
+			}
+			p, err := plan(catalog, planOptions{head: testHead, base: testBase, event: "pull_request", mode: "head", reached: reached}, dependencies{query: query})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.held != "" {
+				p.Outputs["held_back"] = tc.held
+				if err := p.applyPlacement(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			population := map[string][]string{}
+			for _, e := range p.Entries {
+				if e.Selected {
+					population[e.Entry] = e.Groups[0].Labels
+				}
+			}
+			if !reflect.DeepEqual(population, tc.population) {
+				t.Fatalf("selected population = %v, want %v", population, tc.population)
+			}
+			if got := [3]string{p.Outputs["shared"], p.Outputs["other"], p.Outputs["builds"]}; got != tc.outputs {
+				t.Fatalf("caller outputs = %v, want %v", got, tc.outputs)
+			}
+			var units map[string]map[string][]int
+			if err := json.Unmarshal([]byte(p.Outputs["bazel_units"]), &units); err != nil {
+				t.Fatal(err)
+			}
+			_, wantSibling := tc.population["sibling-1"]
+			if _, admitted := units["shared"]["sibling"]; admitted != wantSibling {
+				t.Fatalf("unreached sibling admission changed: %v", units)
+			}
+			if _, admitted := units["other"]; admitted {
+				t.Fatalf("unreached caller was admitted: %v", units)
+			}
+		})
+	}
+}
+
+func TestDispatchScopeAndNativeDeepPlan(t *testing.T) {
+	for _, tc := range []struct {
+		name, event, payload, only string
+		deep, refused              bool
+	}{
+		{"ordinary branch", "workflow_dispatch", `{"inputs":{}}`, "", false, false},
+		{"two builds", "workflow_dispatch", `{"inputs":{"two-builds-previous":"v1"}}`, "dispatch-two-builds", false, false},
+		{"empty previous", "workflow_dispatch", `{"inputs":{"two-builds-previous":""}}`, "", false, false},
+		{"deep boolean", "workflow_dispatch", `{"inputs":{"formal-models-deep":true}}`, "", true, false},
+		{"deep string", "workflow_dispatch", `{"inputs":{"formal-models-deep":"true"}}`, "", true, false},
+		{"not deep", "workflow_dispatch", `{"inputs":{"formal-models-deep":false}}`, "", false, false},
+		{"mutually exclusive", "workflow_dispatch", `{"inputs":{"formal-models-deep":true,"two-builds-previous":"v1"}}`, "", false, true},
+		{"invalid deep", "workflow_dispatch", `{"inputs":{"formal-models-deep":"yes"}}`, "", false, true},
+		{"retired label mode", "workflow_dispatch", `{"inputs":{"as-pull-request-labels":"[]"}}`, "", false, true},
+		{"malformed payload", "workflow_dispatch", `{`, "", false, true},
+		{"schedule has no dispatch scope", "schedule", `{`, "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := filepath.Join(t.TempDir(), "event.json")
+			if err := os.WriteFile(payload, []byte(tc.payload), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			only, deep, err := eventScope(tc.event, payload)
+			if (err != nil) != tc.refused {
+				t.Fatalf("eventScope error = %v, refused=%v", err, tc.refused)
+			}
+			if tc.refused {
+				return
+			}
+			if only != tc.only || deep != tc.deep {
+				t.Fatalf("scope = %q/%v, want %q/%v", only, deep, tc.only, tc.deep)
+			}
+			_, catalog := planFixture(t, "merge_group")
+			two := catalog.Configurations[0]
+			two.Name = "two-builds"
+			two.PatternSets = []configurations.PatternSet{{From: "dispatch-two-builds/dispatch-two-builds-go", Patterns: []string{"//two:test"}}}
+			catalog.Configurations = append(catalog.Configurations, two)
+			calls := 0
+			base := testBase
+			if deep {
+				base = ""
+			}
+			p, err := plan(catalog, planOptions{head: testHead, base: base, event: tc.event, mode: "head", only: only, deep: deep}, dependencies{query: func(string) ([]target, error) {
+				calls++
+				return []target{{Label: "//p:test"}}, nil
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if deep {
+				if calls != 0 || len(p.Entries) != 0 || len(p.Requested) != 0 || p.Comparison == nil || p.Comparison.Kind != "not-required" || p.Scope != "formal-models-deep" {
+					t.Fatalf("deep native dispatch acquired configured work: %+v", p)
+				}
+			} else if only != "" {
+				if len(p.Requested) != 1 || len(p.Requested["dispatch-two-builds"]) != 1 || p.Outputs["caller"] != "false" || p.Outputs["dispatch_two_builds_go"] != "true" {
+					t.Fatalf("two-build-only scope leaked another caller: %+v", p)
+				}
+			} else if p.Outputs["caller"] != "true" || p.Outputs["dispatch_two_builds_go"] != "true" {
+				t.Fatalf("ordinary full dispatch lost eligible populations: %+v", p)
+			}
+		})
+	}
+}
+
+func TestPlanNativeBrowserAndImageReachIsolation(t *testing.T) {
+	_, fixture := planFixture(t, "pull_request")
+	catalog := &configurations.File{}
+	populations := map[string]string{
+		"dispatch-browser-pr":       "//packages/dispatch:e2e_ask_card",
+		"browser-image":             "//:browser_image",
+		"pgvector-textsearch-image": "//:pgvector_textsearch_image",
+	}
+	for _, caller := range []string{"dispatch-browser-pr", "browser-image", "pgvector-textsearch-image"} {
+		c := fixture.Configurations[0]
+		c.Name = caller
+		c.Execution = "native"
+		c.Executor.Matrix = []map[string]any{{}}
+		unit := caller
+		if caller == "dispatch-browser-pr" {
+			unit, c.Profile = "ask-card", "pull-request"
+		}
+		c.PatternSets = []configurations.PatternSet{{From: caller + "/" + unit, Patterns: []string{populations[caller], "//.github/ci/jobs:" + caller + "_steps"}}}
+		catalog.Configurations = append(catalog.Configurations, c)
+	}
+	query := func(expression string) ([]target, error) {
+		for _, c := range catalog.Configurations {
+			if expression == c.Expression() {
+				return []target{{Label: populations[c.Name]}, {Label: "//.github/ci/jobs:" + c.Name + "_steps"}}, nil
+			}
+		}
+		t.Fatalf("unexpected image/browser query %s", expression)
+		return nil, nil
+	}
+	for _, tc := range []struct {
+		name    string
+		reached []string
+		want    []string
+	}{
+		{"unrelated PR", nil, nil},
+		{"ask card leaf", []string{"//packages/dispatch:e2e_ask_card"}, []string{"dispatch-browser-pr"}},
+		{"browser image leaf", []string{"//:browser_image"}, []string{"browser-image"}},
+		{"pgvector image leaf", []string{"//:pgvector_textsearch_image"}, []string{"pgvector-textsearch-image"}},
+		{"preview steps", []string{"//.github/ci/jobs:dispatch-browser-pr_steps"}, []string{"dispatch-browser-pr"}},
+		{"browser steps", []string{"//.github/ci/jobs:browser-image_steps"}, []string{"browser-image"}},
+		{"pgvector steps", []string{"//.github/ci/jobs:pgvector-textsearch-image_steps"}, []string{"pgvector-textsearch-image"}},
+		{"shared image setup", []string{"//.github/ci/jobs:browser-image_steps", "//.github/ci/jobs:pgvector-textsearch-image_steps"}, []string{"browser-image", "pgvector-textsearch-image"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reached := map[string]bool{}
+			for _, label := range tc.reached {
+				reached[label] = true
+			}
+			p, err := plan(catalog, planOptions{head: testHead, base: testBase, event: "pull_request", mode: "head", reached: reached}, dependencies{query: query})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range p.Entries {
+				want := slices.Contains(tc.want, e.Caller)
+				wantOutput := "false"
+				if want {
+					wantOutput = "true"
+				}
+				if e.Selected != want || p.Outputs[callerOutput(e.Caller)] != wantOutput {
+					t.Fatalf("%s: selected=%v outputs=%v, wanted callers %v", e.Entry, e.Selected, p.Outputs, tc.want)
+				}
+				if want {
+					wantLabels := []string{populations[e.Caller]}
+					if reached["//.github/ci/jobs:"+e.Caller+"_steps"] {
+						wantLabels = []string{"//.github/ci/jobs:" + e.Caller + "_steps", populations[e.Caller]}
+						slices.Sort(wantLabels)
+					}
+					if !reflect.DeepEqual(e.Groups[0].Labels, wantLabels) {
+						t.Fatalf("%s: selected labels %v, want %v", e.Entry, e.Groups[0].Labels, wantLabels)
+					}
+				}
+			}
+		})
+	}
+}

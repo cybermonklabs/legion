@@ -218,8 +218,10 @@ def resolved_matrix(matrix, evaluator):
 
 
 class Evaluator:
-    def __init__(self, context):
+    def __init__(self, context, *, failure=False, cancelled=False):
         self.context = context
+        self.status = {"always": True, "success": not (failure or cancelled), "failure": failure,
+                       "cancelled": cancelled}
 
     def evaluate(self, text):
         self.items, self.at = tokens(text), 0
@@ -324,11 +326,8 @@ class Evaluator:
         self.take("(")
         if self.peek() == ")":
             self.take(")")
-            # The status functions, of a run where every step and job before succeeded, which is the
-            # run --steps and --jobs read a called workflow for.
-            status = {"always": True, "success": True, "failure": False, "cancelled": False}
-            if function.lower() in status:
-                return status[function.lower()]
+            if function.lower() in self.status:
+                return self.status[function.lower()]
             raise Refused(f"function {function} with no argument is not modelled")
         args = [self.either()]
         while self.peek() == ",":

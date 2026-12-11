@@ -15,7 +15,7 @@ import unittest
 import yaml
 
 sys.path.insert(0, sys.argv[1])
-from workflow_expressions import (Evaluator, Refused, Skipped, Unknown, evaluated_env, input_enabled,
+from workflow_expressions import (Evaluator, Refused, Skipped, Succeeded, Unknown, evaluated_env, input_enabled,
                                   interpolate, matrix_rows, resolved_matrix, runs, truthy)
 
 SCRIPTS = Path(sys.argv[1])
@@ -512,6 +512,126 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
 
             mg = run_base_script(CI_DOC, "mg", "merge_group", "refs/heads/gh-readonly-queue/main/pr-1", mg_head)
             self.assertEqual((mg.returncode, mg.stdout.strip()), (0, c3), mg.stderr)
+
+
+class RetainedCallerAdmission(unittest.TestCase):
+    def test_native_fallbacks_and_scheduled_browser_use_actual_router_conditions(self):
+        callers = {"test": "test", "envoy-go": "envoy_go", "envoy-go-race-docs": "envoy_go_race_docs"}
+        for event in ("pull_request", "merge_group", "schedule", "workflow_dispatch"):
+            for graph_answer in ("false", "true"):
+                with self.subTest(event=event, graph_answer=graph_answer):
+                    prefix = run_changes_prefix(CI_DOC, event, select_outputs={
+                        output: graph_answer for output in callers.values()})
+                    ctx = make_context(CI_DOC, event)
+                    ctx["needs"] = {"changes": {"result": "success", "outputs": prefix["outputs"]}}
+                    for caller, output in callers.items():
+                        self.assertEqual(prefix["outputs"][output], "true")
+                        self.assertTrue(runs(CI_DOC["jobs"][caller], Evaluator(ctx), caller))
+
+        for event, expected in (("pull_request", True), ("schedule", True),
+                                ("merge_group", False), ("workflow_dispatch", False)):
+            ctx = make_context(CI_DOC, event)
+            ctx["needs"] = {"changes": {"result": "success", "outputs": {
+                "pull_request": interpolate(CI_DOC["jobs"]["changes"]["outputs"]["pull_request"], Evaluator(ctx)),
+                "dispatch_browser_pr": "true",
+            }}}
+            self.assertEqual(runs(CI_DOC["jobs"]["dispatch-browser-pr"], Evaluator(ctx), "PR browser"), expected)
+            if event == "schedule":
+                ctx["github"]["run_attempt"] = "2"
+                self.assertTrue(runs(CI_DOC["jobs"]["dispatch-browser-pr"], Evaluator(ctx), "scheduled retry"))
+            ctx["needs"]["changes"]["outputs"]["dispatch_browser_pr"] = "false"
+            self.assertFalse(runs(CI_DOC["jobs"]["dispatch-browser-pr"], Evaluator(ctx), "unselected PR browser"))
+
+    def test_status_assignments_preserve_cache_save_trust_checks(self):
+        for failed, cancelled in ((False, False), (True, False), (False, True), (True, True)):
+            evaluator = Evaluator({}, failure=failed, cancelled=cancelled)
+            self.assertTrue(evaluator.evaluate("always()"))
+            self.assertEqual(evaluator.evaluate("success()"), not (failed or cancelled))
+            self.assertEqual(evaluator.evaluate("failure()"), failed)
+            self.assertEqual(evaluator.evaluate("cancelled()"), cancelled)
+
+
+class BrowserProducerAdmission(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.path = REPO / ".github/workflows/dispatch-browser.yaml"
+        cls.document = yaml.safe_load(cls.path.read_text())
+
+    def context(self, lane, unit=None, *, direct=False):
+        caller = "dispatch-browser-pr" if lane == "pull-request" else "dispatch-browser"
+        units = {caller: {unit: [1]}} if unit else {}
+        return {
+            "github": {"event_name": "pull_request" if lane == "pull-request" else "merge_group"},
+            "inputs": {"job": caller, "lane": lane,
+                       "ci-ok-changes": "" if direct else json.dumps({"result": "success", "outputs": {"bazel_units": json.dumps(units)}})},
+            "needs": {name: {"result": "success", "outputs": {}} for name in self.document["jobs"]},
+            "steps": Succeeded(),
+        }
+
+    def admitted(self, document, context):
+        return {name for name, job in document["jobs"].items()
+                if runs(job, Evaluator(context), f"browser job {name}")}
+
+    def test_each_consumer_keeps_only_its_producers_and_merge(self):
+        for lane, unit, expected in (
+            ("pull-request", None, set()),
+            ("pull-request", "ask-card", {"dashboard", "ask-card"}),
+            ("pull-request", "embedder", {"dashboard", "embedder"}),
+            ("pull-request", "shard", {"binaries", "dashboard", "shard", "merge"}),
+            ("pull-request", "references", {"binaries", "dashboard", "shard", "merge-references"}),
+            ("full", "visual", {"dashboard", "visual"}),
+            ("full", "multiprocess", {"dashboard", "multiprocess"}),
+            ("full", "alone", {"binaries", "dashboard", "alone", "merge"}),
+            ("full", "shard", {"binaries", "dashboard", "shard", "merge"}),
+            ("full", "embedder", {"dashboard", "embedder"}),
+            ("full", "references", set()),
+            ("full", "ask-card", set()),
+            ("pull-request", "alone", set()),
+        ):
+            with self.subTest(lane=lane, unit=unit):
+                self.assertEqual(self.admitted(self.document, self.context(lane, unit)), expected)
+        for lane, expected in (
+            ("pull-request", {"binaries", "dashboard", "shard", "embedder", "ask-card", "merge"}),
+            ("full", {"binaries", "dashboard", "shard", "alone", "multiprocess", "embedder", "visual", "merge"}),
+        ):
+            self.assertEqual(self.admitted(self.document, self.context(lane, direct=True)), expected)
+
+    def test_references_keep_their_step_but_not_normal_shard_artifacts(self):
+        steps = self.document["jobs"]["shard"]["steps"]
+        normal = [step for step in steps if (step.get("with") or {}).get("unit") == "shard"]
+        uploads = [step for step in steps if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+                   and "references-" not in str((step.get("with") or {}).get("name", ""))]
+        record = next(step for step in steps if step.get("name") == "What the run left behind")
+        reference = next(step for step in steps if step.get("id") == "references")
+        self.assertEqual(len(normal), 2)
+        self.assertEqual(len(uploads), 3)
+        refs = self.context("pull-request", "references")
+        self.assertTrue(runs(reference, Evaluator(refs), "reference browser step"))
+        self.assertFalse(any(runs(step, Evaluator(refs), "normal shard step") for step in normal))
+        self.assertFalse(any(runs(step, Evaluator(refs), "normal upload") for step in uploads))
+        self.assertFalse(runs(record, Evaluator(refs), "normal record"))
+        shards = self.context("pull-request", "shard")
+        self.assertEqual(sum(runs(step, Evaluator(shards), "normal shard step") for step in normal), 1)
+        self.assertTrue(all(runs(step, Evaluator(shards), "normal upload") for step in uploads))
+
+    def test_missing_producer_and_widened_merge_controls(self):
+        units = "fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]"
+        no_dashboard = yaml.safe_load(self.path.read_text())
+        gate = no_dashboard["jobs"]["dashboard"]["if"]
+        old = f"{units}['references'] != null || {units}['ask-card'] != null"
+        self.assertEqual(gate.count(old), 1)
+        no_dashboard["jobs"]["dashboard"]["if"] = gate.replace(old, f"{units}['references'] != null")
+        admitted = self.admitted(no_dashboard, self.context("pull-request", "ask-card"))
+        self.assertNotIn("dashboard", admitted)
+        self.assertIn("ask-card", admitted)
+        no_selection = yaml.safe_load(self.path.read_text())
+        gate = no_selection["jobs"]["merge"]["if"]
+        old = f"(needs.shard.result != 'skipped' && (inputs.ci-ok-changes == '' || {units}['shard'] != null))"
+        self.assertEqual(gate.count(old), 1)
+        no_selection["jobs"]["merge"]["if"] = gate.replace(old, "needs.shard.result != 'skipped'")
+        refs = self.context("pull-request", "references")
+        self.assertNotIn("merge", self.admitted(self.document, refs))
+        self.assertIn("merge", self.admitted(no_selection, refs))
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

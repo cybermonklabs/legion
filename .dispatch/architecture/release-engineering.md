@@ -40,10 +40,10 @@ An ask-card, embedder, visual, or multiprocess failure still fails its caller ev
 ## CI image input closure
 
 The router reads the configured planner's `browser_image` and `pgvector_textsearch_image` outputs before either caller starts `ci-image-build.yaml`'s native `prepare` job, keeping the two image closures isolated so an unrelated change starts neither build.
-Both callers retain fail-open admission when `changes` fails and whole-job admission on every-job runs.
+Both callers retain fail-open admission when `changes` fails; ordinary merge groups, schedules and dispatches request their full eligible catalog populations.
 Direct dispatches of the reusable image workflow keep their existing build and publication rules.
 
-Each image's targets are declared in `.github/ci/configurations.json`; `prepare.env` identifies their source groups without repeating target membership.
+Each image's target membership is read only from `.github/ci/configurations.json`.
 The image targets model the Dockerfile and its reads.
 The step targets also hold the complete build contexts hashed by `.github/scripts/ci_images.py`: `//:github_docker` for the browser image and `//:github_pgvector_textsearch` for the pgvector-textsearch image.
 A new or edited file anywhere inside one context therefore selects that image without selecting the other.

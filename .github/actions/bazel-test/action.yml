@@ -5,6 +5,7 @@ description: >-
   digest-bound selection. A missing, malformed, wrong-head or missing-group plan fails;
   no workflow declaration or empty fallback supplies replacement targets.
   Existing service setup, runtime identity, BEP, test logs and executed-only Go events remain.
+  Native evidence keeps file:// test-log paths so collection also works with the remote cache.
 inputs:
   job:
     description: The id of the job of .github/workflows/ci.yaml this unit belongs to.
@@ -61,6 +62,8 @@ runs:
         LIST_ONLY: ${{ inputs.list-only }}
       run: |
         set -euo pipefail
+        # Bazel records its client's environment in the uploaded build events.
+        unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
         if [ ! -s "$WORKFLOW_FILE" ]; then
           echo "::error::bazel-test: workflow must name a non-empty file: $WORKFLOW_FILE" >&2
           exit 1

@@ -283,7 +283,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 
 func commandEnvironment(p *shardPlan) []string {
 	env := slices.DeleteFunc(os.Environ(), func(value string) bool {
-		return strings.HasPrefix(value, "CI_BASE_SHA=") || strings.HasPrefix(value, "CI_COMPARISON_KIND=") || strings.HasPrefix(value, "REGISTRY_MODE=") || strings.HasPrefix(value, "REGISTRY_HEAD_SHA=")
+		return strings.HasPrefix(value, "CI_BASE_SHA=") || strings.HasPrefix(value, "CI_COMPARISON_KIND=") || strings.HasPrefix(value, "REGISTRY_MODE=") || strings.HasPrefix(value, "REGISTRY_HEAD_SHA=") || strings.HasPrefix(value, "ACTIONS_ID_TOKEN_REQUEST_TOKEN=") || strings.HasPrefix(value, "ACTIONS_ID_TOKEN_REQUEST_URL=")
 	})
 	if p.Comparison != nil {
 		env = append(env, "CI_COMPARISON_KIND=none")
@@ -305,7 +305,7 @@ func groupCommand(g group, root, labels, dir string) []string {
 	if g.Command == "test" {
 		args = append(args, "--nozip_undeclared_test_outputs")
 	}
-	return append(args, "--build_event_json_file="+filepath.Join(dir, "bep.json"), "--execution_log_compact_file="+filepath.Join(dir, "execution-log.binpb.zst"), "--target_pattern_file="+labels)
+	return append(args, "--build_event_json_file="+filepath.Join(dir, "bep.json"), "--nobuild_event_json_file_path_conversion", "--execution_log_compact_file="+filepath.Join(dir, "execution-log.binpb.zst"), "--target_pattern_file="+labels)
 }
 
 // nativeResult ranks a real failure above incomplete evidence above pass. Success requires a
