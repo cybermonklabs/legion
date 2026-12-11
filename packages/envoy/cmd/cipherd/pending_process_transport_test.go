@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -261,11 +262,14 @@ func pendingStartStack(t *testing.T, root, inputs string, front *pendingFront, u
 		t.Fatal("PENDING_POSTGRES_URL must name a disposable PostgreSQL server with database-creation permission")
 	}
 	groupStand := pendingGroups(t)
+	work := t.TempDir()
 	cmd := exec.Command("bash", filepath.Join(root, "packages/envoy/scripts/dev-stack.sh"), "--pending-proof", "--binaries", filepath.Join(inputs, "bin"))
 	cmd.Dir, cmd.SysProcAttr = filepath.Join(root, "packages/envoy"), &syscall.SysProcAttr{Setpgid: true}
-	cmd.Env = append(append(pendingEnv(t), groupStand.env...), "TMPDIR="+t.TempDir(), "LEGION_TEST_PG_DSN="+admin, "DEV_STACK_PENDING_RELAY_URL="+front.server.URL)
+	cmd.Env = append(append(pendingEnv(t), groupStand.env...), "TMPDIR="+work, "LEGION_TEST_PG_DSN="+admin, "DEV_STACK_PENDING_RELAY_URL="+front.server.URL)
 	process := cmdtest.Start(t, "actual pending dev-stack", cmd)
 	pendingStopGroup(t, process, cmd, unjudged)
+	startCtx, cancel := context.WithTimeout(t.Context(), testwait.Bounded(t, time.Minute, time.Second))
+	defer cancel()
 	exports := testwait.Until(t, "owned dev-stack ready without a substituted process", func() (map[string]string, bool) {
 		text := process.Output.String()
 		for line := range strings.Lines(text) {
@@ -280,18 +284,11 @@ func pendingStartStack(t *testing.T, root, inputs string, front *pendingFront, u
 			t.Fatal("dev-stack failed before ready (unjudged; private child log not retained)")
 		default:
 		}
-		if !strings.Contains(text, "Press Ctrl-C to stop every process and drop both databases.") {
-			return nil, false
+		values, ready, err := ciphertest.RigBannerExports(startCtx, filepath.Join(root, "packages/envoy/scripts"), work, "DEV_STACK_BANNER", text)
+		if err != nil {
+			t.Fatal("owned dev-stack banner could not be read (unjudged): ", err)
 		}
-		values := map[string]string{}
-		for line := range strings.Lines(text) {
-			if entry, ok := strings.CutPrefix(strings.TrimSpace(line), "export "); ok {
-				if k, v, ok := strings.Cut(entry, "="); ok {
-					values[k] = v
-				}
-			}
-		}
-		return values, strings.Contains(text, "dev-stack: ready.")
+		return values, ready
 	})
 	for _, name := range []string{"AGENT_SECRETS_URL", "AGENT_SECRETS_ACCOUNT_TOKEN_FILE", "DEV_STACK_BROKER_PID", "DEV_STACK_DISPATCH_PID", "DISPATCH_URL", "DEV_STACK_DIR"} {
 		if exports[name] == "" {

@@ -146,16 +146,13 @@ func heldStartStack(t *testing.T, root, inputs string, evidence *heldEvidence) *
 			t.Fatal("UNKNOWN: canonical stack exited before readiness; child output is deliberately not captured")
 		default:
 		}
-		return strings.Contains(s.stack.Output.String(), "dev-broker: ready.\n")
-	})
-	s.exports = map[string]string{}
-	for line := range strings.Lines(s.stack.Output.String()) {
-		if entry, ok := strings.CutPrefix(strings.TrimSpace(line), "export "); ok {
-			if key, value, ok := strings.Cut(entry, "="); ok {
-				s.exports[key] = value
-			}
+		values, ready, err := ciphertest.RigBannerExports(startCtx, filepath.Join(root, "packages/envoy/scripts"), s.work, "DEV_BROKER_BANNER", s.stack.Output.String())
+		if err != nil {
+			t.Fatal("canonical stack banner could not be read: ", err)
 		}
-	}
+		s.exports = values
+		return ready
+	})
 	for _, key := range []string{"DEV_BROKER_DIR", "DEV_BROKER_PID", "AGENT_SECRETS_URL", "DEV_BROKER_SERVICE", "DEV_BROKER_POD_UID"} {
 		if s.exports[key] == "" {
 			t.Fatal("canonical stack is missing export " + key)
