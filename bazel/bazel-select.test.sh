@@ -1404,13 +1404,17 @@ echo "case: the bazel-test action's step runs its unit whole when changes did no
 # it run their share of the unit's patterns, the share a leg of a unit the answer runs whole takes;
 # a leg handed a changes that succeeded, whose download failed, fails and runs nothing. Bazel's
 # queries go to the stand-in above; any other command logs its words and the targets it was handed.
-action_step="$work/bazel-test-step.sh"
-python3 - "$script_dir/../.github/actions/bazel-test/action.yml" > "$action_step" <<'PY'
+# step_script <name>: the run script of the bazel-test action's step of that name.
+step_script() {
+  python3 - "$script_dir/../.github/actions/bazel-test/action.yml" "$1" <<'PY'
 import sys
 import yaml
 steps = yaml.safe_load(open(sys.argv[1]))["runs"]["steps"]
-print(next(step["run"] for step in steps if step.get("name") == "Run the leg's targets with Bazel"))
+print(next(step["run"] for step in steps if step.get("name") == sys.argv[2]))
 PY
+}
+action_step="$work/bazel-test-step.sh"
+step_script "Run the leg's targets with Bazel" > "$action_step"
 action_bin="$work/action-bin"
 mkdir -p "$action_bin"
 cat > "$action_bin/bazel" <<'STUB'
@@ -1537,5 +1541,122 @@ run_action_step "$run" "failure" 1
 check "a step handed changes that are no toJSON(needs.changes): exit 1" "$(is "$action_status" 1)"
 check "  naming the input, and running nothing" \
   "$(is "$(contains "$action_out" "::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result")/$ran" true/)"
+
+echo "case: the bazel-test action keeps a selected test's partial files apart, by configuration, and makes no result, where the BEP file holds no result for it"
+# The step that keeps each target's testlogs, as the runner runs it, after a leg whose run was
+# cut: the BEP file, in the shape Bazel 8 writes it, holds the invocation's start, the workspace's
+# localExecRoot, three configurations, each test's targetConfigured event, two results and the
+# aborted event Bazel writes under a result id it announced and did not post. cut_test is cut in
+# two configurations, and split_test finished in one and was cut in the other. On disk, under
+# that execroot, are the testlogs of those runs, a decoy of cut_test in the configuration no
+# event names for it, an earlier invocation's file of a selected test, and the directory of a
+# configured test the leg did not select; absent_test is selected and wrote nothing.
+keep_step="$work/bazel-test-keep.sh"
+step_script "Keep each target's test.xml, test.log and outputs beside the BEP file" > "$keep_step"
+keep="$work/action-keep"
+execroot="$keep/output-base/execroot/_main"
+fast="$execroot/bazel-out/fixture-fastbuild/testlogs/pkg"
+second="$execroot/bazel-out/fixture-second/testlogs/pkg"
+leg_out="$keep/bazel-test/demo-demo-1"
+mkdir -p "$leg_out"
+# put <file> <line>: the file, holding that line, written ten seconds after the invocation's
+# start at 1797018954.260.
+put() { mkdir -p "$(dirname "$1")" && printf '%s\n' "$2" > "$1" && touch -d @1797018964 "$1"; }
+put "$fast/done_test/test.log" 'done log'
+put "$fast/done_test/test.xml" '<testsuites/>'
+put "$fast/split_test/test.log" 'split done log'
+put "$fast/split_test/test.xml" '<testsuites/>'
+put "$fast/cut_test/test.log" 'partial log'
+put "$fast/cut_test/test.outputs/part.txt" 'partial output'
+put "$second/cut_test/test.log" 'second partial log'
+put "$second/split_test/test.log" 'split partial log'
+put "$execroot/bazel-out/fixture-exec/testlogs/pkg/cut_test/test.log" 'decoy log'
+put "$fast/other_test/test.log" 'other log'
+put "$fast/stale_test/test.log" 'earlier log'
+touch -d @1797018000 "$fast/stale_test/test.log"
+printf '//pkg:%s\n' done_test cut_test split_test stale_test absent_test > "$leg_out/targets.txt"
+{
+  jq -nc --arg root "$execroot" '
+    {id: {started: {}}, started: {startTimeMillis: "1797018954260", command: "test"}},
+    {id: {workspace: {}}, workspaceInfo: {localExecRoot: $root}},
+    {id: {configuration: {id: "target"}}, configuration: {mnemonic: "fixture-fastbuild"}},
+    {id: {configuration: {id: "second"}}, configuration: {mnemonic: "fixture-second"}},
+    {id: {configuration: {id: "exec"}}, configuration: {mnemonic: "fixture-exec"}}'
+  for row in done_test=target cut_test=target,second split_test=target,second stale_test=target absent_test=target other_test=target; do
+    jq -nc --arg label "//pkg:${row%%=*}" --arg configurations "${row#*=}" '
+      {id: {targetConfigured: {label: $label}}, configured: {targetKind: "sh_test rule", testSize: "MEDIUM"},
+       children: [$configurations | split(",")[] | {targetCompleted: {label: $label, configuration: {id: .}}}]}'
+  done
+  for name in done_test split_test; do
+    jq -nc --arg label "//pkg:$name" --arg dir "file://$fast/$name" '
+      {id: {testResult: {label: $label, run: 1, shard: 1, attempt: 1, configuration: {id: "target"}}},
+       testResult: {status: "PASSED", testActionOutput: [{name: "test.log", uri: "\($dir)/test.log"}, {name: "test.xml", uri: "\($dir)/test.xml"}]}}'
+  done
+  jq -nc '{id: {testResult: {label: "//pkg:cut_test", run: 1, shard: 1, attempt: 1, configuration: {id: "target"}}},
+    aborted: {reason: "INCOMPLETE", description: "the build stopped before the test ended"}}'
+} > "$leg_out/bep.json"
+# kept <dir>: every path under it, sorted, then each file's lines after its path; nothing when it
+# does not exist.
+kept() {
+  [ ! -d "$1" ] || (cd "$1" && find . -mindepth 1 | LC_ALL=C sort && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r grep -H '')
+}
+# run_keep_step <command>: the step over the leg; sets keep_status and keep_out.
+run_keep_step() {
+  rm -rf "$leg_out/testlogs" "$leg_out/unfinished" "$leg_out/test-results.jsonl"
+  keep_status=0
+  keep_out=$(env OUT="$leg_out" COMMAND="$1" RUNNER_TEMP="$keep" bash --noprofile --norc -eo pipefail "$keep_step" 2>&1) || keep_status=$?
+}
+run_keep_step test
+check "a leg with cut tests: the step exits 0" "$(is "$keep_status" 0)"
+[ "$keep_status" = 0 ] || printf '%s\n' "$keep_out"
+check "  test-results.jsonl holds the two results alone, and no line for the aborted event" \
+  "$(is "$(cat "$leg_out/test-results.jsonl")" '{"id":{"label":"//pkg:done_test","run":1,"shard":1,"attempt":1,"configuration":{"id":"target"}},"status":"PASSED","execution":"executed"}
+{"id":{"label":"//pkg:split_test","run":1,"shard":1,"attempt":1,"configuration":{"id":"target"}},"status":"PASSED","execution":"executed"}')"
+check "  testlogs/ holds the results' files alone, as Bazel wrote them" \
+  "$(is "$(kept "$leg_out/testlogs")" './pkg
+./pkg/done_test
+./pkg/done_test/test.log
+./pkg/done_test/test.xml
+./pkg/split_test
+./pkg/split_test/test.log
+./pkg/split_test/test.xml
+./pkg/done_test/test.log:done log
+./pkg/done_test/test.xml:<testsuites/>
+./pkg/split_test/test.log:split done log
+./pkg/split_test/test.xml:<testsuites/>')"
+check "  a test cut in two configurations keeps each configuration's bytes under its mnemonic" \
+  "$(is "$(cat "$leg_out/unfinished/fixture-fastbuild/pkg/cut_test/test.log" "$leg_out/unfinished/fixture-second/pkg/cut_test/test.log")" \
+    "$(printf 'partial log\nsecond partial log')")"
+check "  a test finished in one configuration and cut in the other keeps the cut run's bytes apart from its result's" \
+  "$(is "$(cat "$leg_out/testlogs/pkg/split_test/test.log" "$leg_out/unfinished/fixture-second/pkg/split_test/test.log")/$(kept "$leg_out/unfinished/fixture-fastbuild/pkg/split_test")" \
+    "$(printf 'split done log\nsplit partial log')/")"
+check "  unfinished/ holds those files alone: no test.xml, no decoy, and nothing of an unselected, earlier or silent test" \
+  "$(is "$(kept "$leg_out/unfinished")" './fixture-fastbuild
+./fixture-fastbuild/pkg
+./fixture-fastbuild/pkg/cut_test
+./fixture-fastbuild/pkg/cut_test/test.log
+./fixture-fastbuild/pkg/cut_test/test.outputs
+./fixture-fastbuild/pkg/cut_test/test.outputs/part.txt
+./fixture-second
+./fixture-second/pkg
+./fixture-second/pkg/cut_test
+./fixture-second/pkg/cut_test/test.log
+./fixture-second/pkg/split_test
+./fixture-second/pkg/split_test/test.log
+./fixture-fastbuild/pkg/cut_test/test.log:partial log
+./fixture-fastbuild/pkg/cut_test/test.outputs/part.txt:partial output
+./fixture-second/pkg/cut_test/test.log:second partial log
+./fixture-second/pkg/split_test/test.log:split partial log')"
+whole_kept="$(cat "$leg_out/test-results.jsonl")/$(kept "$leg_out/testlogs")/$(kept "$leg_out/unfinished")"
+# The same leg run as a build: no test ran, so nothing is unfinished.
+run_keep_step build
+check "the same leg run as a build: exits 0 and keeps nothing under unfinished/" \
+  "$(is "$keep_status/$(kept "$leg_out/unfinished")" 0/)"
+# The BEP file of a run killed while Bazel wrote an event: its last line is cut off.
+printf '{"id":{"progress":{"opaqueCount":9}},"children":[{"progress"' >> "$leg_out/bep.json"
+run_keep_step test
+check "a BEP file whose last line is cut off: the step fails" "$(is "$keep_status" 1)"
+check "  after it keeps the same results and files, from the whole lines before that one" \
+  "$(is "$(cat "$leg_out/test-results.jsonl")/$(kept "$leg_out/testlogs")/$(kept "$leg_out/unfinished")" "$whole_kept")"
 
 summary "bazel/bazel-select.sh"

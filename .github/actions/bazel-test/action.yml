@@ -25,7 +25,12 @@ description: >-
   directory, test.xml, test.log and the test's own outputs, unzipped
   (--nozip_undeclared_test_outputs). The BEP file names each test.log by its file:// path on the
   runner (--nobuild_event_json_file_path_conversion), which the copy and the Go events read.
-  test-results.jsonl records each BEP test result as executed,
+  A selected test the BEP file holds no result for in a configuration, its run cut short (by the
+  job's time limit or a cancel), keeps the files it wrote in this invocation under
+  unfinished/<configuration mnemonic>/, at the path its testlogs directory would take: partial
+  output, for which no status, test.xml or result is made. A BEP file whose last line was cut off
+  fails the step after it keeps what the whole lines before it name.
+  test-results.jsonl records each BEP test result (an event with a testResult payload) as executed,
   local reuse or remote reuse. Only executed Go results are converted with `go tool test2json`
   into `*.jsonl` files under `$RUNNER_TEMP/go-test-events/`, whether or not CPU sampling is enabled,
   and the leg's `go-test-events/bazel/<job>-<unit>-<leg>/executed.jsonl` names each one's file by
@@ -261,7 +266,26 @@ runs:
             run_id: $run_id, run_attempt: $run_attempt}' > "$OUT/provenance.json"
 
     # Each target's testlogs directory, found by the test.log the BEP file names for it, so the
-    # path holds whatever configuration the unit's flags chose.
+    # path holds whatever configuration the unit's flags chose. Only an event with a testResult
+    # payload is a result: Bazel ends a stream it stops early with an aborted event under each
+    # result id it announced and did not post, and such an event gets no line in
+    # test-results.jsonl.
+    # A selected test that has no result in one of the configurations its targetConfigured event
+    # names (the job's time limit or a cancel cut its run) keeps its partial files apart, under
+    # unfinished/<configuration>/ at the path its testlogs directory would take, where
+    # <configuration> is the configuration's mnemonic, the name of its output directory. The files
+    # are read from that configuration's testlogs directory under the workspace's localExecRoot,
+    # and only files changed after the BEP file's start time are copied, so a file an earlier
+    # invocation left there is not taken for this one's. Symbolic links are not followed.
+    # This copy is only for a selected test with no result at all in that configuration or its
+    # output directory. Once any shard, run or attempt of the test has a result there, unfinished/
+    # gets nothing for it: the partial files of its other shards, runs or attempts are kept only
+    # where they lie in the directory of a result's test.log, which testlogs/ keeps.
+    # unfinished/ is written apart from testlogs/, test-results.jsonl and the Go events, so it
+    # changes nothing that a reader of finished results reads from them.
+    # Bazel writes one build event a line, and a run cut short can leave the last line unfinished.
+    # The step reads the lines before the first that is no JSON object, keeps what they name, and
+    # then fails, naming that line, so a cut file is reported and never read as whole.
     - name: Keep each target's test.xml, test.log and outputs beside the BEP file
       if: always() && inputs.list-only != 'true'
       shell: bash
@@ -278,12 +302,23 @@ runs:
           mkdir -p "$evidence"
           cp "$OUT/bep.json" "$evidence/bep.json"
         fi
-        jq -c 'select(.id.testResult) |
+        status=0
+        counts=$(jq -nrR '
+          reduce (inputs | try (fromjson | type == "object") catch false) as $event
+            ([0, 0, true]; .[1] += 1 | if .[2] and $event then .[0] += 1 else .[2] = false end) |
+          "\(.[0]) \(.[1])"' "$OUT/bep.json")
+        read -r whole lines <<<"$counts"
+        if [ "$whole" -lt "$lines" ]; then
+          echo "::error::bazel-test: line $((whole + 1)) of the $lines lines of $OUT/bep.json is no whole build event, so the step keeps only what the $whole lines before it name" >&2
+          status=1
+        fi
+        events() { head -n "$whole" "$OUT/bep.json"; }
+        events | jq -c 'select(.id.testResult and .testResult) |
           {id: .id.testResult, status: .testResult.status,
            execution: (if .testResult.cachedLocally then "reused-local"
                        elif .testResult.executionInfo.cachedRemotely then "reused-remote"
-                       else "executed" end)}' "$OUT/bep.json" > "$OUT/test-results.jsonl"
-        jq -r 'select(.id.testResult) | .testResult.testActionOutput[]? | select(.name == "test.log") | .uri' "$OUT/bep.json" |
+                       else "executed" end)}' > "$OUT/test-results.jsonl"
+        events | jq -r 'select(.id.testResult) | .testResult.testActionOutput[]? | select(.name == "test.log") | .uri' |
           sed 's|^file://||' | while IFS= read -r log; do
             dir=$(dirname -- "$log")
             [ -d "$dir" ] || continue
@@ -291,6 +326,66 @@ runs:
             mkdir -p "$OUT/testlogs/$relative"
             cp -RL -- "$dir/." "$OUT/testlogs/$relative/"
           done
+        [ "$COMMAND" = test ] && [ -f "$OUT/targets.txt" ] || exit "$status"
+        # One row for each selected test, configuration and output directory with no result: the
+        # start, the label, the mnemonic, the path under testlogs/ and the directory to read.
+        # A result counts for its configuration and for that configuration's output directory,
+        # which configurations of one mnemonic share; a result with no configuration, for all.
+        unfinished=$(events | jq -rs --rawfile selected "$OUT/targets.txt" '
+          def main: sub("^@@?//"; "//");
+          # The path under a configuration testlogs/ where Bazel writes a label test files:
+          # <package>/<name>, or external/<repo>/<package>/<name> for another repository.
+          def testlogs_path:
+            capture("^(@@(?<repo>[^/]+))?//(?<package>[^:]*):(?<name>[^:]+)$") |
+            [(if .repo then "external", .repo else empty end), (.package, .name | split("/")[])] |
+            map(select(. != "")) | select(length > 0 and all(. != "." and . != "..")) | join("/");
+          ($selected | split("\n") | map(select(. != "") | main)) as $selected |
+          (map(.started.startTimeMillis // empty | tostring)[0] // "") as $start |
+          (map(.workspaceInfo.localExecRoot // empty)[0] // "") as $root |
+          (map(select(.id.configuration) | {key: .id.configuration.id, value: .configuration.mnemonic}) |
+            from_entries) as $mnemonic |
+          [.[] | select(.id.testResult and .testResult) | .id.testResult |
+            (.label | main) as $label | .configuration.id as $configuration |
+            [$label, $configuration],
+            (if $configuration then [$label, ($mnemonic[$configuration] // empty)] else empty end)] as $finished |
+          select(($start | test("^[0-9]{4,}$")) and ($root | startswith("/"))) |
+          [.[] | select(.id.targetConfigured and .configured.testSize) |
+            (.id.targetConfigured.label | main) as $label |
+            select($selected | index($label)) |
+            ($label | testlogs_path) as $path |
+            .children[]?.targetCompleted.configuration.id // empty |
+            . as $configuration | $mnemonic[.] // empty |
+            select(test("^[^/]+$") and . != "." and . != "..") | . as $output |
+            select($finished | any(. == [$label, $configuration] or . == [$label, $output] or . == [$label, null]) | not) |
+            ["\($start[:-3]).\($start[-3:])", $label, $output, $path, "\($root)/bazel-out/\($output)/testlogs/\($path)"]] |
+          unique[] | @tsv')
+        while IFS=$'\t' read -r start label mnemonic path dir; do
+          [ -n "$label" ] || continue
+          if [ ! -d "$dir" ]; then
+            echo "bazel-test: $label has no result in $mnemonic in the BEP file, and no testlogs directory at $dir"
+            continue
+          fi
+          # A file that cannot be listed or copied fails the step, naming the directory; the files
+          # that can be are still kept. Only a listing and a copy that both succeeded print how
+          # many files were kept, since after a failure that count is not what unfinished/ holds.
+          failed=
+          count=$(cd "$dir" && find . -type f -newermt "@$start" -printf . | wc -c) || failed=listed
+          if [ "${count:-0}" -gt 0 ]; then
+            kept="$OUT/unfinished/$mnemonic/$path"
+            mkdir -p "$kept"
+            (cd "$dir" && find . -type f -newermt "@$start" -exec cp --parents -t "$kept" -- {} +) ||
+              failed="${failed:+$failed and }copied"
+          fi
+          if [ -n "$failed" ]; then
+            echo "::error::bazel-test: $label has no result in $mnemonic in the BEP file, and the files under $dir could not all be $failed" >&2
+            status=1
+          elif [ "$count" -gt 0 ]; then
+            echo "bazel-test: $label has no result in $mnemonic in the BEP file: kept the $count file(s) it wrote under $dir in unfinished/$mnemonic/$path"
+          else
+            echo "bazel-test: $label has no result in $mnemonic in the BEP file, and this invocation wrote no file under $dir"
+          fi
+        done <<<"$unfinished"
+        exit "$status"
 
     # Only results executed in this invocation become current-run events. The original logs and
     # cache provenance remain in the BEP artifact. Read each result's own log, so shards and
@@ -366,8 +461,9 @@ runs:
 
     # include-hidden-files: a target of a package under .github keeps its test.log under
     # testlogs/.github/, which upload-artifact leaves out by default. The directory holds only the
-    # BEP file, provenance.json, the leg's lists of targets and the testlogs directories the step
-    # "Keep each target's test.xml, test.log and outputs beside the BEP file" copied there.
+    # BEP file, provenance.json, the leg's lists of targets and the testlogs and unfinished/
+    # directories the step "Keep each target's test.xml, test.log and outputs beside the BEP file"
+    # copied there.
     - if: always() && inputs.list-only != 'true'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
