@@ -193,13 +193,13 @@ func TestAStaleNextChangeHoldsNoClose(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
-// A change that carries only a production reason and opens no pull request ends: the production
-// check its end opens answers that reason (changeResolved). A check's fail after the end starts the
-// change after it, and the production reason does not join that change: a check's or a production
-// check's reason that a change carried was answered by that change, whatever generation the issue
-// has reached since (record.CarriedNow). Read as carried only by a change of the issue's own
-// generation, the old production failure was a reason again once a later change raised the
-// generation: the judge of that change carried it and told the architect that it joined.
+// A change that carries only a production reason and opens no pull request ends once every check
+// its production look runs passes (changeResolved). A check's fail after the end starts the change
+// after it, and the production reason does not join that change: a check's or a production check's
+// reason that a change carried was answered by that change, whatever generation the issue has
+// reached since (record.CarriedNow). Read as carried only by a change of the issue's own generation,
+// the old production failure was a reason again once a later change raised the generation: the
+// judge of that change carried it and told the architect that it joined.
 func TestAProductionReasonAnEndedChangeCarriedJoinsNoLaterChange(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -1246,6 +1246,177 @@ func TestAChangeDoesNotEndOnACheckWithNoResult(t *testing.T) {
 	rig.stands(waitRoot, phase.Planning, "in_progress")
 	if got := rig.issue(waitRoot); got.NextChange != changeGeneration {
 		t.Fatalf("%s after a read with no result for its reason's check carries change %d, want change %d still open", waitRoot, got.NextChange, changeGeneration)
+	}
+}
+
+// A production reason holds the change's implementing step until every check its look runs
+// passes. A read with no such check cannot answer the reason, and passes of before_merge or
+// CI-owned checks cannot replace the look's checks.
+func TestAProductionReasonHoldsItsChangeUntilItsChecksPass(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		whens    []string
+		fail     bool
+		excluded bool
+	}{
+		{name: "after_merge", whens: []string{dispatch.CheckAfterMerge}, fail: true},
+		{name: "default_branch", whens: []string{dispatch.CheckDefaultBranch}, fail: true},
+		{name: "multiple_checks", whens: []string{dispatch.CheckAfterMerge, dispatch.CheckDefaultBranch}, excluded: true},
+		{name: "no_production_look_checks", excluded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, claim.RoleTester)
+			mergedRoot(t, rig)
+			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+			rig.report(waitRoot, 1, "fail", "the widget cache serves a stale page in production", nil)
+			rig.started(waitRoot, changeGeneration, 1)
+			firstStep(t, rig.pool, rig.engine, waitRoot)
+			planner := issuePhaseRow(t, rig, waitRoot, claim.RolePlanner)
+			mustTake(t, "the change's planner handoff", rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RolePlanner,
+				Claim: planner.Claim, Task: planner.StepTask, Generation: changeGeneration,
+				HandoffRecord: "change-plan", HandoffVersion: 1, Summary: "the repair is planned"}))
+			rig.stands(waitRoot, phase.Implementing, "in_progress")
+			task := taskOf(t, rig.pool, rig.engine, waitRoot)
+			assertTask(t, tasksOf(t, rig.pool, rig.engine, waitRoot), task.Task, record.TaskRunning,
+				record.TaskPlace{Kind: record.PlaceStep, Position: 2})
+			// The implementer's step runs on the role's own claim, which the step's entry names none of
+			// on its row until the implementer's completion writes it there, so the row's worker is read
+			// by the daemon's rule (record.WorkerClaimOfRow). The rig runs no supervisor, so the test
+			// records that claim working through the daemon's store.
+			implementer := issuePhaseRow(t, rig, waitRoot, claim.RoleImplementer)
+			worker, err := record.WorkerClaimOfRow("legion", waitRoot, claim.RoleImplementer, implementer)
+			if err != nil || worker != claim.Token(treeRoleToken(t, waitRoot, claim.RoleImplementer)) ||
+				implementer.StepTask != task.Task || implementer.StepPlace != 2 {
+				t.Fatalf("the implementer's row = %+v works on %s (%v), want task %s's second step on the implementer's own claim",
+					implementer, worker, err, task.Task)
+			}
+			st := openStore(t, rig)
+			if err := st.PutClaim(t.Context(), supervise.Claim{Token: worker, Project: "legion", Tree: waitRoot, Issue: waitRoot,
+				Role: claim.RoleImplementer, TreeEpoch: waitGeneration, Generation: changeGeneration, ServingGeneration: changeGeneration,
+				State: supervise.StateWorking, Session: "change-implementer"}); err != nil {
+				t.Fatalf("record the implementing claim: %v", err)
+			}
+			claims := outboxStrings(t, rig.pool, "select to_jsonb(t)::text from claims t where issue = $1 order by role", waitRoot)
+			assertOpen := func() {
+				t.Helper()
+				rig.stands(waitRoot, phase.Implementing, "in_progress")
+				if got := rig.issue(waitRoot); got.Generation != changeGeneration || got.NextChange != changeGeneration {
+					t.Fatalf("the production change stands at generation %d with change %d open, want %d for both",
+						got.Generation, got.NextChange, changeGeneration)
+				}
+				if ended := rig.stored(waitRoot).Ended; ended != nil {
+					t.Fatalf("the stored wait's end = %+v, want none while the production reason waits", ended)
+				}
+				if got := taskOf(t, rig.pool, rig.engine, waitRoot); !reflect.DeepEqual(got, task) {
+					t.Fatalf("the change's task = %+v, want it unchanged at the implementer step, %+v", got, task)
+				}
+				if got := issuePhaseRow(t, rig, waitRoot, claim.RoleImplementer); !reflect.DeepEqual(got, implementer) {
+					t.Fatalf("the implementer's row = %+v, want it unchanged, %+v", got, implementer)
+				}
+				if got := outboxStrings(t, rig.pool, "select to_jsonb(t)::text from claims t where issue = $1 order by role", waitRoot); !reflect.DeepEqual(got, claims) {
+					t.Fatalf("the change's claims = %v, want them unchanged, %v", got, claims)
+				}
+			}
+			var excluded []dispatch.CheckBlock
+			if tc.excluded {
+				before := passing("c-before", waitRootMerge)
+				before.When = dispatch.CheckBeforeMerge
+				before.PassStands.Subjects = []dispatch.PassStandsSubject{{Basis: dispatch.CheckBasis{Commit: headOne}, Answer: dispatch.PassStandsYes}}
+				ciAfter := passing("c-ci-after", waitRootMerge)
+				ciAfter.CICheck = "after-merge-ci"
+				ciDefault := ciAfter
+				ciDefault.BlockID, ciDefault.When = "c-ci-default", dispatch.CheckDefaultBranch
+				excluded = append(excluded, before, ciAfter, ciDefault)
+			}
+			read := func(answer, reason string) {
+				t.Helper()
+				var checks []dispatch.CheckBlock
+				for i, when := range tc.whens {
+					block := passing(fmt.Sprintf("c-production-%d", i), waitRootMerge)
+					if i == len(tc.whens)-1 {
+						block = check(block.BlockID, waitRootMerge, answer, reason)
+					}
+					block.When = when
+					checks = append(checks, block)
+				}
+				checks = append(checks, excluded...)
+				rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, checks...))
+			}
+			if len(tc.whens) == 0 {
+				rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil))
+				assertOpen()
+				read(dispatch.PassStandsYes, "")
+				assertOpen()
+				return
+			}
+			if tc.fail {
+				read(dispatch.PassStandsNo, dispatch.PassStandsReasonFail)
+				assertOpen()
+			}
+			for _, reason := range []string{dispatch.PassStandsReasonPassAndFail, dispatch.PassStandsReasonReadFailed} {
+				read(dispatch.PassStandsUnknown, reason)
+				assertOpen()
+			}
+			read(dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult)
+			assertOpen()
+
+			// Excluded checks passed while the selected checks waited. They may stay unknown
+			// when the selected checks pass, but their passes alone answer no production reason.
+			for i := range excluded {
+				excluded[i].PassStands.Answer, excluded[i].PassStands.Reason = dispatch.PassStandsUnknown, dispatch.PassStandsReasonReadFailed
+				for j := range excluded[i].PassStands.Subjects {
+					excluded[i].PassStands.Subjects[j].Answer, excluded[i].PassStands.Subjects[j].Reason = dispatch.PassStandsUnknown, dispatch.PassStandsReasonReadFailed
+				}
+			}
+			read(dispatch.PassStandsYes, "")
+			rig.stands(waitRoot, phase.Verifying, "testing")
+			if got := rig.issue(waitRoot); got.Generation != changeGeneration || got.NextChange != 0 {
+				t.Fatalf("after every production-look check passed, the issue stands at generation %d with change %d open, want %d with none",
+					got.Generation, got.NextChange, changeGeneration)
+			}
+			if ended := rig.stored(waitRoot).Ended; ended == nil || ended.Generation != changeGeneration || ended.PullRequest != 0 {
+				t.Fatalf("the stored wait's end = %+v, want change %d ended with no pull request", ended, changeGeneration)
+			}
+		})
+	}
+}
+
+// A production reason does not hold the merge of the change's own pull request, even while its
+// after_merge check is unknown. That merge ends the reason and opens its own production check.
+func TestAProductionReasonEndsAtItsOwnMergeWithAnUnknownCheck(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	mergedRoot(t, rig)
+	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+	rig.report(waitRoot, 1, "fail", "the widget cache serves a stale page in production", nil)
+	rig.started(waitRoot, changeGeneration, 1)
+	rig.standIn(waitRoot, phase.Merging, "retro")
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: "change-merger", HandoffCommit: headTwo})
+	mustTake(t, "the change's pull request", rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: 44,
+		Branch: claim.IssueBranch(waitRoot), Base: "main", HeadSHA: headTwo}))
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil,
+		check("c-after", waitRootMerge, dispatch.PassStandsUnknown, dispatch.PassStandsReasonReadFailed)))
+
+	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: 44, MergeSHA: waitLaterMerge, HeadSHA: headTwo, MergedAt: rig.now})
+
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	if got := rig.issue(waitRoot); got.Generation != changeGeneration || got.NextChange != 0 || got.Merge.Number != 44 {
+		t.Fatalf("after its merge the issue stands at generation %d with change %d open and merge #%d, want %d with none and #44",
+			got.Generation, got.NextChange, got.Merge.Number, changeGeneration)
+	}
+	if ended := rig.stored(waitRoot).Ended; ended == nil || ended.Generation != changeGeneration || ended.PullRequest != 44 {
+		t.Fatalf("the stored wait's end = %+v, want change %d merged as #44", ended, changeGeneration)
+	}
+	if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].kind != record.DefectKindProduction ||
+		rows[0].carriedBy != changeGeneration || !rows[0].merged {
+		t.Fatalf("the reasons = %+v, want the production reason carried by change %d and merged", rows, changeGeneration)
+	}
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil,
+		check("c-after", waitLaterMerge, dispatch.PassStandsUnknown, dispatch.PassStandsReasonReadFailed)))
+	if got := rig.check(waitRoot); !got.Open() || got.Generation != changeGeneration || got.Number != 44 || got.MergeSHA != waitLaterMerge {
+		t.Fatalf("the production check after the merge = %+v, want generation %d's check open at #44, %s", got, changeGeneration, waitLaterMerge)
 	}
 }
 
