@@ -18,7 +18,7 @@
         "run_started_at": "2026-12-10T21:22:50Z",
         "status": "in_progress",
         "updated_at": "2026-12-10T21:39:36Z",
-        "url": "https://example.invalid/scrubbed-login-2/legion/actions/runs/48650672475",
+        "url": "https://example.invalid/scrubbed-login-2/legion/actions/runs/1000001",
         "workflow": "CI results push"
       }
     }

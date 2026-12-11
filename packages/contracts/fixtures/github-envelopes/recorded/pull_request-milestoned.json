@@ -1,29 +1,28 @@
 {
   "envelopes": [
     {
-      "topic": "notifications.github.scrubbed-login-2.legion.pr.8808",
-      "payload_summary": "pr milestoned: scrubbed-login-2/legion#8808 test(fixtures): record milestone webhook events",
+      "topic": "notifications.github.scrubbed-login-2.legion.pr.8891",
+      "payload_summary": "pr milestoned: scrubbed-login-2/legion#8891 test(fixtures): record milestone webhook events",
       "payload": {
         "action": "milestoned",
         "author": "scrubbed-login-1[bot]",
         "author_association": "CONTRIBUTOR",
         "base_ref": "main",
-        "body": "## For the reviewer\n\n**Outcome:** This fixture-only PR produces real GitHub webhook events. It must close unmerged.\n**Why:** Webhook payload fixtures must come from actual public GitHub deliveries.\n**Change:** Adds one harmless marker on a unique temporary branch. It changes no production code, workflow, protection or check.\n**Proven by:** No product verification is claimed. The capture audit records the real events and cleanup.\n**Size:** One marker file, one added line.\n\nThis draft fixture PR is used only for milestone events. Request no reviews, approvals or labels. Do not merge or enqueue this PR. Auto-merge is never enabled on this draft PR.\n\n**Checks:** Required pr-title failure is the fixture's merge block, not a check to override.\n**Threads:** none.\n**Thermo:** Fixture data only; no product-code change.\n**Fast-follow:** none.\n**Chain:** not stacked. Fixture base: de4914008508f10fd3e9c1c29d258890e58fae73.\n",
+        "body": "## For the reviewer\n\n**Outcome:** This fixture-only PR records real public GitHub webhook deliveries. It must close unmerged.\n**Change:** One harmless marker file on a unique temporary branch. No production code, workflow, protection or check changes.\nRequest no reviews, approvals or labels. Do not merge or enqueue this PR.\nThe required pr-title failure and zero approvals are merge blocks, not checks to override.\nThis draft PR records only the milestone pair. Auto-merge is never enabled on it.\n**Checks:** Fixture capture and independent cleanup evidence only; no product verification claimed.\n**Threads:** none. **Fast-follow:** none. **Chain:** not stacked; base main.\n",
         "draft": "true",
-        "head_ref": "fixture-intake-20261211T050417Z-ef79bcde-milestone",
+        "head_ref": "fixture-intake-20261211T080425Z-9551a9c8-milestone",
         "head_repo": "scrubbed-login-2/legion",
-        "head_sha": "ca3c1ed47853459f2efa707513eabd5ad43bf85e",
+        "head_sha": "58cde867ef91ae6234f7e27d5e9682cd2081d354",
         "kind": "pr",
-        "merge_commit_sha": "1164943509049e8891a727ef8bb19843d025f9ad",
         "merged": "false",
-        "number": "8808",
+        "number": "8891",
         "repo": "scrubbed-login-2/legion",
         "sender": "scrubbed-login-1[bot]",
         "stack_read": "true",
         "state": "open",
         "title": "test(fixtures): record milestone webhook events",
-        "updated_at": "2026-12-11T05:13:35Z",
-        "url": "https://example.invalid/scrubbed-login-2/legion/pull/8808"
+        "updated_at": "2026-12-11T08:28:51Z",
+        "url": "https://example.invalid/scrubbed-login-2/legion/pull/8891"
       }
     }
   ],

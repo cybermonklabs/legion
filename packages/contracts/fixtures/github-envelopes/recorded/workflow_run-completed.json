@@ -18,7 +18,7 @@
         "run_started_at": "2020-10-05T16:33:49Z",
         "status": "completed",
         "updated_at": "2020-10-05T16:33:49Z",
-        "url": "https://example.invalid/scrubbed-login-1/octo-repo/actions/runs/289782451"
+        "url": "https://example.invalid/scrubbed-login-1/octo-repo/actions/runs/1000006"
       }
     },
     {
@@ -39,7 +39,7 @@
         "run_started_at": "2020-10-05T16:33:49Z",
         "status": "completed",
         "updated_at": "2020-10-05T16:33:49Z",
-        "url": "https://example.invalid/scrubbed-login-1/octo-repo/actions/runs/289782451"
+        "url": "https://example.invalid/scrubbed-login-1/octo-repo/actions/runs/1000006"
       }
     }
   ],

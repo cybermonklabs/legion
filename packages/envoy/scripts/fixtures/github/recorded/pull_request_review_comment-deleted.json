@@ -1,7 +1,7 @@
 {
   "action": "deleted",
   "comment": {
-    "url": "https://example.invalid/repos/scrubbed-login-1/Hello-World/pulls/comments/284312630",
+    "url": "https://example.invalid/repos/scrubbed-login-1/Hello-World/pulls/comments/1000002",
     "pull_request_review_id": 1000001,
     "id": 1000002,
     "node_id": "SCRUBBED_NODE_ID_1",
@@ -15,7 +15,7 @@
       "login": "scrubbed-login-1",
       "id": 1000003,
       "node_id": "SCRUBBED_NODE_ID_2",
-      "avatar_url": "https://example.invalid/u/21031067?v=4",
+      "avatar_url": "https://example.invalid/u/1000003?v=4",
       "gravatar_id": "",
       "url": "https://example.invalid/users/scrubbed-login-1",
       "html_url": "https://example.invalid/scrubbed-login-1",
@@ -34,22 +34,22 @@
     "body": "Maybe you should use more emoji on this line.",
     "created_at": "2019-05-15T15:20:37Z",
     "updated_at": "2019-05-15T15:20:38Z",
-    "html_url": "https://example.invalid/scrubbed-login-1/Hello-World/pull/2#discussion_r284312630",
+    "html_url": "https://example.invalid/scrubbed-login-1/Hello-World/pull/2#discussion_r1000002",
     "pull_request_url": "https://example.invalid/repos/scrubbed-login-1/Hello-World/pulls/2",
     "author_association": "OWNER",
     "_links": {
       "self": {
-        "href": "https://example.invalid/repos/scrubbed-login-1/Hello-World/pulls/comments/284312630"
+        "href": "https://example.invalid/repos/scrubbed-login-1/Hello-World/pulls/comments/1000002"
       },
       "html": {
-        "href": "https://example.invalid/scrubbed-login-1/Hello-World/pull/2#discussion_r284312630"
+        "href": "https://example.invalid/scrubbed-login-1/Hello-World/pull/2#discussion_r1000002"
       },
       "pull_request": {
         "href": "https://example.invalid/repos/scrubbed-login-1/Hello-World/pulls/2"
       }
     },
     "reactions": {
-      "url": "https://example.invalid/repos/scrubbed-login-1/Hello-World/pulls/comments/284312630/reactions",
+      "url": "https://example.invalid/repos/scrubbed-login-1/Hello-World/pulls/comments/1000002/reactions",
       "total_count": 0,
       "+1": 0,
       "-1": 0,
@@ -83,7 +83,7 @@
       "login": "scrubbed-login-1",
       "id": 1000003,
       "node_id": "SCRUBBED_NODE_ID_2",
-      "avatar_url": "https://example.invalid/u/21031067?v=4",
+      "avatar_url": "https://example.invalid/u/1000003?v=4",
       "gravatar_id": "",
       "url": "https://example.invalid/users/scrubbed-login-1",
       "html_url": "https://example.invalid/scrubbed-login-1",
@@ -111,7 +111,7 @@
         "login": "scrubbed-login-1",
         "id": 1000003,
         "node_id": "SCRUBBED_NODE_ID_2",
-        "avatar_url": "https://example.invalid/u/21031067?v=4",
+        "avatar_url": "https://example.invalid/u/1000003?v=4",
         "gravatar_id": "",
         "url": "https://example.invalid/users/scrubbed-login-1",
         "html_url": "https://example.invalid/scrubbed-login-1",
@@ -133,7 +133,7 @@
         "login": "scrubbed-login-2",
         "id": 1000005,
         "node_id": "SCRUBBED_NODE_ID_2",
-        "avatar_url": "http://example.invalid/avatars/u/5346?",
+        "avatar_url": "http://example.invalid/avatars/u/1000005?",
         "gravatar_id": "",
         "url": "https://example.invalid/users/scrubbed-login-2",
         "html_url": "http://example.invalid/scrubbed-login-2",
@@ -176,7 +176,7 @@
         "login": "scrubbed-login-1",
         "id": 1000003,
         "node_id": "SCRUBBED_NODE_ID_2",
-        "avatar_url": "https://example.invalid/u/21031067?v=4",
+        "avatar_url": "https://example.invalid/u/1000003?v=4",
         "gravatar_id": "",
         "url": "https://example.invalid/users/scrubbed-login-1",
         "html_url": "https://example.invalid/scrubbed-login-1",
@@ -202,7 +202,7 @@
           "login": "scrubbed-login-1",
           "id": 1000003,
           "node_id": "SCRUBBED_NODE_ID_2",
-          "avatar_url": "https://example.invalid/u/21031067?v=4",
+          "avatar_url": "https://example.invalid/u/1000003?v=4",
           "gravatar_id": "",
           "url": "https://example.invalid/users/scrubbed-login-1",
           "html_url": "https://example.invalid/scrubbed-login-1",
@@ -300,7 +300,7 @@
         "login": "scrubbed-login-1",
         "id": 1000003,
         "node_id": "SCRUBBED_NODE_ID_2",
-        "avatar_url": "https://example.invalid/u/21031067?v=4",
+        "avatar_url": "https://example.invalid/u/1000003?v=4",
         "gravatar_id": "",
         "url": "https://example.invalid/users/scrubbed-login-1",
         "html_url": "https://example.invalid/scrubbed-login-1",
@@ -326,7 +326,7 @@
           "login": "scrubbed-login-1",
           "id": 1000003,
           "node_id": "SCRUBBED_NODE_ID_2",
-          "avatar_url": "https://example.invalid/u/21031067?v=4",
+          "avatar_url": "https://example.invalid/u/1000003?v=4",
           "gravatar_id": "",
           "url": "https://example.invalid/users/scrubbed-login-1",
           "html_url": "https://example.invalid/scrubbed-login-1",
@@ -455,7 +455,7 @@
       "login": "scrubbed-login-1",
       "id": 1000003,
       "node_id": "SCRUBBED_NODE_ID_2",
-      "avatar_url": "https://example.invalid/u/21031067?v=4",
+      "avatar_url": "https://example.invalid/u/1000003?v=4",
       "gravatar_id": "",
       "url": "https://example.invalid/users/scrubbed-login-1",
       "html_url": "https://example.invalid/scrubbed-login-1",
@@ -552,7 +552,7 @@
     "login": "scrubbed-login-1",
     "id": 1000003,
     "node_id": "SCRUBBED_NODE_ID_2",
-    "avatar_url": "https://example.invalid/u/21031067?v=4",
+    "avatar_url": "https://example.invalid/u/1000003?v=4",
     "gravatar_id": "",
     "url": "https://example.invalid/users/scrubbed-login-1",
     "html_url": "https://example.invalid/scrubbed-login-1",
