@@ -52,13 +52,13 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
     setup-bazel puts the head's Bazel alone in bazelisk's cache and holds any other download to
     the head's digest (`BAZELISK_VERIFY_SHA256`), so bazelisk's download of the base's Bazel would
     fail that check, the query with it, and every Bazel upgrade would end in `selector_failed`.
-  - `workflow`: a merge group changing any file under `.github/workflows/` (in its own entry or
-    in one ahead of it), or a pull-request-like run changing `.github/workflows/ci.yaml`: runs
-    every job whole with no Bazel step.
+  - `workflow`: a change to `.github/workflows/ci.yaml`, which every job reads (on a merge group,
+    in its own entry or in one ahead of it): runs every job whole with no Bazel step.
   - `query`: the one mode that sets Bazel up, and runs `bazel/affected.sh <base> <head>`, which
     uses bazel-diff to hash both the base and the head commits in the first job (storing nothing
-    between runs) and prints the reached test targets. On a pull-request-like run, a job whose own
-    called workflow changed also runs whole. The step that sets Bazel up and the one that runs
+    between runs) and prints the reached test targets. A job whose own called workflow (the file
+    it calls, or one that file calls) changed also runs whole; a changed workflow that no job runs
+    makes no job whole. The step that sets Bazel up and the one that runs
     bazel-diff start in this mode alone: their `if:` reads the plan's `query` output, and the
     scope step's every-job and two-builds outputs too, so a run that selects every job or the
     two-build job alone never starts them, whatever the plan wrote. Each runs under
@@ -802,8 +802,8 @@ a group that passes has checked every entry it lands.
 A group of several entries thus selects the union of its entries' targets: bazel-diff from main's
 commit under the group to the group's head reaches every test target that any entry's change
 reaches, a job whose step files any entry changed runs whole, and the plan's workflow rule, which
-diffs from the same commit, runs every job whole when any entry changed a file under
-.github/workflows/.
+diffs from the same commit, runs every job whole when any entry changed
+.github/workflows/ci.yaml, and otherwise runs whole each job whose own workflow any entry changed.
 The cost: a group of several entries runs the union of its entries' jobs and checks, more than its
 own entry selects; with the setting on, every group must pass anyway, so that union buys nothing
 there. Once the group ahead has merged, main's tip is that group's head, and the base moves up to
@@ -833,8 +833,8 @@ branch. The changes job's event-fields artifact records that `base_sha` as a fie
 and nothing selects by it.
 `bazel/bazel-select.test.sh` runs the base step's script, the plan and the answer over a group
 built on the head of the group ahead, whose payload names that head as its base_sha: the plan
-measures from main's commit, the target the entry ahead reached runs, and a workflow file the
-entry ahead changed runs every job whole.
+measures from main's commit, the target the entry ahead reached runs, and the plan names the
+workflow file the entry ahead changed, release.yaml, which no job runs, and so runs no job whole.
 
 The lint job's Gazelle check compares the full checked-out tree with Gazelle's output on both
 pull requests and merge groups, without reading a changed-package list
