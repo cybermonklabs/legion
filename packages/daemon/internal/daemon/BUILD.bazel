@@ -712,6 +712,7 @@ go_test(
         "reconnect_watchdog_test.go",
         "recovery_repository_edit_test.go",
         "refresh_drop_test.go",
+        "refresh_live_readonly_test.go",
         "refusal_fact_lock_test.go",
         "register_gate_basis_live_test.go",
         "registration_stop_test.go",
