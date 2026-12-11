@@ -707,6 +707,10 @@ func testRigRetroAfterClose(t *testing.T) {
 	if status, body := r.complete(implementer, report); status != http.StatusOK {
 		t.Fatalf("handoff_complete of the retro after close = %d %s, want 200", status, body)
 	}
-	implementer.endTurn()
-	t.Logf("the retro after a close: %s's report_defect answered 409 DEFECT_ISSUE_CLOSED and handoff_complete answered 200", r.key)
+	// The report ends the retro, and the retro's end closes its agent's claim (workflow's
+	// stopIssueAfterRetro, an issue_close) while the pane is still in the turn the report came from,
+	// which stops the pane's process. The pane's turn ends with that process. A turn-end report would
+	// race the close: one that lands first is taken, and one that lands after it is refused.
+	implementer.waitState(supervise.StateRetired)
+	t.Logf("the retro after a close: %s's report_defect answered 409 DEFECT_ISSUE_CLOSED, handoff_complete answered 200, and the retro's end closed its agent's claim", r.key)
 }
