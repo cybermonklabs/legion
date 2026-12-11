@@ -1,12 +1,16 @@
 kind: Fixed
 body: |-
-  A new version of an issue's spec no longer rewrites the issue's embeddings row inside the
+  A new version of an issue's spec no longer rewrites a vector-bearing embeddings row inside the
   document save's transaction. That update moved the row's queue columns, so it was never HOT,
   and PostgreSQL inserted the row's unchanged vector into the HNSW indexes again: on a cold cache
   one such insert read 2,107 to 3,309 pages and waited 4.6 to 6.5 s on I/O, and kept edit
   transactions open up to 11.9 s. Migration `20261209213003_embeddings_issue_owed` adds
-  `embeddings_issue_owed`, and the spec trigger now records the issue there, keeping its lock of
-  the issue row. The embedding queue claims owed issues beside its pending rows, builds each
+  `embeddings_issue_owed`, and the spec trigger records the issue there, keeping its lock of
+  the issue row. Migration `20261211140312_embeddings_issue_spec_vectorless_row` lets the trigger
+  update a vectorless row through `embeddings_enqueue` only when `FOR UPDATE SKIP LOCKED` takes it.
+  A created issue therefore starts pending at its full title and spec, with no stale-title model
+  input; a held row still uses the owed path without waiting. The embedding queue claims owed
+  issues beside its pending rows, builds each
   issue's title and spec in SQL as `embeddings_enqueue` does, embeds the text and writes text,
   hash, vector and model to the issue's row in one statement of its own, then clears the owed row
   unless a newer version arrived while the text was embedded. Meaning search keeps the last

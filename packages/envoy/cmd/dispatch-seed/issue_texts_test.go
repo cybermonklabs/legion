@@ -50,8 +50,9 @@ func issueTextsOf(t *testing.T, database *store.Store, run *seedRun) issueTexts 
 // title and spec, as the server's queue would write them: every seeded issue's row holds the
 // issue's text and its hash, every issue vector the seed wrote is of that hash, and no seeded issue
 // is owed its text (embeddings_issue_owed, migration 20261209213003), so a server started on the
-// database embeds no seeded issue again. The documents' COPY of their versions owes every issue
-// with a spec its text (writeDocument), and the settle step writes it (settleOwedIssueTexts).
+// database embeds no seeded issue again. The documents' COPY of their versions (writeDocument)
+// writes an issue's text to its row or owes the issue its text, as the schema's spec trigger
+// decides, and the settle step writes each text owed (settleOwedIssueTexts).
 // Some issues hold a spec and some rows a vector, so the reading holds something to the rule.
 func assertIssueRowsHoldTheirText(t *testing.T, database *store.Store, run *seedRun) {
 	t.Helper()
@@ -68,8 +69,8 @@ func assertIssueRowsHoldTheirText(t *testing.T, database *store.Store, run *seed
 
 // assertSettleWritesAnOwedIssuesText holds the settle step (settleOwedWork) to writing an owed
 // issue's text, as a version of its spec leaves an issue on a schema that carries
-// embeddings_issue_owed. It puts one embedded seeded issue with a spec back where the documents'
-// COPY left it - its row at its title alone, with the issue owed its text - and reads that
+// embeddings_issue_owed. It puts one embedded seeded issue with a spec back where an owing
+// version leaves it - its row at its title alone, with the issue owed its text - and reads that
 // issueTextsOf sees it, then runs the step, which must write the issue's title and spec back to the
 // row, clear the owed row and pass its own check (checkNoOwedIssueTexts). The row's vector, of the
 // issue's title and spec, is current again once the text is back. The database is run's own, which

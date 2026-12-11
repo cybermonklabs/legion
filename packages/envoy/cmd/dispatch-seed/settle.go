@@ -178,11 +178,14 @@ func checkSeededHistories(ctx context.Context, database *store.Store, ids []stri
 // spec owes it one, and clears its owed row, so writeEmbeddings, the step after this one, gives the
 // issues it embeds a vector of their title and spec, and a server's queue owes no seeded issue. On
 // a schema that carries embeddings_issue_owed (seedRun.issueOwed), the documents' COPY of their
-// versions (writeDocument) fired the spec trigger for every primary document, which records the
-// issue owed and leaves its row at the text the issue's insert wrote, its title alone. The text
-// is the one the trigger wrote before that table existed, and the queue's claim builds:
-// embeddings_enqueue of issue_embedding_text(title, issue_embedding_spec(key)), which also starts
-// the row's wait at it, as on a schema without the table.
+// versions (writeDocument) fires the spec trigger for every primary document. Before
+// 20261211140312 that trigger records every such issue owed and leaves its row at the text the
+// issue's insert wrote, its title alone; from it, the trigger writes the text to a vectorless row
+// it locks without waiting, and owes the issue only where its row is missing, held by another
+// session or holds a vector. The text is the one the trigger wrote before that table existed, and
+// the queue's claim builds: embeddings_enqueue of issue_embedding_text(title,
+// issue_embedding_spec(key)), which also starts the row's wait at it, as on a schema without the
+// table.
 //
 // It touches only the plan's issues, in batches of batchRows each its own transaction, and in
 // each it first locks the batch's owed rows, waiting for a version insert that holds one: no other

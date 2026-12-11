@@ -443,11 +443,10 @@ func TestCoverRepairsAStaleRow(t *testing.T) {
 }
 
 // seedSpec gives issueKey its primary document, as issue creation does, with spec as its first
-// version, and returns the document's id. The version leaves the issue owed its text
-// (embeddings_issue_owed, migration 20261209213003), and seedSpec then writes that text to the
-// issue's row (enqueueOwedText), so every fixture of an issue with a spec starts from the row
-// waiting at the issue's title and spec. A test of what a version does to an issue adds one with
-// addVersion, which leaves the issue owed.
+// version, and returns the document's id. A version updates a free vectorless row in place
+// (20261211140312), otherwise leaving the issue owed its text (20261209213003). enqueueOwedText
+// writes that text where it is owed, so every fixture starts with the row waiting at its title
+// and spec. A test of the spec trigger itself uses addVersion without that extra enqueue.
 func seedSpec(t *testing.T, q querier, project, issueKey, spec string) string {
 	t.Helper()
 	var artifactID string

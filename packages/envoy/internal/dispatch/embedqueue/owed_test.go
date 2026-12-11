@@ -1004,10 +1004,10 @@ func holdRows(t *testing.T, database *store.Store, selection string, args ...any
 	}
 }
 
-// seedOwedIssues writes count issues of project HELD, each with a primary document of one version,
-// which owes each issue its text, due waited before the database's now(), and deletes their
-// embeddings rows, so the owed issues are the only work of the issues and the queue gives each a
-// row. It answers how many issues are owed their text.
+// seedOwedIssues writes count issues of project HELD, each with a primary document of one version.
+// It deletes each issue's embeddings row before its version, so the version owes an issue with no
+// row, due waited before the database's now(). The owed issues are their only work and the queue
+// gives each a row. It answers how many issues are owed their text.
 func seedOwedIssues(t *testing.T, database *store.Store, count int, waited string) int {
 	t.Helper()
 	q := database.Pool
@@ -1020,10 +1020,10 @@ func seedOwedIssues(t *testing.T, database *store.Store, count int, waited strin
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
 		select 'HELD-' || g, 'HELD', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}'
 		from generate_series(1, $1::int) g`, count)
+	mustExec(t, q, `delete from embeddings where kind = 'issue' and id like 'HELD-%'`)
 	mustExec(t, q, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
 		select a.id, 1, 'The spec of ' || a.issue_key, '[]' from artifacts a where a.project_key = 'HELD'`)
-	mustExec(t, q, `delete from embeddings where kind = 'issue' and id like 'HELD-%'`)
 	mustExec(t, q, `update embeddings_issue_owed set next_attempt_at = now() - $1::interval where issue_key like 'HELD-%'`, waited)
 	var owed int
 	if err := q.QueryRow(context.Background(), `select count(*) from embeddings_issue_owed where issue_key like 'HELD-%'`).Scan(&owed); err != nil {
@@ -1126,5 +1126,144 @@ func TestPendingRowsFreedBeforeTheClaimTakeNoPlaceOfAnOlderOwedIssue(t *testing.
 	}
 	if owed, pending := splitClaim(t, claimed, key); !owed || !slices.Equal(pending, windows[:limit-1]) {
 		t.Errorf("the claim took the owed issue %t and %d pending rows, want the owed issue and the %d oldest pending rows", owed, len(pending), limit-1)
+	}
+}
+
+// A created issue's pending snapshot is its full title and spec before the first model call.
+// The issue insert initially queues the title alone; the spec version must replace that
+// vectorless snapshot, not send both the stale title and the full text to the model. Insert one
+// version or eight in the create's transaction, without seedSpec's explicit enqueueOwedText.
+func TestACreatedIssueEmbedsItsFullTextWithoutAStaleTitleInput(t *testing.T) {
+	t.Parallel()
+	for _, versions := range []int{1, 8} {
+		t.Run(fmt.Sprintf("%d versions", versions), func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx := context.Background()
+			const project, key, title = "FRESH", "FRESH-1", "Chart the reef passages"
+			const spec = "## Summary\n\nThe chart's notes.\n"
+			want := title + "\n\n" + spec
+			mustExec(t, database.Pool, `insert into projects (key, name, default_assignee) values ($1, 'Test', 'alice')`, project)
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the issue's create: %v", err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			mustExec(t, tx, `
+				insert into issues (key, project_key, number, title, created_by, rank)
+				values ($1, $2, 1, $3, '{"kind":"user","id":"alice"}', 'A')`, key, project, title)
+			var document string
+			if err := tx.QueryRow(ctx, `
+				insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+				values ($1, $2, 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
+				returning id::text`, key, project).Scan(&document); err != nil {
+				t.Fatalf("create the primary document: %v", err)
+			}
+			mustExec(t, tx, `
+				insert into artifact_versions (artifact_id, number, markdown, authors)
+				select $1, n, case when n = $2::int then $3 else 'Draft ' || n end, '[]'
+				from generate_series(1, $2::int) n`, document, versions, spec)
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit the issue's create: %v", err)
+			}
+			text, pending := issueRow(t, database, key)
+			t.Logf("after create: text_snapshot=%q pending=%t owed=%t", text, pending, issueOwed(t, database, key))
+			if text != want || !pending {
+				t.Errorf("the created issue's pending snapshot is %q (pending %t), want its full title and spec %q", text, pending, want)
+			}
+
+			embedder := newPlaceEmbedder(configuredIdentity)
+			drain(t, Deps{Store: database, Embedder: embedder})
+			t.Logf("actual model inputs: %q", embedder.calls)
+			if len(embedder.calls) != 1 || !slices.Equal(embedder.calls[0], []string{want}) {
+				t.Errorf("the created issue sent model inputs %q, want only its full title and spec once, with no stale-title input", embedder.calls)
+			}
+			if row := readCommittedIssueRow(t, database, key); row != (committedIssueRow{
+				text: want, hashOfText: true, embeddedAtIt: true, model: configuredIdentity, vector: true, project: project, settled: true,
+			}) {
+				t.Errorf("the created issue's row holds %+v, want its full text's expected vector at its hash", row)
+			}
+			if issueOwed(t, database, key) {
+				t.Error("the created issue is still owed its text after the drain")
+			}
+		})
+	}
+}
+
+// A spec edit never waits for another session's embeddings-row lock, whether that row holds a
+// vector or not. A held vectorless row uses the owed path too; once released, a later version can
+// update it in place while the earlier owed row remains, and the drain embeds only the new text.
+func TestASpecVersionSkipsAHeldVectorlessOrVectorBearingRow(t *testing.T) {
+	t.Parallel()
+	for _, vector := range []bool{false, true} {
+		t.Run(fmt.Sprintf("vector %t", vector), func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx := context.Background()
+			const key, title = "FREE-1", "An issue whose embedding row is held"
+			seedIssue(t, database, "FREE", key, title)
+			document := seedSpec(t, database.Pool, "FREE", key, "The first spec.")
+			deps := Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)}
+			if vector {
+				drain(t, deps)
+			}
+			xmin, ctid := issueRowVersion(t, database, key)
+			release := holdRows(t, database, `select 1 from embeddings where kind = 'issue' and id = $1`, key)
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the spec edit: %v", err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			mustExec(t, tx, `set local lock_timeout = '2s'`)
+			addVersion(t, tx, document, 2, "The spec beside the held row.")
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit the spec beside the held row: %v", err)
+			}
+			if gotXmin, gotCtid := issueRowVersion(t, database, key); gotXmin != xmin || gotCtid != ctid {
+				t.Errorf("the spec wrote the held row: xmin %s ctid %s became %s %s", xmin, ctid, gotXmin, gotCtid)
+			}
+			if !issueOwed(t, database, key) {
+				t.Fatal("the spec beside the held row left the issue owed nothing")
+			}
+			if _, due := owedRow(t, database, key); !due {
+				t.Error("the spec beside the held row left the issue not due")
+			}
+			release()
+			addVersion(t, database.Pool, document, 3, "The newest spec after the holder.")
+			drain(t, deps)
+			want := title + "\n\nThe newest spec after the holder."
+			if row := readCommittedIssueRow(t, database, key); row.text != want || !row.embeddedAtIt || !row.vector || issueOwed(t, database, key) {
+				t.Errorf("after the drain the row holds %+v (owed %t), want the newest spec embedded and nothing owed", row, issueOwed(t, database, key))
+			}
+		})
+	}
+}
+
+// A pending claim releases its row lock before the model call. A spec version can therefore
+// update that vectorless row in place while its old input is in flight. The pending commit's
+// content_hash guard must reject the old vector and leave the new text pending, as for a title
+// edit in TestProcessBatchRefusesToMarkStaleContentEmbedded.
+func TestASpecVersionLeavesAClaimedVectorlessRowPendingAtItsNewText(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const key, title = "CLMD-1", "An issue whose first vector is in flight"
+	seedIssue(t, database, "CLMD", key, title)
+	document := seedSpec(t, database.Pool, "CLMD", key, "The first spec.")
+	deps := Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)}
+	claimed, settled, err := scanPending(ctx, deps)
+	if err != nil || settled != 0 || len(claimed) != 1 || claimed[0].owed {
+		t.Fatalf("scanPending = %+v, %d settled, %v; want one pending claim", claimed, settled, err)
+	}
+	addVersion(t, database.Pool, document, 2, "The spec written during the model call.")
+	written, permanent, err := commitEmbeddings(ctx, deps, claimed, [][]float32{oneVector()}, nil)
+	if err != nil || written != 0 || len(permanent) != 0 {
+		t.Fatalf("the old pending commit = %d written, %d permanent, %v; want it skipped", written, len(permanent), err)
+	}
+	want := title + "\n\nThe spec written during the model call."
+	if text, pending := issueRow(t, database, key); text != want || !pending {
+		t.Fatalf("after the stale commit the row holds %q (pending %t), want %q pending", text, pending, want)
+	}
+	processOnce(t, deps, 1)
+	if row := readCommittedIssueRow(t, database, key); row.text != want || !row.embeddedAtIt || !row.vector {
+		t.Errorf("after the next batch the row holds %+v, want the new text embedded", row)
 	}
 }
