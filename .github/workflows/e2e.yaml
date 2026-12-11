@@ -165,6 +165,10 @@ jobs:
       # schema of the database DATABASE_URL names, which is why it insists on a loopback host.
       LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       LEGION_E2E_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      LEGION_KEPT_PROPERTY_RUNS: '8'
+      LEGION_RUN_FUZZ_ITERS: '2000'
+      GOPROXY: https://proxy.golang.org|direct
       DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The directory the upload step takes. A script that reads an evidence variable writes its
       # transcript and logs here; the run's own output goes to output.log beside them, which is
@@ -208,6 +212,27 @@ jobs:
       # run step names to the script as LEGION_OMP_PATH.
       - if: matrix.omp
         uses: ./.github/actions/install-omp
+
+      # Scratch audit: match the daemon CI job's pinned uv, images, and launcher prerequisites.
+      - if: startsWith(matrix.proof, 'infra-8409-')
+        uses: ./.github/actions/install-uv
+      - if: startsWith(matrix.proof, 'infra-8409-')
+        uses: ./.github/actions/pull-test-images
+        with:
+          consts: |
+            packages/daemon/internal/testnats/nats.go Image
+            packages/daemon/internal/testnats/nats.go SkippingImage
+            packages/envoy/internal/testnats/nats.go HubImage
+            packages/daemon/internal/ompsessions/searchpath_test.go PoolImage
+            packages/daemon/internal/ompsessions/searchpath_test.go Postgres16Image
+      - name: Install PostgreSQL 18 tools for the launcher audit
+        if: matrix.proof == 'infra-8409-shard-failures'
+        run: bash scripts/e2e/lib/infra-8409-ci-postgres.sh
+      - name: Enable user namespaces for the launcher audit
+        if: matrix.proof == 'infra-8409-shard-failures'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          unshare --user --map-root-user true
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
