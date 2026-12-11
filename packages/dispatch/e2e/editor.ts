@@ -707,6 +707,15 @@ export interface DocumentTransport {
     readonly sent: readonly DocumentFrame[];
     readonly dropped: readonly DocumentFrame[];
   }>;
+  /** Sends each held frame `select` takes once, in the order the page wrote them, on the socket
+   *  it came on, and goes on holding every other one in that order; the hold itself stays as it
+   *  is. A frame whose socket has closed since is dropped, as `releaseClientFrames` drops it. A
+   *  frame it sends overtakes the held frames the page wrote before it on that socket, and its
+   *  acknowledgement reaches the page only after theirs, as `holdClientFrames` says. */
+  sendHeldClientFrames(select: (frame: DocumentFrame) => boolean): Promise<{
+    readonly sent: readonly DocumentFrame[];
+    readonly dropped: readonly DocumentFrame[];
+  }>;
   /** How many SyncStep2 and Update frames the page wrote after the frame numbered `after` (all
    *  of them without it) carry a struct of `range`: each send of an edit, by the clocks its
    *  structs have. It throws for a frame among them it cannot read, which it cannot count. */
@@ -880,6 +889,18 @@ export async function documentTransport(
       for (const { frame, socket } of heldClientFrames.splice(0)) {
         (send(socket, frame) ? sent : dropped).push(frame);
       }
+      return { dropped, sent };
+    },
+    sendHeldClientFrames: async (select) => {
+      const sent: DocumentFrame[] = [];
+      const dropped: DocumentFrame[] = [];
+      const kept: typeof heldClientFrames = [];
+      for (const held of heldClientFrames.splice(0)) {
+        const { frame, socket } = held;
+        if (select(frame)) (send(socket, frame) ? sent : dropped).push(frame);
+        else kept.push(held);
+      }
+      heldClientFrames.push(...kept);
       return { dropped, sent };
     },
     clientSendCounts: (range, after = -1) => {

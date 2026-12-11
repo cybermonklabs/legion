@@ -993,12 +993,13 @@ test("reconnect to a behind room: the page's dependent edit reaches B before its
       (frame) => frame.socket === before && frame.sync === "update"
     );
     const p = await typeAfter(author, "Insertion slot.", " P-edit");
-    // From here what carries P, and the reconnect's SyncStep2, are held; U goes out.
-    author.transport.holdClientFrames((frame) =>
+    // From here what carries P, and the reconnect's SyncStep2, are held until the landing; U
+    // is held only until the page holds all of it, then goes out ahead of them.
+    const pOrSyncStep2 = (frame: DocumentFrame) =>
       frame.sync === "step2"
         ? frame.socket > before
-        : frame.sync === "update" && carriesClocks(frame, p)
-    );
+        : frame.sync === "update" && carriesClocks(frame, p);
+    author.transport.holdClientFrames(pOrSyncStep2);
     await expect
       .poll(
         () =>
@@ -1037,8 +1038,24 @@ test("reconnect to a behind room: the page's dependent edit reaches B before its
       )
       .toBe(true);
 
-    // U builds on P, and reaches B first.
+    // U builds on P, and reaches B first. Its frames are held until the page holds the whole of
+    // U, so B meets all of U before P, and a server that refuses U refuses the edit this row
+    // measures, rather than a first keystroke while `typeAfter` still reads the editor.
+    author.transport.holdClientFrames(
+      (frame) => pOrSyncStep2(frame) || (frame.socket === reconnected && frame.sync === "update")
+    );
     const u = await typeAfter(author, "P-edit", " U-edit");
+    await testInfo.attach("behind-room-ranges", {
+      body: JSON.stringify({ p, u }),
+      contentType: "application/json",
+    });
+    const uSent = await author.transport.sendHeldClientFrames(
+      (frame) => frame.socket === reconnected && frame.sync === "update" && carriesClocks(frame, u)
+    );
+    expect(uSent.sent.length, "U's frames went to B ahead of the held SyncStep2").toBeGreaterThan(
+      0
+    );
+    author.transport.holdClientFrames(pOrSyncStep2);
     let uFrame: DocumentFrame | undefined;
     await expect
       .poll(
