@@ -135,6 +135,8 @@
 #                     is put to the model anyway)
 #   --help            print this and exit
 set -euo pipefail
+# Keep the administrator and generated LOGIN capabilities out of shell tracing.
+{ set +x; } 2>/dev/null
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
@@ -390,6 +392,8 @@ API_FRONT_PID=""
 PROXY_FRONT_PID=""
 BROKER_PIDS=()
 CREATED_DB=false
+CIPHER_ROLES_DIR=""
+CIPHER_ROLES_PREPARED=false
 
 cleanup() {
   trap '' HUP INT TERM PIPE
@@ -403,6 +407,12 @@ cleanup() {
       wait "$pid" 2>/dev/null || true
     fi
   done
+  if [ "$CIPHER_ROLES_PREPARED" = true ]; then
+    pg_url_run "$POSTGRES_URL" psql -X -q -v ON_ERROR_STOP=1 \
+      -f "$CIPHER_ROLES_DIR/capabilities/cleanup.sql" >/dev/null 2>&1 ||
+      echo "dev-airlock: could not remove this instance's database LOGINs" >&2
+  fi
+  [ -z "$CIPHER_ROLES_DIR" ] || rm -rf -- "$CIPHER_ROLES_DIR"
   if [ "$CREATED_DB" = true ]; then
     # Best-effort: cleanup runs on every exit path and must never itself fail. It says which way
     # the drop went, so a database a failed drop leaves behind is named and not called dropped.
@@ -529,6 +539,19 @@ CREATED_DB=true
 echo "dev-airlock: created isolated database $DB_NAME" >&2
 # The banner names the database without any password the URL carries.
 DISPLAY_URL="$(pg_url_without_password "$POSTGRES_URL")"
+
+# This database gets its own LOGIN pair, never the nested dev-broker's pair.
+# Preparation stays outside the once-only migration block used by causal controls.
+CIPHER_ROLES_DIR="$(mktemp -d "$WORK_DIR/cipher-roles.XXXXXX")"
+mkdir -m 700 "$CIPHER_ROLES_DIR/capabilities"
+(umask 077; "$BROKER_BIN" database-rights >"$CIPHER_ROLES_DIR/rights.json")
+CIPHER_FIXTURE_ADMIN_URL="$POSTGRES_URL" \
+  bash "$SCRIPT_DIR/bootstrap-cipher-roles-fixture.sh" \
+    --admin-dsn-env CIPHER_FIXTURE_ADMIN_URL --inventory "$CIPHER_ROLES_DIR/rights.json" \
+    --out "$CIPHER_ROLES_DIR/capabilities" >"$WORK_DIR/bootstrap.log" 2>&1
+CIPHER_ROLES_PREPARED=true
+MIGRATION_DATABASE_URL="$(cat "$CIPHER_ROLES_DIR/capabilities/migration-url")"
+SERVING_DATABASE_URL="$(cat "$CIPHER_ROLES_DIR/capabilities/serving-url")"
 
 # --- The stand-ins. Each HTTPS stand's certificate carries the name a kind binds to it, since
 # the proxy verifies the name it dialled against the certificate the stand presents. The
@@ -800,7 +823,7 @@ start_broker() {
   local n="$1" log="$2"
   # Both replicas use one database. A failed migration starts neither of them.
   if [ "$BROKER_DATABASE_MIGRATED" != true ]; then
-    if ! BROKER_DATABASE_URL="$POSTGRES_URL" \
+    if ! BROKER_DATABASE_URL="$MIGRATION_DATABASE_URL" \
       "$BROKER_BIN" migrate >"$WORK_DIR/migrate.log" 2>&1; then
       echo "dev-airlock: migration failed; no airlock broker started (see $WORK_DIR/migrate.log)" >&2
       return 1
@@ -808,7 +831,8 @@ start_broker() {
     BROKER_DATABASE_MIGRATED=true
   fi
   : >"$log"
-  BROKER_DATABASE_URL="$POSTGRES_URL" \
+  BROKER_DATABASE_URL="$SERVING_DATABASE_URL" \
+  BROKER_DATABASE_SERVING_ROLE=cipher_serving \
   BROKER_PUBLIC_URL="$API_FRONT_URL" \
   BROKER_LISTEN_ADDR="127.0.0.1:0" \
   BROKER_METRICS_LISTEN_ADDR="127.0.0.1:0" \

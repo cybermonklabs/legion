@@ -42,6 +42,7 @@
 # that the password DEV_BROKER_POSTGRES_URL carries reaches every psql call in PGPASSWORD alone,
 # in no argument, and no banner line.
 set -euo pipefail
+unset BROKER_DATABASE_SERVING_ROLE
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 readonly project_root
@@ -54,6 +55,7 @@ readonly fake_bin_dir="${temporary_dir}/bin"
 # The TMPDIR each run is given: every directory the stack makes must be under it.
 readonly run_tmpdir="${temporary_dir}/tmp"
 mkdir -p "$fake_bin_dir" "$run_tmpdir"
+export CIPHER_TEST_ROLES_GENERATOR="$project_root/packages/envoy/internal/cipher/store/roles_generate.py"
 
 driver_pid=""
 cleanup() {
@@ -84,6 +86,16 @@ if [[ -n "${PGPASSWORD+set}" ]]; then
 else
   printf 'PGPASSWORD unset\n'
 fi >>"${DEV_AIRLOCK_TEST_PSQL_PASSWORDS:-/dev/null}"
+if [[ "$*" == *"ECHO=none"* ]]; then
+  database="${1%%\?*}"; database="${database##*/}"
+  while IFS= read -r line; do
+    case "$line" in '\echo '*) printf '{"database":"%s"}\n%s\n' "$database" "${line#* }" ;; esac
+  done
+  exit 0
+fi
+if [[ "${*: -2:1}" == -f && "${*: -1}" == */cleanup.sql ]]; then
+  cat "${@: -1}" >>"${DEV_AIRLOCK_TEST_PSQL_CALLS}.cleanup"
+fi
 if [[ -n "${DEV_AIRLOCK_TEST_DROP_FAILS:-}" && "$*" == *"drop database"* ]]; then
   echo 'psql: error: connection to server failed: Connection refused' >&2
   exit 2
@@ -208,28 +220,35 @@ ISSUER
     # proxy port only for a deployment that has one, and the metrics port always, after both.
     cat >"$out" <<'BROKER'
 #!/usr/bin/env bash
+if [[ "${1:-}" == database-rights && $# -eq 1 ]]; then
+  exec python3 -B -c 'import runpy,sys; r=runpy.run_path(sys.argv[1]); sys.stdout.write(r["canonical"](r["inventory"]()))' "$CIPHER_TEST_ROLES_GENERATOR"
+fi
 database="${BROKER_DATABASE_URL:?}"
 database="${database%%\?*}"
 database="${database##*/}"
 calls="${DEV_AIRLOCK_TEST_PSQL_CALLS:?}.broker"
 marker="${0}.migrated-${database}"
 if [[ $# -eq 1 && "$1" == migrate ]]; then
+  [[ "$BROKER_DATABASE_URL" == *://cipher_fixture_migrate_* ]] || exit 21
+  [[ -z "${BROKER_DATABASE_SERVING_ROLE:-}" ]] || exit 22
   printf 'migrate %s\n' "$database" >>"$calls"
   case "${DEV_AIRLOCK_TEST_MIGRATE_FAILS:-}:$database" in
     nested:dev_broker_* | airlock:dev_airlock_*) exit 19 ;;
   esac
-  printf '%s' "$BROKER_DATABASE_URL" >"$marker"
+  printf '%s' "${BROKER_DATABASE_URL#*@}" >"$marker"
   printf 'migrated %s\n' "$database" >>"$calls"
   exit 0
 fi
 [[ $# -eq 0 ]] || exit 2
 printf 'serve %s\n' "$database" >>"$calls"
-if [[ ! -f "$marker" || "$(<"$marker")" != "$BROKER_DATABASE_URL" ]]; then
-  echo "fake broker: serving before this binary migrated this database URL" >&2
+if [[ ! -f "$marker" || "$(<"$marker")" != "${BROKER_DATABASE_URL#*@}" ||
+  "$BROKER_DATABASE_URL" != *://cipher_fixture_serving_* || "${BROKER_DATABASE_SERVING_ROLE:-}" != cipher_serving ]]; then
+  echo "fake broker: serving requires its M-migrated database, a separate S LOGIN and cipher_serving" >&2
   exit 1
 fi
 printf '%s\n' "$$" >>"${DEV_AIRLOCK_TEST_PIDS:?}"
-echo "fake broker: pid=$$ db=${BROKER_DATABASE_URL:-} public=${BROKER_PUBLIC_URL:-} services=${BROKER_SERVICES:-} logins=${BROKER_SERVICE_LOGINS:-} fake_secrets=${BROKER_MEMORY_SECRETS_FILE:-} azure_secret=${BROKER_AZURE_LOGIN_SECRET:-} machine_login=${BROKER_MACHINE_LOGIN_URL:-} metrics=${BROKER_METRICS_LISTEN_ADDR:-}" >&2
+safe_database="postgres://cipher_serving@${BROKER_DATABASE_URL#*@}"
+echo "fake broker: pid=$$ db=$safe_database public=${BROKER_PUBLIC_URL:-} services=${BROKER_SERVICES:-} logins=${BROKER_SERVICE_LOGINS:-} fake_secrets=${BROKER_MEMORY_SECRETS_FILE:-} azure_secret=${BROKER_AZURE_LOGIN_SECRET:-} machine_login=${BROKER_MACHINE_LOGIN_URL:-} metrics=${BROKER_METRICS_LISTEN_ADDR:-}" >&2
 echo "fake broker airlock: pid=$$ profiles=${BROKER_PROFILES_FILE:-} proxy_url=${BROKER_AIRLOCK_PROXY_URL:-} ca_cert=${BROKER_AIRLOCK_CA_CERT_FILE:-} ca_key=${BROKER_AIRLOCK_CA_KEY_FILE:-} listen=${BROKER_AIRLOCK_LISTEN_ADDR:-} idle=${BROKER_AIRLOCK_IDLE_SECONDS:-} keep_values=${BROKER_AIRLOCK_TEST_KEEP_VALUES:-} no_kind=${BROKER_AIRLOCK_TEST_NO_KIND:-} github=${BROKER_AIRLOCK_TEST_GITHUB_API_BASE:-} google=${BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL:-} anthropic=${BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL:-} iam=${BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL:-} service_accounts=[${BROKER_SERVICE_ACCOUNT_SECRETS:-}] upstream_ca=${BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE:-} azure_authority=${BROKER_AIRLOCK_TEST_AZURE_AUTHORITY:-} dial_allow=[${BROKER_AIRLOCK_TEST_DIAL_ALLOW:-}] resolve=[${BROKER_AIRLOCK_TEST_RESOLVE:-}] kubernetes_service_host=[${KUBERNETES_SERVICE_HOST-unset}]" >&2
 echo "fake broker proxy: pid=$$ profiles=${BROKER_PROFILES_FILE:-} pool=${BROKER_PROXY_CA_POOL:-} test_ca_url=${BROKER_PROXY_TEST_CA_URL:-} clock_file=${BROKER_PROXY_TEST_CLOCK_OFFSET_FILE:-} margin=${BROKER_PROXY_TEST_RENEWAL_MARGIN-unset} release_roots=${BROKER_PROXY_RELEASE_ROOTS_FILE-unset}" >&2
 echo "fake broker judge: pid=$$ model_url=${BROKER_JUDGE_MODEL_URL:-} model=${BROKER_JUDGE_MODEL:-} protocol=${BROKER_JUDGE_MODEL_PROTOCOL:-} audience=${BROKER_JUDGE_MODEL_AUDIENCE:-} dispatch=${BROKER_JUDGE_DISPATCH_URL:-} token_file=${BROKER_JUDGE_DISPATCH_TOKEN_FILE:-} skip_checks=${BROKER_JUDGE_TEST_SKIP_CHECKS:-} metadata_host=${GCE_METADATA_HOST:-}" >&2
@@ -346,6 +365,7 @@ run_stack() {
   : >"$psql_calls"
   : >"${psql_calls}.broker"
   : >"$psql_passwords"
+  : >"${psql_calls}.cleanup"
   : >"$curl_calls"
   : >"$stands_calls"
   : >"$renew_calls"
@@ -392,7 +412,7 @@ exported() {
 }
 
 # The nested broker migrates its own database, then the airlock's one migration completes
-# before either replica. The stand-in also checks the complete URL against its private marker.
+# before either replica. The stand-in requires M for migrate and S plus cipher_serving to serve.
 assert_migration_order() {
   local replicas="$1" nested airlock expected
   nested="$(grep -o 'create database dev_broker_[a-z0-9]*' "$psql_calls" | cut -d' ' -f3)"
@@ -422,6 +442,24 @@ if [[ "$airlock_dir" != "$run_tmpdir"/* || "$dev_broker_dir" != "$run_tmpdir"/* 
 fi
 printf 'PASS: the run keeps its own work directory (%s) and dev-broker.sh'"'"'s (%s) under TMPDIR, never /tmp\n' \
   "$airlock_dir" "$dev_broker_dir"
+# Both owners have distinct LOGIN pairs and private outputs from the real helper.
+role_dirs=("$dev_broker_dir"/cipher-roles.* "$airlock_dir"/cipher-roles.*)
+[[ ${#role_dirs[@]} -eq 2 ]] || exit 1
+role_logins=()
+: >"${temporary_dir}/expected-cleanup"
+for role_dir in "${role_dirs[@]}"; do
+  capabilities="$role_dir/capabilities"
+  [[ "$(stat -c %a "$role_dir")" == 700 && "$(stat -c %a "$capabilities")" == 700 ]] || exit 1
+  for file in migration-url serving-url cleanup.sql; do
+    [[ "$(stat -c %a "$capabilities/$file")" == 600 ]] || exit 1
+  done
+  for file in migration-url serving-url; do
+    login="$(<"$capabilities/$file")"; login="${login#*://}"; login="${login%%:*}"
+    role_logins+=("$login")
+  done
+  cat "$capabilities/cleanup.sql" >>"${temporary_dir}/expected-cleanup"
+done
+[[ "$(printf '%s\n' "${role_logins[@]}" | sort -u | wc -l)" -eq 4 ]] || exit 1
 
 # The stands binary: dev-broker.sh builds it with the other five, and this run reads that one
 # from dev-broker.sh's own bin directory ($BASE_BIN_DIR) rather than compiling the same source
@@ -863,6 +901,20 @@ if ! grep -qF "dev-airlock: dropped this instance's database ${airlock_db}" "$lo
 fi
 printf 'PASS: stopping the run stops every one of the %d processes it started and drops the database it created (%s)\n' \
   "${#started_pids[@]}" "$airlock_db"
+for role_dir in "${role_dirs[@]}"; do
+  [[ ! -e "$role_dir" ]] || { echo "FAIL: capability directory survived cleanup" >&2; exit 1; }
+  cleanup_line="$(grep -nF -- " -f $role_dir/capabilities/cleanup.sql" "$psql_calls" | cut -d: -f1)"
+  cleanup_database="$(grep -F -- " -f $role_dir/capabilities/cleanup.sql" "$psql_calls")"
+  cleanup_database="${cleanup_database#psql }"; cleanup_database="${cleanup_database%% *}"
+  cleanup_database="${cleanup_database%%\?*}"; cleanup_database="${cleanup_database##*/}"
+  drop_line="$(grep -nF "drop database if exists ${cleanup_database};" "$psql_calls" | cut -d: -f1)"
+  [[ -n "$drop_line" ]] && ((cleanup_line < drop_line)) || exit 1
+  [[ -n "$cleanup_line" ]] || exit 1
+done
+cmp -s "${temporary_dir}/expected-cleanup" "${psql_calls}.cleanup" || {
+  echo "FAIL: both owners must execute their own LOGIN cleanup as A" >&2; exit 1;
+}
+printf 'PASS: nested and airlock databases use four distinct LOGINs and remove both private capability directories after LOGIN cleanup\n'
 
 # The URL's password reached every psql call, dev-broker.sh's and this run's own, in PGPASSWORD
 # alone: each call names the server without it - this run's create and drop of its own database

@@ -215,13 +215,15 @@
 # below is served, since they are the memory store's. Unset, the stack is the memory one above.
 # One set without the other is a usage error (exit 2).
 #
-# Needs bash, go, curl and jq, and a Postgres server. With DEV_BROKER_POSTGRES_URL it reaches
-# that server through psql, which is given the URL without its password and the password in
-# PGPASSWORD (scripts/lib/pg-url.sh), and without it, it starts the dispatch-pg container through
-# dev-postgres.sh, which needs Docker. It builds the memory secrets file and the profiles file
+# Needs bash, go, curl, jq, python3, psql and a Postgres server. Bootstrap uses host psql on
+# both database paths, with the password in PGPASSWORD (scripts/lib/pg-url.sh). Without
+# DEV_BROKER_POSTGRES_URL it starts the dispatch-pg container through dev-postgres.sh,
+# which needs Docker. It builds the memory secrets file and the profiles file
 # with jq -n and reads the stand's report and the broker's JSON log with jq, so a box without jq
 # fails once Postgres is up and the six builds have run.
 set -euo pipefail
+# Connection capabilities must never appear in inherited shell tracing.
+{ set +x; } 2>/dev/null
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -413,6 +415,8 @@ API_FRONT_PID=""
 # Set once this run's own create database succeeded: a run whose create failed (the name taken by
 # another run) must never drop that other run's database.
 CREATED_DB=false
+CIPHER_ROLES_DIR=""
+CIPHER_ROLES_PREPARED=false
 cleanup() {
   trap '' HUP INT TERM PIPE
   # The broker first, then the fronts before its API and its proxy, the issuer whose keys it
@@ -424,6 +428,12 @@ cleanup() {
       wait "$pid" 2>/dev/null || true
     fi
   done
+  if [ "$CIPHER_ROLES_PREPARED" = true ]; then
+    pg_url_run "$POSTGRES_URL" psql -X -q -v ON_ERROR_STOP=1 \
+      -f "$CIPHER_ROLES_DIR/capabilities/cleanup.sql" >/dev/null 2>&1 ||
+      echo "dev-broker: could not remove this instance's database LOGINs" >&2
+  fi
+  [ -z "$CIPHER_ROLES_DIR" ] || rm -rf -- "$CIPHER_ROLES_DIR"
   if [ "$CREATED_DB" = true ]; then
     # Best-effort: cleanup runs on every exit path and must never itself fail, even if the server
     # is already gone or the drop fails for some other reason. It says which way the drop went, so
@@ -501,6 +511,19 @@ if [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
 else
   echo "dev-broker: built all six into $BIN_DIR" >&2
 fi
+
+# Prepare distinct migration and serving LOGINs for this newly created database.
+# The helper publishes capabilities only on success; none belongs in retained logs.
+CIPHER_ROLES_DIR="$(mktemp -d "$WORK_DIR/cipher-roles.XXXXXX")"
+mkdir -m 700 "$CIPHER_ROLES_DIR/capabilities"
+(umask 077; "$BROKER_BIN" database-rights >"$CIPHER_ROLES_DIR/rights.json")
+CIPHER_FIXTURE_ADMIN_URL="$POSTGRES_URL" \
+  bash "$SCRIPT_DIR/bootstrap-cipher-roles-fixture.sh" \
+    --admin-dsn-env CIPHER_FIXTURE_ADMIN_URL --inventory "$CIPHER_ROLES_DIR/rights.json" \
+    --out "$CIPHER_ROLES_DIR/capabilities" >"$WORK_DIR/bootstrap.log" 2>&1
+CIPHER_ROLES_PREPARED=true
+MIGRATION_DATABASE_URL="$(cat "$CIPHER_ROLES_DIR/capabilities/migration-url")"
+SERVING_DATABASE_URL="$(cat "$CIPHER_ROLES_DIR/capabilities/serving-url")"
 
 # await <what> <seconds> <log file> <grep -E pattern> [pid to watch]
 # Waits for a line one process logs, and fails the run the moment that process dies instead of
@@ -778,7 +801,7 @@ fi
 # Serving only checks the schema. Run this selected binary's migration command first, keeping
 # the database URL in its environment and diagnostics in this run's work directory.
 echo "dev-broker: migrating the broker database..." >&2
-if ! BROKER_DATABASE_URL="$POSTGRES_URL" \
+if ! BROKER_DATABASE_URL="$MIGRATION_DATABASE_URL" \
   "$BROKER_BIN" migrate >"$WORK_DIR/migrate.log" 2>&1; then
   echo "dev-broker: migration failed; no broker started (see $WORK_DIR/migrate.log)" >&2
   exit 1
@@ -792,7 +815,8 @@ echo "dev-broker: starting broker..." >&2
 # (the header): its port, the front's URL, the stands' authority, which it signs with and trusts
 # upstream, and the github-tls stand's address; KUBERNETES_SERVICE_HOST is empty so a run in a pod
 # starts it as the local process it is.
-BROKER_DATABASE_URL="$POSTGRES_URL" \
+BROKER_DATABASE_URL="$SERVING_DATABASE_URL" \
+BROKER_DATABASE_SERVING_ROLE=cipher_serving \
 BROKER_PUBLIC_URL="$PUBLIC_URL" \
 BROKER_MACHINE_LOGIN_URL="http://127.0.0.1/credentials/machine" \
 BROKER_SECRETS_STORE="$SECRETS_STORE" \

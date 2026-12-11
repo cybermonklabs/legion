@@ -39,6 +39,8 @@
 # sudo, unshare, setpriv, Playwright's Chromium and a loopback database, and runs on the authorized
 # grade route; without them it is UNKNOWN, never a pass.
 set -uo pipefail
+# The proof reads private LOGIN capabilities; inherited tracing must not print them.
+{ set +x; } 2>/dev/null
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
@@ -97,7 +99,7 @@ DSN_QUERY="${BASH_REMATCH[3]:-}"
 PASSWORD=""
 if [[ "$DSN_SERVER" =~ ^postgres(ql)?://[^:/@]*:([^@/]*)@ ]]; then PASSWORD="${BASH_REMATCH[2]}"; fi
 
-for tool in go jq curl psql setsid sha256sum tar awk diff date; do
+for tool in go jq curl psql setsid sha256sum tar awk diff date stat; do
 	command -v "$tool" >/dev/null 2>&1 || refuse "needs $tool on PATH"
 done
 mkdir -p "$ARTIFACTS" || refuse "cannot create --artifacts $ARTIFACTS"
@@ -118,7 +120,7 @@ GO_STATUS=0 GO_OUTPUT=""
 # The planted row: version 1 recorded under an identity no embedded file has, in the version table
 # shape the runner creates, so the real migrate command refuses it (pgmigrate.Refusal).
 PLANTED_NAME="0001_fresh_broker_check_planted.up.sql"
-PLANT_SQL="create table broker_schema_migrations (version bigint primary key, applied_at timestamptz not null default now(), name text, checksum text, applied_checksum text); insert into broker_schema_migrations (version, name, checksum, applied_checksum) values (1, '$PLANTED_NAME', repeat('f', 64), repeat('f', 64))"
+PLANT_SQL="create table broker_schema_migrations (version bigint primary key, applied_at timestamptz not null default now(), name text, checksum text, applied_checksum text); alter table broker_schema_migrations owner to cipher_migrate; grant select on broker_schema_migrations to cipher_serving; insert into broker_schema_migrations (version, name, checksum, applied_checksum) values (1, '$PLANTED_NAME', repeat('f', 64), repeat('f', 64))"
 MIGRATIONS_DIR="$SOURCE_ROOT/packages/envoy/internal/cipher/store/migrations"
 FIRST_MIGRATION="$(find "$MIGRATIONS_DIR" -maxdepth 1 -name '*.up.sql' -printf '%f\n' | LC_ALL=C sort | head -n1)"
 [ -n "$FIRST_MIGRATION" ] || refuse "the source holds no embedded broker migration"
@@ -212,6 +214,56 @@ versions_recorded() { # <database>: the version rows that record a name and an i
 }
 ci_results_databases() {
 	admin_sql "select coalesce(string_agg(datname, ' ' order by datname), '') from pg_database where datname like 'ci\_results\_broker\_%'"
+}
+
+# Snapshot only identities and a private directory's name, never its capabilities.
+# A serving backend must already exist: a published file alone is not startup proof.
+snapshot_roles() { # <launcher work directory>
+	local root="$1" dir="" candidate migration serving database migrate_login serving_login active file count=0
+	[ -n "$root" ] && [ -d "$root" ] || return 1
+	local candidates=("$root/capabilities" "$root"/cipher-roles.*/capabilities "$root"/cipher-roles-*/capabilities)
+	for candidate in "${candidates[@]}"; do
+		[ -d "$candidate" ] || continue
+		dir="$candidate"
+		count=$((count + 1))
+	done
+	[ "$count" = 1 ] || return 1
+	[ "$(stat -c %a "$dir")" = 700 ] && [ "$(stat -c %a "${dir%/*}")" = 700 ] || return 1
+	for file in migration-url serving-url cleanup.sql; do
+		[ -s "$dir/$file" ] && [ "$(stat -c %a "$dir/$file")" = 600 ] || return 1
+	done
+	migration="$(cat "$dir/migration-url")" serving="$(cat "$dir/serving-url")"
+	database="${serving%%\?*}"; database="${database##*/}"
+	migrate_login="${migration#*://}"; migrate_login="${migrate_login%%:*}"
+	serving_login="${serving#*://}"; serving_login="${serving_login%%:*}"
+	[[ "$migrate_login" =~ ^cipher_fixture_migrate_[a-f0-9]+$ &&
+		"$serving_login" =~ ^cipher_fixture_serving_[a-f0-9]+$ &&
+		"$database" =~ ^[a-z0-9_]+$ ]] || return 1
+	active="$(admin_sql "select count(*) from pg_stat_activity where datname='$database' and usename='$serving_login'")" || return 1
+	[ "$active" -gt 0 ] || return 1
+	[ "$(pg_url_run "$migration" psql -X -Atq -v ON_ERROR_STOP=1 -c 'select session_user')" = "$migrate_login" ] || return 1
+	[ "$(pg_url_run "$serving" psql -X -Atq -v ON_ERROR_STOP=1 -c "select session_user where pg_has_role(session_user,'cipher_serving','USAGE') and not pg_has_role(session_user,'cipher_migrate','MEMBER')")" = "$serving_login" ] || return 1
+	(umask 077; printf '%s\n' "${dir%/*}" "$migrate_login" "$serving_login" >"$WORK/roles-${root##*/}")
+}
+
+roles_gone() { # <launcher work directory>: this invocation's LOGINs and capability files
+	local state=()
+	[ -f "$WORK/roles-${1##*/}" ] || return 1
+	mapfile -t state <"$WORK/roles-${1##*/}"
+	[ "${#state[@]}" = 3 ] && [ ! -e "${state[0]}" ] &&
+		[ "$(admin_sql "select count(*) from pg_roles where rolname in ('${state[1]}','${state[2]}')")" = 0 ]
+}
+
+# Capture short-lived owners while their suites run; each snapshot is taken once.
+roles_watch() { # <TMPDIR> <launcher pid>
+	local dir
+	while kill -0 "$2" 2>/dev/null; do
+		for dir in "$1"/dev-stack.* "$1"/ci-results-stack-* "$1"/dispatch-e2e-cipher-roles.*; do
+			[ -d "$dir" ] && [ ! -f "$WORK/roles-${dir##*/}" ] || continue
+			snapshot_roles "$dir" >/dev/null 2>&1 || true
+		done
+		sleep 0.2
+	done
 }
 
 # --- Processes -------------------------------------------------------------------------------------
@@ -491,6 +543,7 @@ run_dev_broker() {
 	if [ "$CONTROL" = none ]; then
 		[ "$result" = 0 ] || unjudged "stack ready" "dev-broker.sh did not print its ready banner (wait status $result)"
 		row PASS "stack ready" "dev-broker.sh created $database and printed its banner"
+		judge "prepared LOGIN separation" "private M/S capabilities authenticate as distinct LOGINs; serving has a live S backend" snapshot_roles "$dir"
 		judge "migrate before serving" "the selected broker's migrate reported every migration applied before the broker's first record" \
 			migrated_before "$dir/migrate.log" "$dir/broker.log"
 		judge "health" "GET /healthz at the broker answered 200" health_ok "$(banner_value "$log" AGENT_SECRETS_URL)"
@@ -511,6 +564,9 @@ run_dev_broker() {
 	fi
 	judge "cleanup" "every process of the launcher's group stopped on SIGTERM" stop_group "$GROUP_PID"
 	judge "database dropped" "the launcher dropped its database ${database:-(none read)}" databases_gone "$database"
+	if [ "$CONTROL" = none ]; then
+		judge "LOGIN and file cleanup" "this invocation's M/S LOGINs and private capability directory are gone" roles_gone "$dir"
+	fi
 }
 
 # --- dev-airlock -----------------------------------------------------------------------------------
@@ -542,6 +598,9 @@ airlock_run() { # <launcher> [--one-broker]
 	if [ "$CONTROL" = none ]; then
 		[ "$result" = 0 ] || unjudged "stack ready ($form)" "dev-airlock.sh did not print its ready banner (wait status $result)"
 		row PASS "stack ready ($form)" "dev-airlock.sh created $database beside dev-broker.sh's $base"
+		judge "airlock LOGIN separation ($form)" "the airlock database has its own private M/S pair and a live S backend" snapshot_roles "$dir"
+		judge "nested LOGIN separation ($form)" "the nested broker database has a separate private M/S pair and a live S backend" \
+			snapshot_roles "$(banner_value "$log" DEV_BROKER_DIR)"
 		judge "health ($form)" "GET /healthz at the API front answered 200" health_ok "$(banner_value "$log" AGENT_SECRETS_URL)"
 		n=0
 		while IFS= read -r api; do
@@ -572,6 +631,11 @@ airlock_run() { # <launcher> [--one-broker]
 	fi
 	judge "cleanup ($form)" "every process of the launcher's group stopped on SIGTERM" stop_group "$GROUP_PID"
 	judge "databases dropped ($form)" "the launchers dropped ${database:-(none read)} and ${base:-(none read)}" databases_gone "$base" "$database"
+	if [ "$CONTROL" = none ]; then
+		judge "airlock LOGIN and file cleanup ($form)" "the airlock's unique LOGINs and capabilities are gone" roles_gone "$dir"
+		judge "nested LOGIN and file cleanup ($form)" "the nested owner's unique LOGINs and capabilities are gone" \
+			roles_gone "$(banner_value "$log" DEV_BROKER_DIR)"
+	fi
 }
 
 run_dev_airlock() {
@@ -597,7 +661,7 @@ stack_tree() { # sets STACK_SCRIPTS, the scripts directory the run starts from
 	make_tree "$WORK/tree" packages/envoy || unjudged "scratch copy" "the source could not be copied"
 	STACK_SCRIPTS="$WORK/tree/packages/envoy/scripts"
 	edit_launcher "$STACK_SCRIPTS/dev-stack.sh" "$STACK_START" '^  fi$' "$DEV_STACK_MARKER" \
-		"$(plant_line '    ' 'pg_url_run "${BROKER_POOL_DATABASE_URL%[?&]pool_max_conns=10}" psql')" || finish
+		"$(plant_line '    ' 'pg_url_run "$BROKER_DATABASE_URL" psql')" || finish
 }
 
 # stack_refused judges one control's dev-stack.sh run from its work directory, and from the stack's
@@ -660,6 +724,7 @@ run_dev_stack() { # [--callout]
 	if [ "$CONTROL" = none ]; then
 		[ "$result" = 0 ] || unjudged "stack ready" "dev-stack.sh $* did not print its ready banner (wait status $result)"
 		row PASS "stack ready" "dev-stack.sh $* printed its banner"
+		judge "prepared LOGIN separation" "the broker database has private M/S capabilities and a live S backend" snapshot_roles "$dir"
 		judge "migrate before serving" "the stack's migrate completed before the first replica's first record" \
 			migrated_before "$dir/logs/broker-migrate.log" "$dir/logs/broker.log"
 		judge "broker health" "GET /healthz at the broker answered 200" health_ok "$(banner_value "$log" AGENT_SECRETS_URL)"
@@ -681,6 +746,9 @@ run_dev_stack() { # [--callout]
 	fi
 	judge "cleanup" "every process of the launcher's group stopped on SIGTERM" stop_group "$GROUP_PID"
 	stack_dropped "$dir"
+	if [ "$CONTROL" = none ]; then
+		judge "LOGIN and file cleanup" "the broker's M/S LOGINs and private capability directory are gone" roles_gone "$dir"
+	fi
 }
 
 run_approve() {
@@ -691,7 +759,12 @@ run_approve() {
 	stack_tree
 	mkdir -p "$tmp" || return 1
 	TMPDIR="$tmp" LEGION_TEST_PG_DSN="$DSN" start_group "$log" bash "$STACK_SCRIPTS/approve-check.sh"
+	roles_watch "$tmp" "$GROUP_PID" &
+	WATCH_PID=$!
 	await_exit "$GROUP_PID" 5400
+	[ "$EXIT_STATUS" != 124 ] || kill -TERM "$WATCH_PID" 2>/dev/null || true
+	wait "$WATCH_PID" 2>/dev/null || true
+	WATCH_PID=""
 	if [ "$CONTROL" = none ]; then
 		judge "approval flow" "approve-check.sh exited $EXIT_STATUS: every step, the planted-token control included" test "$EXIT_STATUS" = 0
 		for dir in "$tmp"/dev-stack.*; do
@@ -700,6 +773,7 @@ run_approve() {
 			judge "stack $stacks migrate before serving" "dev-stack.sh's migrate in ${dir##*/} completed before its broker's first record" \
 				migrated_before "$dir/logs/broker-migrate.log" "$dir/logs/broker.log"
 			stack_dropped "$dir"
+			judge "stack $stacks LOGIN and file cleanup" "the observed M/S pair of ${dir##*/} and its capability directory are gone" roles_gone "$dir"
 		done
 		judge "stacks" "approve-check.sh started $stacks dev-stack.sh run(s) through start_stack" test "$stacks" -ge 4
 	else
@@ -714,30 +788,51 @@ run_approve() {
 
 # --- dispatch-e2e ----------------------------------------------------------------------------------
 
-RUN_BROKER_MIGRATE='^  "[$]work/broker" migrate$'
+RUN_BROKER_MIGRATE='^  BROKER_DATABASE_URL="[$]migration_database_url" "[$]work/broker" migrate &$'
 
 run_dispatch_e2e() {
-	local name database tree out issuer_log="$WORK/issuer.log" broker_log="$WORK/run-broker.log" issuer_port issuer_pid
+	local name database tree out issuer_log="$WORK/issuer.log" broker_log="$WORK/run-broker.log" issuer_port issuer_pid tmp="$WORK/dispatch-tmp" pid status dir owners=0
 	command -v bun >/dev/null 2>&1 || unjudged "prerequisites" "the Dispatch browser suite needs bun"
 	name="$(random_name)"
 	database="${name}_broker"
 	create_driver_database "$name" || unjudged "dispatch database" "could not create this run's Dispatch database"
 	DRIVER_DATABASES+=("$database")
 	if [ "$CONTROL" = none ]; then
-		(cd "$SOURCE_ROOT/packages/dispatch" && DATABASE_URL="$(database_url "$name")" \
-			bun run e2e -- --project=chromium --workers=1 e2e/broker-approval.e2e.ts) >"$WORK/dispatch-e2e.log" 2>&1
-		judge "real approval operation" "e2e/broker-approval.e2e.ts passed against run-broker.sh's real broker" test "$?" = 0
+		mkdir -p "$tmp" || return 1
+		TMPDIR="$tmp" DATABASE_URL="$(database_url "$name")" start_group "$WORK/dispatch-e2e.log" \
+			bash -c 'cd "$1" && exec bun run e2e -- --project=chromium --workers=1 e2e/broker-approval.e2e.ts' _ "$SOURCE_ROOT/packages/dispatch"
+		pid=$GROUP_PID
+		roles_watch "$tmp" "$pid" &
+		WATCH_PID=$!
+		status=0
+		wait "$pid" || status=$?
+		wait "$WATCH_PID" 2>/dev/null || true
+		WATCH_PID=""
+		judge "real approval operation" "e2e/broker-approval.e2e.ts passed against run-broker.sh's real broker" test "$status" = 0
+		for dir in "$WORK"/roles-dispatch-e2e-cipher-roles.*; do
+			[ -f "$dir" ] || continue
+			owners=$((owners + 1))
+			judge "owner $owners LOGIN and file cleanup" "the observed M/S pair and per-invocation capability directory are gone" roles_gone "$tmp/${dir##*/roles-}"
+		done
+		judge "observed broker owners" "observed $owners prepared owner(s) while the browser suite served" test "$owners" -gt 0
 		judge "explicit migration recorded" "the broker database run-broker.sh recreated records all $EMBEDDED_COUNT embedded versions with identities, which serving never writes" \
 			test "$(versions_recorded "$database" 2>/dev/null)" = "$EMBEDDED_COUNT"
 		return
 	fi
 	tree="$WORK/tree"
-	make_tree "$tree" packages/dispatch/e2e packages/envoy/scripts/lib || unjudged "scratch copy" "the source could not be copied"
+	make_tree "$tree" packages/dispatch/e2e packages/envoy/scripts/lib \
+		packages/envoy/scripts/bootstrap-cipher-roles-fixture.sh \
+		packages/envoy/internal/cipher/store/roles_generate.py \
+		packages/envoy/internal/cipher/store/roles_policy.json \
+		packages/envoy/internal/cipher/store/roles_objects.sql \
+		packages/envoy/internal/cipher/store/roles_catalog.sql \
+		packages/envoy/internal/cipher/store/roles_migration.sql \
+		packages/envoy/internal/cipher/store/migrations || unjudged "scratch copy" "the source could not be copied"
 	out="$tree/packages/envoy/out/dispatch-e2e-broker"
 	build_tools "$out" dev-oidc-issuer=./cmd/dev-oidc-issuer requestseed=./internal/cipher/ciphertest/requestseed ||
 		unjudged "harness binaries" "go build of dev-oidc-issuer and requestseed failed"
 	cp "$HEAD_BROKER" "$out/broker" || unjudged "harness binaries" "the tested broker could not be copied into the harness directory"
-	edit_launcher "$tree/packages/dispatch/e2e/run-broker.sh" "$RUN_BROKER_MIGRATE" "" "$RUN_BROKER_MIGRATE" \
+	edit_launcher "$tree/packages/dispatch/e2e/run-broker.sh" "$RUN_BROKER_MIGRATE" '^  # End broker migration$' "$RUN_BROKER_MIGRATE" \
 		"$(plant_line '  ' 'pg_url_run "$broker_database_url" psql_without_hostaddr')" before || finish
 	DATABASE_URL="$(database_url "$name")" DISPATCH_E2E_BROKER_BIN_DIR="$out" start_group "$issuer_log" bash "$tree/packages/dispatch/e2e/run-broker.sh" issuer
 	issuer_pid="$GROUP_PID"
@@ -766,11 +861,15 @@ CI_RESULTS_TEST="a CI job's pass is stored at the commit it tested, under the jo
 # ci_results_watch keeps a copy of the stack's migrate and broker logs, with their times, while the
 # suite runs: the suite removes its stack directory when it ends.
 ci_results_watch() { # <tmp> <copy> <pid>
-	local file
+	local file dir
 	mkdir -p "$2" || return 1
 	while kill -0 "$3" 2>/dev/null; do
 		for file in "$1"/ci-results-stack-*/migrate.log "$1"/ci-results-stack-*/broker*.log; do
 			[ ! -f "$file" ] || cp -pu "$file" "$2/" 2>/dev/null
+			dir="${file%/*}"
+			if [ "$CONTROL" = none ] && log_has_record "$file" "broker listening" && [ ! -f "$WORK/roles-${dir##*/}" ]; then
+				snapshot_roles "$dir" >/dev/null 2>&1 || true
+			fi
 		done
 		sleep 0.2
 	done
@@ -818,6 +917,16 @@ run_ci_results() {
 		fi
 	fi
 	judge "database dropped" "no CI results broker database outlived the suite" test "$(ci_results_databases)" = "$databases"
+	if [ "$CONTROL" = none ]; then
+		local state observed=0
+		for state in "$WORK"/roles-ci-results-stack-*; do
+			[ -f "$state" ] || continue
+			observed=$((observed + 1))
+			judge "owner $observed LOGIN and file cleanup" "the observed CI results M/S pair and private capability directory are gone" \
+				roles_gone "$tmp/${state##*/roles-}"
+		done
+		judge "observed broker owners" "observed $observed prepared CI results owner(s)" test "$observed" -gt 0
+	fi
 }
 
 # --- fleet, solo and restricted-member -------------------------------------------------------------
@@ -888,21 +997,21 @@ run_fleet() {
 	if [ "$CONTROL" = none ]; then
 		run='^(TestTwoBrokers|TestABrokerFleetDerivesItsRereadRate)$' passing="TestTwoBrokers TestABrokerFleetDerivesItsRereadRate"
 	fi
-	go_launcher multiprocess_test.go '^	if out, err := migrationCommand\(t, binary, fleet\.DatabaseURL, migrateCommand\)' \
-		'	freshBrokerCheckPlant(t, fleet.DatabaseURL)' multiprocess "$run" "$passing" TestABrokerFleetDerivesItsRereadRate \
+	go_launcher multiprocess_test.go '^	if out, err := migrationCommand\(t, binary, storetest\.MigrationURL\(t, fleet\.DatabaseURL\), migrateCommand\)' \
+		'	freshBrokerCheckPlant(t, storetest.AdminURL(t, fleet.DatabaseURL))' multiprocess "$run" "$passing" TestABrokerFleetDerivesItsRereadRate \
 		"explicit migrate before the fleet serves"
 }
 
 run_solo() {
 	local subtest=TestTwoBrokers/6_ADrainingProcessFailsReadinessAndServesOn
-	go_launcher multiprocess_test.go '^	if out, err := migrationCommand\(t, binary, solo\.DatabaseURL, migrateCommand\)' \
-		'	freshBrokerCheckPlant(t, solo.DatabaseURL)' multiprocess '^TestTwoBrokers$/^6_ADrainingProcessFailsReadinessAndServesOn$' \
+	go_launcher multiprocess_test.go '^	if out, err := migrationCommand\(t, binary, fixture\.MigrationURL, migrateCommand\)' \
+		'	freshBrokerCheckPlant(t, fixture.AdminURL)' multiprocess '^TestTwoBrokers$/^6_ADrainingProcessFailsReadinessAndServesOn$' \
 		"$subtest" "$subtest" "explicit migrate before the solo broker serves"
 }
 
 run_restricted_member() {
-	go_launcher restricted_member_test.go '^	if out, err := migrationCommand\(t, buildBroker\(t\), databaseURL, migrateCommand\)' \
-		'	freshBrokerCheckPlant(t, databaseURL)' "" '^TestARestrictedMembersMachineLoginEnrollsNothing$' \
+	go_launcher restricted_member_test.go '^	if out, err := migrationCommand\(t, buildBroker\(t\), fixture\.MigrationURL, migrateCommand\)' \
+		'	freshBrokerCheckPlant(t, fixture.AdminURL)' "" '^TestARestrictedMembersMachineLoginEnrollsNothing$' \
 		TestARestrictedMembersMachineLoginEnrollsNothing TestARestrictedMembersMachineLoginEnrollsNothing \
 		"explicit migrate before either serving process"
 }
@@ -942,6 +1051,11 @@ run_media() {
 	else
 		TMPDIR="$tmp" DATABASE_URL="$(database_url "$name")" start_group "$log" bash "$tree/docs/site/media/broker/rig.sh" -- true
 	fi
+	if [ "$CONTROL" = none ]; then
+		await_line "$log" '^rig: ready\.$' 3600 "$GROUP_PID" || true
+		dir="$(find "$tmp" -maxdepth 1 -name 'legion-docs-broker.*' -type d | head -n1)"
+		judge "prepared LOGIN separation" "the media broker has private M/S capabilities and a live S backend" snapshot_roles "$dir"
+	fi
 	await_exit "$GROUP_PID" 3600
 	dir="$(find "$tmp" -maxdepth 1 -name 'legion-docs-broker.*' -type d | head -n1)"
 	[ -n "$dir" ] || unjudged "rig" "the rig made no work directory (exit $EXIT_STATUS)"
@@ -961,6 +1075,9 @@ run_media() {
 	judge "cleanup" "every process of the rig's group ended" group_ended "$GROUP_PID"
 	suffix="${dir##*.}"
 	judge "database dropped" "the rig dropped docs_broker_${suffix,,}" databases_gone "docs_broker_${suffix,,}"
+	if [ "$CONTROL" = none ]; then
+		judge "LOGIN and file cleanup" "the media broker's M/S LOGINs and capability directory are gone" roles_gone "$dir"
+	fi
 }
 
 # --- main ------------------------------------------------------------------------------------------

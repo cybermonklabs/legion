@@ -93,14 +93,15 @@ cat >"$work/broker" <<EOF
 #!/usr/bin/env bash
 tr '\0' ' ' </proc/\$\$/cmdline >"$work/broker-cmdline"
 tr '\0' '\n' </proc/\$\$/environ | sed 's/=.*//' | sort >"$work/broker-environ"
+printf '%s\n' "\${BROKER_DATABASE_SERVING_ROLE:-}" >"$work/broker-serving-role"
 echo '{"message":"broker listening","addr":"127.0.0.1:1"}'
 echo '{"message":"airlock proxy listening","addr":"127.0.0.1:2"}'
 exec sleep 60
 EOF
 chmod +x "$work/bin/env" "$work/broker"
-# The stand-in's environment is exactly these three; the real env starts it, not the recording one.
+# The S capability and its declaration must survive extra-replica inheritance together.
 "$real_env" -i PATH="$work/bin:/usr/bin:/bin" BROKER_DATABASE_URL='postgres://broker:not-a-secret@127.0.0.1:5999/db' \
-  STAND_IN=1 sleep 60 &
+  BROKER_DATABASE_SERVING_ROLE=cipher_serving STAND_IN=1 sleep 60 &
 stand_in=$!
 # broker_env reads the stand-in's environment once it is sleep's, not env's before it execs sleep;
 # a stand-in that is not sleep by the end of the wait ends the test, naming what it is.
@@ -122,11 +123,13 @@ no_password_in_arguments() {
 check "the shared extra broker start puts the stack broker's password in no process's arguments" \
   no_password_in_arguments
 if ! no_password_in_arguments; then cat "$work/argv" "$work/broker-cmdline" 2>/dev/null || true; fi
-want_environ="$(printf '%s\n' BROKER_AIRLOCK_LISTEN_ADDR BROKER_DATABASE_URL BROKER_JUDGE_MODEL BROKER_LISTEN_ADDR BROKER_METRICS_LISTEN_ADDR PATH STAND_IN | sort)"
+want_environ="$(printf '%s\n' BROKER_AIRLOCK_LISTEN_ADDR BROKER_DATABASE_SERVING_ROLE BROKER_DATABASE_URL BROKER_JUDGE_MODEL BROKER_LISTEN_ADDR BROKER_METRICS_LISTEN_ADDR PATH STAND_IN | sort)"
 got_environ="$(cat "$work/broker-environ" 2>/dev/null || true)"
 check "the shared extra broker start gives the broker exactly the stack broker's environment and its overrides" \
   test "$got_environ" = "$want_environ"
 [[ "$got_environ" == "$want_environ" ]] || printf 'the broker had: %s\n' "$(tr '\n' ' ' <<<"$got_environ")"
+check "the shared extra broker inherits the literal serving-role declaration" \
+  test "$(cat "$work/broker-serving-role")" = cipher_serving
 check "the shared extra broker start answers the addresses, the log and the pid of the broker it started" \
   test "${EXTRA_API_ADDR:-} ${EXTRA_PROXY_ADDR:-} ${EXTRA_LOG:-} ${EXTRA_PID:-}" = "127.0.0.1:1 127.0.0.1:2 $work/broker-test.log ${EXTRA_BROKER_PIDS[0]:-none}"
 

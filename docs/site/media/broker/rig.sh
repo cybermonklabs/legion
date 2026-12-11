@@ -40,6 +40,8 @@
 # setpriv, which give the helper its hostname; nothing else from the machine: no credential, private
 # hostname or production service.
 set -euo pipefail
+# Never trace administrator or generated LOGIN capabilities.
+{ set +x; } 2>/dev/null
 
 # Nothing but DATABASE_URL decides where this run's SQL and seed go: libpq's psql also follows
 # PGHOSTADDR (which replaces the URL's host), PGHOST and PGSERVICE, and the e2e harness's seed
@@ -127,6 +129,7 @@ mkdir -p "$work/logs" "$work/bin" "$work/agent"
 
 broker_pid='' issuer_pid='' fake_envoy_pid='' fake_github_pid='' dispatch_pid='' helper_pid='' dispatch_keeper_pid=''
 broker_database='' admin_url='' dispatch_port='' fake_envoy_port='' fake_github_port=''
+cipher_roles_dir='' cipher_roles_prepared=false
 cleanup() {
   local status=$? pid
   # A run that died before it read the helper's pid file (below) reads it here. The helper wrote
@@ -146,6 +149,12 @@ cleanup() {
     stop_pid "$pid"
   done
   stop_pid "$dispatch_keeper_pid"
+  if [ "$cipher_roles_prepared" = true ]; then
+    pg_url_run "$broker_database_url" psql -X -q -v ON_ERROR_STOP=1 \
+      -f "$cipher_roles_dir/capabilities/cleanup.sql" >/dev/null 2>&1 ||
+      note "could not remove this run's broker database LOGINs"
+  fi
+  [ -z "$cipher_roles_dir" ] || rm -rf -- "$cipher_roles_dir"
   if [ -n "$broker_database" ]; then
     PGOPTIONS="-c client_min_messages=warning" pg_url_run "$admin_url" psql -q \
       -c "drop database if exists ${broker_database} with (force)" >/dev/null 2>&1 || true
@@ -172,6 +181,19 @@ broker_database_url="${url_base%/*}/${run_database}${url_query}"
 PGOPTIONS="-c client_min_messages=warning" pg_url_run "$admin_url" psql -v ON_ERROR_STOP=1 -q \
   -c "create database ${run_database}"
 broker_database=$run_database
+
+# Bootstrap is not part of the removable migrate block: an omitted migrate must
+# still exercise serving on a prepared, empty database.
+cipher_roles_dir="$(mktemp -d "$work/cipher-roles.XXXXXX")"
+mkdir -m 700 "$cipher_roles_dir/capabilities"
+(umask 077; "$work/bin/broker" database-rights >"$cipher_roles_dir/rights.json")
+CIPHER_FIXTURE_ADMIN_URL="$broker_database_url" \
+  bash "$root/packages/envoy/scripts/bootstrap-cipher-roles-fixture.sh" \
+    --admin-dsn-env CIPHER_FIXTURE_ADMIN_URL --inventory "$cipher_roles_dir/rights.json" \
+    --out "$cipher_roles_dir/capabilities" >"$work/logs/bootstrap.log" 2>&1
+cipher_roles_prepared=true
+migration_database_url="$(cat "$cipher_roles_dir/capabilities/migration-url")"
+serving_database_url="$(cat "$cipher_roles_dir/capabilities/serving-url")"
 
 # --- The broker, on a made-up secret of the operator's at the human tier, so the operator approves
 # every request for it, and a grant lasts until its session ends. --------------------------------
@@ -213,14 +235,15 @@ keep_port dispatch_keeper dispatch_port
 dispatch_url="http://127.0.0.1:${dispatch_port}"
 
 note "migrating the broker database"
-if ! (exec_with_env PATH="$PATH" BROKER_DATABASE_URL="$broker_database_url" \
+if ! (exec_with_env PATH="$PATH" BROKER_DATABASE_URL="$migration_database_url" \
   -- "$work/bin/broker" migrate) >"$work/logs/migrate.log" 2>&1; then
   fail "broker migration failed; no broker started (see $work/logs/migrate.log)"
 fi
 
 note "starting the broker"
 start_process broker exec_with_env PATH="$PATH" \
-  BROKER_DATABASE_URL="$broker_database_url" \
+  BROKER_DATABASE_URL="$serving_database_url" \
+  BROKER_DATABASE_SERVING_ROLE=cipher_serving \
   BROKER_LISTEN_ADDR=127.0.0.1:0 \
   BROKER_PUBLIC_URL=http://127.0.0.1:0 \
   BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0 \
