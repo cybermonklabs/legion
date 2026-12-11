@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -483,11 +484,23 @@ func (p *lockProbe) reset(t *testing.T) {
 	})
 }
 
-// stalledPendingList is GET /v1/pending, as Dispatch's client asks for it, with the
-// pending_memberships table locked for the row's whole run.
+// stalledPendingList is GET /v1/pending with limit=100, as Dispatch's client asks for it,
+// with the pending_memberships selection table locked for the row's whole run.
+// This build's membership generation must already be ready: a lock wait alone does not
+// prove that the explicit page reader was selected. The route keys on the build's
+// generation (store.PendingMembershipGeneration), never the newest one the schema
+// defines, so a newer ready generation would not select the reader here.
 func stalledPendingList(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
 	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
+	var ready bool
+	if err := ts.Store.Pool.QueryRow(t.Context(), `select coalesce((select ready from pending_membership_generations where generation=$1),false)`,
+		store.PendingMembershipGeneration).Scan(&ready); err != nil {
+		t.Fatalf("read pending membership generation %d's readiness: %v", store.PendingMembershipGeneration, err)
+	}
+	if !ready {
+		t.Fatalf("pending membership generation %d is not ready; the stalled pending-list fixture requires the explicit page reader", store.PendingMembershipGeneration)
+	}
 	probe := newLockProbe(t, ts, "pending_memberships")
 	dispatch := ts.dispatchClient(t)
 	if dispatch.HTTP.Transport != nil {

@@ -638,6 +638,7 @@ func TestRereadingAProfileNameRereadsItsSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { policytest.WaitEffects(t, cur) })
 	described.take()
 
 	store.Put(policytest.TypeSecret(appSourceName, appOwner, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
@@ -674,6 +675,7 @@ func TestRereadingAWordRereadsItsApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { policytest.WaitEffects(t, cur) })
 	described.take()
 
 	wantMoved := []string{
