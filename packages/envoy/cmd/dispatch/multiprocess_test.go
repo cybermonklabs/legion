@@ -4116,11 +4116,12 @@ func waitForPassBehind(
 // (refs.MarkStaleExcerpts, staleExcerptDocumentsQuery), named by its probe of each document's
 // mention, which stands on one line of that query, so a re-indent of the query leaves it whole, and
 // which no other statement either process sends carries; and the block-index pass's read of the
-// documents owed an index (docs' owedDocuments), which reads each of its two partial indexes in a
-// branch of its own and holds this text in both.
+// documents owed an index (docs' owedDocuments), named by the head of its branch of the documents
+// never indexed, which stands on one line of that query and which no other statement either
+// process sends carries.
 const (
 	referenceExcerptPassStatement = "cross join lateral (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text limit 1) mention"
-	blockIndexPassStatement       = "select artifact_id from document_block_versions"
+	blockIndexPassStatement       = "select n.artifact_id from document_block_versions n"
 )
 
 // Every leased maintenance loop takes a named lease for the length of its pass, so the second
