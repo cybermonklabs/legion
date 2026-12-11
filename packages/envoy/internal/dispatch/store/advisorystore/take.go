@@ -484,16 +484,17 @@ type unlockResult struct {
 // takeRows are the rows of a take's own statement, which the registry reads before Next or Close
 // lets pgx end the statement and the tracer end the take (attempt.finish): a batched take's clock,
 // which its timed statement answers first in each row (timedStatement), the last row's being its
-// grant, and an owner try's granted keys. The blocking owner statement returns only a fleet flag,
+// grant, and a traced try's answer, which tells the tracker whether it took its key: an owner try's
+// granted keys, and a scalar try's boolean. The blocking owner statement returns only a fleet flag,
 // so it needs no key read. A batched take's rows hide the clock: their columns, field
 // descriptions, raw and decoded values and Scan are the statement's own. Close reads the rows left
 // before it closes them, as pgx's Close reads and drops them, so a Close before the last row still
-// keeps the last row's clock and every granted key.
+// keeps the last row's clock, every granted key and the try's answer.
 type takeRows struct {
 	pgx.Rows
 	a    *attempt
 	dest []any // Scan's destinations behind the clock's skipped one
-	err  error // the clock's decoding failure
+	err  error // the first failure to decode the clock or a scalar try's answer
 }
 
 // timed reports whether the rows answer the clock first: a batched take's.
@@ -504,18 +505,17 @@ func (r *takeRows) Next() bool {
 		r.a.untraced(r.Rows.Err())
 		return false
 	}
-	// column is the first of the statement's own columns: the try's key, behind a batched take's clock.
+	// column is the first of the statement's own columns: the try's answer, behind a batched take's
+	// clock.
 	a, values, column := r.a, r.Rows.RawValues(), 0
 	if r.timed() {
 		column = 1
-		field := r.Rows.FieldDescriptions()[0]
-		if err := r.Rows.TypeMap().Scan(field.DataTypeOID, field.Format, values[0], &a.serverGrant); err != nil && r.err == nil {
-			r.err = err
-		}
+		r.decode(values, 0, &a.serverGrant)
 	}
-	if a.traced && a.take.owners && a.take.statement.Mode == Tried {
-		key := string(values[column])
-		if a.ownerGrant == "" {
+	if a.traced && a.take.statement.Mode == Tried {
+		if !a.take.owners {
+			r.decode(values, column, &a.granted)
+		} else if key := string(values[column]); a.ownerGrant == "" {
 			a.ownerGrant = key
 		} else {
 			if a.ownerGrants == nil {
@@ -525,6 +525,15 @@ func (r *takeRows) Next() bool {
 		}
 	}
 	return true
+}
+
+// decode decodes column i of values, the current row's, into dest with the rows' type map, as Scan
+// would, and keeps the first failure for Err.
+func (r *takeRows) decode(values [][]byte, i int, dest any) {
+	field := r.Rows.FieldDescriptions()[i]
+	if err := r.Rows.TypeMap().Scan(field.DataTypeOID, field.Format, values[i], dest); err != nil && r.err == nil {
+		r.err = err
+	}
 }
 
 // Scan scans the statement's own columns into dest. Where dest is one pgx.RowScanner, its ScanRow

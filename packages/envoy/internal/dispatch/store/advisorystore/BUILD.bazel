@@ -10,6 +10,7 @@ go_library(
         "rows.go",
         "take.go",
         "timers.go",
+        "writeclock.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/advisorystore",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -41,6 +42,7 @@ go_test(
     ],
     embed = [":advisorystore"],
     deps = [
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",

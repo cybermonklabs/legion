@@ -2,13 +2,18 @@ package advisorystore
 
 import (
 	"context"
+	"log/slog"
+	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -417,6 +422,58 @@ func TestTheHoldTable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.run(instrumented(t, pool))
 		})
+	}
+}
+
+// A batched take on a traced connection with no write clock - its pool's config set, after
+// TracePool, an AfterNetConnect of its own that wraps the connection, as a diagnostic wrapper does
+// - has no S: its part logs one error that names the missing clock and the take's lock, and the
+// take observes no wait and no hold, while the connection still keeps its hold to the commit.
+func TestABatchedTakeWithNoWriteClockLogsAndTimesNothing(t *testing.T) {
+	// Not parallel: it installs the process's lock timers and default logger.
+	r := instrumented(t, testPool(t, false))
+	logged := &logtest.Recorder{}
+	logtest.SetDefault(t, logged)
+	config := r.pool.Config()
+	config.ConnConfig.AfterNetConnect = func(_ context.Context, _ *pgconn.Config, conn net.Conn) (net.Conn, error) {
+		return struct{ net.Conn }{conn}, nil
+	}
+	pool, err := pgxpool.NewWithConfig(r.ctx, config)
+	must(t, err)
+	t.Cleanup(pool.Close)
+	tx, err := pool.Begin(r.ctx)
+	must(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	var batch pgx.Batch
+	var locks Batch
+	locks.Queue(&batch, LockIssueRank("UNCLOCKED"))
+	must(t, locks.Send(r.ctx, tx, &batch).Close())
+	held := 0
+	if s, _ := tx.Conn().PgConn().CustomData()[stateKey].(*connection); s != nil {
+		held = len(s.tx)
+	}
+	if held != 1 {
+		t.Errorf("the connection keeps %d transaction holds after the take, want its one", held)
+	}
+	must(t, tx.Commit(r.ctx))
+	r.counts(&IssueRank, 0, 0)
+	var failures []slog.Record
+	for _, record := range logged.Records() {
+		if record.Level == slog.LevelError {
+			failures = append(failures, record)
+		}
+	}
+	var named []string
+	if len(failures) == 1 {
+		failures[0].Attrs(func(attr slog.Attr) bool {
+			if attr.Key == "locks" {
+				named, _ = attr.Value.Any().([]string)
+			}
+			return true
+		})
+	}
+	if len(failures) != 1 || !strings.Contains(failures[0].Message, "no write clock") || !slices.Contains(named, IssueRank.Name) {
+		t.Errorf("the take logged %d errors (%v), want one that names the missing write clock and the lock %s", len(failures), failures, IssueRank.Name)
 	}
 }
 

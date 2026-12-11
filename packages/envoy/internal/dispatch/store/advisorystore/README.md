@@ -151,11 +151,17 @@ A take that goes out alone, a try or a statement that embeds a take, is timed by
 
 pgx sends a batch as one pipeline, and Postgres sends its answers only at the batch's end, so no client clock can time one statement of a batch.
 A take in a batch, where every take that waits goes, is timed on the server's clock instead (`Batch.Send`).
-Each part of a batch that holds a take starts with `select clock_timestamp()`, the server's time T0, against S, the client's time as pgx sends the part, and a server time T is the client time S + (T - T0).
+Each part of a batch that holds a take starts with `select clock_timestamp()`, the server's time T0, against S, the client's clock at the start of the connection's latest write before the part's first answer, and a server time T is the client time S + (T - T0).
+S comes from the write clock that `TraceConn` puts on every traced connection with the tracer (`TracePool` through it), never from the time pgx was handed the part.
+A cold batch's preparation round trip, in which pgx prepares the statements its connection has not cached, comes before that write, and so stays out of the hold.
+A part that pgx writes in more than one write still takes S from a write of the part, and the gap between those writes is local, not a network leg.
+A part on a connection with no write clock logs an error and times nothing: its takes observe no wait and no hold, while the connection still keeps their holds for the skip rule and the lock-order recorder.
 A take's start is the clock that the lift just before a take that waits answers, or a clock read just before a take that does not wait, and its grant is the clock that its own statement answers after its lock.
 Its wait runs from its start to its grant, and its hold starts at its grant, also when a later statement of the batch fails.
 A take whose statement fails waits from its start to its failure's arrival, and starts no hold.
 A batched owner try that took no key answers no clock, and observes no wait.
+
+On a TLS connection the clock is the connection beneath TLS, whose writes are the TLS records of the connection's writes, since pgx's SCRAM channel binding reads the server's certificate only off the TLS connection itself.
 
 A take in a batch sends its statement inside a select that answers the server's clock first, and hides that column from every reader of its result.
 A test that finds a take waiting in `pg_stat_activity` reads that text from the take (`Take.SQL`); a statement that embeds a take embeds the row's own statement (`Take.Fragment`).

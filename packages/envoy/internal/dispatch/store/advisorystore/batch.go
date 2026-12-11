@@ -3,6 +3,8 @@ package advisorystore
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -35,10 +37,11 @@ func (b *Batch) Queue(batch *pgx.Batch, t Take) QueuedTake {
 // those of the take, and its SQL the take's (SQL): Track gives it the take's timed statement
 // (timedStatement), which a try's SQL is not. Install the caller's callback before calling Track.
 // The callback reads the take's own result alone, through results whose first read the registry
-// answers (takeResults): the registry reads the take's clock off the result and hands the
-// callback the statement's own command tag, rows or row. Close reads the answers of the statements
-// Send adds around the take. A take that a statement of the caller's embeds (Embed) goes out alone,
-// never in a batch.
+// answers (takeResults): the registry reads the take's clock, and a try's answer, off the result
+// and hands the callback the statement's own command tag, rows or row, so a granted try keeps its
+// hold and its recorder take whichever of them the callback reads. Close reads the answers of the
+// statements Send adds around the take. A take that a statement of the caller's embeds (Embed) goes
+// out alone, never in a batch.
 func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 	if t.embedded {
 		panic("advisorystore: an embedded take of " + t.row.Name + " goes out alone, never in a batch")
@@ -65,17 +68,18 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 	return item
 }
 
-// Send sends one batch, or one part of a write batch, in one round trip, without changing the
-// order of its statements, and times each take of the part on the server's clock: pgx sends the
-// part as one pipeline, and Postgres sends the answers of its statements only at its end, so no
-// client clock can time one statement of it. A part that holds a take starts with the server's
-// clock (clockSQL), the part's T0, against S, the client's clock as pgx sends it (sentPart). Each
-// take that waits (Take.waits) goes out between the statements around its wait, which Send adds
-// before and after the take's own query (lockwait.go), whose lift answers the server's clock as
-// the take starts (liftWithClock); a take that does not wait goes out behind the server's clock
-// alone. The take's own statement answers the clock at its grant (timedStatement). The takes of
-// another part of the same write batch are another send's. A part with no take goes out as it is.
-// Close the returned results as usual.
+// Send sends one batch, or one part of a write batch, without changing the order of its
+// statements, and times each take of the part on the server's clock: pgx writes the part as one
+// pipeline, after any round trip of its own that prepares a statement its connection has not
+// cached, and Postgres sends the answers of its statements only at its end, so no client clock can
+// time one statement of it. A part that holds a take starts with the server's clock (clockSQL), the
+// part's T0, against S, the client's clock at the start of the connection's latest write before
+// the part's first answer (sentPart). Each take that waits (Take.waits) goes out between the
+// statements around its wait, which Send adds before and after the take's own query (lockwait.go),
+// whose lift answers the server's clock as the take starts (liftWithClock); a take that does not
+// wait goes out behind the server's clock alone. The take's own statement answers the clock at its
+// grant (timedStatement). The takes of another part of the same write batch are another send's. A
+// part with no take goes out as it is. Close the returned results as usual.
 func (b *Batch) Send(ctx context.Context, sender BatchSender, batch *pgx.Batch) pgx.BatchResults {
 	if len(b.takes) == 0 {
 		return sender.SendBatch(ctx, batch)
@@ -94,15 +98,21 @@ func (b *Batch) Send(ctx context.Context, sender BatchSender, batch *pgx.Batch) 
 	if takes == 0 {
 		return sender.SendBatch(ctx, batch)
 	}
-	p := &sentPart{ctx: ctx, takes: b.takes, attempts: make([]*attempt, 0, takes), at: time.Now()}
+	p := &sentPart{ctx: ctx, takes: b.takes, attempts: make([]*attempt, 0, takes)}
 	batch.QueuedQueries = p.queue(batch.QueuedQueries, added)
 	return &partResults{BatchResults: sender.SendBatch(context.WithValue(ctx, batchKey{}, p), batch), part: p}
 }
 
 // sentPart is one part of a batch as Send sent it, whose takes it times on the server's clock: at
-// is S, the client's clock as the part went out, which the tracer sets again as pgx sends it
-// (TraceBatchStart), after the wait for a pool's connection, and t0 is T0, the server's clock as
-// the part's first statement ran. A server time T is the client time S + (T - T0) (client).
+// is S, the client's clock at the start of the connection's latest write before the part's first
+// answer, and t0 is T0, the server's clock as the part's first statement ran (readT0). A server
+// time T is the client time S + (T - T0) (client). S comes from the write clock that TraceConn puts
+// on every traced connection with the tracer (writeClock), never from the time the part was handed
+// to pgx: pgx writes the part's statements in one flush, after any round trip of its own, such as
+// the one that prepares a cold batch's statements, so that round trip stays out of the part's
+// holds. A part that pgx writes in more than one write still takes S from a write of the part, and
+// the gap between those writes is local, not a network leg. A part on a connection with no write
+// clock has no S: its takes observe no wait and no hold (attempt.finish).
 type sentPart struct {
 	ctx      context.Context
 	takes    map[*pgx.QueuedQuery]*attempt // the Batch's, which can hold the takes of other parts
@@ -149,10 +159,41 @@ func (p *sentPart) queue(queued []*pgx.QueuedQuery, added int) []*pgx.QueuedQuer
 	return sent
 }
 
-// readT0 reads the part's T0, its first answer.
+// readT0 reads the part's T0, its first answer, and then its S (readS).
 func (p *sentPart) readT0(results pgx.BatchResults) error {
 	p.t0Read = true
-	return results.QueryRow().Scan(&p.t0)
+	rows, err := results.Query()
+	if err != nil {
+		return err
+	}
+	conn := rows.Conn()
+	if err = scanRow(rows, &p.t0); err != nil {
+		return err
+	}
+	p.readS(conn)
+	return nil
+}
+
+// readS sets the part's S from conn, the connection that answered the part's T0: the start of its
+// latest write before that answer (writeClock). For a part pgx sends as one pipeline, that write
+// sent the part's statements, since pgx writes nothing more before it reads their answers. Where
+// conn has no write clock, the part has no S, and where a take of the part is timed, one error
+// names the missing clock and the locks of the part's takes.
+func (p *sentPart) readS(conn *pgx.Conn) {
+	if conn != nil {
+		if clock := writeClockOf(conn.PgConn().Conn()); clock != nil {
+			p.at = clock.lastWrite()
+			return
+		}
+	}
+	if !slices.ContainsFunc(p.attempts, func(a *attempt) bool { return a.metrics != nil }) {
+		return
+	}
+	locks := make([]string, len(p.attempts))
+	for i, a := range p.attempts {
+		locks[i] = a.take.row.Name
+	}
+	slog.Error("advisorystore: a batch's connection has no write clock (TraceConn), so its takes observe no wait and no hold", "locks", locks)
 }
 
 // end ends each take of the part that never answered, once the part's results ended with err:
@@ -222,8 +263,8 @@ func (r *partResults) Close() error {
 
 // takeResults are a batch's results as a tracked take's own callback reads them (Batch.Track):
 // their first read answers the take's own statement through the registry, which reads the take's
-// clock off it and hides it (takeRows), as Exec, Query or QueryRow answers a statement; each later
-// read is the batch's own.
+// clock and a try's answer off it and hides the clock (takeRows), as Exec, Query or QueryRow
+// answers a statement; each later read is the batch's own.
 type takeResults struct {
 	pgx.BatchResults
 	item QueuedTake
