@@ -442,6 +442,7 @@ go_test(
         "upload_rebuild_plain_test.go",
         "upload_rebuild_test.go",
         "upload_render_once_test.go",
+        "version_line_feeds_test.go",
         "waits_on_person_test.go",
         "websocket_test.go",
         "write_corpus_reads_test.go",
