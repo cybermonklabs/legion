@@ -40,6 +40,20 @@ harness_test(
     ],
 )
 
+# Job test: exact native query/Git bytes and failures across live, record and replay, including
+# callers whose diagnostic fallback must not absorb a missing record.
+harness_test(
+    name = "bazel_patterns_test",
+    src = "bazel-patterns.test.sh",
+    data = [
+        "bazel_patterns.py",
+        "test-inventory.sh",
+        "tree-aggregates.sh",
+        "//.github/scripts:go_build_tags.py",
+        "//.github/scripts:go_name_lists.py",
+    ],
+)
+
 # Job test: bazel-select.sh's answer for each event and each case that runs a job whole, over
 # bazel-diff's answers (captured in the pod) and event payloads, with a stand-in Bazel that
 # answers bazel query over the test targets testdata/select/tests.txt

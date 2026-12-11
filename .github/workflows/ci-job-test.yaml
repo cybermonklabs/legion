@@ -302,6 +302,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start bazel/coverage-list.test.sh bash bazel/coverage-list.test.sh
       - name: Test the Bazel cache fill
         run: .github/scripts/harness-pool.sh start bazel/cache-fill.test.sh bash bazel/cache-fill.test.sh
+      - name: Test the Bazel query record and replay boundary
+        run: .github/scripts/harness-pool.sh start bazel/bazel-patterns.test.sh bash bazel/bazel-patterns.test.sh
 
       - id: e2e-lib-tests
         name: Test the live proofs' libraries (the proof human's check, the held-port helper)

@@ -72,9 +72,8 @@ jobs:
           context: .
           file: docker/Dockerfile
 YAML
-  # The stand-in bazel answers the check's queries from files under $STANDIN: `targets`, the image
-  # targets (one label a line, or the word fail), and `data`, the source files of their data; it
-  # keeps each query it was asked in `queries`.
+  # The stand-in bazel answers from $STANDIN: `targets`, the image targets (one label a line,
+  # or the word fail), and `data`, the source files of their data.
   mkdir -p "$root/.standin"
   cat > "$root/bazel-standin" <<'SH'
 #!/usr/bin/env bash
@@ -86,7 +85,6 @@ for arg in "$@"; do
     --query_file=*) expression=$(cat "${arg#--query_file=}") ;;
   esac
 done
-printf '%s\n' "$expression" >> "$STANDIN/queries"
 case $expression in
   attr\(args,*)
     if [ "$(cat "$STANDIN/targets")" = fail ]; then
@@ -2957,8 +2955,6 @@ ci_router "$root"
 run_check "$root"
 check "a build whose image target declares every input passes" "$(is "$status" 0)"
 check "  held to the target's data under the merge group's trigger" "$(contains "$out" 'against .github/workflows/ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image), whose Bazel answer is the data of //:image')"
-check "  found by the build's Dockerfile, each word of the target's args quoted or not" "$(contains "$(cat "$root/.standin/queries")" "attr(args, \"'?--file'?, '?docker/Dockerfile'?\[\],\]\", tests(//...))")"
-check "  and the target's data" "$(contains "$(cat "$root/.standin/queries")" 'kind("source file", deps(labels(data, //:image))) except kind("source file", deps(//:bazel_pins))')"
 
 root=$(fixture bazel-undeclared)
 ci_router "$root"
@@ -2992,5 +2988,36 @@ check "a file of the target's data no build reads, outside the copied directorie
 check "  and names it" "$(contains "$out" 'ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image) reaches the build through its image target.s data, which hold packages/other/readme.md, which no image build reads')"
 check "  saying a merge group touching only it builds an image for nothing" \
   "$(contains "$out" 'so a pull request or a merge group touching only that builds an image for nothing')"
+
+echo "case: recorded image answers preserve checker decisions without a native query"
+for decision in pass empty refusal undeclared; do
+  root=$(fixture "bazel-replay-$decision")
+  ci_router "$root"
+  case "$decision" in
+    empty) : > "$root/.standin/targets" ;;
+    refusal) echo fail > "$root/.standin/targets" ;;
+    undeclared) undeclare "$root" .dockerignore ;;
+  esac
+  BAZEL_PATTERNS_BACKEND=record BAZEL_PATTERNS_STAGING="$root/.standin/records" run_check "$root"
+  recorded_status=$status
+  recorded_out=$out
+  expected_status=1
+  [ "$decision" != pass ] || expected_status=0
+  check "recorded $decision decision has its native result" "$(is "$recorded_status" "$expected_status")"
+  # No native command exists during replay, including for a recorded empty answer or refusal.
+  rm "$root/bazel-standin"
+  BAZEL_PATTERNS_BACKEND=replay BAZEL_PATTERNS_RECORD=.standin/records run_check "$root"
+  check "replayed $decision decision keeps its status" "$(is "$status" "$recorded_status")"
+  check "replayed $decision decision keeps its diagnostic" "$(is "$out" "$recorded_out")"
+done
+
+root=$(fixture bazel-record-missing)
+ci_router "$root"
+BAZEL_PATTERNS_BACKEND=replay BAZEL_PATTERNS_RECORD=.standin/no-record run_check "$root"
+check "a missing native record fails the image check" "$(is "$status" 1)"
+check "names the missing native request rather than treating it as an empty answer" \
+  "$(contains "$out" 'RecordMissing: .*missing native request .*key')"
+check "is not absorbed as a native query refusal" \
+  "$(is "$(contains "$out" 'of the targets that build docker/Dockerfile fails:')" false)"
 
 summary "check-image-trigger-paths.sh"

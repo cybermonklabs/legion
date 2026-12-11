@@ -28,3 +28,24 @@ The worker image carries Bazel:
 A Bazel at another version is not there and cannot be downloaded there:
 set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
 In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`skills/legion-worker/references/tools.md`).
+
+## Native graph query records
+
+`bazel/bazel_patterns.py` is the shared query boundary for the graph checks.
+Its default backend is live; `BAZEL` still names the executable.
+To record the requests a check actually makes, set `BAZEL_PATTERNS_BACKEND=record` and `BAZEL_PATTERNS_STAGING` to an absolute directory, then run the check normally.
+Each completed request publishes `<staging>/<sha256>/request`, `status`, `stdout`, and, for a native refusal, `stderr`.
+The key covers canonical JSON of the tool, ordered arguments and exact input text, not the executable wrapper or temporary query-file path.
+Repeating a request still runs it live and refuses changed answer bytes.
+
+To replay, unset `BAZEL_PATTERNS_STAGING`, set `BAZEL_PATTERNS_BACKEND=replay` and `BAZEL_PATTERNS_RECORD` to the record directory relative to the check's working directory, then run the same check.
+The replay path cannot be absolute or contain `..`.
+Replay starts no Bazel or Git process; a missing request or invalid entry is an error, never an empty answer or a native refusal.
+These records do not yet bind answers to a commit or supply CI preparation.
+
+Python callers use `query_lines(text, output="label", options=())` for stripped nonempty lines, `query_output(...)` for unstripped text lines, or `query_text(...)` for full text.
+`QueryFailed.stderr` retains raw refusal bytes; `git_ls_files()` returns Git's native quoted inventory as text.
+Shell callers use `python3 bazel/bazel_patterns.py query --output=package -- //...` or `python3 bazel/bazel_patterns.py ls-files` for exact raw stdout.
+The CLI preserves native refusal stdout, stderr and exit status; backend failures exit 70 and must not enter a native-refusal diagnostic fallback.
+Recording accepts Bazel exits 0, 3 and 7; interruption, resource, environment, internal and unknown exits fail recording instead of publishing a refusal.
+`bash bazel/bazel-patterns.test.sh` tests these boundaries without starting Bazel; an optional `Boundary.test_<name>` argument selects one case.
