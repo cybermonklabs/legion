@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { expect, type Page, type Route } from "@playwright/test";
 
 import {
+  expectDrawnInPinnedFaces,
   judgeReading,
   type LayoutFailure,
   PINNED_FACE_SHEET,
@@ -644,14 +645,19 @@ test("a window scrolled sideways reads as it does unscrolled @pr", async ({ page
   expect(said(await page.evaluate(measureLayout))).toEqual(expected);
 });
 
-// The rows require each pinned face to load (`pinFontFaces`, which any row that measures text may
-// call): it passes once the faces load, and again after the next load, and a face the route
-// answers with a 404 fails it, as a sheet that never reached the page would. And a page can
-// replace its document after `page.goto` returns: the app reloads when a lazy chunk fails to
-// download, which a loaded box provokes (`net::ERR_NETWORK_CHANGED`, seen in a trace of the
-// agents row). The layout sheet reaches the new document without another call, so the reading
-// taken there is still in the pinned faces and with no transitions.
-test("a pinned face that does not load fails a reading, and the layout sheet reaches a document the page replaces @pr", async ({
+// A row that measures text requires each pinned face to load (`pinFontFaces`, which it calls once,
+// before the text it measures has drawn): it passes once the faces load, and again after the next
+// load, and a face the route answers with a 404 fails it, as a sheet that never reached the page
+// would. And a page can replace its document after `page.goto` returns: the app reloads when a
+// lazy chunk fails to download, which a loaded box provokes (`net::ERR_NETWORK_CHANGED`, seen in a
+// trace of the agents row). The layout sheet reaches the new document without another call, so
+// the reading taken there is still in the pinned faces and with no transitions. A layout reading
+// requires only the faces its page draws, and loads none itself (`expectDrawnInPinnedFaces`). On
+// pages whose root is in `Inter`, as the app's is, a page of words passes it with `Inter` 400 the
+// one pinned face loaded, and still passes with the bold face answered with a 404, which fails a
+// page whose words hold bold (`Inter` 700); a 404 for the face of its words fails the page of
+// words (`Inter` 400).
+test("a pinned face that does not load fails pinFontFaces, one the page draws fails a reading, and the layout sheet reaches a document the page replaces @pr", async ({
   page,
 }) => {
   const origin = "http://layout-fonts.test";
@@ -684,6 +690,40 @@ test("a pinned face that does not load fails a reading, and the layout sheet rea
   );
   await page.goto(`${origin}/`);
   await expect(pinFontFaces(page)).rejects.toThrow("Liberation Sans 700");
+
+  for (const [path, words] of [
+    ["/words", "words"],
+    ["/bold", "words <b>bold</b>"],
+  ]) {
+    await page.route(`${origin}${path}`, (route) =>
+      route.fulfill({
+        body: `<!doctype html><html style="font-family: Inter"><p>${words}</p></html>`,
+        contentType: "text/html",
+      })
+    );
+  }
+  await page.goto(`${origin}/words`);
+  await expectDrawnInPinnedFaces(page);
+  // The check loaded no face: the one loaded is the face the words are drawn in.
+  expect(
+    await page.evaluate(() =>
+      [...document.fonts]
+        .filter((face) => face.status === "loaded")
+        .map((face) => `${face.family.replace(/^"|"$/g, "")} ${face.weight}`)
+    )
+  ).toEqual(["Inter 400"]);
+  await page.route("**/__layout-fonts/dejavu/DejaVuSans-Bold.ttf", (route) =>
+    route.fulfill({ body: "gone", status: 404 })
+  );
+  await page.goto(`${origin}/bold`);
+  await expect(expectDrawnInPinnedFaces(page)).rejects.toThrow("Inter 700 (error)");
+  await page.goto(`${origin}/words`);
+  await expectDrawnInPinnedFaces(page);
+  await page.route("**/__layout-fonts/dejavu/DejaVuSans.ttf", (route) =>
+    route.fulfill({ body: "gone", status: 404 })
+  );
+  await page.goto(`${origin}/words`);
+  await expect(expectDrawnInPinnedFaces(page)).rejects.toThrow("Inter 400 (error)");
 });
 
 /** How long the settle row holds the shown document's own count read, and then the Inbox mark,

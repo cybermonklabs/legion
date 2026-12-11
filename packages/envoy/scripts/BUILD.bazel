@@ -418,6 +418,15 @@ filegroup(
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 
+# exec-env.sh, which scripts/e2e/lib/rig.sh sources at the first start that gives a service its
+# settings through the environment, and which the scan of the e2e scripts
+# (scripts/e2e/lib/source-scan.ts) reads through it, for //scripts/e2e/lib:bun_test.
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = ["lib/exec-env.sh"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 exports_files(
     ["fixtures/github/push.json"],
