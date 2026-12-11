@@ -1946,4 +1946,7 @@ func TestEveryEvidenceValueStaysWithinItsSizedBound(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("the largest carried-and-sparse set", testCarriedRowsWithinBound)
+	t.Run("a carried row at the bound renews outside the refused commit", testCarriedRowBoundRefusal)
 }

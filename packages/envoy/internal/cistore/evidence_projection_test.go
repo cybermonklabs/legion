@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"reflect"
 	"slices"
 	"strconv"
 	"testing"
@@ -11,7 +12,9 @@ import (
 
 // A mask is a persisted projection, never a source observation. This holds for a guarded queued
 // run and for a shared name whose highest-id run is resolved but another App's run masks the name.
-// A bare answer can advance evidence without changing either PR entry or its evidence_seq.
+// A bare answer can advance evidence without changing either PR entry or its evidence_seq. The
+// claim's bridge then restores the stale mask from live evidence once, as queued with no marker,
+// committing no evidence version and asking no read, and writes nothing on the next claim.
 func TestAMaskedProjectionNeverInventsSourceProgress(t *testing.T) {
 	for _, shared := range []bool{false, true} {
 		t.Run("shared name "+strconv.FormatBool(shared), func(t *testing.T) {
@@ -41,8 +44,27 @@ func TestAMaskedProjectionNeverInventsSourceProgress(t *testing.T) {
 				t.Fatalf("the qualifying queued answer did not discharge the hold: %+v", settled)
 			}
 			assertEvidenceAsk(t, g.store, runs[0], false)
+			if rewritten, err := g.store.bridgeBeforeClaim(keyOf(runs[0])); err != nil || !rewritten {
+				t.Fatalf("the claim's bridge did not restore the stale masked projection after the bare answer: %t, %v", rewritten, err)
+			}
+			restored := g.record(t, runs[0])
+			entries := []Check{restored.Checks[runs[0].CheckName]}
+			if restored.Ext != nil {
+				entries = append(entries, restored.Ext.OtherRuns...)
+			}
+			for _, entry := range entries {
+				if entry.Status != "queued" || entry.Conclusion != "" {
+					t.Fatalf("the restored record projects %+v, want each run queued as the evidence holds it", restored)
+				}
+			}
+			if markerOf(restored) != nil {
+				t.Fatalf("the restored record keeps the stale marker %v", markerOf(restored))
+			}
+			if after := evidenceOf(t, g.store, runs[0]); after.Seq != settled.Seq || after.Ledger.Changes != settled.Ledger.Changes {
+				t.Fatalf("restoring the projection committed evidence %d over %d", after.Seq, settled.Seq)
+			}
 			if rewritten, err := g.store.bridgeBeforeClaim(keyOf(runs[0])); err != nil || rewritten {
-				t.Fatalf("the stale masked projection is not inert after the bare answer: %t, %v", rewritten, err)
+				t.Fatalf("the claim's bridge wrote the restored record again: %t, %v", rewritten, err)
 			}
 			assertQueuedSource(t, evidenceOf(t, g.store, runs[0]), runs)
 			assertEvidenceAsk(t, g.store, runs[0], false)
@@ -139,29 +161,69 @@ func assertQueuedSource(t *testing.T, value evidenceValue, observations []contra
 	}
 }
 
-// A real progress observation in a legacy record has no marker, so it still advances a known queued
-// run. Placeholder recognition must not suppress the build before's actual source evidence.
-func TestALegacyProgressEntryStillAdvancesAQueuedRun(t *testing.T) {
+// A legacy entry in progress with no conclusion is a display, not a source observation: once a
+// record holds no Ext, the build before's entry of a real in-progress observation cannot be told
+// from this build's projection of an unresolved or guarded run. Against a run the series knows
+// queued it moves nothing and commits no evidence version, and the claim's bridge derives queued
+// back into the pull request's record. The build before's genuine source facts still order by
+// CompareRun: its completed entry of the run advances it, held, at one version, keeping the run's
+// metadata and its whole queued state as its last full row; and its entry of a status before the
+// start of a run the series lacks is taken, held, at that status and time, as no display's lower
+// bound.
+func TestALegacyProgressEntryIsADisplayAndALegacyCompletionStillAdvancesAQueuedRun(t *testing.T) {
 	g := newGuardRig(t)
 	queued := capturedRunAt(t, "queued")
 	observeEvidence(t, g.store, queued)
-	progress := capturedRunAt(t, "in_progress")
-	g.legacyWrite(t, progress)
+	before := evidenceOf(t, g.store, queued)
+	g.legacyWrite(t, capturedRunAt(t, "in_progress"))
 	if rewritten, err := g.store.bridgeBeforeClaim(keyOf(queued)); err != nil || !rewritten {
-		t.Fatalf("the legacy progress entry was not bridged: %t, %v", rewritten, err)
+		t.Fatalf("the claim's bridge did not restore the legacy record: %t, %v", rewritten, err)
 	}
 	value := evidenceOf(t, g.store, queued)
-	if run := runIn(t, value, queued); run.Status != cievidence.RunInProgress || !run.Held || run.AppSlug != queued.AppSlug || run.CheckSuiteID != evidenceNumber(queued.CheckSuiteID) {
-		t.Fatalf("the legacy progress entry did not advance source while preserving metadata: %+v", run)
+	if run := runIn(t, value, queued); value.Seq != before.Seq || value.Ledger.Changes != before.Ledger.Changes || !reflect.DeepEqual(run, runIn(t, before, queued)) || len(value.LowerBounds) != 0 {
+		t.Fatalf("the legacy progress entry changed the known queued run or committed: %+v at %d (was %d)", run, value.Seq, before.Seq)
+	}
+	if check := g.record(t, queued).Checks[queued.CheckName]; check.Status != "queued" || check.Conclusion != "" {
+		t.Fatalf("the claim's bridge left the legacy entry %+v, want queued derived back from the evidence", check)
 	}
 	if value.hasLiveGuard() {
 		t.Fatal("active evidence incorrectly seeded an Option X guard")
+	}
+
+	g.legacyWrite(t, capturedRunAt(t, "completed"))
+	if rewritten, err := g.store.bridgeBeforeClaim(keyOf(queued)); err != nil || !rewritten {
+		t.Fatalf("the legacy completion was not bridged: %t, %v", rewritten, err)
+	}
+	advanced := evidenceOf(t, g.store, queued)
+	run := runIn(t, advanced, queued)
+	if run.Status != cievidence.RunCompleted || run.Conclusion != cievidence.ConclusionSuccess || !run.Held || run.AppSlug != queued.AppSlug ||
+		run.CheckSuiteID != evidenceNumber(queued.CheckSuiteID) || advanced.Ledger.Changes != value.Ledger.Changes+1 {
+		t.Fatalf("the legacy completion did not advance the run at one version, keeping its metadata: %+v, changes %d after %d", run, advanced.Ledger.Changes, value.Ledger.Changes)
+	}
+	if full, ok := advanced.LastFull[run.ID]; !ok || !reflect.DeepEqual(full, runIn(t, before, queued)) {
+		t.Fatalf("the sparse completion kept %+v as the run's last full row, want its whole queued state", advanced.LastFull)
+	}
+
+	waiting := capturedRunAt(t, "waiting")
+	waiting.CheckRunID, waiting.CheckName = queued.CheckRunID+1, "deploy"
+	g.legacyWrite(t, waiting)
+	if rewritten, err := g.store.bridgeBeforeClaim(keyOf(queued)); err != nil || !rewritten {
+		t.Fatalf("the legacy pre-start entry was not bridged: %t, %v", rewritten, err)
+	}
+	imported := evidenceOf(t, g.store, queued)
+	pre := runIn(t, imported, waiting)
+	if _, bound := imported.LowerBounds[pre.ID]; pre.Status != cievidence.RunWaiting || !pre.Held || pre.StartedAt.IsZero() || bound ||
+		imported.Ledger.Changes != advanced.Ledger.Changes+1 {
+		t.Fatalf("the legacy pre-start entry was not taken as its own source fact at one version: %+v (a lower bound %t), changes %d after %d",
+			pre, bound, imported.Ledger.Changes, advanced.Ledger.Changes)
 	}
 }
 
 // A delayed record from a prior series can introduce its marker after the current series has
 // already observed that run without proof. Recognising its mask must preserve source state but
-// still seed a new guard and ask a read. A covered guard then makes the delayed marker inert.
+// still seed a new guard and ask a read. A covered guard then makes the delayed marker inert: the
+// claim's bridge restores the record from the evidence once, with no evidence version, and then
+// writes nothing.
 func TestALateMarkerSeedsOnlyWhenTheCurrentSeriesLacksProof(t *testing.T) {
 	g := newGuardRig(t)
 	failed, late := failedAndLate(t)
@@ -193,11 +255,17 @@ func TestALateMarkerSeedsOnlyWhenTheCurrentSeriesLacksProof(t *testing.T) {
 	g.answer(t, evidenceHeadOf(failed), guarded.Seq, failed)
 	g.discharge(t, failed)
 	answered := evidenceOf(t, g.store, failed)
+	if rewritten, err := g.store.bridgeBeforeClaim(keyOf(failed)); err != nil || !rewritten {
+		t.Fatalf("the claim's bridge did not restore the covered marker's projection: %t, %v", rewritten, err)
+	}
 	if rewritten, err := g.store.bridgeBeforeClaim(keyOf(failed)); err != nil || rewritten {
 		t.Fatalf("the covered marker was not inert: %t, %v", rewritten, err)
 	}
 	if after := evidenceOf(t, g.store, failed); after.Seq != answered.Seq || after.hasLiveGuard() {
 		t.Fatalf("the covered marker committed again or rearmed: %+v", after.Guards)
+	}
+	if st := g.record(t, failed); markerOf(st) != nil || st.Checks[failed.CheckName].Conclusion != "failure" {
+		t.Fatalf("the restored record keeps the marker %v or projects %+v, want the read's failure", markerOf(st), st.Checks[failed.CheckName])
 	}
 	assertEvidenceAsk(t, g.store, failed, false)
 }

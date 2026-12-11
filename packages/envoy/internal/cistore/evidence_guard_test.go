@@ -338,7 +338,14 @@ func assertActionable(t *testing.T, value evidenceValue) {
 //	(f) the publish gate over the build before's completion while evidence holds the run
 //	    unresolved or guarded;
 //	(g) the read answers that leave a guard and those that clear it, with the request each leaves;
-//	(h) heads Option X does not touch.
+//	(h) heads Option X does not touch;
+//	(i) a display, an entry in progress with no conclusion, against a known run and an unknown one
+//	    (testDisplays); the queued-run rows of
+//	    TestAHoldBridgedPastTheBoundaryKeepsTheRequestUntilAWholeAnswerEndsIt stand unchanged;
+//	(j) the reads and observations that confirm or replace a display's held lower bound, and those
+//	    that do not (testLowerBounds);
+//	(k) TestACarriedRevisionRunStaysInSubsequentRevisionsUntilAFullRead and the carried rows of
+//	    TestEveryEvidenceValueStaysWithinItsSizedBound.
 func TestALegacyWriteAfterEvidenceExpiryCannotResolveAnUnresolvedRun(t *testing.T) {
 	for _, path := range expiryPaths {
 		t.Run("(a) a write of the build before after expiry by "+path.name, func(t *testing.T) {
@@ -609,6 +616,286 @@ func TestALegacyWriteAfterEvidenceExpiryCannotResolveAnUnresolvedRun(t *testing.
 		g.assertSeeded(t, 0, failed, "", "")
 		g.assertGuardStats(t, LegacyGuardStats{})
 	})
+
+	t.Run("(i) displays against a known run and an unknown one", testDisplays)
+	t.Run("(j) a display's held lower bound", testLowerBounds)
+}
+
+// displayedUnknown is a head with active evidence, the captured run known whole, whose pull
+// request's record the build before (mainFold) then wrote with an entry in progress and no
+// conclusion of a run the series does not know: the claim's bridge takes that display as a held
+// queued lower bound with no time, at one version b, its own Seq none, omitted from revisions. It
+// answers the rig, the unknown run's observation and b.
+func displayedUnknown(t *testing.T) (*guardRig, contracts.CIObservation, uint64) {
+	t.Helper()
+	g := newGuardRig(t)
+	known := capturedEvidenceRun(t)
+	observeEvidence(t, g.store, known)
+	before := evidenceOf(t, g.store, known)
+	unknown := capturedRunAt(t, "in_progress")
+	unknown.CheckRunID, unknown.CheckName = known.CheckRunID+1, "unknown"
+	g.legacyWrite(t, unknown)
+	if rewritten, err := g.store.bridgeBeforeClaim(keyOf(unknown)); err != nil || !rewritten {
+		t.Fatalf("the claim's bridge of the unknown run's display answered %t, %v", rewritten, err)
+	}
+	value := evidenceOf(t, g.store, unknown)
+	run := runIn(t, value, unknown)
+	b, ok := value.LowerBounds[run.ID]
+	if !ok || b != value.Seq || run.Seq != 0 || !run.Held || run.Status != cievidence.RunQueued || run.Conclusion != "" ||
+		!run.StartedAt.IsZero() || !run.CompletedAt.IsZero() || value.Ledger.Changes != before.Ledger.Changes+1 || value.hasLiveGuard() {
+		t.Fatalf("the unknown run's display imported %+v with bound %d (at %d, held %t), %d changes (was %d); want a held queued lower bound with no time at one version",
+			run, b, value.Seq, ok, value.Ledger.Changes, before.Ledger.Changes)
+	}
+	if records := value.revisionRecord().CheckRuns; len(records) != 1 || records[0].ID != int64(known.CheckRunID) {
+		t.Fatalf("a revision carries %+v, want the known run alone", records)
+	}
+	if check := g.record(t, unknown).Checks[unknown.CheckName]; check.Status != "queued" || check.Conclusion != "" {
+		t.Fatalf("the claim's bridge projects the unknown run %+v, want queued", check)
+	}
+	return g, unknown, b
+}
+
+// The rows of ce-v-legacy-unresolved-recovery's (i): a display, an entry in progress with no
+// conclusion of any pull request's record, masked or not, is no source observation.
+func testDisplays(t *testing.T) {
+	for _, status := range []string{"queued", "waiting", "requested", "pending"} {
+		t.Run("against a known "+status+" source", func(t *testing.T) {
+			g := newGuardRig(t)
+			source := capturedRunAt(t, status)
+			observeEvidence(t, g.store, source)
+			g.answer(t, evidenceHeadOf(source), evidenceOf(t, g.store, source).Seq, source)
+			g.discharge(t, source)
+			before := evidenceOf(t, g.store, source)
+			progress := source
+			progress.Status = "in_progress"
+			g.legacyWrite(t, progress)
+			if rewritten, err := g.store.bridgeBeforeClaim(keyOf(source)); err != nil || !rewritten {
+				t.Fatalf("the legacy display was not restored: %t, %v", rewritten, err)
+			}
+			after := evidenceOf(t, g.store, source)
+			if !reflect.DeepEqual(runIn(t, after, source), runIn(t, before, source)) ||
+				after.Ledger.Changes != before.Ledger.Changes || after.AskReason != "" {
+				t.Fatalf("the display changed the known %s source or committed a version: before %+v, after %+v",
+					status, runIn(t, before, source), runIn(t, after, source))
+			}
+			if check := g.record(t, source).Checks[source.CheckName]; check.Status != status {
+				t.Fatalf("the restored display is %+v, want the known %s source", check, status)
+			}
+			assertEvidenceAsk(t, g.store, source, false)
+		})
+	}
+
+	t.Run("against a known queued run, over repeated bare answers and two pull requests", func(t *testing.T) {
+		g, runs := maskedQueuedHead(t, false)
+		low := runs[0]
+		head := evidenceHeadOf(low)
+		g.answer(t, head, evidenceOf(t, g.store, low).Seq, low)
+		g.discharge(t, low)
+		progress := low
+		progress.Number, progress.Status = "3", "in_progress"
+		g.legacyWrite(t, progress)
+		mainMarkVerified(t, g.store, keyOf(low))
+		g.assertLegacy(t, keyOf(low))
+		masked := g.record(t, low)
+		if check := masked.Checks[low.CheckName]; check.Status != "in_progress" || check.Conclusion != "" {
+			t.Fatalf("the build before's MarkVerified left %+v, want the stale in-progress mask", check)
+		}
+		known := evidenceOf(t, g.store, low)
+		run := runIn(t, known, low)
+		if run.Held || run.Status != cievidence.RunQueued || known.hasLiveGuard() {
+			t.Fatalf("the qualifying answer left %+v with guards %+v, want the run whole and queued", run, known.Guards)
+		}
+		for i := range 2 {
+			g.answer(t, head, evidenceOf(t, g.store, low).Seq)
+			after := evidenceOf(t, g.store, low)
+			if !reflect.DeepEqual(runIn(t, after, low), run) || len(after.LowerBounds) != 0 || after.AskReason != "" || after.Ledger.Changes != known.Ledger.Changes+uint64(i+1) {
+				t.Fatalf("bare answer %d over two displays left %+v, bounds %+v, asking %q at %d changes; want the run as it was and the answer's version alone",
+					i+1, runIn(t, after, low), after.LowerBounds, after.AskReason, after.Ledger.Changes)
+			}
+		}
+		answered := evidenceOf(t, g.store, low)
+		for _, key := range []string{keyOf(low), keyOf(progress)} {
+			if rewritten, err := g.store.bridgeBeforeClaim(key); err != nil || !rewritten {
+				t.Fatalf("the claim's bridge of %s did not restore its display: %t, %v", key, rewritten, err)
+			}
+			if rewritten, err := g.store.bridgeBeforeClaim(key); err != nil || rewritten {
+				t.Fatalf("the claim's bridge of %s wrote it again: %t, %v", key, rewritten, err)
+			}
+		}
+		if after := evidenceOf(t, g.store, low); after.Ledger.Changes != answered.Ledger.Changes || !reflect.DeepEqual(runIn(t, after, low), run) {
+			t.Fatalf("restoring two displays committed %d changes (was %d) or moved the run: %+v", after.Ledger.Changes, answered.Ledger.Changes, runIn(t, after, low))
+		}
+		restored := g.record(t, low)
+		if check := restored.Checks[low.CheckName]; check.Status != "queued" || restored.Generation != masked.Generation+1 {
+			t.Fatalf("the restoration projects %+v at generation %d, want queued at exactly %d", check, restored.Generation, masked.Generation+1)
+		}
+		if check := g.record(t, progress).Checks[progress.CheckName]; check.Status != "queued" {
+			t.Fatalf("the second pull request's record projects %+v, want queued", check)
+		}
+		assertEvidenceAsk(t, g.store, low, false)
+		g.settleNothing(t, low, "the queued run")
+	})
+
+	t.Run("supplies a missing App id to a held known run", func(t *testing.T) {
+		g := newGuardRig(t)
+		known := capturedEvidenceRun(t)
+		observeEvidence(t, g.store, known)
+		noApp := capturedRunAt(t, "queued")
+		noApp.CheckRunID, noApp.CheckName, noApp.AppID = known.CheckRunID+1, "deploy", ""
+		g.legacyWrite(t, noApp)
+		if rewritten, err := g.store.bridgeBeforeClaim(keyOf(noApp)); err != nil || !rewritten {
+			t.Fatalf("the legacy entry with no App was not bridged: %t, %v", rewritten, err)
+		}
+		before := evidenceOf(t, g.store, noApp)
+		held := runIn(t, before, noApp)
+		if !held.Held || held.AppID != 0 {
+			t.Fatalf("the legacy entry with no App left %+v, want it held with no App", held)
+		}
+		displayed := noApp
+		displayed.Number, displayed.Status, displayed.AppID = "3", "in_progress", known.AppID
+		g.legacyWrite(t, displayed)
+		if rewritten, err := g.store.bridgeBeforeClaim(keyOf(displayed)); err != nil || !rewritten {
+			t.Fatalf("the display with the App was not bridged: %t, %v", rewritten, err)
+		}
+		after := evidenceOf(t, g.store, noApp)
+		run := runIn(t, after, noApp)
+		withApp := held
+		withApp.AppID = evidenceNumber(known.AppID)
+		if !reflect.DeepEqual(run, withApp) || len(after.LowerBounds) != 0 || after.Ledger.Changes != before.Ledger.Changes+1 {
+			t.Fatalf("the display left %+v at %d changes (was %d), want %+v at one version", run, after.Ledger.Changes, before.Ledger.Changes, withApp)
+		}
+	})
+
+	t.Run("of an unknown run is a held queued lower bound, and again is no change", func(t *testing.T) {
+		g, unknown, b := displayedUnknown(t)
+		imported := evidenceOf(t, g.store, unknown)
+		g.legacyWrite(t, unknown)
+		legacy := g.record(t, unknown)
+		if rewritten, err := g.store.bridgeBeforeClaim(keyOf(unknown)); err != nil || !rewritten {
+			t.Fatalf("the claim's bridge of the display again answered %t, %v; want the record restored", rewritten, err)
+		}
+		again := evidenceOf(t, g.store, unknown)
+		if again.Ledger.Changes != imported.Ledger.Changes || again.LowerBounds[int64(unknown.CheckRunID)] != b || !reflect.DeepEqual(runIn(t, again, unknown), runIn(t, imported, unknown)) {
+			t.Fatalf("the display again committed %d changes (was %d) or moved its bound to %d (was %d)", again.Ledger.Changes, imported.Ledger.Changes, again.LowerBounds[int64(unknown.CheckRunID)], b)
+		}
+		if restored := g.record(t, unknown); restored.Checks[unknown.CheckName].Status != "queued" || restored.Generation != legacy.Generation+1 {
+			t.Fatalf("the restoration projects %+v at generation %d, want queued at exactly %d", restored.Checks[unknown.CheckName], restored.Generation, legacy.Generation+1)
+		}
+		g.settleNothing(t, unknown, "the unknown run's lower bound")
+	})
+}
+
+// The rows of ce-v-legacy-unresolved-recovery's (j): a display's held lower bound, b, is replaced
+// by a read answer whose boundary covers b at any status, confirmed at one version by an observation
+// or read of queued or a later status, and left by a read begun before b, or an observation, of a
+// status before queued. A projection-only write commits no version, and the build before's genuine
+// completion still advances a known run.
+func testLowerBounds(t *testing.T) {
+	answers := []struct {
+		name   string
+		answer func(*guardRig, *testing.T, cievidence.Head, uint64, ...contracts.CIObservation)
+	}{
+		{"RecordAnswer", (*guardRig).answer},
+		{"RecordPartialAnswer", (*guardRig).partial},
+	}
+	for _, status := range []string{"queued", "waiting", "requested", "pending"} {
+		for _, answer := range answers {
+			t.Run("a covering "+answer.name+" of "+status, func(t *testing.T) {
+				g, unknown, b := displayedUnknown(t)
+				before := evidenceOf(t, g.store, unknown).Ledger.Changes
+				read := unknown
+				read.Status = status
+				answer.answer(g, t, evidenceHeadOf(unknown), b, read)
+				after := evidenceOf(t, g.store, unknown)
+				run := runIn(t, after, unknown)
+				if _, bound := after.LowerBounds[run.ID]; bound || run.Held || string(run.Status) != status || run.StartedAt != parseEvidenceTime(read.StartedAt) {
+					t.Fatalf("the covering %s left %+v (a lower bound %t), want the run %s whole", answer.name, run, bound, status)
+				}
+				if after.Ledger.Changes != before+1 {
+					t.Fatalf("the covering %s committed %d changes after %d, want exactly one", answer.name, after.Ledger.Changes, before)
+				}
+			})
+		}
+	}
+
+	t.Run("a covering read of an Option X lower bound ends its guard", func(t *testing.T) {
+		g := newGuardRig(t)
+		unknown := capturedRunAt(t, "in_progress")
+		g.legacyWrite(t, unknown)
+		if rewritten, err := g.store.bridgeBeforeClaim(keyOf(unknown)); err != nil || !rewritten {
+			t.Fatalf("the bridge of the build before's display answered %t, %v", rewritten, err)
+		}
+		value := evidenceOf(t, g.store, unknown)
+		guard := liveGuard(t, value, unknown)
+		b, bound := value.LowerBounds[int64(unknown.CheckRunID)]
+		if !bound || b != guard.Seq {
+			t.Fatalf("Option X's display left bound %d (held %t) beside guard %+v, want both at the bridge's version", b, bound, guard)
+		}
+		read := unknown
+		read.Status = "waiting"
+		g.answer(t, evidenceHeadOf(unknown), b, read)
+		after := evidenceOf(t, g.store, unknown)
+		if run := runIn(t, after, unknown); after.hasLiveGuard() || len(after.LowerBounds) != 0 || run.Held || run.Status != cievidence.RunWaiting {
+			t.Fatalf("the covering read left %+v, guards %+v, bounds %+v; want the run waiting whole and no guard", run, after.Guards, after.LowerBounds)
+		}
+	})
+
+	t.Run("a read begun before the bound, and an observation, of a status before queued", func(t *testing.T) {
+		g, unknown, b := displayedUnknown(t)
+		before := evidenceOf(t, g.store, unknown)
+		earlier := unknown
+		earlier.Status = "waiting"
+		g.answer(t, evidenceHeadOf(unknown), b-1, earlier)
+		after := evidenceOf(t, g.store, unknown)
+		if !reflect.DeepEqual(runIn(t, after, unknown), runIn(t, before, unknown)) || after.LowerBounds[int64(unknown.CheckRunID)] != b {
+			t.Fatalf("the read begun before the bound left %+v with bound %d, want the lower bound at %d as it was", runIn(t, after, unknown), after.LowerBounds[int64(unknown.CheckRunID)], b)
+		}
+		observeEvidence(t, g.store, earlier)
+		if observed := evidenceOf(t, g.store, unknown); observed.Ledger.Changes != after.Ledger.Changes || !reflect.DeepEqual(runIn(t, observed, unknown), runIn(t, before, unknown)) {
+			t.Fatalf("the waiting observation committed %d changes (was %d) or moved the bound: %+v", observed.Ledger.Changes, after.Ledger.Changes, runIn(t, observed, unknown))
+		}
+	})
+
+	for _, status := range []string{"queued", "in_progress"} {
+		t.Run("an observation of "+status+" confirms the bound at one version", func(t *testing.T) {
+			g, unknown, _ := displayedUnknown(t)
+			before := evidenceOf(t, g.store, unknown)
+			observed := unknown
+			observed.Status = status
+			observeEvidence(t, g.store, observed)
+			after := evidenceOf(t, g.store, unknown)
+			run := runIn(t, after, unknown)
+			if _, bound := after.LowerBounds[run.ID]; bound || run.Held || string(run.Status) != status || after.Ledger.Changes != before.Ledger.Changes+1 {
+				t.Fatalf("the observation left %+v (a lower bound %t) at %d changes (was %d), want it confirmed whole at one version", run, bound, after.Ledger.Changes, before.Ledger.Changes)
+			}
+			observeEvidence(t, g.store, observed)
+			if again := evidenceOf(t, g.store, unknown); again.Ledger.Changes != after.Ledger.Changes {
+				t.Fatalf("the duplicate observation committed %d changes (was %d)", again.Ledger.Changes, after.Ledger.Changes)
+			}
+			mainMarkVerified(t, g.store, keyOf(unknown))
+			if rewritten, err := g.store.bridgeBeforeClaim(keyOf(unknown)); err != nil || !rewritten {
+				t.Fatalf("the claim's bridge did not restore the build before's record: %t, %v", rewritten, err)
+			}
+			if projected := evidenceOf(t, g.store, unknown); projected.Ledger.Changes != after.Ledger.Changes {
+				t.Fatalf("the projection-only write committed %d changes (was %d)", projected.Ledger.Changes, after.Ledger.Changes)
+			}
+		})
+	}
+
+	t.Run("a legacy completion still advances a known run", func(t *testing.T) {
+		g := newGuardRig(t)
+		queued := capturedRunAt(t, "queued")
+		observeEvidence(t, g.store, queued)
+		before := evidenceOf(t, g.store, queued)
+		g.legacyWrite(t, capturedRunAt(t, "completed"))
+		if rewritten, err := g.store.bridgeBeforeClaim(keyOf(queued)); err != nil || !rewritten {
+			t.Fatalf("the legacy completion was not bridged: %t, %v", rewritten, err)
+		}
+		after := evidenceOf(t, g.store, queued)
+		if run := runIn(t, after, queued); run.Status != cievidence.RunCompleted || !run.Held || after.Ledger.Changes != before.Ledger.Changes+1 {
+			t.Fatalf("the legacy completion left %+v at %d changes (was %d), want the run completed, held, at one version", run, after.Ledger.Changes, before.Ledger.Changes)
+		}
+	})
 }
 
 // legacyHead is a head whose only record the build before wrote (mainFold), run o completed: the
@@ -810,8 +1097,10 @@ func TestThePublishGateHoldsALowBoundaryReadConflict(t *testing.T) {
 // A marker that a bare read answer leaves in a pull request's record within its series is inert:
 // the read settled the run (RecordAnswer, RecordPartialAnswer) or left it unresolved
 // (RecordUnreadable), which is the series' proof of it, so neither the claim's bridge nor a source
-// write seeds a guard of it, commits a version or asks a read. An explicit named write then settles
-// the projection with the read's failure where the read settled it (the ci-fold model's
+// write seeds a guard of it, commits a version or asks a read. Where the read settled the run, the
+// claim's bridge restores the projection from live evidence with the read's failure and no marker,
+// once; where it left the run unresolved, the projection is already the evidence's and the bridge
+// writes nothing. An explicit named write then settles the read's failure (the ci-fold model's
 // aStaleMarkerAfterABareAnswerIsInertTest).
 func TestAStaleMarkerIsInertWithinItsSeries(t *testing.T) {
 	for _, row := range []struct {
@@ -845,8 +1134,11 @@ func TestAStaleMarkerIsInertWithinItsSeries(t *testing.T) {
 				t.Fatalf("the answer left run %d with no unresolved/read proof, or guarded: %+v", failed.CheckRunID, answered)
 			}
 			g.assertMasked(t, failed, failed.CheckName, failed.CheckRunID)
+			if bridged, err := g.store.bridgeBeforeClaim(keyOf(failed)); err != nil || bridged != row.settles {
+				t.Fatalf("the claim's bridge of the stale marker answered %t, %v; want a restoring write exactly where the read settled the run (%t)", bridged, err, row.settles)
+			}
 			if bridged, err := g.store.bridgeBeforeClaim(keyOf(failed)); err != nil || bridged {
-				t.Fatalf("the claim's bridge of the stale marker answered %t, %v; want no write", bridged, err)
+				t.Fatalf("the claim's bridge after the restoration answered %t, %v; want no write", bridged, err)
 			}
 			observeEvidence(t, g.store, failed)
 			after := evidenceOf(t, g.store, failed)

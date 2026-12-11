@@ -1408,10 +1408,15 @@ func TestAClaimOfTheOtherBuildIsNeitherPublishedNorMarkedHere(t *testing.T) {
 
 // While main settles a pull request during the rolling deploy, its settlement takes main's groups.
 // When this build next writes a record main last settled, here Dispatch's read of the same runs,
-// which changes no evidence, and its groups differ from main's, it re-arms the record: the
-// generation goes one past main's, and the pass after it publishes a settlement carrying the same
-// check-run ids at that generation, in this build's groups (D13). Main groups a shared name by its
-// run of highest id alone, so App B's pass hid App A's failure; and it groups a neutral run passed.
+// which changes no evidence, and its groups differ from main's, it re-arms the record, and the
+// settlement it then publishes carries the same check-run ids in this build's groups at the exact
+// generation the snapshot policy gives, sealRecord unchanged (D13), g being main's: with active
+// evidence the restoring write moves it to g+1 and the settlement is published at g+1; with none
+// (Option X), the guarded projection is g+1, the guarded write repeated and the covering bare read
+// answer leave it at g+1, the explicit named write after the read moves it to g+2, its repeat leaves
+// it at g+2, and the settlement is published at g+2. Each is exact, so a third increment fails. Main
+// groups a shared name by its run of highest id alone, so App B's pass hid App A's failure; and it
+// groups a neutral run passed.
 func TestAMainSettlementWhoseGroupsDifferIsPublishedAgainAtTheNextGeneration(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -1454,9 +1459,18 @@ func TestAMainSettlementWhoseGroupsDifferIsPublishedAgainAtTheNextGeneration(t *
 				t.Logf("projection generation=%d emitted=%t", st.Generation, st.SettledEmitted)
 				if st.Generation != published.Generation+1 || st.SettledEmitted || st.SettledHash != "" || st.Ext == nil ||
 					active && st.LastEventAt != published.LastEventAt {
-					t.Fatalf("this build's write over main's settlement %+v did not re-arm it at the next generation: %+v", published, st)
+					t.Fatalf("this build's write over main's settlement %+v did not re-arm it at exactly generation %d: %+v", published, published.Generation+1, st)
 				}
+				want := published.Generation + 1
 				if !active {
+					atGeneration := func(what string, generation uint64) {
+						t.Helper()
+						got := g.record(t, o).Generation
+						t.Logf("%s generation=%d", what, got)
+						if got != generation {
+							t.Fatalf("%s left the record at generation %d, want exactly %d (main's %d)", what, got, generation, published.Generation)
+						}
+					}
 					g.settleNothing(t, o, "the guarded legacy record before a read")
 					value := evidenceOf(t, g.store, o)
 					if !value.hasLiveGuard() {
@@ -1466,26 +1480,26 @@ func TestAMainSettlementWhoseGroupsDifferIsPublishedAgainAtTheNextGeneration(t *
 					if _, err := g.writer.RecordRuns(t.Context(), runs); err != nil {
 						t.Fatal(err)
 					}
-					t.Logf("repeated guarded write generation=%d", g.record(t, o).Generation)
+					atGeneration("the repeated guarded write", published.Generation+1)
 					g.answer(t, evidenceHeadOf(o), value.Seq, runs...)
-					t.Logf("covered read answer: PR generation=%d evidence_seq=%d", g.record(t, o).Generation, evidenceOf(t, g.store, o).Seq)
 					if read := evidenceOf(t, g.store, o); read.hasLiveGuard() || read.LegacyGuardAt != 0 {
 						t.Fatalf("the qualifying read did not clear the guard: %+v", read.Guards)
 					}
+					atGeneration("the covering bare read answer", published.Generation+1)
 					if _, err := g.writer.RecordRuns(t.Context(), runs); err != nil {
 						t.Fatal(err)
 					}
-					t.Logf("explicit named write generation=%d", g.record(t, o).Generation)
+					atGeneration("the explicit named write", published.Generation+2)
 					if _, err := g.writer.RecordRuns(t.Context(), runs); err != nil {
 						t.Fatal(err)
 					}
-					t.Logf("repeated named write generation=%d", g.record(t, o).Generation)
+					atGeneration("the repeated named write", published.Generation+2)
+					want = published.Generation + 2
 				}
 				settled := onlySettlement(t, g.settle(t, o), "the pass after the re-arm and any required read")
 				t.Logf("published envelope generation=%d ids=%v", settled.Generation, settledRunIDs(settled))
-				if settled.Generation != published.Generation+1 ||
-					!reflect.DeepEqual(settledRunIDs(settled), checkRunIDs(published)) {
-					t.Fatalf("the settlement %+v is not after main's generation %d with main's ids %v", settled, published.Generation, checkRunIDs(published))
+				if settled.Generation != want || !reflect.DeepEqual(settledRunIDs(settled), checkRunIDs(published)) {
+					t.Fatalf("the settlement %+v is not at exactly generation %d (main's %d) with main's ids %v", settled, want, published.Generation, checkRunIDs(published))
 				}
 				tc.check(t, settled)
 			})

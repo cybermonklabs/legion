@@ -81,6 +81,22 @@ type evidenceValue struct {
 	// guardSeeded is why the transition that made this value seeded a guard (seedGuard), "" where it
 	// seeded none: the reason of the line that logs a head's new episode of guards (changeSource).
 	guardSeeded string
+	// LowerBounds names each run the series knows only from a pull request's record that showed it
+	// in progress with no conclusion, a display rather than a source observation (bridgeDisplay):
+	// the run is held at queued with no time, and its entry here is the earliest version that
+	// bridged it, b. A source observation or read of queued or a later status confirms it, and a
+	// read answer whose boundary is at or above b replaces it at any status (takeRun); a display
+	// of it again changes nothing, so b stays the earliest. One entry per run, gone with the series.
+	// It is no field of cievidence: no revision carries it, and no CheckRun's Seq holds b.
+	LowerBounds map[int64]uint64 `json:"lower_bounds,omitempty"`
+	// LastFull is, for each run whose working state a source fact without R2's fields (a completed
+	// entry of a record the build before wrote) moved on from a state the series held whole, that
+	// whole state: each revision carries it in the held run's place (revisionRecord), never a run of
+	// the new status with the old output, so a run a revision carried does not drop out of the
+	// next. A source observation or read that gives the run whole again ends it (takeRun), and the
+	// series' end ends all of it. One entry per run, within the value's stored bounds: a change
+	// that keeps one past them is refused, never kept by dropping the row (encodeEvidence).
+	LastFull map[int64]cievidence.CheckRun `json:"last_full,omitempty"`
 	// Kept is the one revision the head owes besides the current one: its range and its text,
 	// frozen when a change replaced it as the current revision (D3, healthy changes). It is kept
 	// until a change finds it acknowledged.

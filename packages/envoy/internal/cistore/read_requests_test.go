@@ -848,8 +848,11 @@ func TestASourceChangeAfterTheBoundaryOutlivesTheAnswerOfTheOlderRead(t *testing
 		if revision, _ := askedAt(t, r.store, head); revision != listed {
 			t.Fatalf("the bridge's commit alone moved the read request to %d, want it at the listed %d", revision, listed)
 		}
+		if bridged, err := r.store.bridgeBeforeClaim(Key(o.Owner, o.Repo, o.Number, o.SHA)); err != nil || !bridged {
+			t.Fatalf("the claim's bridge did not restore the accounted legacy record: %t, %v", bridged, err)
+		}
 		if bridged, err := r.store.bridgeBeforeClaim(Key(o.Owner, o.Repo, o.Number, o.SHA)); err != nil || bridged {
-			t.Fatalf("the claim's bridge of a record the evidence record accounts for answered %t, %v; want no write and no error", bridged, err)
+			t.Fatalf("the claim's bridge after the restoration answered %t, %v; want no write and no error", bridged, err)
 		}
 		if v := evidenceOf(t, r.store, o); v.Seq != committed.Seq {
 			t.Fatalf("the claim's bridge changed the record from %d to %d, want no change", committed.Seq, v.Seq)

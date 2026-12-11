@@ -42,6 +42,10 @@ func foldRuns(observations []contracts.CIObservation) func(*evidenceValue, uint6
 // the first completion, and only its first unresolved transition takes a sequence.
 // Equal observations cannot supply metadata. Equal read answers can supply it,
 // without changing the source state, its sequence or its resolving read point.
+// A run the series holds as a display's lower bound (LowerBounds) is confirmed or
+// replaced as confirmsLowerBound says, at one version, even where its status is the
+// one the bound holds. A run whose whole state a held one replaces keeps that whole
+// state as its last full row, and a state given whole ends it (keepLastFull).
 func (value *evidenceValue) takeRun(incoming cievidence.CheckRun, seq uint64) bool {
 	incoming.Output = cievidence.CutOutput(incoming.Output.Title, incoming.Output.Summary)
 	incoming.Held = runNeedsRead(incoming)
@@ -57,6 +61,17 @@ func (value *evidenceValue) takeRun(incoming cievidence.CheckRun, seq uint64) bo
 		return true
 	}
 	current := value.Record.CheckRuns[i]
+	if bound, ok := value.LowerBounds[current.ID]; ok {
+		if !confirmsLowerBound(incoming, bound) {
+			return false
+		}
+		delete(value.LowerBounds, current.ID)
+		delete(value.EqualReads, current.ID)
+		stampEvidenceRun(&incoming, seq)
+		value.keepLastFull(current, incoming)
+		value.Record.CheckRuns[i] = incoming
+		return true
+	}
 	comparison := current
 	if read, ok := value.EqualReads[current.ID]; ok {
 		comparison.Read = &read
@@ -65,6 +80,7 @@ func (value *evidenceValue) takeRun(incoming cievidence.CheckRun, seq uint64) bo
 	case cievidence.Newer:
 		delete(value.EqualReads, incoming.ID)
 		stampEvidenceRun(&incoming, seq)
+		value.keepLastFull(current, incoming)
 		value.Record.CheckRuns[i] = incoming
 		return true
 	case cievidence.Unresolved:
@@ -94,10 +110,43 @@ func (value *evidenceValue) takeRun(incoming cievidence.CheckRun, seq uint64) bo
 			incoming.CompletedAt = current.CompletedAt
 		}
 		incoming.Unresolved, incoming.Seq, incoming.Read = current.Unresolved, current.Seq, current.Read
+		value.keepLastFull(current, incoming)
 		value.Record.CheckRuns[i] = incoming
 		return true
 	default:
 		return false
+	}
+}
+
+// confirmsLowerBound reports whether incoming, a source observation or a read answer of a run held
+// as a display's lower bound that the version bound bridged (LowerBounds), takes the bound's place: a
+// read answer whose boundary is at or above bound, at any status, since it read the run after the
+// display was bridged; otherwise a state of queued, the bound's own status, or of a later one, whose
+// times the bound, which holds none, cannot contradict. A status before queued (waiting, requested
+// or pending) of an observation or of a read begun before bound changes nothing.
+func confirmsLowerBound(incoming cievidence.CheckRun, bound uint64) bool {
+	if incoming.Read != nil && incoming.Read.Boundary >= bound {
+		return true
+	}
+	switch incoming.Status {
+	case cievidence.RunQueued, cievidence.RunInProgress, cievidence.RunCompleted:
+		return true
+	}
+	return false
+}
+
+// keepLastFull keeps current, a run's state the series held, as the run's last full row
+// (LastFull) where next, the state taking its place, is held and current was whole; and ends the
+// run's last full row where next is whole. A held state replacing a held one leaves it as it is.
+func (value *evidenceValue) keepLastFull(current, next cievidence.CheckRun) {
+	switch {
+	case !next.Held:
+		delete(value.LastFull, next.ID)
+	case !current.Held:
+		if value.LastFull == nil {
+			value.LastFull = map[int64]cievidence.CheckRun{}
+		}
+		value.LastFull[current.ID] = current
 	}
 }
 
@@ -315,7 +364,10 @@ func (value evidenceValue) settled() bool {
 	return true
 }
 
-// revisionRecord leaves out held runs and held statuses, but never changes the source value.
+// revisionRecord leaves out held runs and held statuses, but never changes the source value. A held
+// run with a last full row (LastFull) is carried as that row, whole, so a run a revision carried
+// stays in the revisions of its series while a source fact without R2's fields holds it; a held
+// run with none, such as a display's lower bound, stays out.
 func (value evidenceValue) revisionRecord() cievidence.Record {
 	record := value.Record
 	if value.hasHeldRun() {
@@ -323,6 +375,8 @@ func (value evidenceValue) revisionRecord() cievidence.Record {
 		for _, run := range value.Record.CheckRuns {
 			if !run.Held {
 				record.CheckRuns = append(record.CheckRuns, run)
+			} else if full, ok := value.LastFull[run.ID]; ok {
+				record.CheckRuns = append(record.CheckRuns, full)
 			}
 		}
 	}

@@ -184,12 +184,14 @@ func comparePullNumbers(a, b string) int {
 }
 
 // bridgeBeforeClaim folds key's record into its head's evidence record before this build claims it
-// (ClaimSettlement), as before each write: a record the build before wrote may hold a run, a suite
-// or a status the evidence record lacks or holds at an earlier state. Where it does, it writes
-// exactly that record again from the evidence record (bridgeRead), and answers true, since the
-// snapshot the claim expected has moved. A record the evidence record accounts for whole, and a key
-// the bucket holds no record at, answer false, the first once the head's read request is renewed
-// where the head owes a read (bridgeRead). The reads are the stream leaders', within RecordWait.
+// (ClaimSettlement), as before each write, and restores the record from live evidence
+// (bridgeRead): a record the build before wrote may hold a run, a suite or a status the evidence
+// record lacks or holds at an earlier state, or lack what the evidence record holds, such as
+// another App's newest run of a name. Where bridgeRead writes the record again, or finds it moved
+// since its read, this answers true, since the snapshot the claim expected has moved. A record
+// with nothing to bridge or restore, and a key the bucket holds no record at, answer false, the
+// first once the head's read request is renewed where the head owes a read (bridgeRead). The
+// reads are the stream leaders', within RecordWait.
 func (s *Store) bridgeBeforeClaim(key string) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
@@ -208,9 +210,9 @@ func (s *Store) bridgeBeforeClaim(key string) (bool, error) {
 }
 
 // bridgeBeforePublish folds st, the record the authorization point read and is about to publish
-// (ClaimStillHeld, publish), into its head's evidence record, as before a claim: where st holds
-// what the evidence record lacks, the record is written again from it and this answers true, so
-// the caller reads it again before it publishes, within RecordWait.
+// (ClaimStillHeld, publish), into its head's evidence record and restores it from live evidence, as
+// before a claim: where bridgeRead writes it again, or finds it moved, this answers true, so the
+// caller reads it again before it publishes, within RecordWait.
 func (s *Store) bridgeBeforePublish(st State) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
@@ -218,21 +220,33 @@ func (s *Store) bridgeBeforePublish(st State) (bool, error) {
 }
 
 // bridgeRead writes st, a pull request's record as a leader read gave it, again from its head's
-// evidence record (writeHead) where the evidence record does not account for it whole, or where the
-// publish gate holds (gatesPublish: a completed entry of st whose run the evidence record holds
-// unresolved or guarded), by the listing the record keeps rather than one of now, and answers
-// whether it did. Where the evidence record accounts for it and the gate does not hold, nothing is
-// written and the head's read request is renewed while the head owes a read (renewAsk), as after
-// any source write, so a claim or a publish after a bridge whose process ended before it renewed
-// the request renews it: it answers false all the same, and the claim or the publish goes on,
-// unless the renewal failed, whose error is then the bridge's.
+// evidence record (writeHead), by the listing the record keeps rather than one of now, where any of
+// three predicates holds; the last two stay outside accountsFor, which keeps its meaning of whether
+// the evidence record holds what st holds:
+//
+//   - the evidence record does not account for st whole (accountsFor);
+//   - the publish gate (gatesPublish): a completed entry of st whose own run the evidence record
+//     holds unresolved or guarded. Restoration subsumes it on every schedule; it stays as the
+//     authorization point's local guard of that one invariant;
+//   - restoration from live evidence (restores): with active evidence, st is a record the build
+//     before wrote last, or its readiness, groups, snapshot or marker differ from the record the
+//     evidence derives for it.
+//
+// It answers true where it wrote, since the snapshot a claim or a publish expected has moved; true
+// too where the write found nothing to write, since the record the store held then was no longer
+// st, a race the caller settles by reading again. Where no predicate holds nothing is written and
+// the head's read request is renewed while the head owes a read (renewAsk), as after any source
+// write, so a claim or a publish after a bridge whose process ended before it renewed the request
+// renews it: it answers false all the same, and the claim or the publish goes on, unless the
+// renewal failed, whose error is then the bridge's. A restored record is one no predicate holds of,
+// so a claim or a publish after it goes on: no unchanged record is written again.
 func (s *Store) bridgeRead(ctx context.Context, st State) (bool, error) {
 	head := cievidence.Head{Owner: st.Owner, Repo: st.Repo, SHA: st.SHA}
 	value, _, err := s.readEvidence(ctx, head)
 	if err != nil {
 		return false, err
 	}
-	if value.accountsFor(st) && !value.gatesPublish(st) {
+	if value.accountsFor(st) && !value.gatesPublish(st) && !s.restores(value, st) {
 		if value.AskReason != "" {
 			return false, s.renewAsk(ctx, head, value.AskReason)
 		}
@@ -240,6 +254,29 @@ func (s *Store) bridgeRead(ctx context.Context, st State) (bool, error) {
 	}
 	_, _, err = s.writeHead(ctx, head, &listedPull{number: st.Number, source: byRead}, nil)
 	return true, err
+}
+
+// restores reports whether st, a pull request's record value accounts for, is written again from
+// value before a claim or a publish (bridgeRead): value is active evidence (Seq above 0), and the
+// write from it (settlementFrom) changes st where st is a record the build before wrote last
+// (derivedExt nil), or changes st's readiness, groups, snapshot or marker where this build derived
+// st. A write of a derived record that would change only Ext's EvidenceSeq or Listing, or a
+// check's App, restores nothing. With no active evidence the bridge's own guards hold the record
+// (Option X), and this restores nothing.
+func (s *Store) restores(value evidenceValue, st State) bool {
+	if value.Seq == 0 {
+		return false
+	}
+	derived, stale := st, false
+	if !s.settlementFrom(value, nil, &stale)(&derived) {
+		return stale
+	}
+	if derivedExt(st.Ext) == nil {
+		return true
+	}
+	return settlementReady(st) != settlementReady(derived) || st.Hash() != derived.Hash() ||
+		!maps.Equal(groupsOf(st, settledPlacement(st)), groupsOf(derived, settledPlacement(derived))) ||
+		!slices.Equal(st.Ext.UnresolvedRuns, derived.Ext.UnresolvedRuns)
 }
 
 // bridge folds each pull request's record of records into value, by check-run id and in R3's order
@@ -267,33 +304,26 @@ func (value *evidenceValue) bridge(records []State, seq uint64) bool {
 
 // bridgeRecord folds one pull request's record st into value (bridge): each check entry of its
 // checks and of its Ext's OtherRuns with a check-run id, each suite, and each status of its
-// statuses and of its Ext's AllStatuses, each in the order of its key. It seeds a guard at seq of
-// each entry's run where the series holds no proof of it (seedGuard): a run st's marker names
-// (RecordExt.UnresolvedRuns), and, where the build before wrote st last (derivedExt nil) and value
-// is no active evidence (Seq 0, a series this change makes), every run of st (Option X).
+// statuses and of its Ext's AllStatuses, each in the order of its key. An entry in progress with
+// no conclusion is a display (displayed), folded by bridgeDisplay; every other entry is a source
+// fact, folded by bridgeRun. It seeds a guard at seq of each entry's run where the series holds no
+// proof of it (seedGuard): a run st's marker names (RecordExt.UnresolvedRuns), and, where the
+// build before wrote st last (derivedExt nil) and value is no active evidence (Seq 0, a series this
+// change makes), every run of st (Option X). A display seeds nothing by itself.
 func (value *evidenceValue) bridgeRecord(st State, seq uint64) bool {
 	changed := false
 	ext := derivedExt(st.Ext)
 	legacy := ext == nil && value.Seq == 0
-	takeCheck := func(name string, check Check, primary bool) {
+	takeCheck := func(name string, check Check) {
 		if check.CheckRunID == 0 {
 			return
 		}
 		incoming := bridgedRun(name, check)
-		if maskedProjection(ext, incoming.Name, check, primary) {
-			if i := value.runIndex(incoming.ID); i >= 0 {
-				// This entry is our lossy placeholder, not source progress. Keep the source
-				// state even after a bare answer advanced the sequence without rewriting st.
-				current := value.Record.CheckRuns[i]
-				incoming.Status, incoming.Conclusion = current.Status, current.Conclusion
-			} else {
-				// The placeholder proves no source status or time. Keep an internal held
-				// lower bound until a read supplies them; no revision exposes a held run.
-				incoming.Status, incoming.Conclusion = cievidence.RunQueued, ""
-				incoming.StartedAt, incoming.CompletedAt = time.Time{}, time.Time{}
+		if displayed(check) {
+			if value.bridgeDisplay(incoming, seq) {
+				changed = true
 			}
-		}
-		if value.bridgeRun(incoming, seq) {
+		} else if value.bridgeRun(incoming, seq) {
 			changed = true
 		}
 		reason := ""
@@ -308,7 +338,7 @@ func (value *evidenceValue) bridgeRecord(st State, seq uint64) bool {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(st.Checks)) {
-		takeCheck(name, st.Checks[name], true)
+		takeCheck(name, st.Checks[name])
 	}
 	for _, id := range slices.Sorted(maps.Keys(st.Suites)) {
 		if value.bridgeSuite(st.Suites[id]) {
@@ -322,7 +352,7 @@ func (value *evidenceValue) bridgeRecord(st State, seq uint64) bool {
 	}
 	if st.Ext != nil {
 		for _, run := range st.Ext.OtherRuns {
-			takeCheck(run.Name, run, false)
+			takeCheck(run.Name, run)
 		}
 		for _, name := range statusContexts(st.Ext.AllStatuses) {
 			if value.bridgeStatus(st.Ext.AllStatuses[name].Status) {
@@ -333,24 +363,42 @@ func (value *evidenceValue) bridgeRecord(st State, seq uint64) bool {
 	return changed
 }
 
-// maskedProjection identifies the running placeholder this build derives for an unresolved or
-// guarded run. A shared name's highest-id entry is also masked while another App's newest run is
-// marked. Legacy entries have no marker: their actual in-progress state must still advance queued.
-func maskedProjection(ext *RecordExt, name string, check Check, primary bool) bool {
-	if ext == nil || len(ext.UnresolvedRuns) == 0 || check.Status != "in_progress" || check.Conclusion != "" {
+// displayed reports whether check, a pull request's record's entry, is a display rather than a
+// source fact: in progress with no conclusion, from any record. This build projects every run
+// it holds unresolved or guarded so (projectedCheck), and once a record holds no Ext an entry the
+// build before wrote of a real in-progress observation cannot be told from that projection, so no
+// such entry is taken as a run's progress (R3). A completed entry with a conclusion, and one of a
+// status before the start, are source facts.
+func displayed(check Check) bool {
+	return check.Status == string(cievidence.RunInProgress) && check.Conclusion == ""
+}
+
+// bridgeDisplay folds incoming, a run a pull request's record displays in progress with no
+// conclusion (displayed, bridgedRun), into value. Against a run value holds it changes nothing --
+// no status, conclusion, provenance or hold -- but the App id of a run held with none. A run value
+// lacks is taken as a lower bound, held: queued, with no time, and the version seq that bridged it
+// kept in LowerBounds until a source observation or read confirms it (takeRun). Bridged again, it is
+// a run value holds, so it changes nothing and its bound stays the earliest.
+func (value *evidenceValue) bridgeDisplay(incoming cievidence.CheckRun, seq uint64) bool {
+	i := sort.Search(len(value.Record.CheckRuns), func(i int) bool { return value.Record.CheckRuns[i].ID >= incoming.ID })
+	if i < len(value.Record.CheckRuns) && value.Record.CheckRuns[i].ID == incoming.ID {
+		current := &value.Record.CheckRuns[i]
+		if current.Held && current.AppID <= 0 && incoming.AppID > 0 {
+			// The record learned the App of a run held without one.
+			current.AppID = incoming.AppID
+			return true
+		}
 		return false
 	}
-	if slices.Contains(ext.UnresolvedRuns, check.CheckRunID) {
-		return true
+	incoming.Status, incoming.Conclusion = cievidence.RunQueued, ""
+	incoming.StartedAt, incoming.CompletedAt = time.Time{}, time.Time{}
+	stampEvidenceRun(&incoming, seq)
+	value.Record.CheckRuns = slices.Insert(value.Record.CheckRuns, i, incoming)
+	if value.LowerBounds == nil {
+		value.LowerBounds = map[int64]uint64{}
 	}
-	if primary {
-		for _, other := range ext.OtherRuns {
-			if other.Name == name && slices.Contains(ext.UnresolvedRuns, other.CheckRunID) {
-				return true
-			}
-		}
-	}
-	return false
+	value.LowerBounds[incoming.ID] = seq
+	return true
 }
 
 // accountsFor reports whether value holds every run, suite and status st holds at its state, so
@@ -370,6 +418,8 @@ func (value evidenceValue) clone() evidenceValue {
 	value.Suites = maps.Clone(value.Suites)
 	value.EqualReads = maps.Clone(value.EqualReads)
 	value.Guards = maps.Clone(value.Guards)
+	value.LowerBounds = maps.Clone(value.LowerBounds)
+	value.LastFull = maps.Clone(value.LastFull)
 	return value
 }
 
@@ -394,12 +444,13 @@ func bridgedRun(name string, check Check) cievidence.CheckRun {
 	return run
 }
 
-// bridgeRun folds incoming, a run a pull request's record holds (bridgedRun), into value by its
-// check-run id: a run value lacks is taken, held; one value holds at the same status and conclusion
-// is no change, since the entry keeps one of the run's times, but for the App id of a run held with
-// none; otherwise CompareRun orders it, as takeRun orders an observation. A newer state is taken
-// held, with what value knew of the run that a state does not change (its App, URL, slug, suite,
-// workflow event and start); a differing completion leaves the run unresolved.
+// bridgeRun folds incoming, a source fact a pull request's record holds (bridgedRun), into value by
+// its check-run id: a run value lacks is taken, held; one value holds at the same status and
+// conclusion is no change, since the entry keeps one of the run's times, but for the App id of a run
+// held with none; otherwise CompareRun orders it, as takeRun orders an observation. A newer state is taken held,
+// with what value knew of the run that a state does not change (its App, URL, slug, suite, workflow
+// event and start), ends any lower bound of it, and keeps the whole state it replaced as the run's
+// last full row (keepLastFull); a differing completion leaves the run unresolved.
 func (value *evidenceValue) bridgeRun(incoming cievidence.CheckRun, seq uint64) bool {
 	i := sort.Search(len(value.Record.CheckRuns), func(i int) bool { return value.Record.CheckRuns[i].ID >= incoming.ID })
 	if i == len(value.Record.CheckRuns) || value.Record.CheckRuns[i].ID != incoming.ID {
@@ -433,7 +484,9 @@ func (value *evidenceValue) bridgeRun(incoming cievidence.CheckRun, seq uint64) 
 		}
 		incoming.AppSlug, incoming.CheckSuiteID, incoming.WorkflowEvent = current.AppSlug, current.CheckSuiteID, current.WorkflowEvent
 		delete(value.EqualReads, incoming.ID)
+		delete(value.LowerBounds, incoming.ID)
 		stampEvidenceRun(&incoming, seq)
+		value.keepLastFull(current, incoming)
 		value.Record.CheckRuns[i] = incoming
 		return true
 	case cievidence.Unresolved:
