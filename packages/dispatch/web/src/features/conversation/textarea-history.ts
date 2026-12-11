@@ -17,9 +17,15 @@
  *   history keeps the box's text.
  * - Each `input` is one transaction of the history, from the selection its `beforeinput` found to
  *   the text and selection it left, joined to a typed run while it comes within the history's
- *   500 ms and inside one input method's composition however long that pauses. The text is taken
- *   as the host's change handler rewrites it (`normalize`), so the history already holds what the
- *   host draws next, and a paste whose line breaks the host rewrites stays one step.
+ *   500 ms of the input before it, and inside one input method's composition however long that
+ *   pauses. A key-driven input takes its keydown's `timeStamp`, not its handling time, so a busy
+ *   page neither splits keys typed close together nor joins keys typed apart (`typedTime`).
+ *   The first input after a keydown can use that key only until keyup or a real focus move, and
+ *   only for matching text, a native editing action, or an input method's key. A cancelled key
+ *   times no input. Other inputs take their own event time.
+ *   The text is taken as the host's change handler rewrites it (`normalize`), so the history
+ *   already holds what the host draws next, and a paste whose line breaks the host rewrites stays
+ *   one step.
  * - The run ends at an arrow key, Home, End, Page Up or Page Down that is no input method's key
  *   (`inputMethodKey`), at a pointer press, at a change of focus - another element taking the
  *   focus, though the box takes it back in the same task - and before an input whose selection
@@ -147,6 +153,29 @@ function within(range: TextRange, length: number): TextRange {
   return range.backward === true && start < end ? { backward: true, end, start } : { end, start };
 }
 
+/** Times an input in epoch milliseconds, as `InputOptions.time` expects. A matching key supplies
+ *  when it was typed; a held non-editing or cancelled key must not time an unrelated input.
+ *  A fixed performance time origin preserves the gaps between event stamps, without sampling
+ *  the wall clock afresh for each input. */
+function typedTime(input: Event, key: KeyboardEvent | undefined): number {
+  let stamp = input.timeStamp;
+  if (key !== undefined && !key.defaultPrevented && input instanceof InputEvent) {
+    const character = input.inputType === "insertText" && input.data === key.key;
+    const editingKey =
+      key.key.length === 1 ||
+      key.key === "Enter" ||
+      key.key === "Backspace" ||
+      key.key === "Delete";
+    const nativeEdit =
+      editingKey &&
+      input.inputType !== "insertText" &&
+      !input.isComposing &&
+      !input.inputType.includes("Composition");
+    if (character || nativeEdit || inputMethodKey(key)) stamp = key.timeStamp;
+  }
+  return performance.timeOrigin + stamp;
+}
+
 /** A drop into a box, from its `drop` event to the next event that is none of its own: the
  *  insertion of the text it brings and, for text moved inside the box, the deletion of that text
  *  where it was, in whichever order the engine makes the two. */
@@ -234,6 +263,9 @@ class BoxHistory {
   private rest: TextRange;
   /** The binding's own write-back of an undo or a redo is running. */
   private writing = false;
+  /** The newest keydown, until its first input, keyup or a real focus move. A page reinsert that
+   *  restores this box's focus in the same task keeps the key and its queued typing time. */
+  private pressed: KeyboardEvent | undefined;
 
   constructor(node: HTMLTextAreaElement, draft: string | undefined, host: BoxHost) {
     this.draft = draft;
@@ -416,6 +448,7 @@ class BoxHistory {
 
   private readonly keyDown = (event: Event) => {
     const key = event as KeyboardEvent;
+    this.pressed = key;
     this.endDrop();
     this.look();
     this.rest = selectionOf(this.node);
@@ -426,6 +459,13 @@ class BoxHistory {
       return;
     }
     if (CARET_KEYS[key.key] === true && !inputMethodKey(key)) this.model.history.close();
+  };
+
+  /** A key's input comes right after its `keydown`, ahead of every key event after it, so no input
+   *  after a `keyup` is the input of a key pressed before it. */
+  private readonly keyUp = () => {
+    this.pressed = undefined;
+    this.settle();
   };
 
   private readonly beforeInput = (event: Event) => {
@@ -459,6 +499,8 @@ class BoxHistory {
 
   private readonly input = (event: Event) => {
     if (this.writing) return;
+    const key = this.pressed;
+    this.pressed = undefined;
     const type = event instanceof InputEvent ? event.inputType : "";
     const drop = DROP_INPUTS[type] === true ? this.drop : undefined;
     const announced = this.before;
@@ -491,7 +533,7 @@ class BoxHistory {
     history.input(
       within(before, history.text.length),
       { ...after, text },
-      { composition: this.composition }
+      { composition: this.composition, time: typedTime(event, key) }
     );
     if (ownStep) history.close();
     // The box holds what the history now holds, unless the host rewrites it.
@@ -523,6 +565,7 @@ class BoxHistory {
    *  drop's other change may still come, and only an event that is none of the drop's own ends
    *  its step (`endDrop`). */
   private readonly focusMoved = () => {
+    this.pressed = undefined;
     if (this.drop?.recorded !== true) this.model.history.close();
   };
 
@@ -531,7 +574,8 @@ class BoxHistory {
    *  re-inserts the box's node blurs it so, and React focuses it again before the commit ends
    *  (`restoreSelection`), so the reader's focus never left the box and the typed run goes on.
    *  The check runs before any later event the box hears. Another element's focus before the
-   *  box takes the focus back is a change of focus at once (`focusElsewhere`). */
+   *  box takes the focus back is a change of focus at once (`focusElsewhere`). A same-task refocus
+   *  keeps the pending key: its input can follow the page's reinsert in the key's own task. */
   private readonly blurred = (event: Event) => {
     if (event instanceof FocusEvent && event.relatedTarget !== null) {
       this.focused = false;
@@ -589,7 +633,7 @@ class BoxHistory {
     ["focus", this.focus],
     ["input", this.input],
     ["keydown", this.keyDown],
-    ["keyup", this.settle],
+    ["keyup", this.keyUp],
     ["pointerdown", this.press],
     ["pointerup", this.settle],
   ];

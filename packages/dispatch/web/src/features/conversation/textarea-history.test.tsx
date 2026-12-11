@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: an input method's composition, a drag and drop, a focus with no blur before it, and the browser's own Undo, Redo and edits have no user-event form, so those rows dispatch the events the browser sends for them.
+// biome-ignore lint/style/noRestrictedImports: an input method's composition, a drag and drop, a focus with no blur before it, a page reinsert's blur and refocus, and the browser's own Undo, Redo and edits have no user-event form, so those rows dispatch the events the browser sends for them.
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, type RefObject, useCallback, useRef, useState } from "react";
 
 import { appendToDraft } from "../artifacts/ArtifactUpload";
@@ -11,15 +11,28 @@ import { useTextareaHistory } from "./textarea-history";
 // happy-dom has no `execCommand`, so every undo here is written back through the host's own write,
 // as in a browser that makes no native edit.
 
-const START = Date.parse("2026-12-10T12:00:00Z");
+const START = Math.ceil(performance.timeOrigin) + 1000;
 
-// Each row pins the clock, so the keys of a typed run come inside the history's 500 ms however
-// loaded the run is, and a pause is the row's own move of the clock.
+/** user-event and the browser events made by these rows share the pinned clock. A delayed-key
+ *  row can then set its key's earlier stamp without changing when its input is handled. */
+function stampOnClock(event: Event): void {
+  Object.defineProperty(event, "timeStamp", {
+    configurable: true,
+    value: Date.now() - performance.timeOrigin,
+  });
+}
+
+// Pin both the epoch clock and event timestamps: a row's move of the clock is a typed pause,
+// not a difference in how long the test runner took to process two events.
 beforeEach(() => {
   setSystemTime(START);
+  document.addEventListener("keydown", stampOnClock, true);
+  document.addEventListener("input", stampOnClock, true);
 });
 
 afterEach(() => {
+  document.removeEventListener("keydown", stampOnClock, true);
+  document.removeEventListener("input", stampOnClock, true);
   setSystemTime();
 });
 
@@ -192,6 +205,52 @@ function insertText(_command: string, _ui: boolean, text?: string): boolean {
   return true;
 }
 
+/** Types `keys` with the given queueing delay: each key `pressedAgo` names was pressed that many
+ *  milliseconds before the pinned clock's handling time. Its keydown stamp is set on the
+ *  document before the box's own listeners hear it. */
+async function typeLate(
+  user: UserEvent,
+  keys: string,
+  pressedAgo: Readonly<Record<string, number>>
+): Promise<void> {
+  const stamp = (event: KeyboardEvent) => {
+    const ago = pressedAgo[event.key];
+    if (ago !== undefined) {
+      Object.defineProperty(event, "timeStamp", {
+        value: Date.now() - performance.timeOrigin - ago,
+      });
+    }
+  };
+  document.addEventListener("keydown", stamp, true);
+  try {
+    await user.keyboard(keys);
+  } finally {
+    document.removeEventListener("keydown", stamp, true);
+  }
+}
+
+/** Types `ab`, then presses `key` and holds it down, as pressed right after `b`, while 600 ms
+ *  after `b` an input method writes `か`, as a word the reader picks with the pointer: an input
+ *  of no key. The key goes up once the word is in.
+ *  Answers what one Ctrl+Z then leaves. */
+async function undoWordOfNoKey(key: string): Promise<string> {
+  const user = userEvent.setup();
+  render(<Page />);
+  const field = box();
+  await user.click(field);
+  await user.keyboard("ab");
+  setSystemTime(START + 600);
+  await typeLate(user, `{${key}>}`, { [key]: 600 });
+  // An input method's composition starts, which user-event has no form for.
+  fireEvent.compositionStart(field);
+  compose(field, 2, "か");
+  // An input method's composition ends, which user-event has no form for.
+  fireEvent.compositionEnd(field);
+  expect(field.value).toBe("abか");
+  await user.keyboard(`{/${key}}${UNDO}`);
+  return field.value;
+}
+
 test("one Ctrl+Z takes back a typed run and puts the caret back where the run began", async () => {
   const user = userEvent.setup();
   render(<Page initial="Hi " />);
@@ -217,6 +276,136 @@ test("a pause of more than 500 ms between two keys ends the typed run", async ()
   expect(box().value).toBe("one");
   await user.keyboard(UNDO);
   expect(box().value).toBe("");
+});
+
+// A page busy after a key handles the keys typed meanwhile late: each input is timed when its key
+// went down, by its `keydown`'s `timeStamp`, not when the page handled it.
+test("keys typed close together are one typed run, though a busy page handles them late", async () => {
+  const user = userEvent.setup();
+  render(<Page />);
+  await user.click(box());
+  await user.keyboard("abc");
+  // The page is busy for 800 ms after `c` and handles `d` and `e` then, though they went down
+  // 100 and 220 ms after `c`.
+  setSystemTime(START + 800);
+  await typeLate(user, "de", { d: 700, e: 580 });
+  expect(box().value).toBe("abcde");
+
+  await user.keyboard(UNDO);
+  expect(box().value).toBe("");
+});
+
+test("keys typed more than 500 ms apart are two typed runs, though a busy page handles them together", async () => {
+  const user = userEvent.setup();
+  render(<Page />);
+  await user.click(box());
+  await user.keyboard("ab");
+  // The page is busy before `c` until 800 ms after `b` and handles `c` and `d` then, together,
+  // though `c` went down 100 ms after `b` and `d` 600 ms after `c`.
+  setSystemTime(START + 800);
+  await typeLate(user, "cd", { c: 700, d: 100 });
+  expect(box().value).toBe("abcd");
+
+  await user.keyboard(UNDO);
+  expect(box().value).toBe("abc");
+  await user.keyboard(UNDO);
+  expect(box().value).toBe("");
+});
+
+for (const [pause, left] of [
+  [500, ""],
+  [500.4, "a"],
+] as const) {
+  test(`a queued key typed ${pause} ms after its predecessor leaves ${JSON.stringify(left)} after undo`, async () => {
+    const user = userEvent.setup();
+    render(<Page />);
+    await user.click(box());
+    await user.keyboard("a");
+    setSystemTime(START + 800);
+    await typeLate(user, "b", { b: 800 - pause });
+    expect(box().value).toBe("ab");
+    await user.keyboard(UNDO);
+    expect(box().value).toBe(left);
+  });
+}
+
+for (const [key, inputType, initial, edited, caret] of [
+  ["h", "deleteContentBackward", "", "ab", 2],
+  ["d", "deleteContentForward", "X", "abc", 3],
+  ["o", "insertLineBreak", "", "abc\n", 4],
+  ["t", "insertTranspose", "", "acb", 3],
+] as const) {
+  test(`a delayed native Control+${key.toUpperCase()} edit uses the key's typed time`, async () => {
+    const user = userEvent.setup();
+    render(<Page initial={initial} />);
+    const field = box();
+    await user.click(field);
+    await user.keyboard("{Home}abc");
+    // user-event sends shortcut keys but has no macOS native editing commands.
+    const nativeEdit = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.key !== key) return;
+      announce(field, inputType);
+      browserWrite(field, edited, caret);
+      report(field, inputType);
+    };
+    document.addEventListener("keydown", nativeEdit);
+    try {
+      setSystemTime(START + 800);
+      await typeLate(user, `{Control>}${key}{/Control}`, { [key]: 700 });
+    } finally {
+      document.removeEventListener("keydown", nativeEdit);
+    }
+    expect(field.value).toBe(edited);
+    await user.keyboard(UNDO);
+    expect(field.value).toBe(initial);
+  });
+}
+
+test("a same-task page refocus before an input keeps the delayed key's typed time", async () => {
+  const user = userEvent.setup();
+  render(<Page />);
+  const field = box();
+  await user.click(field);
+  await user.keyboard("abc");
+  const refocus = (event: KeyboardEvent) => {
+    if (event.key !== "d") return;
+    // A page reinsert's null-target blur, which user-event has no form for.
+    fireEvent.blur(field);
+    // The page restores the same box's focus without another element taking it.
+    fireEvent.focus(field);
+  };
+  document.addEventListener("keydown", refocus);
+  try {
+    setSystemTime(START + 800);
+    await typeLate(user, "de", { d: 700, e: 580 });
+  } finally {
+    document.removeEventListener("keydown", refocus);
+  }
+  await user.keyboard(UNDO);
+  expect(field.value).toBe("");
+});
+
+test("a held non-editing key does not time an input of no key", async () => {
+  expect(await undoWordOfNoKey("F6")).toBe("ab");
+});
+
+// A key that makes no input times no input that comes after it: the word is a step of its own,
+// 600 ms after `b`, though the key went down right after `b`.
+test("a lone modifier held down does not time an input of no key", async () => {
+  expect(await undoWordOfNoKey("Shift")).toBe("ab");
+});
+
+test("a key the host cancels does not time an input of no key", async () => {
+  const cancel = (event: KeyboardEvent) => {
+    if (event.key === "Enter") event.preventDefault();
+  };
+  // The host's own key handler, as a picker's that takes Enter.
+  document.addEventListener("keydown", cancel);
+  try {
+    expect(await undoWordOfNoKey("Enter")).toBe("ab");
+  } finally {
+    document.removeEventListener("keydown", cancel);
+  }
 });
 
 test("an arrow key ends the typed run, though the caret comes back where it was", async () => {
