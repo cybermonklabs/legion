@@ -173,6 +173,9 @@ func TestMeasureProjectOutboxStatements(t *testing.T) {
 			}
 			for i, statement := range statements {
 				t.Logf("call=%s statement=%d writes=%t SQL:\n%s\nparameters=%#v", tc.name, i+1, statement.Writes, statement.SQL, statement.Args)
+				if !(tc.name == "countIntakeGiveUp" && i == 1) && (!strings.Contains(statement.SQL, "project = $") || strings.Contains(strings.ToLower(statement.SQL), "split_part")) {
+					t.Errorf("%s: statement must filter on project and contain no split_part", tc.name)
+				}
 				if tc.name == "HolderClaims" || tc.name == "HolderClaimsOfIssue" || tc.name == "DueRows/issue" {
 					projectFilter := "o.project = $"
 					if tc.name == "DueRows/issue" {
