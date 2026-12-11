@@ -50,6 +50,7 @@ report_off:
   closed-sets: "the events source cut, which moves the frame's source to Go, opens its sets"
 compatibility: corpus
 copies:
+  - {path: "packages/daemon/internal/intake/status_changed_test.go", symbol: "event/struct", at: "var event struct {", schema: "DispatchEvent", child: "events"}
   - {path: "packages/contracts/src/dispatch-api-comments.ts", symbol: "WrittenCommentEventPayloadSchema", schema: "DispatchTargetedCommentPayload", child: "events"}
   - {path: "packages/contracts/src/dispatch-api-messages.ts", symbol: "WrittenMessageEventPayloadSchema", schema: "DispatchTargetedMessagePayload", child: "events"}
   - {path: "packages/contracts/src/dispatch-api-messages.ts", symbol: "messageEventPayloadFields/literal", schema: "DispatchTargetedMessagePayload", child: "events"}

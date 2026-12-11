@@ -40,6 +40,10 @@ body: |-
   pairs: which rows list real copies, when an incidental pair may use a kept row, and why a
   canonical producer of another registered contract is not a copy.
 
+  The copy inventory records historical readers and scenario declarations by entry-schema pair,
+  including same-declaration own-contract copies for incidental kept matches. Relocated Bazel
+  event identities and shared scenario evidence retain their existing schema obligations.
+
   The Dispatch frame schema's definitions take the names of the zod schemas they are rendered
   from. The public definition names `DispatchEvent`, `DispatchTargetedMessageDelivery`,
   `DispatchTargetedCommentDelivery`, `DispatchTargetedMessagePayload` and
