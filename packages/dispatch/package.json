@@ -10,7 +10,7 @@
   ],
   "scripts": {
     "dev": "vite --config web/vite.config.ts",
-    "build:web": "bun run --cwd ../.. contracts && vite build --config web/vite.config.ts",
+    "build:web": "vite build --config web/vite.config.ts",
     "check:classes": "bun web/src/theme/classes-in-build-css.ts",
     "check:asset-sizes": "bun web/src/asset-sizes-in-build.ts",
     "check:clones": "bun web/scripts/clone-gate.ts",
