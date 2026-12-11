@@ -2482,7 +2482,7 @@ describe("withRequestTimeout", () => {
         expect(signals.map((signal) => signal.aborted)).toEqual([true]);
         await expect(reading).rejects.toThrow("GET /api/v1/inbox: no answer in 0.05 s");
         if (part === "headers") {
-          await turnsUntil(() => serverSignal?.aborted === true, "the server to observe the abort");
+          await turnsUntil("the server to observe the abort", () => serverSignal?.aborted === true);
           expect(serverSignal?.aborted).toBe(true);
         }
         expect(jest.getTimerCount()).toBe(0);
@@ -2548,8 +2548,8 @@ describe("withRequestTimeout", () => {
         "POST /api/v1/issues/SHAPE-1/comments: no answer in 0.05 s"
       );
       await turnsUntil(
-        () => serverSignal?.aborted === true,
-        "the server to observe the POST abort"
+        "the server to observe the POST abort",
+        () => serverSignal?.aborted === true
       );
       expect(serverSignal?.aborted).toBe(true);
       expect(jest.getTimerCount()).toBe(0);
