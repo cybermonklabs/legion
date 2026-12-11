@@ -249,6 +249,7 @@ harness_test(
 )
 
 # Job test: both registered recipes, package refusals, metadata reader and immutable base pins.
+# Both Dockerfile contexts and their registered build workflows and helpers are data.
 harness_test(
     name = "check_ci_images_test",
     src = "check-ci-images.test.sh",
@@ -267,7 +268,8 @@ harness_test(
     ],
 )
 
-# Job test: repository-wide tracked-consumer moves, including a copy of the declared whole tree.
+# Job test: repository-wide tracked-consumer moves, including both recipes and a copy of the
+# declared whole tree.
 harness_test(
     name = "mirror_ci_images_test",
     src = "mirror-ci-images.test.sh",
@@ -1135,10 +1137,12 @@ harness_test(
 
 # Job ci-images: "Check the package holds every row of .github/ci-images.yaml", whose bazel-test
 # step runs this target, `.github/scripts/check-ci-images.sh package`. It asks the
-# package for each row with crane and compares every native recipe label. It reads the
-# fetched base's Git objects for recipe edits, so it runs in the checkout outside the sandbox.
-# ci-job-ci-images.yaml passes the same resolved SHA as CI_BASE_SHA and RECIPE_BASE.
+# package (ghcr.io) for each row with crane and compares every registered native recipe label.
+# The data holds both Dockerfile contexts and their registered build workflows and helpers.
+# It reads the fetched base's Git objects for recipe edits, so it runs in the checkout outside
+# the sandbox. ci-job-ci-images.yaml passes that SHA as CI_BASE_SHA and RECIPE_BASE.
 # Both --test_env flags key their values in Bazel; rule 10 reads RECIPE_BASE.
+# The job's two copying steps remain outside Bazel.
 harness_test(
     name = "check_ci_images_package",
     src = "check-ci-images.sh",
