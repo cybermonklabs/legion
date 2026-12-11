@@ -27,6 +27,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -573,7 +574,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	var st *store.Store
 	var tracer pgx.QueryTracer = store.NewStatementTracer(reg.StatementObserver())
 	if o.storeTracer != nil {
-		tracer = joinedTracer{first: tracer, second: o.storeTracer}
+		tracer = multitracer.New(tracer, o.storeTracer)
 	}
 	err = bootprobe.Run(store.WithTransactionTracking(ctx), "Postgres store", openRetry, log,
 		readinessAttempt(func(attempt context.Context) error {

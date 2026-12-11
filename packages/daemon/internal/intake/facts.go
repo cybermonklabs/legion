@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/lockobserve"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -3917,5 +3918,5 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, erro
 // transaction returned its connection and Postgres released this lock (internal/daemon's
 // hearRecorded).
 func SerializeFacts(ctx context.Context, tx pgx.Tx) error {
-	return store.TakeXactLock(ctx, tx, "apply_fact", false, "select k, pg_advisory_xact_lock(k) from (select hashtext('legion.apply_fact')::bigint as k) key")
+	return lockobserve.Fact(ctx, tx)
 }

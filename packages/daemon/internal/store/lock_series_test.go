@@ -9,9 +9,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/lockobserve"
 )
 
-const testFactLockSQL = "select k, pg_advisory_xact_lock(k) from (select hashtext('legion.apply_fact')::bigint as k) key"
+const testFactLockSQL = lockobserve.FactSQL
 
 type lockEvent struct {
 	label    string
@@ -30,6 +32,15 @@ func (r *lockRecorder) LockWaited(label string, key int64, pair bool, d time.Dur
 	defer r.mu.Unlock()
 	r.waits = append(r.waits, lockEvent{label: label, key: key, pair: pair, duration: d, took: took})
 }
+
+func (r *lockRecorder) LockWaitStarted(label string) func(int64, bool, lockobserve.Outcome) {
+	start := time.Now()
+	return func(key int64, pair bool, outcome lockobserve.Outcome) {
+		if outcome == lockobserve.Taken {
+			r.LockWaited(label, key, pair, time.Since(start), true)
+		}
+	}
+}
 func (r *lockRecorder) LockHeld(label string, d time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -46,11 +57,11 @@ type startingLockRecorder struct {
 	starting chan struct{}
 }
 
-func (r *startingLockRecorder) LockWaitStarted(label string) func(int64, bool, bool) {
+func (r *startingLockRecorder) LockWaitStarted(label string) func(int64, bool, lockobserve.Outcome) {
 	start := time.Now()
 	r.starting <- struct{}{}
-	return func(key int64, pair, took bool) {
-		if took {
+	return func(key int64, pair bool, outcome lockobserve.Outcome) {
+		if outcome == lockobserve.Taken {
 			r.LockWaited(label, key, pair, time.Since(start), true)
 		}
 	}
@@ -66,11 +77,11 @@ type keyRecorder struct {
 	keys []keyObservation
 }
 
-func (r *keyRecorder) LockWaitStarted(label string) func(int64, bool, bool) {
+func (r *keyRecorder) LockWaitStarted(label string) func(int64, bool, lockobserve.Outcome) {
 	start := time.Now()
-	return func(value int64, pair, took bool) {
-		r.keys = append(r.keys, keyObservation{advisoryKey{value: value, pair: pair}, took})
-		if took {
+	return func(value int64, pair bool, outcome lockobserve.Outcome) {
+		r.keys = append(r.keys, keyObservation{advisoryKey{value: value, pair: pair}, outcome == lockobserve.Taken})
+		if outcome == lockobserve.Taken {
 			r.LockWaited(label, value, pair, time.Since(start), true)
 		}
 	}
@@ -90,7 +101,7 @@ func TestObserverReceivesActualKeyAndDistinguishesLockSpaces(t *testing.T) {
 			{"catch_up", false, "select k, pg_advisory_xact_lock(k) from (select (2 + 2)::bigint as k) keys"},
 			{"pause_issue", true, "select 4::bigint, pg_advisory_xact_lock(0::int, 4::int)"},
 		} {
-			if err := TakeXactLock(ctx, tx, step.label, step.pair, step.sql); err != nil {
+			if err := takeXactLock(ctx, tx, step.label, step.pair, step.sql); err != nil {
 				return err
 			}
 		}
@@ -234,10 +245,10 @@ func TestAReentrantTakeCountsOneHold(t *testing.T) {
 	for _, rollback := range []bool{false, true} {
 		beforeW, beforeH := obs.counts()
 		err := Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if err := TakeXactLock(ctx, tx, "apply_fact", false, testFactLockSQL); err != nil {
+			if err := takeXactLock(ctx, tx, "apply_fact", false, testFactLockSQL); err != nil {
 				return err
 			}
-			if err := TakeXactLock(ctx, tx, "apply_fact", false, testFactLockSQL); err != nil {
+			if err := takeXactLock(ctx, tx, "apply_fact", false, testFactLockSQL); err != nil {
 				return err
 			}
 			w, h := obs.counts()
@@ -289,7 +300,7 @@ func TestJoinedRollbackReleasesItsLockObservation(t *testing.T) {
 	st.Pool().SetLockObserver(obs)
 	err := Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if err := TakeXactLock(ctx, tx, "apply_fact", false, testFactLockSQL); err != nil {
+			if err := takeXactLock(ctx, tx, "apply_fact", false, testFactLockSQL); err != nil {
 				return err
 			}
 			return errors.New("rollback savepoint")
@@ -300,7 +311,7 @@ func TestJoinedRollbackReleasesItsLockObservation(t *testing.T) {
 		if w, h := obs.counts(); w != 1 || h != 1 {
 			return errors.New("savepoint hold did not end")
 		}
-		return TakeXactLock(ctx, tx, "apply_fact", false, testFactLockSQL)
+		return takeXactLock(ctx, tx, "apply_fact", false, testFactLockSQL)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -310,37 +321,23 @@ func TestJoinedRollbackReleasesItsLockObservation(t *testing.T) {
 	}
 }
 
-func TestOnEndRunsOnceAtTheOuterTransactionEnd(t *testing.T) {
+func TestLockHoldEndsBeforeCommitHooks(t *testing.T) {
 	st := emptyStore(t)
-	for _, rollback := range []bool{false, true} {
-		var order []string
-		err := Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			OnEnd(ctx, func() { order = append(order, "outer end") })
-			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				OnEnd(ctx, func() { order = append(order, "joined end") })
-				return nil
-			}); err != nil {
-				return err
-			}
-			if len(order) != 0 {
-				return errors.New("end hook ran at savepoint release")
-			}
-			OnCommit(ctx, func() { order = append(order, "commit") })
-			if rollback {
-				return errors.New("rollback")
-			}
-			return nil
-		})
-		if (err != nil) != rollback {
-			t.Fatalf("rollback=%v: %v", rollback, err)
+	observer := &lockRecorder{}
+	st.Pool().SetLockObserver(observer)
+	var holdsInHook int
+	err := Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := takeXactLock(ctx, tx, "apply_fact", false, testFactLockSQL); err != nil {
+			return err
 		}
-		want := 3
-		if rollback {
-			want = 2
-		}
-		if len(order) != want || order[0] != "outer end" || order[1] != "joined end" || (!rollback && order[2] != "commit") {
-			t.Fatalf("rollback=%v: hooks ran %v", rollback, order)
-		}
+		OnCommit(ctx, func() { _, holdsInHook = observer.counts() })
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if holdsInHook != 1 {
+		t.Fatalf("commit hook observed %d ended holds, want 1", holdsInHook)
 	}
 }
 

@@ -36,6 +36,28 @@ func TestSamplerKeepsTheLastValueWhenAReadFails(t *testing.T) {
 	}
 }
 
+func TestLockWaitSamplerRunsOnEveryTick(t *testing.T) {
+	reg := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
+	s := &seriesSampler{}
+	s.addLockWaits(reg)
+	if len(s.reads) != 1 {
+		t.Fatalf("registered %d reads, want one", len(s.reads))
+	}
+	calls := 0
+	read := s.reads[0].read
+	s.reads[0].read = func(ctx context.Context) error {
+		calls++
+		return read(ctx)
+	}
+	start := time.Now()
+	for _, offset := range []time.Duration{0, 15*time.Second + time.Nanosecond, 30 * time.Second, 45*time.Second + time.Nanosecond} {
+		s.tick(context.Background(), start.Add(offset))
+	}
+	if calls != 4 {
+		t.Fatalf("sample ran on %d ticks, want 4", calls)
+	}
+}
+
 func TestSamplerSchedulesBoundedReadsAndStops(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())

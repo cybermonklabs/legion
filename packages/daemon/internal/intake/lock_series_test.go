@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/legion/daemon/internal/lockobserve"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
@@ -23,6 +24,15 @@ func (o *factLockObserver) LockWaited(label string, _ int64, _ bool, d time.Dura
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		o.waits = append(o.waits, d)
+	}
+}
+
+func (o *factLockObserver) LockWaitStarted(label string) func(int64, bool, lockobserve.Outcome) {
+	start := time.Now()
+	return func(key int64, pair bool, outcome lockobserve.Outcome) {
+		if outcome == lockobserve.Taken {
+			o.LockWaited(label, key, pair, time.Since(start), true)
+		}
 	}
 }
 func (o *factLockObserver) LockHeld(label string, d time.Duration) {

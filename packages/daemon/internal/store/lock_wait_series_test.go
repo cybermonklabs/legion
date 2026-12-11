@@ -205,9 +205,14 @@ func testMigrationLockRecordsWaitAndHold(t *testing.T) {
 
 func lockMetric(t *testing.T, reg *metrics.Registry, family string) float64 {
 	t.Helper()
+	return lockMetricFor(t, reg, family, "apply_fact")
+}
+
+func lockMetricFor(t *testing.T, reg *metrics.Registry, family, label string) float64 {
+	t.Helper()
 	w := httptest.NewRecorder()
 	reg.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
-	prefix := family + `{lock="apply_fact",project="TEST"} `
+	prefix := family + `{lock="` + label + `",project="TEST"} `
 	scan := bufio.NewScanner(strings.NewReader(w.Body.String()))
 	for scan.Scan() {
 		if value, ok := strings.CutPrefix(scan.Text(), prefix); ok {
@@ -245,7 +250,7 @@ func TestBlockedLockIsSampledWithoutDoubleCounting(t *testing.T) {
 	go func() {
 		done <- Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			pid <- int32(tx.Conn().PgConn().PID())
-			return TakeXactLock(ctx, tx, "apply_fact", false, testFactLockSQL)
+			return takeXactLock(ctx, tx, "apply_fact", false, testFactLockSQL)
 		})
 	}()
 	var backend int32
@@ -289,6 +294,64 @@ func TestBlockedLockIsSampledWithoutDoubleCounting(t *testing.T) {
 	}
 }
 
+func TestCancelledBlockedLockAccountsItsWait(t *testing.T) {
+	ctx := context.Background()
+	st := emptyStore(t)
+	holder, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, "select pg_advisory_xact_lock(hashtext('legion.apply_fact'))"); err != nil {
+		t.Fatal(err)
+	}
+	reg := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
+	st.Pool().SetLockObserver(reg.LockObserver())
+	waiting, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	start := time.Now()
+	err = Transact(waiting, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return takeXactLock(ctx, tx, "apply_fact", false, testFactLockSQL)
+	})
+	elapsed := time.Since(start).Seconds()
+	if err == nil {
+		t.Fatal("a blocked acquisition succeeded after its deadline")
+	}
+	wait := lockMetric(t, reg, "legion_lock_wait_seconds_total")
+	if wait < 0.8 || wait > elapsed+0.1 {
+		t.Fatalf("cancelled wait = %g seconds, enclosing elapsed = %g", wait, elapsed)
+	}
+	if takes := lockMetric(t, reg, "legion_lock_takes_total"); takes != 0 {
+		t.Fatalf("cancelled lock takes = %g, want 0", takes)
+	}
+}
+
+func TestCancelledFactTurnAccountsItsWait(t *testing.T) {
+	st := emptyStore(t)
+	reg := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
+	st.Pool().SetLockObserver(reg.LockObserver())
+	release, err := st.Pool().FactTurn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	waiting, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err = st.Pool().FactTurn(waiting)
+	elapsed := time.Since(start).Seconds()
+	if err == nil {
+		t.Fatal("a blocked fact turn succeeded after its deadline")
+	}
+	wait := lockMetricFor(t, reg, "legion_lock_wait_seconds_total", "fact_turn")
+	if wait < 0.8 || wait > elapsed+0.1 {
+		t.Fatalf("cancelled wait = %g seconds, enclosing elapsed = %g", wait, elapsed)
+	}
+	if takes := lockMetricFor(t, reg, "legion_lock_takes_total", "fact_turn"); takes != 1 {
+		t.Fatalf("fact turn takes = %g, want only the holder's take", takes)
+	}
+}
+
 func TestDelayedReentrantTakeKeepsOnlySampledWait(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -300,11 +363,11 @@ func TestDelayedReentrantTakeKeepsOnlySampledWait(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if err := TakeXactLock(ctx, tx, "apply_fact", false, testFactLockSQL); err != nil {
+			if err := takeXactLock(ctx, tx, "apply_fact", false, testFactLockSQL); err != nil {
 				return err
 			}
 			close(started)
-			return TakeXactLock(ctx, tx, "apply_fact", false, "select k, pg_advisory_xact_lock(k) from (select hashtext('legion.apply_fact')::bigint as k, pg_sleep(1)) key")
+			return takeXactLock(ctx, tx, "apply_fact", false, "select k, pg_advisory_xact_lock(k) from (select hashtext('legion.apply_fact')::bigint as k, pg_sleep(1)) key")
 		})
 	}()
 	select {

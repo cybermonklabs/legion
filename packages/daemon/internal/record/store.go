@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/lockobserve"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -6212,7 +6213,7 @@ func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.T
 	if err != nil {
 		return OutboxRow{}, false, err
 	}
-	if err := treelifecycle.TakeXactLock(ctx, tx, "outbox_lifecycle", false, `select k, pg_advisory_xact_lock(k) from
+	if err := lockobserve.Take(ctx, tx, "outbox_lifecycle", false, `select k, pg_advisory_xact_lock(k) from
 		(select hashtext('legion.outbox.lifecycle:' || issue)::bigint as k from outbox
 		where id = $1 and kind = any($2::text[])) keys`, id, lifecycleKindNames); err != nil {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: %w", id, err)
@@ -6224,7 +6225,7 @@ func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.T
 	// takes it, and the drop's delete, a statement of its own, sees the claim, or it waits for the
 	// drop and finds the row gone when the drop deleted it. A row of another kind, a notice that is
 	// no catch-up, and a row finished and gone each select nothing and lock nothing.
-	if err := treelifecycle.TakeXactLock(ctx, tx, "catch_up", false, string(claimCatchUpLockSQL), id, string(OutboxKindNotice)); err != nil {
+	if err := lockobserve.Take(ctx, tx, "catch_up", false, string(claimCatchUpLockSQL), id, string(OutboxKindNotice)); err != nil {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: %w", id, err)
 	}
 	row, err := scanOutbox(tx.QueryRow(ctx, string(claimRowSQL), outboxDueArgs(now, id, token, now.Add(leaseFor))...))
@@ -6261,7 +6262,7 @@ var lockCatchUpsSQL = builtSQL(`select k, pg_advisory_xact_lock(k) from (select 
 // catch-up's claim (ClaimRow) and the drop of issue's queued catch-ups (DropCatchUps) take: while
 // tx holds it, no catch-up of issue is claimed and none is dropped by another transaction.
 func LockCatchUps(ctx context.Context, tx pgx.Tx, issue string) error {
-	if err := treelifecycle.TakeXactLock(ctx, tx, "catch_up", false, string(lockCatchUpsSQL), issue); err != nil {
+	if err := lockobserve.Take(ctx, tx, "catch_up", false, string(lockCatchUpsSQL), issue); err != nil {
 		return fmt.Errorf("lock the claims of the catch-ups of %s: %w", issue, err)
 	}
 	return nil
@@ -6910,7 +6911,7 @@ func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, iss
 	// The window's lock first, held to the end of tx: a transaction that finds no window and
 	// opens one commits before the next look at the same window runs, so two finishes never both
 	// find none.
-	if err := treelifecycle.TakeXactLock(ctx, tx, "hook_prompts", false, `select k, pg_advisory_xact_lock(k) from (select hashtextextended($1, 0) as k) keys`, "hook-prompts-message:"+issue+":"+string(role)); err != nil {
+	if err := lockobserve.Take(ctx, tx, "hook_prompts", false, `select k, pg_advisory_xact_lock(k) from (select hashtextextended($1, 0) as k) keys`, "hook-prompts-message:"+issue+":"+string(role)); err != nil {
 		return time.Time{}, false, fmt.Errorf("lock the message of %s's undelivered hook prompts on %s: %w", role, issue, err)
 	}
 	// The lease test is read again once the row's lock is held (READ COMMITTED), so a run that

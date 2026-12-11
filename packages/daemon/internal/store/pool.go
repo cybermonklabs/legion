@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/lockobserve"
 	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
@@ -245,16 +246,16 @@ func (p *Pool) logger() *slog.Logger {
 // turn, and each still holds a connection while it waits on the lock.
 func (p *Pool) FactTurn(ctx context.Context) (release func(), err error) {
 	observer := p.lockObserver()
-	var finish func(int64, bool, bool)
+	var finish func(int64, bool, lockobserve.Outcome)
 	if observer != nil {
-		finish = beginLockWait(observer, "fact_turn")
+		finish = observer.LockWaitStarted("fact_turn")
 	}
 	select {
 	case p.factTurn <- struct{}{}:
 		var acquired time.Time
 		if observer != nil {
 			acquired = time.Now()
-			finish(0, false, true)
+			finish(0, false, lockobserve.Taken)
 		}
 		return sync.OnceFunc(func() {
 			<-p.factTurn
@@ -264,7 +265,7 @@ func (p *Pool) FactTurn(ctx context.Context) (release func(), err error) {
 		}), nil
 	case <-ctx.Done():
 		if finish != nil {
-			finish(0, false, false)
+			finish(0, false, lockobserve.Failed)
 		}
 		return nil, ctx.Err()
 	}

@@ -34,7 +34,7 @@ func (s *seriesSampler) add(name string, every time.Duration, read func(context.
 }
 
 func (s *seriesSampler) addLockWaits(reg *metrics.Registry) {
-	s.add("lock waits", 15*time.Second, func(context.Context) error {
+	s.add("lock waits", 0, func(context.Context) error {
 		reg.SampleLockWaits()
 		return nil
 	})
@@ -64,15 +64,19 @@ func (s *seriesSampler) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			s.mu.Lock()
-			for i := range s.reads {
-				read := &s.reads[i]
-				if read.next.IsZero() || !now.Before(read.next) {
-					read.next = now.Add(read.every)
-					s.sample(ctx, read)
-				}
-			}
-			s.mu.Unlock()
+			s.tick(ctx, now)
+		}
+	}
+}
+
+func (s *seriesSampler) tick(ctx context.Context, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.reads {
+		read := &s.reads[i]
+		if read.next.IsZero() || !now.Before(read.next) {
+			read.next = now.Add(read.every)
+			s.sample(ctx, read)
 		}
 	}
 }

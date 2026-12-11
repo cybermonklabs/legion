@@ -215,7 +215,6 @@ type commitHooksKey struct{}
 // joins that transaction (join).
 type commitScope struct {
 	hooks             []func()
-	endHooks          []func()
 	heldLocks         []*lockHold
 	tx                pgx.Tx
 	pool              TxPool
@@ -266,20 +265,11 @@ func OnCommit(ctx context.Context, fn func()) {
 	scope.hooks = append(scope.hooks, fn)
 }
 
-// OnEnd registers a hook for the outer transaction's commit or rollback return.
-// Like OnCommit, registration is confined to the transaction's write goroutine.
-func OnEnd(ctx context.Context, fn func()) {
-	scope := scopeOf(ctx)
-	if scope == nil || !scope.writing.Load() {
-		panic("store.OnEnd outside an open transaction's write")
+func (s *commitScope) endLocks() {
+	for _, hold := range s.heldLocks {
+		hold.end()
 	}
-	scope.endHooks = append(scope.endHooks, fn)
-}
-
-func (s *commitScope) end() {
-	hooks := s.endHooks
-	s.endHooks = nil
-	runHooks(hooks)
+	s.heldLocks = nil
 }
 
 // CommitScoped reports whether ctx is within a transaction's commit scope (TransactWith) whose
@@ -392,7 +382,7 @@ func TransactWith(ctx context.Context, pool TxPool, options pgx.TxOptions, write
 	scope := &commitScope{tx: tx, pool: pool, options: options}
 	defer func() {
 		_ = tx.Rollback(committing)
-		scope.end()
+		scope.endLocks()
 	}()
 	scoped := context.WithValue(ctx, commitHooksKey{}, scope)
 	if err := runWrite(scoped, scope, write); err != nil {
@@ -416,7 +406,7 @@ func TransactWith(ctx context.Context, pool TxPool, options pgx.TxOptions, write
 	}
 
 	err = tx.Commit(committing)
-	scope.end()
+	scope.endLocks()
 	stop()
 	switch {
 	case err == nil:

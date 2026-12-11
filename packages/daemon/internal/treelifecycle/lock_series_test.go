@@ -3,6 +3,7 @@ package treelifecycle_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/lockobserve"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -30,10 +32,21 @@ func (o *observedLocks) LockWaited(label string, _ int64, _ bool, d time.Duratio
 		o.waits = append(o.waits, d)
 	}
 }
-func (o *observedLocks) LockHeld(_ string, d time.Duration) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.holds = append(o.holds, d)
+
+func (o *observedLocks) LockWaitStarted(label string) func(int64, bool, lockobserve.Outcome) {
+	start := time.Now()
+	return func(key int64, pair bool, outcome lockobserve.Outcome) {
+		if outcome == lockobserve.Taken {
+			o.LockWaited(label, key, pair, time.Since(start), true)
+		}
+	}
+}
+func (o *observedLocks) LockHeld(label string, d time.Duration) {
+	if label == "apply_fact" {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.holds = append(o.holds, d)
+	}
 }
 func (o *observedLocks) snapshot() (int, int, time.Duration) {
 	o.mu.Lock()
@@ -143,6 +156,12 @@ func TestEachLockRecordsWaitAndHold(t *testing.T) {
 			}
 			if takes, holds, _ := obs.snapshot(); takes != 1 || holds != 1 {
 				t.Fatalf("ended: takes=%d holds=%d, want 1 each", takes, holds)
+			}
+			obs.mu.Lock()
+			labels := slices.Clone(obs.labels)
+			obs.mu.Unlock()
+			if !slices.Equal(labels, []string{"apply_fact"}) {
+				t.Fatalf("take labels = %v, want [apply_fact]", labels)
 			}
 		})
 	}

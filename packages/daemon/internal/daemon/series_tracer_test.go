@@ -2,10 +2,17 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
@@ -22,7 +29,7 @@ func TestJoinedTracerObservesRealQueryBatchAndCopy(t *testing.T) {
 			}
 		}
 	}
-	tracer := joinedTracer{first: store.NewStatementTracer(observe(&first, &firstTime)), second: store.NewStatementTracer(observe(&second, &secondTime))}
+	tracer := multitracer.New(store.NewStatementTracer(observe(&first, &firstTime)), store.NewStatementTracer(observe(&second, &secondTime)))
 	st, err := store.OpenTraced(ctx, testdb.Database(t, "joined_tracer"), tracer)
 	if err != nil {
 		t.Fatal(err)
@@ -71,4 +78,41 @@ func TestJoinedTracerObservesRealQueryBatchAndCopy(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestDaemonComposesItsStatementTracer(t *testing.T) {
+	t.Parallel()
+	var observed atomic.Int64
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.storeTracer = store.NewStatementTracer(func(context.Context, string, time.Duration, error) {
+		observed.Add(1)
+	})
+	cfg := testConfig(t)
+	d := startDaemon(t, cfg, o)
+	response, err := d.client.Get(d.base + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if observed.Load() == 0 {
+		t.Fatal("the supplied tracer saw no statements")
+	}
+	prefix := fmt.Sprintf("legion_db_statement_seconds_total{project=%q} ", cfg.Project)
+	for _, line := range strings.Split(string(body), "\n") {
+		if value, ok := strings.CutPrefix(line, prefix); ok {
+			total, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if total <= 0 {
+				t.Fatalf("the daemon statement tracer recorded %g seconds", total)
+			}
+			return
+		}
+	}
+	t.Fatal("missing daemon statement time")
 }
