@@ -55,3 +55,20 @@ Shell callers use `python3 bazel/bazel_patterns.py query --output=package -- //.
 The CLI preserves native refusal stdout, stderr and exit status; backend failures exit 70 and must not enter a native-refusal diagnostic fallback.
 Recording accepts Bazel exits 0, 3 and 7; interruption, resource, environment, internal and unknown exits fail recording instead of publishing a refusal.
 `bash bazel/bazel-patterns.test.sh` tests these boundaries without starting Bazel; an optional `Boundary.test_<name>` argument selects one case.
+
+`bash bazel/graph-records.sh prepare <checker> <destination> <H>` records only the named checker and its HEAD request.
+The checker names and their commands are defined once in `GRAPH_AUDIT_COMMANDS` in `bazel/graph_records.bzl`.
+The destination's parent must exist; preparation publishes the destination atomically and refuses to replace an existing directory.
+For separate preparations that feed replay, use `<parent>/<checker>` as each destination.
+`bash bazel/graph-records.sh prepare-all <parent> <H>` creates the parent if needed and uses the same preparation for each checker, publishing under `<parent>/<checker>`.
+Each checker has its own staging directory and publication; a later preparation failure does not remove earlier published checkers.
+Both forms require HEAD to equal H and no staged or unstaged tracked changes before each checker.
+Semantic findings do not fail preparation, but setup, recording and gate failures exit 4 (incomplete); an unknown checker exits 2 (usage).
+After replay, `bash bazel/graph-records.sh verify <H>` checks HEAD and tracked state again.
+
+Set `GRAPH_AUDIT_RECORDS` to the single producer parent only on the later `bazel test` invocation, and set `GRAPH_AUDIT_HEAD` to H.
+The external repository copies raw `<checker>/<request-key>/{request,status,stdout[,stderr]}` files to declared inputs, refuses dot-entries at each copied depth and retains no producer path or symlink.
+Each graph replay target selects only its checker's records below the declared repository root marker.
+The runner checks the recorded HEAD against `GRAPH_AUDIT_HEAD` before starting the checker.
+Missing records still fail replay; records from another checker cannot supply them.
+`bash bazel/graph-records.test.sh` covers preparation and replay with isolated Git fixtures and a stand-in Bazel.

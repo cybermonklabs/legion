@@ -97,7 +97,7 @@ def graph_audit_test(name, data, **kwargs):
     sh_test(
         name = name,
         srcs = ["//bazel/sh:graph-replay.sh"],
-        args = ["$(rlocationpath @graph_records//:root)"] + GRAPH_AUDIT_COMMANDS[name],
+        args = ["$(rlocationpath @graph_records//:root)", name] + GRAPH_AUDIT_COMMANDS[name],
         data = data + [
             "//:bazel_pins",
             "@graph_records//:root",

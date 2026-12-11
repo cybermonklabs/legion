@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Usage: bazel/graph-records.sh prepare <records directory> <expected HEAD>
+# Usage: bazel/graph-records.sh prepare <checker> <destination> <expected HEAD>
+#        bazel/graph-records.sh prepare-all <parent> <expected HEAD>
 #        bazel/graph-records.sh verify <expected HEAD>
 # Exit 0: preparation complete / gate passed; 2: usage; 4: incomplete, never a check verdict.
 # Run prepare before the tests and verify after them. Both gates require the expected HEAD
@@ -34,7 +35,7 @@ def gate(expected):
         raise RuntimeError(f"tracked files are modified:\n{changed}")
 
 
-def prepare(destination, expected):
+def prepare(name, command, destination, expected):
     gate(expected)
     destination = Path(destination).absolute()
     if destination.exists():
@@ -42,20 +43,13 @@ def prepare(destination, expected):
     staging = Path(tempfile.mkdtemp(prefix=f".{destination.name}.partial-", dir=destination.parent))
     try:
         env = dict(os.environ)
-        for name in ("GRAPH_AUDIT_RECORDS", "BAZEL_PATTERNS_RECORD", "BAZEL_PATTERNS_STAGING"):
-            env.pop(name, None)
+        for env_name in ("GRAPH_AUDIT_RECORDS", "BAZEL_PATTERNS_RECORD", "BAZEL_PATTERNS_STAGING"):
+            env.pop(env_name, None)
         env.update(BAZEL_PATTERNS_BACKEND="record", BAZEL_PATTERNS_STAGING=str(staging),
                    PYTHONDONTWRITEBYTECODE="1", CHECK_CLASS="quality")
-        # The targets load the same literal argv from graph_records.bzl; no command is copied here.
-        module = ast.parse(Path("bazel/graph_records.bzl").read_text())
-        commands = next(ast.literal_eval(node.value) for node in module.body
-                        if isinstance(node, ast.Assign)
-                        and any(isinstance(target, ast.Name) and target.id == "GRAPH_AUDIT_COMMANDS"
-                                for target in node.targets))
-        for name, command in commands.items():
-            print(f"graph-records: recording {name}", flush=True)
-            result = subprocess.run(command, env=env)
-            print(f"graph-records: {name} exited {result.returncode} (not a preparation verdict)", flush=True)
+        print(f"graph-records: recording {name}", flush=True)
+        result = subprocess.run(command, env=env)
+        print(f"graph-records: {name} exited {result.returncode} (not a preparation verdict)", flush=True)
         head = subprocess.run([sys.executable, "bazel/bazel_patterns.py", "head"], env=env,
                               capture_output=True)
         if head.stderr:
@@ -76,14 +70,32 @@ def prepare(destination, expected):
 
 
 args = sys.argv[1:]
-if not ((len(args) == 3 and args[0] == "prepare") or (len(args) == 2 and args[0] == "verify")):
-    print("usage: graph-records.sh prepare <records directory> <expected HEAD> | verify <expected HEAD>", file=sys.stderr)
+if not ((len(args) == 4 and args[0] == "prepare")
+        or (len(args) == 3 and args[0] == "prepare-all")
+        or (len(args) == 2 and args[0] == "verify")):
+    print("usage: graph-records.sh prepare <checker> <destination> <expected HEAD> | "
+          "prepare-all <parent> <expected HEAD> | verify <expected HEAD>", file=sys.stderr)
     sys.exit(2)
 try:
-    if args[0] == "prepare":
-        prepare(args[1], args[2])
-    else:
+    if args[0] == "verify":
         gate(args[1])
+    else:
+        # The targets load the same literal argv; no command is copied here.
+        module = ast.parse(Path("bazel/graph_records.bzl").read_text())
+        commands = next(ast.literal_eval(node.value) for node in module.body
+                        if isinstance(node, ast.Assign)
+                        and any(isinstance(target, ast.Name) and target.id == "GRAPH_AUDIT_COMMANDS"
+                                for target in node.targets))
+        if args[0] == "prepare":
+            if args[1] not in commands:
+                print(f"graph-records: unknown checker {args[1]!r}", file=sys.stderr)
+                sys.exit(2)
+            prepare(args[1], commands[args[1]], args[2], args[3])
+        else:
+            parent = Path(args[1]).absolute()
+            parent.mkdir(parents=True, exist_ok=True)
+            for name, command in commands.items():
+                prepare(name, command, parent / name, args[2])
 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, StopIteration) as error:
     print(f"graph-records: incomplete: {error}", file=sys.stderr)
     sys.exit(INCOMPLETE)
