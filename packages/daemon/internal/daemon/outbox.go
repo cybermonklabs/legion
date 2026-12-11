@@ -709,25 +709,23 @@ const messageRefusedLine = "outbox row's message refused by the listener and dro
 // one run again after a restart, tell nobody.
 // Each of those rows is written in the finish's own transaction, which owns the commit hook
 // that write registers (projectRecords, store.OnCommit), so the notice's lane is woken as the
-// finish commits and the notice is published without a sweep. Only the hand-over's finish takes
-// the lock every fact applies under and settles as a fact's does (settling), since the fence it
-// drops is an input of the end of a merge's run. Every other refused row's finish runs in a plain
-// transaction (store.Transact) and waits behind no fact: it writes nothing a fact reads but, for an
-// owner step's notice, the notice's end, which finish writes in a plain transaction too
-// (finishOwnerStep). Each line says the refusal as the row and the notice keep it
-// (storetext.FarSideError); settle logged it whole.
+// finish commits and the notice is published without a sweep. A hand-over's finish settles as a
+// fact's does (settling), since the fence it drops is an input of the end of a merge's run. Other
+// refused finishes use store.Transact without settling runs; their writes can still take the fact
+// serializer, as a no-reader notice's end does (store.EndNoReaderNoticeTx). An owner step's notice
+// ends in that transaction too (finishOwnerStep). Each line says the refusal as the row and the
+// notice keep it (storetext.FarSideError); settle logged it whole.
 func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause error) error {
 	kept := storetext.FarSideError(cause.Error())
 	if messageRefused(row.Kind, cause) {
 		// Nobody is told, and the line is what says the message is lost. It is at Error, since the
 		// daemon built a message the listener will never take.
-		noReader, unrecorded, err := r.refusedNoReaderEnd(row, kept)
+		noReader, err := r.refusedNoReaderEnd(row, kept)
 		if err != nil {
 			return err
 		}
 		return r.endRefused(ctx, row, noReader, func() {
 			r.log.Error(messageRefusedLine, "row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
-			unrecorded()
 		}, false)
 	}
 	payload, err := record.DecodeOutboxPayload(row)
@@ -900,8 +898,8 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 // commits (store.OnCommit). An owner step's notice is finished through finishOwnerStep, which ends
 // its notice beside the delete, as finish does. Unlike finish, a lost lease is returned rather
 // than ignored, so no terminal refusal line is logged for a row this worker did not remove. It
-// takes the lock every fact applies under (settling) where dropsFence says follow deletes a
-// hand-over's fence, and is a plain transaction otherwise.
+// uses settling where dropsFence says follow deletes a hand-over's fence, and store.Transact
+// otherwise. Either transaction can take the fact serializer through follow's own writes.
 func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow func(context.Context, pgx.Tx) error, told func(), dropsFence bool) error {
 	finish := func(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
 		return store.Transact(ctx, r.pool, write)
@@ -2368,9 +2366,8 @@ func (r *outbox) dropHandover(ctx context.Context, issue string, payload record.
 // what the settle reads (intake.OpenSettlers over the outbox's handlers) and the commit hooks its
 // writes register, and settles the runs it ended before the commit (workflow's settleRuns). Every
 // write in it takes that ctx, so the store notes the issues those writes touch. Only a transaction
-// that drops a fence runs here: the lock puts it behind every fact, and a write that changes no
-// input of the end has neither a fact to wait for nor a run to settle, so it runs in a plain
-// store.Transact.
+// that drops a fence runs here, since it needs to settle runs. Other writes use store.Transact
+// without settling; they can still take the same serializer for their own records.
 func (r *outbox) settling(ctx context.Context, write func(ctx context.Context, tx pgx.Tx) error) error {
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, r.handlers...)

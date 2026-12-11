@@ -9,7 +9,11 @@
   each row leaves the outbox;
   the daemon's log holds the refusal's ERROR line once for each row, naming its kind, and no `outbox row failed` line of it;
   and a small role message put on the outbox after them reaches the merger's session.
-  Needs an Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and `bun`; no cluster, no container and no tmux, so a Legion pod runs it, and `e2e.yaml`'s hosted runner runs it, each pane on the driver's stand-in
+  Run this live rig remotely, on hosted CI or in a `builds` Job, never in an issue pod.
+  All issue roles share the pod's CPU and memory, and building the daemon and listener is heavy.
+  Each pane runs on the driver's stand-in.
+
+On the remote runner:
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \
@@ -18,14 +22,9 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
 ```
 
 The live proof of the daemon's answer to a message the listener refuses for the message itself (`notify.ErrMessageRefused`, a 400 or a 413 that carries the listener's own error): the row ends at that run, with the one line `outbox row's message refused by the listener and dropped; no retry of the same message is taken, since the listener refuses it however often it is sent` at ERROR, and is never retried (`permanentRefusal`, `messageRefused` and `finishRefused` in `packages/daemon/internal/daemon/outbox.go`).
-It runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk`, `tar`, `python3` and `bun` (after `bun install --frozen-lockfile` at the checkout's root) — no Docker, no cluster, no kube context and no tmux.
-In an issue pod it runs from a clone of the head under `$TMPDIR`, never from the shared workspace, whose files the issue's other roles change, and against the pod's own test PostgreSQL, never the database the file `OMP_SESSION_SQL_DSN_FILE` names:
-
-```sh
-d=$(mktemp -d "$TMPDIR/rig.XXXXXX") && git clone -q "$LEGION_WORKSPACE" "$d/legion" && git -C "$d/legion" checkout -q --detach <head>
-cd "$d/legion" && bun install --frozen-lockfile
-LEGION_TEST_PG_DSN="$LEGION_TEST_PG_DSN" LEGION_OMP_PATH="$LEGION_OMP_PATH" bash scripts/e2e/message-refused-rig.sh
-```
+The remote Linux runner needs `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk`, `tar`, `python3` and `bun` (after `bun install --frozen-lockfile` at the checkout's root).
+It also needs an executable Oh My Pi (`LEGION_OMP_PATH`) and a loopback test PostgreSQL (`LEGION_TEST_PG_DSN`), never the live sessions database the file `OMP_SESSION_SQL_DSN_FILE` names.
+The rig itself needs no Docker, kube context or tmux.
 
 Every pane's turns go to the driver's own scripted stand-in (`rigModelStandin`), which needs no key and no base URL, so the hosted runner, which takes no secret, runs it, and this starts one run of its row at a branch's head:
 
@@ -87,4 +86,5 @@ What the proof stands in for lies outside the rig:
 GitHub is the REST stand-in the whole-daemon drivers share, so the two pull requests are records the driver writes rather than GitHub's; the daemon's own Dispatch is their board (`liveDispatch`); the update round is one the driver posts, since the rig's runtime reads no drift of any pod; and each pane's model is the stand-in.
 The daemon, its store and its outbox, the shims, the Oh My Pi sessions with their plugins, the listener and the nats-server with its grants are the real ones.
 `MESSAGE_REFUSED_RIG_EVIDENCE_DIR` keeps what [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh) lists, with the third step's `refused-publishes.json`;
-the run's work directory, the listener and the driver among it, is under `TMPDIR` too, since a pod's own disk is small and its `TMPDIR` names the issue's volume.
+the run's work directory, the listener and the driver among it, is under `TMPDIR` too.
+Set `TMPDIR` on the remote runner to storage with room for its builds and caches.
