@@ -1673,7 +1673,7 @@ func (g *Guard) endHeld(now time.Time, s Settings, reading, limit uint64) bool {
 			// A process of a warm-up set's batch sent before the search is not read again; with no
 			// batch the reads take what they took before.
 			batch := sent && g.sent[0].rule == ruleWarmUp
-			take := func(c *candidate) bool { return inBudget() && !(batch && g.triedHere(c)) }
+			take := func(c *candidate) bool { return inBudget() && (!batch || !g.triedHere(c)) }
 			// The search reads one process at a time once half the interval has passed.
 			pastHalf := func() bool { return !g.clock.Now().Before(half) }
 			g.readHeldNew(now, false, take, &read, &cache, nil)
