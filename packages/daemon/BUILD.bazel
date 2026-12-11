@@ -560,6 +560,18 @@ go_srcs(
     deps = ["//packages/daemon/cmd/legion"],
 )
 
+# The module's changelog configuration and the fragments it has not released, for the check that
+# renders each fragment (//.github/scripts:release_push_fold_check).
+# keep
+filegroup(
+    name = "changelog",
+    srcs = [".changie.yaml"] + glob(
+        [".changes/unreleased/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # The daemon packages packages/pi-legion/scripts/skill-scenarios/daemon-pane.go imports, which
 # daemon-pane.ts runs with `go run -overlay` inside this module (bazel/go:srcs.bzl): their
 # targets are visible inside this module alone, so the go_srcs lives here.

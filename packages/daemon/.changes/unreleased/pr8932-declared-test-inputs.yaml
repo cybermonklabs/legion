@@ -1,5 +1,0 @@
-kind: Fixed
-body: Declare the pinned Storage module's signing-conformance fixtures as Bazel test inputs instead of locating them through the native Go module cache.
-time: 2026-12-11T10:36:50Z
-custom:
-    Issue: pr8932

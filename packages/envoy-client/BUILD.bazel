@@ -103,21 +103,19 @@ bun_script_test(
 )
 
 # The session-stall job's suites (.github/workflows/ci-job-envoy-session-stall.yaml), one target
-# each. Envoy-only targets start their declared natsd and listener binaries. Dispatch targets
-# still build their commands with the host go (test/dispatch-stack.ts and
-# test/ci-results-stack.ts), so they hold the stack's go_srcs and //:go_work and read the job's
-# Go caches. The Dispatch stack reads the job's Postgres through DISPATCH_TEST_DATABASE_URL.
-# All current tags remain: declaring binaries does not change network or sandbox requirements.
+# each. They run against real stacks the test files start: the host go builds each stack's
+# commands in packages/envoy (test/envoy-stack.ts,
+# test/dispatch-stack.ts, test/ci-results-stack.ts), so each holds the go_srcs of what its stack
+# builds (//packages/envoy:<stack>_go_srcs) and //:go_work, and runs outside the sandbox,
+# reading the job's Go caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE
+# and GOPROXY); the Dispatch stack reads the job's Postgres service through
+# DISPATCH_TEST_DATABASE_URL, which --config=ci passes. In the job, test/envoy-stack.ts starts the
+# natsd and listener the job links before Bazel runs (LEGION_ENVOY_STACK_BIN, which the job's
+# step passes with --test_env) and builds neither.
 _STALL_ENV = {
     "LEGION_E2E_DISPATCH_STACK": "1",
     "LEGION_E2E_ENVOY_STACK": "1",
 }
-
-_ENVOY_STACK_ENV = dict(
-    _STALL_ENV,
-    LEGION_ENVOY_STACK_LISTENER = "$(rlocationpath //packages/envoy/cmd/listener)",
-    LEGION_ENVOY_STACK_NATSD = "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
-)
 
 _STALL_TAGS = [
     "no-sandbox",
@@ -133,10 +131,8 @@ bun_test(
     data = _TEST_DATA + [
         "//:go_work",
         "//packages/envoy:envoy_stack_go_srcs",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/internal/testnats/cmd/natsd",
     ],
-    env = _ENVOY_STACK_ENV,
+    env = _STALL_ENV,
     script = "test:stall:nats",
     tags = _STALL_TAGS,
 )
@@ -150,10 +146,8 @@ bun_test(
     data = _TEST_DATA + [
         "//:go_work",
         "//packages/envoy:envoy_stack_go_srcs",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/internal/testnats/cmd/natsd",
     ],
-    env = _ENVOY_STACK_ENV,
+    env = _STALL_ENV,
     script = "test:stall:session",
     tags = _STALL_TAGS,
 )
@@ -174,8 +168,8 @@ bun_test(
 )
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the broker credential
-# test on a hub behind the auth service (one test, by name), which starts declared natsd and
-# auth callout service binaries.
+# test on a hub behind the auth service (one test, by name), which builds the auth callout service
+# beside the hub.
 bun_test(
     name = "bun_test_nats_credential",
     srcs = ["src/__tests__/nats-credential.test.ts"],
@@ -187,14 +181,8 @@ bun_test(
     data = _TEST_DATA + [
         "//:go_work",
         "//packages/envoy:nats_credential_go_srcs",
-        "//packages/envoy/internal/testnats/cmd/calloutd",
-        "//packages/envoy/internal/testnats/cmd/natsd",
     ],
-    env = dict(
-        _STALL_ENV,
-        LEGION_ENVOY_STACK_CALLOUTD = "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
-        LEGION_ENVOY_STACK_NATSD = "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
-    ),
+    env = _STALL_ENV,
     script = None,
     tags = _STALL_TAGS,
 )
@@ -235,10 +223,8 @@ bun_test(
     data = _TEST_DATA + [
         "//:go_work",
         "//packages/envoy:envoy_stack_go_srcs",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/internal/testnats/cmd/natsd",
     ],
-    env = _ENVOY_STACK_ENV,
+    env = _STALL_ENV,
     script = "test:newer-subject",
     tags = _STALL_TAGS,
 )
@@ -333,6 +319,17 @@ exports_files(
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
+)
+
+# The package's changelog configuration and the fragments it has not released, for the check that
+# renders each fragment (//.github/scripts:release_push_fold_check).
+filegroup(
+    name = "changelog",
+    srcs = [".changie.yaml"] + glob(
+        [".changes/unreleased/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

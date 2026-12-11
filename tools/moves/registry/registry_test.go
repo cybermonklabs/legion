@@ -5,8 +5,6 @@ package registry_test
 import (
 	"context"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -38,7 +36,7 @@ func TestRegistryMoves(t *testing.T) {
 		t.Skipf("this run has no base (CI_COMPARISON_KIND=none): no registry map is checked against a base, and %s is not read in its place", main)
 	}
 	ctx := context.Background()
-	report, err := registryReport(ctx, historyDir(t))
+	report, err := registryReport(ctx)
 	if err != nil {
 		var formatted strings.Builder
 		refuse.Print(&formatted, err)
@@ -55,50 +53,23 @@ func TestRegistryMoves(t *testing.T) {
 // dispatch on main, whose range can hold several registry commits. In both, the text-checks job
 // has pointed origin/main at the commit the run lands onto: main's commit under the group, or the
 // manual run's migration-base.
-func registryReport(ctx context.Context, dir string) (check.Report, error) {
+func registryReport(ctx context.Context) (check.Report, error) {
 	event := os.Getenv("GITHUB_EVENT_NAME")
 	if event == "merge_group" || (event == "workflow_dispatch" && os.Getenv("GITHUB_REF") == "refs/heads/main") {
-		r, err := gitx.Open(ctx, dir)
+		r, err := gitx.Open(ctx, ".")
 		if err != nil {
 			return check.Report{}, err
 		}
 		return check.MergedRange(ctx, r, "HEAD", main)
 	}
-	return check.Head(ctx, dir, main)
+	return check.Head(ctx, ".", main)
 }
 
-// historyDir is the checkout TestRegistryMoves reads: under plain go test the checkout's own
-// directory of this package, and under Bazel a writable scratch repository holding only the Git
-// objects the target declares (LEGION_HISTORY_FACTS, bazel/history/pack.py). The test calls it
-// after its no-base gate, so a run with no base runs no git.
-func historyDir(t *testing.T) string {
-	t.Helper()
-	facts := os.Getenv("LEGION_HISTORY_FACTS")
-	if facts == "" {
-		return "."
-	}
-	runfile := func(path string) string {
-		if filepath.IsAbs(path) {
-			return path
-		}
-		return filepath.Join(os.Getenv("TEST_SRCDIR"), path)
-	}
-	dir := t.TempDir()
-	// The shared materializer strips inherited GIT_* variables before every Git child.
-	out, err := exec.Command("python3", runfile(os.Getenv("LEGION_HISTORY_MATERIALIZER")), runfile(facts), dir).CombinedOutput()
-	if err != nil {
-		t.Fatalf("materializing the declared history: %v\n%s", err, out)
-	}
-	return dir
-}
-
-// TestMain runs the tests in the checkout's directory of this package under plain go test,
-// whose history TestRegistryMoves reads. Under Bazel, which runs the test in its runfiles tree,
-// the declared history replaces the checkout (historyDir). report_test.go changes into its own
-// repositories.
+// TestMain runs the tests in the checkout's directory of this package, whose history
+// TestRegistryMoves reads: the working directory under go test, and under Bazel, which runs the
+// test in its runfiles tree of links to the target's files, the directory this file's link
+// resolves to (the target runs outside the sandbox, so that is the checkout). A test that reads
+// another repository's history changes into it itself (report_test.go).
 func TestMain(m *testing.M) {
-	if os.Getenv("LEGION_HISTORY_FACTS") == "" {
-		testcheckout.Main(m, "registry_test.go")
-	}
-	os.Exit(m.Run())
+	testcheckout.Main(m, "registry_test.go")
 }

@@ -27,7 +27,6 @@ import {
   buildGoBinaries,
   envoyStackEnabled,
   natsdAddresses,
-  resolveDeclaredBinary,
   STOP_GRACE_MS,
   stopProcess,
   useEnvoyStackDirectory,
@@ -48,8 +47,6 @@ import {
   TRADE_DEADLINE_MS,
 } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
-
-const { LEGION_ENVOY_STACK_NATSD, LEGION_ENVOY_STACK_CALLOUTD } = process.env;
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
@@ -376,8 +373,6 @@ describe("natsConnectionOptions with the broker token", () => {
 });
 
 const stackDirectory = useEnvoyStackDirectory();
-let declaredNatsd: string | undefined;
-let declaredCalloutd: string | undefined;
 
 /** A natsd behind the real auth service, which asks `brokerUrl`'s introspection route about each
  *  session token. `refusals` counts the clients natsd itself has refused so far, one
@@ -403,7 +398,7 @@ async function natsdHealthy(log: string, signal: AbortSignal): Promise<boolean> 
 }
 
 /** Starts a {@link CalloutHub} in its own directory under the stack directory, from the binaries
- *  the describe's `beforeAll` resolved or built. Its waits for natsd and then calloutd to come up end at
+ *  the describe's `beforeAll` built. Its waits for natsd and then calloutd to come up end at
  *  `deadline` (a `Date.now()` reading), the row's own: a slow start spends the row's bound, and
  *  one that runs out fails naming the process that was not up. */
 async function startCalloutHub(
@@ -426,7 +421,7 @@ async function startCalloutHub(
     const natsOut = openSync(natsLog, "a");
     const natsd = Bun.spawn(
       [
-        declaredNatsd ?? path.join(bin, "natsd"),
+        path.join(bin, "natsd"),
         ...["-p", "-1", "-m", "-1"],
         ...["-store_dir", path.join(work, "nats-store"), "-callout-keys", keys],
       ],
@@ -442,7 +437,7 @@ async function startCalloutHub(
     const calloutOut = openSync(calloutLog, "a");
     const calloutd = Bun.spawn(
       [
-        declaredCalloutd ?? path.join(bin, "calloutd"),
+        path.join(bin, "calloutd"),
         ...["-keys", keys, "-nats", natsUrl],
         ...["-introspect", `${brokerUrl}/v1/oauth/introspect`],
       ],
@@ -520,19 +515,6 @@ describe.skipIf(!envoyStackEnabled)(
   "a session's connection to a hub behind the auth service",
   () => {
     beforeAll(async () => {
-      if (LEGION_ENVOY_STACK_NATSD || LEGION_ENVOY_STACK_CALLOUTD) {
-        if (!LEGION_ENVOY_STACK_NATSD || !LEGION_ENVOY_STACK_CALLOUTD) {
-          throw new Error(
-            "LEGION_ENVOY_STACK_NATSD and LEGION_ENVOY_STACK_CALLOUTD must both be set"
-          );
-        }
-        declaredNatsd = resolveDeclaredBinary("LEGION_ENVOY_STACK_NATSD", LEGION_ENVOY_STACK_NATSD);
-        declaredCalloutd = resolveDeclaredBinary(
-          "LEGION_ENVOY_STACK_CALLOUTD",
-          LEGION_ENVOY_STACK_CALLOUTD
-        );
-        return;
-      }
       await buildGoBinaries({
         bin: path.join(stackDirectory, "bin"),
         packages: ["./internal/testnats/cmd/natsd", "./internal/testnats/cmd/calloutd"],

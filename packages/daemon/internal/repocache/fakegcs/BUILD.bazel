@@ -15,17 +15,10 @@ go_library(
 go_test(
     name = "fakegcs_test",
     srcs = ["fake_test.go"],
-    data = glob(["testdata/**"]) + [
-        "@com_google_cloud_go_storage//internal/test/conformance:service-account",
-        "@com_google_cloud_go_storage//internal/test/conformance:v4_signatures.json",
-    ],  # keep
+    data = glob(["testdata/**"]),
     embed = [":fakegcs"],
-    env = {
-        "LEGION_STORAGE_SERVICE_ACCOUNT": "$(rlocationpath @com_google_cloud_go_storage//internal/test/conformance:service-account)",
-        "LEGION_STORAGE_V4_SIGNATURES": "$(rlocationpath @com_google_cloud_go_storage//internal/test/conformance:v4_signatures.json)",
-    },  # keep
-    # Its tests serve an in-process HTTP double; the signing fixtures are declared inputs from
-    # the pinned Storage module.
+    # Its tests start NATS containers through the runner's Docker (testnats), and run the host go
+    # in the checkout (testcheckout) with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",

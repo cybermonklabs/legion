@@ -369,9 +369,6 @@ jobs:
 
       # The fragment fold renders this checkout's own fragments with changie.
       - uses: ./.github/actions/install-changie
-      - name: Name the changelog history inputs
-        id: history
-        run: bazel/history/names.sh --head-only >> "$GITHUB_OUTPUT"
 
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
@@ -384,18 +381,13 @@ jobs:
       # it (packages/claude-envoy/scripts/verify-build.sh), so a source that job would refuse fails
       # here and not every release; its build input list against what the build reads
       # (release.yaml's $CLAUDE_ENVOY_VERSION_ARGS covers scripts/build-inputs.txt); every
-      # changelog fragment of every listed package rendered (`release-push.sh fold-check`, from
-      # declared history: nothing renders a fragment between the merge and the release that first
-      # ships it); the guides' semantic line breaks and their scripts' typecheck; and the lint and
+      # changelog fragment of every listed package rendered (`release-push.sh fold-check`, in the
+      # checkout: nothing renders a fragment between the merge and the release that first ships
+      # it); the guides' semantic line breaks and their scripts' typecheck; and the lint and
       # typecheck of each script directory that is no workspace. The Bun targets run on Bazel's
       # own Bun and install.
       - name: Run the reached tooling checks with Bazel
         uses: ./.github/actions/bazel-test
-        env:
-          LEGION_HISTORY_HEAD: ${{ steps.history.outputs.LEGION_HISTORY_HEAD }}
-          LEGION_HISTORY_BASE: ${{ steps.history.outputs.LEGION_HISTORY_BASE }}
-          LEGION_HISTORY_GIT_DIR: ${{ steps.history.outputs.LEGION_HISTORY_GIT_DIR }}
-          LEGION_HISTORY_SHALLOW: ${{ steps.history.outputs.LEGION_HISTORY_SHALLOW }}
         with:
           workflow: ${{ job.workflow_file_path }}
           job: tooling-checks

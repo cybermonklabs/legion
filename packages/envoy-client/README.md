@@ -373,9 +373,9 @@ means carrying the patch to the new version.
 `@legion/envoy-client/test/stall-scenario` (Bun only, not built, in `test/`) are what the stall
 tests run: a TCP proxy whose `freeze()` stops forwarding on, and stops reading, the connections
 open at that moment without closing either side, and which records when each connection was
-accepted, first subscribed and closed; a real natsd and listener started from declared executable
-paths, from the directory `LEGION_ENVOY_STACK_BIN` names, or built with `go build` from
-`packages/envoy` into the stack's scratch directory (its `monitorUrl` is natsd's monitoring port); and
+accepted, first subscribed and closed; a real natsd and listener that each stack builds with
+`go build` from `packages/envoy` into its own scratch directory, or starts from the directory
+`LEGION_ENVOY_STACK_BIN` names (its `monitorUrl` is natsd's monitoring port); and
 `runFreezeScenario`, the freeze both plugins' stall tests put their session through. The stack's
 `exited()` names natsd or the listener once either has exited, with its exit code or signal, and
 each live wait (`@legion/test-fixtures/wait`'s `until`) checks it on every
@@ -403,17 +403,16 @@ command: its first command's guard, 45000 ms, is far shorter than the stack's st
 natsd and the listener itself: under the calibrated load a run of the pi-envoy freeze row spent up
 to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
 
-The Bazel targets set `LEGION_ENVOY_STACK_NATSD` and `LEGION_ENVOY_STACK_LISTENER` to their declared executables.
-Set both or neither.
-Relative paths resolve under `TEST_SRCDIR`, and each path must name a regular file.
-These paths take precedence over `LEGION_ENVOY_STACK_BIN`, so the tests start the declared bytes and build neither command.
-The credential suite uses `LEGION_ENVOY_STACK_NATSD` and `LEGION_ENVOY_STACK_CALLOUTD` for its separate auth-callout hub.
-
-For a native run, `LEGION_ENVOY_STACK_BIN` can name an absolute directory holding `natsd` and `listener` built from this checkout.
-Build them from `packages/envoy` with `go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener`, then add `LEGION_ENVOY_STACK_BIN=<dir>` to each command above.
-The stack refuses a relative directory or a missing regular-file binary.
-The scripts' guards are sized on prebuilt stacks.
-A start that builds the two commands itself can take longer under load than the guard leaves it.
+`LEGION_ENVOY_STACK_BIN`, when set and not empty, names an absolute directory holding `natsd` and
+`listener` built from this checkout (from `packages/envoy`,
+`go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener`): each stack starts those two
+and builds nothing, and refuses to start when the value is not absolute or either binary is not a
+regular file there. The `envoy-session-stall` job links the two once into such a directory in a
+step before its Bazel step, which passes the variable to each target it runs
+(`--test_env=LEGION_ENVOY_STACK_BIN`), so none of those suites links them beside rows that read
+real clocks. The three scripts' guards are sized on stacks started that way, so run them as the
+job does: link the two first and add `LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start
+that builds the two itself can take longer under load than the guard leaves it.
 
 `test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
 a real Dispatch server: by default it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its

@@ -293,17 +293,6 @@ For each added map, it applies that map to the head's merge-base tree with `orig
 It compares the generated tree with the head, excluding the map's own registry directory.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
-For the Bazel target, resolve the same names before each run from the repository root:
-
-```bash
-env $(bazel/history/names.sh) bazel test //tools/moves/registry:registry_test
-```
-
-Bazel packs the real commit objects and the trees and blobs the checker needs.
-The test materializes them in a temporary writable repository and runs the same map checks there.
-It reads neither the checkout's worktree nor its live Git store.
-Without the exported names, the generated facts are absent and the test fails with a message naming `bazel/history/names.sh`.
-
 On a merge group, text-checks points `origin/main` at the commit of `main` under the group.
 The registry test checks each registry-changing commit on the group's first-parent line against that commit's first parent.
 It does not include unrelated edits from another pull request in the move's comparison.

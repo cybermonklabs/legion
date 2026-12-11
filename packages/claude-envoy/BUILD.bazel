@@ -152,22 +152,20 @@ bun_script_test(
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): `bun run test:stall`
 # (whose --timeout is the suite's one guard) on tests/envoy-channel-stall.test.ts, which runs
-# bin/envoy-channel.ts against the Envoy stack, using declared natsd and listener binaries.
-# It still runs outside the sandbox and retains its network requirement.
+# bin/envoy-channel.ts against the Envoy stack. The host go builds the stack, reading the job's Go
+# caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so it
+# runs outside the sandbox; in the job it starts the natsd and listener the job links before Bazel
+# runs (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and builds neither.
 bun_test(
     name = "bun_test_stall",
     srcs = ["tests/envoy-channel-stall.test.ts"],
     data = _TEST_DATA + [
         "//:go_work",
         "//packages/envoy:envoy_stack_go_srcs",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/internal/testnats/cmd/natsd",
     ],
     env = {
         "LEGION_E2E_DISPATCH_STACK": "1",
         "LEGION_E2E_ENVOY_STACK": "1",
-        "LEGION_ENVOY_STACK_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener)",
-        "LEGION_ENVOY_STACK_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
     },
     script = "test:stall",
     tags = [
@@ -224,6 +222,17 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/textcheck:__pkg__",
     ],
+)
+
+# The package's changelog configuration and the fragments it has not released, for the check that
+# renders each fragment (//.github/scripts:release_push_fold_check).
+filegroup(
+    name = "changelog",
+    srcs = [".changie.yaml"] + glob(
+        [".changes/unreleased/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

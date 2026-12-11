@@ -6,13 +6,13 @@
 # dispatch://INFRA-404/spec); and that once a session holding a role restarts, the role lookup
 # and the session listing name the same holder (INFRA-2747).
 #
-# It starts declared LEGION_ENVOY_STACK_NATSD and LEGION_ENVOY_STACK_LISTENER binaries when set.
-# Relative paths are resolved under TEST_SRCDIR. Otherwise it uses the absolute directory
-# LEGION_ENVOY_STACK_BIN names or builds both from this checkout with `go build`.
-# `--base-rev` and `--listener-bin` still choose the listener before either environment setting.
-# Both services run on loopback ports of their own, as packages/envoy-client/test/envoy-stack.ts
-# does. natsd claims its own loopback address (127.0.0.1 off Linux), which the smoke reads from
-# its log. It then drives each row with real client processes:
+# It builds natsd (packages/envoy/internal/testnats/cmd/natsd) and the listener
+# (packages/envoy/cmd/listener) from this checkout with `go build`, or starts them from the
+# directory `LEGION_ENVOY_STACK_BIN` names, which the envoy-session-stall job sets (`--base-rev`
+# and `--listener-bin` still choose the listener), and runs both on loopback ports of its own,
+# exactly as packages/envoy-client/test/envoy-stack.ts does; natsd listens on a loopback address
+# it claims for itself (127.0.0.1 off Linux), which the smoke reads from its log. It then drives
+# each row with real client processes:
 #
 #   - one Bun process per Oh My Pi Envoy extension instance (scripts/role-takeover/omp-client.ts),
 #     each loading this checkout's extensions/envoy.ts against the stand-in host the package's own
@@ -21,10 +21,9 @@
 #     `claude` process, spawned and driven over MCP by scripts/role-takeover/claude-client.ts,
 #     which is also the parent whose handoff file a `/clear` writes.
 #
-# No model provider, no credential and no container. Go is needed only when a binary must be built.
-# Every client reaches the listener through a recording proxy
-# (scripts/role-takeover/listener-proxy.ts). Its log records what each client sent and what the
-# listener answered.
+# No model provider, no credential and no container: `go` and `bun`. Every client reaches the
+# listener through a recording proxy of its own (scripts/role-takeover/listener-proxy.ts), so what
+# each client sent and what the listener answered it is read from a log rather than inferred.
 #
 # The listener runs with a live window of seconds (`session_live_window`), because every row now
 # turns on whether a claim's holder is still answering for it: a holder renews its claim by
@@ -92,8 +91,8 @@
 # run waits out the 90 s and refuses with "the listener reported no address it serves on".
 #
 # `--listener-bin <path>` runs that built listener in place of building one, so a control can run
-# a scratch build. natsd comes from LEGION_ENVOY_STACK_NATSD, LEGION_ENVOY_STACK_BIN or a local
-# build, in that order. A path that is not an executable file is refused, and so is
+# a scratch build; natsd is still built from this checkout, or started from the directory
+# `LEGION_ENVOY_STACK_BIN` names. A path that is not an executable file is refused, and so is
 # `--listener-bin` beside `--base-rev`, since each chooses the listener.
 #
 # SMOKE_DROP_ROLE_FROM_COPY=1 turns the INFRA-2747 row into its own control (c-live-restart of
@@ -230,37 +229,7 @@ if [[ -n "$listener_bin" ]]; then
 fi
 readonly listener_bin
 
-resolve_declared_binary() {
-  local variable_name=$1 binary=$2
-  [[ -n "$binary" ]] || return 0
-  if [[ "$binary" != /* ]]; then
-    [[ -n "${TEST_SRCDIR:-}" ]] ||
-      refuse "${variable_name} needs TEST_SRCDIR for a relative path: ${binary}"
-    binary="${TEST_SRCDIR}/${binary}"
-  fi
-  [[ -f "$binary" && -x "$binary" ]] ||
-    refuse "${variable_name}=${binary} is not an executable regular file"
-  printf '%s' "$binary"
-}
-
-declared_natsd="${LEGION_ENVOY_STACK_NATSD:-}"
-declared_listener="${LEGION_ENVOY_STACK_LISTENER:-}"
-if [[ -z "$listener_bin" && -z "$base_rev" ]] &&
-  { [[ -n "$declared_natsd" && -z "$declared_listener" ]] ||
-    [[ -z "$declared_natsd" && -n "$declared_listener" ]]; }; then
-  refuse "LEGION_ENVOY_STACK_NATSD and LEGION_ENVOY_STACK_LISTENER must both be set"
-fi
-declared_natsd="$(resolve_declared_binary LEGION_ENVOY_STACK_NATSD "$declared_natsd")"
-declared_listener="$(resolve_declared_binary LEGION_ENVOY_STACK_LISTENER "$declared_listener")"
-readonly declared_natsd declared_listener
-
-stack_bin=""
-# Read the directory fallback only when one of the selected binaries needs it.
-if [[ -z "$declared_natsd" ]] ||
-  [[ -z "$listener_bin" && -z "$base_rev" && -z "$declared_listener" ]]; then
-  stack_bin="${LEGION_ENVOY_STACK_BIN:-}"
-fi
-readonly stack_bin
+readonly stack_bin="${LEGION_ENVOY_STACK_BIN:-}"
 if [[ -n "$stack_bin" ]]; then
   [[ "$stack_bin" == /* ]] ||
     refuse "LEGION_ENVOY_STACK_BIN must name an absolute directory: ${stack_bin}"
@@ -286,10 +255,7 @@ readonly drop_role_from_copy
 [[ -n "${EPOCHREALTIME:-}" ]] || refuse "bash 5 or later is required (EPOCHREALTIME)"
 
 required=(bun curl jq)
-if [[ -z "$declared_natsd" && -z "$stack_bin" ]] ||
-  [[ -z "$listener_bin" && ( -n "$base_rev" || ( -z "$declared_listener" && -z "$stack_bin" ) ) ]]; then
-  required=(go "${required[@]}")
-fi
+[[ -n "$stack_bin" && -z "$base_rev" ]] || required=(go "${required[@]}")
 [[ -z "$base_rev" ]] || required+=(jj git tar)
 for tool in "${required[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || refuse "${tool} is required"
@@ -447,10 +413,7 @@ if [[ -n "$base_rev" ]]; then
 fi
 readonly listener_source
 
-if [[ -n "$declared_natsd" ]]; then
-  natsd_exe="$declared_natsd"
-  note "natsd is ${natsd_exe} (LEGION_ENVOY_STACK_NATSD)"
-elif [[ -n "$stack_bin" ]]; then
+if [[ -n "$stack_bin" ]]; then
   natsd_exe="${stack_bin}/natsd"
   note "natsd is ${natsd_exe} (LEGION_ENVOY_STACK_BIN)"
 else
@@ -465,10 +428,6 @@ if [[ -n "$listener_bin" ]]; then
   listener_exe="$listener_bin"
   listener_under_test="the listener at ${listener_bin}"
   note "the listener is ${listener_bin} (--listener-bin); every client is this working copy's"
-elif [[ -n "$declared_listener" && -z "$base_rev" ]]; then
-  listener_exe="$declared_listener"
-  listener_under_test="the listener at ${listener_exe}"
-  note "the listener is ${listener_exe} (LEGION_ENVOY_STACK_LISTENER)"
 elif [[ -n "$stack_bin" && -z "$base_rev" ]]; then
   listener_exe="${stack_bin}/listener"
   listener_under_test="the listener at ${listener_exe}"

@@ -16,12 +16,7 @@ go_library(
 go_binary(
     name = "natsd",
     embed = [":natsd_lib"],
-    visibility = [
-        "//packages/claude-envoy:__pkg__",
-        "//packages/envoy:__subpackages__",
-        "//packages/envoy-client:__pkg__",
-        "//packages/pi-envoy:__pkg__",
-    ],  # keep
+    visibility = ["//packages/envoy:__subpackages__"],
 )
 
 go_test(

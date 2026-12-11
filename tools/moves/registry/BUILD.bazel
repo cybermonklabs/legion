@@ -1,7 +1,11 @@
 load("//bazel/go:defs.bzl", "go_test")
 
-# The real checker reads declared Git objects from @history_moves in a writable scratch repo.
-# GITHUB_EVENT_NAME and GITHUB_REF still choose head or committed-range mode.
+# TestRegistryMoves reads the checkout's git history (each registry directory the head adds over
+# its merge base with origin/main, which text-checks' step before the Bazel run points at the commit
+# the run's tree lands onto), so it runs outside the sandbox, in the directory its test file's link
+# resolves to (TestMain). A move's map is a file of this package, so a change to one reaches
+# the target through its all_files. GITHUB_EVENT_NAME and GITHUB_REF choose its mode: a merge
+# group and a manual run on main check each registry-changing commit against its own first parent.
 # CI_COMPARISON_KIND=none, the no-base fact
 # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), skips the check of the maps
 # against a base (registry_test.go says why).
@@ -11,15 +15,6 @@ go_test(
         "registry_test.go",
         "report_test.go",
     ],
-    data = [
-        "//bazel/history:materialize.py",
-        "@history_moves//:facts",
-        "@history_moves//:facts.json",
-    ],  # keep
-    env = {
-        "LEGION_HISTORY_FACTS": "$(rlocationpath @history_moves//:facts.json)",
-        "LEGION_HISTORY_MATERIALIZER": "$(rlocationpath //bazel/history:materialize.py)",
-    },  # keep
     env_inherit = [
         "CI_COMPARISON_KIND",
         "GITHUB_EVENT_NAME",

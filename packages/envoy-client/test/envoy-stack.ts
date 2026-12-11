@@ -7,45 +7,21 @@ import type { Subprocess } from "bun";
 import { z } from "zod";
 
 // Destructured: claude-envoy's typecheck, which compiles this file, forbids `process.env.X`.
-// Declared natsd and listener paths take precedence over LEGION_ENVOY_STACK_BIN and local builds.
-// Bazel sets both paths relative to TEST_SRCDIR. Non-Bazel callers may still use an absolute
-// LEGION_ENVOY_STACK_BIN directory holding natsd and listener, or build them from this checkout.
-const {
-  LEGION_E2E_ENVOY_STACK,
-  LEGION_ENVOY_STACK_BIN,
-  LEGION_ENVOY_STACK_NATSD,
-  LEGION_ENVOY_STACK_LISTENER,
-  TEST_SRCDIR,
-} = process.env;
+// LEGION_ENVOY_STACK_BIN, when set and not empty, names an absolute directory holding natsd and
+// listener built from this checkout (`go build -o <dir>/ ./internal/testnats/cmd/natsd
+// ./cmd/listener` in packages/envoy): each stack starts those two and builds nothing. The
+// envoy-session-stall job links them once there in a step before its Bazel step, which passes the
+// directory to each target it runs (--test_env=LEGION_ENVOY_STACK_BIN), so none of those suites
+// links them beside rows that read real clocks.
+const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
 
 /**
- * Whether the tests that run a real natsd and Envoy listener run. They need declared binaries,
- * the directory `LEGION_ENVOY_STACK_BIN` names, or Go to build both from this checkout.
- * `LEGION_E2E_ENVOY_STACK=1` enables them. A missing binary, missing Go or failed build fails
- * the test instead of skipping it.
+ * Whether the tests that run a real natsd and Envoy listener run: they build both with Go, which
+ * a Bun-only job lacks, or start them from the directory `LEGION_ENVOY_STACK_BIN` names and need
+ * no `go`, so they run only where `LEGION_E2E_ENVOY_STACK=1` says one of the two is there. With
+ * it set, a missing `go` or a failed build fails the test instead of skipping it.
  */
 export const envoyStackEnabled = LEGION_E2E_ENVOY_STACK === "1";
-
-/** Resolves a declared executable, relative to Bazel's runfiles root unless already absolute. */
-export function resolveDeclaredBinary(
-  variableName: string,
-  rawValue: string | undefined
-): string | undefined {
-  if (!rawValue) return undefined;
-  let resolved = rawValue;
-  if (!path.isAbsolute(rawValue)) {
-    if (!TEST_SRCDIR) {
-      throw new Error(
-        `${variableName}=${JSON.stringify(rawValue)} needs TEST_SRCDIR for a relative path`
-      );
-    }
-    resolved = path.join(TEST_SRCDIR, rawValue);
-  }
-  if (statSync(resolved, { throwIfNoEntry: false })?.isFile() !== true) {
-    throw new Error(`${variableName}=${JSON.stringify(resolved)} is not a regular file`);
-  }
-  return resolved;
-}
 
 /**
  * A natsd with JetStream and an Envoy listener on it, both on loopback ports of their own. natsd
@@ -446,10 +422,9 @@ export async function stopProcess(child: Subprocess, signal: "SIGTERM" | "SIGINT
 /**
  * Starts natsd (JetStream on) and the listener on loopback ports, and resolves once the
  * listener's /healthz answers healthy and natsd holds the `ENVOY_NOTIFICATIONS` stream. Throws,
- * naming why, when declared binaries are incomplete or invalid, `LEGION_ENVOY_STACK_BIN` is
- * nonempty but does not name an absolute directory with both binaries as regular files, `go`
- * is missing for a local build, a build fails or either process does not come up.
- * The NATS server runs with no authorization at all, so every
+ * naming why, when `LEGION_ENVOY_STACK_BIN` is nonempty but does not name an absolute directory
+ * with both binaries as regular files, `go` is missing for a local build, a build fails or
+ * either process does not come up. The NATS server runs with no authorization at all, so every
  * client may do anything, and the listener holds the grant this checkout's
  * `infra/core.ListenerPermissions` renders, which answers every registration `consumer`.
  *
@@ -478,38 +453,26 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
   // Left out when unset: claude-envoy compiles this file with exactOptionalPropertyTypes.
   const stopping = options.signal === undefined ? {} : { signal: options.signal };
   try {
-    if (Boolean(LEGION_ENVOY_STACK_NATSD) !== Boolean(LEGION_ENVOY_STACK_LISTENER)) {
-      throw new Error("LEGION_ENVOY_STACK_NATSD and LEGION_ENVOY_STACK_LISTENER must both be set");
-    }
-    let natsdBinary = resolveDeclaredBinary("LEGION_ENVOY_STACK_NATSD", LEGION_ENVOY_STACK_NATSD);
-    let listenerBinary = resolveDeclaredBinary(
-      "LEGION_ENVOY_STACK_LISTENER",
-      LEGION_ENVOY_STACK_LISTENER
-    );
-    if (natsdBinary === undefined || listenerBinary === undefined) {
-      let bin: string;
-      if (LEGION_ENVOY_STACK_BIN) {
-        bin = LEGION_ENVOY_STACK_BIN;
-        const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
-        if (!path.isAbsolute(bin)) throw new Error(`${setting} names no absolute directory`);
-        const missing = ["natsd", "listener"].filter(
-          (binary) => statSync(path.join(bin, binary), { throwIfNoEntry: false })?.isFile() !== true
-        );
-        if (missing.length > 0) {
-          throw new Error(`${setting} holds no ${missing.join(" and no ")} as a regular file`);
-        }
-      } else {
-        bin = path.join(work, "bin");
-        await buildGoBinaries({
-          bin,
-          packages: ["./internal/testnats/cmd/natsd", "./cmd/listener"],
-          stack: "Envoy",
-          binaries: "natsd and the listener",
-          ...stopping,
-        });
+    let bin: string;
+    if (LEGION_ENVOY_STACK_BIN) {
+      bin = LEGION_ENVOY_STACK_BIN;
+      const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
+      if (!path.isAbsolute(bin)) throw new Error(`${setting} names no absolute directory`);
+      const missing = ["natsd", "listener"].filter(
+        (binary) => statSync(path.join(bin, binary), { throwIfNoEntry: false })?.isFile() !== true
+      );
+      if (missing.length > 0) {
+        throw new Error(`${setting} holds no ${missing.join(" and no ")} as a regular file`);
       }
-      natsdBinary = path.join(bin, "natsd");
-      listenerBinary = path.join(bin, "listener");
+    } else {
+      bin = path.join(work, "bin");
+      await buildGoBinaries({
+        bin,
+        packages: ["./internal/testnats/cmd/natsd", "./cmd/listener"],
+        stack: "Envoy",
+        binaries: "natsd and the listener",
+        ...stopping,
+      });
     }
     const natsHome = path.join(work, "nats-home");
     const listenerHome = path.join(work, "listener-home");
@@ -521,7 +484,7 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     // monitoring at all.
     const natsArgs = ["-p", "-1", "-m", "-1", "-store_dir", path.join(work, "nats-store")];
     const natsd = startServer({
-      command: [natsdBinary, ...natsArgs],
+      command: [path.join(bin, "natsd"), ...natsArgs],
       env: { ...bunCacheOff, PATH, HOME: natsHome },
       log: natsLog,
     });
@@ -551,13 +514,12 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     const monitor = `http://${addresses.monitor}`;
 
     const listenerLog = path.join(work, "listener.log");
-    const listenerCommand = [listenerBinary];
     const { child: listener, port: listenerPort } = await startOnHeldPort(
       "listener",
       "ENVOY_LISTEN_FD",
       options.portChosen,
       (port) => ({
-        command: listenerCommand,
+        command: [path.join(bin, "listener")],
         // The caller's environment last, so a test may replace a setting of the stack's own.
         env: {
           PATH,

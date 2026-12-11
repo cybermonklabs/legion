@@ -1100,27 +1100,30 @@ harness_test(
     ],
 )
 
-# Job tooling-checks: render the real fragments at the named HEAD with the job's changie.
-# The wrapper supplies only the declared Git objects, not the checkout's worktree or history.
+# Job tooling-checks: every changelog fragment renders (release-push.sh fold-check over the
+# packages .github/changelog-packages lists). Not a harness: the check, over the fragments each
+# listed package's HEAD holds (it lists them with git), so it runs in the checkout. It renders them
+# with the changie the job's install-changie step puts on PATH.
 harness_test(
     name = "release_push_fold_check",
-    src = "//bazel/history:with-history.sh",
+    src = "release-push.sh",
     args = [
-        "$(rootpath @history_changelog//:facts.json)",
-        "--",
-        "$(rootpath :release-push.sh)",
         "fold-check",
         "@.github/changelog-packages",
     ],
+    checkout = True,
     data = [
         "ci-tools.sh",
-        "release-push.sh",
         "//:.github/changelog-packages",
         "//:.github/ci-tools.yaml",
         "//.github/actions/install-changie:all_files",
-        "//bazel/history:materialize.py",
-        "@history_changelog//:facts",
-        "@history_changelog//:facts.json",
+        "//packages/claude-envoy:changelog",
+        "//packages/contracts:changelog",
+        "//packages/daemon:changelog",
+        "//packages/envoy:changelog",
+        "//packages/envoy-client:changelog",
+        "//packages/pi-envoy:changelog",
+        "//packages/pi-legion:changelog",
     ],
     tags = ["no-sandbox"],
 )
@@ -1334,7 +1337,6 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
-        "//bazel/history:__pkg__",
         "//docs/site:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/dispatch:__pkg__",
@@ -1350,7 +1352,6 @@ exports_files(
         "//.github/actions/architecture-check:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
-        "//bazel/history:__pkg__",
     ],
 )
 
