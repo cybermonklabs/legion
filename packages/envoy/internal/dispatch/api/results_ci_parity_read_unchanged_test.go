@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -47,8 +48,7 @@ func (p *ciParityRecordProbe) TraceBatchStart(ctx context.Context, conn *pgx.Con
 // row answers before its existing mismatch-and-enrollment transaction commits, then checks every
 // differing field and the absent head's enrollment after release.
 func TestTheComparisonChangesNoAnswer(t *testing.T) {
-	// This test stays serial: its blocked-recorder row must release a real database lock before
-	// the recorder's five-second deadline, and has a shorter response bound of its own.
+	// Not parallel: the blocked-recorder row holds a real ci_heads row lock and must release it before the record's githubapp.LimitRecordTimeout deadline, within its own three-second response bound.
 	rig := newCIParityRig(t)
 	standingResultsClock(rig.served)
 	issue := rig.issue(t, "The comparison changes no answer")
@@ -122,7 +122,7 @@ func TestTheComparisonChangesNoAnswer(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the enrollment barrier: %v", err)
 		}
-		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+		testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
 		if _, err := holder.Exec(context.Background(),
 			`insert into ci_heads (repo, head_sha, enrolled_at) values ($1, $2, now())`, ciParityRepo, absent); err != nil {
 			t.Fatalf("hold the absent head's enrollment key: %v", err)
@@ -132,7 +132,7 @@ func TestTheComparisonChangesNoAnswer(t *testing.T) {
 		finished := make(chan struct{})
 		// Every failure releases the lock and joins both the handler and its detached record
 		// before the rig's registered database teardown can run.
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			_ = holder.Rollback(context.Background())
 			testwait.Receive(t, "the blocked-recorder row's handler after release", finished)
 			rig.settle(t)

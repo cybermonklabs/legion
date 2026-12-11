@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -260,7 +261,7 @@ func TestANewOrChangedMismatchLogsOneLine(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin the first record's transaction: %v", err)
 			}
-			t.Cleanup(func() { _ = first.Rollback(context.Background()) })
+			testcleanup.Add(t, func() { _ = first.Rollback(context.Background()) })
 			firstAnswered, err := delivery.RecordCIParity(ctx, first, difference, nil, now)
 			if err != nil {
 				t.Fatalf("the first record, in its open transaction: %v", err)
