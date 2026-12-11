@@ -17,10 +17,10 @@ import (
 // TestTheV2MergeWindowTailAnswersAsTheV1RouteAnswers: GET
 // /api/v2/repositories/{owner}/{repo}/merge-window-tail answers what GET
 // /api/v1/merge-window/repos/{owner}/{name}/tail answers, from the one core both call. The
-// window's facts are seeded for two repositories it serves, each a complete read of the repository
-// and a read of its queue, one entry being built and two behind it, both read at the database's
-// now, inside the window's bounds; the server's clock is held, so two reads of one plan name one
-// made_at.
+// window's facts are seeded for two repositories it serves, each requiring merge-window and
+// holding a complete read of the repository and its queue, one entry being built and two behind
+// it, both read at the database's now, inside the window's bounds; the server's clock is held,
+// so two reads of one plan name one made_at.
 //
 //   - A repository over its cap of 2 answers 200 on both versions with the same bytes, a plan that
 //     removes the queue's tail; its owner and name in upper case answer those bytes too, since the
@@ -46,7 +46,7 @@ func TestTheV2MergeWindowTailAnswersAsTheV1RouteAnswers(t *testing.T) {
 	for _, repo := range []string{capped, uncapped} {
 		if _, err := database.Pool.Exec(t.Context(), `
 			insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-			values ($1, 'main', 'base', '{}', now())`, repo); err != nil {
+			values ($1, 'main', 'base', $2, now())`, repo, []string{mergewindow.CheckRunName}); err != nil {
 			t.Fatalf("record the merge window's read of %s: %v", repo, err)
 		}
 		if _, err := database.Pool.Exec(t.Context(), `

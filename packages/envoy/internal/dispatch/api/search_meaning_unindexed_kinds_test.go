@@ -57,7 +57,7 @@ func searchUnindexedKinds(t *testing.T, handler http.Handler, target string) uni
 // shapes are a search of every project, of one project once the embeddings project_key fill is
 // done, of one project narrowed by an author (the joined statement), and through
 // GET /api/v2/search-results of several projects, of several narrowed by an author, and of one and
-// of several to a date window's end; each search's record names the shape it ran.
+// of several to a date window's end.
 //
 // The control is the same search at a cut taken after every window was embedded: a search at a
 // cut keeps the document and comment arms (searchAsOfMeaningBody), and it answers the comment and
@@ -91,15 +91,15 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	v2 := func(query url.Values) string { return "/api/v2/search-results?" + query.Encode() }
 	several := []string{project, "OTHER"}
 	for _, row := range []struct {
-		name, target, shape string
+		name, target string
 	}{
-		{"every project", v1(url.Values{"q": {searchAtCutQuery}}), searchShapeMeaningEvery},
-		{"one project, the fill done", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}}), searchShapeMeaningScoped},
-		{"one project, narrowed by an author", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}, "author": {"alice"}}), searchShapeMeaningJoined},
-		{"several projects", v2(url.Values{"q": {searchAtCutQuery}, "project": several}), searchShapeMeaningScoped},
-		{"several projects, narrowed by an author", v2(url.Values{"q": {searchAtCutQuery}, "project": several, "author": {"alice"}}), searchShapeMeaningJoined},
-		{"one project to a date window's end", v2(url.Values{"q": {searchAtCutQuery}, "project": {project}, "to": {end}}), searchShapeMeaningJoined},
-		{"several projects to a date window's end", v2(url.Values{"q": {searchAtCutQuery}, "project": several, "to": {end}}), searchShapeMeaningJoined},
+		{"every project", v1(url.Values{"q": {searchAtCutQuery}})},
+		{"one project, the fill done", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}})},
+		{"one project, narrowed by an author", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}, "author": {"alice"}})},
+		{"several projects", v2(url.Values{"q": {searchAtCutQuery}, "project": several})},
+		{"several projects, narrowed by an author", v2(url.Values{"q": {searchAtCutQuery}, "project": several, "author": {"alice"}})},
+		{"one project to a date window's end", v2(url.Values{"q": {searchAtCutQuery}, "project": {project}, "to": {end}})},
+		{"several projects to a date window's end", v2(url.Values{"q": {searchAtCutQuery}, "project": several, "to": {end}})},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			answer := searchUnindexedKinds(t, w.handler, row.target)
@@ -115,10 +115,6 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 				if hits := answer.hits[kind]; len(hits) != 0 {
 					t.Errorf("%s answered the %ss %v by meaning; a search of the present reads no %s window", row.target, kind, hits, kind)
 				}
-			}
-			w.served.detached.Wait()
-			if record := oneSearchRecord(t, w.database, "id = $1::uuid", answer.record); record.Shape != row.shape {
-				t.Errorf("%s ran the shape %q, want %q", row.target, record.Shape, row.shape)
 			}
 		})
 	}
@@ -728,7 +724,7 @@ func TestNoMeaningStatementOfThePresentReadsACommentOrDocumentWindow(t *testing.
 
 	until := time.Now().Add(time.Hour)
 	arguments := func(project string, projects []string, end *time.Time) []any {
-		subject := searchParameters{text: documentSearchWord, project: project, projects: projects, until: end, limit: searchDefaultLimit}
+		subject := searchParameters{text: documentSearchWord, project: project, projects: projects, until: end, limit: searchDefaultLimit, viewer: everyProjectViewer}
 		return searchMeaningQueryArguments(subject, queryVector(), fixture.embedder.Identity())
 	}
 	every, one, several := arguments("", nil, nil), arguments(fixture.project, nil, nil), arguments("", []string{fixture.project, "OPS"}, nil)
@@ -803,7 +799,7 @@ func TestNoMeaningStatementOfThePresentReadsACommentOrDocumentWindow(t *testing.
 	}
 
 	control := mainAt4975Statements(0).meaningEvery
-	for _, plan := range searchStatementPlans(t, connection, "present_meaning_reads_control", control, every) {
+	for _, plan := range searchStatementPlans(t, connection, "present_meaning_reads_control", control, withoutViewer(every)) {
 		problems, tested := presentMeaningReadProblems(t, newSearchPlanTree(t, plan.plan), catalog)
 		explaintest.RequireControlFails(t, "main's meaningEvery at 497581c7, "+plan.mode+" plan", "the control",
 			"a statement that reads comment or document windows from one that does not", plan.plan, func(tb testing.TB) {

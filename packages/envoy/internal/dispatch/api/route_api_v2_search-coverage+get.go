@@ -31,7 +31,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"amount read does not grow with the corpus. A timeout gives 503 SEARCH_COVERAGE_TIMEOUT and no counts. "+
 			"Before the first background fill completes, 503 SEARCH_COVERAGE_NOT_FILLED gives no counts. "+
 			"More than %[1]d unfolded delta rows gives 503 SEARCH_COVERAGE_FOLD_BEHIND and no counts. "+
-			"Ask again later after each of these refusals.", embedqueue.CoverageDeltaBound()),
+			"Ask again later after each of these refusals. "+
+			"The report counts the items of every project, so it is answered only to a caller that may read every "+
+			"project; any other caller is answered 404 NOT_FOUND, as a read nobody holds, and counts nothing.", embedqueue.CoverageDeltaBound()),
 		Handler:  s.searchCoverage,
 		Resource: "search-coverage", Kind: kindReport,
 		Shape: routeShape{
@@ -41,6 +43,7 @@ var _ = declareRow(func(s *server) routeRow {
 				"while any item waits.",
 		},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, searchCoverageTimedOutRefusal,
-			searchCoverageNotFilledRefusal, searchCoverageFoldBehindRefusal},
+			searchCoverageNotFilledRefusal, searchCoverageFoldBehindRefusal,
+			{Condition: apicode.SearchCoverageOutOfReach, Code: apicode.NotFound}},
 	}
 })

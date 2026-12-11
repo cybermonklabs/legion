@@ -271,7 +271,8 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"messages: every match ranked on one list across the kinds by one score, the keyword leg's length-normalised "+
 	"rank and the meaning leg's cosine weighted onto one scale and summed, with total, every match, and reachable, "+
 	"how many the pages can reach (each leg's best %d). A comment's, a message's and an ask's hit carries author, "+
-	"the actor that wrote it. A q that is one issue key - "+
+	"the actor that wrote it. Only items of the projects the caller's credential may read now match at all: an "+
+	"item of a project it may not read is in no page, no total and no ranking. A q that is one issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
 	"read in, or of every project at once, all of them then heading the list in project order - puts that issue "+
 	"first. The number is read in the project the search is narrowed to where it names one; where it names "+
@@ -343,8 +344,9 @@ type searchResultsV2 struct {
 }
 
 // searchResultsV2 answers GET /api/v2/search-results: the search GET /api/v1/search/results runs
-// (searchAnswer), over the projects the request names, read as the acting person (actingReader),
-// as /api/v1's is, and recorded as /api/v1's is (startSearchRecord), under this route's source.
+// (searchAnswer), over the projects the request names, read as the acting person and held to the
+// projects the caller may read now (actingViewer), as /api/v1's is, and recorded as /api/v1's is
+// (startSearchRecord), under this route's source.
 //
 // At a cut it searches as /api/v1's search does at the cut (readSearchCut): one project or every
 // project, since two or more project values and a to are refused before the handler runs
@@ -355,7 +357,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	record := s.startSearchRecord(w, r)
 	defer record.finish()
 	w, r = &record.writer, record.request
-	who, ok := s.actingReader(w, r)
+	who, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
@@ -368,7 +370,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, problem)
 		return
 	}
-	parameters.who = who
+	parameters.who, parameters.viewer = who, viewer
 	// The line names the search's key beside its shape, as /api/v1's does (searchRequestKey), the
 	// key taken once the cut is read.
 	if !s.readSearchCut(w, r, &parameters) {
@@ -465,11 +467,11 @@ func (s *server) listGoingActionsV2(w http.ResponseWriter, r *http.Request) {
 // createGoingRequestV2 answers POST /api/v2/going-requests: the question POST
 // /api/v1/going/requests records and answers (createGoingRequestFrom).
 func (s *server) createGoingRequestV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.goingAsker(w, r)
+	caller, ok := s.goingAsker(w, r)
 	if !ok {
 		return
 	}
-	s.createGoingRequestFrom(w, r, actor, v2Body[createGoingRequestInput](r))
+	s.createGoingRequestFrom(w, r, caller, v2Body[createGoingRequestInput](r))
 }
 
 // usersV2Query is GET /api/v2/users's query: one page.
