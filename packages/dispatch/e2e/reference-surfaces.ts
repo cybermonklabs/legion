@@ -20,6 +20,7 @@ import { blockId, openedThreadCard, setSheet } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { replyRowId } from "./inbox-threads";
 import { pressOnceTheShellListens } from "./keyboard";
+import { searchable } from "./search";
 import { sessionIds } from "./session-ids";
 import { clickWithRendererDiagnosis } from "./settled";
 
@@ -292,6 +293,16 @@ export async function seedReferenceWorld(): Promise<ReferenceWorld> {
       throw new Error(`setup: the shared text table no longer declares the question ${id}`);
     }
   }
+
+  // The records the specs find by their words through the picker's search, each searchable
+  // before a spec types its words: search reads the search items, which the server fills from
+  // these writes a tick later. A key or a number is answered from the issues themselves.
+  await searchable("warm", "issue", target.key);
+  await searchable("Cross-project", "issue", other.key);
+  await searchable("notes", "document", document.artifact.id);
+  await searchable("warmed", "ask", targetAsk.id);
+  await searchable("halves", "comment", targetComment.id);
+  await searchable("noon", "message", targetMessage.id);
 
   return {
     acme,

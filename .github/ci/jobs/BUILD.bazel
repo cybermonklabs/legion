@@ -75,6 +75,7 @@ filegroup(
 filegroup(
     name = "action_ci_unit_result",
     srcs = [
+        "//:.github/ci/stable-proofs.json",
         "//.github/actions/ci-unit-result:all_files",
         "//.github/scripts:ci_unit_results.py",
         "//bazel:bazel_patterns.py",

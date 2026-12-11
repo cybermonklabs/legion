@@ -6,6 +6,7 @@ import {
   secondaryButtonCompact,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { discardWrite } from "./discard-write";
 import { SendInterruptedError, SendStoppedError } from "./keyed-write";
 import { useWriteSelection, useWrites, type Write } from "./write-store";
 import { DISCARD_LABEL, notConfirmedRowText } from "./write-words";
@@ -90,7 +91,7 @@ export function KeptWrites(): ReactNode {
                             document.activeElement === button && button.matches(":focus-visible")
                               ? nextControlAfterDiscard(button)
                               : null;
-                          if (writes.discard(row.id)) next?.focus({ preventScroll: true });
+                          if (discardWrite(writes, row)) next?.focus({ preventScroll: true });
                         }}
                         type="button"
                       >
