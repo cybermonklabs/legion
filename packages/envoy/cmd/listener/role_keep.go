@@ -682,9 +682,20 @@ type keptRolePublish func(ctx context.Context, caller bus.JetStreamCaller, subje
 // logged here, the one failure line both give-up paths write (the publish route's noHolder and the
 // role lane's keepRoleLaneMessage), so neither carries a copy of it.
 func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, keep bus.Keep) (keptRoleCopy, error) {
+	return keepRoleMessageObserved(cfg, role, item, keep, nil, "")
+}
+
+// keepRoleMessageObserved is keepRoleMessage for a request-owned keep when publication is non-nil:
+// it attaches only publication's observer to the independent 2-second context (keeping its
+// deadline, cancellation independence, sends and requests unchanged) and reports any
+// heldKeptRoleCopy read back on a Duplicate verdict against ownEventID. Internal keeps pass nil.
+func keepRoleMessageObserved(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, keep bus.Keep, publication *bus.LogicalPublish, ownEventID string) (keptRoleCopy, error) {
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleKeepPublishWindow)
 	defer cancel()
-	kept, err := storeKeptRoleCopy(ctx, cfg, role, item, cfg.keepPublish, keep)
+	if publication != nil {
+		ctx = bus.WithPublishObserver(ctx, publication.Observer())
+	}
+	kept, err := storeKeptRoleCopyObserved(ctx, cfg, role, item, cfg.keepPublish, keep, publication, ownEventID)
 	if err != nil {
 		cfg.logger.Error(roleKeepFailedLine,
 			slog.String("role", role),
@@ -725,6 +736,10 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 // listener's clock just before the publish, logged at debug: the store time is no earlier than
 // that, so the answer never promises more than the walk keeps.
 func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, publish keptRolePublish, keep bus.Keep) (keptRoleCopy, error) {
+	return storeKeptRoleCopyObserved(ctx, cfg, role, item, publish, keep, nil, "")
+}
+
+func storeKeptRoleCopyObserved(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, publish keptRolePublish, keep bus.Keep, publication *bus.LogicalPublish, ownEventID string) (keptRoleCopy, error) {
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
 	first := bus.KeptMsgID(item.DedupeKey, role)
 	msgID := first
@@ -744,6 +759,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		// keep's own rather than a repeat.
 		held, inside, err := heldKeptRoleCopy(ctx, cfg, role, ack.Sequence)
 		if err != nil {
+			publication.ReadBackFailed(subject, ack.Sequence)
 			err = fmt.Errorf("keep the role %s message under %s: %w", role, msgID, err)
 			if ack.Resent && !mayHaveStored(err) {
 				err = fmt.Errorf("%w: %w", bus.ErrUnacknowledged, err)
@@ -751,6 +767,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 			return keptRoleCopy{}, err
 		}
 		if inside {
+			publication.StoredCopy(subject, ack.Sequence, held.item.EventID, ownEventID)
 			held.repeat = !ack.Resent
 			return held, nil
 		}
@@ -871,6 +888,25 @@ func keepForNextHolder(cfg listenerDeliveryHandlerConfig, role string, item cont
 		return keptRoleCopy{}, err
 	}
 	kept, err := keepRoleMessage(cfg, role, item, keep)
+	if err != nil {
+		return keptRoleCopy{}, err
+	}
+	startHandover(cfg, role, runKeptRoleDrain)
+	return kept, nil
+}
+
+// keepForRequest is keepForNextHolder for an HTTP send or publish request (keepRoleSend,
+// roleSend.noHolder): once keepsNothing passes, it marks that the request reached its producer's
+// publish (record.publishing) and passes the request's logical publish and original EventID
+// (sender.eventID) to keepRoleMessageObserved. A request refused by keepsNothing before any
+// publish counts no logical publish. Internal keeps call keepForNextHolder directly and carry no
+// request observer.
+func keepForRequest(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, keep bus.Keep, record *requestRecord, sender requestSender) (keptRoleCopy, error) {
+	if err := keepsNothing(cfg, role); err != nil {
+		return keptRoleCopy{}, err
+	}
+	record.publishing()
+	kept, err := keepRoleMessageObserved(cfg, role, item, keep, record.publication, sender.eventID)
 	if err != nil {
 		return keptRoleCopy{}, err
 	}
@@ -1403,7 +1439,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		// walks forward it; a takeover's copy carries a dedupe key of its own
 		// (takenFrameDedupeKey), so its forward takes no id an earlier forward took.
 		msgID := handed.msgID(subject)
-		ack, forwarded := cfg.forwardAndWait(bus.CallerKeptLane, subject, forward, msgID, roleForwardBound(), stored.Keep)
+		ack, forwarded := cfg.forwardAndWait(bus.CallerKeptLane, subject, forward, msgID, roleForwardBound(), stored.Keep, nil)
 		duplicate := forwarded == nil && ack.Duplicate
 		if duplicate {
 			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, forward, msgID, ack.Sequence)
@@ -1486,7 +1522,7 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 			return err
 		}
 		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
-		ack, err := cfg.forwardAndWait(bus.CallerKeptLane, subject, forward, msgID, roleForwardBound(), stored.Keep)
+		ack, err := cfg.forwardAndWait(bus.CallerKeptLane, subject, forward, msgID, roleForwardBound(), stored.Keep, nil)
 		if err != nil || !ack.Duplicate {
 			return err
 		}

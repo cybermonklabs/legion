@@ -90,6 +90,9 @@ type startupState struct {
 	// lifetime (dispatchMetrics): the publisher and every intake client take it in their connect
 	// options, so the first request a background connect sends counts too.
 	apiBank *bus.JetStreamAPIBank
+	// publishes counts the outbox's logical publications, native records and retries, on met
+	// (dispatchMetrics).
+	publishes *bus.Publishes
 
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases
@@ -135,7 +138,9 @@ type startupState struct {
 // envoy_dispatch_intake_give_ups_total), which it answers for startDelivery to hand the intakes.
 // It holds the process's one lifetime and JetStream API bank too (processAPIBank), which it
 // answers for the publisher and every intake client to take in their connect options.
-func dispatchMetrics() (*metrics.Registry, *delivery.IntakeCounts, *bus.JetStreamAPIBank) {
+// Its fourth return is the logical-publication counters registered on met (bus.NewPublishes),
+// which startOutbox hands to the process's outbox.
+func dispatchMetrics() (*metrics.Registry, *delivery.IntakeCounts, *bus.JetStreamAPIBank, *bus.Publishes) {
 	met := metrics.New()
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
 		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
@@ -145,7 +150,7 @@ func dispatchMetrics() (*metrics.Registry, *delivery.IntakeCounts, *bus.JetStrea
 		_, approxBytes := refs.DefaultQuestionBlocksCache().Stats()
 		return approxBytes
 	})
-	return met, delivery.NewIntakeCounts(met), processAPIBank(met)
+	return met, delivery.NewIntakeCounts(met), processAPIBank(met), bus.NewPublishes(met)
 }
 
 // processAPIBank registers on met the process's one lifetime (metrics.RegisterProcessLifetime)

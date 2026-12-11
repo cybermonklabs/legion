@@ -106,7 +106,7 @@ func prepareStartup() (prepared *startupState) {
 	// The registry /metrics serves, with the process's one lifetime and JetStream API bank, before
 	// connectMessageBus starts the first NATS client, whose background connect can send a request at
 	// once (dispatchMetrics); configureRuntime hands this same registry to the API.
-	met, intakeCounts, apiBank := dispatchMetrics()
+	met, intakeCounts, apiBank, publishes := dispatchMetrics()
 	return &startupState{
 		env:          env,
 		boot:         boot,
@@ -119,6 +119,7 @@ func prepareStartup() (prepared *startupState) {
 		met:          met,
 		intakeCounts: intakeCounts,
 		apiBank:      apiBank,
+		publishes:    publishes,
 	}
 }
 

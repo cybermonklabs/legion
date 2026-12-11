@@ -469,10 +469,10 @@ func (rig *senderLimitRig) interceptForwardWaits(intercept func(n int, window ti
 	forwards := 0
 	delivery := *rig.deps.delivery
 	forwardRole := delivery.forwardRole
-	delivery.forwardRole = func(caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+	delivery.forwardRole = func(caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, observer bus.PublishObserver) (func() (bus.StoredAck, error), error) {
 		forwards++
 		return intercept(forwards, timeout, func(wait time.Duration) (func() (bus.StoredAck, error), error) {
-			return forwardRole(caller, subject, item, msgID, wait, keep)
+			return forwardRole(caller, subject, item, msgID, wait, keep, observer)
 		})
 	}
 	rig.deps.delivery = &delivery

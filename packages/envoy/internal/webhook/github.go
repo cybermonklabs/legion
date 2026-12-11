@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -113,7 +114,8 @@ var (
 // decided (envoy_ci_observations_total).
 func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget, opts ...HandlerOption) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
-	series := webhookOptions(opts).series
+	options := webhookOptions(opts)
+	series := options.series
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusOK)
@@ -234,6 +236,19 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}, trigger)
 		action, _ := payload["action"].(string)
 		result = resultIgnored
+		// The delivery's envelopes are one logical publish, begun before the first of them and
+		// counted once one reached the publisher: a delivery refused before any publish, as an
+		// envelope that fails validation is, publishes nothing and counts none, as in Slack.
+		publishing := false
+		if len(items) > 0 {
+			publication := options.publishes.Begin(bus.ProducerWebhook)
+			defer func() {
+				if publishing {
+					publication.Finish()
+				}
+			}()
+			answer = bus.WithPublishObserver(answer, publication.Observer())
+		}
 		for _, item := range items {
 			if err := item.Validate(); err != nil {
 				result = resultRefused
@@ -250,6 +265,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			if event == "merge_group" {
 				group = mergeGroupFields(item.Payload)
 			}
+			publishing = true
 			err := publisher.PublishEachWithin(answer, item, func(topic string, duplicate, resent bool) {
 				log.Printf("github published delivery=%q event=%s action=%s topic=%s key=%q target_id=%q result=%s resent=%t%s",
 					delivery, event, action, topic, item.DedupeKey, targetID, publishResult(duplicate, resent), resent, group)

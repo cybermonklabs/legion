@@ -57,6 +57,8 @@ var webhookSeriesRows = []metricstest.Row{
 // (bus.NewDurableAcks), the census records' sequence (registerCensusRecordSequence) beside the
 // process lifetime it is read with (metrics.RegisterProcessLifetime), as main registers both, and
 // the webhook routes' series (webhook.NewSeries), and the relay delivery series (newDeliveryOutcomes).
+// The process's JetStream API bank (bus.NewJetStreamAPIBank) and logical-publication counters
+// (bus.NewPublishes) use that same registry.
 func listenerInventoryRegistry(t *testing.T) *metrics.Registry {
 	t.Helper()
 	store, err := censusstate.New(testnats.Connect(t, testnats.URL(t)))
@@ -72,6 +74,7 @@ func listenerInventoryRegistry(t *testing.T) *metrics.Registry {
 	bus.NewJetStreamAPIBank(process).Register(met)
 	registerCensusRecordSequence(met, process)
 	webhook.NewSeries(met)
+	bus.NewPublishes(met)
 	newDeliveryOutcomes(met)
 	return met
 }
@@ -101,6 +104,11 @@ func TestEveryNewListenerSeriesTakesItsLabelsFromAListOrKeepsThemWhole(t *testin
 		rows = append(rows, metricstest.Row{Name: name})
 	}
 	rows = append(rows, webhookSeriesRows...)
+	rows = append(rows,
+		metricstest.Row{Name: bus.LogicalPublishesMetric},
+		metricstest.Row{Name: bus.LogicalPublishRecordsMetric},
+		metricstest.Row{Name: bus.LogicalPublishRetriesMetric},
+	)
 	rows = append(rows, metricstest.Row{Name: "envoy_relay_replies_total"})
 	if err := metricstest.CheckLabels(listenerInventoryRegistry(t), rows...); err != nil {
 		t.Fatalf("the listener's new series break the label inventory:\n%v", err)

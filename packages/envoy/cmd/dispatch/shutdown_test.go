@@ -702,6 +702,8 @@ func (p *stallingPublisher) PublishStoredAsync(string, contracts.Envelope, strin
 
 func (p *stallingPublisher) Probe(time.Duration) error { return nil }
 
+func (*stallingPublisher) ObservePublishes(bus.PublishObserver) {}
+
 // A graceful stop of the process that holds the publisher hold waits for its outbox before it
 // closes the pool: the outbox, still inside a send when the process context ends, records its
 // batch and releases the hold through that pool, so the hold's row is gone when Dispatch exits and

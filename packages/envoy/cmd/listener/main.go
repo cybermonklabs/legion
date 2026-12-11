@@ -113,6 +113,7 @@ type listenerDeps struct {
 	// share of its traffic is going to sessions that have stopped answering, before any of them
 	// reaches the gone horizon.
 	sendsToUnresponsive *metrics.Counter
+	publishes           *bus.Publishes
 	// registrationRefusals counts each registration subscribeHandler refuses, by cause
 	// (registrationRefusals); nil, which counts nothing, in a test that builds the deps without it.
 	registrationRefusals *registrationRefusals
@@ -1583,6 +1584,7 @@ func main() {
 	// Each answer the machine durable's handler sends that settles a message there, under the
 	// listener's value of the durable label (envoy_service_durable_acknowledgements_total).
 	durableAcks := bus.NewDurableAcks(met)
+	publishes := bus.NewPublishes(met)
 	// What a box under load does to its sessions, counted where it happens: the records the
 	// session reaper took away and the messages they still had stored, the sends this listener
 	// took for a session that had stopped answering, and the fan-outs it skipped for one. A box
@@ -1659,7 +1661,7 @@ func main() {
 	// listener spends no request's DPoP proof.
 	webhookGate, v1Gate := newStartingGate("webhook", logger), newStartingGate("v1", logger)
 	hooks := webhookRoutes(webhookCfg, met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"),
-		webhook.WithSeries(webhook.NewSeries(met)))
+		webhook.WithSeries(webhook.NewSeries(met)), webhook.WithPublishes(publishes))
 	for _, hook := range hooks {
 		mux.Handle(hook.path, webhookGate)
 	}
@@ -2286,6 +2288,7 @@ func main() {
 		confirmed:    dedupe.New(10 * time.Minute),
 
 		sendsToUnresponsive:  sendsToUnresponsive,
+		publishes:            publishes,
 		registrationRefusals: registrationRefusals,
 		records:              records,
 		senderLimit:          senderMessageLimit,

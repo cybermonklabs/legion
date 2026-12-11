@@ -511,9 +511,9 @@ A reading takes the JetStream API counter bank's series per process lifetime, be
 | `envoy_session_topics_max` | listener | gauge | none | the largest topic count of the last 2 minutes, 0 for a window with none | maximum |
 | `envoy_role_sends_total` | listener | counter | `path`: `publish`, `send_mark`, `core_lane`, `other`; `caller`: `session`, `daemon`, `dispatch`, `service`, `shared_token`, `core_unverified`, `other` | each role send, by its path and its caller's class, each with one log line that names its caller ("Role sends", below) | sum |
 | `envoy_relay_replies_total` | listener | counter | `word`: `received`, `progress`, `done`, `nak`, `other` | each reply on a relay frame's reply subject, once, by its word ("Relay replies", below) | sum |
-| `envoy_logical_publishes_total` | listener, Dispatch | counter | `producer`: `listener_publish`, `listener_send`, `webhook`, `dispatch_outbox`, `other`; `transport`: `core`, `jetstream`, `other` | each logical publish, once, where its producer begins it ("Logical publishes", below) | sum |
-| `envoy_logical_publish_records_total` | listener, Dispatch | counter | `producer` | each record a logical publish stored | sum |
-| `envoy_logical_publish_retries_total` | listener, Dispatch | counter | `producer` | each resend or back-off within a logical publish that stored no record | sum |
+| `envoy_logical_publishes_total` | listener, Dispatch | counter | `producer`: `listener_publish`, `listener_send`, `webhook`, `dispatch_outbox`, `other`; `transport`: `core`, `jetstream`, `other` | each listener request at producer entry with its envelope, each webhook handling once an envelope entered its publisher, and each outbox event's first committed guarded transition to published ("Logical publishes", below) | sum of process-local counters, subject to the process-end limit below |
+| `envoy_logical_publish_records_total` | listener, Dispatch | counter | `producer` | each native non-Duplicate acknowledgement, including partial successes, and each qualifying existing listener ownership match, once per subject and message id; unknown followed by Duplicate proves no record ("Logical publishes", below) | sum of process-local counters, not an atomic cut with the other publication series |
+| `envoy_logical_publish_retries_total` | listener, Dispatch | counter | `producer` | each server-answered refusal or native Duplicate acknowledgement; an unanswered send and a local no-send add neither a record nor a retry | sum of process-local counters, not an atomic cut with the other publication series |
 | `envoy_jetstream_api_attempts_total` | listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail | counter | `family`: each family of "JetStream API families and callers", below; `origin`: `sdk`, `raw`, `other`; `caller`: the callers of the same section | each JetStream API request attempt: A of the counter bank ("JetStream API requests", below) | per process lifetime, between two cuts ("The counter bank", below) |
 | `envoy_jetstream_api_answers_total` | listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail | counter | `family`; `origin`; `caller`; `code`: `none`, each numeric `err_code` of the pinned server's schema, the `DIRECT.GET` statuses `404`, `408`, `412`, `413` and `500`, and `other` ("JetStream API families and callers", below) | each answer to a counted attempt, by its code: R, summed over the codes | as the attempts |
 | `envoy_jetstream_api_raw_refusals_total` | listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail | counter | `family`; `caller`; `cause`: `draining`, `max_payload`, `reconnect_buffer`, `other` | each proved no-publish refusal of a raw attempt that its boundary counted: F | as the attempts |
@@ -1054,24 +1054,64 @@ The count changes neither the outcome counts nor how the relay handles a reply.
 
 ### Logical publishes
 
-`envoy_logical_publishes_total{producer, transport}` counts each logical publish once, where its producer begins it:
+`envoy_logical_publishes_total{producer, transport}` counts each logical publish once at its producer's boundary:
 
-- `listener_publish`: a request to `POST /v1/messages/publish` (`publishHandler`).
+- `listener_publish`: each request to the `/v1/messages/publish` handler (`publishHandler`) that reached its producer's publish with its envelope.
 
-- `listener_send`: a request to `POST /v1/messages/send` (`sendHandler`).
+- `listener_send`: each request to the `/v1/messages/send` handler (`sendHandler`) that reached its producer's publish with its envelope.
 
-- `webhook`: a verified GitHub or Slack delivery that enters its envelope-publish handling, begun once before its envelope loop, so a delivery that makes several envelopes, as a comment that mentions the trigger does, is one logical publish.
+- `webhook`: a verified GitHub or Slack delivery that enters its envelope-publish handling, begun once before its envelope loop and counted once an envelope reached the publisher, so a delivery that makes several envelopes, as a comment that mentions the trigger does, is one logical publish.
 
-- `dispatch_outbox`: an event of Dispatch's outbox, at its event boundary.
+- `dispatch_outbox`: only event ids returned by the guarded `published_at IS NULL` update in `recordBatch`, after its transaction commits.
 
 - `other`: a producer outside the list.
 
-`transport` is the path the producer chose: `core` for core NATS, `jetstream` for the stream, or `other`.
-`envoy_logical_publish_records_total{producer}` counts the records the operation actually stored, every envelope's topic, rename and session copies together: a copy the stream already held counts no record, and a resend's duplicate counts as stored, as `publishResult` (`internal/webhook`) reads the stream's answer.
-`envoy_logical_publish_retries_total{producer}` counts each resend or back-off of the bus within the operation that stored no record.
-A CI-only webhook delivery and an ignored one publish no envelope and add no logical publish.
+A listener request reaches its producer's publish at its first call of one with its envelope: the send or topic publish (`publishHeld`), a role forward (`sendToRole`), a hand-off's publish to a Legion daemon (`handOffToLegion`), or a request-owned keep for a role's next holder once `keepsNothing` passes (`keepRoleSend`, `roleSend.noHolder` through `keepForRequest`).
+From that call it counts one logical publish, whether the publish stored anything, was refused, sent nothing, or got no acknowledgement: the count does not wait on storage, an acknowledgement or a send.
+A request the handler answers before such a call counts none: one refused for its method or its body, and every refusal of the route's own before it, such as a send to a session no store knows, a topic that reaches no session, a sender over its limit, a keep `keepsNothing` refuses before any publish (at an edge listener or for an unkeepable role), or a role publish the listener answers from the forward it already stored for the same key, with nothing forwarded.
+A request refused before reaching its handler does not count either.
+
+`transport` is `core` when the operation selected only core NATS and `jetstream` when it selected only JetStream.
+An operation that used both transports counts once under `other`, never once per transport; an operation that selected neither also uses `other`.
+`envoy_logical_publish_records_total{producer}` counts native evidence of stored records across envelope, topic, rename and session copies.
+A native non-Duplicate acknowledgement adds one record without a readback.
+`envoy_logical_publish_retries_total{producer}` adds one retry for each server-answered refusal, including stream-full, and each native Duplicate acknowledgement.
+An unanswered send adds neither a record nor a retry.
+Neither unknown followed by Duplicate, `Resent`, a nil error nor a producer's later delivery verdict proves ownership of a stored record.
+A later non-Duplicate acknowledgement counts its own new record and resolves no earlier lost acknowledgement.
+A local no-send and a backoff without a send add neither a record nor a retry.
+
+The listener uses only ownership reads its delivery path already makes: `publishHeld`, `roleSend.heldCopy`, `answeredLateForward`, `answerHandedOff` and a request-owned keep's `heldKeptRoleCopy`.
+After a Duplicate, a stored `EventID` matching the request's original fresh `sender.eventID`, before `answerStored` changes the answer, adds one record for the actual subject and message id, once in the operation.
+A successful mismatch resolves ownership to another request only when the outgoing envelope carried this request's original fresh id.
+A `pastWithdrawn` forward instead retains an earlier sender's `EventID`; even a successful read cannot establish which request stored it after a lost acknowledgement.
+That outcome stays unresolved and counts no record.
+Webhooks and the outbox use native acknowledgements alone: webhooks add no readback request, and the outbox adds no per-attempt envelope or header.
+
+Each unresolved outcome emits exactly one WARN naming `producer`, `subject`, `message_id` and `cause`.
+A failed existing ownership read uses `readback_failed`, including request-owned keeps, role forwards and hand-offs.
+An outcome with no qualifying ownership read uses `no_readback`, including webhooks, the outbox and inherited-ID forwards.
+The warning is emitted while handling the Duplicate or when handling or the publisher hold ends if still unresolved, never at both points for the same outcome.
+An unresolved outcome is not proof of zero storage.
+Outbox records count at their native acknowledgements even when another destination later releases or blocks the event.
+The outbox retains that evidence across scans while this process holds the publisher hold; a failed database recording and replay count no logical publication until the first committed guarded transition.
+Neither `settleEvent`, `done.published`, the first send nor `backOffAttempt` is that counting point.
+The end of the hold reports unresolved outcomes and drops their evidence, since the next holder may publish those events.
+A later hold cannot recover ownership from that discarded evidence.
+An event whose sends span two holds takes its `transport` from the sends of the hold that commits it.
+A fallback pass's held copy is a destination of an event whose own logical publication its batch counts: the copy's records and retries count under `dispatch_outbox`, and it adds no logical publish. It shares its event's pending evidence when this hold has it; otherwise its evidence lasts only the pass.
+There is no given-up publication: reaching `DeadLetterAttempts` logs and continues retrying.
+A pending event can therefore have partial records and proven retries but no logical publication yet.
+A CI-only webhook delivery, an ignored one and one refused before its first publish, as an envelope that fails validation is, publish no envelope and add no logical publish.
 A repeated HTTP delivery is a new handling and another logical publish, which can store no record, since the stream deduplicates it.
-Internal wakes, kept copies, cursors, resume records, exceptions and frames are no logical publishes; the census counts their stored records ("Recipients of a stored message", below).
+Internal wakes, internal kept copies (`keepRoleLaneMessage`, takeover copies, handover copies, withdrawal marks and the async drain), cursors, resume records, exceptions and frames are no logical publishes, carry no request observer, and add no records or retries; the census counts their stored records ("Recipients of a stored message", below).
+A request-owned keep for a role's next holder (`keepRoleSend`, `roleSend.noHolder`) publishes over JetStream under the request's observer, so a keep-only request counts under `jetstream` with its stored record or retry, and a role publish that tried a core forward before falling back to keep counts under `other`.
+
+These counters are process-local and do not form a common atomic multi-counter cut.
+A process exit can lose outcomes before their native observation, an outbox commit before its logical publication is counted, and increments after the last externally retained sample.
+With no retained sample, an exit can lose the process's whole counting lifetime.
+Scrape cadence, process-lifetime metadata, an HTTP write and WARN logs provide no numeric time or count loss bound.
+The stored-message census remains the source of stored-message totals, with its independent coverage rules.
 
 ### JetStream API requests
 
