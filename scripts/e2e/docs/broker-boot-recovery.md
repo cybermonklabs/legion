@@ -166,48 +166,7 @@ Each run has a directory of its own, holding:
 - `transport-errors.jsonl`, one JSON line for each instrumented broker-path event: successful TCP connection mappings (`transport`'s `dial-connected` and `forwarder`'s `accept-connected`), a caller's failed round trip (`transport`'s `round-trip`), the pass-through's 502 to Dispatch (`dispatch-proxy`), and the forwarder's failed accept, unix dial, copy or half-close, or EOF before any byte from the sidecar (`forwarder`).
   Mapping operations have no `error` and record normal connections too; they do not assert that TLS or HTTP succeeded.
   It also records process-start failures where observed (`issuer`, `cipherd-<n>`), component exits and liveness observations, and cleanup (`issuer`, `cipherd-<n>`, `dispatch`, `sidecar`).
-  Each line names its UTC `time`, its `arm` (`base` or `candidate`), its `case`, its `phase`, its `seconds` since timeline zero once the timeline has started, its `component`, its `operation`, the `side` that failed where the observer can tell it (else `unknown`), and its `direction`.
-  `request_id` is the `id` of the call's `requests.csv` row: a caller's line carries it, and so does the pass-through's 502 line, which reads it from a holder the pass-through puts in its own request's context, never from a header.
-  Every outgoing call also carries its generated ID and caller metadata in its context for the dial observer, independent of that holder.
-  A successful TCP dial records its actual `local_tcp_port` alongside `request_id` before TLS begins, even if TLS or HTTP later fails or the request returns before its dial finishes.
-  The forwarder carries TLS it does not decrypt and so has no request ID.
-  For every accepted connection, `accept-connected` records its actual `remote_tcp_port`, `connection_id` and `sidecar`, the zero-based index of the sidecar it chose, even if its subsequent unix dial is refused.
-  The two numeric ports name the same loopback TCP socket: join `requests.csv`'s `id` to `dial-connected.request_id`, then `local_tcp_port` to `accept-connected.remote_tcp_port`, then `connection_id` to that forwarder's sidecar and error records.
-  Port zero or an unavailable port is omitted, never a measured port.
-  Scope the join to the same arm and case and the socket's lifetime, using the event times and request and connection IDs to distinguish port reuse.
-  A port is not globally unique across a 32-minute run, and time alone is not an unambiguous per-call join.
-  Caller records in `requests.csv` and `transport` lines still have no sidecar index.
-  The observer records only numeric ports, never complete addresses, and adds no protocol or header value for this join.
-  Dial mappings are captured in the dial callback, not by `RoundTrip`, so a callback that finishes after its request returns still retains its mapping.
-  Accept mappings retain their acceptance time and phase but are captured after the forwarder's original close and half-close sequence, outside the error-only predicate that suppresses normal intentional-close errors.
-  Callbacks encode sanitized JSONL into memory only, including transport errors and encoding failures.
-  They never invoke the evidence sink or stderr, or wait on a lock held during persistence.
-  Storage grows lazily in fixed 1 MiB chunks to a 256 MiB retained-byte budget; a line larger than 1 MiB, a line beyond that budget and an encoding failure are counted losses, never waits for space.
-  Final cleanup stops and joins offered load, roles and registrar work, preserves Dispatch's process wait and proxy-handler join, then stops the sidecars and closes the origin listener.
-  The forwarder owns and joins its accept loop and both copies of each connection after their final captures.
-  Active dial observers are counted through their final capture and drained after origin close; a transport callback starting later cannot connect to that closed run origin and so cannot create another successful connection mapping.
-  Forwarder and dial drain waits each have a 30 s cleanup bound, which changes no network call deadline; failure to drain fails evidence integrity.
-  The final cleanup seals and detaches the retained chunks under the memory lock, releases that lock, persists them, closes the evidence file, and prints the integrity account.
-  An unexpected post-seal record performs no I/O and counts as lost; no PASS account is valid without producer quiescence.
-  `caller` and `process` name the fixture caller, and `context` says whether the failed request's own context was `active`, `canceled` or at its `deadline` when the failure returned.
-  A caller's or the pass-through's failure is charged to the caller, or to Dispatch, only where the error is that ended context's own error.
-  `error` holds only a class, every errno found through wrapped and joined errors, each `net.OpError`'s operation and network and each `os.SyscallError`'s call from a fixed list (anything else reads `unknown`), whether a deadline, a cancellation, a timeout or TLS is in it, and a process's exit code and signal.
-  The `error` object holds no error's text, address, URL, query, token, header or body.
-  The class is the first that holds of `deadline`, `canceled`, `timeout`, `refused`, `would-block`, `reset`, `aborted`, `broken-pipe`, `closed`, `tls`, `unexpected-eof`, `eof`, `process-exit` and `errno`, and an error that matches none stays `unknown`.
-  A unix dial's `EAGAIN` (a full listen queue) or `ECONNREFUSED` is `refused` on the sidecar's side: the sidecar refused the connection, which is neither a fixture fault nor a timeout.
-  A copy's side is the end its read or write names: a read or write on the unix socket is the sidecar's, one on the TCP connection the client's.
-  An outer `readfrom` or `writeto` wraps whichever end failed, so it names no side, and a bare `splice` error names neither end and stays `unknown`.
-  `copy-eof` is a sidecar that ended its side of the connection without sending a byte; it alone proves no overload.
-  Once the sidecar's side ends, the forwarder closes the client connection, which ends the copy toward the sidecar with this process's own `closed` error: on a connection with another error line that copy is written with `side: forwarder` and `intentional: true`, never charged to the client or Dispatch, and a connection with no other error line writes none for it.
-  A process `exit` line holds its exit code, and its signal where one ended it, with `cleanup_requested` where the run had signalled it; `exit-observed` is a liveness check that found a component gone, and `inspect` a liveness check whose `docker inspect` failed, which proves no exit.
-  Dispatch's `exit` line records what its existing teardown wait observed, not when the process exited; `cleanup_requested` does not prove cleanup caused that exit.
-  If Dispatch startup fails before returning, its existing fatal output is retained, but this recorder has no saved process for a structured exit line.
-  `intentional` marks the run's own close or stop.
-  `phase` is `setup` before timeline zero, `t+<offset>` from each step of the timeline or control, `stall-active`, `cancel-stop` and `cancel-release` at those controls' transitions, then `load-stop` while the run stops its load and roles, `evaluation` while it reads its conditions, and `cleanup` from the test's deferred stops on.
-  A refusal or reset supports the measured overload only beside the same sidecar's `nr_throttled` growth in that minute and no Dispatch-side, component-exit, setup or cleanup line that explains it; an unknown cause proves no overload.
-  Diagnostic evidence does not change behavioral conditions, thresholds or `requests.csv` rows.
-  Loss, incomplete persistence or failed producer shutdown instead fails the separate `transport-evidence` harness guard.
-  The recorder and its stdlib regressions have no build tag (`broker_boot_recovery_diagnostics_test.go`, `broker_boot_recovery_capture_test.go` and `broker_boot_recovery_forwarder_test.go`), so they also compile in ordinary daemon tests.
+  The [transport diagnostics](#transport-diagnostics) below describe the joins, capture bounds and interpretation.
 
 - `fixture.json` and `final-fixture.json`, each role's pod, session, key thumbprint, generation, source address and claim record.
 
@@ -222,6 +181,73 @@ Each run has a directory of its own, holding:
 
 None of them holds a token.
 The fixture's tokens, keys and the sidecars' certificate stay in scratch that the script removes.
+
+### Transport diagnostics
+
+Each `transport-errors.jsonl` line names its UTC `time`, its `arm` (`base` or `candidate`), its `case`, its `phase`, its `seconds` since timeline zero once the timeline has started, its `component`, its `operation`, the `side` that failed where the observer can tell it (else `unknown`), and its `direction`.
+
+#### Joining calls to sidecars
+
+`request_id` is the `id` of the call's `requests.csv` row: a caller's line carries it, and so does the pass-through's 502 line, which reads it from a holder the pass-through puts in its own request's context, never from a header.
+Every outgoing call also carries its generated ID and caller metadata in its context for the dial observer, independent of that holder.
+A successful TCP dial records its actual `local_tcp_port` alongside `request_id` before TLS begins, even if TLS or HTTP later fails or the request returns before its dial finishes.
+The forwarder carries TLS it does not decrypt and so has no request ID.
+
+For every accepted connection, `accept-connected` records its actual `remote_tcp_port`, `connection_id` and `sidecar`, the zero-based index of the sidecar it chose, even if its subsequent unix dial is refused.
+The two numeric ports name the same loopback TCP socket: join `requests.csv`'s `id` to `dial-connected.request_id`, then `local_tcp_port` to `accept-connected.remote_tcp_port`, then `connection_id` to that forwarder's sidecar and error records.
+Port zero or an unavailable port is omitted, never a measured port.
+
+Scope the join to the same arm and case and the socket's lifetime, using the event times and request and connection IDs to distinguish port reuse.
+A port is not globally unique across a 32-minute run, and time alone is not an unambiguous per-call join.
+Caller records in `requests.csv` and `transport` lines still have no sidecar index.
+The observer records only numeric ports, never complete addresses, and adds no protocol or header value for this join.
+
+Dial mappings are captured in the dial callback, not by `RoundTrip`, so a callback that finishes after its request returns still retains its mapping.
+Accept mappings retain their acceptance time and phase but are captured after the forwarder's original close and half-close sequence, outside the error-only predicate that suppresses normal intentional-close errors.
+
+#### Bounded capture and persistence
+
+Callbacks encode sanitized JSONL into memory only, including transport errors and encoding failures.
+They never invoke the evidence sink or stderr, or wait on a lock held during persistence.
+Storage grows lazily in fixed 1 MiB chunks to a 256 MiB retained-byte budget; a line larger than 1 MiB, a line beyond that budget and an encoding failure are counted losses, never waits for space.
+
+Final cleanup stops and joins offered load, roles and registrar work, preserves Dispatch's process wait and proxy-handler join, then stops the sidecars and closes the origin listener.
+The forwarder owns and joins its accept loop and both copies of each connection after their final captures.
+Active dial observers are counted through their final capture and drained after origin close; a transport callback starting later cannot connect to that closed run origin and so cannot create another successful connection mapping.
+Forwarder and dial drain waits each have a 30 s cleanup bound, which changes no network call deadline; failure to drain fails evidence integrity.
+
+The final cleanup seals and detaches the retained chunks under the memory lock, releases that lock, persists them, closes the evidence file, and prints the integrity account.
+An unexpected post-seal record performs no I/O and counts as lost; no PASS account is valid without producer quiescence.
+
+#### Error and process observations
+
+`caller` and `process` name the fixture caller, and `context` says whether the failed request's own context was `active`, `canceled` or at its `deadline` when the failure returned.
+A caller's or the pass-through's failure is charged to the caller, or to Dispatch, only where the error is that ended context's own error.
+`error` holds only a class, every errno found through wrapped and joined errors, each `net.OpError`'s operation and network and each `os.SyscallError`'s call from a fixed list (anything else reads `unknown`), whether a deadline, a cancellation, a timeout or TLS is in it, and a process's exit code and signal.
+The `error` object holds no error's text, address, URL, query, token, header or body.
+The class is the first that holds of `deadline`, `canceled`, `timeout`, `refused`, `would-block`, `reset`, `aborted`, `broken-pipe`, `closed`, `tls`, `unexpected-eof`, `eof`, `process-exit` and `errno`, and an error that matches none stays `unknown`.
+
+A unix dial's `EAGAIN` (a full listen queue) or `ECONNREFUSED` is `refused` on the sidecar's side: the sidecar refused the connection, which is neither a fixture fault nor a timeout.
+A copy's side is the end its read or write names: a read or write on the unix socket is the sidecar's, one on the TCP connection the client's.
+An outer `readfrom` or `writeto` wraps whichever end failed, so it names no side, and a bare `splice` error names neither end and stays `unknown`.
+
+`copy-eof` is a sidecar that ended its side of the connection without sending a byte; it alone proves no overload.
+Once the sidecar's side ends, the forwarder closes the client connection, which ends the copy toward the sidecar with this process's own `closed` error: on a connection with another error line that copy is written with `side: forwarder` and `intentional: true`, never charged to the client or Dispatch, and a connection with no other error line writes none for it.
+
+A process `exit` line holds its exit code, and its signal where one ended it, with `cleanup_requested` where the run had signalled it; `exit-observed` is a liveness check that found a component gone, and `inspect` a liveness check whose `docker inspect` failed, which proves no exit.
+Dispatch's `exit` line records what its existing teardown wait observed, not when the process exited; `cleanup_requested` does not prove cleanup caused that exit.
+If Dispatch startup fails before returning, its existing fatal output is retained, but this recorder has no saved process for a structured exit line.
+`intentional` marks the run's own close or stop.
+
+`phase` is `setup` before timeline zero, `t+<offset>` from each step of the timeline or control, `stall-active`, `cancel-stop` and `cancel-release` at those controls' transitions, then `load-stop` while the run stops its load and roles, `evaluation` while it reads its conditions, and `cleanup` from the test's deferred stops on.
+
+#### Interpreting transport evidence
+
+A refusal or reset supports the measured overload only beside the same sidecar's `nr_throttled` growth in that minute and no Dispatch-side, component-exit, setup or cleanup line that explains it; an unknown cause proves no overload.
+
+Diagnostic evidence does not change behavioral conditions, thresholds or `requests.csv` rows.
+Loss, incomplete persistence or failed producer shutdown instead fails the separate `transport-evidence` harness guard.
+The recorder and its stdlib regressions have no build tag (`broker_boot_recovery_diagnostics_test.go`, `broker_boot_recovery_capture_test.go` and `broker_boot_recovery_forwarder_test.go`), so they also compile in ordinary daemon tests.
 
 ## Exit status
 
