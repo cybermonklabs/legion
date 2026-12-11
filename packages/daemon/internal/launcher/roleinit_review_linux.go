@@ -14,7 +14,6 @@ import (
 	"syscall"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -55,7 +54,7 @@ func ownReviewClone(ctx context.Context, dir, issue string) error {
 	request.Log = func(line string) { fmt.Fprintln(os.Stderr, "role-init: "+what+": "+line) }
 	tools := map[string]string{}
 	for _, name := range []string{"git", "jj"} {
-		if tools[name] = compiledOnPath(name); tools[name] == "" {
+		if tools[name] = CompiledOnPath(name); tools[name] == "" {
 			return fmt.Errorf("%s: no compiled %s on PATH (%s)", what, name, os.Getenv("PATH"))
 		}
 	}
@@ -93,8 +92,8 @@ func ownReviewClone(ctx context.Context, dir, issue string) error {
 // is killed and waited for, so no started command lacks its caller's wait. Neither takes off a
 // mount it did not put on. The command keeps its own copy of the covered namespace after
 // role-init's cover comes off, and so does a program the command leaves running.
-// enterRoleUserNamespace has already set the command's unprivileged uid. role-init's first reap is
-// in runRoleShim, after setup has waited for every command it started.
+// enterRoleUserNamespace has already set the command's unprivileged uid.
+// The first reap follows setup, in runRoleShim or in endFailedSetup if setup fails.
 func reviewSetupStarter(root, own string) procgroup.Starter {
 	return func(cmd *exec.Cmd) (func(), error) {
 		dirs, err := workspace.ReviewProvisionDirs(own)
@@ -219,16 +218,4 @@ func openDirBeneath(root, rel string) (int, error) {
 		dir = next
 	}
 	return dir, nil
-}
-
-// compiledOnPath is the first executable named name on PATH that is a compiled program
-// (lookpath.Kind), "" when there is none: the image's own git and jj, behind its wrappers.
-func compiledOnPath(name string) string {
-	found, _ := lookpath.Others(os.Getenv("PATH"), name, "")
-	for _, tool := range found {
-		if _, compiled, err := lookpath.Kind(tool.Path); err == nil && compiled {
-			return tool.Path
-		}
-	}
-	return ""
 }

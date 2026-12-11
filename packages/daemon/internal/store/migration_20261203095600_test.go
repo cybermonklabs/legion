@@ -15,27 +15,6 @@ const joinReportsVersion = 20261203095600
 // to read that block names it.
 const joinReportsRelease = "the release that keeps the reports of the steps that run together"
 
-// runTheJoinsWaysBack runs on conn, newest first, the ways back of the two migrations of the
-// release that runs the steps a plan joins with + together: this one's, which drops
-// plan_tasks.join_reported and join_return_to, then 20261203062644_plan_step_together's, which
-// drops plan_steps.together. That release ships after every other migration's, so a rollback past
-// it runs them before every other way back, whatever their versions (docs/kubernetes.md,
-// docs/rollbacks/20261203095600_join_reports.md, docs/rollbacks/20261203062644_plan_step_together.md).
-func runTheJoinsWaysBack(t *testing.T, conn *wayBackConn) {
-	t.Helper()
-	for _, wayBack := range []struct {
-		version int
-		release string
-	}{
-		{joinReportsVersion, joinReportsRelease},
-		{planStepTogetherVersion, planStepTogetherRelease},
-	} {
-		if _, err := conn.run(t, wayBackOf(t, wayBack.version, wayBack.release), ""); err != nil {
-			t.Fatalf("run the way back of %s, which runs before every other way back: %v", wayBack.release, err)
-		}
-	}
-}
-
 // planTaskBelow is the write of task $1 of LEGION-208's plan at generation 1 in the columns of
 // plan_tasks the release before names and no other: a task running at its step $2.
 const planTaskBelow = `insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, pass)

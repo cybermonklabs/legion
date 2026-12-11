@@ -14,12 +14,13 @@ body: |-
   hook prompt is: with keep, waking a role whose pod an idle release took and waiting for the woken
   session; a prompt no session took once an hour has passed since the round or its role's last
   ready, whichever is later, ends with the log line
-  `outbox cap prompt finished undelivered: no live session holds the role`. Migration
-  `20261204085751_cap_prompt` inserts the kind into `outbox_kinds`. An earlier release runs no
-  `cap_prompt` row: none of its lanes lists the kind (`record.LaneKinds`), and its sweep starts no
-  lane for it (`UnfinishedLanes`), so a later roll forward would send those prompts late. A rollback
-  therefore runs its way back, which deletes the queued rows of the kind, before the way back of
-  `20261203030347_outbox_kinds` (`docs/rollbacks/20261204085751_cap_prompt.md`).
+  `outbox cap prompt finished undelivered: no live session holds the role`.
+  The `cap_prompt` kind is declared in `record.OutboxKind`.
+  An earlier release runs no `cap_prompt` row.
+  None of its lanes lists the kind (`record.LaneKinds`), and its sweep starts no lane for it (`UnfinishedLanes`).
+  A later roll forward would therefore send those prompts late.
+  A rollback runs the way back in the last paragraph of the `20261204085751_cap_prompt` migration's header.
+  That procedure deletes the queued rows of the kind.
 time: 2026-12-04T06:19:16Z
 custom:
     Issue: round-cap-prompt

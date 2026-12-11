@@ -67,7 +67,7 @@ func (r *stepRecordsRig) closeUnmerged(number int, base string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	r.publish(fmt.Sprintf("notifications.github.%s.pr.%d", r.subjectRepo(), number), "github", fmt.Sprintf("pr-%d-closed", number), string(payload))
+	r.publish(fmt.Sprintf("%s.pr.%d", r.githubSubjectPrefix(), number), "github", fmt.Sprintf("pr-%d-closed", number), string(payload))
 }
 
 // The close of the last pull request the record holds open reads the branch on GitHub again before

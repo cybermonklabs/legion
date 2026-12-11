@@ -455,8 +455,12 @@ func (e *Engine) startJoinedAgain(ctx context.Context, tx pgx.Tx, s TaskScope, s
 	}
 	e.logOnCommit(ctx, "workflow: the steps of a join need current reports again", "issue", issue.Key, "tree", issue.Tree, "task", w.Task,
 		"reports", reports, "head", pr.HeadSHA)
+	report, err := startReport(again.issue, record.PhaseRow{}, pr)
+	if err != nil {
+		return err
+	}
 	return e.start(ctx, tx, again, again.walk.endingRole(again.issue.Phase),
-		record.WaitedStart{StartReport: startReport(again.issue, record.PhaseRow{}, pr), StartReason: reason})
+		record.WaitedStart{StartReport: report, StartReason: reason})
 }
 
 // nameJoinEnds names the end of the run of each step of the join s's task stands at, steps, by its
@@ -489,7 +493,7 @@ func (e *Engine) nameJoinEnds(ctx context.Context, s TaskScope, steps []joinedSt
 // their roles' phases rows (handoffReport: its Handoff line, its commit and the tester's verdict),
 // each review with its verdict and the head it read (reviewerVerdictLabel), then the task's pull
 // request pr as startReport tells it.
-func joinedStartReport(issue record.Issue, reports []record.PhaseRow, pr *record.PullRequest) string {
+func joinedStartReport(issue record.Issue, reports []record.PhaseRow, pr *record.PullRequest) (string, error) {
 	var text strings.Builder
 	for _, row := range reports {
 		text.WriteString(handoffReport(issue, row))
@@ -497,13 +501,17 @@ func joinedStartReport(issue record.Issue, reports []record.PhaseRow, pr *record
 			fmt.Fprintf(&text, " %s: %s at head %s.", reviewerVerdictLabel, row.Decision.State, row.Decision.Head)
 		}
 	}
-	return text.String() + startReport(issue, record.PhaseRow{}, pr)
+	report, err := startReport(issue, record.PhaseRow{}, pr)
+	if err != nil {
+		return "", err
+	}
+	return text.String() + report, nil
 }
 
 // moveReport is what the start a move of issue raises tells between where the work stands and its
 // reason: the report of handoff alone (startReport), and, for the move of a join, reports being
 // its steps' phases rows, the report of each of them (joinedStartReport).
-func moveReport(issue record.Issue, handoff record.PhaseRow, reports []record.PhaseRow, pr *record.PullRequest) string {
+func moveReport(issue record.Issue, handoff record.PhaseRow, reports []record.PhaseRow, pr *record.PullRequest) (string, error) {
 	if reports == nil {
 		return startReport(issue, handoff, pr)
 	}

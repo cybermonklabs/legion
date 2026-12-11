@@ -47,10 +47,7 @@
 -- obligation, every reason and every claim's mark, and deletes this version row. The roll forward
 -- then runs this file again: the columns stay, and the backfill reads the sign-offs the earlier
 -- release made. Run it with every daemon of the database stopped, before the earlier release
--- starts. 20261203095600_join_reports and 20261203062644_plan_step_together ship after it despite
--- their lower stamps, so a rollback that also runs their ways back runs 20261203095600_join_reports's,
--- then 20261203062644_plan_step_together's, first, then this one after 20261208143936_step_commits
--- where the rollback runs that newer release's way back.
+-- starts, in the store's reverse application order ("The ways back a rollback runs" in docs/kubernetes.md).
 --
 -- begin;
 -- update outbox set payload = payload - 'afterSignOff' where kind = 'supervise' and payload ? 'afterSignOff';
