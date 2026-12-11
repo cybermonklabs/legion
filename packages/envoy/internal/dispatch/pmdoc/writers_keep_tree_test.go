@@ -190,6 +190,44 @@ func TestATabUnderABoldThatAlsoHoldsAMergedWordIsWrittenWithAsterisks(t *testing
 	}
 }
 
+// An emoji right after a delimiter run that closes a mark with punctuation before it is written as
+// itself, not as a character reference, where the run of touching marks around it holds no text of
+// spaces or tabs alone that closesBeforeAstralPunctuation counts. The first tree is bold `!`, an
+// italic emoji and `x`: the bold closes after `!`, and both marks hold words. The second is the
+// tree `*Use **Ctrl** **C!**😀 to copy*` reads as: italic `Use `, bold-italic `Ctrl`, an italic
+// space, bold-italic `C!` and italic `😀 to copy`. The bold closes after `!`, and the space stands
+// between words inside all its marks' runs. Each is written in a paragraph, a quote and a list
+// item, and Go's writing holds the emoji and neither of its character references.
+func TestAnEmojiAfterARunOfMarksThatHoldWordsIsWrittenAsItself(t *testing.T) {
+	t.Parallel()
+	italic := func(value string) *Node { return textNode(value, []Mark{emphasisMark("*")}) }
+	boldItalic := func(value string) *Node { return textNode(value, []Mark{strongMark("*"), emphasisMark("*")}) }
+	for _, tree := range []struct {
+		name  string
+		nodes func() []*Node
+	}{
+		{"bold !, an italic emoji and x", func() []*Node {
+			return []*Node{textNode("!", []Mark{strongMark("*")}), italic("😀"), textNode("x", nil)}
+		}},
+		{"an italic space between bold-italic words, then an italic emoji after bold-italic C!", func() []*Node {
+			return []*Node{italic("Use "), boldItalic("Ctrl"), italic(" "), boldItalic("C!"), italic("😀 to copy")}
+		}},
+	} {
+		for _, container := range inlineContainers {
+			t.Run(tree.name+", in "+container.name, func(t *testing.T) {
+				t.Parallel()
+				got, err := Render(holdingInline(t, container.seed, tree.nodes()))
+				if err != nil {
+					t.Fatalf("Render: %v", err)
+				}
+				if !strings.Contains(got, "😀") || strings.Contains(got, "&#128512;") || strings.Contains(got, "&#x1F600;") {
+					t.Errorf("Render writes the tree as %q, want the emoji itself and no character reference for it", got)
+				}
+			})
+		}
+	}
+}
+
 // The end of a text Render merges from runs whose markers differ (runEnds) outlives each copy
 // asWritten and the heading writer make of that text: a U+0000 in it, written as U+FFFD in a copy
 // (nulsWrittenTree); a line feed in it, after which it is written in pieces around a hard break

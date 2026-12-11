@@ -779,17 +779,86 @@ func (r *renderer) hasSpaceOnlyDelimiter(nodes []*Node, index int) bool {
 	return false
 }
 
+// touchingMarksHoldSpaceOnlyText reports whether the run of touching marked texts around
+// nodes[index] holds a text of spaces or tabs alone (spaceOnlyText): the adjacent texts each under
+// a strong, emphasis or strikethrough mark, nodes[index] among them, with no unmarked text and no
+// other node between them.
+func (r *renderer) touchingMarksHoldSpaceOnlyText(nodes []*Node, index int) bool {
+	marked := func(at int) bool {
+		return nodes[at].Type == "text" && hasDelimiterMark(nodes[at].Marks)
+	}
+	if !marked(index) {
+		return false
+	}
+	first := index
+	for first > 0 && marked(first-1) {
+		first--
+	}
+	for at := first; at < len(nodes) && marked(at); at++ {
+		if r.spaceOnlyText(nodes, at) {
+			return true
+		}
+	}
+	return false
+}
+
+// spaceOnlyText reports whether nodes[index] is a text of spaces or tabs alone that one of its
+// marks holds alone (spaceOnlyMark), or that stands first or last in the run of one of its marks
+// beside a node that carries a mark it lacks. These are the whole-mark and beside-another-mark
+// tests of the space-only-text shape that gen/compare-writers.ts takes out of a block
+// (neutralizeSpaces), so a space between words inside all its marks' runs is not one. The node
+// before nodes[index] touches it with its end, which carries the last run's marks where asWritten
+// merged it from runs whose markers differ (runEnds).
+func (r *renderer) spaceOnlyText(nodes []*Node, index int) bool {
+	node := nodes[index]
+	if node.Type != "text" || node.Text == "" || !blankText(node.Text) {
+		return false
+	}
+	var before, after []Mark
+	if index > 0 {
+		before = nodes[index-1].Marks
+		if end, merged := r.runEnds[nodes[index-1]]; merged {
+			before = end
+		}
+	}
+	if index+1 < len(nodes) {
+		after = nodes[index+1].Marks
+	}
+	beside := carriesOtherMark(before, node.Marks) || carriesOtherMark(after, node.Marks)
+	for _, mark := range node.Marks {
+		if r.spaceOnlyMark(nodes, index, mark) || beside && (!containsSameMark(before, mark) || !containsSameMark(after, mark)) {
+			return true
+		}
+	}
+	return false
+}
+
+// carriesOtherMark reports whether marks holds a mark that held does not.
+func carriesOtherMark(marks, held []Mark) bool {
+	for _, mark := range marks {
+		if !containsSameMark(held, mark) {
+			return true
+		}
+	}
+	return false
+}
+
 // closesBeforeAstralPunctuation reports whether the text nodes[index] begins with a character past
 // U+FFFF that Go's reader counts as punctuation, such as an emoji or a flag, right after a
 // delimiter run that closes marks of active past common with whitespace or punctuation before it
 // (closesAfterPunctuation), where no mark of next past common opens with another delimiter between
-// the run and the character. Go's reader lets the run close before the character. The browser
-// reads one UTF-16 unit of it, which its flanking check counts as neither whitespace nor
-// punctuation, so the run cannot close there unless a `*`, `_` or `~` stands before it, beside
-// which micromark lets a run close. Written as one character reference, the character is
-// punctuation to both readers. An italic over a space and the bold text after it is one such
-// run: it is closed after the space and opened again inside the bold, though the italic's whole
-// span holds more than spaces (spaceOnlyMark).
+// the run and the character, inside a run of touching marked texts that holds a text of spaces or
+// tabs alone (touchingMarksHoldSpaceOnlyText). Go's reader lets the run close before the
+// character. The browser reads one UTF-16 unit of it, which its flanking check counts as neither
+// whitespace nor punctuation, so the run cannot close there unless a `*`, `_` or `~` stands before
+// it, beside which micromark lets a run close. Written as one character reference, the character
+// is punctuation to both readers. An italic over a space and the bold text after it is one such
+// run: it is closed after the space and opened again inside the bold, and though the italic's
+// whole span holds more than spaces (spaceOnlyMark), the space begins the italic's run beside the
+// bold text, which carries a mark it lacks (spaceOnlyText). The rule reaches only a run that holds
+// such a text, as gen/compare-writers.ts's space-only-text shape counts one: in a run of marks
+// that all hold words, such as bold `!` and an italic emoji, or one whose only space stands
+// between words inside all its marks' runs, the character is written as itself.
 func (r *renderer) closesBeforeAstralPunctuation(nodes []*Node, index int, active, next inlineMarks, common int) bool {
 	first := firstRune(nodes[index].Text)
 	if first <= 0xffff || !flankingNeutral(first) || common == len(active.marks) || !r.closesAfterPunctuation() {
@@ -804,7 +873,7 @@ func (r *renderer) closesBeforeAstralPunctuation(nodes []*Node, index int, activ
 	if start > 0 && (written[start-1] == '*' || written[start-1] == '_' || written[start-1] == '~') {
 		return false
 	}
-	return writtenWith(next, common, run)
+	return writtenWith(next, common, run) && r.touchingMarksHoldSpaceOnlyText(nodes, index)
 }
 
 // endLine judges the line just written when its text began with a lineCandidate: the character is

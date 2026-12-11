@@ -55,10 +55,12 @@ import (
 // space-only strong, emphasis or strikethrough mark is written as one character reference
 // (hasSpaceOnlyDelimiter), since the browser reads one UTF-16 unit for flanking where Go reads a
 // whole rune. So is such a character that Go's reader counts as punctuation right after a
-// delimiter run that closes a mark with whitespace or punctuation before it
-// (closesBeforeAstralPunctuation), as an italic over a space and the bold text after it is closed
-// after the space and opened again inside the bold: the browser lets that run close only before
-// whitespace or punctuation.
+// delimiter run that closes a mark with whitespace or punctuation before it, inside a run of
+// touching marked texts that holds a text of spaces or tabs alone as gen/compare-writers.ts's
+// space-only-text shape counts one (closesBeforeAstralPunctuation), as an italic over a space and
+// the bold text after it is closed after the space and opened again inside the bold: the browser
+// lets that run close only before whitespace or punctuation. In a run of marks that all hold
+// words, the character is written as itself.
 //
 // Version 8 writes a carriage return as `&#13;` in a text node outside code, in a link or image
 // title and in an image alt, where earlier versions wrote the character, which a reader that
