@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -224,6 +225,8 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 		{"a repeated member inside record.head", subject, withInserted(`"head":{`, `"repo":"other",`), ".record.head.repo is repeated"},
 		{"a repeated equal-value member inside a check run output", subject, withInserted(`"output":{`, `"title":"The legs passed",`), ".record.check_runs[0].output.title is repeated"},
 		{"a repeated nested member spelled with an escape", subject, withInserted(`"head":{`, `"re\u0070o":"legion",`), ".record.head.repo is repeated"},
+		{"a repeated member after a separate sibling object", subject, deflate(t, []byte(`{"earlier":{"value":0},"later":[{"value":0},{"value":0,"value":0}]}`)), ".later[1].value is repeated"},
+		{"a repeated empty member inside nested arrays", subject, deflate(t, []byte(`{"items":[0,[{"":0,"":0}]]}`)), ".items[1][0]. is repeated"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decoded, err := cievidence.DecodeRevision(tc.subject, tc.text)
@@ -302,6 +305,50 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 	above.Record.CheckRuns[0].Name += "a"
 	if _, err := cievidence.EncodeRevision(above); err == nil {
 		t.Error("EncodeRevision writes a revision whose JSON is above 16 MiB")
+	}
+}
+
+// TestDecodeRevisionKeepsDiagnosticPathsInLinearMemory bounds allocated bytes, not allocation
+// count: copying full path prefixes alone costs over 8 MiB for these objects and 6 MiB for these
+// arrays. The fixtures hold less than 36 KiB and 18 KiB of JSON, respectively. The 4 MiB bound
+// leaves room for decompression, JSON decoding and stack growth without permitting those copies.
+// The test stays serial, so no other test allocates while it measures DecodeRevision.
+func TestDecodeRevisionKeepsDiagnosticPathsInLinearMemory(t *testing.T) {
+	const (
+		objectDepth  = 512
+		arrayDepth   = 1024
+		maxAllocated = 4 << 20
+	)
+	objectName := strings.Repeat("m", 63)
+	subject := cievidence.HeadSubject(testHead)
+	for _, tc := range []struct {
+		name  string
+		plain string
+		why   string
+	}{
+		{"nested objects", strings.Repeat(`{"`+objectName+`":`, objectDepth) + "null" + strings.Repeat("}", objectDepth), "unknown field"},
+		{"nested arrays", strings.Repeat("[null,null,null,", arrayDepth) + "null" + strings.Repeat("]", arrayDepth), "not a JSON object"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			compressed := deflate(t, []byte(tc.plain))
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			decoded, err := cievidence.DecodeRevision(subject, compressed)
+			runtime.ReadMemStats(&after)
+			if allocated := after.TotalAlloc - before.TotalAlloc; allocated > maxAllocated {
+				t.Errorf("DecodeRevision allocated %d bytes for %d bytes of JSON, want at most %d", allocated, len(tc.plain), maxAllocated)
+			}
+			var refusal *cievidence.NotARevisionError
+			if !errors.As(err, &refusal) {
+				t.Fatalf("DecodeRevision answers %+v, %v; want a *NotARevisionError", decoded, err)
+			}
+			if refusal.Subject != subject || !strings.Contains(refusal.Reason, tc.why) {
+				t.Errorf("the refusal is %q on %q, want one naming %q on %q", refusal.Reason, refusal.Subject, tc.why, subject)
+			}
+			if !reflect.DeepEqual(decoded, cievidence.Revision{}) {
+				t.Errorf("a refused message decodes to %+v, want nothing", decoded)
+			}
+		})
 	}
 }
 

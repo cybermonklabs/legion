@@ -811,12 +811,11 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 		}
 	}
 	quoted := func(names []string) string {
-		sorted := slices.Clone(names)
-		slices.Sort(sorted)
-		for i, name := range sorted {
-			sorted[i] = strconv.Quote(name)
+		slices.Sort(names)
+		for i, name := range names {
+			names[i] = strconv.Quote(name)
 		}
-		return strings.Join(sorted, ", ")
+		return strings.Join(names, ", ")
 	}
 	var detail string
 	switch {
