@@ -13,13 +13,16 @@
 #   2. the same body read from standard input gives the same bytes;
 #   3. a comment's text: a login in another letter case, a `[bot]` login and an email in the text
 #      are scrubbed to the values their own fields take; a GitHub bot's noreply email in nested
-#      fields and free text takes the same login number without its `[bot]` suffix;
+#      fields and free text takes the same login number without its `[bot]` suffix; a login that
+#      ends in an id's digits and a noreply email inside a URL take their scrubbed values whole;
 #   4. a body it cannot scrub whole is refused with exit 1, writing nothing to standard output and
 #      naming the field on standard error: a host outside a URL in a text, a URL that carries
-#      userinfo (whose password the refusal does not print), an `ssh://` URL of another user than
-#      git, an `ssh://git@` URL whose host is an IP address, an IP address, a git address of
-#      another user than git, and the recorded body of 1 with one field changed to hold a bare
-#      host;
+#      userinfo (whose password the refusal does not print), a URL whose user is an email or whose
+#      password holds an `@` (no part of either printed), a URL glued to the character before it
+#      that carries userinfo, an `ssh://git@` URL glued that way, an email the host rewrite makes,
+#      an `ssh://` URL of another user than git, an `ssh://git@` URL whose host is an IP address,
+#      an IP address, a git address of another user than git, and the recorded body of 1 with one
+#      field changed to hold a bare host;
 #   5. an input that is not one JSON object fails with exit 1, and a usage error with exit 2;
 #   6. git addresses: an `ssh://git@<host>` URL, with a port and without, keeps its `git@` and
 #      takes `example.invalid` for its host; GitHub's SSH address for an organization,
@@ -29,7 +32,9 @@
 #      values, whole node ids map, and issue, pull, milestone and attempt URL numbers, avatar
 #      versions, ports, SPDX license URL versions, head SHAs, compare SHA references and diff
 #      hunk headers stay; an unknown digits-only URL path segment or query value is refused,
-#      as is an id-equal token outside a recognized id form in a field a consumer reads.
+#      also before a URL's trailing sentence punctuation, where a known id maps with the
+#      punctuation kept; and an id-equal token outside a recognized id form in a field a
+#      consumer reads is refused.
 #
 # It prints a PASS: or FAIL: line per property and then `scrub-github-fixture.test.sh: passed` or
 # `scrub-github-fixture.test.sh: failed (<n> of <m>)`, and exits 0 or 1.
@@ -325,6 +330,48 @@ judge "$([ "$(cat "$WORK/bot-email.exit")" = 0 ] && cmp -s "$WORK/bot-email.out"
   "3: a bot's noreply email in nested fields and free text reuses its login number without the bot suffix" \
   "$(seen bot-email); diff: $(diff "$WORK/bot-email.expected" "$WORK/bot-email.out" | tr '\n' '|')"
 
+# The id pass runs after the login and email rewrites and keeps what they wrote, so a login that
+# ends in an id's digits, and an email inside a URL, take their scrubbed values whole.
+printf '%s\n' '{"installation":{"id":1},"sender":{"login":"synthuser-1","html_url":"https://github.com/synthuser-1"},"check_run":{"output":{"summary":"thanks @synthuser-1 and synthuser-1"}}}' >"$WORK/login-digits.in"
+cat >"$WORK/login-digits.expected" <<'EOF'
+{
+  "installation": {
+    "id": 1000001
+  },
+  "sender": {
+    "login": "scrubbed-login-1",
+    "html_url": "https://example.invalid/scrubbed-login-1"
+  },
+  "check_run": {
+    "output": {
+      "summary": "thanks @scrubbed-login-1 and scrubbed-login-1"
+    }
+  }
+}
+EOF
+scrub login-digits
+judge "$([ "$(cat "$WORK/login-digits.exit")" = 0 ] && cmp -s "$WORK/login-digits.out" "$WORK/login-digits.expected" && echo 0 || echo 1)" \
+  "3: a login that ends in an id's digits takes its own value in a URL and a text, and the id maps apart" \
+  "$(seen login-digits); diff: $(diff "$WORK/login-digits.expected" "$WORK/login-digits.out" | tr '\n' '|')"
+printf '%s\n' '{"sender":{"login":"octo","id":21031067},"check_run":{"output":{"summary":"https://github.com/o/r/commits?author=21031067+octo@users.noreply.github.com"}}}' >"$WORK/url-email.in"
+cat >"$WORK/url-email.expected" <<'EOF'
+{
+  "sender": {
+    "login": "scrubbed-login-1",
+    "id": 1000001
+  },
+  "check_run": {
+    "output": {
+      "summary": "https://example.invalid/o/r/commits?author=scrubbed-login-1@example.invalid"
+    }
+  }
+}
+EOF
+scrub url-email
+judge "$([ "$(cat "$WORK/url-email.exit")" = 0 ] && cmp -s "$WORK/url-email.out" "$WORK/url-email.expected" && echo 0 || echo 1)" \
+  "3: a noreply email inside a URL's query takes its login's value, the id in its local part included" \
+  "$(seen url-email); diff: $(diff "$WORK/url-email.expected" "$WORK/url-email.out" | tr '\n' '|')"
+
 echo "scrub-github-fixture.test.sh: 4, bodies it cannot scrub whole" >&2
 printf '%s\n' '{"pull_request":{"number":2,"body":"mirrored at github.com/Codertocat/Hello-World"}}' >"$WORK/bare-host.in"
 scrub bare-host
@@ -338,6 +385,26 @@ jq -nc --arg url "https://Codertocat:${password}${at}github.com/Codertocat/Hello
 scrub userinfo
 judge "$([ "$(refused userinfo '.repository.clone_url: a URL that carries userinfo')" = 0 ] && [ "$(refused userinfo '.repository.mirror_url: a URL that carries userinfo')" = 0 ] && ! grep -q 'not-a-real-password' "$WORK/userinfo.err" && echo 0 || echo 1)" \
   "4: a URL that carries userinfo, with a port or without, is refused, naming its field and printing no password" "$(seen userinfo)"
+# A URL's userinfo runs to its last `@`: a user that is an email and a password that holds a raw
+# `@` are refused whole, and no refusal prints a part of either.
+user=not-a-real-user
+jq -nc --arg email_user "https://${user}${at}corp.example:${password}${at}example.invalid:8443/x" --arg at_password "https://${user}:${password}${at}${password}-tail${at}example.invalid:8443/x" '{repository: {mirror_url: $email_user, clone_url: $at_password}}' >"$WORK/userinfo-at.in"
+scrub userinfo-at
+judge "$([ "$(refused userinfo-at '.repository.mirror_url: a URL that carries userinfo')" = 0 ] && [ "$(refused userinfo-at '.repository.clone_url: a URL that carries userinfo')" = 0 ] && ! grep -qF -e 'not-a-real' -e 'tail' -e 'corp' "$WORK/userinfo-at.err" && echo 0 || echo 1)" \
+  "4: a URL whose user is an email, or whose password holds a raw @, is refused, printing no part of its user or password" "$(seen userinfo-at)"
+jq -nc --arg body "see -https://user:${password}${at}example.invalid/x now" '{comment: {body: $body}}' >"$WORK/userinfo-glued.in"
+scrub userinfo-glued
+judge "$([ "$(refused userinfo-glued '.comment.body: a URL that carries userinfo')" = 0 ] && ! grep -qF 'not-a-real' "$WORK/userinfo-glued.err" && echo 0 || echo 1)" \
+  "4: a URL glued to the character before it that carries userinfo is refused, printing no password" "$(seen userinfo-glued)"
+printf '%s\n' '{"comment":{"body":"see -ssh://git@github.com/Codertocat/Hello-World.git"}}' >"$WORK/ssh-glued.in"
+scrub ssh-glued
+judge "$(refused ssh-glued '.comment.body: a URL that carries userinfo')" \
+  "4: an ssh://git@ URL glued to the character before it, whose host the URL rewrite does not reach, is refused" "$(seen ssh-glued)"
+# The host rewrite turns this URL's userinfo into an email the body did not hold.
+jq -nc --arg url "ssh://git${at}${user}${at}corp.example/x" '{repository: {mirror_url: $url}}' >"$WORK/unmapped-email.in"
+scrub unmapped-email
+judge "$([ "$(refused unmapped-email '.repository.mirror_url: a URL that carries userinfo')" = 0 ] && [ "$(refused unmapped-email '.repository.mirror_url: an email the scrub did not map')" = 0 ] && ! grep -qF -e 'not-a-real' -e 'corp' "$WORK/unmapped-email.err" && echo 0 || echo 1)" \
+  "4: an email the host rewrite makes is refused rather than written empty, printing no part of it" "$(seen unmapped-email)"
 printf '%s\n' '{"repository":{"ssh_url":"ssh://deploy@github.com/Codertocat/Hello-World.git"}}' >"$WORK/ssh-user.in"
 scrub ssh-user
 judge "$(refused ssh-user '.repository.ssh_url: a URL that carries userinfo')" \
@@ -522,6 +589,29 @@ scrub unknown-query-id
 judge "$(refused unknown-query-id '.url: a number the scrub cannot tell is an id (mystery=77)')" \
   "7: an unknown numeric URL query token is refused, naming its field and writing nothing" \
   "$(seen unknown-query-id)"
+# A run of sentence punctuation that ends a URL is no part of it: the number before it is refused
+# when it is unknown, and maps when it is an id, the punctuation kept.
+printf '%s\n' '{"body":"see https://api.github.com/repos/o/r/actions/runners/77."}' >"$WORK/unknown-id-stop.in"
+scrub unknown-id-stop
+judge "$(refused unknown-id-stop '.body: a number the scrub cannot tell is an id (runners/77)')" \
+  "7: an unknown digits-only URL path segment before a sentence's full stop is refused" \
+  "$(seen unknown-id-stop)"
+printf '%s\n' '{"body":"(see https://api.github.com/x?mystery=77)"}' >"$WORK/unknown-query-paren.in"
+scrub unknown-query-paren
+judge "$(refused unknown-query-paren '.body: a number the scrub cannot tell is an id (mystery=77)')" \
+  "7: an unknown numeric URL query value before a closing parenthesis is refused" \
+  "$(seen unknown-query-paren)"
+printf '%s\n' '{"id":77,"body":"see https://api.github.com/repos/o/r/actions/runners/77. Or (https://api.github.com/x?mystery=77)!"}' >"$WORK/known-id-punctuation.in"
+cat >"$WORK/known-id-punctuation.expected" <<'EOF'
+{
+  "id": 1000001,
+  "body": "see https://example.invalid/repos/o/r/actions/runners/1000001. Or (https://example.invalid/x?mystery=1000001)!"
+}
+EOF
+scrub known-id-punctuation
+judge "$([ "$(cat "$WORK/known-id-punctuation.exit")" = 0 ] && cmp -s "$WORK/known-id-punctuation.out" "$WORK/known-id-punctuation.expected" && echo 0 || echo 1)" \
+  "7: a known id before a URL's trailing sentence punctuation maps, the punctuation kept" \
+  "$(seen known-id-punctuation); diff: $(diff "$WORK/known-id-punctuation.expected" "$WORK/known-id-punctuation.out" | tr '\n' '|')"
 printf '%s\n' '{"url":"https://api.github.com/widgets/version-77?other=value-77&path=/77"}' >"$WORK/mixed-url.in"
 cat >"$WORK/mixed-url.expected" <<'EOF'
 {

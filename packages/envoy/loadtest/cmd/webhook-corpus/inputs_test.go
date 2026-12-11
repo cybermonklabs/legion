@@ -17,7 +17,7 @@ type plant struct {
 	file     string
 	old, new string
 	names    []string // each must be in the refusal
-	never    string   // must not be in the refusal
+	never    []string // none may be in the refusal
 }
 
 // copyDir copies the files of src, which holds no directory, into a new directory.
@@ -77,8 +77,10 @@ func refuses(t *testing.T, rows []plant) {
 					t.Errorf("the refusal does not name %q:\n%s", want, stderr)
 				}
 			}
-			if row.never != "" && strings.Contains(stderr, row.never) {
-				t.Errorf("the refusal prints %q:\n%s", row.never, stderr)
+			for _, never := range row.never {
+				if strings.Contains(stderr, never) {
+					t.Errorf("the refusal prints %q:\n%s", never, stderr)
+				}
 			}
 			if _, err := os.Stat(filepath.Join(out, manifestName)); !os.IsNotExist(err) {
 				t.Errorf("a refused run wrote %s (stat: %v)", manifestName, err)
@@ -106,30 +108,42 @@ func TestTheGeneratorRefusesATokenShapedString(t *testing.T) {
 	slackToken := "xoxb-" + "0000000000-0000000000-plantedplantedplanted"
 	githubToken := "ghp_" + strings.Repeat("Pl4nted", 6)
 	refuses(t, []plant{
-		{name: "a Slack token in a Slack body", slack: true, file: "event_callback.json", old: `"EC123ABC456"`, new: `"` + slackToken + `"`, names: []string{".event_context", "a Slack token"}, never: slackToken},
-		{name: "a GitHub token in a comment", file: "issue_comment-created.json", old: "You are totally right!", new: "You are totally right! " + githubToken, names: []string{".comment.body", "a GitHub token"}, never: githubToken},
-		{name: "a GitHub token as an email's local part", file: "issue_comment-created.json", old: "You are totally right!", new: githubToken + "@example.invalid", names: []string{".comment.body", "a GitHub token"}, never: githubToken},
-		{name: "a GitHub token as a URL's userinfo", file: "issue_comment-created.json", old: "You are totally right!", new: "https://" + githubToken + "@example.invalid/x", names: []string{".comment.body", "a GitHub token", "a URL that carries userinfo"}, never: githubToken},
+		{name: "a Slack token in a Slack body", slack: true, file: "event_callback.json", old: `"EC123ABC456"`, new: `"` + slackToken + `"`, names: []string{".event_context", "a Slack token"}, never: []string{slackToken}},
+		{name: "a GitHub token in a comment", file: "issue_comment-created.json", old: "You are totally right!", new: "You are totally right! " + githubToken, names: []string{".comment.body", "a GitHub token"}, never: []string{githubToken}},
+		{name: "a GitHub token as an email's local part", file: "issue_comment-created.json", old: "You are totally right!", new: githubToken + "@example.invalid", names: []string{".comment.body", "a GitHub token"}, never: []string{githubToken}},
+		{name: "a GitHub token as a URL's userinfo", file: "issue_comment-created.json", old: "You are totally right!", new: "https://" + githubToken + "@example.invalid/x", names: []string{".comment.body", "a GitHub token", "a URL that carries userinfo"}, never: []string{githubToken}},
 	})
 }
 
 // A URL that carries userinfo is refused, naming the file, the field and the kind, never the
-// URL's user or password.
+// URL's user or password. Each row's user is its own, and a user that is an email, or a password
+// that holds an @, is never printed either.
 func TestTheGeneratorRefusesAURLThatCarriesUserinfo(t *testing.T) {
 	t.Parallel()
+	user := func(row string) string { return "not-a-real-" + "user-" + row }
 	password := "not-a-real-" + "password"
+	// The part of a password after a raw @ in it, a marker that holds no other marker.
+	tail := "not-a-real-" + "tail"
+	body := []string{".comment.body", "a URL that carries userinfo"}
+	login := []string{".login", "a login the scrub did not write", "a URL that carries userinfo"}
 	refuses(t, []plant{
-		{name: "a URL's password", file: "issue_comment-created.json", old: "You are totally right!", new: "https://user:" + password + "@example.invalid/x", names: []string{".comment.body", "a URL that carries userinfo"}, never: password},
-		{name: "a URL's password with a port", file: "issue_comment-created.json", old: "You are totally right!", new: "https://user:" + password + "@example.invalid:8443/x", names: []string{".comment.body", "a URL that carries userinfo"}, never: password},
-		{name: "a URL's password in a login field", file: "check_run-created.json", old: `"login": "scrubbed-login-1"`, new: `"login": "https://user:` + password + `@example.invalid/x"`, names: []string{".login", "a login the scrub did not write", "a URL that carries userinfo"}, never: password},
-		{name: "a URL's punctuated password in a login field", file: "check_run-created.json", old: `"login": "scrubbed-login-1"`, new: `"login": "https://user:` + password + `),;'tail@example.invalid/x"`, names: []string{".login", "a login the scrub did not write", "a URL that carries userinfo"}, never: password},
+		{name: "a URL's user", file: "issue_comment-created.json", old: "You are totally right!", new: "https://" + user("alone") + "@example.invalid/x", names: body, never: []string{user("alone")}},
+		{name: "a URL's password", file: "issue_comment-created.json", old: "You are totally right!", new: "https://" + user("pair") + ":" + password + "@example.invalid/x", names: body, never: []string{user("pair"), password}},
+		{name: "a URL's password with a port", file: "issue_comment-created.json", old: "You are totally right!", new: "https://" + user("port") + ":" + password + "@example.invalid:8443/x", names: body, never: []string{user("port"), password}},
+		{name: "a URL's email user", file: "issue_comment-created.json", old: "You are totally right!", new: "https://" + user("email") + "@corp.example:" + password + "@example.invalid/x", names: body, never: []string{user("email"), "corp.example", password}},
+		{name: "a URL's password with a raw @", file: "issue_comment-created.json", old: "You are totally right!", new: "https://" + user("rawat") + ":" + password + "@" + tail + "@example.invalid/x", names: body, never: []string{user("rawat"), password, tail}},
+		{name: "a URL's password in a login field", file: "check_run-created.json", old: `"login": "scrubbed-login-1"`, new: `"login": "https://` + user("login") + `:` + password + `@example.invalid/x"`, names: login, never: []string{user("login"), password}},
+		{name: "a URL's punctuated password in a login field", file: "check_run-created.json", old: `"login": "scrubbed-login-1"`, new: `"login": "https://` + user("punct") + `:` + password + `),;'tail@example.invalid/x"`, names: login, never: []string{user("punct"), password}},
 	})
 }
 
-// The scrub's URLs in text pass the scan, as do its SSH URLs and git addresses.
+// The scrub's URLs in text pass the scan: in parentheses, brackets or backticks, or followed by a
+// comma, a semicolon or a sentence's period. So do its SSH URLs and git addresses.
 func TestTheScanPassesTheScrubsURLsInText(t *testing.T) {
 	t.Parallel()
-	doc, err := decodeJSON([]byte(`{"text":"See (https://example.invalid), then https://example.invalid; and https://example.invalid, too","ssh":"ssh://git@example.invalid:22/o/r.git","git":"git@example.invalid:o/r"}`))
+	doc, err := decodeJSON([]byte(`{"text":"See (https://example.invalid), then https://example.invalid; and https://example.invalid, too",` +
+		`"sentence":"See https://example.invalid. Use ` + "`https://example.invalid`" + ` now","link":"[https://example.invalid]",` +
+		`"ssh":"ssh://git@example.invalid:22/o/r.git","git":"git@example.invalid:o/r"}`))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -96,6 +96,8 @@ equal to no id stays too. SHA letter-and-digit runs and the hex references in a
 `compare/<hex>...<hex>` URL keep their bytes, even an all-digit SHA reference.
 A workflow job's whole `GitHub Actions <n>` runner name is also an id form when <n> equals that
 job's `runner_id`; its number takes the runner id's fixed value.
+Logins and emails are rewritten before ids, so an id never changes a login's or email's digits.
+A run of sentence punctuation (`.` `,` `)` `!` `?` `;` `:`) that ends a URL is no part of the URL, so the number before it is read as a path segment or query value like any other, and the punctuation stays.
 
 It refuses a body it cannot scrub whole, writes nothing, names each field (its jq path) on standard
 error and exits 1: a URL that carries userinfo other than `ssh://git@`, an IP address, a
@@ -106,6 +108,9 @@ outside a recognized id form in a field a consumer reads. Field paths match case
 ASCII letters, including strings nested in the number fields consumers stringify; the scrub refuses
 rather than change their nonidentity values. An input that is not one JSON object also exits 1, and
 a usage error exits 2. It needs jq 1.7 or later.
+
+A URL's userinfo runs to the last `@` before its path, query or fragment, as URL parsers read it, so a URL whose user is an email or whose password holds an `@` is refused whole, and no refusal prints a part of either.
+A URL glued to the character before it (`-https://user@host`) is refused for its userinfo too, `git@` included.
 
 `scrub-github-fixture.test.sh` puts a recorded `check_suite` body from octokit/webhooks'
 payload-examples through it and compares the output with the expected body byte for byte, reads the
