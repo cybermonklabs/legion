@@ -40,7 +40,7 @@ test("the Codex accept client names its own deadline and reports a write still r
         ended = { at: performance.now() - started, error }
       },
     )
-  await turnsUntil(() => ended !== undefined, "the write to end at the client's own deadline", {
+  await turnsUntil("the write to end at the client's own deadline", () => ended !== undefined, {
     each: () => jest.advanceTimersByTime(1_000),
   })
   await request
