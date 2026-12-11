@@ -224,12 +224,13 @@ func (m *Machine) reread(ctx context.Context, store string) {
 	m.rereadOwed, m.rereadDropped = "", nil
 	advance := m.rereadWork(&row)
 	m.rebuild(ctx, row)
+	m.writesWaitUntil = m.deps.Clock.Now().Add(probe)
 	m.workAdvance = advance
 	if len(advance.IDs) > 0 {
+		// The refused write's window applies to the retained loss too. Its end makes the
+		// pending invalidation, rather than trying a second write during this rebuild.
 		m.oweWrite("WorkRevision", errWorkRevisionPending)
-		m.repairWrite(ctx)
 	}
-	m.writesWaitUntil = m.deps.Clock.Now().Add(probe)
 	attrs := []any{"store", store, "state", row.State, "generation", row.Generation, "delivery", pendingID(row.Pending),
 		"writesWaitUntil", m.writesWaitUntil}
 	if owed {

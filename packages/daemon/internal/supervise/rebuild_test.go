@@ -218,6 +218,46 @@ func (s *refusingStore) wantOneRefusalLast(t *testing.T, mark int, method string
 	}
 }
 
+func TestARefusalRebuildKeepsUnwrittenBackgroundLoss(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		lost bool
+	}{{"background work lost", true}, {"fresh report of no background work", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, s := refusingHarness(t, queuedClaim())
+			h.reach(StateIdle)
+			completion := PhaseCompletion{Session: h.claim().Session, Generation: 1, Phase: "testing", Entry: 1, Revision: 1}
+			seedCompletedWork(h, completion)
+			if tc.lost {
+				h.reportActivity("subagent")
+			} else {
+				h.reportActivity()
+			}
+			mark := s.mark()
+			s.refuseCalls("PutClaim")
+			if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator, NeverHold: true}); !errors.Is(err, s.err) {
+				t.Fatalf("the suspension returned %v, want the store's refusal", err)
+			}
+			s.wantOneRefusalLast(t, mark, "PutClaim")
+			got := h.claim()
+			current := got.CompletedPhase.Matches(completion.Session, completion.Generation, completion.Phase,
+				completion.PlanTask, completion.Entry, got.WorkRevision)
+			if current == tc.lost {
+				t.Fatalf("after the refused write, completion current = %v at revision %d; want %v", current, got.WorkRevision, !tc.lost)
+			}
+			s.refuseWhere(nil)
+			h.advance(testProbe)
+			stored := h.store.load(h.token)
+			current = stored.CompletedPhase.Matches(completion.Session, completion.Generation, completion.Phase,
+				completion.PlanTask, completion.Entry, stored.WorkRevision)
+			if current == tc.lost {
+				t.Fatalf("after the probe window, stored completion current = %v at revision %d; want %v", current, stored.WorkRevision, !tc.lost)
+			}
+		})
+	}
+}
+
 func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 	for _, tc := range []struct {
 		method string
@@ -267,6 +307,7 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 		}},
 		{"PauseStopped", func(h *harness, pause *pauseFlag, refuse func()) error {
 			h.reach(StateIdle)
+			h.reportActivity()
 			pause.set(7)
 			refuse()
 			return h.handle(pauseStop(h.token, 7))
@@ -611,7 +652,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 		},
 		{
 			name: "idle: an operator's suspension", claim: queuedClaim(),
-			before: func(h *harness) *orderedConn { h.reach(StateIdle); return nil },
+			before: func(h *harness) *orderedConn { h.reach(StateIdle); h.reportActivity(); return nil },
 			refuse: refuseMethod("PutClaim"),
 			decide: func(h *harness) error { return h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}) },
 		},

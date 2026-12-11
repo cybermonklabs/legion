@@ -542,6 +542,7 @@ func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 	h.must(StreamTurnStart{Claim: h.token})
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
+	h.reportActivity()
 	if h.claim().Enrollment == nil {
 		t.Fatal("control: the idle claim holds no enrollment")
 	}
