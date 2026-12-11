@@ -326,6 +326,9 @@ func (state *startupState) serve() {
 		if !state.gate.openAfterRegistration(ctx, handler) {
 			exitAfterIntakes()
 		}
+		// A step-on boot builds no search index before it is ready (openDatabase): where one is
+		// missing, the background build starts now.
+		state.startSearchIndexBuildOnceReady()
 		// kept for one release: decisions-step
 		if !boot.HoldDecisionsStep {
 			go decisionStep.Run(ctx)

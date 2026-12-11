@@ -82,10 +82,11 @@ func (startup *startupState) startStoreLoops() {
 	// with no searchable item at 20261201082431 has that record done already, so there the fill
 	// costs one take of the lease and one read of the record.
 	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
-	// The search indexes, where the boot did not build them before serving
+	// The search indexes, where a step-off boot did not build them before serving
 	// (buildSearchIndexesAtBoot): the task takes no lease, since the build's own advisory key keeps
 	// a second process from building beside it, and it tries again every minute until every index
-	// is built, by this process or another, and then stops.
+	// is built, by this process or another, and then stops. A step-on process starts nothing here
+	// and starts the same task once it is ready instead (startSearchIndexBuildOnceReady).
 	startup.startSearchIndexBuild()
 	// priority_members (migrations 20261203101732 to 20261203101734) stores the materialized
 	// `advances` membership projection kept by deferred constraint triggers. The fill populates

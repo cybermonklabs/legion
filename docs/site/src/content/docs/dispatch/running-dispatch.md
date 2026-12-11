@@ -992,9 +992,12 @@ files and configuration that its servers will use:
    `document_search` fill, the `session_titles` fill, the `issue_sessions` fill, the decisions
    step's first phase, the parent status fix (with `DISPATCH_PARENT_STATUS_RULE=on`), the project
    owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
-   outside the anchor artifact index, zero included. A failed migration, pass, count, publication
-   or prune exits nonzero, so do not roll out the image if it fails. It registers no serving
-   process and announces no build.
+   outside the anchor artifact index, zero included. After the release passes, it builds the
+   search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
+   leaves them to the new servers, which build them in the background once they are ready; a
+   failed build is logged and does not fail `migrate`. A failed migration, pass, count,
+   publication or prune exits nonzero, so do not roll out the image if it fails. It registers no
+   serving process and announces no build.
 3. Start the new servers with `DISPATCH_MIGRATE_STEP=on` and use `/readyz` for traffic admission
    ([Health check](#health-check)). A step-on server runs no migration and no release pass: it
    waits for every prerequisite, the finished `issue_sessions` fill included even when its web

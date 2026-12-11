@@ -116,6 +116,15 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 			return fmt.Errorf("%s: %w", pass.Name, err)
 		}
 	}
+	// The search indexes, which a step-on process builds none of before it is ready, are built
+	// here where search_items is small, so its processes answer a search of the present from their
+	// first request, and past searchIndexSyncLimit are left to the serving processes, which build
+	// them in the background once they are ready. They are built after the release passes, so
+	// neither `migrate wait` nor /readyz, which read the record the passes write, waits for them,
+	// and their outcome never fails the step (buildSearchIndexesWhereSmall).
+	buildSearchIndexesWhereSmall(ctx, database, boot.SearchIndexBackground, searchIndexLines{
+		built: searchIndexesMigrateBuiltLine, background: searchIndexesMigrateBackgroundLine,
+	})
 	if _, err := fmt.Fprintf(stdout, "migrate: completed release build %s\n", build); err != nil {
 		return fmt.Errorf("write the release completion message: %w", err)
 	}
