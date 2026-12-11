@@ -5,7 +5,8 @@ import "time"
 var (
 	_ func(*Registry, Consumer, time.Duration)                                              = (*Registry).IntakeWait
 	_ func(*Registry, Consumer, IntakeOutcome, IntakeScope)                                 = (*Registry).IntakeMessage
-	_ func(*Registry, Consumer, int, time.Duration)                                         = (*Registry).SetIntakeLag
+	_ func(*Registry, Consumer, int)                                                        = (*Registry).SetIntakePending
+	_ func(*Registry, Consumer, time.Duration)                                              = (*Registry).SetIntakeOldest
 	_ func(*Registry, FrameClass, StreamDirection, int)                                     = (*Registry).StreamBytes
 	_ func(*Registry, StreamKind)                                                           = (*Registry).StreamReconnect
 	_ func(*Registry, OutboxKind, OutboxOutcome)                                            = (*Registry).OutboxEffect

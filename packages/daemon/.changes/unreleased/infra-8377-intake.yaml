@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The daemon reports fact delivery-to-commit time and the outcome and lag of each intake consumer.
+time: 2026-12-11T15:38:43Z
+custom:
+    Issue: INFRA-8377

@@ -73,7 +73,8 @@ func tenfoldSets() Sets {
 // count label combinations those paths cannot actually publish.
 func populateInventory(r *Registry, s Sets) {
 	for _, consumer := range []string{"dispatch", "github", "wake"} {
-		r.SetIntakeLag(Consumer(consumer), 1, time.Second)
+		r.SetIntakePending(Consumer(consumer), 1)
+		r.SetIntakeOldest(Consumer(consumer), time.Second)
 	}
 	for _, kind := range s.OutboxKinds {
 		r.OutboxOldest(OutboxKind(kind), time.Second)

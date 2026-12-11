@@ -958,6 +958,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				}, bootTimeout, plan.nats.credential.WaitsOut))
 		}
 		if err == nil {
+			sampler.add("intake", 0, func(ctx context.Context) error {
+				return workflow.consumers.SampleLag(ctx)
+			})
+		}
+		if err == nil {
 			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
 				readinessAttempt(workflow.reconcile, admissionReconcileBound, dispatch.Unreachable))
 		}

@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -14,9 +16,11 @@ import (
 func TestSamplerKeepsTheLastValueWhenAReadFails(t *testing.T) {
 	t.Parallel()
 	r := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
-	s := &seriesSampler{}
+	var logs bytes.Buffer
+	s := &seriesSampler{log: slog.New(slog.NewTextHandler(&logs, nil))}
 	s.add("intake", time.Second, func(context.Context) error {
-		r.SetIntakeLag("dispatch", 7, 3*time.Second)
+		r.SetIntakePending("dispatch", 7)
+		r.SetIntakeOldest("dispatch", 3*time.Second)
 		return nil
 	})
 	s.sample(context.Background(), &s.reads[0])
@@ -25,6 +29,9 @@ func TestSamplerKeepsTheLastValueWhenAReadFails(t *testing.T) {
 	s.sample(context.Background(), &s.reads[0])
 	if !failed {
 		t.Fatal("the failing read was not called")
+	}
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "read failed") {
+		t.Fatalf("sampler did not log the failed read: %s", logs.String())
 	}
 	w := httptest.NewRecorder()
 	r.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
