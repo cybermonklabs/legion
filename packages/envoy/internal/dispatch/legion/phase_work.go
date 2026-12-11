@@ -10,6 +10,10 @@ package legion
 // All come through one read (readPhaseWork), under one title rule, and a read of named issues is
 // that read over the issues it names rather than a second rule, so an issue carries the same phase
 // work whichever asks, and every reader places it in the same tree.
+//
+// The file also holds FirstSessionEvents, so it holds both statements that read issue_sessions:
+// the narrow shape of readSessionIssues and FirstSessionEvents. Each is sent in a pgx.Batch of its
+// own, right after customPlanSetting, so it is planned for its keys on every call.
 
 import (
 	"context"
@@ -17,6 +21,8 @@ import (
 	"maps"
 	"slices"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -109,26 +115,87 @@ type sessionIssue struct{ issue, session string }
 // 20261204124951's triggers keep issue_sessions to.
 const sessionWrote = `issue_key is not null and actor->>'kind' = 'session' and actor->>'id' is not null`
 
+// customPlanSetting is queued right before each statement that reads issue_sessions, in the same
+// pgx.Batch, so the statement is planned for the keys it is sent with on every call rather than
+// run from a generic plan its connection cached for its text: the rows a list of keys selects
+// range from one issue's pairs to a large share of the table. pgx sends a batch as one implicit
+// transaction, which ends a `set local`, so the setting reaches no other statement of the
+// connection. Under an as-of cut the pool sends the batch's statements in a read-only transaction
+// of its own (store.Pool.SendBatch), so the setting still reaches the statement after it.
+const customPlanSetting = `set local plan_cache_mode = force_custom_plan`
+
+// sessionIssuesQuery, the narrow shape of readSessionIssues, and firstSessionEventsQuery, the
+// statement of FirstSessionEvents, read the rows of issue_sessions of the issues $1 names. Each
+// computes bounds.lo, the least of the keys, and gives it to the planner as a lower bound of
+// issue_key beside the keys; readSessionIssues and FirstSessionEvents say what it changes.
+const (
+	sessionIssuesQuery = `with bounds as (select min(k) as lo from unnest($1::text[]) as t(k))
+		select issue_key, session_id from issue_sessions, bounds
+		where issue_key >= bounds.lo and issue_key = any($1::text[])`
+	firstSessionEventsQuery = `with bounds as (select min(k) as lo from unnest($1::text[]) as t(k))
+		select issue_key, session_id, first_at from issue_sessions, bounds
+		where issue_key >= bounds.lo and issue_key = any($1::text[])`
+)
+
 // readSessionIssues is every (issue, session) pair an event names, once each, except the Legion
 // daemon's session, whose title can never make it a Legion role. It returns those sessions as a
 // sorted list for the title read: of issues alone where it names any, and of the whole log where
 // it is nil. One row per pair is all the rule needs: whether a session the title rule makes a
 // Legion role wrote on the issue at all.
 //
-// The narrow shape (issues non-nil, PhaseWorkOf) reads issue_sessions through its primary key
-// issue_sessions_pkey and reads no row of events. Its bound in rows read is the sum over issues of
-// their (issue, session) pairs — the answer's rows alone, independent of how many events any issue
-// holds. The whole-log shape (issues nil, PhaseWorkKeys) reads events: the distinct pairs of the
-// events that meet sessionWrote.
+// The narrow shape (issues non-nil, PhaseWorkOf) sends sessionIssuesQuery in a batch right after
+// customPlanSetting, so the statement is planned for its keys on every call; the setting ends
+// with the batch's implicit transaction and reaches no other statement of the connection, and
+// under an as-of cut the pool sends the batch in a transaction of its own, so it still reaches the
+// statement. Its bound in rows read is, of issue_sessions, the sum over issues of their (issue,
+// session) pairs, the answer's rows alone, read through its primary key issue_sessions_pkey under
+// a plan made for the keys and under a generic plan alike; and of events, no row. So it does not
+// grow with how many events any issue holds, or with the pairs of an issue outside issues.
+//
+// The narrow statement's lower bound of the keys, bounds.lo, is there for the planner's estimate
+// alone: its value is unknown when the plan is made, so the planner takes the default selectivity
+// of an inequality for it, which lowers the rows it estimates for a wide list of keys and keeps
+// that list on issue_sessions_pkey rather than a scan of the whole table. It selects no row the
+// keys do not select: min orders the same text values in the collation issue_key compares in, the
+// column's, so every key is at least lo, and an empty array gives a null lo and an empty answer,
+// as any of an empty array does.
+//
+// The whole-log shape (issues nil, PhaseWorkKeys) reads events: the distinct pairs of the events
+// that meet sessionWrote.
 func readSessionIssues(ctx context.Context, pool *store.Pool, issues []string) ([]sessionIssue, []string, error) {
-	query, args := `select distinct issue_key, actor->>'id' from events where `+sessionWrote, []any(nil)
-	if issues != nil {
-		query, args = `select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`, []any{issues}
+	if issues == nil {
+		rows, err := pool.Query(ctx, `select distinct issue_key, actor->>'id' from events where `+sessionWrote)
+		if err != nil {
+			return nil, nil, fmt.Errorf("read the sessions that wrote on the issues: %w", err)
+		}
+		return scanSessionIssues(rows)
 	}
-	rows, err := pool.Query(ctx, query, args...)
-	if err != nil {
+	batch := &pgx.Batch{}
+	batch.Queue(customPlanSetting)
+	batch.Queue(sessionIssuesQuery, issues)
+	results := pool.SendBatch(ctx, batch)
+	if _, err := results.Exec(); err != nil {
+		_ = results.Close()
 		return nil, nil, fmt.Errorf("read the sessions that wrote on the issues: %w", err)
 	}
+	rows, err := results.Query()
+	if err != nil {
+		_ = results.Close()
+		return nil, nil, fmt.Errorf("read the sessions that wrote on the issues: %w", err)
+	}
+	written, sessions, err := scanSessionIssues(rows)
+	if closed := results.Close(); err == nil && closed != nil {
+		err = fmt.Errorf("read the sessions that wrote on the issues: %w", closed)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return written, sessions, nil
+}
+
+// scanSessionIssues reads rows, (issue, session) pairs, into readSessionIssues' answer, and closes
+// them.
+func scanSessionIssues(rows pgx.Rows) ([]sessionIssue, []string, error) {
 	defer rows.Close()
 	var written []sessionIssue
 	sessions := map[string]struct{}{}
@@ -160,18 +227,52 @@ type SessionEvent struct {
 }
 
 // FirstSessionEvents reads the earliest event each session wrote on each of issues from
-// issue_sessions through its primary key issue_sessions_pkey and reads no row of events. Its bound
-// in rows read is the sum over issues of their (issue, session) pairs — the answer's rows alone,
-// independent of how many events any issue holds.
+// issue_sessions. It sends firstSessionEventsQuery in a batch right after customPlanSetting, so the
+// statement is planned for its keys on every call; the setting ends with the batch's implicit
+// transaction and reaches no other statement of the connection, and under an as-of cut the pool
+// sends the batch in a transaction of its own, so it still reaches the statement. Its bound in
+// rows read is, of issue_sessions, the sum over issues of their (issue, session) pairs, the
+// answer's rows alone, read through its primary key issue_sessions_pkey under a plan made for the
+// keys and under a generic plan alike; and of events, no row. So it does not grow with how many
+// events any issue holds, or with the pairs of an issue outside issues.
+//
+// The statement's lower bound of the keys, bounds.lo, is there for the planner's estimate alone:
+// its value is unknown when the plan is made, so the planner takes the default selectivity of an
+// inequality for it, which lowers the rows it estimates for a wide list of keys and keeps that
+// list on issue_sessions_pkey rather than a scan of the whole table. It selects no row the keys do
+// not select: min orders the same text values in the collation issue_key compares in, the
+// column's, so every key is at least lo, and an empty array gives a null lo and an empty answer,
+// as any of an empty array does.
 //
 // This package owns issue_sessions and holds both statements that read it (this one and
 // readSessionIssues' narrow shape); legion/metrics' readRoleEvents reads its rows here and keeps
 // the daemon-session skip, title resolution and earliest-time-per-role rule in Go.
 func FirstSessionEvents(ctx context.Context, pool *store.Pool, issues []string) ([]SessionEvent, error) {
-	rows, err := pool.Query(ctx, `select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`, issues)
-	if err != nil {
+	batch := &pgx.Batch{}
+	batch.Queue(customPlanSetting)
+	batch.Queue(firstSessionEventsQuery, issues)
+	results := pool.SendBatch(ctx, batch)
+	if _, err := results.Exec(); err != nil {
+		_ = results.Close()
 		return nil, fmt.Errorf("read the Legion session events: %w", err)
 	}
+	rows, err := results.Query()
+	if err != nil {
+		_ = results.Close()
+		return nil, fmt.Errorf("read the Legion session events: %w", err)
+	}
+	events, err := scanSessionEvents(rows)
+	if closed := results.Close(); err == nil && closed != nil {
+		err = fmt.Errorf("read the Legion session events: %w", closed)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+// scanSessionEvents reads rows, FirstSessionEvents' statement's, into its answer, and closes them.
+func scanSessionEvents(rows pgx.Rows) ([]SessionEvent, error) {
 	defer rows.Close()
 	var events []SessionEvent
 	for rows.Next() {

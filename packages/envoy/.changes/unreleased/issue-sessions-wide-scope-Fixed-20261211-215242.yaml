@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Dispatch's two reads of `issue_sessions` (`legion.FirstSessionEvents` and the narrow read of the
+  sessions that wrote on some issues, which `legion.PhaseWorkOf` makes for the Legion facts
+  consumer and the Legion board) no longer read the whole table for a wide list of issues. Each now
+  gives the planner a lower bound of its keys, computed from the keys themselves, which selects no
+  other row, and sends `set local plan_cache_mode = force_custom_plan` in the same batch, so every
+  call plans for its own keys. Where a pass asked for most of a large project's issues, PostgreSQL
+  planned a sequential scan of every project's pairs; it now reads them through
+  `issue_sessions_pkey`, and only the pairs of the issues asked for.
+time: 2026-12-11T21:52:42Z
+custom:
+    Issue: issue-sessions-wide-scope
