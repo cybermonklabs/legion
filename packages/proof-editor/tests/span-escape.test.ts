@@ -220,20 +220,6 @@ function controlInside(row: SpanCase, control: string): string {
   return backslashes % 2 === 1 ? `${bytes}\\` : bytes;
 }
 
-// The whitespace that starts a row's paragraph when the row's marked text starts it with
-// whitespace: Milkdown's SerializerState moves whitespace at the edges of a mark's text out of the
-// mark before the writer runs, so it is no content of the span and keeps the bytes it has at
-// main, before the opening tag. The live editor's text handler (@milkdown/core's
-// remarkHandlers.text) writes a text of whitespace alone raw, where the headless writer encodes its
-// first character, and both readers drop raw whitespace at a paragraph's start: the live editor
-// writes it raw and reads back without it. A live text handler that writes it as the unmarked
-// control does makes the row read back as its control, and this row's live assertions change
-// with it.
-function whitespaceMovedBeforeSpan(row: SpanCase): string | undefined {
-  const [first] = row.reading;
-  return row.before === "" && !first.marked && first.text.trim() === "" ? first.text : undefined;
-}
-
 function shapeParagraph(shape: Shape, mark?: SpanMark): DocumentJSON {
   const span = mark ? [{ type: mark.mark, attrs: mark.attrs }] : [];
   return {
@@ -364,6 +350,9 @@ for (const row of [...fixture.cases, ...fixture.contexts]) {
     expect(runs(engine.parseMarkdown(control))).toEqual(expected(row.unmarkedReading));
     expect(row.rows.map((marked) => marked.mark)).toEqual(fixture.marks.map((mark) => mark.mark));
     expect(row.control).toBe(row.name.startsWith("full-") ? "link" : "literal");
+    // Milkdown's SerializerState moves whitespace at the edges of a mark's text out of the mark
+    // before the writer runs: space-start's two leading spaces stay in the paragraph, before the
+    // opening tag, and only Zed is under the span.
     expect(
       row.reading
         .filter((run) => run.marked)
@@ -437,26 +426,19 @@ test("live: each input under each mark keeps its escapes and reads back literall
       for (const row of [...fixture.cases, ...fixture.contexts]) {
         handle.setDocumentJSON(document(paragraph(row)));
         const control = handle.getMarkdown();
-        const moved = whitespaceMovedBeforeSpan(row);
+        expect(control, row.name).toBe(row.unmarked);
         for (const marked of row.rows) {
           const mark = markNamed(marked.mark);
           handle.setDocumentJSON(document(paragraph(row, mark)));
           const written = handle.getMarkdown();
           const label = `${row.name}/${mark.mark}`;
           const cut = cutAtSpan(written, mark);
-          // Compare live's own control: its remarkHandlers.text leaves tab-end's tab raw too.
           expect(cut.inside, label).toBe(controlInside(row, control));
-          // Outside the span live writes the headless writer's bytes, but for whitespace moved out
-          // of the mark to the paragraph's start, which it writes raw and reads back without
-          // (whitespaceMovedBeforeSpan).
+          // Outside the span live writes the headless writer's bytes, so space-start's two leading
+          // spaces stand before the opening tag as `&#x20; ` and read back.
           const headless = cutAtSpan(marked.markdown, mark);
-          expect([cut.before, cut.after], label).toEqual([
-            moved ?? headless.before,
-            headless.after,
-          ]);
-          expect(runs(engine.parseMarkdown(written)), label).toEqual(
-            expected(moved === undefined ? row.reading : row.reading.slice(1), [mark])
-          );
+          expect([cut.before, cut.after], label).toEqual([headless.before, headless.after]);
+          expect(runs(engine.parseMarkdown(written)), label).toEqual(expected(row.reading, [mark]));
         }
       }
     },
@@ -471,32 +453,18 @@ test("live: each shape under each mark holds live's unmarked bytes and reads bac
       for (const shape of fixture.shapes) {
         handle.setDocumentJSON(document(shapeParagraph(shape)));
         const control = handle.getMarkdown();
-        // Live writes the unmarked paragraph as headless does, but for strong-punct: @milkdown/core's
-        // remarkHandlers (a text handler given `encode: []`, a strong handler of its own) write the
-        // `a` before `**` raw where headless encodes it as `&#x61;`, and a `**` between a letter and
-        // punctuation opens no strong, so live's own unmarked paragraph reads back as literal text.
-        // That is outside the span writer, which still writes live's unmarked bytes inside the span.
-        expect(control, shape.name).toBe(
-          shape.name === "strong-punct" ? "see a**!Zed** here\n" : shape.unmarked
-        );
-        const controlReading = runs(engine.parseMarkdown(control)).map(({ text, marks }) => ({
-          text: text ?? "",
-          marked: true,
-          marks,
-        }));
+        expect(control, shape.name).toBe(shape.unmarked);
         for (const mark of fixture.marks) {
           handle.setDocumentJSON(document(shapeParagraph(shape, mark)));
           const written = handle.getMarkdown();
-          const back = runs(engine.parseMarkdown(written));
           expect(cutAtSpan(written, mark), `${shape.name}/${mark.mark}`).toEqual({
             before: "",
             inside: control.slice(0, -1),
             after: "\n",
           });
-          expect(back, `${shape.name}/${mark.mark}`).toEqual(expected(controlReading, [mark]));
-          if (control === shape.unmarked) {
-            expect(back, `${shape.name}/${mark.mark}`).toEqual(expected(shape.reading, [mark]));
-          }
+          expect(runs(engine.parseMarkdown(written)), `${shape.name}/${mark.mark}`).toEqual(
+            expected(shape.reading, [mark])
+          );
         }
       }
     },
