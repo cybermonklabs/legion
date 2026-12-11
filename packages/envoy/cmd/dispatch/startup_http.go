@@ -162,7 +162,7 @@ func (state *startupState) serve() {
 	natsClient, outboxPublisher, fileStore := state.natsClient, state.outboxPublisher, state.fileStore
 	announcer, signIn, serviceTokens := state.announcer, state.signIn, state.serviceTokens
 	exitAfterIntakes := state.exitAfterIntakes
-	vectorSets, embeddingQueues := state.vectorSets, state.embeddingQueues
+	vectorSets := state.vectorSets
 	dashboardBuild, signingKey := state.dashboardBuild, state.signingKey
 	registryPruneLeases := state.leases.registryPrune
 	documentService, appCtx := state.documentService, state.appCtx
@@ -260,25 +260,7 @@ func (state *startupState) serve() {
 	// missed: the rows those writes made pending stay so until a queue's scan claims them, and a
 	// notification that arrived meanwhile waits in each queue's wake's buffer of one
 	// (pglisten.Hub.Wake).
-	//
-	// Each embedding queue (configureRuntime's, one for each registered vector set, none with no
-	// embedder) runs embedqueue.Run: the server's embedding queue keeps coverage itself, so a later
-	// deploy that gives meaning search a place to embed needs no other wiring change and no
-	// person-run step to cover existing content. Each gets a rate-limited wrapper around its set's
-	// client, the current set's being the same client the current set's key holds unwrapped
-	// (embedder, which api.Deps.VectorSets' snapshot hands search): the queues are the only
-	// embedqueue callers, and pacing only their calls - never a live search request's own query
-	// embedding, which always goes straight through the unwrapped client - is what keeps
-	// saturating background work from taking live search down with it
-	// (embed.RateLimitedEmbedder's own doc comment has the AIMD mechanism and the headroom this
-	// leaves). Deps.Paced makes the wrapper and keeps it as the queue's pace, so the pace's wait
-	// renews the queue's claim on the rows it waits to embed, and a canary that meets an outage
-	// backs the pace off. Each queue reserves its tokens from its embedder identity's bucket, so
-	// the queues of two sets on one deployment stay inside that deployment's background share
-	// together.
-	for _, queue := range embeddingQueues {
-		go embedqueue.Run(ctx, queue.Paced())
-	}
+	state.startEmbeddingQueue()
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
 	// loop, whose goroutines prepareServer started, begin.
 	close(serving)
@@ -302,6 +284,33 @@ func (state *startupState) serve() {
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
+	}
+}
+
+// startEmbeddingQueue starts the embedding queue of each vector set this process registered
+// (state.embeddingQueues, configureRuntime's: the current embedder's set, the next embedder's
+// beside it where one is configured, and none with no embedder), and first logs their launch on
+// the boot goroutine, so its order against registration does not depend on when a queue
+// goroutine runs.
+//
+// The server's embedding queues keep coverage themselves, so a later deploy that gives meaning
+// search a place to embed needs no other wiring change and no person-run step to cover existing
+// content. Each gets a rate-limited wrapper around its set's client, the current set's being the
+// same client the current set's key holds unwrapped (embedder, which api.Deps.VectorSets'
+// snapshot hands search): the queues are the only embedqueue callers, and pacing only their calls
+// - never a live search request's own query embedding, which always goes straight through the
+// unwrapped client - is what keeps saturating background work from taking live search down with
+// it (embed.RateLimitedEmbedder's own doc comment has the AIMD mechanism and the headroom this
+// leaves). Deps.Paced makes the wrapper and keeps it as the queue's pace, so the pace's wait
+// renews the queue's claim on the rows it waits to embed, and a canary that meets an outage backs
+// the pace off. Each queue reserves its tokens from its embedder identity's bucket, so the queues
+// of two sets on one deployment stay inside that deployment's background share together.
+func (state *startupState) startEmbeddingQueue() {
+	if len(state.embeddingQueues) > 0 {
+		slog.Info("dispatch: starting embedding queue")
+	}
+	for _, queue := range state.embeddingQueues {
+		go embedqueue.Run(state.ctx, queue.Paced())
 	}
 }
 

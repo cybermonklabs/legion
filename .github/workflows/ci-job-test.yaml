@@ -300,7 +300,6 @@ jobs:
         name: Test the live proofs' libraries (the proof human's check, the held-port helper)
         run: >-
           .github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib
-          --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts
           --path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts
       - id: harness-wait
         name: Wait for the script harnesses and judge them

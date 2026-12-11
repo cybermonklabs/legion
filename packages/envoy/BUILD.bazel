@@ -122,6 +122,7 @@ filegroup(
         "//packages/envoy/infra/routes:all_files",
         "//packages/envoy/infra/scripts:all_files",
         "//packages/envoy/infra/seed:all_files",
+        "//packages/envoy/infra/topology:all_files",
         "//packages/envoy/internal/alonetest:all_files",
         "//packages/envoy/internal/buildversion:all_files",
         "//packages/envoy/internal/bus:all_files",
@@ -386,6 +387,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:all_files",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost:all_files",
         "//packages/envoy/internal/testnats/cmd/natsd:all_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
@@ -401,6 +403,8 @@ filegroup(
         "//packages/envoy/internal/textcheck:all_files",
         "//packages/envoy/internal/tlsalert:all_files",
         "//packages/envoy/internal/tlsalert/tlsalerttest:all_files",
+        "//packages/envoy/internal/topology:all_files",
+        "//packages/envoy/internal/topology/realhub:all_files",
         "//packages/envoy/internal/verify:all_files",
         "//packages/envoy/internal/webhook:all_files",
         "//packages/envoy/internal/weborigin:all_files",
@@ -441,6 +445,7 @@ filegroup(
         "//packages/envoy/testpool:all_files",
         "//packages/envoy/tlstimeout:all_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:all_files",
+        "//packages/envoy/topology:all_files",
     ],
     visibility = ["//visibility:public"],
 )
@@ -515,6 +520,7 @@ filegroup(
         "//packages/envoy/infra/routes:context_files",
         "//packages/envoy/infra/scripts:context_files",
         "//packages/envoy/infra/seed:context_files",
+        "//packages/envoy/infra/topology:context_files",
         "//packages/envoy/internal/alonetest:context_files",
         "//packages/envoy/internal/buildversion:context_files",
         "//packages/envoy/internal/bus:context_files",
@@ -779,6 +785,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:context_files",
         "//packages/envoy/internal/testnats:context_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:context_files",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost:context_files",
         "//packages/envoy/internal/testnats/cmd/natsd:context_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:context_files",
         "//packages/envoy/internal/testnats/hooktest:context_files",
@@ -794,6 +801,8 @@ filegroup(
         "//packages/envoy/internal/textcheck:context_files",
         "//packages/envoy/internal/tlsalert:context_files",
         "//packages/envoy/internal/tlsalert/tlsalerttest:context_files",
+        "//packages/envoy/internal/topology:context_files",
+        "//packages/envoy/internal/topology/realhub:context_files",
         "//packages/envoy/internal/verify:context_files",
         "//packages/envoy/internal/webhook:context_files",
         "//packages/envoy/internal/weborigin:context_files",
@@ -834,6 +843,7 @@ filegroup(
         "//packages/envoy/testpool:context_files",
         "//packages/envoy/tlstimeout:context_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:context_files",
+        "//packages/envoy/topology:context_files",
     ],
     visibility = ["//visibility:public"],
 )
@@ -1221,13 +1231,15 @@ filegroup(
 # inside this module alone, so the go_srcs live here.
 
 # natsd and the listener: the Envoy stack of packages/envoy-client/test/envoy-stack.ts, which the
-# session-stall suites and the role takeover smoke start, and the two commands
+# session-stall suites and the role takeover smoke start, the two commands
 # packages/daemon/internal/daemon's daemon_test builds through testbuild.EnvoyBinary besides
-# cmd/dispatch.
+# cmd/dispatch, and the two scripts/e2e-local.sh builds in envoy-e2e-local's acceptance step
+# (//.github/ci/jobs:envoy-e2e-local_steps).
 # keep
 go_srcs(
     name = "envoy_stack_go_srcs",
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//packages/claude-envoy:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy-client:__pkg__",
@@ -1336,7 +1348,8 @@ go_srcs(
 )
 
 # What packages/pi-legion/scripts/skill-scenarios/rig.sh builds: the listener, the connections
-# reader, and, through packages/dispatch/e2e/run-server.sh, the Dispatch server.
+# reader, loopbackhost, through packages/envoy/scripts/lib/nats-host.sh, and, through
+# packages/dispatch/e2e/run-server.sh, the Dispatch server.
 # keep
 go_srcs(
     name = "pi_legion_go_srcs",
@@ -1345,6 +1358,7 @@ go_srcs(
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/internal/dispatch/store/cmd/connections",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost",
     ],
 )
 
@@ -1666,6 +1680,7 @@ go_srcs(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testnats/cmd/calloutd",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost",
         "//packages/envoy/internal/testnats/cmd/natsd",
         "//packages/envoy/internal/testnats/cmd/refillrig",
         "//packages/envoy/internal/testnats/hooktest",
@@ -1680,6 +1695,7 @@ go_srcs(
         "//packages/envoy/internal/textcheck",
         "//packages/envoy/internal/tlsalert",
         "//packages/envoy/internal/tlsalert/tlsalerttest",
+        "//packages/envoy/internal/topology",
         "//packages/envoy/internal/verify",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/internal/weborigin",
@@ -1718,6 +1734,7 @@ go_srcs(
         "//packages/envoy/testpool",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
+        "//packages/envoy/topology",
     ],
 )
 
@@ -2038,6 +2055,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:go_files",
         "//packages/envoy/internal/testnats:go_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:go_files",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost:go_files",
         "//packages/envoy/internal/testnats/cmd/natsd:go_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:go_files",
         "//packages/envoy/internal/testnats/hooktest:go_files",
@@ -2053,6 +2071,8 @@ filegroup(
         "//packages/envoy/internal/textcheck:go_files",
         "//packages/envoy/internal/tlsalert:go_files",
         "//packages/envoy/internal/tlsalert/tlsalerttest:go_files",
+        "//packages/envoy/internal/topology:go_files",
+        "//packages/envoy/internal/topology/realhub:go_files",
         "//packages/envoy/internal/verify:go_files",
         "//packages/envoy/internal/webhook:go_files",
         "//packages/envoy/internal/weborigin:go_files",
@@ -2093,6 +2113,7 @@ filegroup(
         "//packages/envoy/testpool:go_files",
         "//packages/envoy/tlstimeout:go_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:go_files",
+        "//packages/envoy/topology:go_files",
     ],
     visibility = ["//visibility:public"],
 )

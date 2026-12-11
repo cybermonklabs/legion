@@ -83,6 +83,9 @@ go_test(
         "testdata/main_route_coverage_settings.sql",
         "testdata/main_route_coverage_statement.sql",
     ],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -117,7 +120,13 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    tags = ["exclusive"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused. These
+    # tags replace the ones it would take from embedqueue_test, so they name external again.
+    tags = [
+        "exclusive",
+        "external",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

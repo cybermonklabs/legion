@@ -87,6 +87,9 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization",
 		"envoy-infra:gcp:TailnetIdentity",
 		"envoy-infra:gcp:DispatchCluster",
+		"envoy-infra:aws:DispatchPeer", "envoy-infra:aws:DispatchDatabaseServer", "envoy-infra:aws:DispatchListener",
+		"envoy-infra:aws:DispatchTailnet", "envoy-infra:aws:DispatchPrivateDns", "envoy-infra:aws:DispatchSignIn",
+		"envoy-infra:aws:DispatchBroker",
 	}, slices.Collect(maps.Keys(s.Types)))
 	// One callout type for every NATS component, the AWS one's authorization and the hubs', so a
 	// consumer running both writes it alike; core refuses a callout without its issuer, its xkey or
@@ -486,6 +489,28 @@ func TestSchemaServesTheWebhookListenerComponentWithNoSecretInput(t *testing.T) 
 		require.Equal(t, "string", listener.Properties[output].Type, output)
 	}
 	require.Equal(t, "array", listener.Properties["subnetIds"].Type)
+}
+
+// aws:Dispatch requires only the image, the Envoy it talks to and nothing else; every value a
+// consumer feeds from another resource is an Input, and its object inputs carry their own tokens.
+func TestSchemaServesTheAWSDispatchComponent(t *testing.T) {
+	schema := servedSchema(t)
+	dispatch, ok := schema.Resources["envoy-infra:aws:Dispatch"]
+	require.True(t, ok, "the schema lists envoy-infra:aws:Dispatch")
+	require.True(t, dispatch.IsComponent)
+	require.ElementsMatch(t, []string{"image", "natsUrl", "envoyUrl", "envoyApiTokenSecretArn"}, dispatch.RequiredInputs)
+	for name, input := range dispatch.InputProperties {
+		require.False(t, input.Secret, "%s is not a secret input", name)
+	}
+	for _, in := range []string{"listener", "tailnet", "existingDatabaseServer", "signIn", "broker", "privateDns"} {
+		require.NotEmpty(t, dispatch.InputProperties[in].Ref, in)
+	}
+	require.Equal(t, "#/types/envoy-infra:aws:DispatchListener", dispatch.InputProperties["listener"].Ref)
+	require.Equal(t, "string", dispatch.InputProperties["image"].Type)
+	require.Equal(t, "boolean", dispatch.InputProperties["deletionProtection"].Type)
+	for _, output := range []string{"url", "executionRoleArn", "taskSecurityGroupId", "databaseCredentialsSecretArn", "backupBucket"} {
+		require.Equal(t, "string", dispatch.Properties[output].Type, output)
+	}
 }
 
 // Every integer input of every component the plugin serves refuses a fraction through Construct,
