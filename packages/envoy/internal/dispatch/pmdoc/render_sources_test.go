@@ -73,15 +73,18 @@ func TestRenderWithSourcesNamesTheBytesOfEachWrittenCharacter(t *testing.T) {
 			literal("p "), spelled("&#126;", `\\`, "&#97;"), syntax("*"), spelled("&#126;"), syntax("*"),
 			literal(" a"), syntax("*"), literal("a"), syntax("*~~*"), spelled("&#126;"), syntax("*~~\n"),
 		}},
-		{"respelling restores first writing", unreadable, []fragment{
+		{"respelling a complex run by segments", unreadable, []fragment{
 			syntax("["), literal("ax@y.zz"), syntax("](mailto:ax@y.zz)</b>"), literal("#!"),
-			syntax("<b>*"), literal(".~~a"), syntax("***"), literal("]-"), syntax("**"),
+			syntax("<b>*"), literal(".~~"), spelled("&#97;"), syntax("***"), literal("]-"), syntax("**"),
 			literal("@"), syntax("*"), literal("@"), syntax("*"), literal(" "),
 			spelled(`\*`, `\*`), literal("Which here?"), spelled(`\*`, `\*`),
 			literal("Careful. http: www.q z@ http://a.bc ~x "), spelled(`\*`), literal("a "), spelled(`\_`), literal("b "),
-			syntax("**"), literal("a."), syntax("**"), literal("b awww.q "),
-			syntax("*"), literal("a"), spelled("&#32;"), syntax("****"), literal("b"), syntax("***"),
+			syntax("**"), literal("a."), syntax("**"), spelled("&#98;"), literal(" awww.q "),
+			syntax("*"), literal("a"), spelled("&#32;"), syntax("****"), spelled("&#98;"), syntax("***"),
 			literal(" lorem ipsum"), syntax("\n"),
+		}},
+		{"respelling restores first writing", document(paragraph(text(`\a`), text("_", emphasis))), []fragment{
+			literal(`\a`), syntax("*"), literal("_"), syntax("*\n"),
 		}},
 		{"respelling keeps later writing", document(paragraph(text("Note:", emphasis, strong), text(" see below", emphasis))), []fragment{
 			syntax("***"), literal("Note:"), syntax("**"), literal(" see below"), syntax("*\n"),
