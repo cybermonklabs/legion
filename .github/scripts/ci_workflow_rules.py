@@ -562,7 +562,8 @@ def path_lines(value) -> list:
 
 
 # The actions that restore a cache entry, and those that save one: actions/cache restores, and
-# registers a post-job save. Every reader of restores and saves below takes its action from these.
+# registers a post-job save. Every reader of restores and saves below takes its action from these,
+# and a step's action from action_of, in any case, as GitHub reads a remote action's name.
 RESTORE_ACTIONS = ("actions/cache/restore", "actions/cache")
 SAVE_ACTIONS = ("actions/cache/save", "actions/cache")
 
@@ -573,7 +574,7 @@ def job_cache_steps(job: dict, action: str) -> list:
     actions = RESTORE_ACTIONS if action == "restore" else SAVE_ACTIONS
     return [(cache_family(str((step.get("with") or {}).get("key", ""))), step.get("with") or {})
             for step in ((job or {}).get("steps") or [])
-            if str((step or {}).get("uses", "")).split("@")[0] in actions]
+            if action_of(step or {}) in actions]
 
 
 def cache_steps(document: dict, action: str, path: str) -> list:
@@ -616,7 +617,7 @@ def cache_action_dirs() -> set[str]:
     return {
         action_path.rsplit("/", 1)[0]
         for action_path, action in local_actions().items()
-        if any(str((inner or {}).get("uses", "")).split("@")[0] in RESTORE_ACTIONS + SAVE_ACTIONS
+        if any(action_of(inner or {}) in RESTORE_ACTIONS + SAVE_ACTIONS
                for inner in ((action.get("runs") or {}).get("steps") or []))
     }
 
@@ -631,7 +632,7 @@ def save_key(step: dict, steps: list) -> str | None:
     if not named:
         return key
     restore = next((s for s in steps if str((s or {}).get("id", "")) == named.group(1)
-                    and str((s or {}).get("uses", "")).split("@")[0] == "actions/cache/restore"), None)
+                    and action_of(s or {}) == "actions/cache/restore"), None)
     return None if restore is None else str((restore.get("with") or {}).get("key", "")).strip()
 
 
@@ -643,7 +644,7 @@ def save_families(steps: list, where: str) -> tuple:
     any other expression after the family's text."""
     families, unread = set(), []
     for step in steps:
-        if str((step or {}).get("uses", "")).split("@")[0] not in SAVE_ACTIONS:
+        if action_of(step or {}) not in SAVE_ACTIONS:
             continue
         key = save_key(step, steps)
         if key is None:
@@ -879,7 +880,7 @@ def cache_relevant(step: dict, path: str, values: dict, *, by_matrix: bool = Tru
     used = str(step.get("uses", ""))
     if used.removeprefix("./").rstrip("/") in cache_action_dirs():
         return True
-    action_name = used.split("@")[0]
+    action_name = action_of(step)
     if action_name in SAVE_ACTIONS:
         return True
     if action_name in RESTORE_ACTIONS:
@@ -984,7 +985,7 @@ def action_restores(documents: dict) -> dict:
             action_path, action = actions[used]
             values = input_values(action, call)
             for step in ((action.get("runs") or {}).get("steps") or []):
-                if (str((step or {}).get("uses", "")).split("@")[0] not in RESTORE_ACTIONS
+                if (action_of(step or {}) not in RESTORE_ACTIONS
                         or not cache_condition_runs(step, values)):
                     continue
                 given = step.get("with") or {}
@@ -1009,7 +1010,7 @@ def saves_of(caches: dict, where: str, problems: list) -> list:
     for _, job_id, job in cache_jobs({where: caches}):
         steps = job.get("steps") or []
         for step in steps:
-            if str((step or {}).get("uses", "")).split("@")[0] not in SAVE_ACTIONS:
+            if action_of(step or {}) not in SAVE_ACTIONS:
                 continue
             given = step.get("with") or {}
             key = str(given.get("key", "")).rstrip()
@@ -1246,41 +1247,47 @@ def check_pr_disk_cache_saves(disk_paths: set, problems: list) -> None:
     A save (SAVE_ACTIONS, so actions/cache's post-job save too) of a composite action or of a job
     of a workflow outside them is a Bazel disk save when its key's family or a path: of
     `disk_paths`, the fills' own Bazel disk directories, says so (disk_save_why). Its own if: is
-    evaluated with the shared Actions reader for every event and head repository, and the save is
-    refused unless it runs only for a pull request from this repository. Same-repository equality
-    (`head.repo.full_name == github.repository`) is the trust boundary, so a branch of this
-    repository saves even if the base repository itself is a fork, while fork PRs, deleted forks
-    (null head repo), non-PR events and unmodelled contexts are refused. Each save is read as
+    evaluated with the shared Actions reader for every event and head repository, at each of the
+    four assignments of failure() and cancelled() (both false, failure() alone, cancelled() alone,
+    both true), since GitHub runs a save under either on a failed or cancelled run of any event;
+    always() is true at each, and success() only where both are false. The save is refused unless,
+    at every assignment, it runs only for a pull request from this repository. Same-repository
+    equality (`head.repo.full_name == github.repository`) is the trust boundary, so a branch of
+    this repository saves even if the base repository itself is a fork, while fork PRs, deleted
+    forks (null head repo), non-PR events and unmodelled contexts are refused. Each save is read as
     written, an action's if: under its inputs' defaults, and each job's call of a local action
     under the inputs it gives, following that action's own calls of other local actions
-    (local_action_steps, rule 19's walk). Four limits: a save whose key and path are both other
+    (local_action_steps, rule 19's walk). Three limits: a save whose key and path are both other
     expressions, such as formal-models' fuzz-corpus save under
     `${{ steps.fuzz-cache.outputs.path }}`, is not recognised; a job's own with: values are read
     as written, so an expression there, such as a workflow_call input or a matrix value, is not
-    evaluated; the reader takes failure() and cancelled() as false, as on a run where every step
-    before succeeded, so a save under either is judged never to run and passes; and a local
-    action whose directory holds no action file, or whose file loads as nothing (empty, or
-    comments alone), is not followed, where rule 19 names it as an action that may save; one
-    whose file fails to read or parse fails the check. A save whose key save_key cannot resolve
-    is refused, since it may be one."""
+    evaluated; and a local action whose directory holds no action file, or whose file loads as
+    nothing (empty, or comments alone), is not followed, where rule 19 names it as an action that
+    may save; one whose file fails to read or parse fails the check. A save whose key save_key
+    cannot resolve is refused, since it may be one."""
     fills = ", ".join(Path(path).name for path in CACHE_WORKFLOWS)
 
     def admits_more(step: dict, inputs: dict) -> str | None:
-        """What a save's own if:, read under `inputs`, admits beyond a pull request from this
-        repository, or the reader's refusal of it; None where it admits nothing more."""
+        """What a save's own if:, read under `inputs` at each assignment of failure() and
+        cancelled(), admits beyond a pull request from this repository, or the reader's refusal
+        of it; None where it admits nothing more."""
         try:
-            for event, head_repo in product(
+            for event, head_repo, (failed, cancelled) in product(
                     ("pull_request", "merge_group", "push", "schedule", "workflow_dispatch",
                      "pull_request_target", "pull_request_review", "issue_comment", "workflow_run",
                      "repository_dispatch", "workflow_call"),
-                    ("example/project", "other/project", "cybermonklabs/legion", None)):
+                    ("example/project", "other/project", "cybermonklabs/legion", None),
+                    ((False, False), (True, False), (False, True), (True, True))):
                 context = {"inputs": inputs, "github": {
                     "event_name": event, "repository": "example/project",
                     "event": {"pull_request": {"head": {"repo": {"full_name": head_repo}}}}}}
-                if runs(step, Evaluator(context), "Bazel disk cache save") and (
+                evaluator = Evaluator(context, always=True, success=not (failed or cancelled),
+                                      failure=failed, cancelled=cancelled)
+                if runs(step, evaluator, "Bazel disk cache save") and (
                         event != "pull_request" or head_repo != "example/project"):
                     return (f"admits event={event}, head_repo={head_repo!r} for "
-                            f"repository='example/project'")
+                            f"repository='example/project' with failure()={text_of(failed)}, "
+                            f"cancelled()={text_of(cancelled)}")
         except Refused as failure:
             return str(failure)
         return None
@@ -1307,7 +1314,7 @@ def check_pr_disk_cache_saves(disk_paths: set, problems: list) -> None:
                 f"({fills}) must admit only same-repository pull requests: {admitted}{why}")
 
     def is_save(step) -> bool:
-        return str((step or {}).get("uses", "")).split("@")[0] in SAVE_ACTIONS
+        return action_of(step or {}) in SAVE_ACTIONS
 
     holders = [(path, action.get("runs") or {}, input_values(action, {}))
                for path, action in local_actions().items()]

@@ -57,7 +57,9 @@ none; `github.repository` and `github.event.pull_request.head.repo.full_name` on
 context supplies them, as ci_workflow_rules.py's check_pr_disk_cache_saves does, and the router's
 own context does not, so it refuses a read of either; `!`, `==`, `!=`, `&&`, `||` and parentheses; the functions `contains`,
 `toJSON`, `fromJSON` and `format`; and the status functions `always()`, `success()`, `failure()`
-and `cancelled()` with no argument, read as on a run where every step and job before succeeded.
+and `cancelled()` with no argument, read by default as on a run where every step and job before
+succeeded; a caller can say instead that one failed or that the run was cancelled, as
+check_pr_disk_cache_saves does.
 `&&` and `||` yield an operand, as GitHub's do (a non-empty string such as
 'false' is truthy), `==` and `!=` compare strings without regard to case and coerce mismatched
 primitive types to numbers; arrays and objects compare by identity. `contains` of an array
@@ -362,8 +364,12 @@ def resolved_matrix(matrix, evaluator):
 
 
 class Evaluator:
-    def __init__(self, context):
+    def __init__(self, context, *, always=True, success=True, failure=False, cancelled=False):
         self.context = context
+        # The status functions' values: by default those of a run where every step and job before
+        # succeeded, which is the run --steps and --jobs read a called workflow for.
+        self.status = {"always": always, "success": success, "failure": failure,
+                       "cancelled": cancelled}
 
     def evaluate(self, text):
         self.items, self.at = tokens(text), 0
@@ -468,11 +474,8 @@ class Evaluator:
         self.take("(")
         if self.peek() == ")":
             self.take(")")
-            # The status functions, of a run where every step and job before succeeded, which is the
-            # run --steps and --jobs read a called workflow for.
-            status = {"always": True, "success": True, "failure": False, "cancelled": False}
-            if function.lower() in status:
-                return status[function.lower()]
+            if function.lower() in self.status:
+                return self.status[function.lower()]
             raise Refused(f"function {function} with no argument is not modelled")
         args = [self.either()]
         while self.peek() == ",":
