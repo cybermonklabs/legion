@@ -92,17 +92,23 @@ function mountedEditor(page: Page): Locator {
  *  element the editor cannot write into (`contenteditable="false"`), and is left out, as the
  *  editor root itself is not, whatever it says. */
 function docLinksIn(root: Element): DocLink[] {
-  const drawn = (element: Element): Drawn => ({
-    href: element.getAttribute("href"),
-    label: element.getAttribute("aria-label"),
-    missing: element.hasAttribute("data-dispatch-missing"),
-    target:
-      element.getAttribute("data-dispatch-href") ??
-      element.getAttribute("data-dispatch-ref") ??
-      element.getAttribute("data-dispatch-missing"),
-    text: (element.textContent ?? "").replace(/\s+/g, " ").trim(),
-    title: element.getAttribute("title"),
-  });
+  const drawn = (element: Element): Drawn => {
+    // This runs in the page, where `getAttribute` is the DOM's read, not Playwright's: the
+    // snapshot is one instant's drawing by design, and the caller settles the page first, polls
+    // it inside a bounded wait, or records a snapshot at each change.
+    const linkTarget = element.getAttribute("data-dispatch-href");
+    // The fallback reads the same element in the same synchronous call, so no drawing can land
+    // between this read and the one above: both answer for one instant.
+    const knownTarget = linkTarget ?? element.getAttribute("data-dispatch-ref");
+    return {
+      href: element.getAttribute("href"),
+      label: element.getAttribute("aria-label"),
+      missing: element.hasAttribute("data-dispatch-missing"),
+      target: knownTarget ?? element.getAttribute("data-dispatch-missing"),
+      text: (element.textContent ?? "").replace(/\s+/g, " ").trim(),
+      title: element.getAttribute("title"),
+    };
+  };
   const links: DocLink[] = [];
   for (const paragraph of Array.from(root.querySelectorAll("p"))) {
     const slot = paragraph.closest('[contenteditable="false"]');
@@ -135,15 +141,18 @@ function pointersIn(root: Element): Pointer[] {
     const slot = paragraph?.closest('[contenteditable="false"]') ?? null;
     const ownText = slot === null || slot === root;
     if (paragraph !== null && ownText && paragraph.querySelector(mark) !== null) continue;
+    // As in `docLinksIn`, this runs in the page and `getAttribute` is the DOM's read: each
+    // pointer is one instant's drawing, which the caller settles, polls, or records at a change.
+    const linkTarget = element.getAttribute("data-dispatch-href");
+    // Read in the same synchronous call as the line above, so no drawing can land between the
+    // two reads and the fallback answers for the same instant.
+    const knownTarget = linkTarget ?? element.getAttribute("data-dispatch-ref");
     found.push({
       href: element.getAttribute("href"),
       kind: element.classList.contains("dispatch-reference") ? "title" : "link",
       label: element.getAttribute("aria-label"),
       missing: element.hasAttribute("data-dispatch-missing"),
-      target:
-        element.getAttribute("data-dispatch-href") ??
-        element.getAttribute("data-dispatch-ref") ??
-        element.getAttribute("data-dispatch-missing"),
+      target: knownTarget ?? element.getAttribute("data-dispatch-missing"),
       text: (element.textContent ?? "").replace(/\s+/g, " ").trim(),
       title: element.getAttribute("title"),
     });
@@ -241,6 +250,9 @@ export async function recordDrawings(
   const processAfter = Date.now();
   let stopped: Promise<EditorDrawing[]> | undefined;
   const stop = () => {
+    // `??=` asks only whether this recording was collected already, never what the page shows:
+    // the first call takes the last snapshot, disconnects the observer and answers the history,
+    // and every later call answers that same promise, so the cleanup runs once.
     stopped ??= page.evaluate((name) => {
       const state = window as unknown as Record<string, (() => EditorDrawing[]) | undefined>;
       const recorder = state[name];
@@ -363,15 +375,20 @@ function marginCardsIn(): Record<string, MarginCard> {
   if (margin === null) return {};
   const words = (element: Element | null | undefined) =>
     (element?.textContent ?? "").replace(/\s+/g, " ").trim();
-  const drawn = (element: Element): Drawn => ({
-    href: element.getAttribute("href"),
-    label: element.getAttribute("aria-label"),
-    missing: element.hasAttribute("data-dispatch-missing"),
-    target:
-      element.getAttribute("data-dispatch-ref") ?? element.getAttribute("data-dispatch-missing"),
-    text: words(element),
-    title: element.getAttribute("title"),
-  });
+  const drawn = (element: Element): Drawn => {
+    // This runs in the page, where `getAttribute` is the DOM's read, not Playwright's, and the
+    // fallback below reads the same element in the same synchronous call. The card is one
+    // instant's drawing by design; the caller settles the page, polls, or records each change.
+    const knownTarget = element.getAttribute("data-dispatch-ref");
+    return {
+      href: element.getAttribute("href"),
+      label: element.getAttribute("aria-label"),
+      missing: element.hasAttribute("data-dispatch-missing"),
+      target: knownTarget ?? element.getAttribute("data-dispatch-missing"),
+      text: words(element),
+      title: element.getAttribute("title"),
+    };
+  };
   const cards: Record<string, MarginCard> = {};
   for (const card of Array.from(margin.querySelectorAll('[data-margin-section="needs-you"]'))) {
     const id = card.getAttribute("data-margin-item") ?? "";

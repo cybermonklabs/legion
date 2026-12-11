@@ -38,10 +38,10 @@
 # ledger, and in base mode its negative controls; the single comment, ask and message reads of each
 # first load; the client bundle the stack built and each web_build its access log names; the
 # access-log line of each read of several records the first loads sent; and the CPU the run had.
-# The run fails when the e2e run fails, and in head mode also when a first load sent such a single
-# read or the ledger records no first load. In base mode the counts are reported: the driver's own
-# negative control of (1) already fails a base whose first load sends no single read of each linked
-# comment and two of each block's ask.
+# The run fails when the e2e run fails or tee could not write all of its stdout to run.stdout, and
+# in head mode also when a first load sent such a single read or the ledger records no first load.
+# In base mode the counts are reported: the driver's own negative control of (1) already fails a
+# base whose first load sends no single read of each linked comment and two of each block's ask.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -240,17 +240,23 @@ begin e2e
 # The command packages/dispatch/e2e/README.md gives for the mode, with the resolved commit as the
 # ledger's commit; the run's stdout is kept beside its stderr. --retries=0 keeps the first
 # attempt's evidence.
-e2e_status=0
 : >"$out/run.stderr"
-(
-  cd "$work/tree/packages/dispatch" || exit 1
-  export DOC_LINKS_MODE="$mode" DOC_LINKS_OUT="$out" DOC_LINKS_COMMIT="$sha"
-  if [ "$mode" = head ]; then
-    export DOC_LINKS_BASE="$base_ledger"
-  fi
-  exec bun run e2e -- --project=chromium --workers=1 --retries=0 \
-    --output="$out/playwright" e2e/doc-links.e2e.ts 2>"$out/run.stderr"
-) | tee "$out/run.stdout" || e2e_status=${PIPESTATUS[0]}
+# `|| true` keeps errexit off for the whole group, so both statuses are read from PIPESTATUS right
+# after the pipeline: a failed tee is not lost behind the e2e run's own status.
+{
+  (
+    cd "$work/tree/packages/dispatch" || exit 1
+    export DOC_LINKS_MODE="$mode" DOC_LINKS_OUT="$out" DOC_LINKS_COMMIT="$sha"
+    if [ "$mode" = head ]; then
+      export DOC_LINKS_BASE="$base_ledger"
+    fi
+    exec bun run e2e -- --project=chromium --workers=1 --retries=0 \
+      --output="$out/playwright" e2e/doc-links.e2e.ts 2>"$out/run.stderr"
+  ) | tee "$out/run.stdout"
+  statuses=("${PIPESTATUS[@]}")
+} || true
+e2e_status=${statuses[0]}
+tee_status=${statuses[1]}
 note "the e2e run exited $e2e_status"
 
 begin summary
@@ -402,6 +408,8 @@ pass
 begin e2e-result
 [ "$e2e_status" -eq 0 ] ||
   fail "the e2e run of c-doc-links exited $e2e_status (run.stderr, playwright/ and the ledgers in $out)"
+[ "$tee_status" -eq 0 ] ||
+  fail "tee exited $tee_status, so $out/run.stdout may not hold all of the e2e run's stdout"
 pass
 
 begin first-load-single-reads

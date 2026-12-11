@@ -529,6 +529,7 @@ function entryLine(entry: Entry): Record<string, unknown> {
     body_bytes: entry.bodyBytes,
     body_sha256: entry.bodySha256,
     browser_network_timing_ms: entry.browserTiming,
+    browser_sent_at: entry.browserSentAt,
     context: entry.context,
     ended_at: entry.endedAt,
     failure: entry.failure,
@@ -834,14 +835,15 @@ async function timed(write: () => Promise<unknown>) {
   return { confirmedAt: Date.now(), startedAt };
 }
 
-/** Reads of `key` sent since the write, no later than `at` where a page drawing is judged. */
+/** Reads of `key` sent since the write, no later than `at` where a page drawing is judged; such a
+ *  judgement reads each request's send time as the browser started it, where it gave one. */
 function readsSince(opened: Opened, record: Tracked, key: string, at = Infinity): Entry[] {
-  return opened.ledger.entries.filter(
-    (entry) =>
-      entry.sentAt >= record.startedAt &&
-      entry.sentAt <= at &&
-      entry.reads.some((one) => one.key === key)
-  );
+  return opened.ledger.entries.filter((entry) => {
+    // Page, process and browser share the host's wall clock, so a page time meets a browser's.
+    const sentAt =
+      Number.isFinite(at) && entry.browserSentAt !== null ? entry.browserSentAt : entry.sentAt;
+    return sentAt >= record.startedAt && sentAt <= at && entry.reads.some((one) => one.key === key);
+  });
 }
 
 /** The same title-change and base-drawing test for a live reading and a page snapshot. */
@@ -869,15 +871,20 @@ async function readHold(run: Run, opened: Opened, bound: number, record: Tracked
     const stopAt = deadline + POLL_SLACK_MS;
     const stop = new AbortController();
     try {
-      await Promise.race([
-        (async () => {
-          while (!stop.signal.aborted && Date.now() < stopAt) {
-            if (await drawingHolds()) return;
-            await sleep(Math.min(POLL_MS, Math.max(0, stopAt - Date.now())));
-          }
-        })(),
-        sleep(Math.max(0, stopAt - Date.now()), undefined, { signal: stop.signal }),
-      ]);
+      const polled = (async () => {
+        while (!stop.signal.aborted && Date.now() < stopAt) {
+          await drawingHolds();
+          if (first.at !== null) return;
+          // Paces this diagnostic re-read at `POLL_MS`, as `heldBy` does, and never past
+          // `stopAt`: it only records when a late reading caught up, and the page's own drawings
+          // alone decide whether the edit met its deadline.
+          await sleep(Math.min(POLL_MS, Math.max(0, stopAt - Date.now())));
+        }
+      })();
+      // Caps the catch-up at `stopAt` even while one re-read is still out, and `finally` aborts
+      // it; the cap ends this diagnostic wait and never moves the drawing deadline.
+      const ended = sleep(Math.max(0, stopAt - Date.now()), undefined, { signal: stop.signal });
+      await Promise.race([polled, ended]);
     } finally {
       stop.abort();
     }
@@ -925,6 +932,8 @@ async function trackOne(
           drawnAnew(run, record, drawn(snapshot))
       )?.at ?? null;
     const last = timing.history.at(-1);
+    // `drawn` reads the last snapshot of the history the recorder already handed back, not the
+    // live page, so nothing is left to wait for: an edit that held must still be drawn in it.
     if (heldAt !== null && (last === undefined || !drawnAnew(run, record, drawn(last)))) {
       failures.push(`${record.name}: drew the edit and then drew the earlier title`);
     }
@@ -1711,14 +1720,14 @@ async function failedThenShown(run: Run): Promise<void> {
         : entry.multi === null && entry.reads.some((one) => one.key === failing[family]);
     const families = ["multi", ...Object.keys(failing)];
     const s8Failures: string[] = [...s8Opened];
+    const sentByFamily = families.map((family): [string, Entry[]] => [
+      family,
+      sentWhileFailing.filter((entry) => ofFamily(family, entry)),
+    ]);
     const attempts = Object.fromEntries(
-      families.map((family) => [
-        family,
-        tally(sentWhileFailing.filter((entry) => ofFamily(family, entry)).map((e) => e.outcome)),
-      ])
+      sentByFamily.map(([family, sent]) => [family, tally(sent.map((e) => e.outcome))])
     );
-    for (const family of families) {
-      const sent = sentWhileFailing.filter((entry) => ofFamily(family, entry));
+    for (const [family, sent] of sentByFamily) {
       if (!sent.some((entry) => entry.outcome === "failed")) {
         s8Failures.push(`no failed request of the ${family} reads`);
       }
@@ -1822,7 +1831,10 @@ async function failedThenShown(run: Run): Promise<void> {
         run.world.target,
         run.world.linked,
         run.expected.conversation.comment?.slice(0, 3) ?? [],
-        run.normalize
+        run.normalize,
+        (entries) => {
+          for (const entry of entries) run.network.push(JSON.stringify(entryLine(entry)));
+        }
       ));
   run.written.steps.s8 = {
     ...(run.written.steps.s8 as Record<string, unknown>),

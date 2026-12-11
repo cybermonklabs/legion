@@ -120,19 +120,15 @@ export function textSourceKind(kind: string): TextSource["kind"] | undefined {
 /** The source of one record's own text, or none where there is no record to name it by: a
  *  reply shown without its id, a row of text an issue owns but no record holds, or a kind that
  *  names no reference source (`textSourceKind`). `issue` is the issue the record is on, its own
- *  `issue_key`, and undefined only for a record on none; `document` the document its text belongs
- *  to, where the page holds it (`TextSource.document`). */
+ *  `issue_key`, and undefined only for a record on none. */
 export function textSourceOf(
   kind: TextSource["kind"] | undefined,
   id: string | null | undefined,
-  issue: string | null | undefined,
-  document?: string | null
+  issue: string | null | undefined
 ): TextSource | undefined {
-  if (kind === undefined || id === null || id === undefined || id === "") return undefined;
-  const source = { id, issue: issue ?? undefined, kind };
-  return document === undefined || document === null || document === ""
-    ? source
-    : { ...source, document };
+  return kind === undefined || id === null || id === undefined || id === ""
+    ? undefined
+    : { id, issue: issue ?? undefined, kind };
 }
 
 /** The source of an ask's own text - its question, its options, its answers: the ask, on its
@@ -144,7 +140,11 @@ export function askTextSource(ask: {
   readonly id: string;
   readonly issue_key: string | null;
 }): TextSource | undefined {
-  return textSourceOf("ask", ask.id, ask.issue_key, ask.block_artifact?.id);
+  const source = textSourceOf("ask", ask.id, ask.issue_key);
+  const document = ask.block_artifact?.id;
+  return source === undefined || document === undefined || document === ""
+    ? source
+    : { ...source, document };
 }
 
 /** What a caller already knows about the text. Each is read only where the text holds a

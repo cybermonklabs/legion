@@ -201,6 +201,10 @@ export interface Entry {
   readonly context: string;
   /** This process's clock when the page sent it. */
   readonly sentAt: number;
+  /** The browser's wall clock when it started the request, Playwright's
+   *  `request.timing().startTime`, set once the request finishes; null before that or where it is
+   *  unknown (`<= 0`). */
+  browserSentAt: number | null;
   readonly method: string;
   /** Its path and query, as sent. */
   readonly path: string;
@@ -235,7 +239,6 @@ interface LiveFrame {
 
 /** Every request under `/api/` and every live frame one page saw, with each answer's body. */
 export interface Ledger {
-  readonly context: string;
   readonly entries: readonly Entry[];
   readonly frames: readonly LiveFrame[];
   /** Each answer's body, by its entry's `seq`, and each live frame's text, for the text scan. */
@@ -307,6 +310,7 @@ async function readAnswer(
   }
   entry.headers = kept;
   const timing = request.timing();
+  entry.browserSentAt = timing.startTime > 0 ? timing.startTime : null;
   entry.browserTiming = {
     requestStartMs: timing.requestStart,
     responseEndMs: timing.responseEnd,
@@ -341,6 +345,7 @@ export function recordLedger(page: Page, context: string, prefix: string): Ledge
     const entry: Entry = {
       bodyBytes: null,
       bodySha256: null,
+      browserSentAt: null,
       browserTiming: null,
       context,
       endedAt: null,
@@ -401,7 +406,6 @@ export function recordLedger(page: Page, context: string, prefix: string): Ledge
   });
   return {
     bodies,
-    context,
     entries,
     finished: async () => {
       await Promise.all(reading);
