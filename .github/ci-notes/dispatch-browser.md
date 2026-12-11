@@ -11,25 +11,20 @@ first sections below.
 
 ## The suite, its two lanes and the budget rule every job follows
 
-Every browser job of the Dispatch suite, in one place. ci.yaml calls it from two jobs, each
-with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request, and
-dispatch-browser with the full lane in the merge queue, on a dispatched run and on a pull request
-labelled `lane:dispatch_browser`; the nightly workflow calls it with
-the full lane, under the job id dispatch-browser. Each caller passes its own id as `job`, which
-GitHub puts before every job name of this file (`dispatch-browser-pr / shard-share (1)`) and which
-starts every artifact name, so two callers of one run share no artifact. Separate jobs build the
-Go binaries and the dashboard. The rows run on the shards, the three `-alone` projects, the
-`chromium-bus` project, and the two-process, fake-embedder, ask-card and visual jobs. The merge
-job combines the reports from the shard and alone legs and publishes the run's flake rate.
+Every browser job of the Dispatch suite is in one place.
+ci.yaml calls it from two jobs, each with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request, and dispatch-browser with the full lane.
+The nightly workflow calls it with the full lane, under the job id dispatch-browser.
+On a pull request the full lane holds only its slow shard job; its reached fast jobs still run.
+Each caller passes its own id as `job`, which GitHub puts before every job name of this file (`dispatch-browser-pr / shard-share (1)`) and which starts every artifact name, so two callers of one run share no artifact.
+Separate jobs build the Go binaries and the dashboard.
+The rows run on the admitted shards, the three `-alone` projects, the `chromium-bus` project, and the two-process, fake-embedder, ask-card and visual jobs.
+The merge job combines the reports from the admitted shard and alone legs and publishes the run's flake rate.
 
 Two lanes, one input.
 `pull-request` runs the projects a pull request is held to (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the fake-embedder job, which holds a check of the pull request it is on, and the ask-card job, which runs the ask card's rows the full real-stack share of the `@pr` rows cannot hold ([its section](#ask-card)); `full` runs every parallel project, the three `-alone` ones, `chromium-bus`, the two-process job, the visual review and that same embedder job, over every row, the ask card's among them.
-If a pull-request run selects `full`, the router does not also select `pull-request`: its rows and embedder already run in `full` on that same head.
-A pull request without that full selection still runs its ordinary `pull-request` lane.
-The merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for the rest,
-each of which has the wall time for them. The reference rows are a preview on a pull request that
-gates nothing; the pull-request lane's own legs run them after their rows
-([their section](#the-third-lane-references)).
+The pull-request lane stays admitted when the full lane's fast jobs run on the same pull request: those jobs do not cover the held shard rows.
+The merge queue, a workflow_dispatch and the nightly run run the full lane's slow shards too.
+The reference rows are a preview on a pull request that gates nothing; the pull-request lane's own legs run them after their rows ([their section](#the-third-lane-references)).
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include
@@ -142,10 +137,10 @@ The reference rows are a second selection of the pull-request lane's shard legs:
 project over every row of the eleven spec files the reference framework's Verification document
 names and the nine of the reading list's walk, with main's parse-count walk beside them, so a pull
 request that changes the reference framework gets those rows from CI at its head rather than from
-a run by hand. They run only where the pull-request lane runs, so not where the run runs the full
-lane, whose `chromium` project already holds every one of them, and they gate nothing:
-.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs
-says why. The selection's spec files are written in one place, the `references)` arm of
+a run by hand.
+They run only where the pull-request lane runs; the full lane's held shards do not replace them on a pull request.
+They gate nothing, as .github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs explains.
+The selection's spec files are written in one place, the `references)` arm of
 .github/scripts/dispatch-browser-shard-suite.sh, the script the leg's browser steps run.
 
 Where they run. A leg of the shard job runs the pull-request rows (the unit `shard`, the target

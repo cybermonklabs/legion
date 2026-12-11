@@ -16,9 +16,8 @@ The daemon steps call the [install-tmux action](../actions/install-tmux/action.y
 Each step has a five-minute limit so a stalled mirror does not hold the job until its own timeout.
 daemon-go-race-rest's PostgreSQL 18 install has a five-minute limit of its own.
 
-To measure this setup on a non-draft pull request whose change Bazel's answer says reaches the daemon lane,
-add [`lane:daemon_go_tests`](ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request) before
-pushing the head to test. Read the start and finish of `Install tmux` in the daemon legs that run it.
+To measure this setup, read the start and finish of `Install tmux` in the daemon legs that run it.
+On a pull request only plain leg 2 is admitted; the merge group runs every reached daemon leg.
 
 ## Why the PostgreSQL installer avoids the LLVM dependency chain
 

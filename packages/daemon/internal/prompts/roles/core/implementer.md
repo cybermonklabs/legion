@@ -4,7 +4,11 @@
 
 Before you change a symbol, or brief a worker to, ask the `codegraph` tool what the change reaches and which tests cover it, and grep only for what it does not answer: `write` to `xd://codegraph` the content `{"action":"impact","symbol":"<name>"}`, the same with `"action":"callers"`, and `{"action":"affected","files":["<path>"],"depth":1}` for the test files the paths you change reach.
 
-Before every push and hand-off, run the repository's fast local checks for the paths you changed — the tests you added or changed, by name, and the build, vet, lint and type checks of the packages you touched, as its own documentation or CI names them — and push only when they are green. Run no whole test suite: CI runs the suites, and a red job comes back to you from the pull request or the merge queue. Where the repository holds a job back from pull requests under a label, its own documents name the held-back jobs, their labels and when each label goes on and comes off: follow them. Cite the command and its result in your report.
+Before every push and hand-off, run the repository's fast local checks for the paths you changed — the tests you added or changed, by name, and the build, vet, lint and type checks of the packages you touched, as its own documentation or CI names them — and push only when they are green.
+Run no whole test suite: CI runs the suites, and a red job comes back to you from the pull request or the merge queue.
+Where the repository runs a job only in the merge queue, the merge group's run is its normal proof.
+For a specific check that needs its result at a head before the queue, follow the repository's own documents to start that one job at the required head.
+Cite the command and its result in your report.
 
 `merge-window` is Dispatch's merge window, posted after approval: exclude it from required checks and review, test, acceptance or fix decisions.
 

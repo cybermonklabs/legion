@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    Role prompts use the merge group's run as normal proof for jobs that a repository keeps
+    off pull requests. A specific check that needs a result before the queue starts only that
+    job at the required head, following the repository's documented route.
+time: 2026-12-11T04:39:31Z
+custom:
+    Issue: merge-queue-ci-proof
