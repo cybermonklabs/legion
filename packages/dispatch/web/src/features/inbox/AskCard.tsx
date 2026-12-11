@@ -172,23 +172,16 @@ export function AskCard({
   const [article, setArticle] = useState<HTMLElement | null>(null);
   const [answerRoom, setAnswerRoom] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
-    const scroller = article?.closest<HTMLElement>("[data-inbox-pane-scroller]");
+    if (!article || !answerRoom) return;
+    const scroller = article.closest<HTMLElement>("[data-inbox-pane-scroller]");
     const content = scroller?.firstElementChild;
-    const header = article?.querySelector<HTMLElement>("[data-ask-header]");
-    const turn = article?.querySelector<HTMLElement>("[data-ask-turn-region]");
-    const thread = article?.querySelector<HTMLElement>("[data-ask-answer-thread]");
-    const form = article?.querySelector<HTMLElement>("[data-ask-answer-form]");
-    if (
-      !article ||
-      !scroller ||
-      !(content instanceof HTMLElement) ||
-      !header ||
-      !turn ||
-      !thread ||
-      !form ||
-      !answerRoom
-    )
+    const header = article.querySelector<HTMLElement>("[data-ask-header]");
+    const turn = article.querySelector<HTMLElement>("[data-ask-turn-region]");
+    const thread = article.querySelector<HTMLElement>("[data-ask-answer-thread]");
+    const form = article.querySelector<HTMLElement>("[data-ask-answer-form]");
+    if (!scroller || !(content instanceof HTMLElement) || !header || !turn || !thread || !form) {
       return;
+    }
     return keepAnswerPlace(scroller, content, article, header, turn, thread, form, answerRoom);
   }, [article, answerRoom]);
   // The elements whose places say whether the card is near the screen: an open card's own, and a
