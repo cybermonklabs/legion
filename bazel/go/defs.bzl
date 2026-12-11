@@ -25,7 +25,6 @@ data. rules_go puts no source of the package in a test's runfiles, and a test ru
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
 finds it there only through data. Bazel reads neither pin as a label, so this is how a change to
 either reaches every Go test.
-It prepends `-test.paniconexit0=true` to caller args.
 
 go_vet_darwin and go_vet_linux are the darwin and linux vets of one Go module, each a step_test
 that its job's Bazel unit runs.
@@ -106,7 +105,7 @@ _PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout"
 
 def go_test_part(name, of, args, data = None, **kwargs):
     """A second go_test of the go_test `of` written before it in this package: the same sources,
-    dependencies and embedded library, with `-test.paniconexit0` first, then its own args
+    dependencies and embedded library, but its own args
     (a `-test.run` of the tests it takes).
     A test group of a package: `of` passes the complementary `-test.skip`, so a test added later
     lands in `of`. Gazelle writes `of`, and the part follows each change of it with no edit.
