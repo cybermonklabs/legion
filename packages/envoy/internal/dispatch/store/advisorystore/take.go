@@ -417,7 +417,7 @@ func withOptions(options, args []any) []any {
 // Query returns the owner statement's rows. Consume or close them as with pgx.Query. For a try,
 // the returned locked_key column tells the tracker which keys were granted. A take that waits goes
 // out as Exec sends it: its rows read the answer of the statement after it, and free the batch's
-// connection, once they end (Next or Close).
+// connection, once they end (Next, Close or a Scan or Values failure).
 func (t Take) Query(ctx context.Context, q Querier) (pgx.Rows, error) {
 	if t.waits() {
 		item, results := t.sendWaiting(ctx, q)
@@ -481,20 +481,22 @@ type unlockResult struct {
 	freed  *bool
 }
 
-// takeRows are the rows of a take's own statement, which the registry reads before Next or Close
-// lets pgx end the statement and the tracer end the take (attempt.finish): a batched take's clock,
-// which its timed statement answers first in each row (timedStatement), the last row's being its
-// grant, and a traced try's answer, which tells the tracker whether it took its key: an owner try's
-// granted keys, and a scalar try's boolean. The blocking owner statement returns only a fleet flag,
-// so it needs no key read. A batched take's rows hide the clock: their columns, field
-// descriptions, raw and decoded values and Scan are the statement's own. Close reads the rows left
-// before it closes them, as pgx's Close reads and drops them, so a Close before the last row still
-// keeps the last row's clock, every granted key and the try's answer.
+// takeRows are the rows of a take's own statement, which the registry reads before Next, Close or
+// a Scan or Values failure lets pgx end the statement and the tracer end the take (attempt.finish):
+// a batched take's clock, which its timed statement answers first in each row (timedStatement), the
+// last row's being its grant, and a traced try's answer, which tells the tracker whether it took its
+// key: an owner try's granted keys, and a scalar try's boolean. The blocking owner statement returns
+// only a fleet flag, so it needs no key read. A batched take's rows hide the clock: their columns, field
+// descriptions, raw and decoded values and Scan are the statement's own. Scan runs a single
+// pgx.RowScanner through the statement's own Scan on these rows, keeping the clock hidden while
+// letting pgx retain its failure and close the rows. Next decodes the clock and a scalar try's
+// answer through that Scan too, so a decode failure ends the rows before the tracer ends the take.
+// Close reads the rows left before it closes them, as pgx's Close reads and drops them, so a Close
+// before the last row still keeps the last row's clock, every granted key and the try's answer.
 type takeRows struct {
 	pgx.Rows
 	a    *attempt
-	dest []any // Scan's destinations behind the clock's skipped one
-	err  error // the first failure to decode the clock or a scalar try's answer
+	dest []any // scratch for the registry's reads and Scan's destinations behind the skipped clock
 }
 
 // timed reports whether the rows answer the clock first: a batched take's.
@@ -508,17 +510,34 @@ func (r *takeRows) Next() bool {
 	// column is the first of the statement's own columns: the try's answer, behind a batched take's
 	// clock.
 	a, values, column := r.a, r.Rows.RawValues(), 0
-	if r.timed() {
+	timed := r.timed()
+	if timed {
 		column = 1
-		r.decode(values, 0, &a.serverGrant)
 	}
-	if a.traced && a.take.statement.Mode == Tried {
-		switch {
-		case !a.take.owners:
-			r.decode(values, column, &a.granted)
-		case a.ownerGrant == "":
+	tried := a.traced && a.take.statement.Mode == Tried
+	scalar := tried && !a.take.owners
+	if timed || scalar {
+		if cap(r.dest) < len(values) {
+			r.dest = make([]any, len(values))
+		} else {
+			r.dest = r.dest[:len(values)]
+			clear(r.dest)
+		}
+		if timed {
+			r.dest[0] = &a.serverGrant
+		}
+		if scalar {
+			r.dest[column] = &a.granted
+		}
+		if err := r.Rows.Scan(r.dest...); err != nil {
+			a.untraced(err)
+			return false
+		}
+	}
+	if tried && a.take.owners {
+		if a.ownerGrant == "" {
 			a.ownerGrant = string(values[column])
-		default:
+		} else {
 			if a.ownerGrants == nil {
 				a.ownerGrants = map[string]struct{}{a.ownerGrant: {}}
 			}
@@ -528,21 +547,21 @@ func (r *takeRows) Next() bool {
 	return true
 }
 
-// decode decodes column i of values, the current row's, into dest with the rows' type map, as Scan
-// would, and keeps the first failure for Err.
-func (r *takeRows) decode(values [][]byte, i int, dest any) {
-	field := r.Rows.FieldDescriptions()[i]
-	if err := r.Rows.TypeMap().Scan(field.DataTypeOID, field.Format, values[i], dest); err != nil && r.err == nil {
-		r.err = err
+// Scan scans the statement's own columns into dest. The statement's own Scan runs a single
+// pgx.RowScanner on these rows, so the clock stays hidden from it and its failure ends the rows
+// as pgx's does: Err keeps the error and the rows close.
+func (r *takeRows) Scan(dest ...any) error {
+	err := r.scan(dest)
+	if err != nil {
+		r.a.untraced(err)
 	}
+	return err
 }
 
-// Scan scans the statement's own columns into dest. Where dest is one pgx.RowScanner, its ScanRow
-// reads these rows, as pgx's Rows.Scan hands it its own, so the clock stays hidden from it too.
-func (r *takeRows) Scan(dest ...any) error {
+func (r *takeRows) scan(dest []any) error {
 	if len(dest) == 1 {
 		if scanner, ok := dest[0].(pgx.RowScanner); ok {
-			return scanner.ScanRow(r)
+			return r.Rows.Scan(takeRowScanner{r, scanner})
 		}
 	}
 	if !r.timed() {
@@ -552,8 +571,19 @@ func (r *takeRows) Scan(dest ...any) error {
 	return r.Rows.Scan(r.dest...)
 }
 
+// takeRowScanner gives the callback the outer visible rows, rather than the raw rows pgx passes.
+type takeRowScanner struct {
+	rows    pgx.Rows
+	scanner pgx.RowScanner
+}
+
+func (s takeRowScanner) ScanRow(pgx.Rows) error { return s.scanner.ScanRow(s.rows) }
+
 func (r *takeRows) Values() ([]any, error) {
 	values, err := r.Rows.Values()
+	if err != nil {
+		r.a.untraced(err)
+	}
 	return ownColumns(r, values), err
 }
 
@@ -570,13 +600,6 @@ func ownColumns[T any](r *takeRows, s []T) []T {
 		return s[1:]
 	}
 	return s
-}
-
-func (r *takeRows) Err() error {
-	if err := r.Rows.Err(); err != nil {
-		return err
-	}
-	return r.err
 }
 
 // Close reads the rows left, as Next does, and closes them; the Next that answers false ends the

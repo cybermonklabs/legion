@@ -474,9 +474,10 @@ func (a *attempt) readStart(results pgx.BatchResults) error {
 }
 
 // waitedRows are the rows of a take that waits, in a batch where the statement that gives back
-// the statement_timeout in force before them follows them (lockwait.go). Once they end, by Next
-// or Close, they read that statement's answer, which Err answers after their own failure, and
-// close the batch where closes is true, so its connection is free once they are.
+// the statement_timeout in force before them follows them (lockwait.go). Once they end, by Next,
+// Close or a Scan or Values failure, they read that statement's answer, which Err answers after
+// their own failure, and close the batch where closes is true, so its connection is free once
+// they are.
 type waitedRows struct {
 	pgx.Rows
 	results pgx.BatchResults
@@ -491,6 +492,33 @@ func (r *waitedRows) Next() bool {
 	}
 	r.end()
 	return false
+}
+
+// Scan gives a single RowScanner these outer rows, so a Close or an exhausted Next in its
+// callback also finishes the timeout restore and any batch these rows own.
+func (r *waitedRows) Scan(dest ...any) error {
+	err := r.scan(dest)
+	if err != nil {
+		r.end()
+	}
+	return err
+}
+
+func (r *waitedRows) scan(dest []any) error {
+	if len(dest) == 1 {
+		if scanner, ok := dest[0].(pgx.RowScanner); ok {
+			return r.Rows.Scan(takeRowScanner{r, scanner})
+		}
+	}
+	return r.Rows.Scan(dest...)
+}
+
+func (r *waitedRows) Values() ([]any, error) {
+	values, err := r.Rows.Values()
+	if err != nil {
+		r.end()
+	}
+	return values, err
 }
 
 func (r *waitedRows) Close() {
@@ -511,14 +539,12 @@ func (r *waitedRows) end() {
 	}
 	r.ended = true
 	r.Rows.Close()
-	failed := r.Rows.Err() != nil
-	if !failed {
-		_, r.err = r.results.Exec()
-	}
+	// A client-side decode failure does not stop the server from answering the restore. Read it
+	// before a caller-owned batch's next result; pgx itself refuses further reads where a server
+	// error, or a pipeline's failed rows, prevents continuation.
+	_, r.err = r.results.Exec()
 	if r.closes {
-		if err := r.results.Close(); !failed && r.err == nil {
-			r.err = err
-		}
+		r.err = closeResults(r.results, r.err)
 	}
 }
 

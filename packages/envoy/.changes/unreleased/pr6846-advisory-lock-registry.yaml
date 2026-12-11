@@ -47,6 +47,9 @@ body: |-
   CI's `dispatch-lock-order` job runs the server's concurrent write tests with the registry's
   recorder on and fails on a lock-order cycle that the registry does not list, on a listed cycle
   that no longer occurs, and on an edge against the published order.
+  A take's row-reader failures close its result, retain the first error and finish its surrounding
+  timeout restore and any batch it owns, keeping a caller-owned batch's next result aligned where
+  pgx permits continuation.
 time: 2026-12-03T20:09:50Z
 custom:
     Issue: INFRA-7303
