@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -111,7 +112,7 @@ func TestLegionDaemonDeleteReadsBearerActor(t *testing.T) {
 	}{
 		{"missing actor", `{}`, "ACTOR_KIND"},
 		{"session actor", `{"actor":{"kind":"session","id":"session-1"}}`, "INVALID_PROJECT"},
-		{"unstorable actor", `{"actor":{"kind":"session","id":"bad\u0000id"}}`, "NUL_CHARACTER"},
+		{"unstorable actor", `{"actor":{"kind":"session","id":"bad\u0000id"}}`, "ACTOR_KIND"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(tc.body))
@@ -136,12 +137,14 @@ func TestLegionDaemonDeleteWarnsAndAcceptsNonJSONBodies(t *testing.T) {
 	logged := captureLog(t)
 	for _, tc := range []struct {
 		name, version, contentType, body string
-		warn                             bool
+		warning                          string
 	}{
-		{"plain text", "v1", "text/plain", "legacy payload", true},
-		{"malformed JSON", "v2", "application/json", "{not-json", true},
-		{"JSON without actor", "v2", "application/json", `{"legacy":"value"}`, false},
-		{"no body", "v1", "application/json", "", false},
+		{"plain text", "v1", "text/plain", "legacy payload", "non-JSON"},
+		{"malformed JSON", "v2", "application/json", "{not-json", "non-JSON"},
+		{"invalid actor", "v1", "application/json", `{"actor":"legacy"}`, "invalid actor"},
+		{"unstorable actor", "v2", "application/json", `{"actor":{"kind":"session","id":"bad\u0000id"}}`, "invalid actor"},
+		{"JSON without actor", "v2", "application/json", `{"legacy":"value"}`, ""},
+		{"no body", "v1", "application/json", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := "/api/" + tc.version + "/projects/CORE/legion/daemon"
@@ -159,13 +162,66 @@ func TestLegionDaemonDeleteWarnsAndAcceptsNonJSONBodies(t *testing.T) {
 				t.Fatalf("delete with legacy body: status=%d body=%s", answer.Code, answer.Body.String())
 			}
 			log := logged.String()[before:]
-			if tc.warn && (!strings.Contains(log, "ignored non-JSON daemon DELETE body") || !strings.Contains(log, "caller=alice")) {
-				t.Fatalf("warning = %q, want ignored body and caller=alice", log)
+			if tc.warning != "" && (!strings.Contains(log, "ignored "+tc.warning+" daemon DELETE body") || !strings.Contains(log, "caller=alice")) {
+				t.Fatalf("warning = %q, want ignored %s and caller=alice", log, tc.warning)
 			}
-			if !tc.warn && strings.Contains(log, "ignored non-JSON daemon DELETE body") {
+			if tc.warning == "" && strings.Contains(log, "daemon DELETE body") {
 				t.Fatalf("empty body produced warning: %q", log)
 			}
 		})
+	}
+}
+
+func TestLegionDaemonDeleteWarnsAndIgnoresInvalidLegacyActor(t *testing.T) {
+	// Not parallel: captureLog replaces the process-wide logger.
+	logged := captureLog(t)
+	server := &server{}
+	for _, body := range []string{
+		`{"actor":"legacy"}`,
+		`{"actor":{"kind":"session","id":"bad\u0000id"}}`,
+	} {
+		before := len(logged.String())
+		request := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.SetPathValue("key", "bad")
+		request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
+		answer := httptest.NewRecorder()
+		server.deleteLegionSetting(answer, request)
+		if code := decodeBody[refusalAnswer](t, answer).Code; answer.Code != http.StatusBadRequest || code != "INVALID_PROJECT" {
+			t.Fatalf("legacy actor %s: status=%d body=%s, want it ignored before project validation", body, answer.Code, answer.Body.String())
+		}
+		log := logged.String()[before:]
+		if !strings.Contains(log, "ignored invalid actor daemon DELETE body") || !strings.Contains(log, "caller=alice") {
+			t.Fatalf("legacy actor warning = %q, want ignored actor and caller=alice", log)
+		}
+	}
+}
+
+type observedDeleteBody struct{ read bool }
+
+func (body *observedDeleteBody) Read([]byte) (int, error) {
+	body.read = true
+	return 0, io.EOF
+}
+
+func (*observedDeleteBody) Close() error { return nil }
+
+func TestLegionDaemonDeleteDoesNotReadNonJSONBody(t *testing.T) {
+	t.Parallel()
+	server := &server{}
+	body := &observedDeleteBody{}
+	request := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", nil)
+	request.Body, request.ContentLength = body, 1
+	request.Header.Set("Content-Type", "text/plain")
+	request.SetPathValue("key", "bad")
+	request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
+	answer := httptest.NewRecorder()
+	server.deleteLegionSetting(answer, request)
+	if body.read {
+		t.Fatal("DELETE read the legacy non-JSON body")
+	}
+	if code := decodeBody[refusalAnswer](t, answer).Code; answer.Code != http.StatusBadRequest || code != "INVALID_PROJECT" {
+		t.Fatalf("status=%d body=%s, want the request to reach project validation", answer.Code, answer.Body.String())
 	}
 }
 

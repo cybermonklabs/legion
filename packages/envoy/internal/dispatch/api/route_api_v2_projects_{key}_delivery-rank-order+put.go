@@ -13,12 +13,12 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/projects/{key}/delivery-rank-order", Auth: authAny,
 		Resource: "delivery-rank-order", Kind: kindSingleton,
-		Description: "Set the project's delivery rank order to priority_first or board_rank_alone. A missing setting reads priority_first. The project update event carries the new value.",
+		Description: "Set the project's delivery rank order to priority_first or board_rank_alone. A missing setting reads priority_first. The project update event carries the new value. A missing or invalid rank_order is refused with 400 INVALID_BODY.",
 		Handler:     s.putDeliveryRankOrder,
 		Body:        requestBody{Kind: bodyJSON, Type: deliveryRankOrderInput{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: deliveryRankOrder{}},
 		Scope:       scopeProject, ProjectOf: projectPathProject,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal},
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, {Condition: apicode.SettingValueInvalid, Code: apicode.InvalidBody}},
 	}
 })
 

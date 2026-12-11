@@ -10,11 +10,11 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/settings/new-issue", Auth: authAny,
 		Resource: "new-issue", Kind: kindSingleton,
-		Description: "Replace the label and session used by the search bar when it files an issue. Both fields are required; an empty field clears that setting. This deployment-wide setting takes precedence over the environment.",
+		Description: "Replace the label and session used by the search bar when it files an issue. Both fields are required; an empty field clears that setting. This deployment-wide setting takes precedence over the environment. Missing or invalid fields are refused with 400 INVALID_BODY.",
 		Handler:     s.putNewIssueSettings,
 		Body:        requestBody{Kind: bodyJSON, Type: putNewIssueSettingsInput{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: newIssueSettings{}},
 		Scope:       scopeDeployment,
-		Refusals:    []apicode.Refusal{undeclaredKeyRefusal},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, {Condition: apicode.SettingValueInvalid, Code: apicode.InvalidBody}},
 	}
 })

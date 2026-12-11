@@ -116,7 +116,10 @@ func (s *server) putLegionSetting(w http.ResponseWriter, r *http.Request) {
 func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 	var input actorInput
 	var ignored string
-	if r.Body != nil && r.Body != http.NoBody {
+	if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 && jsonContentTypeRefusal(r) != nil {
+		// The old route ignored such bodies without reading them; a slow sender must not delay it.
+		ignored = "non-JSON"
+	} else if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
 		data, err := io.ReadAll(io.LimitReader(r.Body, maxJSONRequestBytes+1))
 		switch {
 		case err != nil:
@@ -131,16 +134,15 @@ func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 				Actor json.RawMessage `json:"actor"`
 			}
 			if json.Unmarshal(data, &envelope) == nil && len(envelope.Actor) > 0 && string(envelope.Actor) != "null" {
-				if refusal := unstorableJSON("actor", envelope.Actor); refusal != nil {
-					s.writeHandlerError(w, r, refusal)
-					return
-				}
 				var supplied model.Actor
-				if err := json.Unmarshal(envelope.Actor, &supplied); err != nil {
-					writeError(w, r, apicode.InvalidJSON, "actor must be an object")
-					return
+				switch {
+				case unstorableJSON("actor", envelope.Actor) != nil:
+					ignored = "invalid actor"
+				case json.Unmarshal(envelope.Actor, &supplied) != nil:
+					ignored = "invalid actor"
+				default:
+					input.Actor = &supplied
 				}
-				input.Actor = &supplied
 			}
 		}
 	}
@@ -149,7 +151,7 @@ func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ignored != "" {
-		slog.Warn("dispatch: ignored "+ignored+" daemon DELETE body", "caller", actor.ID, "caller_kind", actor.Kind, "project", r.PathValue("key"))
+		slog.Warn("dispatch: ignored "+ignored+" daemon DELETE body", "caller", actor.ID, "caller_kind", actor.Kind, "project", r.PathValue("key"), "content_length", r.ContentLength)
 	}
 	project, ok := s.legionProject(w, r)
 	if !ok {

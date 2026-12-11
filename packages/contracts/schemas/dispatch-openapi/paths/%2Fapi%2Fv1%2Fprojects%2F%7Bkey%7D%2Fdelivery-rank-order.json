@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Set the project's delivery rank order to priority_first or board_rank_alone. A missing setting reads priority_first. The project update event carries the new value.",
+    "description": "Set the project's delivery rank order to priority_first or board_rank_alone. A missing setting reads priority_first. The project update event carries the new value. A missing or invalid rank_order is refused with 400 INVALID_BODY.",
     "operationId": "putApiV1ProjectsByKeyDeliveryRankOrder",
     "parameters": [
       {

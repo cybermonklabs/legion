@@ -997,7 +997,8 @@ For a literal gated call it lets run, the gate normally mints a single-use marke
 A call with a failed URL lookup, or whose own tool ended first, gets none.
 In `block` mode the CLI posts a gated write through a gated command only when it consumes a matching marker, so such a write sent any other way is refused.
 The comment POST of `dispatch proxy`, which is no gated command, is the exception named above.
-In `warn` mode the CLI posts an unmatched write after it records it in the session's ledger and prints a warning:
+In `warn` mode the CLI posts an unmatched prose write after it records it in the session's ledger and prints a warning.
+An unmatched `config set` or `unset` is refused in both modes.
 
 - **The record.** While the gate is bound, pi-envoy keeps one owner-only file for its process in
   the `askgate/` directory of the CLI's state directory of each session id it binds
@@ -1055,9 +1056,10 @@ In `warn` mode the CLI posts an unmatched write after it records it in the sessi
   marker posts one write and a replay finds none. In `block` mode a write with no matching marker
   is refused (`dispatch <command> was not called: AskGate is on for this session, …`, which names
   the form to send, or, for a file that changed after the review, says to send the call again in a
-  later message). In `warn` mode the CLI first records the write in the session's ledger, refuses
-  it when the ledger cannot take that line, and then posts it with a `dispatch: warning:` line.
-  Either way pi-envoy records an `advisor-gate` entry with outcome `unmarked`.
+  later message). In `warn` mode an unmatched prose write is recorded in the session's ledger,
+  refused when the ledger cannot take that line, and otherwise posted with a `dispatch: warning:`
+  line. An unmatched `config set` or `unset` is refused in both modes. In either mode pi-envoy
+  records an `advisor-gate` entry with outcome `unmarked`.
   A record or an owner file that cannot be read, or that is no AskGate record, is a refusal.
   So is a live owner whose marker store is gone.
   An owner of another pid namespace whose store is gone counts as gone itself.
@@ -1117,13 +1119,13 @@ AskGate on, and the start notice names the file.
 **The modes.** A model's revise verdict and the CLI's marker checks have separate defaults. A revise
 verdict blocks by default: the write does not post. `OMP_ASKGATE=warn`, or a session whose latest
 `experiments` entry turns its `askgate_block` arm off, lets the write post with the reason. The
-CLI's checks warn by default: a gated write with no matching marker, a file changed after the
-review, a file the gate could not read when it ran (missing, not a regular file, or named by an
+CLI checks warn by default for prose writes: a write with no matching marker, a file changed after
+the review, a file the gate could not read when it ran (missing, not a regular file, or named by an
 internal URL the gate cannot resolve as the bash tool does), and an internal URL in an upload's
 `--name` or in any other argument whose mapping was unavailable each allow the call with a warning
-and an `unmarked` or `unreadable` entry that the report counts. They refuse only when the session
-chose block explicitly: `OMP_ASKGATE=block`, or, with no such variable, an `experiments` entry
-whose arm is on.
+and an `unmarked` or `unreadable` entry that the report counts. Those prose writes are refused
+when the session chose block explicitly: `OMP_ASKGATE=block`, or, with no such variable, an
+`experiments` entry whose arm is on. An unmarked `config set` or `unset` is refused in either mode.
 AskGate ignores any other value of `OMP_ASKGATE`, `off` included, and the first review shows one
 notice that names `askgate.enabled` as the switch. The gate writes the checks' mode into the
 session's own record (not a process-wide file, so a process that binds two sessions keeps each

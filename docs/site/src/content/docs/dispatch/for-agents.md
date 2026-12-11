@@ -712,8 +712,8 @@ The proxy sends two kinds of request, and refuses every other one:
 - a POST to `/api/v1/issues/<key>/comments` that carries an `Idempotency-Key` header
 
 It sends no other write. A tool reads much and writes little. Where a `dispatch` command sends a
-write, the write goes through that command, so AskGate reviews it wherever AskGate gates that
-command. The proxy's refusal of the write names that command. Where no other `dispatch` command
+write, the write goes through that command; AskGate reviews prose writes and marks literal config
+writes without a model review. The proxy's refusal of the write names that command. Where no other `dispatch` command
 sends a write under `/api/v1`, the refusal names `dispatch api --method`, which sends it outside a
 session whose AskGate reviews Dispatch writes. The comment is the one write that a tool needs, such
 as a report that it posts at the end of a run.

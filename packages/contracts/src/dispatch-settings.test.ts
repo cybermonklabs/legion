@@ -243,3 +243,32 @@ test("each declared setting has its v2 route or an explicit v1-only reason", () 
   delete withoutPatch[patchPath]?.["patch"];
   expect(missing(withoutPatch)).toContain("PUT /api/v1/projects/{key}/default-repository");
 });
+
+test("both setting write routes declare INVALID_BODY in v1 and v2", () => {
+  for (const [version, file] of [
+    ["v1", "dispatch-openapi.json"],
+    ["v2", "dispatch-openapi-v2.json"],
+  ] as const) {
+    const doc = JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas", file))) as {
+      paths: Record<
+        string,
+        {
+          put?: {
+            description?: string;
+            responses?: Record<string, unknown>;
+            "x-refusal-codes"?: Record<string, number>;
+          };
+        }
+      >;
+    };
+    for (const suffix of ["/settings/new-issue", "/projects/{key}/delivery-rank-order"]) {
+      const put = doc.paths[`/api/${version}${suffix}`]?.put;
+      if (version === "v1") {
+        expect(put?.description).toContain("400 INVALID_BODY");
+        expect(put?.responses?.["400"]).toBeDefined();
+      } else {
+        expect(put?.["x-refusal-codes"]?.["INVALID_BODY"]).toBe(400);
+      }
+    }
+  }
+});
