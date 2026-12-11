@@ -34,13 +34,15 @@ import (
 // except where a route needs settlement to have run first (the block ask). The fixture itself is
 // xid_fixture_test.go's.
 //
-// This file, the route window table's (route_xid_window_test.go and the files of its rows),
-// issue_ask_repair_xid_window_test.go and delivery's xid_window_test.go build without the race
+// This file, with the route window table's measure (TestXidWindowRouteTable),
+// issue_ask_repair_xid_window_test.go and delivery's xid_window_test.go, builds without the race
 // detector (`//go:build !race`). Under it the rig judges no gap (storetest.XidJudgesGaps) and the
 // shape is the same rule in either build, so a race run of these tests proved nothing the plain
 // run does not, at about four times the plain run's cost: envoy-go-alone's step "Test the xid
 // window rows, the API's issue-list bound and the auth service's storm, alone" runs them, judging
-// shape and gaps both.
+// shape and gaps both. The table's rows (route_xid_window_test.go and the files of its rows) build
+// in both, since the census of held routes (held_replay_test.go) drives their routes in the race
+// build too.
 //
 // Seeding the fixture is most of what a window test would cost: twenty anchored writes on a 40 KB
 // spec, each of which renders the spec, about fifteen seconds of a race-built run on a two-core
@@ -822,16 +824,12 @@ func xidWindowUserThreadRead(t *testing.T, f *xidFixture) {
 		})
 }
 
-// xidDeliverySessions is the fake listener's one live session, s1, the recipient every delivery
-// window test is measured on.
-const xidDeliverySessions = `[{"session_id":"s1","title":"planner","dir":"/w/legion","machine_id":"m1","roles":[],"capabilities":["aside","btw","steer"],"last_seen":42}]`
-
 // newXidDeliveryFixture is the fixture on a server whose Envoy listener is the package's fake
-// (newBroadcastListener) holding that one live session, so a mention, a targeted message and a
-// direct message all reach it and each delivery route runs its whole path. The sends it records
-// are of no interest here; what the fixture needs is a listener that answers every lookup and
-// every send. The deliveries are on the fixture's issue, whose spec is the harness's large one,
-// so each route climbs and reads what it reads in production.
+// (newBroadcastListener) holding its one live session (xidDeliverySessions), so a mention, a
+// targeted message and a direct message all reach it and each delivery route runs its whole path.
+// The sends it records are of no interest here; what the fixture needs is a listener that answers
+// every lookup and every send. The deliveries are on the fixture's issue, whose spec is the
+// harness's large one, so each route climbs and reads what it reads in production.
 func newXidDeliveryFixture(t *testing.T) *xidFixture {
 	t.Helper()
 	listener, _ := newBroadcastListener(t, xidDeliverySessions)
@@ -986,4 +984,33 @@ func xidWindowPendingDeliveryRecorded(t *testing.T, f *xidFixture) {
 		return dispatchRequest(t, h, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries",
 			map[string]any{"delivery": "aside"}, "alice")
 	})
+}
+
+// TestXidWindowRouteTable measures every row of routeXidWindowTable.
+func TestXidWindowRouteTable(t *testing.T) {
+	// Not parallel: the xid rig measures only in a test that runs alone in the process
+	// (XidTracer.Measure fails in a parallel test, or in a subtest of one).
+	for _, row := range routeXidWindowTable {
+		t.Run(row.name, func(t *testing.T) { measureRouteXidWindow(t, row) })
+	}
+}
+
+// measureRouteXidWindow readies row on a traced server with the harness's large spec, waits for
+// every settlement the seeding owed to finish and for the server's background work to end (for a
+// closed issue, for that work alone; awaitQuietDatabase), so the request is measured alone, and
+// judges the transactions the request ran against the row's window.
+func measureRouteXidWindow(t *testing.T, row routeXidWindowCase) {
+	t.Helper()
+	tracer := storetest.NewXidTracer()
+	spec, _ := xidSpec(1)
+	write := row.ready(t, routeFixture{options: testServerOptions{tracer: tracer}, spec: spec})
+	awaitQuietDatabase(t, write.database, !row.closedIssue)
+	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		write.server.ServeHTTP(w, r.WithContext(storetest.MarkXid(r.Context())))
+	})
+	var answer *httptest.ResponseRecorder
+	report := tracer.Measure(t, write.database.Pool, func() { answer = write.send(marked) })
+	write.answered(t, answer)
+	t.Logf("route %s", row.route)
+	storetest.AssertXidWindows(t, report, row.window)
 }

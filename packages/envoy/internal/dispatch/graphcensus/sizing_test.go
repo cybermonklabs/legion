@@ -721,7 +721,7 @@ const (
 	fallbackDrive      = "outbox/mentions.go#recordFallbackCopies"
 	objectBatchDrive   = "graphcensus/projects_backfill.go#writeObjectBatch"
 	scopeBatchDrive    = "graphcensus/projects_backfill.go#writeScopeBatch"
-	orphanSweepDrive   = "graphcensus/orphans.go#StateOrphanedGone"
+	orphanSweepDrive   = "graphcensus/orphans.go#stateOrphanedGoneOnce"
 )
 
 // sweptDocument is the address of the document the orphan sweep's drive states gone: one of
@@ -878,7 +878,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 		// The block-index tick's sweep of a document a build before this one removed, stating
 		// nothing: the node it leaves standing behind no row, stated gone as this build's removal
 		// states it, which the term artifact_removed counts.
-		Name: orphanSweepDrive, Sites: []string{"graphcensus/orphans.go#StateOrphanedGone"},
+		Name: orphanSweepDrive, Sites: []string{"graphcensus/orphans.go#stateOrphanedGoneOnce"},
 		Database: database,
 		Ready: func(t *testing.T) {
 			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {

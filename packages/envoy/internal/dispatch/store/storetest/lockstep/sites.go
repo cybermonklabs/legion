@@ -160,14 +160,16 @@ var storeWriteCallSites = map[string]string{
 	// between the parties it belongs to: written before its row, and caused by the event the
 	// create appends after it. createIssueFrom, storeArtifactIn with docs' QueueNewArtifact, and
 	// openAskPrepared are listed above for their block index and follow, and their drivers hold the
-	// node step too; these are the others. Their order - the owner lock their path already takes,
-	// the node before the row, the event before the tuples - is the order of the write they share
-	// (QueueNodes, then QueueCaused; a route that appends its event at once queues the cause in the
-	// event's own batch, appendCausingEvent), and api's
+	// node step too; these are the others. A message's is storeMessage's, one attempt of
+	// createStoredMessage's transaction, which createStoredMessage runs again through
+	// store.RetryHeld when it meets an owner row an earlier build holds. Their order - the owner
+	// lock their path already takes, the node before the row, the event before the tuples - is the
+	// order of the write they share (QueueNodes, then QueueCaused; a route that appends its event at
+	// once queues the cause in the event's own batch, appendCausingEvent), and api's
 	// TestEveryObjectNodeWriterTakesTheStoreLockOrder drives each of them through it.
 	"api/broadcasts.go#writeBroadcast":           "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/message_delivery.go#insertSessionReply": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-	"api/messages.go#createStoredMessage":        "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	"api/messages.go#storeMessage":               "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/reviews.go#openApprovalAsk":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"docs/ask_blocks.go#createAskBlock":          "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	// The removal of an untouched document, under the issue's owner lock it holds from the start:
@@ -235,9 +237,11 @@ var storeWriteCallSites = map[string]string{
 	"graphcensus/projects_backfill.go#writeObjectBatch": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	"graphcensus/projects_backfill.go#writeScopeBatch":  "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	// The block-index tick's sweep of the documents a build before this one removed, which states
-	// each orphaned node gone as this build's removal does: the issue's owner lock, then the
-	// node's row, then the state tuple, under the removal's own event.
-	"graphcensus/orphans.go#StateOrphanedGone": "graphcensus#TestTheOrphanSweepTakesTheStoreLockOrder",
+	// each orphaned node gone as this build's removal does: the issue's owner lock, held before
+	// the transaction begins, then the node's row, then the state tuple, under the removal's own
+	// event. stateOrphanedGoneOnce is one attempt of that transaction, which StateOrphanedGone
+	// runs again through store.RetryHeld when it meets an owner row an earlier build holds.
+	"graphcensus/orphans.go#stateOrphanedGoneOnce": "graphcensus#TestTheOrphanSweepTakesTheStoreLockOrder",
 	// The block-index tick's sweep of every stale lens, after its orphan sweep, in a transaction of
 	// its own: a read of the stale lenses with no lock, then the owner lock of each issue a stale
 	// lens's document names, then the read again under those locks, and one Write of the lenses it

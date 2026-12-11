@@ -470,7 +470,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// send of at once: the message's node, in the issue's project, and the session's node the
 		// settle of its attempt records.
 		Name: "api/message_delivery.go#completeMessageDelivery", Database: r.database,
-		Sites: []string{"api/message_delivery.go#completeMessageDelivery", "api/messages.go#createStoredMessage",
+		Sites: []string{"api/message_delivery.go#completeMessageDelivery", "api/messages.go#storeMessage",
 			"graphstore/people.go#QueueReached", "graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			r.message = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages", map[string]any{

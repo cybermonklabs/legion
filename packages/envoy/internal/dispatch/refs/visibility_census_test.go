@@ -185,6 +185,11 @@ var readsWithoutAViewer = map[string]string{
 		"store's type nodes declare, which only a migration writes, to bind them as a parameter of its own read of the store's tuples",
 	"BlockTargets": serverWork + " - the write of a document checks the block pointers it holds against the blocks they name",
 	"BlockTextAt":  nodeDetail,
+	"ChangedEmbeddedWindows": serverWork + " - the block-index tick's window arm reads which of the windows it prepared for one " +
+		"owner would rewrite a row that holds a vector, to size its prewrites before any transaction begins",
+	"CommentOwners": serverWork + " - the owner of each comment a write of comment nodes names (the block-index tick's write of " +
+		"the comments the events after its cursor name, the backfill's comment batch), which that write holds before its " +
+		"transaction begins and locks again inside it",
 	"CommentsNamingNoNode": serverWork + " - the block-index tick's write of the comments the events after its cursor name " +
 		"reads, under those comments' owner locks, which of their rows name no node",
 	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
@@ -212,8 +217,10 @@ var readsWithoutAViewer = map[string]string{
 		"an issue's own priority or its parent moves, each of which takes its priority from that issue in whatever project " +
 		"it is in - and a set that skipped an issue its writer may not see would leave that issue's resolved priority, to " +
 		"every reader that keeps one from its events, as it was before the write; it names none of them to the writer",
-	"IssueRepository":  noNode,
-	"ItemBlockAt":      nodeDetail,
+	"IssueRepository": noNode,
+	"ItemBlockAt":     nodeDetail,
+	"ItemOwnerHold": serverWork + " - the block-index tick's window arm reads the owner of the item it windows, whose lock " +
+		"each of its transactions holds before it begins",
 	"ItemsOwedWindows": serverWork,
 	"KeepUnchangedVersion": nodeDetail + " - the last change of a block of a document whose block index is owed, which its caller " +
 		"read through OwedBlockNode, read off the index's row of that block",
@@ -248,6 +255,10 @@ var readsWithoutAViewer = map[string]string{
 	"ReadBlockIndex":     serverWork + " - a version write's read phase reads the document's block index it plans against",
 	"ReadIndexedVersion": serverWork + " - a version write's read phase reads the document's address and the version's writer",
 	"ReadItemIndex":      serverWork + " - a write's read phase reads the item's block index it plans against",
+	"ReadItemWindowSource": serverWork + " - the block-index tick's window arm reads the token of the item row, block rows and " +
+		"title its windows are prepared from, and reads it again under the item's owner lock before each write (CheckItemWindows)",
+	"ReadItemWindows": serverWork + " - the block-index tick's window arm and the seed's window write (WriteItemWindows) prepare " +
+		"an item's windows from its stored text and its block rows",
 	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
 		"of the map for its reader put there",
 	"RecordExcerpts":   serverWork,

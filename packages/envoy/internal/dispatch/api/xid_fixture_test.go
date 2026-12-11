@@ -45,6 +45,11 @@ const xidFixtureSettlesNothing = 24 * time.Hour
 // and prose as the harness's large specs, and its requirement cells.
 func xidSpec(seed uint64) (string, []string) { return storetest.XidSpec(xidProject, seed) }
 
+// xidDeliverySessions is the fake listener's one live session, s1, the recipient every delivery
+// window test is measured on (newXidDeliveryFixture) and the route window table's direct message
+// row sends to (readyDirectMessage), which the race build compiles too.
+const xidDeliverySessions = `[{"session_id":"s1","title":"planner","dir":"/w/legion","machine_id":"m1","roles":[],"capabilities":["aside","btw","steer"],"last_seen":42}]`
+
 // xidFixture is a server on a traced pool holding one issue whose spec is xidSpec with twenty open
 // anchors on it, written by a session through the API as the harness's seed writes them.
 type xidFixture struct {
