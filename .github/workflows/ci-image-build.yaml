@@ -146,7 +146,8 @@ jobs:
           provenance: false
           labels: ${{ needs.prepare.outputs.label }}=${{ needs.prepare.outputs.source }}
           outputs: type=image,name=${{ needs.prepare.outputs.registry }},push-by-digest=true,name-canonical=true,push=true
-          # Never publish old row labels as a new recipe, or reuse cross-run candidate layers.
+          # No cross-run layer cache: untrusted candidates must not supply main's layers.
+          # Stamp only this run's recipe hash, never an old row label.
       - name: Save the platform digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
@@ -236,7 +237,14 @@ jobs:
             config=$(crane config --platform "$platform" "$ref")
             actual=$(jq -r '.os + "/" + .architecture' <<< "$config")
             carried=$(jq -r --arg label "$SOURCE_LABEL" '.config.Labels[$label] // ""' <<< "$config")
-            [ "$actual" = "$platform" ] && [ "$carried" = "$SOURCE" ] || exit 1
+            if [ "$actual" != "$platform" ]; then
+              echo "::error::The assembled index $ref returned platform '$actual' for $platform." >&2
+              exit 1
+            fi
+            if [ "$carried" != "$SOURCE" ]; then
+              echo "::error::The assembled index $ref for $platform carries recipe '$carried', expected '$SOURCE'." >&2
+              exit 1
+            fi
           done
           tags=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts DIGEST="$digest" python3 -c '
           import os

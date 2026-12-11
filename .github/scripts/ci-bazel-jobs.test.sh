@@ -34,7 +34,7 @@
 #   image-step-files-isolated  Each literal image caller accepts declarations without the other
 #                              image's files; an injected foreign file read fails those declarations.
 #   image-step-conditions-conservative Exact caller-string comparisons ignore case; unresolved
-#                              inputs and unknown or compound step conditions retain dependencies.
+#                              inputs and unknown or compound job/step conditions retain dependencies.
 #   step-directories-declared  a directory a step reads is declared whole: each file under
 #                              .dispatch/architecture (envoy-go-build's architecture-check step)
 #                              and under .github/workflows, .github/actions, .github/scripts and
@@ -464,19 +464,29 @@ def step_text(document):
     return "\n".join(parts)
 
 
+def caller_literal_false(condition, given):
+    """Whether an exact caller-input string comparison is provably false."""
+    if not isinstance(condition, str):
+        return False
+    condition = condition.strip()
+    if condition.startswith("${{") and condition.endswith("}}"):
+        condition = condition[3:-2].strip()
+    compared = re.fullmatch(r"inputs\.([A-Za-z_][A-Za-z0-9_-]*)\s*==\s*'((?:[^']|'')*)'", condition)
+    if not compared or "${{" in compared[2]:
+        return False
+    value = given.get(compared[1])
+    return (
+        isinstance(value, str)
+        and "${{" not in value
+        and value.casefold() != compared[2].replace("''", "'").casefold()
+    )
+
+
 def inner_jobs(path, caller):
-    """The jobs of a called workflow that run for this caller: a job whose if: compares an input
-    with values none of which is the caller's value for that input runs for another caller. A
-    value the caller computes (${{ ... }}) may be any of them, so it skips no job."""
-    given = {key: str(value) for key, value in (caller.get("with") or {}).items() if "${{" not in str(value)}
+    """Called jobs, omitting only an exact caller-literal condition proven false."""
+    given = caller.get("with") or {}
     for name, job in (load(path).get("jobs") or {}).items():
-        condition = str(job.get("if") or "")
-        skip = False
-        for key, value in given.items():
-            compared = re.findall(rf"inputs\.{re.escape(key)}\s*==\s*'([^']*)'", condition)
-            if compared and value not in compared:
-                skip = True
-        if not skip:
+        if not caller_literal_false(job.get("if"), given):
             yield name, job
 
 
@@ -489,21 +499,7 @@ def job_steps(job, caller=None):
         return
     given = (caller or {}).get("with") or {}
     for step in job.get("steps") or []:
-        if isinstance(step, dict):
-            condition = step.get("if")
-            if isinstance(condition, str):
-                condition = condition.strip()
-                if condition.startswith("${{") and condition.endswith("}}"):
-                    condition = condition[3:-2].strip()
-                compared = re.fullmatch(r"inputs\.([A-Za-z_][A-Za-z0-9_-]*)\s*==\s*'((?:[^']|'')*)'", condition)
-                if compared and "${{" not in compared[2]:
-                    value = given.get(compared[1])
-                    if (
-                        isinstance(value, str)
-                        and "${{" not in value
-                        and value.casefold() != compared[2].replace("''", "'").casefold()
-                    ):
-                        continue
+        if isinstance(step, dict) and not caller_literal_false(step.get("if"), given):
             yield step
 
 
@@ -772,11 +768,19 @@ def image_step_conditions_conservative():
         ("OR matches later", f"inputs.dockerfile == '{postgres}' || inputs.dockerfile == '{browser}'", literal, True),
         ("compound AND", f"inputs.dockerfile == '{postgres}' && github.event_name == 'push'", literal, True),
     ]
+    workflow = "./.github/workflows/browser-image.yaml"
+    called_jobs = load(workflow[2:])["jobs"]
     for description, condition, given, keep in rows:
         step = {"if": condition, "run": f"cat {browser}"}
         got = list(job_steps({"steps": [step]}, {"with": given}))
         if got != ([step] if keep else []):
             problems.append(f"{description}: caller-literal step retention is {bool(got)}, not {keep}")
+        unconditional = {"run": f"cat {browser}"}
+        called = {"if": condition, "steps": [unconditional]}
+        with patch.dict(called_jobs, {"conditional": called}, clear=True):
+            got = list(job_steps({"uses": workflow, "with": given}))
+        if got != ([unconditional] if keep else []):
+            problems.append(f"{description}: caller-literal called-job retention is {bool(got)}, not {keep}")
 
     jobs, _, _ = ci_context()
     required = set().union(*IMAGE_STEP_INPUTS.values())

@@ -200,6 +200,7 @@
 # also give the recipe label for the requested platform: rule 10 refuses a status without a
 # label rather than passing over that platform, because a seam that could turn a rule off is a
 # seam that hides what the rule would have said.
+# The stand-in must exit successfully, even when stdout carries a status and recipe label.
 # check-ci-images.test.sh sets the seam to small scripts of its own, one printing the label its
 # rule 10 cases drive the comparison with and one answering a row's tries from a list, in every
 # case but its proxy case, which leaves the seam unset and reads through urllib behind a proxy
@@ -878,11 +879,9 @@ def base_recipe(dockerfile: str) -> tuple[str, str]:
     if not re.fullmatch(r"[0-9a-f]{40}", RECIPE_BASE):
         return "", "RECIPE_BASE must be an immutable full commit SHA"
     module = ".github/scripts/ci_images.py"
-    # Include old and new recipe workflows/helpers. The base implementation chooses its
-    # inputs, not head's table: older commits used the shared workflow for both images.
+    # The base chooses its own workflow and helper names; head may rename either.
     paths = [
-        Path(dockerfile).parent.as_posix(), ".github/workflows", module,
-        *(image.helper for image in BUILT_IMAGES.values()),
+        Path(dockerfile).parent.as_posix(), ".github/workflows", ".github/scripts",
     ]
     listed = subprocess.run(
         ["git", "ls-tree", "-r", "--name-only", RECIPE_BASE, "--", *paths],
@@ -911,8 +910,7 @@ def base_recipe(dockerfile: str) -> tuple[str, str]:
              "hash_recipe = recipe.recipe_sha256\n"
              "args = [sys.argv[1]]\n"
              "if len(inspect.signature(hash_recipe).parameters) == 2:\n"
-             "    values = vars(recipe)\n"
-             "    args.append(values.get('BUILT_' + 'WORKFLOW', values.get('BUILD_' + 'WORKFLOW')))\n"
+             "    args.append(vars(recipe).get('BUILT_WORKFLOW'))\n"
              "print(hash_recipe(*args))",
              Path(dockerfile).as_posix()],
             cwd=scratch, capture_output=True, text=True, check=False,

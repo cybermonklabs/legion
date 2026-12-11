@@ -44,9 +44,6 @@ on:
       registry:
         description: Package from .github/ci-images.yaml
         value: ${{ jobs.prepare.outputs.registry }}
-      source:
-        description: Recipe SHA-256
-        value: ${{ jobs.prepare.outputs.source }}
 
 concurrency:
   # Separate images and events must not cancel each other's candidate or publication build.

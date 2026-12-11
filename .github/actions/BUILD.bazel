@@ -5,11 +5,9 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Native job actions exported to their direct step targets.
+# The native event check's action file is included in this package's all_files.
 exports_files(
-    [
-        "go-test-events-check/action.yml",
-    ],
+    ["go-test-events-check/action.yml"],
     visibility = ["//.github/ci/jobs:__pkg__"],
 )
 

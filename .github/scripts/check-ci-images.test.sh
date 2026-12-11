@@ -1538,6 +1538,26 @@ PY
   RECIPE_BASE="$base" LABELS="$UNKNOWN:$label=$published" run_check package "$root"
   check "a substituted digest cannot borrow the base label" "$(is "$status" 1)"
   check "a substituted digest refusal writes no files" "$(is "$(snapshot "$root")" "$before")"
+
+  echo "case: a helper rename retains the verified base pin for $image"
+  git_fixture -C "$root" show "$base:.github/ci-images.yaml" > "$root/.github/ci-images.yaml"
+  python3 - "$root" "$image" <<'PY'
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+helper = root / f".github/scripts/{sys.argv[2]}-image.sh"
+renamed = helper.with_name(f"{helper.stem}-renamed.sh")
+helper.rename(renamed)
+module = root / ".github/scripts/ci_images.py"
+module.write_text(module.read_text().replace(
+    helper.relative_to(root).as_posix(), renamed.relative_to(root).as_posix()
+))
+PY
+  before=$(snapshot "$root")
+  RECIPE_BASE="$base" LABELS="$digest:$label=$published" run_check package "$root"
+  check "a renamed helper can retain the verified unchanged base pin" "$(is "$status" 0)"
+  check "a helper rename's base-pin exception writes no files" "$(is "$(snapshot "$root")" "$before")"
 done
 
 echo "case: base extraction runs an older two-argument hash implementation"
@@ -1547,14 +1567,17 @@ rm "$root/.github/scripts/ci_images.py"
 cat > "$root/.github/scripts/ci_images.py" <<'PY'
 import hashlib
 from pathlib import Path
-globals()["BUILT_" + "WORKFLOW"] = ".github/workflows/ci-image-build.yaml"
+BUILT_WORKFLOW = ".github/workflows/ci-image-build.yaml"
 def recipe_sha256(dockerfile, workflow):
     return hashlib.sha256(
         b"older hash rule\0" + Path(dockerfile).read_bytes() + Path(workflow).read_bytes()
     ).hexdigest()
 PY
 git_fixture -C "$root" init -q
-git_fixture -C "$root" add .github
+# Archive real recipe files, not the fixture's absolute symlinks to the live check.
+git_fixture -C "$root" add .github/ci-images.yaml .github/docker .github/pgvector-textsearch \
+  .github/workflows .github/scripts/ci_images.py .github/scripts/browser-image.sh \
+  .github/scripts/pgvector-textsearch-image.sh
 git_fixture -C "$root" commit -qm base
 base=$(git_fixture -C "$root" rev-parse HEAD)
 published=$(cd "$root" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 -c '
