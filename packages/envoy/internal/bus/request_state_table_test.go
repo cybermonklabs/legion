@@ -78,7 +78,7 @@ func TestEachRequestFormAnswersEachConnectionEvent(t *testing.T) {
 				t.Cleanup(func() {
 					release()
 					cancelReq()
-					<-call.done
+					testwait.Receive(t, "the request goroutine to return during cleanup", call.done)
 				})
 
 				awaitFact := func(what string, fact <-chan struct{}) {
