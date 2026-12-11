@@ -358,3 +358,34 @@ func TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags(t *testing.T
 		t.Fatalf("marker stored at %d, want the stream's first message; a publish under the ended ctx was stored", marker.Sequence)
 	}
 }
+
+// A raw stored publish makes no size check before its send (publishStoredRaw), so nats.go's own
+// refusal is what names a message past the server's max payload (refused). nats.go writes each
+// option's header into the message it sends, the Nats-Msg-Id a msgID gives PublishRetained among
+// them, and sendStored sends a copy of the message it is given, so the refusal names that copy:
+// data that fits the limit alone, pushed past it by the header, is named with the header, as the
+// listener's 413 answer carries it.
+func TestARetainedPublishRefusalNamesTheHeaderItsOptionWrote(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	limit := client.Connection().MaxPayload()
+	if limit <= 0 {
+		t.Fatalf("advertised payload limit = %d, want a positive limit", limit)
+	}
+	const subject, msgID = "notifications.legion.infra.agents.ses_retained_payload", "handoff.retained-payload"
+	headerBytes := (&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{msgID}}}).Size()
+	data := make([]byte, int(limit)-headerBytes+1)
+	if headerBytes <= 0 || int64(len(data)) > limit {
+		t.Fatalf("header-only overflow has data %d and headers %d against %d", len(data), headerBytes, limit)
+	}
+	ack, err := client.PublishRetained(testwait.Context(t), subject, data, msgID)
+	want := fmt.Sprintf("an envelope of %d bytes against the server's max payload of %d bytes", len(data)+headerBytes, limit)
+	if !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), want) || ack != (StoredAck{}) {
+		t.Fatalf("PublishRetained of %d bytes under a %d-byte Nats-Msg-Id header = %+v, %v; want ErrTooLarge naming %q, the data with its header",
+			len(data), headerBytes, ack, err, want)
+	}
+}

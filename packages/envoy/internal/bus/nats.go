@@ -3534,10 +3534,13 @@ func validSubject(subject string) bool {
 // is, and its refusal of a send while it reconnects the connection as the ErrReconnecting it is
 // (Reconnecting): a send can still meet that refusal after its wait for the connection, when the
 // connection drops again before the send. checkSubject has already refused every subject nats.go
-// would. The ErrTooLarge names an envelope of size bytes, the size the send weighed against that
-// limit (envelopeSize): its encoded headers and data.
-func (c *Client) refused(err error, size int) error {
+// would. sent is the message the send handed nats.go, holding every header nats.go wrote into it
+// from the send's options, and the ErrTooLarge names its size against that limit (envelopeSize).
+// sent is read for that refusal alone, which comes back only once nats.go has returned from the
+// send and writes into sent no more.
+func (c *Client) refused(err error, sent *nats.Msg) error {
 	if errors.Is(err, nats.ErrMaxPayload) {
+		size := envelopeSize(sent)
 		maxPayload := c.maxPayload.Load()
 		if maxPayload == 0 {
 			return fmt.Errorf("%w: an envelope of %d bytes exceeds the server's max payload", ErrTooLarge, size)
@@ -3573,8 +3576,9 @@ func checkEnvelopePayload(ctx context.Context, conn *nats.Conn, msg *nats.Msg) e
 }
 
 // envelopeSize is the size of msg that a send weighs against the server's max payload: the size
-// checkEnvelopePayload refuses by and refused names, so an overflow the headers cause is named
-// with them.
+// checkEnvelopePayload refuses by, and the size refused names for the message a send handed
+// nats.go, with the headers nats.go wrote into it, so an overflow the headers cause is named with
+// them.
 func envelopeSize(msg *nats.Msg) int {
 	// NATS counts the encoded headers and data, but neither address, against MaxPayload.
 	return msg.Size() - len(msg.Subject) - len(msg.Reply)
@@ -3905,14 +3909,20 @@ func unacknowledged(err error, mayHold bool) error {
 // name the copy the first send stored.
 func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.PubOpt) (StoredAck, error) {
 	type answer struct {
-		ack *nats.PubAck
-		err error
+		sent *nats.Msg
+		ack  *nats.PubAck
+		err  error
 	}
 	publishCtx := requestContext(options)
 	resent := false
-	// send makes one send and returns the moment it began with the first of its own answer and the
-	// server's refusal of it (deniedPublish), which is an ErrPublishDenied.
-	send := func() (time.Time, *nats.PubAck, error) {
+	// send makes one send and returns the moment it began, the message nats.go sent, and the first
+	// of its own answer and the server's refusal of it (deniedPublish), which is an ErrPublishDenied.
+	// The message is the send's own copy once nats.go has returned from the send (Bounded answered),
+	// with the headers nats.go wrote into it, so a refusal names what nats.go weighed (refused). It
+	// is nil when the refusal answered first or Bounded gave up on the send, since nats.go can still
+	// be writing into the copy then: such a send's error is the denial or ctx's, never the
+	// nats.ErrMaxPayload that refused reads the message for.
+	send := func() (time.Time, *nats.Msg, *nats.PubAck, error) {
 		js, signal := c.JS(), c.refusalSignal()
 		if !resent && c.beforeStoredSend != nil {
 			c.beforeStoredSend(false)
@@ -3924,25 +3934,29 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.
 		sentAt := time.Now()
 		answered := make(chan answer, 1)
 		go func() {
-			ack, _, err := Bounded(publishCtx, nil, func() (*nats.PubAck, error) {
+			ack, returned, err := Bounded(publishCtx, nil, func() (*nats.PubAck, error) {
 				return js.PublishMsg(out, options...)
 			})
-			answered <- answer{ack: ack, err: err}
+			got := answer{ack: ack, err: err}
+			if returned {
+				got.sent = out
+			}
+			answered <- got
 		}()
 		for {
 			select {
 			case got := <-answered:
-				return sentAt, got.ack, got.err
+				return sentAt, got.sent, got.ack, got.err
 			case <-signal:
 				signal = c.refusalSignal()
 				if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
-					return sentAt, nil, denied
+					return sentAt, nil, nil, denied
 				}
 			}
 		}
 	}
 	live := ctx.Err() == nil
-	sentAt, ack, err := send()
+	sentAt, sent, ack, err := send()
 	if errors.Is(err, ErrPublishDenied) {
 		return StoredAck{}, err
 	}
@@ -3956,7 +3970,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.
 		}
 		resent = true
 		live = ctx.Err() == nil
-		sentAt, ack, err = send()
+		sentAt, sent, ack, err = send()
 		if errors.Is(err, ErrPublishDenied) {
 			return StoredAck{}, err
 		}
@@ -3966,7 +3980,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.
 		if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
 			return StoredAck{}, denied
 		}
-		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, envelopeSize(msg))), mayHold)
+		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, sent)), mayHold)
 	}
 	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent}, nil
 }
