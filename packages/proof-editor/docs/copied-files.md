@@ -266,6 +266,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 76. `src/block-schema.ts` exports `unsupportedDirectiveReason`, the refusal of a paragraph line that `rejectUnsupportedDirectiveSyntax` throws, so that the Markdown writer's escape (`./directive-like-lines`, Legion's own) decides which lines a reader refuses through the reader's own grammar, at no directive around a line.
 
 77. `src/lib.ts` installs `wholeTextInputPlugin` from `./whole-text-input`.
+    It runs the handle's writes and the typed-block commands' `dispatch` through that module's host scope: the handle object is made through `writesOfTheHost`, and the `dispatch` it passes to `createTypedBlockCommands` calls `view.dispatch` inside `asTheHost`, so that a write of the host's made while the reader composes stays through the composition's repair.
 
 78. The generic `minutes` attribute kind, with its parser, numeric validator and canonical writer in legion's own `src/minutes-attribute.ts`.
     In `src/block-schema.ts`: `parseAttribute` delegates the kind to that module, the typed-value union admits numbers, `validateBlockSchema` checks numeric defaults, and `attributeText` takes the type and attribute names and delegates minutes for both Markdown and DOM output.

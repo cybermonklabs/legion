@@ -62,7 +62,8 @@ import { type CompositionStep, holdCompositionStep } from "./shared-undo";
  * character they put in stays, under its marks. Their words before the composition's, and those
  * after all of its words, stay where they are. Their words among the composition's own have no
  * place in the committed text, so they stand where the composition stood, and the committed text
- * goes in after them.
+ * goes in after them. A write of the editor's host made meanwhile, such as an upload's answer,
+ * stays as a collaborator's change does (`asTheHost`).
  * A composition that held a line break at one of its updates and ends with no text, as when the
  * person cancels it, is taken back the same way, and no text goes in: what the composition replaced
  * comes back, with what a collaborator put in meanwhile, and nothing else changes. The cancel
@@ -90,7 +91,10 @@ import { type CompositionStep, holdCompositionStep } from "./shared-undo";
  * that comes first - another composition, a key, an edit the browser makes, a paste, a cut or a
  * drop. The plugin then has ProseMirror read the page first, so that the composition's last edit
  * is in its recording and in its step, and the act goes in after the repair, none of it in the
- * composition.
+ * composition. ProseMirror reads the page before every new composition, whether or not an end
+ * waits, and before the composition's recording and its step begin: an edit of the reader's made
+ * before it that ProseMirror has not read yet goes in apart from it, and its repair keeps that
+ * edit.
  */
 
 /** A line break as a text holds it: CR LF, CR or LF. Each is one line break. */
@@ -254,8 +258,9 @@ interface RecordedStep {
   readonly undoable: boolean;
 }
 
-/** A collaborator's change applied during a composition, as the document before it and the one it
- *  made: `resolvedSteps` reads its steps (`theirChanges`) only where a repair needs them. */
+/** A change applied during a composition that stays, a collaborator's or a write of the editor's
+ *  host (`asTheHost`), as the document before it and the one it made: `resolvedSteps` reads its
+ *  steps (`theirChanges`) only where a repair needs them. */
 interface TheirChange {
   readonly before: Node;
   readonly after: Node;
@@ -619,13 +624,47 @@ function theirChanges(before: Node, after: Node): ReplaceStep[] {
   });
 }
 
+/** How many writes of the editor's host are in progress (`asTheHost`). */
+let hostWrites = 0;
+
 /**
- * What `tr` applied: the editor's own steps, or a collaborator's change. y-prosemirror applies a
- * collaborator's change as one step that replaces the whole document, over which every position is
- * deleted, so such a change is recorded as the documents before and after it (`TheirChange`).
+ * Runs `write`, a write of the editor's host, and answers what it answers. A host write can land
+ * while a composition is open or while its end waits, as an upload's answer can, and the repair
+ * takes back only the reader's composition: each change of the document made meanwhile stays, as
+ * a collaborator's change does (`recordedSteps`).
+ */
+export function asTheHost<T>(write: () => T): T {
+  hostWrites += 1;
+  try {
+    return write();
+  } finally {
+    hostWrites -= 1;
+  }
+}
+
+/** `handle` with each of its functions run as a write of the host's (`asTheHost`), and each of its
+ *  other members, such as the view, as it is. */
+export function writesOfTheHost<T extends object>(handle: T): T {
+  const members = Object.entries(handle).map(([name, member]) => [
+    name,
+    typeof member === "function"
+      ? function (this: unknown, ...args: unknown[]) {
+          return asTheHost(() => Reflect.apply(member, this, args));
+        }
+      : member,
+  ]);
+  return Object.fromEntries(members);
+}
+
+/**
+ * What `tr` applied: the editor's own steps, or a change that stays, a collaborator's or the
+ * host's. y-prosemirror applies a collaborator's change as one step that replaces the whole
+ * document, over which every position is deleted, so such a change is recorded as the documents
+ * before and after it (`TheirChange`), and so is each change a write of the host's makes
+ * (`asTheHost`), whose appended transactions ProseMirror applies within the same dispatch.
  */
 function recordedSteps(tr: Transaction): (RecordedStep | TheirChange)[] {
-  if (isTheDocumentsOwn(tr)) return [{ after: tr.doc, before: tr.before }];
+  if (isTheDocumentsOwn(tr) || hostWrites > 0) return [{ after: tr.doc, before: tr.before }];
   const appendedTo: Transaction | undefined = tr.getMeta("appendedTransaction");
   const undoable =
     tr.getMeta("addToHistory") !== false && appendedTo?.getMeta("addToHistory") !== false;
@@ -1092,22 +1131,26 @@ export const wholeTextInputPlugin = $prose(() => {
     });
   };
   /**
-   * Finishes the end that waits, where one does, right before a composition or an act of the
-   * reader's that would replace its recording or its step of the shared history, or go into them.
-   * ProseMirror reads the page first, with its DOM observer's `flush`, as its own
-   * `compositionstart` does before anything else, and its keydown before the key's `handleKeyDown`
-   * (`patches/prosemirror-view@1.42.3.patch`): the composition's last edit can still wait unread
-   * there, in the observer's queue, where `compositionend` put it for its microtask's read, as
-   * where no microtask ran between the end and this act. That read is then the composition's: the
-   * repair takes it back with the composition's other reads, and its write is in the composition's
-   * step. `readThePage` reads nothing while such a change waits, which would leave it to a read
-   * after the act. `flush` itself leaves a read ProseMirror has put off on purpose (`flushSoon`),
-   * as on Android after a Backspace, to ProseMirror's own timer, as its `compositionstart` does.
-   * While ProseMirror composes it reads each change as its `MutationObserver` delivers it, and
-   * nothing is read here, as at its own `compositionstart`.
+   * Has ProseMirror read the page, and then finishes the end that waits, where one does, right
+   * before a composition or an act of the reader's that would replace its recording or its step of
+   * the shared history, or go into them. ProseMirror reads the page with its DOM observer's
+   * `flush`, as its own `compositionstart` does before anything else, and its keydown before the
+   * key's `handleKeyDown` (`patches/prosemirror-view@1.42.3.patch`): the composition's last edit
+   * can still wait unread there, in the observer's queue, where `compositionend` put it for its
+   * microtask's read, as where no microtask ran between the end and this act. That read is then
+   * the composition's: the repair takes it back with the composition's other reads, and its write
+   * is in the composition's step. `readThePage` reads nothing while such a change waits, which
+   * would leave it to a read after the act. `flush` itself leaves a read ProseMirror has put off on
+   * purpose (`flushSoon`), as on Android after a Backspace, to ProseMirror's own timer, as its
+   * `compositionstart` does. A new composition has the page read where no end waits too: an edit
+   * of the reader's that ProseMirror has not read yet, such as a key typed right before the
+   * composition, is read before the composition opens its recording and its step of the shared
+   * history, so that its repair keeps that edit and its Undo takes back the composition alone.
+   * The listener before an act (`beforeAnAct`) calls this only where an end waits. While
+   * ProseMirror composes it reads each change as its `MutationObserver` delivers it, and nothing
+   * is read here, as at its own `compositionstart`.
    */
   const finishFirst = (view: EditorView): void => {
-    if (waiting === null) return;
     if (!view.composing) domObserverOf(view).flush();
     finish(view);
   };
@@ -1222,9 +1265,10 @@ export const wholeTextInputPlugin = $prose(() => {
           // too, as the same composition's, so that the repair takes back every read of those
           // words, and a line break the lost composition held still makes an end with no text a
           // cancel. Any other composition opens a step of its own in a shared history, which the
-          // one Chromium starts again goes on in; the end of the composition before it, where it
-          // still waits, is finished first (`finishFirst`), so that the new composition takes
-          // neither its recording nor its step.
+          // one Chromium starts again goes on in. ProseMirror reads the page first, and the end of
+          // the composition before it, where it still waits, is finished first (`finishFirst`), so
+          // that the new composition takes neither an edit made before it nor that composition's
+          // recording or step.
           if (composition === null || !view.composing) {
             finishFirst(view);
             composition = { step: holdCompositionStep(view) };

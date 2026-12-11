@@ -19,6 +19,7 @@
  * listeners.
  */
 import { expect, test } from "bun:test";
+import { pendingPictureAddress } from "@legion/contracts";
 import { customInputRulesKey } from "@milkdown/kit/prose";
 import { Fragment, type Mark, type Node, Slice } from "@milkdown/kit/prose/model";
 import { AllSelection, TextSelection } from "@milkdown/kit/prose/state";
@@ -2171,6 +2172,172 @@ test("under shared Undo, the last edit of a composition of Zed that ProseMirror 
       expect(blocks(view.state.doc)).toEqual(zed);
       press("Mod-z");
       expect(blocks(view.state.doc)).toEqual(typed);
+    },
+    { undo: "shared" }
+  );
+});
+
+/** The pending picture the host's rows settle, the address its upload stores, and the picture line
+ *  the upload's answer settles it with. */
+const PENDING = pendingPictureAddress("01234567-89ab-4cde-8fab-0123456789ab");
+const STORED = "dispatch://EXAMPLE-1/artifact/shot-png@v1";
+const SETTLED = `![shot.png](${STORED})`;
+
+/** The address of each picture in `doc`, in order. */
+function pictures(doc: Node): string[] {
+  const found: string[] = [];
+  doc.descendants((node) => {
+    if (node.type.name === "image") found.push(node.attrs.src);
+  });
+  return found;
+}
+
+/**
+ * A multiline composition before Bravo, its events sent through ProseMirror's own listeners,
+ * committed as Zed\nMore, or `cancelled`, while the pending picture at the end of Charlie waits for
+ * its upload. The host settles that picture through the handle (`resolvePendingPicture`) while the
+ * composition is open, or, where `afterTheEnd`, after its end and before the task the end waits
+ * for. Checks that the repair keeps the settled picture and repairs the composition as it would
+ * with no write of the host's, and that one Undo then gives back the document from before the
+ * composition, the settled picture kept.
+ */
+async function settleAsTheHost(
+  undo: "local" | "shared",
+  cancelled: boolean,
+  afterTheEnd: boolean
+): Promise<void> {
+  await withMarksEditor(
+    TWO_PARAGRAPHS,
+    async ({ handle, press, view }) => {
+      const charlie = before(view.state.doc, "Charlie") + "Charlie".length;
+      const picture = view.state.schema.nodes.image.create({
+        alt: "shot.png",
+        src: PENDING,
+        title: "",
+      });
+      // The picture the editor puts in for a file the reader inserts, here out of the undo
+      // history, as one the document already held.
+      view.dispatch(view.state.tr.insert(charlie, picture).setMeta("addToHistory", false));
+      const caret = before(view.state.doc, "Bravo");
+      placeCaret(view, caret);
+      const original = view.state.doc;
+      growOnThePage(view, caret);
+      const words = cancelled ? "" : "Zed\nMore";
+      if (afterTheEnd) composeOnThePage(view, "compositionend", words);
+      expect(handle.resolvePendingPicture(PENDING, SETTLED), "the host settles it").toBe(true);
+      if (!afterTheEnd) composeOnThePage(view, "compositionend", words);
+      // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+      await endOfTask();
+      expect(blocks(view.state.doc)).toEqual(blocksWith(original, caret, words));
+      if (!cancelled) {
+        expect(marksBetween(view.state.doc, caret, caret + words.length)).toEqual(
+          typedLines(words)
+        );
+        expect(view.state.selection.head, "the caret is after the words").toBe(
+          caret + words.length
+        );
+      }
+      expect(pictures(view.state.doc), "the settled picture stays").toEqual([STORED]);
+      press("Mod-z");
+      expect(blocks(view.state.doc)).toEqual(blocks(original));
+      expect(pictures(view.state.doc), "Undo keeps the settled picture").toEqual([STORED]);
+    },
+    { undo }
+  );
+}
+
+// A write of the editor's host can land while a composition is open, as the answer to an upload
+// does: the host settles the pending picture at the end of Charlie through the handle, with no
+// undo step of its own. The repair takes back the composition's reads alone and keeps the settled
+// picture, as it keeps another person's change, and the committed words go in as they would with
+// no such write. One Undo takes back the committed words and keeps the picture; a cancel leaves
+// nothing for Undo to take back, and the picture stays too. The row fails where the repair takes
+// the host's write back as one of the composition's own: the pending picture comes back, and the
+// host has already let its upload go.
+for (const undo of ["local", "shared"] as const) {
+  for (const cancelled of [true, false]) {
+    test(`under ${undo} Undo, the host's settlement of a pending picture while a multiline composition is open stays when the composition is ${cancelled ? "cancelled" : "committed"}, and one Undo keeps it`, async () => {
+      await settleAsTheHost(undo, cancelled, false);
+    });
+  }
+}
+
+// The host's write can also land after a composition's end and before the task the end waits for,
+// while the composition is still recorded for its repair. The repair keeps it as in the rows above.
+// The row fails where the repair takes the host's write back as one of the composition's own,
+// which leaves the pending picture.
+for (const undo of ["local", "shared"] as const) {
+  for (const cancelled of [true, false]) {
+    test(`under ${undo} Undo, the host's settlement of a pending picture after a multiline composition is ${cancelled ? "cancelled" : "committed"}, before the task its end waits for, stays, and one Undo keeps it`, async () => {
+      await settleAsTheHost(undo, cancelled, true);
+    });
+  }
+}
+
+/**
+ * Kilo typed on the page at the end of `Alpha Bravo`, which ProseMirror has not read yet, and then
+ * the start of a composition, through ProseMirror's own listener. The read of a DOM change calls
+ * `getComputedStyle` bare (`checkCSS`), so for the start that global is the window's. Answers the
+ * position after Kilo, where the composition goes.
+ */
+function startAfterAnUnreadKilo(view: EditorView): number {
+  const end = before(view.state.doc, "Bravo") + "Bravo".length;
+  placeCaret(view, end);
+  editThePage(view, end, "Kilo");
+  withDomGlobals(["getComputedStyle"], () => composeOnThePage(view, "compositionstart"));
+  expect(blocks(view.state.doc), "ProseMirror read Kilo").toEqual([
+    ["paragraph", "Alpha BravoKilo"],
+  ]);
+  return end + "Kilo".length;
+}
+
+// ProseMirror reads the page before every new composition, the first one included, before the
+// composition's recording and its step of the shared history begin, so that Kilo, typed on the
+// page right before it and not read yet, goes in apart from it. The cancel then takes back the
+// composition's reads alone and leaves Kilo, which one Undo takes back, as for Kilo typed before
+// the composition and read in time. The row fails where the recording begins before that read,
+// which is then the composition's first: the cancel takes Kilo back too and leaves `Alpha Bravo`.
+for (const undo of ["local", "shared"] as const) {
+  test(`under ${undo} Undo, Kilo typed right before a multiline composition, which ProseMirror has not read as the composition starts, stays when the composition is cancelled`, async () => {
+    await withMarksEditor(
+      insideAParagraph.seed,
+      async ({ press, view }) => {
+        const caret = startAfterAnUnreadKilo(view);
+        composeOnThePage(view, "compositionupdate", "Zed");
+        readOver(view, caret, caret, "Zed");
+        composeOnThePage(view, "compositionupdate", "Zed\nM");
+        readOver(view, caret, caret + 3, "Zed\nM");
+        composeOnThePage(view, "compositionend");
+        // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+        await endOfTask();
+        expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha BravoKilo"]]);
+        press("Mod-z");
+        expect(blocks(view.state.doc), "one Undo takes back Kilo").toEqual([
+          ["paragraph", "Alpha Bravo"],
+        ]);
+      },
+      { undo }
+    );
+  });
+}
+
+// Under shared Undo each composition begins a step of its own, the first one included: Kilo, typed
+// on the page right before a composition of Zed and not read yet as it starts, is read before the
+// composition's step opens. The row fails where the step opens before that read, which then goes
+// into the composition's step: one Undo takes back Kilo with Zed and leaves `Alpha Bravo`.
+test("under shared Undo, Kilo typed right before a composition of Zed, which ProseMirror has not read as the composition starts, stays out of its step: one Undo takes back Zed alone", async () => {
+  await withMarksEditor(
+    insideAParagraph.seed,
+    async ({ press, view }) => {
+      const caret = startAfterAnUnreadKilo(view);
+      composeOnThePage(view, "compositionupdate", "Zed");
+      readOver(view, caret, caret, "Zed");
+      pause(view);
+      composeOnThePage(view, "compositionend", "Zed");
+      await endOfTask();
+      expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha BravoKiloZed"]]);
+      press("Mod-z");
+      expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha BravoKilo"]]);
     },
     { undo: "shared" }
   );

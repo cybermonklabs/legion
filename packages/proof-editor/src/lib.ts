@@ -210,7 +210,7 @@ import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
 import { keepTheEditableInItsBox } from "./view-container";
-import { wholeTextInputPlugin } from "./whole-text-input";
+import { asTheHost, wholeTextInputPlugin, writesOfTheHost } from "./whole-text-input";
 
 export { TextSelection } from "@milkdown/kit/prose/state";
 export type {
@@ -1020,7 +1020,7 @@ async function theConstruction(
     dispatch: (transaction) => {
       // A menu item a host kept across the teardown runs through here (INFRA-2409).
       if (view.isDestroyed) return;
-      view.dispatch(transaction);
+      asTheHost(() => view.dispatch(transaction));
     },
   });
 
@@ -1028,7 +1028,7 @@ async function theConstruction(
   // other signal. A call before the first destroy, and every call after it, answers this.
   let torndown: Promise<void> = Promise.resolve();
 
-  const handle: ProofEditorHandle = {
+  const handle: ProofEditorHandle = writesOfTheHost({
     view,
     insertTypedBlock(typeName, attrs) {
       return view.isDestroyed ? false : typedBlockCommands.insertTypedBlock(typeName, attrs);
@@ -1257,7 +1257,7 @@ async function theConstruction(
       torndown = editor.destroy().then(() => {});
       return torndown;
     },
-  };
+  });
 
   const bind = async (): Promise<ProofEditorHandle> => {
     // The document is built a batch of blocks at a time, each batch a task of its own, and the
