@@ -356,6 +356,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Admins:                 opts.Admins,
 		AccessAccounts:         opts.AccessAccounts,
 		RegistrationKind:       registrationKind(opts.SignInRule),
+		WorkspaceAddress:       workspaceAddress(opts.SignInRule),
 		NewIssueLabel:          opts.NewIssueLabel,
 		NewIssueSession:        opts.NewIssueSession,
 		SpecForm:               opts.SpecForm,
@@ -473,6 +474,11 @@ func registrationKind(rule identity.SignInRule) func(email string) model.MemberK
 		}
 	}
 	return func(string) model.MemberKind { return model.MemberFull }
+}
+
+// workspaceAddress is the domain rule's Workspace test for the admin passkey-link route.
+func workspaceAddress(rule identity.SignInRule) func(email string) bool {
+	return func(email string) bool { return identity.WorkspaceAddress(rule, email) }
 }
 
 // apiAssets is the request pool's asset store (AppContextOptions.RequestAssetStore) as the API

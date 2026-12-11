@@ -86,6 +86,11 @@ func NewPgPasskeys(pool *Pool) *PgPasskeys {
 	return &PgPasskeys{pool: pool}
 }
 
+// Begin opens a transaction on the system pool for an invitation check and its passkey writes.
+func (p *PgPasskeys) Begin(ctx context.Context) (pgx.Tx, error) {
+	return p.pool.Begin(ctx)
+}
+
 // UsedCeremony is the challenge a finish consumed and when its signed cookie lapses.
 type UsedCeremony struct {
 	Challenge string
@@ -338,8 +343,48 @@ func (p *PgPasskeys) ConfirmTx(ctx context.Context, tx pgx.Tx, email string) (bo
 	if err != nil || !found || !account.Confirmed {
 		return false, err
 	}
+	return p.ConfirmLockedTx(ctx, tx, login)
+}
+
+// AccountsDueForSweep reads only accounts that still hold a credential and whose confirmation
+// is absent or at least maxAge old, judged by the database's clock.
+func (p *PgPasskeys) AccountsDueForSweep(ctx context.Context, maxAge time.Duration) ([]string, error) {
+	rows, err := p.pool.Query(ctx, `select a.email from passkey_accounts a where `+passkeySweepDueSQL+` order by a.email`, maxAge.Seconds())
+	if err != nil {
+		return nil, fmt.Errorf("read the passkey accounts due for a check: %w", err)
+	}
+	emails, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the passkey accounts due for a check: %w", err)
+	}
+	return emails, nil
+}
+
+const passkeySweepDueSQL = `(a.confirmed_at is null or a.confirmed_at <= now() - make_interval(secs => $1))
+	and exists (select 1 from passkeys k where k.email = a.email)`
+
+// LockAccountDueForSweepTx locks the account before rechecking the sweep's selection. A deletion
+// or renewal since the selection makes this a miss, so no ended account's invitation is read.
+func (p *PgPasskeys) LockAccountDueForSweepTx(ctx context.Context, tx pgx.Tx, email string, maxAge time.Duration) (bool, error) {
+	_, found, err := p.LockAccountTx(ctx, tx, email)
+	if err != nil || !found {
+		return false, err
+	}
+	var due bool
+	err = tx.QueryRow(ctx, `select `+passkeySweepDueSQL+` from passkey_accounts a where a.email = $2`,
+		maxAge.Seconds(), model.CanonicalLogin(email)).Scan(&due)
+	if err != nil {
+		return false, fmt.Errorf("check whether the passkey account is still due: %w", err)
+	}
+	return due, nil
+}
+
+// ConfirmLockedTx renews an invited account that still holds a credential. Its caller holds
+// LockAccountTx and has checked either the request's existing confirmation or the sweep's due
+// predicate, then read the invitation in tx. Only the sweep may renew a null confirmation.
+func (p *PgPasskeys) ConfirmLockedTx(ctx context.Context, tx pgx.Tx, email string) (bool, error) {
 	updated, err := tx.Exec(ctx, `update passkey_accounts set confirmed_at = now()
-		where email = $1 and exists (select 1 from passkeys where email = $1)`, login)
+		where email = $1 and exists (select 1 from passkeys where email = $1)`, model.CanonicalLogin(email))
 	if err != nil {
 		return false, fmt.Errorf("confirm the passkey sign-in: %w", err)
 	}

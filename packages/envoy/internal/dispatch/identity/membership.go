@@ -55,6 +55,7 @@ type Membership struct {
 	Sessions auth.SessionStore
 	SignIn   Refresher
 	Rule     SignInRule
+	Passkeys PasskeyConfirmer
 
 	// Clock bounds the refresh, not the confirmation's age. A nil Clock uses clock.Real().
 	Clock clock.Timeouts
@@ -100,11 +101,17 @@ func (m *Membership) refresh(ctx context.Context, email string) error {
 	if err != nil {
 		return err
 	}
-	if !found || membership.RefreshToken == "" {
+	if !found {
 		return ErrNoIdentity
 	}
 	if m.fresh(membership) {
 		return nil
+	}
+	if membership.RefreshToken == "" {
+		if membership.PasskeyConfirmed && m.Passkeys != nil {
+			return m.Passkeys.Confirm(ctx, email)
+		}
+		return ErrNoIdentity
 	}
 	if !m.Rule.CanRefresh(membership.Subject) {
 		return m.end(ctx, email, membership, "the address's sign-in recorded no Google account to confirm")
@@ -160,5 +167,8 @@ func (m *Membership) end(ctx context.Context, email string, checked auth.PersonM
 // fresh reports whether membership's confirmation stands: it exists and the store measures it
 // younger than MembershipMaxAge.
 func (m *Membership) fresh(membership auth.PersonMembership) bool {
+	if membership.RefreshToken == "" {
+		return membership.PasskeyConfirmed && membership.PasskeyConfirmedAge < MembershipMaxAge
+	}
 	return membership.Confirmed && membership.ConfirmedAge < MembershipMaxAge
 }

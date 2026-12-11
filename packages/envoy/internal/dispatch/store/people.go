@@ -213,15 +213,20 @@ func (s *PgPeopleStore) SignInCommitted(ctx context.Context, email string, effec
 // the refresh token holds.
 func (s *PgPeopleStore) Membership(ctx context.Context, email string) (auth.PersonMembership, bool, error) {
 	var sealed *string
-	var age *time.Duration
+	var age, passkeyAge *time.Duration
 	membership := auth.PersonMembership{}
-	err := s.pool.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, ''), invited_sign_in, signed_in_at from people where email = $1 and `+PersonSignedInFilterSQL, email).
-		Scan(&sealed, &age, &membership.Subject, &membership.InvitedSignIn, &membership.SignedInAt)
+	err := s.pool.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, ''), invited_sign_in, signed_in_at,
+		(select now() - a.confirmed_at from passkey_accounts a where a.email = people.email)
+		from people where email = $1 and `+PersonSignedInFilterSQL, email).
+		Scan(&sealed, &age, &membership.Subject, &membership.InvitedSignIn, &membership.SignedInAt, &passkeyAge)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auth.PersonMembership{}, false, nil
 	}
 	if err != nil {
 		return auth.PersonMembership{}, false, fmt.Errorf("read membership of %q: %w", email, err)
+	}
+	if passkeyAge != nil {
+		membership.PasskeyConfirmed, membership.PasskeyConfirmedAge = true, *passkeyAge
 	}
 	// people's check pairs the two: a row holds both or neither.
 	if sealed == nil {

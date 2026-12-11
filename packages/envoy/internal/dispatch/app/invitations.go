@@ -30,6 +30,7 @@ type Invitations struct {
 }
 
 var _ identity.Invitations = (*Invitations)(nil)
+var _ identity.PasskeySignIns = (*Invitations)(nil)
 
 // NewInvitations is the invited sign-in over pool, the system pool, bucket, the server's bucket
 // envoy_private_projects (access.NoBucket where it serves no bus), and people, its people store.
@@ -85,6 +86,29 @@ func (i *Invitations) SignIn(ctx context.Context, email, subject, refreshToken s
 	}
 	i.people.SignInCommitted(ctx, login, effects)
 	return nil
+}
+
+// SignInPasskey settles an invited member and records their passkey sign-in in one system-pool
+// transaction. A withdrawn invitation or a failed write rolls back the settlement too.
+func (i *Invitations) SignInPasskey(ctx context.Context, email string, write func(tx pgx.Tx) error) error {
+	login := model.CanonicalLogin(email)
+	return access.WriteWithBucket(ctx, i.pool.Begin, i.bucket, func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		invited, err := access.PrepareInvitedMember(ctx, tx, bucket, login)
+		if err != nil {
+			var read *access.InvitationReadError
+			if errors.As(err, &read) {
+				return unreadable(err)
+			}
+			return err
+		}
+		if !invited {
+			return identity.ErrNotInvited
+		}
+		if err := write(tx); err != nil {
+			return err
+		}
+		return i.people.SignInPasskeyIn(ctx, tx, login)
+	})
 }
 
 // Confirm is the hourly check's write for a sign-in an invitation admitted, in one transaction of

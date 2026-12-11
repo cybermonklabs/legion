@@ -94,4 +94,13 @@ func (s *PgSessionStore) RevokeSessions(ctx context.Context, login string) error
 	return nil
 }
 
+// RevokeSessionsIn advances the generation in the credential deletion's transaction, after
+// its account and credential locks, so a deletion and its session revocation commit together.
+func RevokeSessionsIn(ctx context.Context, tx pgx.Tx, login string) error {
+	if _, err := tx.Exec(ctx, revokeSessionsSQL, login); err != nil {
+		return fmt.Errorf("revoke sessions for %q: %w", login, err)
+	}
+	return nil
+}
+
 var _ auth.SessionStore = (*PgSessionStore)(nil)
