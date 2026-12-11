@@ -4,7 +4,8 @@ body: |-
   side tables needed for later commit-position publication. The close currently checks the
   transaction identity and commit seal without publishing positions or links. Existing graph
   writers and process advertisements remain at protocol 0. Graph-writing migrations use the
-  open, append and seal protocol, checked by the migration census and shared lock audit.
+  open, append and seal protocol, checked by a graph-specific static CI reader and real-runner
+  lock observations. There is no pre-deploy migration census or companion file.
 time: 2026-12-10T18:30:00Z
 custom:
     Issue: graph-transaction-schema

@@ -7,12 +7,15 @@ import (
 	"io/fs"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const graphProtocolFoundation = 20261210183000
@@ -104,9 +107,8 @@ var requiredGraphRefusals = map[string][]string{
 	"20261211191020_refuse_conditional_wrapper.up.sql": {"statement 1: function or procedure body hides a graph/protocol writer", "statement 2 calls hidden_graph_writer"},
 }
 
-// graphMigrationSet feeds the real migrations and fixture migrations of dir, those named or every
-// one, to the same runner, lock-audit and census-names helpers. It introduces no second migration
-// runner or lock observer.
+// graphMigrationSet feeds the real migrations and the named fixture migrations to Store.MigrateSet.
+// With no names it includes every fixture of dir. It introduces no second migration runner.
 func graphMigrationSet(t *testing.T, dir string, names ...string) fs.FS {
 	t.Helper()
 	set := fstest.MapFS{}
@@ -180,19 +182,13 @@ func TestTheRunnerRefusesAMigrationNodeWithoutItsDocument(t *testing.T) {
 	}
 }
 
-// The reviewed close (pgmigrate's reviewedTriggers entry for graph_transactions) is the trigger and
-// the inert body the store holds: graph_transactions' only enabled trigger, defined as reviewed,
-// running graph_tx_close whose source is the body 20261210183000 writes, the only function of that
-// name, with no setting of its own. The control replaces the body with one that lacks the seal
-// check, as a later migration could: an early firing then passes where the reviewed body refuses
-// it, and the same comparison names the changed body.
+// Read the actual trigger definition, installed function body and function settings. The control
+// removes the seal check in this database only: an early firing then passes and the comparison
+// must name the changed body. There is no pre-deploy trigger registry.
 func TestTheReviewedCloseIsTheInstalledInertBody(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openTestStore(t)
-	if got := pgmigrate.ReviewedTriggerNames("graph_transactions"); !slices.Equal(got, []string{"graph_transactions_close"}) {
-		t.Fatalf("reviewed triggers of graph_transactions = %v", got)
-	}
 	text, err := fs.ReadFile(migrationFiles, "migrations/"+graphProtocolFoundationFile)
 	if err != nil {
 		t.Fatal(err)
@@ -257,19 +253,40 @@ func TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 	db := openEmptyTestStore(t)
-	conn := connectForTest(t, ctx, db)
-	if err := pgmigratetest.CheckTouchedTablesAgainstLocks(ctx, conn, graphMigrationSet(t, "testdata/graph_migration"), "migrations"); err != nil {
+	set := graphMigrationSet(t, "testdata/graph_migration")
+	observed := observeGraphMigrations(t, ctx, db, set)
+	migrations, err := pgmigrate.Load(set, "migrations")
+	if err != nil {
 		t.Fatal(err)
 	}
-}
-
-func TestTheCensusNamesTheTablesOfAGraphWritingMigration(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	db := openEmptyTestStore(t)
-	conn := connectForTest(t, ctx, db)
-	if err := pgmigratetest.CheckCensusNamesTheMigrationsItReads(ctx, conn, graphMigrationSet(t, "testdata/graph_migration"), "migrations", censusRequiredFrom); err != nil {
-		t.Fatal(err)
+	if len(observed) != len(migrations) {
+		t.Fatalf("observed %d migrations, want every one of the %d embedded and fixture migrations", len(observed), len(migrations))
+	}
+	for _, migration := range migrations {
+		observation, ok := observed[migration.Name]
+		if !ok {
+			t.Errorf("migration %s was not observed", migration.Name)
+			continue
+		}
+		if err := observation.check(); err != nil {
+			t.Error(err)
+		}
+	}
+	// Exercise both directions on the same observations, including the zero-row update.
+	direct := observed["20261211190000_direct.up.sql"]
+	delete(direct.allowed, "graph_tuples")
+	if err := direct.check(); err == nil || !strings.Contains(err.Error(), "graph_tuples") {
+		t.Fatalf("removed matrix table was not detected: %v", err)
+	}
+	zero := observed["20261211190001_zero.up.sql"]
+	delete(zero.allowed, "graph_nodes")
+	if err := zero.check(); err == nil || !strings.Contains(err.Error(), "graph_nodes") {
+		t.Fatalf("zero-row update's lock was not detected: %v", err)
+	}
+	documentFree := observed["20261211190002_document_free.up.sql"]
+	documentFree.required["graph_document_gates"] = true
+	if err := documentFree.check(); err == nil || !strings.Contains(err.Error(), "graph_document_gates") {
+		t.Fatalf("unlocked expected table was not detected: %v", err)
 	}
 }
 
@@ -298,55 +315,281 @@ func execGraphFixture(ctx context.Context, pool *Pool, text string) error {
 	return err
 }
 
-func TestGraphMigrationMarkerPreservesCatalogTrust(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	db := openTestStore(t)
-	conn := connectForTest(t, ctx, db)
-	// Only graph_nodes is above the chosen limit. The fixture has a zero-row literal PK update,
-	// so neither its execution time nor its admission depends on the table's size.
-	if _, err := db.Pool.Exec(ctx, `insert into graph_nodes (kind,id,supertag,visibility,state,made_at,made_by,source_event) select 'person','padding-'||g,'person','project','live',now(),'{}',0 from generate_series(1,10000) g`); err != nil {
-		t.Fatal(err)
-	}
-	var size int64
-	if err := db.Pool.QueryRow(ctx, `select pg_total_relation_size('graph_nodes')`).Scan(&size); err != nil {
-		t.Fatal(err)
-	}
-	text, err := fs.ReadFile(graphMigrationFixtures, "testdata/graph_migration/20261211190001_zero.up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := pgmigrate.Migration{Version: 20261211190001, Name: "20261211190001_zero.up.sql", SQL: string(text)}
-	for _, marker := range []bool{true, false} {
-		own := m
-		if !marker {
-			start, end := strings.Index(own.SQL, "set_config("), strings.Index(own.SQL, ");")
-			own.SQL = own.SQL[:start] + "set_config('search_path', 'public', true)" + own.SQL[end+1:]
-		}
-		report, err := pgmigrate.Census(ctx, conn, []pgmigrate.Migration{own}, "schema_migrations", pgmigrate.CensusOptions{TableLimit: size - 1})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if report.Refused() == marker {
-			t.Fatalf("marker=%v: census refusals=%v", marker, report.Pending)
-		}
-	}
-}
-
 func TestGraphArrivalFunctionBoundsMatchBoot(t *testing.T) {
 	t.Parallel()
 	db := openTestStore(t)
 	ctx := context.Background()
 	for _, tc := range []struct {
 		function string
-		timeout  bool
-	}{{"graph_legacy_process_arrival", true}, {"graph_legacy_build_arrival", false}} {
+		settings []string
+	}{{"graph_legacy_process_arrival", []string{"lock_timeout=5s"}}, {"graph_legacy_build_arrival", nil}} {
 		var settings []string
 		if err := db.Pool.QueryRow(ctx, `select proconfig from pg_proc where oid = $1::regprocedure`, "public."+tc.function+"()").Scan(&settings); err != nil {
 			t.Fatal(err)
 		}
-		if slices.Contains(settings, "lock_timeout=5s") != tc.timeout {
-			t.Fatalf("%s settings=%v", tc.function, settings)
+		if !slices.Equal(settings, tc.settings) {
+			t.Fatalf("%s settings=%v; want %v", tc.function, settings, tc.settings)
 		}
+	}
+}
+
+// Read the enabled BEFORE INSERT row triggers in their real firing order on both tables,
+// identifying the arrival functions by OID rather than trusting a trigger's name. The first
+// graph arrival must follow the owner arrival, including if another trigger calls the same graph
+// arrival function under an earlier name. The control restores the former graph trigger names
+// in this database only; the same assertion must then name both reversed orders.
+func TestGraphArrivalTriggersFireAfterTheOwnerArrival(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+	differences := func() []string {
+		t.Helper()
+		var found []string
+		for _, tc := range []struct {
+			table, owner, graph string
+		}{
+			{"dashboard_builds", "public.owner_lock_legacy_arrival()", "public.graph_legacy_build_arrival()"},
+			{"server_processes", "public.owner_lock_legacy_registration()", "public.graph_legacy_process_arrival()"},
+		} {
+			rows, err := s.Pool.Query(ctx, `
+				select t.tgname::text, t.tgfoid = $2::regprocedure, t.tgfoid = $3::regprocedure
+				from pg_trigger t
+				where t.tgrelid = $1::regclass and not t.tgisinternal
+				  and t.tgenabled in ('O', 'A') and (t.tgtype::integer & 7) = 7
+				order by t.tgname`, "public."+tc.table, tc.owner, tc.graph)
+			if err != nil {
+				t.Fatalf("read %s's arrival fire order: %v", tc.table, err)
+			}
+			var names []string
+			ownerAt, graphAt, owners, graphs := -1, -1, 0, 0
+			for rows.Next() {
+				var name string
+				var owner, graph bool
+				if err := rows.Scan(&name, &owner, &graph); err != nil {
+					rows.Close()
+					t.Fatalf("read %s's arrival trigger: %v", tc.table, err)
+				}
+				if owner {
+					ownerAt, owners = len(names), owners+1
+				}
+				if graph {
+					if graphs == 0 {
+						graphAt = len(names)
+					}
+					graphs++
+				}
+				names = append(names, name)
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				t.Fatalf("read %s's arrival fire order: %v", tc.table, err)
+			}
+			switch {
+			case owners != 1 || graphs == 0:
+				found = append(found, tc.table+": must hold one owner arrival and a graph arrival: "+strings.Join(names, ", "))
+			case graphAt <= ownerAt:
+				found = append(found, tc.table+": graph arrival fires before its owner arrival: "+strings.Join(names, ", "))
+			case graphs != 1:
+				found = append(found, tc.table+": must hold only one graph arrival: "+strings.Join(names, ", "))
+			}
+		}
+		return found
+	}
+	if found := differences(); len(found) != 0 {
+		t.Fatalf("arrival fire order: %v", found)
+	}
+	if _, err := s.Pool.Exec(ctx, `
+		alter trigger dashboard_builds_z_graph_legacy_arrival on dashboard_builds rename to dashboard_builds_graph_legacy_arrival;
+		alter trigger server_processes_z_graph_legacy_arrival on server_processes rename to server_processes_graph_legacy_arrival`); err != nil {
+		t.Fatalf("control: restore the former arrival trigger names: %v", err)
+	}
+	if found := differences(); len(found) != 2 ||
+		!strings.HasPrefix(found[0], "dashboard_builds: graph arrival fires before its owner arrival: ") ||
+		!strings.HasPrefix(found[1], "server_processes: graph arrival fires before its owner arrival: ") {
+		t.Fatalf("control: former trigger names produced %q, want both graph arrivals named before their owner arrivals", found)
+	}
+}
+
+// Both legacy graph arrival triggers must take the published two-key advisory gate exclusively.
+// Only the graph protocol column is omitted: naming this build's owner lock protocol keeps the
+// owner-lock arrival triggers out of the schedule. The wait is read from pg_locks by the Go
+// constants, with pg_blocking_pids naming the holder, so another key or a shared acquisition
+// cannot pass. The registration must fail at its function's five-second bound while the publish
+// remains queued; the publish has no such function bound. Releasing the holder then admits both
+// arrivals. The same lock observations and arrival runner as the owner-gate tests are used without
+// changing those tests or their helpers.
+func TestBothArrivalTriggersTakeTheGraphArrivalGate(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := openTestStore(t)
+	publish := earlierBuildArrival{"a dashboard publish without the graph protocol", func(ctx context.Context, tx pgx.Tx, build string) error {
+		_, err := tx.Exec(ctx, `
+			insert into dashboard_builds (build, entry, commit, owner_lock_protocol) values ($1, '/assets/index.js', '', $2)
+			on conflict (build) do update set last_started_at = now()`, build, OwnerLockProtocol)
+		return err
+	}}
+	registration := earlierBuildArrival{"a registration without the graph protocol", func(ctx context.Context, tx pgx.Tx, instance string) error {
+		_, err := tx.Exec(ctx, `
+			insert into server_processes (instance, signing_keys, owner_lock_protocol) values ($1::uuid, '{fingerprint}', $2)
+			on conflict (instance) do update set heartbeat_at = now()`, instance, OwnerLockProtocol)
+		return err
+	}}
+
+	holder, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workers sync.WaitGroup
+	defer func() {
+		cancel()
+		_ = holder.Rollback(context.Background())
+		workers.Wait()
+	}()
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock_shared($1, $2)`, GraphArrivalGateNamespace, GraphArrivalGateKey); err != nil {
+		t.Fatalf("hold the graph arrival gate shared: %v", err)
+	}
+	holderPID := holder.Conn().PgConn().PID()
+	type gateState struct {
+		Mode    string
+		Granted bool
+		Blocked bool
+	}
+	// Like gateLock, read this database's exact two-key lock, not a wait event or a lock count.
+	gateOf := func(pid uint32) gateState {
+		t.Helper()
+		var gate gateState
+		err := s.Pool.QueryRow(ctx, `
+			select mode, granted, $4::integer = any(pg_blocking_pids(pid)) from pg_locks
+			where locktype = 'advisory' and database = (select oid from pg_database where datname = current_database())
+			  and classid::bigint = $1 and objid::bigint = $2 and objsubid = 2 and pid = $3`,
+			GraphArrivalGateNamespace, GraphArrivalGateKey, pid, holderPID).Scan(&gate.Mode, &gate.Granted, &gate.Blocked)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("read the graph arrival gate of backend %d: %v", pid, err)
+		}
+		return gate
+	}
+	// Like awaitGateWaitOrEnd, allow the bounded registration to have already been refused.
+	waitForGate := func(pid uint32, done <-chan error, what string) (bool, error) {
+		t.Helper()
+		type outcome struct {
+			Gate  gateState
+			Ended bool
+			Err   error
+		}
+		got := testwait.Until(t, what+" to wait for the graph arrival gate exclusively or to end", func() (outcome, bool) {
+			gate := gateOf(pid)
+			if gate.Mode == "ExclusiveLock" && !gate.Granted && gate.Blocked {
+				return outcome{Gate: gate}, true
+			}
+			select {
+			case err := <-done:
+				return outcome{Gate: gate, Ended: true, Err: err}, true
+			default:
+				return outcome{Gate: gate}, false
+			}
+		})
+		return got.Ended, got.Err
+	}
+	if gate := gateOf(holderPID); gate.Mode != "ShareLock" || !gate.Granted {
+		t.Fatalf("the graph arrival gate holder has %+v, want it held shared", gate)
+	}
+
+	publishConn, err := s.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := uuid.NewString()
+	publishPID := publishConn.Conn().PgConn().PID()
+	published := make(chan error, 1)
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		defer publishConn.Release()
+		published <- arriveOn(ctx, t, publishConn, publish, build)
+	}()
+	if ended, err := waitForGate(publishPID, published, publish.name); ended {
+		t.Fatalf("%s ended (%v) while a transaction held the graph arrival gate shared, want it to wait for that gate exclusively", publish.name, err)
+	}
+
+	registrationConn, err := s.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := uuid.NewString()
+	registrationPID := registrationConn.Conn().PgConn().PID()
+	registered := make(chan error, 1)
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		defer registrationConn.Release()
+		registered <- arriveOn(ctx, t, registrationConn, registration, refused)
+	}()
+	ended, err := waitForGate(registrationPID, registered, registration.name)
+	if !ended {
+		err = testwait.Receive(t, registration.name+" to be refused at its bound on the graph arrival gate", registered)
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !strings.Contains(pgErr.Where, "graph_legacy_process_arrival") {
+		t.Fatalf("%s behind the graph arrival gate ended with %v, want 55P03 inside graph_legacy_process_arrival", registration.name, err)
+	}
+	if gate := gateOf(holderPID); gate.Mode != "ShareLock" || !gate.Granted {
+		t.Fatalf("when the registration was refused, the graph arrival gate holder has %+v, want it still held shared", gate)
+	}
+	// Read the publish's end after its gate, so a timeout between the two reads fails as well.
+	gate := gateOf(publishPID)
+	select {
+	case err := <-published:
+		t.Fatalf("%s ended (%v) by the time the registration was refused, while the holder still held the graph arrival gate", publish.name, err)
+	default:
+	}
+	if gate.Mode != "ExclusiveLock" || gate.Granted || !gate.Blocked {
+		t.Fatalf("the publish has %+v after the registration's refusal, want it still queued behind the graph arrival gate holder", gate)
+	}
+
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, publish.name+" to end once the holder committed", published); err != nil {
+		t.Fatalf("%s after the holder committed: %v", publish.name, err)
+	}
+	admitted := uuid.NewString()
+	if err := arrive(ctx, t, s, registration, admitted); err != nil {
+		t.Fatalf("%s with the graph arrival gate free: %v", registration.name, err)
+	}
+	var builds, refusals, admissions int
+	if err := s.Pool.QueryRow(ctx, `
+		select count(*) filter (where kind = 'build' and id = $1),
+		       count(*) filter (where kind = 'process' and id = $2),
+		       count(*) filter (where kind = 'process' and id = $3)
+		from graph_legacy_arrivals`, build, refused, admitted).Scan(&builds, &refusals, &admissions); err != nil {
+		t.Fatalf("read the arrivals: %v", err)
+	}
+	if builds != 1 || refusals != 0 || admissions != 1 {
+		t.Fatalf("arrivals recorded: publish=%d refused registration=%d admitted registration=%d; want 1, 0, 1", builds, refusals, admissions)
+	}
+}
+
+func TestTheRunnerRefusesAMissingOrMismatchedMigrationMarker(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, file := range []string{
+		"20261211191001_refuse_missing_marker.up.sql",
+		"20261211191002_refuse_wrong_marker.up.sql",
+	} {
+		t.Run(file, func(t *testing.T) {
+			t.Parallel()
+			db := openTestStore(t)
+			err := db.MigrateSet(ctx, graphMigrationSet(t, "testdata/graph_migration_census", file))
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "GX005" {
+				t.Fatalf("runner marker refusal=%v; want GX005", err)
+			}
+			var identities int
+			var recorded bool
+			if err := db.Pool.QueryRow(ctx, `select (select count(*) from graph_transactions), exists (select from schema_migrations where name = $1)`, file).Scan(&identities, &recorded); err != nil || identities != 0 || recorded {
+				t.Fatalf("refused marker left identities=%d recorded=%v: %v", identities, recorded, err)
+			}
+		})
 	}
 }

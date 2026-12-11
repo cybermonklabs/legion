@@ -3,6 +3,7 @@ package pgmigrate
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -11,24 +12,24 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// GraphMigrationRefusals reads one migration for Dispatch's source census. foundation is the
-// version that creates the protocol; legacy is true only for an exact, pinned historical file
-// (the caller owns that inventory). A legacy file is never rewritten or given a transaction
-// association. Every other graph writer must follow the direct-literal open/append/seal/close
-// protocol after foundation. Later migrations also cannot hide a writer in executable code,
-// modify the marker helper or its schema, or read/write the migration file setting elsewhere.
-// The foundation's own files are checked separately by the catalog and migration-lock tests.
+// GraphMigrationRefusals is the graph migration reader: it reads one migration's text, with
+// Postgres's own parser (graphStatements, through parseTree and statementsOf), for the store's CI
+// test of every embedded migration (TestEveryGraphWritingMigrationOpensAndSealsItsTransaction).
+// No runner, boot or deploy calls it. foundation is the version that creates the protocol; legacy
+// is true only for an exact, pinned historical file (the caller owns that inventory). A legacy file
+// is never rewritten or given a transaction association. Every other graph writer must follow the
+// direct-literal open/append/seal/close protocol after foundation. A later migration also cannot
+// hide a writer in executable code, branch around one, compute a protocol argument, modify the
+// marker helper or its schema, or read or write the migration file setting elsewhere. The reader
+// reads every statement whether or not a database would run it, so it refuses an untaken branch,
+// a wrapper and a nonliteral argument, which a lock observer of the statements that ran cannot
+// see. The foundation's own files are checked separately by the catalog and migration-lock tests.
 func GraphMigrationRefusals(m Migration, foundation int, legacy bool) []string {
-	statements, parsed := parseStatements(m.SQL)
+	statements, parsed := graphStatements(m.SQL)
 	if !parsed {
 		return []string{"migration does not parse; its graph writers cannot be read"}
 	}
-	graph := false
-	for _, s := range statements {
-		if s.node != "CreateFunctionStmt" {
-			graph = graph || graphStatement(s.tree)
-		}
-	}
+	graph := writesGraph(statements)
 	if m.Version < foundation {
 		if graph && !legacy {
 			return []string{"unlisted graph-writing migration predates the graph transaction protocol"}
@@ -89,6 +90,12 @@ func GraphMigrationRefusals(m Migration, foundation int, legacy bool) []string {
 			if why != "" {
 				refuse("statement %d: %s %s", i+1, call.function, why)
 				continue
+			}
+			written := call.rows(a)
+			for _, table := range slices.Sorted(maps.Keys(written)) {
+				if written[table] > graphRowBound {
+					refuse("statement %d: %s writes %d rows of %s, above %d", i+1, call.function, written[table], table, graphRowBound)
+				}
 			}
 			switch call.function {
 			case graphTxOpen:
@@ -173,8 +180,14 @@ func GraphMigrationRefusals(m Migration, foundation int, legacy bool) []string {
 	if !opened {
 		refuse("graph-writing migration has no direct graph_tx_open")
 	}
-	if tuples > BoundedWriteRows {
-		refuse("migration appends %d tuples, above %d", tuples, BoundedWriteRows)
+	if tuples > graphRowBound {
+		refuse("migration appends %d tuples, above %d", tuples, graphRowBound)
+	}
+	closed := closeRows(statements)
+	for _, table := range slices.Sorted(maps.Keys(closed)) {
+		if closed[table] > graphRowBound {
+			refuse("the close firing writes %d rows of %s, above %d", closed[table], table, graphRowBound)
+		}
 	}
 	return refusals
 }
@@ -191,10 +204,19 @@ func graphDocument(kind, id string) (string, bool) {
 	return "", false
 }
 
+// writesGraph says whether a statement of statements, other than a function definition, writes a
+// graph or protocol table or calls the protocol (graphStatement). A definition's body runs only
+// where a statement calls it, and graphStatementSafety reads it apart.
+func writesGraph(statements []sqlStatement) bool {
+	return slices.ContainsFunc(statements, func(s sqlStatement) bool {
+		return s.node != "CreateFunctionStmt" && graphStatement(s.tree)
+	})
+}
+
 // hiddenGraphWriters names each function or procedure statements define, other than an admitted
 // protocol replacement, whose executable body writes a graph or protocol table or calls the
 // protocol (graphStatement).
-func hiddenGraphWriters(statements []statement) map[string]bool {
+func hiddenGraphWriters(statements []sqlStatement) map[string]bool {
 	hidden := map[string]bool{}
 	for _, s := range statements {
 		if s.node != "CreateFunctionStmt" {
@@ -217,7 +239,7 @@ func hiddenGraphWriters(statements []statement) map[string]bool {
 
 // callOfHiddenWriter names the first function of hidden that s calls, in its own parse tree or,
 // for a DO block or a function definition, in its executable body; "" where it calls none.
-func callOfHiddenWriter(s statement, hidden map[string]bool) string {
+func callOfHiddenWriter(s sqlStatement, hidden map[string]bool) string {
 	if len(hidden) == 0 {
 		return ""
 	}
@@ -286,7 +308,7 @@ func graphTable(name string) bool {
 
 // graphStatementSafety compares decoded names in statements and executable bodies. Strings in a
 // function definition are not executable SQL until the language-specific reader parses them.
-func graphStatementSafety(s statement, marker, protocolBody bool) []string {
+func graphStatementSafety(s sqlStatement, marker, protocolBody bool) []string {
 	var refusals []string
 	refuse := func(why string) { refusals = append(refusals, why) }
 	_, msg, ok := nodeOf(s.tree)
@@ -443,23 +465,18 @@ func protocolReplacement(f *pg_query.CreateFunctionStmt, name string) bool {
 	if len(parts) > 2 || (len(parts) == 2 && parts[0] != "public") {
 		return false
 	}
-	var parameters []struct {
+	type parameter struct {
 		name, typ string
 		array     bool
 	}
+	var parameters []parameter
 	var result string
 	switch name {
 	case graphTxOpen:
-		parameters = []struct {
-			name, typ string
-			array     bool
-		}{{"writer", "jsonb", false}, {"documents", "text", true}, {"modes", "text", true}, {"node_kinds", "text", true}, {"node_ids", "text", true}}
+		parameters = []parameter{{"writer", "jsonb", false}, {"documents", "text", true}, {"modes", "text", true}, {"node_kinds", "text", true}, {"node_ids", "text", true}}
 		result = "uuid"
 	case graphTxLockNodes:
-		parameters = []struct {
-			name, typ string
-			array     bool
-		}{{"node_kinds", "text", true}, {"node_ids", "text", true}}
+		parameters = []parameter{{"node_kinds", "text", true}, {"node_ids", "text", true}}
 		result = "void"
 	case graphTxClose:
 		result = "trigger"
@@ -482,7 +499,7 @@ func protocolReplacement(f *pg_query.CreateFunctionStmt, name string) bool {
 // executableBodies uses PostgreSQL's SQL and PL/pgSQL parsers. The latter returns each executable
 // SQL expression separately. Dynamic SQL must itself be one constant string; no unparsed body is
 // silently treated as safe. Definitions and executions remain separate.
-func executableBodies(s statement) ([]statement, string) {
+func executableBodies(s sqlStatement) ([]sqlStatement, string) {
 	var options []*pg_query.Node
 	if s.node == "CreateFunctionStmt" {
 		options = s.tree.GetCreateFunctionStmt().GetOptions()
@@ -516,11 +533,11 @@ func executableBodies(s statement) ([]statement, string) {
 		if !ok {
 			return nil, "SQL-standard body is unreadable"
 		}
-		return []statement{{node: kind, tree: node}}, ""
+		return []sqlStatement{{node: kind, tree: node}}, ""
 	}
 	switch language {
 	case "sql":
-		statements, ok := parseStatements(body)
+		statements, ok := graphStatements(body)
 		if !ok {
 			return nil, "SQL function body does not parse"
 		}
@@ -528,7 +545,7 @@ func executableBodies(s statement) ([]statement, string) {
 	case "plpgsql":
 		input := s.text
 		if s.node == "DoStmt" {
-			input = "create function graph_census_body() returns void language plpgsql as '" + strings.ReplaceAll(body, "'", "''") + "'"
+			input = "create function graph_reader_body() returns void language plpgsql as '" + strings.ReplaceAll(body, "'", "''") + "'"
 		}
 		encoded, err := pgquery.ParsePlPgSqlToJSON(input)
 		if err != nil {
@@ -538,7 +555,7 @@ func executableBodies(s statement) ([]statement, string) {
 		if err := json.Unmarshal([]byte(encoded), &parsed); err != nil {
 			return nil, "PL/pgSQL parser returned an unreadable body"
 		}
-		var statements []statement
+		var statements []sqlStatement
 		var failure string
 		var visit func(any, bool)
 		visit = func(value any, dynamic bool) {
@@ -557,13 +574,13 @@ func executableBodies(s statement) ([]statement, string) {
 						failure = "PL/pgSQL expression has no readable SQL"
 						return
 					}
-					read, ok := parseStatements(query)
+					read, ok := graphStatements(query)
 					if !ok {
-						read, ok = parseStatements("select " + query)
+						read, ok = graphStatements("select " + query)
 					}
 					if !ok {
 						if _, rhs, assigned := strings.Cut(query, ":="); assigned {
-							read, ok = parseStatements("select " + rhs)
+							read, ok = graphStatements("select " + rhs)
 						}
 					}
 					if !ok {
@@ -580,7 +597,7 @@ func executableBodies(s statement) ([]statement, string) {
 							failure = "PL/pgSQL EXECUTE computes its SQL"
 							return
 						}
-						read, ok = parseStatements(literal)
+						read, ok = graphStatements(literal)
 						if !ok {
 							failure = "PL/pgSQL EXECUTE literal does not parse"
 							return
@@ -602,9 +619,10 @@ func executableBodies(s statement) ([]statement, string) {
 	}
 }
 
-// graphNodeWriteKeys reads the existing bounded literal INSERT and primary-key UPDATE forms.
-// Every other graph/protocol write is refused, even when an empty database would execute none.
-func graphNodeWriteKeys(s statement) ([]string, string) {
+// graphNodeWriteKeys reads the bounded literal INSERT and primary-key UPDATE forms of a graph_nodes
+// write. Every other graph/protocol write is refused, even when an empty database would execute
+// none.
+func graphNodeWriteKeys(s sqlStatement) ([]string, string) {
 	var rows [][]*pg_query.Node
 	var columns []string
 	switch s.node {
@@ -652,7 +670,7 @@ func graphNodeWriteKeys(s statement) ([]string, string) {
 	default:
 		return nil, "graph write is not a direct protocol call or bounded graph_nodes write"
 	}
-	if len(rows) == 0 || len(rows) > BoundedWriteRows {
+	if len(rows) == 0 || len(rows) > graphRowBound {
 		return nil, "graph_nodes write is outside the bounded row limit"
 	}
 	kindColumn, idColumn := slices.Index(columns, "kind"), slices.Index(columns, "id")
@@ -694,4 +712,141 @@ func graphLiteral(node *pg_query.Node) bool {
 		return len(call.GetArgs()) == 0 && ((len(parts) == 1 && parts[0] == "now") || (len(parts) == 2 && parts[0] == "pg_catalog" && parts[1] == "now"))
 	}
 	return false
+}
+
+// keyRows reads a graph_nodes update's WHERE clause as the keys it names, ok false where it is
+// none of four forms, each comparing a column of the table the update writes with =: column =
+// value; column IN (value, …); (column, …) IN ((value, …), …); and column = value AND column =
+// value …. columns are the columns the clause names, in its order, and rows the values each key
+// gives them, in the same order. Postgres reads an IN of values as an = ANY of an array, and an IN
+// of rows as an OR of the rows' equalities, which it searches the primary key's index for, one
+// probe a key. NOT IN, <> and any other operator are refused.
+func keyRows(where *pg_query.Node, qualifier string) (columns []string, rows [][]*pg_query.Node, ok bool) {
+	kind, _, ok := nodeOf(where)
+	if !ok {
+		return nil, nil, false
+	}
+	if kind == "BoolExpr" {
+		and := where.GetBoolExpr()
+		if !keyConjunctionFields.admits(and.ProtoReflect()) || and.GetBoolop() != pg_query.BoolExprType_AND_EXPR {
+			return nil, nil, false
+		}
+		var row []*pg_query.Node
+		for _, arg := range and.GetArgs() {
+			expr := arg.GetAExpr()
+			if !equality(expr) || expr.GetKind() != pg_query.A_Expr_Kind_AEXPR_OP {
+				return nil, nil, false
+			}
+			column, ok := columnOf(expr.GetLexpr(), qualifier)
+			if !ok {
+				return nil, nil, false
+			}
+			columns, row = append(columns, column), append(row, expr.GetRexpr())
+		}
+		return columns, [][]*pg_query.Node{row}, true
+	}
+	expr := where.GetAExpr()
+	if !equality(expr) {
+		return nil, nil, false
+	}
+	switch expr.GetKind() {
+	case pg_query.A_Expr_Kind_AEXPR_OP:
+		column, ok := columnOf(expr.GetLexpr(), qualifier)
+		return []string{column}, [][]*pg_query.Node{{expr.GetRexpr()}}, ok
+	case pg_query.A_Expr_Kind_AEXPR_IN:
+		items, ok := nodeFields(expr.GetRexpr(), listItemsFields)
+		if !ok {
+			return nil, nil, false
+		}
+		if column, ok := columnOf(expr.GetLexpr(), qualifier); ok {
+			for _, item := range items {
+				rows = append(rows, []*pg_query.Node{item})
+			}
+			return []string{column}, rows, true
+		}
+		args, ok := nodeFields(expr.GetLexpr(), keyRowFields)
+		if !ok {
+			return nil, nil, false
+		}
+		for _, arg := range args {
+			column, ok := columnOf(arg, qualifier)
+			if !ok {
+				return nil, nil, false
+			}
+			columns = append(columns, column)
+		}
+		for _, item := range items {
+			values, ok := nodeFields(item, keyRowFields)
+			if !ok || len(values) != len(columns) {
+				return nil, nil, false
+			}
+			rows = append(rows, values)
+		}
+		return columns, rows, true
+	}
+	return nil, nil, false
+}
+
+// equality says whether expr, an A_Expr of keyRows, holds no field outside its kind, its operator,
+// its two sides and its location, and whether its operator is an unqualified =.
+func equality(expr *pg_query.A_Expr) bool {
+	if !keyComparisonFields.admits(expr.ProtoReflect()) {
+		return false
+	}
+	name := names(expr.GetName())
+	return len(name) == 1 && name[0] == "="
+}
+
+// nodeFields reads a node of list's kind, admitted by list, as the items of its one list field:
+// a List's items or a RowExpr's args; ok false where that list is empty, and for any other node.
+func nodeFields(raw *pg_query.Node, list *fieldList) ([]*pg_query.Node, bool) {
+	_, m, _ := nodeOf(raw)
+	if !list.admits(m) {
+		return nil, false
+	}
+	var items []*pg_query.Node
+	switch list.kind {
+	case "List":
+		items = raw.GetList().GetItems()
+	case "RowExpr":
+		items = raw.GetRowExpr().GetArgs()
+	}
+	if len(items) == 0 {
+		return nil, false
+	}
+	return items, true
+}
+
+// columnOf reads a ColumnRef as the column it names: one part, or two whose first is qualifier,
+// the name the update reads the table by. A star, a column of another relation and a name of three
+// parts are refused.
+func columnOf(raw *pg_query.Node, qualifier string) (string, bool) {
+	ref := raw.GetColumnRef()
+	if !columnReferenceFields.admits(ref.ProtoReflect()) {
+		return "", false
+	}
+	name := names(ref.GetFields())
+	if slices.Contains(name, "") {
+		return "", false
+	}
+	switch {
+	case len(name) == 1:
+		return name[0], true
+	case len(name) == 2 && name[0] == qualifier:
+		return name[1], true
+	}
+	return "", false
+}
+
+// sameColumns says whether columns names each column of key once and no other.
+func sameColumns(columns, key []string) bool {
+	if len(columns) != len(key) {
+		return false
+	}
+	for _, column := range key {
+		if i := slices.Index(columns, column); i < 0 || slices.Contains(columns[i+1:], column) {
+			return false
+		}
+	}
+	return true
 }

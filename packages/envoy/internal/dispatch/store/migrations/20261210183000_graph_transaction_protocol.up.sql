@@ -122,7 +122,7 @@ create table public.graph_transaction_events (
 create index graph_transaction_events_position on public.graph_transaction_events (commit_position, event_id);
 
 -- The only reader of this setting. Later protocol bodies call the schema-qualified helper;
--- a later migration cannot replace, alter, drop, move or remove access to it (migration census).
+-- a later migration cannot replace, alter, drop, move or remove access to it (graph SQL reader).
 create function public.graph_tx_migration_file() returns text language sql stable as $$
   select pg_catalog.current_setting('dispatch.migration_file', true)
 $$;

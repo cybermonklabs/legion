@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"io/fs"
 	"slices"
 	"strings"
@@ -19,10 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// These are A's migrations above the incorporated main db3dc1a4. Subsequent protocol/read-view
-// requests add their own arm here, not a second fixture-only migration harness. Each arm removes
-// its files to obtain the preceding schema and applies their original embedded text with the real
-// runner while the legacy reader and writer remain open.
+// Each arm names the migrations one change adds. A later migration that must apply beside open
+// graph transactions adds its own arm here, not a second migration harness. An arm removes its
+// files to obtain the preceding schema and applies their embedded text with the real runner
+// while the legacy reader and writer remain open.
 var graphMigrationArms = []struct {
 	name  string
 	files []string
@@ -55,7 +54,7 @@ func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
 					if entry.Name() == file {
 						found[file] = true
 					}
-					if strings.TrimSuffix(entry.Name(), ".up.sql") == strings.TrimSuffix(file, ".up.sql") || strings.TrimSuffix(entry.Name(), ".census.sql") == strings.TrimSuffix(file, ".up.sql") || strings.TrimSuffix(entry.Name(), ".down.sql") == strings.TrimSuffix(file, ".up.sql") {
+					if strings.TrimSuffix(entry.Name(), ".up.sql") == strings.TrimSuffix(file, ".up.sql") || strings.TrimSuffix(entry.Name(), ".down.sql") == strings.TrimSuffix(file, ".up.sql") {
 						skip = true
 					}
 				}
@@ -85,7 +84,7 @@ func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
 				t.Cleanup(func() { _ = conn.Close(context.Background()) })
 				return conn
 			}
-			readerConn, writerConn, censusConn := connect(), connect(), connect()
+			readerConn, writerConn, observerConn := connect(), connect(), connect()
 			reader, err := readerConn.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -102,44 +101,23 @@ func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
 			if _, err := writer.Exec(ctx, `insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event) values ('person','migration-lock-probe','probe','value','legacy',now(),'{}',0)`); err != nil {
 				t.Fatal(err)
 			}
-			before := graphLegacyCatalog(t, ctx, censusConn)
-			migrations, err := pgmigrate.Load(full, "migrations")
-			if err != nil {
-				t.Fatal(err)
-			}
-			report, err := pgmigrate.Census(ctx, censusConn, migrations, "schema_migrations", pgmigrate.CensusOptions{LongTransaction: time.Nanosecond})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if report.Refused() {
-				t.Fatalf("census refused A beside legacy transactions: %+v", report.Pending)
-			}
-			for _, entry := range report.Pending {
-				t.Logf("census admitted %s: %+v", entry.Migration.Name, entry.Tables)
-			}
+			before := graphLegacyCatalog(t, ctx, observerConn)
 			if err := db.Migrate(ctx); err != nil {
 				t.Fatalf("real runner beside open legacy reader/writer: %v", err)
 			}
-			if after := graphLegacyCatalog(t, ctx, censusConn); !slices.Equal(before, after) {
-				t.Fatalf("A changed a graph table's columns/indexes/constraints/triggers\nbefore=%v\nafter=%v", before, after)
+			if after := graphLegacyCatalog(t, ctx, observerConn); !slices.Equal(before, after) {
+				t.Fatalf("%s changed a graph table's columns/indexes/constraints/triggers\nbefore=%v\nafter=%v", arm.name, before, after)
 			}
 			for _, file := range arm.files {
 				var recorded bool
-				if err := censusConn.QueryRow(ctx, `select exists (select from schema_migrations where name=$1)`, file).Scan(&recorded); err != nil || !recorded {
+				if err := observerConn.QueryRow(ctx, `select exists (select from schema_migrations where name=$1)`, file).Scan(&recorded); err != nil || !recorded {
 					t.Fatalf("runner recorded %s=%v: %v", file, recorded, err)
 				}
 				t.Logf("runner applied %s while reader pid=%d and writer pid=%d remained in their transactions", file, readerConn.PgConn().PID(), writerConn.PgConn().PID())
 			}
-			// The same census must refuse the control by the held graph table's name. A tiny age
-			// threshold gives the fresh test holders the same verdict as a long production holder.
+			// No pre-deploy census remains. The real runner's ALTER control must still queue
+			// for ACCESS EXCLUSIVE behind the open graph transactions and fail within the bound.
 			probe := pgmigrate.Migration{Version: 20261211193000, Name: "20261211193000_graph_lock_probe.up.sql", SQL: `alter table graph_tuples add column probe bigint`}
-			control, err := pgmigrate.Census(ctx, censusConn, append(slices.Clone(migrations), probe), "schema_migrations", pgmigrate.CensusOptions{LongTransaction: time.Nanosecond})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !control.Refused() || !strings.Contains(fmt.Sprint(control.Pending), "graph_tuples") {
-				t.Fatalf("census did not refuse graph_tuples probe: %+v", control.Pending)
-			}
 			probeSet := fstest.MapFS{"migrations/" + probe.Name: &fstest.MapFile{Data: []byte(probe.SQL)}}
 			done := make(chan error, 1)
 			go func() { done <- db.MigrateSet(ctx, probeSet) }()
@@ -156,7 +134,7 @@ func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
 					return
 				case <-ticks.C:
 					var waits bool
-					err := censusConn.QueryRow(ctx, `select exists (select from pg_locks l where l.locktype='relation' and l.relation='graph_tuples'::regclass and l.mode='AccessExclusiveLock' and not l.granted and (pg_blocking_pids(l.pid) && $1::integer[]))`, []int32{int32(readerConn.PgConn().PID()), int32(writerConn.PgConn().PID())}).Scan(&waits)
+					err := observerConn.QueryRow(ctx, `select exists (select from pg_locks l where l.locktype='relation' and l.relation='graph_tuples'::regclass and l.mode='AccessExclusiveLock' and not l.granted and (pg_blocking_pids(l.pid) && $1::integer[]))`, []int32{int32(readerConn.PgConn().PID()), int32(writerConn.PgConn().PID())}).Scan(&waits)
 					if err == nil && waits {
 						observed = true
 					}
@@ -166,7 +144,8 @@ func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
 	}
 }
 
-// graphLegacyCatalog records the real graph table catalog on both sides of A, not SQL spelling.
+// graphLegacyCatalog records the columns, indexes, constraints and triggers of graph_nodes and
+// graph_tuples as the catalog holds them, not as SQL spells them.
 func graphLegacyCatalog(t *testing.T, ctx context.Context, conn *pgx.Conn) []string {
 	t.Helper()
 	rows, err := conn.Query(ctx, `select 'column:'||attrelid::regclass||':'||attname||':'||format_type(atttypid,atttypmod)||':'||attnotnull from pg_attribute where attrelid in ('graph_nodes'::regclass,'graph_tuples'::regclass) and attnum>0 and not attisdropped

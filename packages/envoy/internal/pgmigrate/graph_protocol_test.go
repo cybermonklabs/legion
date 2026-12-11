@@ -1,9 +1,7 @@
 package pgmigrate
 
 import (
-	"context"
 	_ "embed"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -11,21 +9,9 @@ import (
 //go:embed testdata/graph_protocol_marker.sql
 var graphProtocolMarker string
 
-func TestTheCensusReadsAProtocolCallWithItsBounds(t *testing.T) {
+func TestTheGraphReaderReadsAProtocolCallWithItsBounds(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	const fixture = `create table schema_migrations (version bigint primary key); insert into schema_migrations values (1);
-	create table graph_transactions (id integer primary key);
-	create table graph_document_gates (id integer primary key);
-	create table graph_node_heads (id integer primary key);
-	create table graph_tuples (id integer primary key);
-	create table graph_commit_positions (id integer primary key);
-	create table graph_tuple_transactions (id integer primary key);
-	create table graph_relation_heads (id integer primary key);
-	create table graph_value_heads (id integer primary key);`
-	conn := fixtureDatabase(t, ctx, "pgmigrate_graph", "graph protocol census", fixture)
 	const file = "20261211120000_graph_fixture.up.sql"
-	marker := graphProtocolMarker
 	const good = `select graph_tx_open('{"kind":"migration","service":"migration:20261211120000_graph_fixture.up.sql"}'::jsonb, '{d}'::text[], '{exclusive}'::text[], '{artifact,block}'::text[], '{d,d#b}'::text[]);
 	select graph_tx_lock_nodes('{block}'::text[], '{d#c}'::text[]);
 	select graph_tx_append_tuples('{block}'::text[], '{d#b}'::text[], '{text}'::text[], '{value}'::text[], '{hello}'::text[], '{true}'::boolean[]);
@@ -39,59 +25,52 @@ func TestTheCensusReadsAProtocolCallWithItsBounds(t *testing.T) {
 		refused   bool
 		gates     bool
 	}{
-		{"literal", marker + good, false, true},
-		{"array cast literal", marker + arrayCast, false, true},
-		{"empty array cast takes no gate", marker + documentFree, false, false},
-		{"nonliteral", marker + strings.Replace(good, "'{d,d#b}'::text[]", "array(select id::text from graph_transactions)", 1), true, true},
-		{"array cast of a subquery", marker + strings.Replace(arrayCast, "ARRAY['d','d#b']::text[]", "ARRAY['d',(select 'd#b')]::text[]", 1), true, true},
-		{"array cast with a null element", marker + strings.Replace(arrayCast, "ARRAY['d','d#b']::text[]", "ARRAY['d',null]::text[]", 1), true, true},
-		{"unequal lengths", marker + strings.Replace(good, "'{d,d#b}'::text[]", "'{d}'::text[]", 1), true, true},
-		{"wrong marker file", strings.Replace(marker, file, "another.up.sql", 1) + good, true, true},
+		{"literal", graphProtocolMarker + good, false, true},
+		{"array cast literal", graphProtocolMarker + arrayCast, false, true},
+		{"empty array cast takes no gate", graphProtocolMarker + documentFree, false, false},
+		{"nonliteral", graphProtocolMarker + strings.Replace(good, "'{d,d#b}'::text[]", "array(select id::text from graph_transactions)", 1), true, true},
+		{"array cast of a subquery", graphProtocolMarker + strings.Replace(arrayCast, "ARRAY['d','d#b']::text[]", "ARRAY['d',(select 'd#b')]::text[]", 1), true, true},
+		{"array cast with a null element", graphProtocolMarker + strings.Replace(arrayCast, "ARRAY['d','d#b']::text[]", "ARRAY['d',null]::text[]", 1), true, true},
+		{"unequal lengths", graphProtocolMarker + strings.Replace(good, "'{d,d#b}'::text[]", "'{d}'::text[]", 1), true, true},
+		{"wrong marker file", strings.Replace(graphProtocolMarker, file, "another.up.sql", 1) + good, true, true},
 		{"search path set_config", "select set_config('search_path', 'public', true);" + good, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := Migration{Version: 20261211120000, Name: file, SQL: tc.sql}
-			report, err := Census(ctx, conn, []Migration{m}, "schema_migrations", CensusOptions{TableLimit: 1})
-			if err != nil {
-				t.Fatal(err)
+			refusals := GraphMigrationRefusals(m, 20261210183000, false)
+			if (len(refusals) != 0) != tc.refused {
+				t.Fatalf("refusals=%v, want refused=%v", refusals, tc.refused)
 			}
-			if report.Refused() != tc.refused {
-				t.Fatalf("refused=%v, want %v: %+v", report.Refused(), tc.refused, report.Pending)
+			if tc.refused {
+				return
 			}
-			if !tc.refused {
-				gates := false
-				for _, table := range report.Pending[0].Tables {
-					if table.Through != "" || table.BoundedWrites == 0 {
-						t.Errorf("table was not a named bounded write: %+v", table)
-					}
-					gates = gates || table.Name == "graph_document_gates"
+			statements, ok := graphStatements(tc.sql)
+			if !ok {
+				t.Fatal("admitted migration did not parse")
+			}
+			gates := false
+			for _, statement := range statements {
+				call, direct := protocolCallOf(statement)
+				if !direct {
+					continue
 				}
-				if gates != tc.gates {
-					t.Errorf("graph_document_gates named=%v, want %v: %+v", gates, tc.gates, report.Pending[0].Tables)
+				args, why := call.read()
+				if why != "" {
+					t.Fatal(why)
 				}
+				_, namesGates := call.rows(args)["graph_document_gates"]
+				gates = gates || namesGates
+			}
+			if gates != tc.gates {
+				t.Errorf("graph_document_gates named=%v, want %v", gates, tc.gates)
 			}
 		})
-	}
-	for _, tc := range []struct {
-		sql  string
-		want []string
-	}{
-		{`select graph_tx_open('{}'::jsonb, '{}'::text[], '{}'::text[], '{person}'::text[], '{alice}'::text[])`, []string{"graph_node_heads", "graph_transactions"}},
-		{`select graph_tx_open('{}'::jsonb, '{d}'::text[], '{shared}'::text[], '{}'::text[], '{}'::text[])`, []string{"graph_document_gates", "graph_node_heads", "graph_transactions"}},
-		{`select graph_tx_open('{}'::jsonb, ARRAY[]::text[], ARRAY[]::text[], '{person}'::text[], '{alice}'::text[])`, []string{"graph_node_heads", "graph_transactions"}},
-		{`select graph_tx_open('{}'::jsonb, ARRAY['d']::text[], ARRAY['shared']::text[], '{}'::text[], '{}'::text[])`, []string{"graph_document_gates", "graph_node_heads", "graph_transactions"}},
-		{`select graph_tx_append_tuples('{person}'::text[], '{alice}'::text[], '{x}'::text[], '{value}'::text[], '{v}'::text[], '{true}'::boolean[])`, []string{"graph_tuples"}},
-		{`create function unused() returns void language sql as $$select graph_tx_lock_nodes('{person}'::text[], '{alice}'::text[])$$`, nil},
-	} {
-		if got := TouchedTables(tc.sql); !slices.Equal(got, tc.want) {
-			t.Errorf("TouchedTables(%s)=%v; want %v", tc.sql, got, tc.want)
-		}
 	}
 }
 
 func TestProtocolBoundsArePerArgumentAndPerTable(t *testing.T) {
 	t.Parallel()
-	statements, ok := parseStatements(`select graph_tx_open('{"kind":"migration","service":"migration:f.up.sql"}', '{b,a,b}'::text[], '{shared,exclusive,exclusive}'::text[], '{person,person}'::text[], '{x,y}'::text[]);
+	statements, ok := graphStatements(`select graph_tx_open('{"kind":"migration","service":"migration:f.up.sql"}', '{b,a,b}'::text[], '{shared,exclusive,exclusive}'::text[], '{person,person}'::text[], '{x,y}'::text[]);
 	select graph_tx_lock_nodes('{block}'::text[], '{a#b}'::text[]);
 	select graph_tx_append_tuples('{person,person}'::text[], '{x,y}'::text[], '{x,y}'::text[], '{value,value}'::text[], '{1,2}'::text[], '{true,false}'::boolean[]);
 	select graph_tx_seal(); set constraints graph_transactions_close immediate;`)
@@ -110,8 +89,64 @@ func TestProtocolBoundsArePerArgumentAndPerTable(t *testing.T) {
 	if bounds["graph_transactions"] != 1 || bounds["graph_document_gates"] != 3 || bounds["graph_node_heads"] != 2 {
 		t.Fatalf("open bounds=%v", bounds)
 	}
-	closed, why := closeRows(statements)
-	if why != "" || closed["graph_commit_positions"] != 1 || closed["graph_tuple_transactions"] != 2 || closed["graph_relation_heads"] != 2 || closed["graph_value_heads"] != 2 || closed["graph_node_heads"] != 5 {
-		t.Fatalf("close bounds=%v: %s", closed, why)
+	closed := closeRows(statements)
+	if closed["graph_commit_positions"] != 1 || closed["graph_tuple_transactions"] != 2 || closed["graph_relation_heads"] != 2 || closed["graph_value_heads"] != 2 || closed["graph_node_heads"] != 5 {
+		t.Fatalf("close bounds=%v", closed)
+	}
+}
+
+func TestTheGraphReaderRefusesEveryOperationAboveItsBound(t *testing.T) {
+	t.Parallel()
+	const file = "20261211120000_graph_fixture.up.sql"
+	array := func(value, typ string, n int) string {
+		return "'{" + strings.TrimSuffix(strings.Repeat(value+",", n), ",") + "}'::" + typ + "[]"
+	}
+	open := func(documents, nodes int) string {
+		return `select graph_tx_open('{"kind":"migration","service":"migration:` + file + `"}', ` +
+			array("d", "text", documents) + ", " + array("exclusive", "text", documents) + ", " +
+			array("block", "text", nodes) + ", " + array("d#b", "text", nodes) + ");"
+	}
+	appendTuples := func(n int) string {
+		return "select graph_tx_append_tuples(" + array("block", "text", n) + ", " + array("d#b", "text", n) +
+			", " + array("text", "text", n) + ", " + array("value", "text", n) + ", " + array("v", "text", n) +
+			", " + array("true", "boolean", n) + ");"
+	}
+	const close = "select graph_tx_seal(); set constraints graph_transactions_close immediate;"
+	for _, tc := range []struct {
+		name, body, refusal string
+	}{
+		{"within bounds", open(1, 1) + appendTuples(2), ""},
+		{"open documents", open(1001, 1), "graph_document_gates"},
+		{"open nodes", open(1, 1001), "graph_node_heads"},
+		{"lazy nodes", open(1, 1) + "select graph_tx_lock_nodes(" + array("block", "text", 1001) + ", " + array("d#b", "text", 1001) + ");", "graph_node_heads"},
+		{"one append", open(1, 1) + appendTuples(1001), "graph_tuples"},
+		{"two individually bounded appends", open(1, 1) + appendTuples(600) + appendTuples(600), "migration appends 1200 tuples"},
+		{"combined close heads", open(1, 600) + appendTuples(401), "the close firing writes 1001 rows of graph_node_heads"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := Migration{Version: 20261211120000, Name: file, SQL: graphProtocolMarker + tc.body + close}
+			refusals := GraphMigrationRefusals(m, 20261210183000, false)
+			if tc.refusal == "" {
+				if len(refusals) != 0 {
+					t.Fatalf("within-bound migration refused: %v", refusals)
+				}
+			} else if !strings.Contains(strings.Join(refusals, "; "), tc.refusal) {
+				t.Fatalf("refusals=%v, want one saying %q", refusals, tc.refusal)
+			}
+		})
+	}
+}
+
+func TestTheGraphReaderRefusesARawZeroRowWriter(t *testing.T) {
+	t.Parallel()
+	for _, sql := range []string{
+		`update graph_tuples set asserted = false where false`,
+		`with hidden as (update graph_tuples set asserted = false where false returning seq) select true`,
+		`delete from graph_nodes where false`,
+	} {
+		m := Migration{Version: 20261211120000, Name: "20261211120000_zero_row_control.up.sql", SQL: sql}
+		if refusals := GraphMigrationRefusals(m, 20261210183000, false); len(refusals) == 0 {
+			t.Fatalf("raw zero-row writer was admitted: %s", sql)
+		}
 	}
 }

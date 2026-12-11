@@ -37,9 +37,15 @@ func TestNoGoSourceNamesTheMigrationFile(t *testing.T) {
 		"alias reference":  "package pgmigrate\nvar alias = migrationFileSetting\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			control := fstest.MapFS{"internal/dispatch/new_writer.go": &fstest.MapFile{Data: []byte(text)}}
-			if err := noGoMigrationFileName(control); err == nil || !strings.Contains(err.Error(), "new_writer.go") {
-				t.Fatalf("source fixture was not refused by name: %v", err)
+			for _, path := range []string{"cmd/cipherd/new_writer.go", "internal/cipher/new_writer.go", "internal/dispatch/new_writer.go"} {
+				// WalkDir must name the first offender, not the later copy in zzz.go.
+				control := fstest.MapFS{
+					path:     &fstest.MapFile{Data: []byte(text)},
+					"zzz.go": &fstest.MapFile{Data: []byte(text)},
+				}
+				if err := noGoMigrationFileName(control); err == nil || !strings.HasPrefix(err.Error(), path+" ") {
+					t.Fatalf("source fixture %s was not refused first by name: %v", path, err)
+				}
 			}
 		})
 	}
@@ -47,15 +53,20 @@ func TestNoGoSourceNamesTheMigrationFile(t *testing.T) {
 
 // The classifier's one private constant is data inspection, not database authority. Every use
 // must be a comparison in one of the two parsed-SQL readers. In particular it cannot be passed
-// into Exec/Query, used to build SQL, assigned to an alias, or exported.
+// into Exec/Query, used to build SQL, assigned to an alias, or exported. The census reads every
+// Go file under source but this file, which holds the open's refusal test, and names the first
+// offender in the walk's order.
 func noGoMigrationFileName(source fs.FS) error {
+	const classifierFile = "internal/pgmigrate/graph_protocol.go"
 	declarations, files := 0, 0
 	err := fs.WalkDir(source, ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if entry.IsDir() {
-			if path == "internal/cipher" || path == "cmd/cipherd" || entry.Name() == "testdata" || entry.Name() == "node_modules" || entry.Name() == "vendor" || (path != "." && strings.HasPrefix(entry.Name(), ".")) {
+			// No Go source of the module: the go tool builds nothing under testdata, where the
+			// fixtures are, or under a dot directory, and node_modules and vendor hold other code.
+			if entry.Name() == "testdata" || entry.Name() == "node_modules" || entry.Name() == "vendor" || (path != "." && strings.HasPrefix(entry.Name(), ".")) {
 				return fs.SkipDir
 			}
 			return nil
@@ -68,29 +79,27 @@ func noGoMigrationFileName(source fs.FS) error {
 			return err
 		}
 		files++
-		file, err := parser.ParseFile(token.NewFileSet(), path, text, 0)
+		file, err := parser.ParseFile(token.NewFileSet(), path, text, parser.SkipObjectResolution)
 		if err != nil {
 			return err
 		}
-		parents := map[ast.Node]ast.Node{}
-		var stack []ast.Node
-		ast.Inspect(file, func(n ast.Node) bool {
-			if n == nil {
-				stack = stack[:len(stack)-1]
-				return true
+		// Most files hold no candidate, so the parents are mapped at the first one.
+		var parents map[ast.Node]ast.Node
+		parentOf := func(n ast.Node) ast.Node {
+			if parents == nil {
+				parents = sourceParents(file)
 			}
-			if len(stack) > 0 {
-				parents[n] = stack[len(stack)-1]
-			}
-			stack = append(stack, n)
-			return true
-		})
+			return parents[n]
+		}
 		isDeclaration := func(n ast.Node) bool {
-			spec, ok := parents[n].(*ast.ValueSpec)
-			if !ok || len(spec.Names) != 1 || spec.Names[0].Name != "migrationFileSetting" || len(spec.Values) != 1 || path != "internal/pgmigrate/graph_protocol.go" {
+			if path != classifierFile {
 				return false
 			}
-			decl, ok := parents[spec].(*ast.GenDecl)
+			spec, ok := parentOf(n).(*ast.ValueSpec)
+			if !ok || len(spec.Names) != 1 || spec.Names[0].Name != "migrationFileSetting" || len(spec.Values) != 1 {
+				return false
+			}
+			decl, ok := parentOf(spec).(*ast.GenDecl)
 			return ok && decl.Tok == token.CONST
 		}
 		var refused error
@@ -113,15 +122,15 @@ func noGoMigrationFileName(source fs.FS) error {
 				return true
 			}
 			function := ""
-			for parent := parents[n]; parent != nil; parent = parents[parent] {
+			for parent := parentOf(n); parent != nil; parent = parentOf(parent) {
 				if decl, ok := parent.(*ast.FuncDecl); ok {
 					function = decl.Name.Name
 					break
 				}
 			}
-			reader := (path == "internal/pgmigrate/graph_protocol.go" && function == "migrationFileMarker") || (path == "internal/pgmigrate/graph_migrations.go" && function == "graphStatementSafety")
+			reader := (path == classifierFile && function == "migrationFileMarker") || (path == "internal/pgmigrate/graph_migrations.go" && function == "graphStatementSafety")
 			comparison := false
-			switch parent := parents[n].(type) {
+			switch parent := parentOf(n).(type) {
 			case *ast.BinaryExpr:
 				comparison = parent.Op == token.EQL || parent.Op == token.NEQ
 			case *ast.CallExpr:
@@ -147,6 +156,26 @@ func noGoMigrationFileName(source fs.FS) error {
 	return nil
 }
 
+// sourceParents maps each node of file to the node that holds it.
+func sourceParents(file *ast.File) map[ast.Node]ast.Node {
+	parents := map[ast.Node]ast.Node{}
+	var stack []ast.Node
+	ast.Inspect(file, func(n ast.Node) bool {
+		if n == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		if len(stack) > 0 {
+			parents[n] = stack[len(stack)-1]
+		}
+		stack = append(stack, n)
+		return true
+	})
+	return parents
+}
+
+// migrationSourceString is the value of expr where it is a string literal or a sum of them, in
+// parentheses or not, and known false for any other expression.
 func migrationSourceString(expr ast.Expr) (string, bool) {
 	switch n := expr.(type) {
 	case *ast.BasicLit:
@@ -158,9 +187,15 @@ func migrationSourceString(expr ast.Expr) (string, bool) {
 		return migrationSourceString(n.X)
 	case *ast.BinaryExpr:
 		if n.Op == token.ADD {
-			left, l := migrationSourceString(n.X)
-			right, r := migrationSourceString(n.Y)
-			return left + right, l && r
+			left, known := migrationSourceString(n.X)
+			if !known {
+				return "", false
+			}
+			right, known := migrationSourceString(n.Y)
+			if !known {
+				return "", false
+			}
+			return left + right, true
 		}
 	}
 	return "", false

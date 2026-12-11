@@ -1,6 +1,6 @@
 -- Both columns have constant defaults: earlier rows read 0 without a table rewrite. Earlier
--- processes name their insert/select columns. A, B and C still advertise 0; only the build that
--- installs the active close advertises 1. The arrival gate is a new two-key advisory identity
+-- processes name their insert/select columns. Every build advertises 0 until the one that
+-- installs the active close, which advertises 1. The arrival gate is a new two-key advisory identity
 -- ("GRPA", 0; store.GraphArrivalGateNamespace and GraphArrivalGateKey), not the owner-lock gate.
 -- No graph table is altered. The preceding migration creates these side tables before any build
 -- can write them.
@@ -37,7 +37,17 @@ end $$;
 -- BEFORE INSERT also fires for INSERT ... ON CONFLICT DO UPDATE: every old publish,
 -- registration and lapsed/pruned process's readmission is an arrival. A plain heartbeat UPDATE
 -- fires neither trigger. A publication later holds this same arrival gate shared.
-create trigger dashboard_builds_graph_legacy_arrival before insert on public.dashboard_builds
+--
+-- Postgres fires the BEFORE INSERT triggers of a table in the order of their names, and each of
+-- these two must fire after its table's owner lock arrival trigger
+-- (dashboard_builds_owner_lock_legacy_arrival, server_processes_owner_lock_legacy_arrival,
+-- 20261115200014): hence the z_ in each name. An arrival that waits for the owner lock gate then
+-- holds no graph arrival gate, so a second arrival queues behind it at the owner lock gate, under
+-- that gate's own bounds, as it did before these triggers. Fired first, these would hold the
+-- graph arrival gate for as long as the arrival waits for the owner lock gate, and a registration
+-- behind it would be refused here at 5 seconds instead. A rename that sorts either name before
+-- its owner lock trigger breaks this.
+create trigger dashboard_builds_z_graph_legacy_arrival before insert on public.dashboard_builds
   for each row when (new.graph_transaction_protocol < 1) execute function public.graph_legacy_build_arrival();
-create trigger server_processes_graph_legacy_arrival before insert on public.server_processes
+create trigger server_processes_z_graph_legacy_arrival before insert on public.server_processes
   for each row when (new.graph_transaction_protocol < 1) execute function public.graph_legacy_process_arrival();
