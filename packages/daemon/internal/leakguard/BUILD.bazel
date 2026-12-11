@@ -1,4 +1,11 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+
+# The push step's harness, every test of prepush_step_test.go and the files of its kits, rig,
+# census and GitHub rig beside it, which leakguard_prepush_step_test runs and leakguard_test skips:
+# it builds legion with the host go in the checkout. A test the harness adds later under either
+# prefix lands in the part.
+# keep
+PREPUSH_STEP_HARNESS = "^TestPush(Step|esOutsideTheWrappers)"
 
 go_library(
     name = "leakguard",
@@ -80,6 +87,11 @@ go_test(
         "objects_test.go",
         "parent_held_test.go",
         "parent_read_test.go",
+        "prepush_census_test.go",
+        "prepush_github_test.go",
+        "prepush_kit_test.go",
+        "prepush_rig_test.go",
+        "prepush_step_test.go",
         "privatecopy_test.go",
         "push_test.go",
         "repository_test.go",
@@ -102,6 +114,12 @@ go_test(
         "visibility_unserved_test.go",
         "wrappers_test.go",
     ],
+    # Every test but the push step's harness (PREPUSH_STEP_HARNESS), which
+    # leakguard_prepush_step_test runs.
+    args = [
+        "-test.skip",
+        PREPUSH_STEP_HARNESS,
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/daemon:files_docker_all",  # keep
         "//packages/daemon/cmd/legion:testdata/gh-help/api.txt",  # keep
@@ -118,6 +136,7 @@ go_test(
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/runtime/sandbox",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testport",
@@ -125,6 +144,7 @@ go_test(
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/githubrate",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",
     ] + select({
@@ -136,4 +156,27 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# The push step's harness, with leakguard_test's data and the legion source it builds
+# (prepush_kit_test.go's buildKit), outside the sandbox with the host go.
+# keep
+go_test_part(
+    name = "leakguard_prepush_step_test",
+    of = "leakguard_test",
+    args = [
+        "-test.run",
+        PREPUSH_STEP_HARNESS,
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/daemon:files_docker_all",
+        "//packages/daemon:legion_go_srcs",
+        "//packages/daemon/cmd/legion:testdata/gh-help/api.txt",
+        "//packages/daemon/cmd/legion:testdata/gh-help/workflow_run.txt",
+    ],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
