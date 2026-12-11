@@ -1518,11 +1518,10 @@ async function liveAnswer(seeded: LiveCheckSeed) {
 
 // A check of production run after the merge is decided by the current deploy of the program it
 // names, as the server reads it (`readsTheLiveDeploy`, `liveResultStands`), and never by a pass
-// at its basis: the page once drew such a check Passed where the results route answered that it
-// could not tell (dispatch://INFRA-5610). A pass at the merge reads Cannot tell with no deploy of
-// `dispatch`, and again once a deploy of it at another commit is recorded, against which the
-// server counts the pass for nothing. The server's answer is read before each load, so each load
-// reads the page's reading of that answer, and not a read that had not yet placed the merge.
+// at its basis. A pass at the merge reads Cannot tell with no deploy of `dispatch`, and again
+// once a deploy of it at another commit is recorded, against which the server counts the pass
+// for nothing. The server's answer is read before each load, so each load reads the page's reading
+// of that answer, and not a read that had not yet placed the merge.
 // SLOW(>=2s): an issue with a merged pull request, a check and a pass seeded and waited for in the
 // coverage and results reads, then the view loaded twice, around a recorded deploy.
 test("the Verification view reads a production check after the merge by the deploy of its program", async ({

@@ -153,7 +153,7 @@ test("the passed tile counts the checks that read Passed at the commit the page 
 
 // A check of production run after the merge reads the current deploy of its program, and with
 // no deploy the results route answers unknown (`no_deploy`), so its pass at the basis is no pass
-// the tile counts (dispatch://INFRA-5610). The same check before the merge reads no deploy, and
+// the tile counts. The same check before the merge reads no deploy, and
 // the tile counts its pass.
 test("the passed tile leaves out a production check after the merge with no deploy of its program, over a pass at its basis", () => {
   const c1 = checkOf("c1");

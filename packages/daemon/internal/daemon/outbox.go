@@ -1352,6 +1352,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.closeWaitPublish(ctx, row, value)
 	case record.MergeRead:
 		return r.mergeRead(ctx, row, value)
+	case record.ForwardMergeRead:
+		return r.forwardMergeRead(ctx, row, value)
 	case record.StateChange, record.StateAdmission, record.StateBoot:
 		return r.stateEvents(ctx, row, payload)
 	default:

@@ -189,10 +189,9 @@ test("with no named commit each check reads as it stands on its own", () => {
 // on the default branch (the server's `readsTheLiveDeploy`, `results_deploys.go`). The server
 // decides it by the current deploy of the program it reads, counting only the results recorded
 // at that deploy's commit after it went out (`markNotCounted`), and answers over them alone
-// (`liveResultStands`), so its row reads that answer and no pass at its basis. The issue page
-// once read Passed where the results route answered unknown, with no deploy and after a deploy
-// at another commit (dispatch://INFRA-5610). Each test below is one case: a live check under
-// each answer the route gives it, and beside them checks that read no deploy, as they read before.
+// (`liveResultStands`), so its row reads that answer and no pass at its basis. Each test below
+// is one case: a live check under each answer the route gives it, and beside them checks that
+// read no deploy, read at their basis.
 // ---------------------------------------------------------------------------------------------
 
 /** The block id of each row's one check. */
@@ -336,7 +335,7 @@ test("a production check before the merge reads Passed on a pass at its head", (
 
 // A check of the code after the merge reads no deploy: the server answers unknown over a pass
 // and a fail at one commit (`pass_and_fail`), and the newest of them at the basis decides.
-test("a code check after the merge with a pass and then a fail at its basis reads Failed, as before", () => {
+test("a code check after the merge with a pass and then a fail at its basis reads Failed", () => {
   const fail = result({
     check_block_id: LIVE,
     created_at: "2026-11-14T01:10:00Z",
