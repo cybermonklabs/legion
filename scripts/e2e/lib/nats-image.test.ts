@@ -133,8 +133,9 @@ function floorTakes(version: string): boolean {
 
 const serverModule = "github.com/nats-io/nats-server/v2";
 
-/** `<serverModule>@<what follows>`, up to a space, a quote, a bracket or an angle bracket. */
-const pinAt = /github\.com\/nats-io\/nats-server\/v2@([^\s`'"()<>]*)/g;
+/** `<serverModule>@<what follows>`, up to a space, a quote, a bracket, an angle bracket or the `/`
+ *  that starts a path inside the module, as in a module-cache path. */
+const pinAt = /github\.com\/nats-io\/nats-server\/v2@([^\s`'"()<>/]*)/g;
 
 /**
  * Each pin below the floor in a file's text: `<serverModule>@<version>`, or `@$name` with a literal
@@ -305,6 +306,19 @@ describe("every host nats-server install pins a release the floor takes", () => 
     const old = `nats_version=v2.10.22\ngo install "${serverModule}@$nats_version"\n`;
     expect(hostPinProblems("fixture.sh", old)).toEqual([
       `fixture.sh:1 pins nats-server v2.10.22, below ${floorReleases}: nats_version=v2.10.22`,
+    ]);
+  });
+
+  // A module-cache path goes on after the version, which ends at the `/` before the file's path.
+  test("a module-cache path at v2.15.1 is not named", () => {
+    const path = `${serverModule}@v2.15.1/server/errors.json\n`;
+    expect(hostPinProblems("fixture.md", path)).toEqual([]);
+  });
+
+  test("a module-cache path at v2.11.4 is named by its version", () => {
+    const old = `${serverModule}@v2.11.4/server/errors.json\n`;
+    expect(hostPinProblems("fixture.md", old)).toEqual([
+      `fixture.md:1 pins nats-server v2.11.4, below ${floorReleases}: ${old.trim()}`,
     ]);
   });
 
