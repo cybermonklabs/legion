@@ -2,6 +2,12 @@ import { createRequire } from "node:module";
 import type * as TypeScript from "typescript";
 import type { ControllerP0Intake, EnvoyTool, UnreadableEnvoy } from "./controller-p0";
 import type { TranscriptCall, TranscriptCallWindow } from "./controller-p0-intake";
+import {
+  literalWord,
+  SHELL_ASSIGNMENT,
+  type ShellScript,
+  scanShell,
+} from "./controller-shell-scan";
 import { parseInstant } from "./production-dispatch";
 import type { EnvoySentLine } from "./scored-runs-contracts";
 
@@ -29,13 +35,20 @@ function field(value: unknown, key: string): unknown {
     : undefined;
 }
 
-function jsonMessage(content: unknown): unknown {
+function jsonObject(content: unknown): Record<string, unknown> | undefined {
   if (typeof content !== "string") return undefined;
   try {
-    return field(JSON.parse(content), "message");
+    const parsed: unknown = JSON.parse(content);
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
   } catch {
     return undefined;
   }
+}
+
+function jsonMessage(content: unknown): unknown {
+  return field(jsonObject(content), "message");
 }
 
 const require = createRequire(import.meta.url);
@@ -271,17 +284,134 @@ function pythonCalls(code: string): EvalCalls {
   return JSON.parse(result.stdout.toString());
 }
 
+const ENVOY_VALUE_FLAGS: Record<string, true> = {
+  "--topic": true,
+  "--session-id": true,
+  "--in-reply-to": true,
+  "--supersedes": true,
+  "--urgency": true,
+  "--expects-reply": true,
+  "--expires-at": true,
+  "--idempotency-key": true,
+};
+
+function bashMessages(source: string, record: (tool: EnvoyTool, text: unknown) => void): void {
+  function visit(script: ShellScript): void {
+    for (const { commands } of script.pipelines) {
+      for (const command of commands) {
+        if (command.group !== undefined) visit(command.group);
+        let start = 0;
+        while (start < command.words.length) {
+          const word = command.words[start];
+          if (word === undefined || !SHELL_ASSIGNMENT.test(word.raw)) break;
+          start++;
+        }
+        const tool = envoyTool(literalWord(command.words[start]));
+        if (tool === undefined) continue;
+        const args = command.words
+          .slice(start + 1)
+          .map((word) => (word.glob ? undefined : literalWord(word)));
+        if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) continue;
+        let message: unknown;
+        let unreadable = false;
+        let positional = 0;
+        let endOfFlags = false;
+        for (let i = 0; i < args.length; i++) {
+          const arg = args[i];
+          if (arg === undefined) {
+            unreadable = true;
+            break;
+          }
+          if (!endOfFlags && arg === "--") {
+            endOfFlags = true;
+            continue;
+          }
+          if (!endOfFlags && (arg === "-" || arg.startsWith("@"))) {
+            unreadable = true;
+            break;
+          }
+          if (!endOfFlags && (arg === "-j" || arg === "--json" || arg.startsWith("--json="))) {
+            const raw = arg.startsWith("--json=") ? arg.slice("--json=".length) : args[++i];
+            const parsed = jsonObject(raw);
+            if (parsed === undefined) {
+              unreadable = true;
+              break;
+            }
+            if (Object.hasOwn(parsed, "message")) {
+              if (typeof parsed.message !== "string") {
+                unreadable = true;
+                break;
+              }
+              message = parsed.message;
+            }
+            continue;
+          }
+          if (!endOfFlags && arg === "--message") {
+            const value = args[++i];
+            if (typeof value !== "string" || value === "-" || value.startsWith("@")) {
+              unreadable = true;
+              break;
+            }
+            message = value;
+            continue;
+          }
+          if (!endOfFlags && arg.startsWith("--message=")) {
+            message = arg.slice("--message=".length);
+            continue;
+          }
+          if (!endOfFlags && Object.hasOwn(ENVOY_VALUE_FLAGS, arg)) {
+            if (typeof args[++i] !== "string") {
+              unreadable = true;
+              break;
+            }
+            continue;
+          }
+          if (!endOfFlags && arg.startsWith("--")) {
+            const eq = arg.indexOf("=");
+            if (eq > 0 && Object.hasOwn(ENVOY_VALUE_FLAGS, arg.slice(0, eq))) continue;
+            unreadable = true;
+            break;
+          }
+          if (!endOfFlags && arg.startsWith("-")) {
+            unreadable = true;
+            break;
+          }
+          if (positional === 1) message = arg;
+          positional++;
+        }
+        record(tool, unreadable ? undefined : message);
+      }
+    }
+    for (const expansion of script.expansions) visit(expansion);
+  }
+  visit(scanShell(source));
+}
+
 /** Read only message arguments. Named references outside the supported call forms fail closed. */
 function readMessages(
   name: string,
   args: unknown,
-  record: (tool: EnvoyTool, text: unknown) => void
+  record: (tool: EnvoyTool, text: unknown) => void,
+  resultDetails?: unknown
 ): void {
   const native = envoyTool(name);
   if (native !== undefined) record(native, field(args, "message"));
   else if (name === "write") {
     const tool = deviceTool(field(args, "path"));
     if (tool !== undefined) record(tool, jsonMessage(field(args, "content")));
+  } else if (name === "bash") {
+    const dispatches = field(resultDetails, "toolCommands");
+    if (Array.isArray(dispatches)) {
+      // Dispatch metadata is authoritative: it includes expanded arguments, not shell spellings.
+      for (const dispatch of dispatches) {
+        const tool = envoyTool(field(dispatch, "tool"));
+        if (tool !== undefined && field(dispatch, "mode") === "execute")
+          record(tool, field(field(dispatch, "args"), "message"));
+      }
+      return;
+    }
+    const command = field(args, "command");
+    if (typeof command === "string") bashMessages(command, record);
   } else if (name === "eval") {
     const code = field(args, "code");
     if (typeof code !== "string") return;
@@ -321,14 +451,19 @@ export function collectEnvoyIntake(
     window: TranscriptCallWindow | undefined;
   }[] = [];
   const unreadable: { evidence: UnreadableEnvoy; window: TranscriptCallWindow | undefined }[] = [];
-  for (const { tool: name, args, window } of calls) {
-    readMessages(name, args, (tool, text) => {
-      if (typeof text === "string") literals.push({ evidence: { tool, text }, window });
-      else {
-        const surface = name === "eval" || name === "write" ? name : "tool";
-        unreadable.push({ evidence: { tool, surface }, window });
-      }
-    });
+  for (const { tool: name, args, window, resultDetails } of calls) {
+    readMessages(
+      name,
+      args,
+      (tool, text) => {
+        if (typeof text === "string") literals.push({ evidence: { tool, text }, window });
+        else {
+          const surface = name === "eval" || name === "write" ? name : "tool";
+          unreadable.push({ evidence: { tool, surface }, window });
+        }
+      },
+      resultDetails
+    );
   }
 
   const recordedLiterals = new Set<(typeof literals)[number]>();

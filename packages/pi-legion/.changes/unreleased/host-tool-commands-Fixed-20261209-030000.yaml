@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The controller P0 Envoy intake reads bash tool-command dispatch metadata and literal command
+    arguments as well as direct calls, device writes and eval calls, so both host generations'
+    transcripts reach the existing message checks. The design outsider's read-only tool allowlist
+    stays unchanged; its guide no longer assumes that enabled plugin tools use device transport.
+time: 2026-12-09T03:08:08Z
+custom:
+    Issue: host-tool-commands

@@ -23,6 +23,7 @@ export interface TranscriptCallWindow {
 export interface TranscriptCall {
   tool: string;
   args: unknown;
+  resultDetails?: unknown;
   window?: TranscriptCallWindow;
 }
 

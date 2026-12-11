@@ -3312,11 +3312,18 @@ function runCalls(runDir: string, matchCallResults = false): RunCall[] {
       if (timing !== undefined && row.type === "session") sourceSession ??= sessionId([row]);
       if (message?.role === "toolResult" && message.toolCallId !== undefined) {
         const pending = timing?.get(message.toolCallId);
-        if (pending && !pending.resultSeen && sourceSession !== undefined) {
+        if (pending && !pending.resultSeen) {
           pending.resultSeen = true;
+          if (pending.call.tool === "bash" && message.toolName === "bash")
+            pending.call.resultDetails = message.details;
           const ended = timestamp === undefined ? undefined : parseInstant(timestamp);
           const { started } = pending;
-          if (started !== undefined && ended !== undefined && started <= ended)
+          if (
+            sourceSession !== undefined &&
+            started !== undefined &&
+            ended !== undefined &&
+            started <= ended
+          )
             pending.call.window = { sourceSession, started, ended };
         }
       }
@@ -3340,12 +3347,15 @@ function runCalls(runDir: string, matchCallResults = false): RunCall[] {
                 ],
         };
         calls.push(call);
-        if (timing !== undefined && sourceSession !== undefined && part.id !== undefined) {
+        if (timing !== undefined && part.id !== undefined) {
           const previous = timing.get(part.id);
           if (previous === undefined) timing.set(part.id, { call, started });
           else {
             // A reused tool-call ID cannot identify which call a result belongs to.
-            if (previous !== null) delete previous.call.window;
+            if (previous !== null) {
+              delete previous.call.window;
+              delete previous.call.resultDetails;
+            }
             timing.set(part.id, null);
           }
         }

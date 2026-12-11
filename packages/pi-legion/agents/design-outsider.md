@@ -39,8 +39,9 @@ Four questions, in this order, each in your own words:
 You hold no tool that reads a file, by design: your value is that you read the problem instead
 of the code that already exists. Two things still reach you, so do not claim otherwise:
 
-- A plugin device of the pod stays available, so an indexed workspace can still be read through
-  one.
+- An enabled plugin tool may still be available directly, even without `bash`, unless the host filters it out.
+  Such a tool can read an indexed workspace.
+
 - A subagent inherits the caller's repository guide.
   So you may already hold that guide and the design principles in it.
 
