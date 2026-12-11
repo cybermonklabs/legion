@@ -241,27 +241,50 @@ func Read(r io.Reader, source string, from, to time.Time) ([]Line, error) {
 // read is Read for the records in [from, to], which also answers each source that wrote any line
 // in [seenFrom, seenTo], a record or not.
 func read(r io.Reader, source string, from, to, seenFrom, seenTo time.Time) ([]Line, map[string]bool, error) {
-	reader := bufio.NewReader(r)
 	s := span{source: source, from: from, to: to, seenFrom: seenFrom, seenTo: seenTo, sources: map[string]bool{}}
-	first, err := firstNonSpace(reader)
-	if errors.Is(err, io.EOF) {
-		return nil, s.sources, nil
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	switch first {
-	case '[':
-		err = s.readArray(json.NewDecoder(reader))
-	case '{':
-		err = s.readEntries(json.NewDecoder(reader))
-	default:
-		err = s.readText(reader)
-	}
-	if err != nil {
+	if err := s.read(r); err != nil {
 		return nil, nil, err
 	}
 	return s.found, s.sources, nil
+}
+
+// Entry is one line of a log as Each reads it: its time and its source, as Read gives them to a
+// record, and, where the line reads as a record of slog's TextHandler or as a jsonPayload, its
+// message and its attributes.
+type Entry struct {
+	Time       time.Time
+	Source     string
+	Message    string
+	Attributes map[string]string
+}
+
+// Each reads one log from r in the forms Read reads and calls fn with every line of it that
+// carries a time, whether or not it is a record of the transaction log, in the order the log holds
+// them: the access log's lines and the observer's lifecycle records among them. It answers the
+// error Read would, and keeps nothing of the log.
+func Each(r io.Reader, source string, fn func(Entry)) error {
+	s := span{source: source, from: endOfTime, sources: map[string]bool{}, each: fn}
+	return s.read(r)
+}
+
+// read reads the log r holds, in whichever of Read's forms it starts with.
+func (s *span) read(r io.Reader) error {
+	reader := bufio.NewReader(r)
+	first, err := firstNonSpace(reader)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	switch first {
+	case '[':
+		return s.readArray(json.NewDecoder(reader))
+	case '{':
+		return s.readEntries(json.NewDecoder(reader))
+	default:
+		return s.readText(reader)
+	}
 }
 
 // firstNonSpace skips the white space reader starts with and answers the first byte after it,
@@ -280,14 +303,15 @@ func firstNonSpace(reader *bufio.Reader) (byte, error) {
 	}
 }
 
-// span is one read: the source and the span it reads records for, the records it found, and each
-// source that wrote a line in [seenFrom, seenTo].
+// span is one read: the source and the span it reads records for, the records it found, each
+// source that wrote a line in [seenFrom, seenTo], and, for Each, what it calls with every line.
 type span struct {
 	source           string
 	from, to         time.Time
 	seenFrom, seenTo time.Time
 	found            []Line
 	sources          map[string]bool
+	each             func(Entry)
 }
 
 // readArray reads a JSON array of entries, one element at a time.
@@ -371,16 +395,16 @@ func (s *span) readEntry(e entry) {
 		if attributes, ok := textAttributes(strings.TrimRight(e.TextPayload, "\r\n")); ok {
 			s.add(attributes, attributes["msg"], stamped, source)
 		} else {
-			s.saw(stamped, source)
+			s.unparsed(stamped, source)
 		}
 	case len(e.JSONPayload) > 0:
 		if attributes, ok := jsonAttributes(e.JSONPayload); ok {
 			s.add(attributes, attributes["message"], stamped, source)
 		} else {
-			s.saw(stamped, source)
+			s.unparsed(stamped, source)
 		}
 	default:
-		s.saw(stamped, source)
+		s.unparsed(stamped, source)
 	}
 }
 
@@ -409,9 +433,18 @@ func (s *span) saw(at time.Time, source string) {
 	}
 }
 
+// unparsed is saw for an entry whose payload reads as no line of attributes: Each still gets its
+// time and its source.
+func (s *span) unparsed(at time.Time, source string) {
+	s.saw(at, source)
+	if s.each != nil && !at.IsZero() {
+		s.each(Entry{Time: at, Source: source})
+	}
+}
+
 // add adds the record of attributes and message, at its own time or at stamped where it carries
 // none, when it is one, parses and falls in the span. Any line with a time marks its source as one
-// that wrote then (saw).
+// that wrote then (saw), and is Each's.
 func (s *span) add(attributes map[string]string, message string, stamped time.Time, source string) {
 	line := Line{Source: source, Time: stamped}
 	if written, ok := attributes["time"]; ok {
@@ -422,6 +455,9 @@ func (s *span) add(attributes map[string]string, message string, stamped time.Ti
 		line.Time = parsed
 	}
 	s.saw(line.Time, source)
+	if s.each != nil && !line.Time.IsZero() {
+		s.each(Entry{Time: line.Time, Source: source, Message: message, Attributes: attributes})
+	}
 	kind, ok := kinds[message]
 	if !ok || line.Time.IsZero() || line.Time.Before(s.from) || line.Time.After(s.to) {
 		return

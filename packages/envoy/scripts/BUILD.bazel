@@ -235,6 +235,7 @@ bun_test(
         "fixtures/meaning-catalog-generated.json",
         "short-transactions.sh",
         "short-transactions.ts",
+        "//packages/envoy/internal/dispatch/causepaths:paths.json",
         "//packages/envoy/internal/dispatch/longtx:testdata/cloud-logging-export.json",
     ],
     directory = "packages/envoy",

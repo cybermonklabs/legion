@@ -459,3 +459,49 @@ func TestJudgeRejectsIncompleteAcknowledgements(t *testing.T) {
 		t.Errorf("settled episode before the span: %+v, %v", verdict, err)
 	}
 }
+
+// Each gives every line of a log that carries a time, a record or not, in the log's order, with
+// the time and source Read gives a record: a TextHandler line with its message and attributes, a
+// jsonPayload with its message, and an entry whose payload reads as no line with its time and pod
+// alone. A text line with no time is skipped.
+func TestEachGivesEveryTimedLineOfALog(t *testing.T) {
+	t.Parallel()
+	entries := []map[string]any{
+		{"timestamp": "2026-12-06T12:00:01Z", "textPayload": `time=2026-12-06T12:00:00.5Z level=INFO msg="dispatch: request" method=GET status=200` + "\n", "resource": map[string]any{"labels": map[string]any{"pod_name": "pod-a"}}},
+		{"timestamp": "2026-12-06T12:00:02Z", "jsonPayload": map[string]any{"message": "dispatch: transaction observer covered", "process": "p1"}, "resource": map[string]any{"labels": map[string]any{"pod_name": "pod-b"}}},
+		{"timestamp": "2026-12-06T12:00:03Z", "textPayload": "goroutine 1 [running]:", "resource": map[string]any{"labels": map[string]any{"pod_name": "pod-c"}}},
+		{"textPayload": "no time at all"},
+	}
+	encoded, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []Entry
+	if err := Each(bytes.NewReader(encoded), "export", func(e Entry) { got = append(got, e) }); err != nil {
+		t.Fatal(err)
+	}
+	want := []Entry{
+		{Time: parsedTime(t, "2026-12-06T12:00:00.5Z"), Source: "pod-a", Message: "dispatch: request"},
+		{Time: parsedTime(t, "2026-12-06T12:00:02Z"), Source: "pod-b", Message: "dispatch: transaction observer covered"},
+		{Time: parsedTime(t, "2026-12-06T12:00:03Z"), Source: "pod-c"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("Each gave %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if !got[i].Time.Equal(want[i].Time) || got[i].Source != want[i].Source || got[i].Message != want[i].Message {
+			t.Errorf("line %d: %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	if got[0].Attributes["status"] != "200" || got[1].Attributes["process"] != "p1" || got[2].Attributes != nil {
+		t.Errorf("the lines' attributes read %v, %v and %v", got[0].Attributes, got[1].Attributes, got[2].Attributes)
+	}
+	var text []Entry
+	log := "time=2026-12-06T12:00:00Z level=INFO msg=\"dispatch: request\"\nnot a record\n"
+	if err := Each(strings.NewReader(log), "local", func(e Entry) { text = append(text, e) }); err != nil || len(text) != 1 || text[0].Source != "local" {
+		t.Errorf("a local log gives %+v (%v), want its one timed line, of the source given", text, err)
+	}
+	if err := Each(strings.NewReader("[{"), "bad", func(Entry) {}); err == nil {
+		t.Error("a log that starts as JSON and is not valid JSON reads")
+	}
+}

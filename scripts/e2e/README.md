@@ -63,6 +63,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-transaction-observer.sh](docs/dispatch-transaction-observer.md)
 
+## [dispatch-cause-paths-production.sh](docs/dispatch-cause-paths-production.md)
+
 ## [dispatch-two-builds.sh](docs/dispatch-two-builds.md)
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)

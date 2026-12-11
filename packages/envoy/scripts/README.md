@@ -2370,3 +2370,125 @@ a minute, and what it proves is that a reader gets an answer on a real deploymen
 thing a person reads rather than a status a job reports. Run it by hand, or as the role proving a
 change to `going/`, to the answerer settings in `cmd/dispatch`, or to the three `going` routes, and
 paste its output: the frame lines are the evidence.
+
+## cause-paths-production.sh
+
+Reads the production proof of Dispatch's transaction cause paths after a release rolls.
+It writes nothing to production.
+The check distinguishes paths whose long transactions must fail the proof from other paths,
+which go in a census for later work.
+The source of that distinction is `internal/dispatch/causepaths/paths.json`: both this judge and
+`short-transactions.ts` read its rows.
+The recipe uses the statement patterns; production uses the opening functions in R3's `path`.
+R1's five groups come first, then moved waits, then census paths.
+A held transaction at another site is a moved wait through the table's `held` opener list.
+The recipe's named test checks every driven site's lock and named function against that table.
+
+```sh
+CAUSE_PATHS_PROJECT=<project-id> \
+CAUSE_PATHS_CLUSTER=<cluster> \
+CAUSE_PATHS_NAMESPACE=<namespace> \
+CAUSE_PATHS_CONTAINER=<container> \
+CAUSE_PATHS_POD_PREFIX=<deployment>- \
+CAUSE_PATHS_SQL_INSTANCE=<project-id>:<instance> \
+CAUSE_PATHS_DISPATCH_URL=https://<dispatch>.internal.example \
+CAUSE_PATHS_MERGE=<merge-commit> \
+CAUSE_PATHS_ROLL=<RFC-3339-time-the-roll-completed> \
+CAUSE_PATHS_OUT=<evidence-directory> \
+ENVOY_DISPATCH=<envoy-dispatch-built-at-the-merged-commit> \
+  bash packages/envoy/scripts/cause-paths-production.sh
+```
+
+All production identifiers above are required.
+`CAUSE_PATHS_OUT` defaults to a new directory under `TMPDIR`; every input and result stays there.
+`ENVOY_DISPATCH` defaults to building `./cmd/dispatch` in this checkout with Go.
+The other tools are `gcloud`, signed in for read access to the project's logs and monitoring,
+`curl`, `git`, `python3`, and GNU `date`.
+The checkout must hold both the merge commit and the serving commit.
+No credential is printed or written to the evidence directory.
+
+The steps are:
+
+1. Read `/healthz` into `healthz.json`.
+   The judge records its `commit` and asks `git merge-base --is-ancestor` whether it holds the
+   required merge; a missing or unknown commit leaves the result incomplete.
+2. Export the access log from `2026-12-06T11:49:00Z` to `2026-12-06T12:54:00Z` into
+   `baseline.json` and count `dispatch: request` lines divided by the interval's 3,900 seconds.
+3. Export each whole hour after the roll in turn, starting at the next hour boundary unless the
+   roll is on that boundary.
+   Keep five seconds on each side.
+   `production-hour` counts requests and checks the logger on every serving pod.
+   The first hour at least as busy as the baseline with the logger on every pod is chosen.
+   `load.json` keeps both rates and every earlier hour's reason for not qualifying.
+   No such hour yet, including seven days after the roll, is a pending production-load proof;
+   the script exits 3 and must be run again later.
+4. Export every container log line for the chosen hour with five seconds on each side into
+   `export.json`.
+5. `serving-processes` enumerates every pod that wrote in the hour, every pod named by a
+   Kubernetes event in it, and every pod the earlier events say was running at its start.
+   Events come from Cloud Logging's `events` log, from one hour before the roll onward.
+   It reads core/v1 `involvedObject` events and events.k8s.io `regarding` events, including a
+   ReplicaSet's pod delete messages.
+   A container's `Started` event and stop events count as process evidence; scheduling, pulling
+   and creation alone do not show that a process ran.
+   `--container` ignores lifecycle events of another container, such as an init sidecar.
+   `processes.json` keeps the sources and their evidence, not just sources the R3 export holds.
+6. Read every page of Cloud Monitoring's
+   `cloudsql.googleapis.com/database/postgresql/insights/perquery/latencies` for the same hour
+   into `insights-<page>.json`, with `aggregation.perSeriesAligner=ALIGN_DELTA` and
+   `aggregation.alignmentPeriod=3600s`.
+   Query Insights writes the metric `CUMULATIVE`, counting every call since a series began; the
+   aligned read answers one `DELTA` point per series covering the hour alone.
+   The judge refuses a `CUMULATIVE` series and a point that crosses the hour's edge.
+   The census lists calls in buckets starting at 4 s or later as over 4 s.
+   Calls in a bucket that spans 4 s stay unresolved, even with none in the bucket from 4.19 s.
+   Query Insights' series name no unit and carry explicit bounds of powers of 4 in microseconds,
+   so that bucket runs from 1,048,576 to 4,194,304 µs (1.05 s to 4.19 s).
+   Explicit, linear and exponential bucket options are read in the series' unit (`us`, `ms` or
+   `s`; absent means `us`).
+   Families are grouped by `query_hash`, with `querystring`, database and user retained.
+7. `cause-paths` runs the actual `long-transactions` reader with `--process` for every enumerated
+   source, then joins its verdict with the release, load and census readings.
+   `report.json` and `report.txt` record the serving commit, first qualifying hour, both request
+   rates, process coverage, long transactions by path, coverage failures, census and reader
+   command, exit and output.
+   Coverage acknowledgements are counted apart from failure records.
+
+The judge exits 0 only for `pass`, 1 for `fail`, `incomplete` or `pending`, and 2 for unreadable
+inputs or invalid arguments.
+An R1 or moved-wait transaction confirmed open past 5 s gives `fail`.
+A coverage record, missing serving process, interruption or unresolved threshold gives
+`incomplete`, even when every scheduled poll is present.
+Other confirmed long transactions appear in the census with count and longest supported age
+and do not fail this check.
+A Query Insights family in the census does not fail it either.
+No finer evidence is inferred to remove a threshold-spanning bucket from the census.
+
+The three commands can also read captured evidence independently:
+
+```sh
+envoy-dispatch production-hour \
+  --baseline-from <RFC-3339> --baseline-to <RFC-3339> --baseline baseline.json \
+  --roll <RFC-3339> --hour '<RFC-3339>=hour-1.json' --hour '<RFC-3339>=hour-2.json' \
+  --events events.json --pod-prefix '<deployment>-' --format json
+envoy-dispatch serving-processes --from <RFC-3339> --to <RFC-3339> \
+  --events events.json --pod-prefix '<deployment>-' --format json export.json
+envoy-dispatch cause-paths --from <RFC-3339> --to <RFC-3339> \
+  --processes processes.json --healthz healthz.json --merge <commit> --repo <checkout> \
+  --load load.json --insights insights-1.json --format json export.json
+```
+
+`--events`, `--baseline`, `--hour` and `--insights` are repeatable.
+Hours must follow each other with none skipped.
+`production-hour` exits 0 on qualification, 3 when it needs the next hour, 1 once seven days
+have passed without qualification, and 2 on an input error.
+`serving-processes` exits 0 when at least one source is listed and each has logger evidence,
+1 otherwise, and 2 on an input error.
+That logger test is only a load-selection precondition: the reader still proves full coverage.
+
+For local records, `cause-paths --local` takes no release, load or Query Insights flags.
+Its JSON and text explicitly identify the reading as local.
+It exercises the same reader and transaction classification.
+`scripts/e2e/dispatch-cause-paths-production.sh` drives its negative and positive controls on the
+real local stack; `scripts/e2e/docs/dispatch-cause-paths-production.md` lists their assertions and
+how to run the driver.

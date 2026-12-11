@@ -109,6 +109,9 @@ var subcommands = []subcommand{
 	}},
 	{"merge-window-tail", mergeWindowTail},
 	{"long-transactions", longTransactions},
+	{"production-hour", productionHour},
+	{"serving-processes", servingProcesses},
+	{"cause-paths", causePaths},
 	{"settings", func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {
 		if err := writeSettings(stdout); err != nil {
 			fmt.Fprintf(stderr, "settings: %v\n", err)

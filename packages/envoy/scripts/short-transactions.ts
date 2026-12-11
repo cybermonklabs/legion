@@ -55,6 +55,7 @@ import { createInterface } from "node:readline";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { createGunzip, createGzip, type Gzip } from "node:zlib";
 import { SQL } from "bun";
+import productionPathTable from "../internal/dispatch/causepaths/paths.json";
 
 /** Kind is one kind of request the load sends. */
 type Kind = "edit" | "upload" | "search" | "coverage" | "inbox" | "inbox-read" | "inbox-dismiss";
@@ -12942,354 +12943,47 @@ interface PathDef {
   wait?: LockKind;
   /** The load's kinds whose answered requests reach the path, which the report counts. */
   kinds: Kind[];
+  /** The functions the production check matches against R3's opening stack. */
+  frames: string[];
 }
 
-const PATHS: PathDef[] = [
-  {
-    id: "recount",
-    title:
-      "coverage counts recount (embedqueue.recountGroups: windowClasses, and the window parts)",
-    role: "r1",
-    patterns: [
-      /with\s+counted\s*\(\s*kind\s*,\s*model\s*,\s*matched\s*,\s*dead\s*,\s*items\s*\)(?=[\s\S]*\bwindows\s*\.\s*position\b)/i,
-      /\bsearch[-_]coverage[-_]window[-_]parts\b/i,
-    ],
-    kinds: [],
-  },
-  {
-    id: "window-write",
-    title: "block index window write (refs.WriteDocumentWindows, windowsStatement)",
-    role: "r1",
-    patterns: [/embeddings_enqueue_window\s*\(/i, /insert\s+into\s+embedding_window_states\b/i],
-    kinds: ["edit", "upload"],
-  },
-  {
-    id: "embedding-commit",
-    title: "embedding commit (embedqueue.commitEmbeddings)",
-    role: "r1",
-    patterns: [
-      /update\s+embeddings\s+e\s+set\s+embedding\s*=\s*v\.embedding/i,
-      /update\s+embeddings\s+e\s+set\s+text_snapshot\s*=\s*v\.text\b[\s\S]*?\bembedding\s*=\s*v\.embedding/i,
-    ],
-    kinds: [],
-  },
-  {
-    id: "version-insert",
-    title: "edit or upload version insert (POST .../edits, POST /api/v1/issues/{key}/artifacts)",
-    role: "r1",
-    patterns: [/insert\s+into\s+artifact_versions\b/i],
-    kinds: ["edit", "upload"],
-  },
-  {
-    id: "object-pass-read",
-    title: "object pass read of documents (graphcensus.readObjectNodes, artifacts)",
-    role: "r1",
-    patterns: [/from\s+artifacts\s+a\s+where\s+a\.ref_key\s*>\s*\$1/i],
-    kinds: [],
-  },
-  {
-    id: "owner-lock",
-    title: "owner lock (store.LockOwner: public.owner_lock, the head's store.BeginHolding)",
-    role: "moved-wait",
-    wait: "owner",
-    patterns: [/\bowner_lock(?:_hold)?\b/i],
-    kinds: [],
-  },
-  {
-    id: "room-lock",
-    title: "document room lock (docs.lockDocumentRoom, the head's store.RoomKey)",
-    role: "moved-wait",
-    wait: "room",
-    patterns: [
-      /\bpg_(?:try_)?advisory_(?:xact_)?lock\s*\(\s*hashtext\s*\(\s*\$1(?:::text)?\s*\)\s*\)/i,
-    ],
-    kinds: [],
-  },
-  {
-    id: "project-dependencies-lock",
-    title: "a project's issue dependency lock (api.lockProjectIssueDependencies)",
-    role: "moved-wait",
-    wait: "project-dependencies",
-    patterns: [/hashtext\s*\(\s*'dispatch-issue-dependencies'\s*\)/i],
-    kinds: [],
-  },
-  {
-    id: "deployment-dependencies-lock",
-    title: "the deployment's issue dependency lock (api.lockDeploymentIssueDependencies)",
-    role: "moved-wait",
-    wait: "deployment-dependencies",
-    patterns: [/hashtext\s*\(\s*'dispatch-issue-dependencies-deployment'\s*\)/i],
-    kinds: [],
-  },
-  {
-    id: "rank-lock",
-    title: "a project's rank allocation lock (api.lockProjectRankAllocation)",
-    role: "moved-wait",
-    wait: "rank",
-    patterns: [/hashtext\s*\(\s*'issue-rank:'/i],
-    kinds: [],
-  },
-  {
-    id: "marks-lock",
-    title: "a person's marks lock (api.lockPersonMarks, the head's store.PersonMarksKey)",
-    role: "moved-wait",
-    wait: "marks",
-    patterns: [
-      /\bpg_advisory_(?:xact_)?lock(?:_shared)?\s*\(\s*\$1\s*,\s*hashtext\s*\(\s*\$2::text\s*\)\s*\)(?!\s*as\s+owner_lock)/i,
-    ],
-    kinds: [],
-  },
-  {
-    id: "project-documents-lock",
-    title: "a project's document upload lock (docs.LockProjectArtifacts)",
-    role: "moved-wait",
-    wait: "project-documents",
-    patterns: [/hashtext\s*\(\s*'project-artifacts:'/i],
-    kinds: [],
-  },
-  {
-    id: "agent-documents-lock",
-    title: "a conversation's file upload lock (api.lockAgentArtifacts)",
-    role: "moved-wait",
-    wait: "agent-documents",
-    patterns: [/hashtext\s*\(\s*'agent-artifacts:'/i],
-    kinds: [],
-  },
-  {
-    id: "counts-wait",
-    title:
-      "the search coverage counts lock as the fold waits for it (embedqueue.countsLock, the head's countsKey)",
-    role: "moved-wait",
-    wait: "counts",
-    patterns: [
-      /\bpg_advisory_(?:xact_)?lock\s*\(\s*hashtext\s*\(\s*'search-coverage-counts'\s*\)\s*\)/i,
-    ],
-    kinds: [],
-  },
-  {
-    id: "registry-lock",
-    title: "the server process registry lock (processes.registryLock, the head's registry_hold)",
-    role: "moved-wait",
-    wait: "registry",
-    patterns: [/\bpg_advisory_(?:xact_)?lock\s*\(\s*\$1\s*\)(?:\s+as\s+registry_hold)?\s*$/i],
-    kinds: [],
-  },
-  {
-    id: "search-items-lock",
-    title: "the search items lock (store's lockSearchItemsQuery, the head's searchItemsKey)",
-    role: "moved-wait",
-    wait: "search-items",
-    patterns: [/hashtext\s*\(\s*'dispatch-search-items'\s*\)\s*,\s*0\s*\)/i],
-    kinds: [],
-  },
-  {
-    // The Legion observations' lock is spelled the same, ($1, 0); its first key tells them apart
-    // in pg_locks, not in the statement's text.
-    id: "repo-rename-lock",
-    title:
-      "the repository rename pass's lock (store.repoRenameLockNamespace, the head's repoRenameKey)",
-    role: "moved-wait",
-    wait: "repo-rename",
-    patterns: [/\bpg_advisory_(?:xact_)?lock\s*\(\s*\$1\s*,\s*0\s*\)/i],
-    kinds: [],
-  },
-  {
-    id: "deploy-program-lock",
-    title: "a program's deploy lock (delivery.lockDeployProgram, the head's deployProgramKey)",
-    role: "moved-wait",
-    wait: "deploy-program",
-    patterns: [/hashtextextended\s*\(\s*'deploy:'/i],
-    kinds: [],
-  },
-  {
-    id: "session-groups-lock",
-    title:
-      "the delivery session groups' lock (delivery.lockSessionGroups, the head's sessionGroupsKey)",
-    role: "moved-wait",
-    wait: "session-groups",
-    patterns: [/hashtext\s*\(\s*'delivery-session-groups'\s*\)/i],
-    kinds: [],
-  },
-  {
-    id: "lens-kind-lock",
-    title: "a lens kind's lock (graphstore.LensKindKey), which lens-kind-add takes",
-    role: "moved-wait",
-    wait: "lens-kind",
-    patterns: [/hashtext\s*\(\s*'lens-kind:'/i],
-    kinds: [],
-  },
-  {
-    id: "priority-rank-lock",
-    title:
-      "the priorities' rank allocation lock (prioritystore.lockRankAllocation, the head's RankAllocationKey)",
-    role: "moved-wait",
-    wait: "priority-rank",
-    patterns: [/hashtext\s*\(\s*'priority-rank'\s*\)/i],
-    kinds: [],
-  },
-  {
-    id: "session-owners-lock",
-    title:
-      "a person's sessions lock (store.SessionOwnerLock: RecordReachedProjects, the head's sessionOwnerKey)",
-    role: "moved-wait",
-    wait: "session-owners",
-    patterns: [/hashtext\s*\(\s*'dispatch-session-owner'\s*\)/i],
-    kinds: [],
-  },
-  {
-    id: "delivery-claim",
-    title:
-      "a delivery's claim of an effect (delivery.claimEffect: insert into applied_deliveries, waiting for an older claim's transaction)",
-    role: "moved-wait",
-    wait: "claim",
-    patterns: [/\binsert\s+into\s+applied_deliveries\b/i],
-    kinds: [],
-  },
-  {
-    id: "change-log-lock",
-    title:
-      "the delivery change log's lock (6900, 0): delivery_change_log's insert at the base, the change outbox's drain (delivery_changes_drain) at the head",
-    role: "moved-wait",
-    wait: "change-log",
-    patterns: [
-      /\bpg_advisory_(?:xact_)?lock\s*\(\s*6900\s*,\s*0\s*\)/i,
-      /\bdelivery_changes_drain\s*\(/i,
-    ],
-    kinds: [],
-  },
-  {
-    // The base takes the queue lock and the copy lock in the same spelling, ($1, hashtext($2)),
-    // which this path's base pattern names; their first keys tell them apart in pg_locks.
-    id: "conditional-edit-queue-lock",
-    title:
-      "a document's conditional edit queue lock (docs.conditionalEditQueueKey, the head's conditional_edit_queue_hold)",
-    role: "moved-wait",
-    wait: "queue",
-    patterns: [
-      /\bas\s+conditional_edit_queue_hold\b/i,
-      /\bselect\s+pg_advisory_xact_lock\s*\(\s*\$1\s*,\s*hashtext\s*\(\s*\$2\s*\)\s*\)\s*$/i,
-    ],
-    kinds: [],
-  },
-  {
-    id: "copy-lock",
-    title: "a project's copy lock (docs.ProjectCopiesKey, the head's copy_lock_hold)",
-    role: "moved-wait",
-    wait: "copy",
-    patterns: [
-      /\bas\s+copy_lock_hold\b/i,
-      /\bpg_try_advisory_xact_lock\s*\(\s*\$1\s*,\s*hashtext\s*\(\s*\$2\s*\)\s*\)/i,
-    ],
-    kinds: [],
-  },
-  {
-    id: "spec-terms-lock",
-    title:
-      "the lock of a root's list of terms (api.lockSpecTerms, the head's specTermsKey), which an approval and its carry take",
-    role: "moved-wait",
-    wait: "spec-terms",
-    patterns: [/hashtext\s*\(\s*'spec-terms:'/i],
-    kinds: [],
-  },
-  {
-    // Spelled as the repository rename pass's lock is, ($1, 0), whose path takes the statement
-    // first by its text; the first key, 6901, tells them apart in pg_locks, and the lock-wait
-    // phase's waiters take this path by the lock their holder held.
-    id: "legion-observations-lock",
-    title:
-      "the Legion observations' lock (legion.ObservationsLockKey: QueueLockObservations inside the record at the base, the head's ObservationsKey hold)",
-    role: "moved-wait",
-    wait: "observations",
-    patterns: [/\bpg_advisory_(?:xact_)?lock\s*\(\s*\$1\s*,\s*0\s*\)/i],
-    kinds: [],
-  },
-  {
-    id: "legion-position",
-    title:
-      "a Legion project's position, its setting row for share and its cursor row for update (legion.readPosition at the base, the head's awaitPosition)",
-    role: "moved-wait",
-    wait: "legion-position",
-    patterns: [
-      /\bfrom\s+legion_event_cursors\s+where\s+project\s*=\s*\$1\s+for\s+update\b/i,
-      /\bfrom\s+legion_settings\s+where\s+project\s*=\s*\$1\s+for\s+share\b/i,
-    ],
-    kinds: [],
-  },
-  {
-    id: "legion-setting",
-    title:
-      "a Legion project's setting row for update (legion.writeSetting at the base, the head's awaitPosition of settingReadiness)",
-    role: "moved-wait",
-    wait: "legion-setting",
-    patterns: [/\bfrom\s+legion_settings\s+where\s+project\s*=\s*\$1\s+for\s+update\b/i],
-    kinds: [],
-  },
-  {
-    id: "head-link-read-lock",
-    title:
-      "a pull request's head link read lock (delivery.headLinkReadLockKey: lockParkableLinkReads inside the park at the base, the head's headLinkReadKey hold)",
-    role: "moved-wait",
-    wait: "head-link-read",
-    patterns: [/hashtextextended\s*\(\s*'pull-request-link-read:'/i],
-    kinds: [],
-  },
-  {
-    // Spelled as the queue and copy locks are in the base, ($1, hashtext($2)), whose paths take
-    // the statement first by its text; the first key, "MWRT", tells them apart in pg_locks, and
-    // the lock-wait phase's waiters take this path by the lock their holder held.
-    id: "post-budget-lock",
-    title:
-      "an installation's check-write budget lock (mergewindow.postBudgetKey: inside the reservation at the base, the head's hold)",
-    role: "moved-wait",
-    wait: "merge-window",
-    patterns: [/\bpg_advisory_(?:xact_)?lock\s*\(\s*\$1\s*,\s*hashtext\s*\(\s*\$2\s*\)\s*\)/i],
-    kinds: [],
-  },
-  {
-    id: "suggestion-cursor",
-    title:
-      "suggestion outcome cursor (suggestion_outcome_cursor), which the sweep's pass waits for",
-    role: "moved-wait",
-    wait: "cursor",
-    patterns: [/\bfrom\s+suggestion_outcome_cursor\s+for\s+(?:no\s+key\s+)?update\b/i],
-    kinds: [],
-  },
-  {
-    id: "counts-lock",
-    title: "coverage counts advisory lock (embedqueue.countsLock)",
-    role: "census",
-    patterns: [/pg_advisory_xact_lock\s*\(\s*hashtext\s*\(\s*'search-coverage-counts'\s*\)\s*\)/i],
-    kinds: [],
-  },
-  {
-    id: "meaning-search",
-    title: "meaning search (GET /api/v1/search, 15 s statement bound)",
-    role: "census",
-    patterns: [/<=>/],
-    kinds: ["search"],
-  },
-  {
-    id: "keyword-search",
-    title: "keyword search (GET /api/v1/search, 15 s statement bound)",
-    role: "census",
-    patterns: [/websearch_to_tsquery/i],
-    kinds: ["search"],
-  },
-  {
-    id: "search-coverage",
-    title: "search coverage (GET /api/v1/search/coverage, 10 s statement bound)",
-    role: "census",
-    patterns: [/\bsearch_coverage_(?:counts|deltas|issues|filled)\b/i],
-    kinds: ["coverage"],
-  },
-  {
-    id: "other",
-    title: "every other transaction of the server",
-    role: "census",
-    patterns: [],
-    kinds: [],
-  },
-];
+// JSON imports widen string literals. The embedded table's Go loader and its tests check roles
+// and frames; the recipe's named test below checks every driven site's row.
+const productionPaths = productionPathTable.paths as (Omit<PathDef, "patterns"> & {
+  statements: string[];
+})[];
+// The recipe and production check read the same rows, in the same order.
+const PATHS: PathDef[] = productionPaths.map(({ statements, ...path }) => ({
+  ...path,
+  patterns: statements.map((pattern) => new RegExp(pattern, "i")),
+}));
+
+/**
+ * Check the shared table against what the recipe reads of it: the rows it finds by id (the
+ * embedding commit's), the census's other last (OTHER_PATH), and every driven site's lock and
+ * named function.
+ */
+export function productionPathTableProblems(): string[] {
+  const problems: string[] = [];
+  if (!PATHS.some((path) => path.id === "embedding-commit" && path.role === "r1")) {
+    problems.push("no R1 row embedding-commit, which the analysis reads by id");
+  }
+  if (PATHS[PATHS.length - 1]?.id !== "other") {
+    problems.push("the last row is not other, which OTHER_PATH names");
+  }
+  for (const site of SITES) {
+    const path = PATHS.find((path) => path.wait === site.lock);
+    if (path === undefined) {
+      problems.push(`${site.id}: no shared path for lock ${site.lock}`);
+      continue;
+    }
+    const token = /^[a-z]+(?:\.[A-Za-z_]\w*)+/.exec(site.site)?.[0];
+    if (token === undefined || !path.frames.includes(token)) {
+      problems.push(`${site.id}: ${path.id} has no frame for ${token ?? site.site}`);
+    }
+  }
+  return problems;
+}
 
 const OTHER_PATH = PATHS.length - 1;
 

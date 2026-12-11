@@ -32,11 +32,16 @@ import {
   type MeaningCatalog,
   type NodePauseInput,
   postgresScramVerifier,
+  productionPathTableProblems,
   type RecoverySnapshot,
   runSiteCleanups,
   SampleOutput,
   type WaitRecord,
 } from "./short-transactions";
+
+test("the production path table covers every driven moved-wait site", () => {
+  expect(productionPathTableProblems()).toEqual([]);
+});
 
 const SCRIPT = join(import.meta.dir, "short-transactions.ts");
 
