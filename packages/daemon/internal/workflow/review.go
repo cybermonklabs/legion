@@ -700,10 +700,23 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // tellChecks tells the roles that work the pull request's task what the settlement now standing for
 // the pull request's head says (settledChecks), and moves nothing: the daemon passes the CI result
 // on, and the worker that holds the phase decides whether to re-run, wait or fix. The settlement
-// reaches the pull request's own task, using its scope and stored runs, or all running steps
-// where no task is selected. It tells the current worker, the task's implementation-step agent
-// before merging, and the owning architect, each once. A lingering
-// tree suspends every role, so
+// reaches the task whose branch the pull request is on: settlementReach returns its scope and
+// task-filtered running steps, and the task's standing decides which step hears it. It reaches
+// every step of an issue whose plan holds no one task on that branch, as before tasks held branches
+// of their own. One message goes to each role told: the worker of each running step where the task
+// stands; for a stopped task, the worker of the step the stop ended (record.Store.StoppedStep);
+// the agent of the step of the pull request's task that does its implementation work where the
+// task stands (implementationAgent: the implementer of today's steps, or a role of the type
+// implementation under another name), whose code the checks ran on; and the architect that owns
+// the issue (owningArchitect). Each gets its own role topic (record.RoleMessage). In merging the
+// agent of the implementation step is not told: the merge and what breaks it are the merger's to
+// decide, and the merger asks the implementer when it needs it. A held task keeps the worker of
+// its step at the phase it is held from. A role named twice is told once, and a task where no step
+// works names no worker of a step (addressRoles).
+// told is what the settlement standing for the head said before this one (settledView), so a
+// second settlement of the same head that leaves the same conclusions tells nobody again, and so
+// does a settlement that stands for no head. Linger holds a member of a closed tree where it stood
+// (record.TreeLingers): every role of the tree is suspended there, so
 // the settlement is recorded and nobody is told. A parent waiting in awaiting_children is told
 // nothing either, and neither is the architect that owns it: no role works the parent while it
 // waits, and its next testing round runs the checks on its head merged with the base's tip
@@ -1109,6 +1122,8 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 			return intake.Result{}, err
 		}
 	}
+	// The reviewer's answer tells whenever it leaves the round stuck; any other review, only when it
+	// changes how the round is stuck.
 	before, by := e.reviewRound(s.at(), reviewer, pulls), byOtherReview
 	reviewerAnswered := e.reviewersAnswer(fact, reviewer, reviewerSession)
 	if reviewerAnswered {
@@ -1189,6 +1204,15 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 			return intake.Result{}, err
 		}
 	}
+	// The decision belongs to the review round, not to the pull request's head: the round must
+	// still know, when the reviewer completes, what the review decided, on which head, and what
+	// it said for the next round's implementer. The round is open while the task stands in
+	// reviewing, a hold from reviewing counted as standing there (TaskScope.standsAt), since the
+	// retry puts it back there with the reviewer's work kept. A review outside the round decides
+	// nothing and counts no round. An approval is judged against the head it names when the review
+	// ends (classify.ApprovalStands). Every review that gets here decides the round, and the only
+	// review-App review that does is the reviewer's own (RefusesRound), so a review the review App
+	// did not submit is a person's, whose approval waits for the reviewer's completion (reviewRound).
 	if s.standsAt() != phase.Reviewing {
 		return intake.Result{}, nil
 	}
@@ -1202,9 +1226,11 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		if e.byReviewer(fact, reviewerSession) {
 			if why := reviewedCommitStays(fact, entry); why != "" {
 				e.logOnCommit(ctx, "workflow: the reviewer's own review moves no reviewed commit: "+why,
-					"issue", issue.Key, "pull_request", pr.Number, "head", decision.Head, "footer_entry", fact.LegionEntry(), "entry", reviewer.Entry)
+					"issue", issue.Key, "pull_request", pr.Number, "head", decision.Head, "footer_entry", fact.LegionEntry(), "entry", entry.Entry.Entry)
 			} else {
-				reviewer.ReviewedHead = decision.Head
+				if err := recordReview(*issue, &reviewer, entry.Entry.Entry, decision.Head); err != nil {
+					return intake.Result{}, err
+				}
 			}
 		}
 		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
@@ -1632,11 +1658,11 @@ func worksLinks(s TaskScope) bool {
 }
 
 // roundPullsOn is the pull requests the round of s's task judges, own being its own pull request:
-// the others are read only for the task that works the issue's links (worksLinks), while its copy
-// stands in reviewing, a hold from reviewing counted (record.StandsIn), and none otherwise.
+// the others are read only for the task that works the issue's links (worksLinks), while that task
+// stands in reviewing, a hold from reviewing counted (TaskScope.standsAt), and none otherwise.
 func (e *Engine) roundPullsOn(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest) (roundPulls, error) {
 	pulls := roundPulls{own: own}
-	if !worksLinks(s) || !record.StandsIn(s.issue, phase.Reviewing) {
+	if !worksLinks(s) || s.standsAt() != phase.Reviewing {
 		return pulls, nil
 	}
 	scoped, err := e.issuePullRequests(ctx, tx, s.issue, own)
@@ -2087,7 +2113,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	// settlement that concludes the head's last check under a recorded `blocked` leaves in
 	// reviewing an approval the round now ends on, and GitHub's answer for the head, given with its
 	// checks concluded, is the fact that ends it (mergeability, then settleRound).
-	if issue.Phase != phase.Reviewing {
+	if s.at() != phase.Reviewing {
 		return cause == causeHeadSettled && settlementRedecidesConflict(s, nil, *pr), issue, nil
 	}
 	reviewer, err := e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
@@ -2318,15 +2344,15 @@ type capAgent struct {
 
 // capAgents is every agent the review round cap prompts on issue: the agent of each step of the
 // task of w, the walk of its run, whose role has the type implementation, testing or review, a
-// deployment's own role of one of those types included, as the plan's rows store each step's
-// type. They come in the order of the steps, once for each worker claim, each resolved at that
-// step's own place: the claim of the step's latest run at the issue's generation (record.Store.Runs,
-// record.Run.ClaimOf), and for a step no run of which has started the claim its start will run it
-// on (record.StepRunClaim, the start's own rule). Two agents of one role are both prompted; two
-// steps one claim works prompt it once. The owner's acceptance is a step of the type review whose
-// agent is the owner, which the cap's pr-blocked notice tells, so it is not prompted; a step of
-// any other type is not, and neither is the merger, which works no step of a task. An agent whose
-// claim cannot be named is logged and left out, and the move goes on (logUnnamable).
+// role of the deployment or of the issue's plan of one of those types included, as the rows store
+// each step's type. They come in the order of the steps, once for each worker claim, each resolved
+// at that step's own place: the claim of the step's latest run at the issue's generation
+// (record.Store.Runs, record.Run.ClaimOf), and for a step no run of which has started the claim its
+// start will run it on (record.StepRunClaim, the start's own rule). Two agents of one role are both
+// prompted; two steps one claim works prompt it once. The owner's acceptance is a step of the type
+// review whose agent is the owner, which the cap's pr-blocked notice tells, so it is not prompted;
+// a step of any other type is not, and neither is the merger, which works no step of a task. An
+// agent whose claim cannot be named is logged and left out, and the move goes on (logUnnamable).
 func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) ([]capAgent, error) {
 	runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
 	if err != nil {

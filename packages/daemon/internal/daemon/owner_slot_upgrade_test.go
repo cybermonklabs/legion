@@ -19,9 +19,9 @@ import (
 // writes no owner's slot: it queues no slot_credential row, and its launchers answer no credential
 // check. A database that release wrote, filled by plain SQL in its columns, holds LEGION-208 at
 // accepting on the default steps, its run of step 5 open and its owner-step queued, and LEGION-210
-// at retro, its retro's run open. Its schema is every migration but the step runs' and the owner
-// steps' (stepRunsMigration, ownerStepsMigration), as TestTheOwnersAcceptanceUpgradeGoesOn seeds
-// the release before: its rows name no column the step runs add, and the step runs' fill writes
+// at retro, its retro's run open. Its schema excludes the step runs, the owner's steps and the
+// legacy reviewer runs (stepRunsMigration, ownerStepsMigration, legacyReviewerRunsMigration), as
+// TestTheOwnersAcceptanceUpgradeGoesOn seeds the release before: the step-run upgrade gives
 // each issue its plan of one task, default, standing where it stands. The daemon boots on this
 // release over a runtime whose launchers are of that release's image and cannot answer a
 // credential check (runtime.ErrAwaitsPodUpdate). The acceptance acts as the review App, the
@@ -34,7 +34,7 @@ import (
 func TestAnUpgradeToTheOwnersSlotAppGoesOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st := releaseBeforeStore(t, "legion_owner_slot_upgrade", stepRunsMigration, ownerStepsMigration)
+	st := releaseBeforeStore(t, "legion_owner_slot_upgrade", stepRunsMigration, ownerStepsMigration, legacyReviewerRunsMigration)
 	pool := st.Pool()
 	records := record.NewStore()
 	if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,

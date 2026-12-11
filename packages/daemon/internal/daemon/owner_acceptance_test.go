@@ -657,11 +657,17 @@ const stepRunsMigration = 20261207052831
 // holds none of it either.
 const ownerStepsMigration = 20261208192307
 
+// legacyReviewerRunsMigration is the migration that writes the ended run of a reviewer's step that
+// no start recorded, on the run rows the step runs make (20261210084214_legacy_reviewer_runs), so
+// it stands above the told migration too, the release before holds none of it, and it applies only
+// after the step runs.
+const legacyReviewerRunsMigration = 20261210084214
+
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
 // LEGION-208 at accepting on the default steps and LEGION-210 at retro, each with its open run that
 // an earlier release started with no agent. It boots on this release (Store.Migrate applies the
 // told migration, the step runs' migration, 20261207052831, which names each run's claim, and the
-// owner steps' migration, 20261208192307, which reads the step runs' columns), and
+// owner steps' migration, 20261208192307, and the legacy reviewer runs' migration after it), and
 // each issue goes on: the silent pass queues LEGION-208's owner-step; the test then marks it told
 // on the new columns, as the outbox does at a publish (record.Store.MarkOwnerStepTold), and the root
 // architect's sign_off takes LEGION-208 to its retro; LEGION-210's implementer moves it back to
@@ -671,7 +677,7 @@ const ownerStepsMigration = 20261208192307
 func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st := releaseBeforeStore(t, "legion_owner_told_upgrade", ownerToldMigration, stepRunsMigration, ownerStepsMigration)
+	st := releaseBeforeStore(t, "legion_owner_told_upgrade", ownerToldMigration, stepRunsMigration, ownerStepsMigration, legacyReviewerRunsMigration)
 	pool := st.Pool()
 	records := record.NewStore()
 	// The two issues in the release before's columns, as that release writes them: it names no

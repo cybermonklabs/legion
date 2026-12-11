@@ -78,6 +78,7 @@ func TestAPullRequestClosedUnmergedWhileAnotherIsOpenKeepsTheOtherInTheSet(t *te
 	pool := migratedPool(t)
 	engine := noCheckEngine()
 	root := stepRoot(t, pool, phase.Reviewing)
+	seedAt(t, pool, root, phase.Reviewing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 		Branch: claim.IssueBranch(root.Key), HeadSHA: headOne, Failing: []string{}})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
@@ -108,7 +109,7 @@ func TestAPullRequestClosedUnmergedWhileAnotherIsOpenKeepsTheOtherInTheSet(t *te
 		By: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), Entry: record.StepEntry{Place: placeOf("step", 5), Starts: 1}}))
 	stillOpen(t, pool, root.Key, phase.Retro, "sign-off")
 	mustSpend(t, "retro completes", apply("retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
-		Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: headOne}))
+		Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "retro done", Commit: headOne}))
 	stillOpen(t, pool, root.Key, phase.Merging, "retro")
 	mustSpend(t, "the merge of #42", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: headOne}))
 	closedDone(t, pool, root.Key, "the merge of #42")
@@ -125,6 +126,7 @@ func TestTheLastOpenPullRequestClosedUnmergedAfterAnotherMergedJudgesTheCloseAga
 		t.Helper()
 		pool := migratedPool(t)
 		root := stepRoot(t, pool, phase.Merging)
+		seedAt(t, pool, root, phase.Merging)
 		apply := applyFacts(t, pool, noCheckEngine())
 		linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
 		return pool, apply, root
@@ -208,6 +210,7 @@ func TestTheLastOpenPullRequestClosedUnmergedWithNoneMergedTellsTheArchitectAsTo
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			root := stepRoot(t, pool, phase.Reviewing)
+			seedAt(t, pool, root, phase.Reviewing)
 			apply := applyFacts(t, pool, noCheckEngine())
 			if row.linked {
 				linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")

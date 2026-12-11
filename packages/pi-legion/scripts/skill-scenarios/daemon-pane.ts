@@ -2,10 +2,16 @@
  * The rig's reading of the Legion daemon: `daemon-pane.go`, run with `go run -overlay` as a main
  * inside a checkout's daemon module, which is how it reaches the daemon's internal packages. The
  * rig asks it rather than restating the daemon: a change to the daemon reaches the rig by
- * construction. Its restatements support older checkouts: handoffWords, rolePhases, realGH,
- * rolePrompt, systemPromptArgument, stepPromptPaths, deploymentRolesLine, productionCheckLine,
- * ownsPlan, readPlanGuidance and planGuidanceCopy. The tests in testdata/daemon-pane_test.go hold
- * the prompt, role, production-check and guidance restatements to this checkout's daemon
+ * construction. The exceptions are `daemon-pane.go`'s own copies of the daemon's tables of the
+ * handoff words and role phases (`handoffWords`, `rolePhases`), its resolution of the real gh, its
+ * join and write of a system prompt, the parts of a step of a role of the deployment
+ * (`stepPromptPaths`), the sentence that tells an architect the roles of its deployment
+ * (`deploymentRolesLine`), the sentence of its production check (`productionCheckLine`), and its
+ * rule of an owner's launch and its read and copy of a plan guidance. The program carries these
+ * because one program runs against each label's checkout of the daemon module, and an older one
+ * names them otherwise or lacks them; each one's comment says so. `testdata/daemon-pane_test.go`
+ * holds the step parts, the role and production check sentences, the owner rule, the read, the copy
+ * and the join to the daemon's at this checkout
  * (`goInDaemonModule` compiles it with the program under `go test -c`).
  * `workerPane` builds a phase worker's whole pane environment over it, `composeRolePrompt` the
  * prompt a launch of any role starts with, and `composeStepPrompt` the prompt a launch of a step

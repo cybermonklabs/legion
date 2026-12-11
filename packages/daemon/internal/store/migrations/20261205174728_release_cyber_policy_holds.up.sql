@@ -42,8 +42,9 @@
 -- on a start someone decided, which this release's decoder would refuse
 -- (docs/rollbacks/20261205174728_release_cyber_policy_holds.md).
 --
--- At a rollback, run 20261208143936_step_commits first, then 20261205150818_merge_forward_own, then
--- 20261205150814_plan_roles, where the rollback runs them.
+-- At a rollback, run 20261208143936_step_commits first, where the rollback runs it.
+-- Next run 20261205150818_merge_forward_own, then 20261205150814_plan_roles, where the
+-- rollback runs them.
 -- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
 -- where recorded and absent from the destination release.
 -- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped

@@ -235,7 +235,7 @@ func TestAStepThatWaitsForItsAgentIsNoStepRoleTheIssueRecords(t *testing.T) {
 }
 
 // An issue at step records the role of the step of its own scope (pods.ObservedStepRoleSQL), the first
-// running step at step that its running steps name (Issue.WorkerAt), whatever the count of its
+// running step at step that its running steps name (Issue.RunWorkerAt), whatever the count of its
 // tasks at a step. Each issue below stands at step with its tasks a and b at their second steps,
 // and is written (PutIssue) after its plan rows and read again:
 //

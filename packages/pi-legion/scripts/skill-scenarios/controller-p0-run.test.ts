@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test";
-import { copyFileSync, existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
@@ -23,16 +31,10 @@ const omp = process.env.LEGION_TEST_OMP;
 const postgres = process.env.LEGION_TEST_PG_DSN;
 const nats = process.env.LEGION_TEST_NATS_URL;
 const podServices = Boolean(postgres && nats);
-const docker =
-  !podServices &&
-  Boolean(omp || process.env.GITHUB_ACTIONS === "true") &&
-  Bun.which("docker") !== null &&
-  Bun.spawnSync(["docker", "info"], { stdout: "ignore", stderr: "ignore", timeout: 10_000 })
-    .exitCode === 0;
 const missing = [
   !omp && "the pinned Oh My Pi (LEGION_TEST_OMP)",
   !podServices &&
-    !docker &&
+    Bun.which("docker") === null &&
     "scratch Postgres and NATS (LEGION_TEST_PG_DSN and LEGION_TEST_NATS_URL, or Docker)",
 ].filter(Boolean);
 const skip = missing.length > 0 && process.env.GITHUB_ACTIONS !== "true";
@@ -45,11 +47,47 @@ const workRoot = temporaryDirectory("rig-controller-p0");
 
 function runShell(work: string, args: string[], input?: string) {
   expect(missing).toEqual([]);
+  // A docker absent from PATH is a missing prerequisite, named above.
+  // A docker that is present is judged by the setup's own Docker operations,
+  // each one, cleanup included, within rig.sh's existing SKILL_SCENARIOS_DOCKER_TIMEOUT,
+  // and a failed one is named with its own error.
+  const bin = path.join(workRoot, "bin");
+  const errors = path.join(workRoot, "docker-errors.txt");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(errors, "");
+  writeFileSync(
+    path.join(bin, "docker"),
+    `#!/usr/bin/env bash
+limit=\${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
+if ! [[ $limit =~ ^[1-9][0-9]*$ ]]; then
+  echo "controller-p0: docker $*: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$limit', not a whole number of seconds" >&2
+  exit 1
+fi
+error=$(mktemp "$CONTROLLER_P0_DOCKER_ERRORS.XXXXXX") || exit 1
+started=$EPOCHSECONDS
+status=0
+PATH="$CONTROLLER_P0_DOCKER_PATH" timeout --foreground -s KILL "$limit" docker "$@" 2>"$error" || status=$?
+if [ "$status" = 137 ] && [ $((EPOCHSECONDS - started)) -ge "$limit" ]; then
+  echo "controller-p0: docker $* did not end within its bound of $limit s (SKILL_SCENARIOS_DOCKER_TIMEOUT); killed (exit $status)" >>"$error"
+elif [ "$status" != 0 ]; then
+  echo "controller-p0: docker $* failed (exit $status)" >>"$error"
+fi
+cat "$error" >&2
+# Readiness and cleanup can suppress stderr; keep each failed call's own error for runShell.
+if [ "$status" != 0 ]; then cat "$error" >>"$CONTROLLER_P0_DOCKER_ERRORS"; fi
+rm -f -- "$error"
+exit "$status"
+`,
+    { mode: 0o755 }
+  );
   const result = Bun.spawnSync(["bash", ...args], {
     cwd: root,
     stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
     env: {
       ...process.env,
+      PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+      CONTROLLER_P0_DOCKER_PATH: process.env.PATH ?? "",
+      CONTROLLER_P0_DOCKER_ERRORS: errors,
       SKILL_SCENARIOS_WORK: work,
       SKILL_SCENARIOS_POSTGRES_URL: podServices ? postgres : undefined,
       SKILL_SCENARIOS_NATS_URL: podServices ? nats : undefined,
@@ -62,7 +100,9 @@ function runShell(work: string, args: string[], input?: string) {
     },
     timeout: 900_000,
   });
-  const output = `${result.stdout}${result.stderr}`;
+  const output = `${result.stdout}${result.stderr}${
+    result.exitCode === 0 ? "" : readFileSync(errors, "utf8")
+  }`;
   expect({ code: result.exitCode, output: result.exitCode === 0 ? "" : output }).toEqual({
     code: 0,
     output: "",

@@ -354,7 +354,7 @@ test.skipIf(skip)(
 // daemon-pane.go restates daemon functions it composes a prompt with: the parts of a step of a role
 // of the deployment, the sentence of the deployment's roles and the sentence of its production
 // check, its rule of an owner's launch, its read and its copy of the plan guidance file, and its
-// join of a prompt. daemon-pane_test.go holds each to the daemon's own in this checkout's module,
+// join of a prompt. testdata/daemon-pane_test.go holds each to the daemon's own in this checkout's module,
 // compiled once with the program inside it. A test binary exits 0 on a -test.run that selects no
 // test, so the row reads each test's own PASS line.
 test.skipIf(skip)(
@@ -369,7 +369,7 @@ test.skipIf(skip)(
       DAEMON_MODULE,
       {
         "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
-        "cmd/daemon-pane/main_test.go": path.join(import.meta.dir, "daemon-pane_test.go"),
+        "cmd/daemon-pane/main_test.go": path.join(import.meta.dir, "testdata", "daemon-pane_test.go"),
       },
       "test",
       ["-test.run", `^(${names.join("|")})$`, "-test.count=1", "-test.v"]
@@ -419,33 +419,6 @@ test.skipIf(skip)(
       expect(() => composeRolePrompt(DAEMON_MODULE, role, root, { planGuidance: blank })).toThrow(
         `daemon-pane prompt: plan guidance file ${blank} is empty`
       );
-    }
-  },
-  600_000
-);
-
-// Hold the helper's plan-guidance restatements to the daemon in this checkout.
-test.skipIf(skip)(
-  "holds the tool's restatement of the plan guidance to the daemon's at this checkout",
-  () => {
-    const out = goInDaemonModule(
-      DAEMON_MODULE,
-      {
-        "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
-        "cmd/daemon-pane/main_test.go": path.join(import.meta.dir, "testdata", "daemon-pane_test.go"),
-      },
-      "test",
-      [
-        "-test.run",
-        "^(TestTheToolRestatesTheDaemonsPlanGuidance|TestTheToolJoinsAPromptAsTheDaemonDoes)$",
-        "-test.v",
-      ]
-    );
-    for (const name of [
-      "TestTheToolRestatesTheDaemonsPlanGuidance",
-      "TestTheToolJoinsAPromptAsTheDaemonDoes",
-    ]) {
-      expect(out).toContain(`\n--- PASS: ${name} `);
     }
   },
   600_000

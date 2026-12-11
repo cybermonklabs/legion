@@ -1563,7 +1563,12 @@ func PlaceRole(kind string, step PlanStep) claim.Role {
 	return ""
 }
 
-// TodaysSteps is the unchanged default line for a run that has no plan rows.
+// TodaysSteps is the steps of the task default of a run with no plan rows, which walks today's
+// line, phase.Order: the default steps of a project that names none (plan.DefaultSteps), each with
+// the type of its role among Legion's own (BuiltinDeployment), at its place from 1, never the
+// configured project's, so such a run walks today's line whatever `default_steps` says, and its
+// places, and the ids of its records, stay where the release before put them. It is read once, and
+// read only.
 var TodaysSteps = func() []PlanStep {
 	defaults := plan.DefaultSteps()
 	steps := make([]PlanStep, len(defaults))
@@ -1573,7 +1578,14 @@ var TodaysSteps = func() []PlanStep {
 	return steps
 }()
 
-// TodaysRole reads the role of a phase of today's default line, and none outside it.
+// TodaysRole is the role that works p on today's line, phase.Order, the line of the task default
+// of a run with no plan rows (TodaysSteps, then Legion's retro and merge): PlaceRole at the place
+// of p on that line (PlaceOn), the planner, the implementer, the tester, the reviewer, the issue's
+// own architect at the owner's acceptance, the implementer at the retro and the merger at the
+// merge; and "" for a phase that line holds no place of, admitted, step and every wait among them.
+// It is the read of a reader that holds no run and no plan of its own: a text or a check of an
+// outbox row that names a phase alone (MergeForwardMessage), and the role a run with no plan rows
+// runs at a phase (RunningOf).
 func TodaysRole(p phase.Phase) claim.Role {
 	place, ok := PlaceOn(phase.Order, p)
 	if !ok {
@@ -1755,10 +1767,38 @@ type PhaseRow struct {
 	// one (workflow's DecidesRound), kept until the round ends, since the reviewer's completion can
 	// come after the review it posted. Nil until a review decides.
 	Decision *ReviewDecision
-	// ReviewedHead is this row's entering agent's newest reviewed head on the same task and role.
-	// The builtin reviewer's deciding review and a custom review step's completion can move it
-	// only for the current entry whose stored run still holds its task. Other agents' heads stay
-	// in Reviews. A new generation clears both; a carried hand-over keeps them.
+	// ReviewedHead is the commit the daemon last recorded as read by the reviewer's own deciding
+	// review of the entry that stood: the head named in the Legion footer of a review that
+	// approved or requested changes, submitted as the review App from the session the claims
+	// record holds for the claim the daemon starts the reviewer under (workflow's review,
+	// byReviewer and reviewersClaim), in the first round as in every later one. Of Legion's own
+	// roles only the reviewer's row holds it, beside the row of a review step of a role of the
+	// deployment or of the plan, which holds the commit its agent's newest review read (workflow's
+	// recordStepReview). A person's review does not move it, since the reviewer did not read
+	// that commit; neither does another review-App session's review or a review that decides
+	// nothing, and while the reviewer's claim records no session no review-App review decides the
+	// round or moves it (workflow's RefusedWhileNoSession). Unlike Decision it outlives its round:
+	// no entry into a phase clears it (workflow's clearHandoff, whose list of fields does not hold
+	// it), so the task of the reviewer's next round names it (workflow's namingTheReviewRound) and
+	// the reviewer reads the difference from it to the head. Only a review of the entry that stands
+	// moves it: the reviewer's run holds the task of an entry (RunEntry.Task), and the review's
+	// footer names that entry (RunEntry.Entry, intake.PullRequestReview.LegionEntry). No time is
+	// compared. A review that names no entry, or another one, decides its round and leaves the
+	// commit where it stands, so the next round reads more: from an older commit, or the whole
+	// change. A new generation clears it (Store.ClearGeneration), and the clear empties the entry's
+	// task on the runs until the next start raises an entry, so the first review of a re-admitted
+	// root, of a child run again and of an adopted member reads the whole change, and a review of an
+	// entry before the clear moves nothing, however late it is applied; a carried hand-over keeps its
+	// rows, and the commit with them. Empty until such a review, and on every row the release before
+	// the column wrote.
+	// A review-typed step of a deployment or plan role records its completion's commit here instead,
+	// only for the current step and its current entry with the run's entry task present (workflow's
+	// recordStepReview, stepCommitStays); a completion at no commit or outside those fences leaves
+	// it unchanged. On a plan run it is the entering agent's newest head on this task, not another
+	// agent's head or a head from another task (workflow's enter, stepRunRow), and Reviews keeps
+	// every agent's record even when another agent enters and reviews at this same place; another
+	// agent reads it only as another agent's review (AnotherAgentsReview). A new generation clears
+	// Reviews with it (Store.ClearGeneration).
 	ReviewedHead string
 	// Reviews keeps the heads each normalized worker claim reviewed at this place, with each
 	// review's original entry (ReviewRead). Treat the map as immutable: ReviewHistory and
@@ -4462,18 +4502,14 @@ type Store interface {
 	// An empty task discovers one only where unambiguous; runs of several tasks are refused.
 	// A newer generation's run at the same place does not hide the requested generation's run.
 	LastRunOfRole(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, role claim.Role) (Run, bool, error)
-	// RunOfClaim is the run of issue that token runs, and true: its open run, else its latest run at
-	// generation; false where it runs none (Postgres.RunOfClaim). It is the run a fact a claim
-	// reports is of, whose task is the fact's task.
+	// RunOfClaim is the run of issue at generation that token runs, and true: its open run there,
+	// else its latest run there; false where it runs none at generation, whatever it runs at
+	// another (Postgres.RunOfClaim). It is the run a fact a claim reports is of, whose task is the
+	// fact's task.
 	RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (Run, bool, error)
 	// RunOfEntry reads the run of the claim's reported entry at generation, even when a newer
 	// run of that claim has started.
 	RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, entry int64) (Run, bool, error)
-	// RunPhase is the phase of the run of issue that token runs, or last ran, at generation
-	// (RunOfClaim): the phase of that run's place on its task's line, read from the role the run
-	// stores, the role it started as (Run.Role); false where token runs no such run
-	// (Postgres.RunPhase). It is the one function of the phase a completion is of.
-	RunPhase(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (phase.Phase, bool, error)
 	// StepStands says whether token runs an open run of issue at generation whose place's phase is
 	// at and whose task is neither held nor stopped (Postgres.StepStands): whether a delivery or a
 	// start queued for at on that run is still its claim's work.
@@ -4571,9 +4607,11 @@ type Store interface {
 	// (PlanVersion.EarlierGivers), and answers whether it changed the row: it changes nothing where
 	// the version names that giver already.
 	AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, giver claim.Token, at time.Time) (bool, error)
-	// CarryPlan copies every version, giver, task, step and plan role to the next generation.
-	// A carried run keeps task standing, branch, hold origin and agent wait; a fresh run resets
-	// those task facts. Children-held starts stay on the issue, never on a task row.
+	// CarryPlan copies the plan of issue at from to to, each version with its givers and every role
+	// it defines: with carried, each task where it stands, with its branch, the needs whose join
+	// conflicted, its step's wait and what its start kept for after that wait, and every name from
+	// gave a task; without, each task waiting at no act with its counts at 0, no branch, no step
+	// wait and no kept start. It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
 	// DeletePlan deletes the plan of issue at generation from its four tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
@@ -5695,7 +5733,8 @@ func (i Issue) Standing() pods.Standing {
 // they say (blockers.Exempt); once it holds a slot, blockers.waitsOf reads its links like any
 // other issue's.
 //
-// A record whose first standing has not been written carries no run.
+// A record no read has computed a phase for, a new root built before its first write (admit's
+// putNewRoot), carries no Phase: it stands nowhere yet, which is admitted, so it carries no run.
 func (i Issue) CarriesRun() bool {
 	return i.Phase != "" && i.Phase != phase.Admitted && i.Phase != phase.Done
 }

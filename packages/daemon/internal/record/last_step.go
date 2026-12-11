@@ -68,7 +68,7 @@ func (s *Postgres) LastPassedRun(ctx context.Context, tx pgx.Tx, task TaskID, pl
 	if task.zero() {
 		return Run{}, false, errNoTask
 	}
-	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts
 		where issue = $1 and task = $3 and kind = 'step' and place = $4 and (generation, place, starts) =
 			(select last_pass_generation, last_pass_place, last_pass_starts from plan_tasks
 				where issue = $1 and generation = $2 and task = $3)`,

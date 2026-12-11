@@ -49,6 +49,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const (
@@ -94,6 +96,23 @@ func (r *planRolesRig) restartWith(roles []config.Role, live ...string) {
 		}
 		c.reconnect()
 	}
+}
+
+// takeTask waits for the daemon's next task of c's claim, starts the turn that works it with its
+// model answering first, as stepClaimant.take does, and answers the task's text.
+func takeTask(c *stepClaimant) string {
+	c.r.t.Helper()
+	prompt := c.receive()
+	c.answer()
+	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+	c.waitState(supervise.StateWorking)
+	return prompt.Message
+}
+
+// deploymentPlanOf is the text of a plan.md with one task a, whose steps attribute names steps and
+// whose text is deploymentTaskText.
+func deploymentPlanOf(steps ...string) string {
+	return ":::plan_task{#a steps=\"" + strings.Join(steps, " ") + "\"}\n" + deploymentTaskText + "\n:::\n"
 }
 
 // planWithProber is the text of a plan.md whose task a names `implementer prober`

@@ -82,11 +82,11 @@ func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
 	})
 }
 
-// RunPhase is the one function of the phase a claim's completion is of: the phase of the place of
-// the run the claim runs, or last ran, at the generation, as the plan rows of that generation read
-// it, and none for a claim that runs no run there. The tester's open run is of testing, the
-// implementer's ended run of implementing whatever the issue stands at, and the reviewer, whose
-// step no run has reached, completes no phase.
+// A completion is of the phase of its claim's run (Run.Phase, on the run RunOfClaim reads): the
+// phase of the place of the run the claim runs, or last ran, at the generation, as the plan rows
+// of that generation read it, and none for a claim that runs no run there. The tester's open run
+// is of testing, the implementer's ended run of implementing whatever the issue stands at, and the
+// reviewer, whose step no run has reached, runs no run and completes no phase.
 func TestACompletionIsOfThePhaseOfItsClaimsRun(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -106,10 +106,14 @@ func TestACompletionIsOfThePhaseOfItsClaimsRun(t *testing.T) {
 			{implementer, phase.Implementing, true},
 			{reviewer, "", false},
 		} {
-			got, ran, err := records.RunPhase(ctx, tx, issue.Key, issue.Generation, tc.token)
+			run, found, err := records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, tc.token)
 			must(t, err)
+			got, ran := run.Phase()
+			if !found {
+				got, ran = "", false
+			}
 			if got != tc.want || ran != tc.ran {
-				t.Errorf("RunPhase(%s) = %q, %t; want %q, %t", tc.token, got, ran, tc.want, tc.ran)
+				t.Errorf("the phase of %s's run = %q, %t (run found: %t); want %q, %t", tc.token, got, ran, found, tc.want, tc.ran)
 			}
 		}
 	})

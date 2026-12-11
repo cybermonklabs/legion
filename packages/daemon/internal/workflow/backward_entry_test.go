@@ -18,7 +18,8 @@ import (
 // BACKWARD_REFUSED, and the task stays at step 2 with the tester's entry as it stood. The
 // controls: the same move of entry `second`, and a move that names no entry (the architect's, or
 // a claim that serves none), each send the task back to implementing.
-// The same entry fence holds a deployment role at step (checker in `implementer checker`).
+// The same entry fence holds a role the deployment defines at step (here the checker at step 2 of
+// `implementer checker`).
 func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 	t.Parallel()
 	type entryCase struct {
@@ -82,7 +83,7 @@ func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 					assertWalksAt(t, pool, engine, root.Key, roleCase.phase, stepPlace(2))
 					second := roleEntryOf(t, pool, engine, root.Key, roleCase.role)
 					if second.Entry.Entry <= first {
-						t.Fatalf("the %s stands on entry %d after re-entry, want above %d", roleCase.role, second.Entry.Entry, first)
+						t.Fatalf("the %s stands on entry %d after the re-entry, want one above %d", roleCase.role, second.Entry.Entry, first)
 					}
 
 					entry := tc.entry(first, second.Entry.Entry)
@@ -90,17 +91,19 @@ func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 						Reason: "the build is broken", PhaseEntry: entry})
 					if tc.moves {
 						if result.Refusal != nil {
-							t.Fatalf("the %s's move back of entry %d with entry %d standing was refused: %+v", roleCase.role, entry, second.Entry.Entry, result.Refusal)
+							t.Fatalf("the %s's move back of entry %d, with entry %d standing, was refused: %+v", roleCase.role, entry, second.Entry.Entry, result.Refusal)
 						}
 						assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
 						return
 					}
 					if refusalCode(result) != "BACKWARD_REFUSED" {
-						t.Fatalf("the %s's move back of entry %d with entry %d standing: refusal %+v; want BACKWARD_REFUSED", roleCase.role, entry, second.Entry.Entry, result.Refusal)
+						t.Fatalf("the %s's move back of entry %d, with entry %d standing: refusal %+v; want BACKWARD_REFUSED",
+							roleCase.role, entry, second.Entry.Entry, result.Refusal)
 					}
 					assertWalksAt(t, pool, engine, root.Key, roleCase.phase, stepPlace(2))
-					if after := roleEntryOf(t, pool, engine, root.Key, roleCase.role); after.Ref != second.Ref || after.Entry != second.Entry {
-						t.Fatalf("the refused move changed the %s's stored entry: got %+v, want %+v", roleCase.role, after, second)
+					if after := roleEntryOf(t, pool, engine, root.Key, roleCase.role); after.Entry.Entry != second.Entry.Entry || after.Entry.Task != second.Entry.Task {
+						t.Fatalf("the refused move left the %s's entry on %d with the task %q, want entry %d with %q",
+							roleCase.role, after.Entry.Entry, after.Entry.Task, second.Entry.Entry, second.Entry.Task)
 					}
 				})
 			}

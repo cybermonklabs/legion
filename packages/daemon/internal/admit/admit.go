@@ -4945,8 +4945,9 @@ type slotReading struct {
 // hundreds of trees (TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld).
 //
 // architectOf, where it is not "", cuts the reading to that one issue's root architect: its
-// architect row, its open runs and the run of its architect's token alone (ArchitectStallArmsOf),
-// so one root's record reads no claim of another slot holder. "" reads every candidate.
+// architect row's entry and open runs and the run of its architect's token alone
+// (ArchitectStallArmsOf), so one root's record reads no claim of another slot holder. "" reads
+// every candidate.
 func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts, architectOf string,
 ) (slotReading, error) {

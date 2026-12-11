@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -181,7 +184,7 @@ func TestDecisionsDocumentLeavesDesignGateOpen(t *testing.T) {
 	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4})
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "approval-4", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 4}, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "approval-4", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 4, Actor: askPerson}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact approval 4: %v", err)
 	}
 	approved := recordedGate(t, pool)
@@ -253,7 +256,7 @@ func TestCapturedArtifactVersionAndApprovalFlowThroughConsume(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, pool, "api", "register-captured-gate", intake.GateRegistered{Issue: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Version: 1}, engine, admissionStub{}); err != nil {
 		t.Fatalf("register gate: %v", err)
 	}
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "approve-v1", intake.DispatchArtifact{Key: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Kind: intake.DispatchArtifactApproved, Version: 1}, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "approve-v1", intake.DispatchArtifact{Key: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: askPerson}, engine, admissionStub{}); err != nil {
 		t.Fatalf("approve v1: %v", err)
 	}
 
@@ -938,12 +941,14 @@ func testJetStream(t *testing.T) jetstream.JetStream {
 }
 
 // startConsume runs the consumers on js, applying through engine, with permission as the
-// consumer's ReviewPermission (nil reads none).
+// consumer's ReviewPermission (nil reads none), reading each Dispatch fact back from the captured
+// events (capturedDispatchEvent).
 func startConsume(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, engine *Engine, permission func(context.Context, intake.PullRequestReview) (bool, error)) func() {
 	t.Helper()
 	consumers, err := intake.OpenConsumers(t.Context(), js, pool, intake.ConsumerSpec{
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond,
-		Logger: slog.Default(), ReviewPermission: permission,
+		Logger: slog.Default(), ReviewPermission: permission, ReadDispatchEvent: capturedDispatchEvent,
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the workflow's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -968,6 +973,36 @@ func publishCaptured(t *testing.T, js jetstream.JetStream, subject, path string)
 	if _, err := js.Publish(t.Context(), subject, captured); err != nil {
 		t.Fatalf("publish captured event %s: %v", path, err)
 	}
+}
+
+// capturedDispatchEvent is startConsume's reader of Dispatch's events
+// (intake.ConsumerSpec.ReadDispatchEvent): the event that the captured envelope of
+// ../intake/testdata/dispatch whose event_id names it (dispatch-<id>) carries, as Dispatch stores
+// it, where that event is key's, and false where none is.
+func capturedDispatchEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	files, err := filepath.Glob(filepath.Join("..", "intake", "testdata", "dispatch", "*.json"))
+	if err != nil {
+		return nil, false, err
+	}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return nil, false, err
+		}
+		var envelope struct {
+			EventID string `json:"event_id"`
+			Payload string `json:"payload"`
+		}
+		var event struct {
+			IssueKey string `json:"issue_key"`
+		}
+		if json.Unmarshal(data, &envelope) != nil || envelope.EventID != fmt.Sprintf("dispatch-%d", id) ||
+			json.Unmarshal([]byte(envelope.Payload), &event) != nil || event.IssueKey != key {
+			continue
+		}
+		return json.RawMessage(envelope.Payload), true, nil
+	}
+	return nil, false, nil
 }
 
 func sameStrings(got, want []string) bool {

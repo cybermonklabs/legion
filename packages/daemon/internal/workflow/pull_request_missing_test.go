@@ -84,8 +84,8 @@ func TestAMissingPullRequestIsToldBesideALinkedOneOfAnotherRepositoryOnItsBranch
 	branch := claim.IssueBranch(key)
 	link := record.PullRequestLink{Repo: "acme/gadgets", Number: 7}
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key, Project: "LEGION",
-		Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key, Project: "LEGION",
+		Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: "handoff"})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().ReplacePullRequestLinks(t.Context(), tx, key, []record.PullRequestLink{link})

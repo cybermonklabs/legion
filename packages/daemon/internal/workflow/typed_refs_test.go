@@ -44,8 +44,8 @@ func openRunOfScope(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task 
 // stands at its first step with no run. y is held and released there, in one fact, with no run:
 // held for the escalation and then running again with no hold reason, its step still waiting for
 // its agent, and its pull request read through its task before any run. x's pass hands k on, and
-// that start is y's first: it inserts y's run 1, whose reference reads y's pull request on the run's
-// stored branch, and ends. z is stopped before its first run: stopped at no act for its reason.
+// that start is y's first: it inserts y's run 1, whose reference reads the pull request that run
+// names, and ends. z is stopped before its first run: stopped at no act for its reason.
 // No hold, release or stop adds a run.
 //
 // The fault it catches is a task operation that needs a run's reference, which refuses or skips a

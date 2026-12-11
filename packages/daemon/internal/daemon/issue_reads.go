@@ -600,9 +600,9 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, er
 // taskBranchesUnrecorded is each task of each issue of the project in the workflow that has begun
 // (running or done) and whose branch the record holds no open or merged pull request on, in the
 // issue's repository: the tasks whose pull request a webhook lost leaves the record without, and
-// which the start reads by their branch (issuePullRequest). A task of a plan of several is named by
-// its id, and the one task of a plan of one as the task the record judges (""), as the hand-offs the
-// start lists name it (record.Store.HandedOffWithoutOpenOrMergedPullRequest), so one read reads it.
+// which the start reads by their branch (issuePullRequest). Each is named by its stored task, as
+// the hand-offs the start lists name it by the task of their run
+// (record.Store.HandedOffWithoutOpenOrMergedPullRequest), so one read reads it.
 // A task that has begun and opened no pull request yet costs one list of its branch and tells
 // nobody (tellMissing tells only an implementing task whose implementer completed).
 func (w *workflowRuntime) taskBranchesUnrecorded(ctx context.Context, tx pgx.Tx) ([]taskRead, error) {
@@ -641,11 +641,7 @@ func (w *workflowRuntime) taskBranchesUnrecorded(ctx context.Context, tx pgx.Tx)
 			}) {
 				continue
 			}
-			read := taskRead{issue: issue.Key}
-			if len(stored.Tasks) > 1 {
-				read.task = task.Task
-			}
-			unrecorded = append(unrecorded, read)
+			unrecorded = append(unrecorded, taskRead{issue: issue.Key, task: task.Task})
 		}
 	}
 	return unrecorded, nil

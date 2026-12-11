@@ -194,12 +194,15 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACTS_UNAVAILABLE", "fact intake is unavailable")
 		return
 	}
-	machine, running := s.supervisor.Machine(grant.Claim)
+	_, running := s.supervisor.Machine(grant.Claim)
 	if !running {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_CLAIM", "the daemon supervises no claim for this grant")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, req.CheckOpenedAt)
+	// c is the stored claim of grant.Claim, which handoffPosition reads through its transaction
+	// only where no check is named. The check route returns below before any read of c.
+	var c supervise.Claim
+	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, req.CheckOpenedAt, &c)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
@@ -227,12 +230,15 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			grant.Issue, intake.LookIDRule))
 		return
 	}
-	// One claim snapshot supplies the served retro, and the run and entry of a phase completion:
-	// two reads could straddle a delivery's confirmation. The retro the claim serves chooses the
-	// retro's route (the doc above), but for a completion that carries no rating, by the test
-	// planRatingOf and checkReport read, once that retro's report is recorded.
-	c := machine.Claim()
-	run := servedRetroRun(c, grant.Claim, position.retro)
+	// One snapshot supplies the stored claim, the served retro, the phase this completion is of,
+	// and the run and entry of a phase completion: two reads could straddle a delivery's
+	// confirmation. The retro the claim serves chooses the retro's route (the doc above), but for a
+	// completion that carries no rating, by the test planRatingOf and checkReport read, once that
+	// retro's report is recorded. The phase is the phase of the stored run the claim runs, or last
+	// ran, at the issue's generation, else for an architect claim the phase its task stands in
+	// (selectCompletion), the phase the claimed record serves as completionPhase; the retro never
+	// overrides it, and a retro served with no phase selected still takes the retro's route.
+	of, run := selectCompletion(position, &c, grant.Claim)
 	unratedAfterReport := run > 0 && req.PlanRating == nil && req.PlanReason == nil && retroReportRecorded(position.retro, run)
 	if run > 0 && !unratedAfterReport {
 		if s.retroReport(w, r, grant, *issue, position.retro, run, record.StepRef{}, req) {
@@ -265,8 +271,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	// A completion of an issue with plan rows is of one task of its plan (handoffPosition's
-	// completingTask: the task of the claim's open run, else of its latest run at the issue's
-	// generation, record.Store.RunOfClaim, else the task that merges), and it stands where that task
+	// completingTask: the task of the claim's open run at the issue's generation, else of its latest
+	// run there, record.Store.RunOfClaim, else the task that merges), and it stands where that task
 	// stands from here on (completionPosition.phase). A completion of no task of the plan completes
 	// no phase of it, and nothing is recorded; its refusal says so (intake.NoStepOfPlan), since the
 	// phase the issue stands in may be the role's.
@@ -372,11 +378,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	// The completion phase comes from the stored run the claim works, else the task's phase.
-	of := stands
-	if position.ran {
-		of = position.completion
-	}
 	// Report rules follow the captured run's phase, not the task's later standing: a coder's
 	// late retro report is still a retro, and must not be asked for a step verdict.
 	if refusal := stepReportRefusal(grant.Role, of == phase.Retro, position.pullRequest == nil,
@@ -394,6 +395,26 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
+	}
+	// of, the phase this completion is of, is the phase of the stored run its claim runs, or last
+	// ran, at the issue's generation (selectCompletion, record.Run.Phase, read with the position):
+	// the phase of that run's place on its task's line, which the workflow reads too (workflow's
+	// reportedRun). An architect claim that runs no run there, the architect's at admitted among
+	// them, completes the phase its task stands in. selectCompletion names no phase for any other
+	// claim that runs no run with a known phase, and the claimed record serves it none, so the
+	// `legion` tool refuses that completion unsent; a plugin before the completion-phase entry can
+	// still send one. The workflow judges such a completion against the phase its task stands in
+	// (reportedRun's own reading of a claim with no run), so this route holds its record to that
+	// phase as well, rather than skipping the check; the fences above judged it as before. The
+	// record a phase with a handoff ends with is read back and held to the completion before
+	// anything is recorded: always when that phase is the one the task stands in, and for a phase
+	// the run's task has left only when the completion names one. A completion of a left phase
+	// that names none is the engine's to decide (workflow's leftItsPhase), which answers
+	// HANDOFF_NOT_CURRENT_PHASE when the role's completion of that phase already stands or no role
+	// works the issue's phase. A phase that writes none takes no record, and a completion of such
+	// a phase that names one is refused.
+	if of == "" {
+		of = stands
 	}
 	word, writer, handoffPhase := phase.Handoff(of)
 	namesRecord := req.HandoffID != "" || req.HandoffVersion != 0
@@ -669,20 +690,20 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 // workflow accepted that completion (recordedMergerCompletion), which this function does not read.
 //
 // The fallback to the held task is narrow: apart from that merger's merging task in verifying, a
-// held task of another run, of another phase, of a step another role of the deployment runs (every
-// such role runs as step), or of no phase at all is none of the work a completion could be of, and
-// answers run 0. ServingAt's fallback reads the task's run and phase alone, so this function holds
-// the task it adopted to the role of the running step at step (record.Issue.StepIsOf), as
-// heldTaskNotCurrent does: a claim of another role of the deployment that holds a task of the step
-// phase serves no run. The owed route asks only of the role that works the issue's phase, which at
-// step is the running step's, so the role changes nothing of its answers. Why the held task is not
-// the issue's current task is one question with one answer (heldTaskNotCurrent), and this function
-// is its one reader, so the 409 can never describe a rule the route does not apply. The reason is
-// asked wherever the run is 0, the fallback's or not: a claim that has retired no run and holds a
-// task the agent read or a turn confirmed, which carries no run — an operator's own, or the
-// daemon's own delivery of what its relaunch ended (supervise.Delivery.Relaunch), which the turn
-// that reads it confirms — serves no run either, and the refusal says what the claim holds rather
-// than giving no reason.
+// held task of another run, of another phase, of a step another role of the deployment or of the
+// plan runs (every such role runs as step), or of no phase at all is none of the work a completion
+// could be of, and answers run 0. ServingAt's fallback reads the task's run and phase alone, so this
+// function holds the task it adopted at step to a claim of the running step's role
+// (record.Issue.RunsAt), as heldTaskNotCurrent does: a claim of another such role that holds a task
+// of the step phase serves no run. The owed route asks only of the role that works the issue's
+// phase, which at step is the running step's, so the role changes nothing of its answers. Why the
+// held task is not the issue's current task is one question with one answer (heldTaskNotCurrent),
+// and this function is its one reader, so the 409 can never describe a rule the route does not
+// apply. The reason is asked wherever the run is 0, the fallback's or not: a claim that has retired
+// no run and holds a task the agent read or a turn confirmed, which carries no run — an operator's
+// own, or the daemon's own delivery of what its relaunch ended (supervise.Delivery.Relaunch), which
+// the turn that reads it confirms — serves no run either, and the refusal says what the claim holds
+// rather than giving no reason.
 //
 // What the narrowness does not buy is a claim with no earlier run to confuse a completion with.
 // Nothing on the completion route confirms a delivery or retires a run, so a claim whose held
@@ -723,9 +744,8 @@ func claimServes(c supervise.Claim, issue record.Issue, at phase.Phase, runEntry
 // is of another run, of another phase, of a step the claim's role does not run, or there is no
 // task at all — and answers "" when it is that task: one of the issue's own generation and its own
 // phase (supervise.HoldsTaskOf, the test the run a claim serves reads, supervise.Claim.ServingAt),
-// and at step one of the running step's role (record.Issue.StepIsOf, which the engine's judgement
-// of the completion reads too, and claimServes holds the adopted task to), since every role the
-// deployment defines runs as step. The HANDOFF_NO_RUN refusal is written from the answer itself
+// and at step one of the running step's role (record.Issue.RunsAt, which claimServes holds the
+// adopted task to as well), since every role the deployment or the plan defines runs as step. The HANDOFF_NO_RUN refusal is written from the answer itself
 // (noRunCompletion), so a change to which held task may back a completion cannot leave the 409
 // describing a rule the route no longer applies.
 //
@@ -995,7 +1015,25 @@ func (s *server) implementationPullRequestRead(w http.ResponseWriter, r *http.Re
 		if record.LetsImplementationMove(recorded) && recorded.State != record.PullRequestOpen {
 			return nil, "", true, false
 		}
-		message := fmt.Sprintf("no open pull request on %s %s; nothing was recorded. Open the pull request and complete again.", issue.GitHubRepo, branch)
+		var message string
+		if record.OnNextChange(*issue) && issue.Merge.Merged() {
+			message = fmt.Sprintf("no open pull request on %s %s. Nothing was recorded. "+
+				"For repository work, open a new pull request. Complete on that new pull request. "+
+				"For a record change outside the repository, use independent results only if this change opened no pull request. "+
+				"For that no-PR route, write your report to your architect as one Dispatch comment on this issue. "+
+				"In that comment, name the exact changed record by its name or link. "+
+				"Give the record's version in that comment. "+
+				"Write the evidence itself in that comment. "+
+				"The evidence is what changed, for a Dispatch document the `Content: sha256:` line that `dispatch doc-read --version <n>` prints, and what you observed in each check you ran. "+
+				"A comment that only repeats this refusal is not the report. "+
+				"A comment that only points to a handoff or another record for the evidence is not the report. "+
+				"Send your architect the comment's link. "+
+				"For that no-PR route, your architect must arrange an independent run and recorded results for the carried failed checks. "+
+				"Stop without an empty pull request or a completion claim. The previous merge does not authorize this completion.",
+				issue.GitHubRepo, branch)
+		} else {
+			message = fmt.Sprintf("no open pull request on %s %s; nothing was recorded. Open the pull request and complete again.", issue.GitHubRepo, branch)
+		}
 		if recorded != nil && recorded.State == record.PullRequestClosed {
 			message += fmt.Sprintf(" pull request #%d is closed; your architect was told and decides this issue's phase.", recorded.Number)
 		}
@@ -1302,9 +1340,13 @@ func retroReportRecorded(retro *record.RunRetro, run uint64) bool {
 // before the completion-phase entry (completionPhaseContract) reads the implementer in merging as
 // in its retro and attaches the `@-` its workspace stands on, and reads the implementer held from
 // merging as in implementing and attaches the implement record's handoffId, handoffVersion and
-// head (its handoff-record.ts completedPhase), and a plugin from that entry attaches the report of
-// the phase the issue record's completionPhase names, the retro's `@-`. The daemon and the plugins
-// do not deploy together, so a refusal would end that retro at its bound with no rating.
+// head (its handoff-record.ts completedPhase). A plugin from that entry posts a rated completion
+// with no verdict with neither where the claimed record's completionRetroReport is true, and
+// otherwise attaches the report of the phase the record's completionPhase names; this route
+// recomputes the selection from its own snapshot, so a retro that began to be served between the
+// record and the completion still reaches this report with that phase's commit or record. The
+// daemon and the plugins do not deploy together, so a refusal would end that retro at its bound
+// with no rating.
 //
 // The rating is read before the commit and the handoff record because a plugin attaches those two
 // to a call that leaves out the rating (legion-phase-ops.ts completeHandoff takes its step path and

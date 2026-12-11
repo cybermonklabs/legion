@@ -37,8 +37,13 @@ func TestAPhaseReminderIsArmedForTheDeploymentRoleThatRuns(t *testing.T) {
 	}
 }
 
-// Two claims can hold the tester's role; only the stored open run's claim works its phase.
-// A role with no open run, or one naming another project's claim, uses its own token.
+// Two claims of one issue can hold the tester's role: the claim of the open run of the tester's
+// step (pods.IdleView.Runs), an agent that started as the implementer, and the tester's own claim.
+// Only the claim of that run works the phase, so a reminder due on the tester's own claim holds no
+// pod (IdleHoldReminder). A role that works no open run works its phase in its own claim alone, the
+// role's own token, and so does a role whose run names another project's claim (a run of that
+// project's issue on a shared database), so the other claim, which holds the role, works no phase
+// there.
 func TestAPhaseReminderIsArmedOnlyForTheClaimTheStepNames(t *testing.T) {
 	t.Parallel()
 	const keyed, own = claim.Token("legion-legion-legion-209-implementer"), claim.Token("legion-legion-legion-209-tester")

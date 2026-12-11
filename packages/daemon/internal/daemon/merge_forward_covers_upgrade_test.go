@@ -27,7 +27,7 @@ import (
 // landed to the tester still queued. Each pull request holds one merge forward, so the queued ask
 // and the queued landed are of two records: an ask is delivered only while its record has not
 // landed, and a landed only once it has (workflow's leftMergeForwardAt). Its schema is every
-// migration but the step runs' and the owner steps' (stepRunsMigration, ownerStepsMigration), as
+// migration but the step runs, the owner's steps and the legacy reviewer runs, as
 // TestTheOwnersAcceptanceUpgradeGoesOn seeds the release before, so no writer of this release
 // seeds its rows: the pull requests too are written in that release's columns.
 //
@@ -41,7 +41,7 @@ import (
 func TestAnUpgradeToTheMergeForwardCoversGoesOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st := releaseBeforeStore(t, "legion_merge_forward_covers_upgrade", stepRunsMigration, ownerStepsMigration)
+	st := releaseBeforeStore(t, "legion_merge_forward_covers_upgrade", stepRunsMigration, ownerStepsMigration, legacyReviewerRunsMigration)
 	pool := st.Pool()
 	records := record.NewStore()
 	if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,

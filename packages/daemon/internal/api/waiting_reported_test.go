@@ -79,6 +79,11 @@ func (s projectedSource) ObservedState(ctx context.Context, tx pgx.Tx) (api.Stat
 	return observed, nil, err
 }
 
+// Claim answers no claim: the state this source answers holds none.
+func (projectedSource) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
+}
+
 // waitingStore is a migrated database of this package's template, with the records store and the
 // design-gate steps the deployment gates.
 func waitingStore(t *testing.T) (*store.Store, record.Store, []record.DesignStep) {

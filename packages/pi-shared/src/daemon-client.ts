@@ -38,6 +38,8 @@ import {
   LegionPhaseRetryRequest,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
+  LegionPodReleaseConfirmationRequest,
+  LegionPodReleaseRecordsResponse,
   LegionPodUpdateRequest,
   LegionPodUpdateResponse,
   LegionProjectP0BoundClearRequest,
@@ -128,9 +130,10 @@ export interface LegionDaemonClient {
    * for an issue the daemon records nothing of, which it answers 404 `RECORD_NOT_FOUND`. Every
    * other refusal throws, so a caller's `undefined` is the absent record and its `catch` is the
    * read that failed. `claim` names a claim by its token (`?claim=`), for which the record adds
-   * `completionPhase`, the phase that claim's completion is of; a daemon before the
-   * completion-phase entry ignores it and adds nothing. `signal` aborts the request, its answer's
-   * body included. */
+   * the daemon's completion metadata for that claim: `completionPhase`, the phase that claim's
+   * completion is of, where the daemon selects one, and `completionRetroReport`, whether it serves
+   * a retro of no phase; a daemon before the completion-phase entry ignores it and adds neither.
+   * `signal` aborts the request, its answer's body included. */
   readonly record: (
     issue: string,
     options?: { readonly claim?: string; readonly signal?: AbortSignal }
@@ -289,6 +292,17 @@ export interface LegionDaemonClient {
   readonly issuePodUpdate: (
     input: z.input<typeof LegionPodUpdateRequest>
   ) => Promise<z.output<typeof LegionPodUpdateResponse>>;
+  /** The controller's `confirm_pod_release` (the workspace-release-confirmation entry): the daemon
+   * records that the person `confirmedBy` confirmed, by the answer `source` names, that the
+   * workspace of `issue`'s pod `podUid` may go, for `reason`. The daemon keeps such a pod because no
+   * path can read its workspace, and refuses a pod that is not the issue's pod now, or that it does
+   * not keep for that cause. The answer is the issue's records: each observation of a pod that no
+   * path could read with its two notices, and each confirmation, the one this request recorded or
+   * the one on file for the same pod and fence among them. A daemon before the entry answers 404
+   * with no code. */
+  readonly podReleaseConfirmation: (
+    input: z.input<typeof LegionPodReleaseConfirmationRequest>
+  ) => Promise<z.output<typeof LegionPodReleaseRecordsResponse>>;
   /** The controller's `pause`: the daemon pauses its own project for `reason`, the effect
    * `legion project pause` runs for an operator. Every role but the controller stops, one in a
    * turn when that turn ends, and every start waits for the resume. The answer is the pause it
@@ -985,6 +999,13 @@ export function createLegionDaemonClient(
       post("/legion/v1/agents/resume", LegionClaimRequest, LegionAgentActionResponse, input),
     issuePodUpdate: (input) =>
       post("/legion/v1/issues/pod-update", LegionPodUpdateRequest, LegionPodUpdateResponse, input),
+    podReleaseConfirmation: (input) =>
+      post(
+        "/legion/v1/issues/pod-release-confirmation",
+        LegionPodReleaseConfirmationRequest,
+        LegionPodReleaseRecordsResponse,
+        input
+      ),
     projectPause: (input) =>
       post(
         "/legion/v1/project/pause",

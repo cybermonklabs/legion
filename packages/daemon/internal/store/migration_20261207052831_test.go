@@ -2,11 +2,15 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -17,6 +21,23 @@ const stepRunsVersion = 20261207052831
 // stepRunsRelease names the release whose way back the migration's header carries, as a failure
 // to read that block names it.
 const stepRunsRelease = "the release that stores one row for each run of a step"
+
+// legacyReviewerRunsVersion is the version of 20261210084214_legacy_reviewer_runs, which writes the
+// ended run of a reviewer's step on the run rows this migration makes (step_run_role and each
+// run's columns), so every database applies it after this one.
+const legacyReviewerRunsVersion = 20261210084214
+
+// legacyReviewerRunsRelease names the release whose way back the header of
+// 20261210084214_legacy_reviewer_runs carries, as a failure to read that block names it.
+const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
+
+// notOnMain says whether migration is one a database main migrated never ran: this one, and
+// 20261210084214_legacy_reviewer_runs, which reads the rows this one makes. A test of main's order
+// migrates every other embedded migration first, and the upgrade then applies the two, this one
+// first, as the daemon that merges them does.
+func notOnMain(migration migrations.Migration) bool {
+	return migration.Version == stepRunsVersion || migration.Version == legacyReviewerRunsVersion
+}
 
 // stepRunsKey is the columns of the primary key of step_starts, in order.
 const stepRunsKey = `select string_agg(a.attname, ',' order by k.n) from pg_index i
@@ -266,6 +287,197 @@ func TestTheStepRunMigrationBackfillsEachRunningStep(t *testing.T) {
 	if got := rowsAsText(t, store, `select coalesce(claim_agent_from_steps('LEGION-201', 'legion-legion-legion-201-implementer'), '-')`); !reflect.DeepEqual(got,
 		[]string{"step:2:a"}) {
 		t.Fatalf("claim_agent_from_steps of LEGION-201's implementer = %q, want the agent of the place its latest run named", got)
+	}
+}
+
+// stepRunsPullRequestsBefore is a store holding two issues of two repositories, each of which
+// carries both issues' branch names, each issue with several pull requests, as the release before
+// 20261207052831 and main's release both write them: LEGION-220 of acme/widgets and LEGION-221 of
+// acme/gadgets, each with plan rows of one task a on the issue's own branch, its planner's run of
+// step 1 ended and its implementer's run of step 2 open. On legion/LEGION-220: acme/gadgets#3,
+// another repository's, which LEGION-220 links; acme/widgets#39, closed; #40, open onto a base of
+// its own; and #44, open onto the issue's default branch, the task's own. On legion/LEGION-221:
+// acme/widgets#5, another repository's, which LEGION-221 links; acme/gadgets#10, closed; #11,
+// merged onto the default branch, the task's own; and #12, open from the branch onto that base
+// after the merge.
+var stepRunsPullRequestsBefore = []string{
+	`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, github_repo, default_branch) values
+		('LEGION-220', 'LEGION-220', 'LEGION', 'widgets', 'implementing', 1, 'in_progress', 'A', 1, 'acme/widgets', 'acme/widgets', 'main'),
+		('LEGION-221', 'LEGION-221', 'LEGION', 'gadgets', 'implementing', 1, 'in_progress', 'B', 1, 'acme/gadgets', 'acme/gadgets', 'main')`,
+	`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		select key, 1, 1, 'owner', 'doc-' || key, 'legion-legion-legion-1-architect', now() from issues where key in ('LEGION-220', 'LEGION-221')`,
+	`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, branch) values
+		('LEGION-220', 1, 'a', 1, 'a', 'running', 'step', 2, 'legion/LEGION-220'),
+		('LEGION-221', 1, 'a', 1, 'a', 'running', 'step', 2, 'legion/LEGION-221')`,
+	`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+		select t.issue, 1, 'a', s.position, s.role, s.type, '', s.role from plan_tasks t
+		cross join (values (1, 'planner', 'planning'), (2, 'implementer', 'implementation')) s (position, role, type)
+		where t.issue in ('LEGION-220', 'LEGION-221')`,
+	`insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
+		select issue, 'a', 'step', place, 1, agent, '2026-12-01T01:00:00Z', run,
+			jsonb_build_object('id', md5(issue || 'step' || place)::uuid, 'task', 'a', 'kind', 'step', 'step', place, 'agent', agent, 'generation', 1)
+		from (values ('LEGION-220', 1, 'legion-legion-legion-220-planner', 'ended'), ('LEGION-220', 2, 'legion-legion-legion-220-implementer', 'open'),
+			('LEGION-221', 1, 'legion-legion-legion-221-planner', 'ended'), ('LEGION-221', 2, 'legion-legion-legion-221-implementer', 'open'))
+			s (issue, place, agent, run)`,
+	`insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled, fix_attempts, blocked_attempts,
+		check_runs, generation, snapshot, head_counted, planned_red, review_seen, state, checked_head, required_workflows,
+		required_workflows_head, mergeability, merge_state, base)
+		select issue, repo, number, branch, 'h' || number, now(), '[]', '[]', 0, 0, '[]', 1, '', '', false, 0, state, '', '[]', '', 'MERGEABLE', 'clean', base
+		from (values ('LEGION-220', 'acme/gadgets', 3, 'legion/LEGION-220', 'open', 'main'),
+			('LEGION-220', 'acme/widgets', 39, 'legion/LEGION-220', 'closed', 'main'),
+			('LEGION-220', 'acme/widgets', 40, 'legion/LEGION-220', 'open', 'legion/LEGION-220-base'),
+			('LEGION-220', 'acme/widgets', 44, 'legion/LEGION-220', 'open', 'main'),
+			('LEGION-221', 'acme/widgets', 5, 'legion/LEGION-221', 'open', 'main'),
+			('LEGION-221', 'acme/gadgets', 10, 'legion/LEGION-221', 'closed', 'main'),
+			('LEGION-221', 'acme/gadgets', 11, 'legion/LEGION-221', 'merged', 'main'),
+			('LEGION-221', 'acme/gadgets', 12, 'legion/LEGION-221', 'open', 'main')) p (issue, repo, number, branch, state, base)`,
+	`insert into pull_request_links (issue, repo, number) values ('LEGION-220', 'acme/gadgets', 3), ('LEGION-221', 'acme/widgets', 5)`,
+}
+
+// runPullRequests is each run of issues as the record reads it, by issue, place and mark, beside
+// the pull request the run names as each reader takes it: its stored run (record.Run.PullRequest),
+// its whole read (record.Store.PullRequestOfRun) and its row read (record.Store.PullRequestRowOfRun),
+// each owner/name#number, "-" for none, in issue and place order.
+func runPullRequests(t *testing.T, store *Store, issues ...string) []string {
+	t.Helper()
+	named := func(repo string, number int) string { return fmt.Sprintf("%s#%d", repo, number) }
+	read := func(pr *record.PullRequest) string {
+		if pr == nil {
+			return "-"
+		}
+		return named(pr.Repo, pr.Number)
+	}
+	var got []string
+	if err := Transact(context.Background(), store.pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		runs, err := records.Runs(ctx, tx, issues)
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			stored := "-"
+			if run.PullRequest != nil {
+				stored = named(run.PullRequest.Repo, run.PullRequest.Number)
+			}
+			whole, err := records.PullRequestOfRun(ctx, tx, run.Ref)
+			if err != nil {
+				return err
+			}
+			row, err := records.PullRequestRowOfRun(ctx, tx, run.Ref)
+			if err != nil {
+				return err
+			}
+			got = append(got, fmt.Sprintf("%s %d %s %s %s %s", run.Ref.Task().Issue(), run.Ref.Place().Place, run.Mark, stored, read(whole), read(row)))
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read the runs of %v and their pull requests: %v", issues, err)
+	}
+	slices.Sort(got)
+	return got
+}
+
+// 20261207052831 names on each run of the issue's current generation the own pull request of its
+// task's branch, as the record chooses it (record's ownOnBranch over pickOwnRow), in the order a
+// fresh database applies it, by its stamp before the step commits, and in the order main's database
+// does, every migration main ran recorded first and then this one with
+// 20261210084214_legacy_reviewer_runs, which reads its rows (notOnMain). Of the pull requests of
+// stepRunsPullRequestsBefore, every run of LEGION-220 names acme/widgets#44, the lowest of its
+// repository's open rows onto the default branch, never the linked acme/gadgets#3 of another
+// repository on the same branch name, the closed #39 or #40 onto a base of its own; every run of
+// LEGION-221 names acme/gadgets#11, the merge, never the linked acme/widgets#5, the closed #10 or
+// #12, which opened after that merge.
+// Each reader of a run's pull request reads that one: the stored run, PullRequestOfRun and
+// PullRequestRowOfRun. Then #44 closes and acme/widgets#45 opens onto the default branch in its
+// place: the open implementer's run names #45, and the ended planner's run keeps #44.
+//
+// The faults it catches are a fill that takes whichever row of the branch the join meets (the
+// release's `pr.issue = w.issue and pr.branch = w.branch` with no repository or ranking, which can
+// name acme/gadgets#3 or #12), and a read of an ended run's pull request that reads its branch again,
+// which answers #45 for the planner's run.
+func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	from := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version >= stepRunsVersion })
+	if from < 0 || all[from].Version != stepRunsVersion {
+		t.Fatalf("the embedded migrations hold no %d", stepRunsVersion)
+	}
+	for _, order := range []struct {
+		name string
+		// before migrates the empty store to the database the upgrade finds, and answers how many
+		// migrations the upgrade then applies.
+		before func(t *testing.T, store *Store) int
+	}{
+		{"a fresh database, by the stamps", func(t *testing.T, store *Store) int {
+			migrateThrough(t, store, stepRunsVersion-1)
+			return len(all) - from
+		}},
+		{"main's database, every migration main ran recorded", func(t *testing.T, store *Store) int {
+			mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
+			if _, err := store.migrate(ctx, mains); err != nil {
+				t.Fatalf("migrate as main did, every migration but %d and %d: %v", stepRunsVersion, legacyReviewerRunsVersion, err)
+			}
+			// This one, and the legacy reviewer runs, which read its rows.
+			return 2
+		}},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			t.Parallel()
+			store := emptyStore(t)
+			want := order.before(t, store)
+			execAll(t, store, stepRunsPullRequestsBefore...)
+			if applied, err := store.migrate(ctx, all); err != nil || applied != want {
+				t.Fatalf("the upgrade applied %d migrations, %v; want %d", applied, err, want)
+			}
+			filled := []string{
+				"LEGION-220 1 ended acme/widgets 44", "LEGION-220 2 open acme/widgets 44",
+				"LEGION-221 1 ended acme/gadgets 11", "LEGION-221 2 open acme/gadgets 11",
+			}
+			if got := rowsAsText(t, store, `select concat_ws(' ', issue, place, run, coalesce(pr_repo, '-'), coalesce(pr_number::text, '-'))
+				from step_starts where issue in ('LEGION-220', 'LEGION-221') order by issue, place`); !reflect.DeepEqual(got, filled) {
+				t.Fatalf("the runs' pull requests after the upgrade = %q, want each run's task-own pull request: %q", got, filled)
+			}
+			read := []string{
+				"LEGION-220 1 ended acme/widgets#44 acme/widgets#44 acme/widgets#44",
+				"LEGION-220 2 open acme/widgets#44 acme/widgets#44 acme/widgets#44",
+				"LEGION-221 1 ended acme/gadgets#11 acme/gadgets#11 acme/gadgets#11",
+				"LEGION-221 2 open acme/gadgets#11 acme/gadgets#11 acme/gadgets#11",
+			}
+			if got := runPullRequests(t, store, "LEGION-220", "LEGION-221"); !reflect.DeepEqual(got, read) {
+				t.Fatalf("the runs' pull requests as the record reads them after the upgrade =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(read, "\n"))
+			}
+
+			if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				for _, pr := range []record.PullRequest{
+					{Issue: "LEGION-220", Repo: "acme/widgets", Number: 44, Branch: "legion/LEGION-220", Base: "main", HeadSHA: "h44",
+						State: record.PullRequestClosed, Failing: []string{}},
+					{Issue: "LEGION-220", Repo: "acme/widgets", Number: 45, Branch: "legion/LEGION-220", Base: "main", HeadSHA: "h45",
+						State: record.PullRequestOpen, Failing: []string{}},
+				} {
+					if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("close acme/widgets#44 and open #45 in its place: %v", err)
+			}
+			replaced := []string{
+				"LEGION-220 1 ended acme/widgets#44 acme/widgets#44 acme/widgets#44",
+				"LEGION-220 2 open acme/widgets#45 acme/widgets#45 acme/widgets#45",
+				"LEGION-221 1 ended acme/gadgets#11 acme/gadgets#11 acme/gadgets#11",
+				"LEGION-221 2 open acme/gadgets#11 acme/gadgets#11 acme/gadgets#11",
+			}
+			if got := runPullRequests(t, store, "LEGION-220", "LEGION-221"); !reflect.DeepEqual(got, replaced) {
+				t.Fatalf("the runs' pull requests after #45 replaced #44 =\n%s\nwant\n%s: the ended run keeps the pull request it named",
+					strings.Join(got, "\n"), strings.Join(replaced, "\n"))
+			}
+		})
 	}
 }
 

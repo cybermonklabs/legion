@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -21,22 +22,18 @@ import (
 // repeatable-read read-only snapshot (readSnapshot), one read of the source, and the consumers'
 // lag read after that snapshot commits. It writes its own refusal and answers false where it wrote
 // one, so the two reading routes share the transaction, the read and the refusals and differ only
-// in what each answers from the value. also, where it is not nil, reads more in the same snapshot
-// after the source answered state, as the record route reads the run of the claim its caller names
-// (issueRecordRoute), so the two reads are of one moment; its error is the read's.
+// in what each answers from the value.
 //
 // The claims are the snapshot's own, which is what a caller's contract is read from
 // (writeAnswerFrom): a claim and the state it was projected into cannot come from two moments.
-func (s *server) projectState(w http.ResponseWriter, r *http.Request, also func(ctx context.Context, tx pgx.Tx, state State) error) (State, []supervise.Claim, bool) {
+func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, []supervise.Claim, bool) {
 	reading, cancel := context.WithTimeout(r.Context(), s.stateBound)
 	defer cancel()
 	var state State
 	var claims []supervise.Claim
 	read := func(ctx context.Context, tx pgx.Tx) (err error) {
-		if state, claims, err = s.state.State(ctx, tx); err != nil || also == nil {
-			return err
-		}
-		return also(ctx, tx, state)
+		state, claims, err = s.state.State(ctx, tx)
+		return err
 	}
 	if !s.readSnapshot(w, r, reading, "api: state source failed", read) {
 		return State{}, nil, false
@@ -64,22 +61,26 @@ func (s *server) observedState(w http.ResponseWriter, r *http.Request) (State, [
 	})
 }
 
-// recordState is the state key's record is read out of (StateSource.Record), read as projectState
-// reads the whole state: in one snapshot of its own (readSnapshot), under the same bound,
-// statement timeout and rollback. The claims are the ones that place caller, read in that
-// snapshot. also, where it is not nil, reads more in the same snapshot after the source answered
-// the record, as the record route reads the run of the claim its caller names (issueRecordRoute),
-// so the two reads are of one moment; its error is the read's.
-func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string, caller *runtime.CallerPod,
-	also func(ctx context.Context, tx pgx.Tx, state State) error,
-) (State, []supervise.Claim, bool) {
-	return s.boundedSnapshot(w, r, "api: record source failed", func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
+// recordState is key's record, and whether the state records key, out of the state one issue's
+// record is read from (StateSource.Record), read as projectState reads the whole state: in one
+// snapshot of its own (readSnapshot), under the same bound, statement timeout and rollback. The
+// claims are the ones that place caller, read in that snapshot. Where named is not empty and key
+// is recorded, that snapshot also reads the completion metadata of the claim named
+// (describeCompletion) into the record answered, a copy, so the source's state carries none.
+func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string, caller *runtime.CallerPod, named claim.Token) (Issue, bool, []supervise.Claim, bool) {
+	var issue Issue
+	var recorded bool
+	_, claims, ok := s.boundedSnapshot(w, r, "api: record source failed", func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
 		state, claims, err := s.state.Record(ctx, tx, key, caller)
-		if err != nil || also == nil {
-			return state, claims, err
+		if err != nil {
+			return State{}, nil, err
 		}
-		return state, claims, also(ctx, tx, state)
+		if issue, recorded = state.Issues[key]; recorded && named != "" {
+			err = s.describeCompletion(ctx, tx, &issue, key, named)
+		}
+		return state, claims, err
 	})
+	return issue, recorded, claims, ok
 }
 
 // boundedSnapshot is what read answers in one snapshot of its own (readSnapshot), under the
@@ -186,7 +187,7 @@ func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {
 		s.writeAnswerFrom(w, r, AnswerObservedState, http.StatusOK, view, claims)
 		return
 	}
-	state, claims, ok := s.projectState(w, r, nil)
+	state, claims, ok := s.projectState(w, r)
 	if !ok {
 		return
 	}

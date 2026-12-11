@@ -280,11 +280,8 @@ func isAgentName(name Agent) bool {
 // claim of it with NewToken or AgentToken, which check what they build. ok is false for a token
 // that is no claim of an issue's agent (Cut).
 func (t Token) Project() (project string, ok bool) {
-	issue, _, ok := t.Cut()
-	if !ok {
-		return "", false
-	}
-	return projectOfClaimPrefix(issue), true
+	project, _, ok = t.issueParts()
+	return project, ok
 }
 
 func projectOfClaimPrefix(prefix string) string {

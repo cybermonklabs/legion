@@ -343,7 +343,8 @@ const contractScript = "scripts/daemon-contract.sh"
 
 // olderClient builds the plugin of the release before: the commit releaseBefore names, taken with
 // `git archive` into a directory of the run's own and given node_modules of its own with
-// `bun install --frozen-lockfile`, as busy-relaunch-delivery.sh builds its base tree.
+// `bun install --frozen-lockfile --ignore-scripts`, as busy-relaunch-delivery.sh builds its base
+// tree.
 func (l *ownerStepsClientLive) olderClient() {
 	t := l.t
 	t.Helper()
@@ -352,7 +353,7 @@ func (l *ownerStepsClientLive) olderClient() {
 	l.run(l.root, "git", "archive", "-o", archive, commit)
 	tree := t.TempDir()
 	l.run(tree, "tar", "-xf", archive)
-	l.run(tree, "bun", "install", "--frozen-lockfile")
+	l.run(tree, "bun", "install", "--frozen-lockfile", "--ignore-scripts")
 	l.oldTree, l.oldContract = tree, contract
 	l.note("the plugin of the release before: %s (%s), at contract %d, the newest commit below contract %d on the first-parent line of %s; its tree in %s with its own bun install",
 		commit, l.run(l.root, "git", "log", "-1", "--format=%cs %s", commit), contract, api.DaemonAPIVersion(), ref, tree)
@@ -409,7 +410,9 @@ func (l *ownerStepsClientLive) run(dir, name string, args ...string) string {
 }
 
 // client runs owner-steps-client.ts once: call with args as c's session, the client imported from
-// tree, report as the pane's handoff record answers it. It answers what the script printed.
+// tree, report as the pane's handoff record answers it. It answers what the script printed. The
+// run, and with it the client's requests to the daemon, ends at replyContext's moment, so a daemon
+// that never answers fails the test by name before Go's alarm.
 func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string, args, report map[string]any) clientOutcome {
 	t := l.t
 	t.Helper()
@@ -427,14 +430,16 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("bun", filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
+	ctx, cancel := replyContext(t)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bun", filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
 	cmd.Dir = l.root
 	cmd.Env = append(os.Environ(), "OWNER_STEPS_CLIENT_REQUEST="+string(encoded), "OWNER_STEPS_CLIENT_ROOT="+tree)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("bun owner-steps-client.ts %s (client of %s): %v; stdout %q; stderr %q", call, tree, err, out, stderr.String())
+		t.Fatalf("bun owner-steps-client.ts %s (client of %s): %v (replyContext: %v); stdout %q; stderr %q", call, tree, err, ctx.Err(), out, stderr.String())
 	}
 	var last string
 	for scanner := bufio.NewScanner(bytes.NewReader(out)); scanner.Scan(); {

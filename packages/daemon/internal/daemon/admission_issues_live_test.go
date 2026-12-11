@@ -553,25 +553,20 @@ func (r *admissionIssuesLive) freedSlotsGoToTheReturnAndTheParent() {
 // session, which the daemon's consumer reads as it reads any issue event. session is the daemon's
 // own (dispatch.DaemonSession) for the event Dispatch relays for a write the architect's route made,
 // or the architect's registered session for the architect's own write in Dispatch. The board is
-// moved with it, as Dispatch's board moves.
+// moved with it, as Dispatch's board moves, and stores the event (publishDispatch).
 func (r *admissionIssuesLive) publishStatus(key, status, parent, session string) {
 	r.t.Helper()
 	r.board.place(key, status, parent, false)
 	r.seq++
 	actor := map[string]string{"kind": "session", "id": session}
-	payload, err := json.Marshal(map[string]any{
-		"id": r.seq, "issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
+	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"payload": map[string]any{
 			"key": key, "status": status, "title": key, "parent": parent, "rank": "M",
 			"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
 		},
 	})
-	if err != nil {
-		r.t.Fatalf("encode the Dispatch event of %s: %v", key, err)
-	}
-	r.publish("notifications.dispatch.issue."+key+".issue.updated", "dispatch",
-		fmt.Sprintf("%s-%s-%d", key, status, r.seq), string(payload))
 	r.note("drove Dispatch's own event of that write: %s is %s under %s, actor %s", key, status, parent, session)
 }
 

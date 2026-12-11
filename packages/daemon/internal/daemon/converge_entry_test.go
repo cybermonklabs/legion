@@ -286,13 +286,13 @@ func TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry(t *testing.T) {
 }
 
 // A role whose phase its issue has left is no part of the sweep's gate, because it is no part of
-// the pass the sweep's fact makes: that pass reads the role of each slotted issue's current phase
-// and nothing else (record.Issue.RunWorkerAt, admit's owedEntryRoles), so it would never send such
-// a role anything. The past role's run stands at the entry the last transition that handed it work
-// raised, above the entry its claim was given — here a claim retired with its delivery unconfirmed
-// — and a gate reading the entries of the issue's runs rather than asking the pass would read true
-// for the life of the slot: a fact and a row of processed_events a minute over a project where no
-// role waits for work.
+// the pass the sweep's fact makes: that pass reads the role of each slotted issue's current
+// phase and nothing else (record.Issue.RunWorkerAt, admit's owedEntryRoles), so it would never send such
+// a role anything. The past role's run stands at the entry the last transition that handed it
+// work raised, above the entry its claim was given — here a claim retired with its delivery
+// unconfirmed — and a gate reading the entries of the issue's runs rather than asking the pass
+// would read true for the life of the slot: a fact and a row of processed_events a minute over
+// a project where no role waits for work.
 //
 // The role of the issue's own phase is level while that is so, and the sweep applies nothing,
 // pass after pass. The moment that role goes behind, the same sweep applies its fact and sends

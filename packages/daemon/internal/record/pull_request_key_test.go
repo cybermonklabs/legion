@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 // keyedPullRequest is an open pull request of LEGION-208 in repo, numbered number, on the issue's
@@ -226,6 +228,126 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 		if gone != nil {
 			t.Fatalf("deleted acme/moved#46 = %+v, want nil", gone)
 		}
+	})
+}
+
+// A run names the own pull request of its task's branch by its repository and its number
+// (Run.PullRequest), chosen as every read of that branch's pull request chooses it (ownOnBranch),
+// and the reads of a run's pull request (PullRequestOfRun, PullRequestRowOfRun) read that one pull
+// request, never the branch again. LEGION-208's task a holds the issue's own branch in
+// acme/widgets, and a start while only acme/gadgets#41, of another repository, stands on that
+// branch names none. A write of acme/widgets#40, onto a base of its own, names it on the open run,
+// which began before any pull request of its own, and a write of acme/widgets#41, onto the issue's
+// default branch, takes its place; a start with both on the branch is one run, naming #41. A link
+// of acme/gadgets#41 and a write of it name nothing on any run. An ended run keeps the pull request
+// it named when a later write leaves the branch another own pull request, which the open run then
+// names: #41 closes and the open run names #40, then acme/widgets#44 opens onto the default branch
+// and the open run names it, while the ended run still reads #41. The rename pass and a move of
+// the pull request carry the name a run keeps to its pull request's new repository, and select no
+// other pull request for it.
+//
+// The faults it catches are a start that joins every row of its branch, which inserts two rows of
+// one key and fails the start, a write that names whatever pull request it writes on the branch's
+// open runs, a write that renames an ended run, a read of a run's pull request that reads its
+// branch now (which answers #44 for the ended run of #41), and a rename or a move that leaves a run
+// naming the repository its pull request left.
+func TestARunNamesItsBranchsOwnPullRequest(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture(planIssue)
+	branch := "legion/" + planIssue
+	const agent claim.Token = "legion-legion-legion-208-implementer"
+	at := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	reads := []struct {
+		name string
+		read func(context.Context, pgx.Tx, StepRef) (*PullRequest, error)
+	}{{"PullRequestOfRun", records.PullRequestOfRun}, {"PullRequestRowOfRun", records.PullRequestRowOfRun}}
+	// named is the pull request the run ref names, owner/name#number, "" for none, as its stored run
+	// names it (Run.PullRequest); the test fails unless each read of a run's pull request reads that
+	// same row.
+	named := func(tx pgx.Tx, ref StepRef) string {
+		t.Helper()
+		run, found, err := records.Run(ctx, tx, ref)
+		must(t, err)
+		if !found {
+			t.Fatalf("Run of %+v found no run", ref)
+		}
+		stored := ""
+		if run.PullRequest != nil {
+			stored = fmt.Sprintf("%s#%d", run.PullRequest.Repo, run.PullRequest.Number)
+		}
+		for _, of := range reads {
+			pr, err := of.read(ctx, tx, ref)
+			must(t, err)
+			got := ""
+			if pr != nil {
+				got = fmt.Sprintf("%s#%d", pr.Repo, pr.Number)
+			}
+			if got != stored {
+				t.Fatalf("%s of %+v = %q, want %q, the pull request its stored run names", of.name, ref, got, stored)
+			}
+		}
+		return stored
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}
+		putPlan(t, tx, v, []PlanTask{{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1,
+			BlockText: "Build the widget.", State: TaskRunning}}, nil)
+		given, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, "a")
+		must(t, err)
+		if given != branch {
+			t.Fatalf("task a's branch = %q, want the issue's own, %s", given, branch)
+		}
+		a := taskOf(t, tx, planIssue, issue.Generation, "a").ID
+		begin := func(position int) StepRef {
+			t.Helper()
+			run, err := records.StartRun(ctx, tx, a, TaskPlace{Kind: PlaceStep, Position: position},
+				runStart(StepPlace{Task: "a", Kind: PlaceStep, Place: position}, agent, at))
+			must(t, err)
+			return run.Ref
+		}
+		wantNamed := func(what string, ref StepRef, want string) {
+			t.Helper()
+			if got := named(tx, ref); got != want {
+				t.Fatalf("%s names %q, want %q", what, got, want)
+			}
+		}
+
+		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/gadgets", 41, "main")))
+		first := begin(1)
+		wantNamed("a start with acme/gadgets#41 alone on the branch", first, "")
+		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/widgets", 40, branch+"-ci-base")))
+		wantNamed("the open run after a write of acme/widgets#40", first, "acme/widgets#40")
+		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/widgets", 41, issue.DefaultBranch)))
+		wantNamed("the open run after a write of acme/widgets#41 onto the default branch", first, "acme/widgets#41")
+		second := begin(2)
+		wantNamed("a start with two pull requests of its repository on the branch", second, "acme/widgets#41")
+
+		must(t, records.ReplacePullRequestLinks(ctx, tx, planIssue, []PullRequestLink{{Repo: "acme/gadgets", Number: 41}}))
+		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/gadgets", 41, issue.DefaultBranch)))
+		wantNamed("the open run after a write of the linked acme/gadgets#41", second, "acme/widgets#41")
+
+		end(t, tx, first)
+		closed := keyedPullRequest("acme/widgets", 41, issue.DefaultBranch)
+		closed.State = PullRequestClosed
+		must(t, records.PutPullRequest(ctx, tx, closed))
+		wantNamed("the open run after acme/widgets#41 closed", second, "acme/widgets#40")
+		wantNamed("the ended run after acme/widgets#41 closed", first, "acme/widgets#41")
+		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/widgets", 44, issue.DefaultBranch)))
+		wantNamed("the open run after a later acme/widgets#44 onto the default branch", second, "acme/widgets#44")
+		wantNamed("the ended run after a later acme/widgets#44 onto the default branch", first, "acme/widgets#41")
+
+		if _, err := RenameIssueRepository(ctx, tx, planIssue, "acme/widgets", "acme/renamed"); err != nil {
+			t.Fatalf("rename acme/widgets to acme/renamed on %s: %v", planIssue, err)
+		}
+		wantNamed("the ended run after the rename", first, "acme/renamed#41")
+		wantNamed("the open run after the rename", second, "acme/renamed#44")
+		must(t, records.MovePullRequest(ctx, tx, "ACME/RENAMED", 41, "acme/moved"))
+		wantNamed("the ended run after its pull request moved", first, "acme/moved#41")
+		wantNamed("the open run after another pull request moved", second, "acme/renamed#44")
 	})
 }
 

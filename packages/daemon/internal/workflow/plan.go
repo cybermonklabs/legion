@@ -261,7 +261,8 @@ func (e *Engine) defaultRows(issue record.Issue, group record.Assignment, earlie
 // place from 1, with its agent key and the type its role has in roles, the roles the plan's steps
 // can name as plan.RolesOf answers them over the engine's deployment (Config.Deployment): Legion's,
 // the deployment's and the plan's own, so a role the deployment or the plan defines is stored with
-// its own type.
+// its own type. It is the one writer of a stored step's type, which the step record names and the
+// return of a failed step, the count of a review round and the commit of a review step read.
 func planSteps(roles map[string]plan.RoleDef, issue string, generation uint64, task string, steps []plan.Step) []record.PlanStep {
 	rows := make([]record.PlanStep, len(steps))
 	for i, step := range steps {

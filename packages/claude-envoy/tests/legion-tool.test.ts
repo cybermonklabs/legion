@@ -540,7 +540,7 @@ test("a tester's fail sends return_to as returnTo", async () => {
 // verdict and the commit its workspace stands on, with no handoff record.
 test("a role of the deployment's handoff_complete sends its verdict and commit", async () => {
   const { client, requests } = await daemon({
-    state: stateAtPhase("step", { stepRole: "checker" }),
+    state: stateAtPhase("step", { stepRole: "checker", completionPhase: "step" }),
   })
   const standing = "e".repeat(40)
   const lookups: string[] = []
