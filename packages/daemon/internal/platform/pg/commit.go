@@ -77,18 +77,18 @@ type afterAcquireKey struct{}
 
 type afterAcquire struct{ acquire, write time.Duration }
 
-// BoundAfterAcquire is ctx with every transaction TransactWith opens under it bounded by its own
+// BoundAfterAcquire is ctx with every transaction TransactRaw opens under it bounded by its own
 // time rather than by its wait for a connection: the transaction waits at most acquire in the
 // daemon's pool's queue for a connection, and from the moment the pool hands it one its BEGIN and
-// everything after it end write later, its commit's settle aside (CommitSettleBound); Pool.BeginTx
+// everything after it end write later, its commit's settle aside (CommitSettleBound); Pool.BeginRaw
 // applies both. The bound is a value of ctx, so it reaches every transaction opened under ctx, a
 // join included; the read of a lost commit's outcome clears it (readOutcome), since that read's
 // own deadline is its hard end. ctx itself is bounded by all three together, so a call that opens
-// no transaction through TransactWith is bounded too.
+// no transaction through TransactRaw is bounded too.
 //
 // Only the queue is acquire's. A connection the pool dials for the transaction is dialled under
 // write as well (PoolConfig's BeforeConnect); a pooled one is not pinged, its BEGIN is the check,
-// and a BEGIN that meets a connection the server closed is tried again on another (Pool.BeginTx).
+// and a BEGIN that meets a connection the server closed is tried again on another (Pool.BeginRaw).
 // So a database that stops answering holds a bounded transaction that holds a connection for up to
 // about twice write: twice in the one case of a dial that succeeds just short of write followed by
 // a BEGIN the database never answers, which runs its own write from the hand-out, and once write
@@ -153,8 +153,8 @@ func (b *afterAcquire) running(ctx context.Context, tx pgx.Tx) (context.Context,
 	return b.writing(ctx)
 }
 
-// notBegun is the error of a begin under b that the pool's queue ended (Pool.BeginTx):
-// errAcquireBound when acquiring, the wait under b's acquire bound, ended while ctx still ran,
+// notBegun is the error of a begin under b that the pool's queue ended (Pool.BeginRaw):
+// ErrAcquireBound when acquiring, the wait under b's acquire bound, ended while ctx still ran,
 // err itself otherwise.
 func (b *afterAcquire) notBegun(ctx, acquiring context.Context, err error) error {
 	if b != nil && ctx.Err() == nil && acquiring.Err() != nil {
@@ -194,16 +194,16 @@ func (e begunError) Unwrap() error { return e.err }
 // WriteBegun reports that the transaction the error ended had begun.
 func (begunError) WriteBegun() bool { return true }
 
-// commitHooksKey is the context key a TransactWith scope lives under. It is named only where a
-// scope is stored or read: TransactWith stores the one scope that holds hooks, scopeOf reads it,
+// commitHooksKey is the context key a TransactRaw scope lives under. It is named only where a
+// scope is stored or read: TransactRaw stores the one scope that holds hooks, scopeOf reads it,
 // and readOutcome and ForConcurrentWorker store none (TestOnlyTransactOpensACommitScope). Its type
 // is this package's own, so a scope stored anywhere else names it there.
 type commitHooksKey struct{}
 
-// commitScope is one open transaction of TransactWith: the hooks its body registers, the
+// commitScope is one open transaction of TransactRaw: the hooks its body registers, the
 // transaction, its pool and its options, whether its body still runs, and the error of each joined
 // write whose savepoint was neither rolled back nor released (savepointNotEnded), which keeps the
-// transaction from committing. A TransactWith called on a context whose scope's body still runs
+// transaction from committing. A TransactRaw called on a context whose scope's body still runs
 // joins that transaction (join).
 type commitScope struct {
 	hooks             []func()
@@ -214,24 +214,24 @@ type commitScope struct {
 	savepointNotEnded error
 }
 
-// scopeOf is ctx's commit scope, or nil for a context no TransactWith scopes or one an outcome
+// scopeOf is ctx's commit scope, or nil for a context no TransactRaw scopes or one an outcome
 // read cleared (readOutcome).
 func scopeOf(ctx context.Context) *commitScope {
 	scope, _ := ctx.Value(commitHooksKey{}).(*commitScope)
 	return scope
 }
 
-// OnCommit runs fn once the transaction of ctx's TransactWith has committed. Handler state kept in
+// OnCommit runs fn once the transaction of ctx's TransactRaw has committed. Handler state kept in
 // memory, and the journal line saying what a write did, must never claim more than what
 // committed: a later step's failure rolls the transaction back, and a write retried after a
 // failed commit would say it twice.
 //
 // A hook runs once, and only if its transaction committed. It usually runs on the owner's
-// goroutine before TransactWith returns. When the commit's outcome was unknown, it runs later, on
+// goroutine before TransactRaw returns. When the commit's outcome was unknown, it runs later, on
 // the watcher's goroutine: by then later transactions may have run their own hooks, and the daemon
 // may be stopping. So a hook must be safe to run late: it states what committed, or applies an
 // effect that no later state makes wrong. Work that is not safe to run late stays after
-// TransactWith returns, where its own retry derives it again.
+// TransactRaw returns, where its own retry derives it again.
 //
 // A hook writes nothing to the store. A durable write belongs in the transaction, where the commit
 // orders it against every other write; a store write the watcher runs late has no such order and
@@ -242,8 +242,8 @@ func scopeOf(ctx context.Context) *commitScope {
 // grants of generations below the one it confirms.
 //
 // The hook list is not goroutine-safe: OnCommit is called only on the goroutine that runs
-// TransactWith's write. It panics on a context no TransactWith scopes, since a write made outside
-// TransactWith has no commit to wait for, and on a scope whose write has returned, since that
+// TransactRaw's write. It panics on a context no TransactRaw scopes, since a write made outside
+// TransactRaw has no commit to wait for, and on a scope whose write has returned, since that
 // transaction's hooks were taken then and one appended later would never run.
 func OnCommit(ctx context.Context, fn func()) {
 	scope := scopeOf(ctx)
@@ -275,23 +275,23 @@ func LoggerOf(ctx context.Context) *slog.Logger {
 
 // TransactRaw runs write in one transaction of pool, opened with options, commits it, and runs
 // the hooks write registered with OnCommit if and only if the transaction committed. write runs
-// once, on the scoped context, and is never retried. Every transaction of the daemon opens here,
-// the read-only and repeatable-read ones included. In order:
+// once, on the scoped context, and is never retried. The store's transaction doors use this
+// function, including for read-only and repeatable-read transactions. In order:
 //
 //   - On a context whose scope's write still runs, it opens no transaction: it joins the open one
 //     (join), so write's hooks wait on the open transaction's commit. A join on another pool, or
 //     with another isolation level or access mode, runs nothing and is refused
-//     (errTransactionOnAnotherPool, errJoinOfOtherOptions). A joined write runs under a
+//     (ErrTransactionOnAnotherPool, ErrJoinOfOtherOptions). A joined write runs under a
 //     savepoint: one that fails is rolled back to it, and its hooks are cut, whatever the open
 //     transaction's body then does with its error; one that succeeds releases it. Either
 //     statement that fails fails the whole transaction (below). Under a bound (BoundAfterAcquire)
 //     the join's write bound runs from the join, since the open transaction holds its connection.
 //   - The transaction begins through the pool's BeginTx, the boundary's one begin. Under a bound
-//     the daemon's pool ends its first wait in the queue at the acquire bound (errAcquireBound) and
+//     the daemon's pool ends its first wait in the queue at the acquire bound (ErrAcquireBound) and
 //     runs the BEGIN under the write bound counted from the moment it first handed out a
-//     connection (Pool.BeginTx), and the transaction runs under that same deadline (running). A
+//     connection (Pool.BeginRaw), and the transaction runs under that same deadline (running). A
 //     BEGIN tried again on another connection, because the one it met was closed, answers its own
-//     failure where its wait for that other connection ends, not errAcquireBound. A transaction of
+//     failure where its wait for that other connection ends, not ErrAcquireBound. A transaction of
 //     another pool, which records no hand-out, runs under the write bound counted from its begin.
 //   - A rollback is deferred as soon as the transaction begins, so a panic in write, or any
 //     return below, gives the connection back to the pool and clears the caller's hold mark. It
@@ -318,7 +318,7 @@ func LoggerOf(ctx context.Context) *slog.Logger {
 //     on a fresh connection, under a hold mark of its own, for at most outcomeReadBound
 //     (readOutcome). Committed logs a warning and runs the hooks. Aborted returns an error, and
 //     no hook runs. A store that cannot say logs a warning naming the transaction, the commit's
-//     error and the status read's error before TransactWith returns ErrCommitOutcomeUnknown with
+//     error and the status read's error before TransactRaw returns ErrCommitOutcomeUnknown with
 //     both errors, and leaves the hooks to a watcher that runs them once the store says the
 //     transaction committed (watchOutcome).
 //
@@ -381,7 +381,7 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 }
 
 // runWrite runs write on the scoped context with the scope marked open, and closes the scope once
-// write returns, a panic included: a TransactWith on the scoped context after that opens a
+// write returns, a panic included: a TransactRaw on the scoped context after that opens a
 // transaction of its own.
 func runWrite(scoped context.Context, scope *commitScope, write func(ctx context.Context, tx pgx.Tx) error) error {
 	scope.writing.Store(true)
@@ -394,11 +394,11 @@ func runWrite(scoped context.Context, scope *commitScope, write func(ctx context
 // roll back with the open transaction's. A write that fails is rolled back to the savepoint, and
 // the hooks it registered are cut from the scope's list, so an outer body that swallows its error
 // commits neither. A write that succeeds releases the savepoint and keeps its hooks on the scope.
-// The rollback and the release run on the commit's context (commitContext), as TransactWith's
+// The rollback and the release run on the commit's context (commitContext), as TransactRaw's
 // rollback and commit do: on ctx alone, a ctx that has ended sends neither, and a join whose write
 // succeeded would answer an error for rows and hooks that commit. A rollback or a release that
 // fails all the same is returned with the write's error, and kept on the scope
-// (savepointNotEnded): the write's rows may still be in the transaction, so TransactWith then
+// (savepointNotEnded): the write's rows may still be in the transaction, so TransactRaw then
 // commits nothing, whatever the outer body returns. So a join that answers an error leaves
 // nothing of its write to commit. A join on another pool, or with another isolation level or
 // access mode than the open transaction's, runs nothing.
@@ -453,7 +453,7 @@ func samePool(a, b BeginPool) bool {
 	return kind == reflect.TypeOf(b) && kind != nil && kind.Comparable() && a == b
 }
 
-// settleLostReply is TransactWith's answer for a commit whose reply was lost with lost, for the
+// settleLostReply is TransactRaw's answer for a commit whose reply was lost with lost, for the
 // transaction xid, "" when it wrote nothing, and the hooks its write registered. The read of the
 // outcome takes a fresh connection under a mark of its own: pgx has already given the
 // transaction's connection back, and the caller's mark is clear.
@@ -481,7 +481,7 @@ func settleLostReply(ctx context.Context, pool BeginPool, xid string, hooks []fu
 	}
 }
 
-// outcomeUnknownError is the error TransactWith returns when the store cannot say whether a sent
+// outcomeUnknownError is the error TransactRaw returns when the store cannot say whether a sent
 // commit landed: the transaction it names, the commit's error and the status read's.
 type outcomeUnknownError struct {
 	xid          string
@@ -498,9 +498,8 @@ func (e *outcomeUnknownError) Is(target error) bool { return target == ErrCommit
 // Unwrap is the commit's error and the status read's.
 func (e *outcomeUnknownError) Unwrap() []error { return []error{e.lost, e.status} }
 
-// notCommittedError is TransactWith's answer for a commit whose reply was lost and which the store
-// then says did not commit: the transaction it names and the commit's error. Nothing of the
-// transaction landed, so running the write again is safe (transactUntilCommitted).
+// notCommittedError is TransactRaw's answer for a lost commit reply the store says did not commit.
+// Nothing landed, so UntilCommitted may run the write again.
 type notCommittedError struct {
 	xid  string
 	lost error
@@ -599,7 +598,7 @@ const (
 )
 
 // readOutcome asks `select pg_xact_status($1::xid8)` on a fresh connection, in a read-only
-// TransactWith, again every outcomePollStep while it answers `in progress`, until ctx ends. Its
+// TransactRaw, again every outcomePollStep while it answers `in progress`, until ctx ends. Its
 // context is ctx marked noCommitGrace and holding no commit scope, so a read never joins a
 // transaction, and ctx's deadline is the hard end of every try: its BEGIN, its query, its COMMIT
 // and its rollback. A COMMIT the deadline cuts is a read-only transaction's lost reply, so the

@@ -295,7 +295,7 @@ func retryStore(ctx context.Context, pool *Pool, write func(context.Context, pgx
 	})
 }
 
-// A run of transactUntilCommitted whose outcome is unknown stops waiting for it once the pool
+// A run of pg.UntilCommitted whose outcome is unknown stops waiting for it once the pool
 // closes, as the watcher does, rather than reading a closed pool until its context ends: its
 // context here ends only after a minute, and it answers well before that.
 func TestARetryWhoseOutcomeIsUnknownEndsWhenThePoolCloses(t *testing.T) {
@@ -311,14 +311,14 @@ func TestARetryWhoseOutcomeIsUnknownEndsWhenThePoolCloses(t *testing.T) {
 	select {
 	case err := <-done:
 		if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
-			t.Fatalf("transactUntilCommitted = %v, want %v", err, pg.ErrCommitOutcomeUnknown)
+			t.Fatalf("pg.UntilCommitted = %v, want %v", err, pg.ErrCommitOutcomeUnknown)
 		}
 	case <-time.After(20 * time.Second):
-		t.Fatal("transactUntilCommitted still waits 20s after its pool closed, for a context that ends at a minute")
+		t.Fatal("pg.UntilCommitted still waits 20s after its pool closed, for a context that ends at a minute")
 	}
 }
 
-// transactUntilCommitted runs a write again only after a failure that passes: a definite error of
+// pg.UntilCommitted runs a write again only after a failure that passes: a definite error of
 // the write, such as a refused nested acquire or a constraint the write breaks, is answered at
 // once and run once, as main answered it, and a serialization failure runs again until a run
 // commits.
@@ -351,15 +351,15 @@ func TestARetryRunsAgainOnlyAfterAFailureThatPasses(t *testing.T) {
 			switch want := row.want.(type) {
 			case nil:
 				if err != nil {
-					t.Fatalf("transactUntilCommitted = %v, want nil once a later run commits", err)
+					t.Fatalf("pg.UntilCommitted = %v, want nil once a later run commits", err)
 				}
 			case *pgconn.PgError:
 				if !errors.As(err, &want) {
-					t.Fatalf("transactUntilCommitted = %v, want the write's own error", err)
+					t.Fatalf("pg.UntilCommitted = %v, want the write's own error", err)
 				}
 			default:
 				if !errors.Is(err, want) {
-					t.Fatalf("transactUntilCommitted = %v, want %v", err, want)
+					t.Fatalf("pg.UntilCommitted = %v, want %v", err, want)
 				}
 			}
 			if runs != row.runs {

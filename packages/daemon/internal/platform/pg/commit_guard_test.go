@@ -105,7 +105,7 @@ func wantOnlyIn(t *testing.T, dir, name string, allowed map[string]int) {
 }
 
 // commitHooksKeyOwners are the functions that name the key a commit scope lives under:
-// TransactWith stores the one scope that holds hooks, scopeOf reads it, and readOutcome and
+// TransactRaw stores the one scope that holds hooks, scopeOf reads it, and readOutcome and
 // ForConcurrentWorker store none, so an outcome read and a worker never join a transaction.
 var commitHooksKeyOwners = map[string]int{"TransactRaw": 1, "scopeOf": 1, "readOutcome": 1, "ForConcurrentWorker": 1}
 
@@ -113,8 +113,8 @@ var commitHooksKeyOwners = map[string]int{"TransactRaw": 1, "scopeOf": 1, "readO
 // and commitContext reads it.
 var noCommitGraceOwners = map[string]int{"readOutcome": 1, "commitContext": 1}
 
-// TransactWith is the one place a commit scope opens, so a hook can only wait on a commit whose
-// outcome TransactWith reads. Every scope lives under commitHooksKey, and the key's type is the
+// TransactRaw is the one place a commit scope opens, so a hook can only wait on a commit whose
+// outcome TransactRaw reads. Every scope lives under commitHooksKey, and the key's type is the
 // package's own, so a scope stored anywhere else names the key there and is listed.
 func TestOnlyTransactOpensACommitScope(t *testing.T) {
 	t.Parallel()

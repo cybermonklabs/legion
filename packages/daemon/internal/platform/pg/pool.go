@@ -32,7 +32,7 @@ import (
 // must start these goroutines outside any transaction or connection of this pool's — a
 // process-lifetime context, as the daemon's loops run off — since a fresh mark cannot see a
 // connection the parent holds. For the same reason it holds no commit scope: a goroutine started
-// inside a TransactWith body would otherwise join that body's transaction, run statements on its
+// inside a TransactRaw body would otherwise join that body's transaction, run statements on its
 // connection beside the body, and append to its hook list from a second goroutine.
 func ForConcurrentWorker(ctx context.Context) context.Context {
 	return context.WithValue(poolguard.ForConcurrentWorker(ctx), commitHooksKey{}, (*commitScope)(nil))
@@ -54,7 +54,7 @@ const refusalDepth = 32
 
 // logRefusal logs a refusal once per distinct calling stack, with that stack, which is what names
 // the path to repair. The stack, read into a fixed array, is itself the key (refusalSites): a
-// function that only passes a call on to the pool — TransactWith, a Store method, intake's
+// function that only passes a call on to the pool — TransactRaw, a Store method, intake's
 // ApplyFact or any function of the daemon's own — stands in the stacks of all its callers without
 // making them one, so no caller's refusal silences another's. The stack is formatted only on a
 // stack's first refusal; a refusal of a stack already seen costs the read of its program counters
@@ -251,15 +251,14 @@ func (p *Pool) Acquire(ctx context.Context) (conn *pgxpool.Conn, release func(),
 	return conn, poolguard.Hold(ctx), nil
 }
 
-// BeginTx opens a transaction with options and marks the caller as holding a connection. It is
-// what TransactWith opens every transaction of the daemon through, and the pool's one way to a
-// transaction, so the boundary guard counts its two steps on pgx's pool: it takes a connection
-// from the queue and begins on it, the two steps of pgxpool's own BeginTx (pgx v5.13.0
+// BeginRaw opens a transaction with options and marks the caller as holding a connection. The
+// store's BeginTx door calls it. The boundary guard counts its two steps on pgx's pool: it takes a
+// connection from the queue and begins on it, the two steps of pgxpool's own BeginTx (pgx v5.13.0
 // pgxpool/pool.go:867-873), which runs both on one context. Here each step has a bound of its own
-// under BoundAfterAcquire: the first wait in the queue ends at the acquire bound (errAcquireBound),
+// under BoundAfterAcquire: the first wait in the queue ends at the acquire bound (ErrAcquireBound),
 // and the BEGIN runs under the write bound counted from the first hand-out, which the transaction
-// keeps (storeTx.handedOut) for TransactWith to run it under. A retry's wait (below) answers the
-// BEGIN that failed before it rather than errAcquireBound. With no bound both steps run on ctx, as
+// keeps (storeTx.handedOut) for TransactRaw to run it under. A retry's wait (below) answers the
+// BEGIN that failed before it rather than ErrAcquireBound. With no bound both steps run on ctx, as
 // pgxpool's do.
 //
 // A BEGIN that failed began nothing, so it is tried on another connection when the connection it
@@ -429,7 +428,7 @@ func (p *Pool) Stat() *pgxpool.Stat { return p.pool.Stat() }
 
 // pingAfterIdle is how long a connection sits idle in the pool before an acquire pings it, which
 // is pgxpool's own default (pgx v5.13.0 pgxpool/pool.go:278-279). PoolConfig's ShouldPing keeps it
-// for every acquire but a bounded one, whose BEGIN is the check (Pool.BeginTx).
+// for every acquire but a bounded one, whose BEGIN is the check (Pool.BeginRaw).
 const pingAfterIdle = time.Second
 
 // PoolConfig is dsn as pgxpool parses it, with the store's codec rule on every connection the pool
@@ -442,7 +441,7 @@ const pingAfterIdle = time.Second
 // timeout pgxpool gives every dial (two minutes where dsn names none) to it, reading the bound
 // from the dial's context, which keeps the values of the acquiring one (puddle's constructor
 // context). And it pings no connection a bounded transaction is handed: that transaction's BEGIN,
-// under its write bound, is the check, and Pool.BeginTx replaces a connection the BEGIN finds the
+// under its write bound, is the check, and Pool.BeginRaw replaces a connection the BEGIN finds the
 // server closed, as the ping would. Without these a database that stops answering in the middle of
 // a dial or a ping held such a transaction for the whole of its wait in the pool's queue. Every
 // other connection keeps pgxpool's own dial timeout and its ping after pingAfterIdle.
