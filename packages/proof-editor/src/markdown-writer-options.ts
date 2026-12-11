@@ -132,19 +132,33 @@ function isEmptyText(node: PhrasingNode): boolean {
 function attentionEdge(nodes: readonly PhrasingNode[], index: number, direction: -1 | 1): string {
   while (nodes[index] !== undefined && isEmptyText(nodes[index])) index += direction;
   const node = nodes[index];
-  if (node?.type === "text" || node?.type === "html")
-    return direction === 1 ? (node.value?.charAt(0) ?? "") : (node.value?.slice(-1) ?? "");
+  if (node?.type === "text" || node?.type === "html") {
+    const value = node.value ?? "";
+    return direction === 1
+      ? value.slice(0, (value.codePointAt(0) ?? 0) > 0xffff ? 2 : 1)
+      : value.slice((value.codePointAt(value.length - 2) ?? 0) > 0xffff ? -2 : -1);
+  }
   return node?.type === "break" ? "\n" : "*";
 }
 
 /** CommonMark's opening and closing conditions are mirrors: the inner character cannot be
  *  whitespace; beside an outer letter it must be a letter too, and the delimiter must be `*`.
  *  `_` cannot open or close between letters. All non-whitespace, non-punctuation characters
- *  count as letters here, as they do in the standard handlers' flanking encoding. */
+ *  count as letters here, as they do in the standard handlers' flanking encoding. The readers can
+ *  disagree on an astral character: punctuation in Go, a letter in the browser. Neither delimiter
+ *  fits between one and a letter in both readers. */
 function attentionEdgeFits(delimiter: Delimiter, outer: string, inner: string): boolean {
+  const outerAstral = (outer.codePointAt(0) ?? 0) > 0xffff;
+  const innerAstral = (inner.codePointAt(0) ?? 0) > 0xffff;
+  if (
+    (outerAstral || innerAstral) &&
+    needsAttentionEncoding(outer) &&
+    needsAttentionEncoding(inner)
+  )
+    return false;
   return (
     inner !== "" &&
-    !unicodeWhitespace(inner.charCodeAt(0)) &&
+    !unicodeWhitespace(inner.codePointAt(0) ?? 0) &&
     (!needsAttentionEncoding(outer) || (delimiter === "*" && needsAttentionEncoding(inner)))
   );
 }

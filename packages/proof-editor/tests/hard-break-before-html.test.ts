@@ -1245,6 +1245,48 @@ for (const [name, content] of [
   });
 }
 
+// Emoji at either edge of a word mark must allow that delimiter in both readers, including flags
+// and ZWJ sequences. The Go reader treats them as punctuation; the browser sees a surrogate as a
+// letter. These marks use the standard handler's encoding when a letter stands on the other side.
+for (const [name, content] of [
+  ...[
+    ["an emoji", "😀"],
+    ["a flag", "🇺🇸"],
+    ["a ZWJ sequence", "👩‍💻"],
+  ].map(
+    ([name, character]) =>
+      [
+        `${name} starting italic Mid before a bold space`,
+        [
+          textNode("A"),
+          textNode(`${character}Mid`, { type: "emphasis" }),
+          textNode(" ", { type: "strong" }),
+          textNode("x"),
+        ],
+      ] as const
+  ),
+  [
+    "a bold emoji after an italic space",
+    [
+      textNode("A"),
+      textNode(" ", { type: "emphasis" }),
+      textNode("😀", { type: "strong" }),
+      textNode("x"),
+    ],
+  ],
+] as const) {
+  test(`both writers preserve the emoji edge with ${name}`, async () => {
+    const engine = await createHeadlessProof();
+    const tree = rowTree(engine, "at the top level", content);
+    const wanted = withoutBlockIds(documentFromJSON(engine.schema, tree).toJSON() as DocumentJSON);
+    for (const markdown of await bothWritings(engine, tree)) {
+      expect(
+        withoutBlockIds(engine.parseMarkdown(markdown ?? "").toJSON() as DocumentJSON)
+      ).toEqual(wanted);
+    }
+  });
+}
+
 // The default handlers read their delimiter from options rather than a stored marker attribute.
 for (const [wordMark, spaceMark, wordDelimiter, spaceDelimiter] of [
   ["emphasis", "strong", "_", "**"],

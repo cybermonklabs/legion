@@ -16,7 +16,9 @@ body: |-
   before it. A bold or italic run of spaces or tabs alone right beside another bold or italic run
   is written with underscores, so its delimiters do not run into the other run's `*`.
   An emoji or another character past U+FFFF beside a bold, italic or struck-through run of spaces
-  or tabs is written as one character reference.
+  or tabs is written as one character reference, and so is an emoji right after a delimiter run
+  that closes an italic space and opens a bold-italic one, as `A`, an italic space and a
+  bold-italic emoji give it.
   The renderer version is now 9, so renderings stored before this release are rendered again.
 
   The browser writers also keep every block inside a task whose words were deleted, and keep the
@@ -30,8 +32,9 @@ body: |-
   inside a word beside such a space, as `_d_` or `__case__` typed in the editor gives it, is
   written with `*`, since `_` can neither open nor close between letters; where a delimiter still
   cannot open or close, as before an italic that starts with punctuation right after a letter,
-  that letter is written as a character reference. An emoji beside a marked space, or beside such
-  a letter, is written whole.
+  that letter is written as a character reference. When an emoji, flag or ZWJ sequence at a
+  mark's edge stands beside a letter, both browser writers encode the characters needed to keep
+  that mark in both readers. Each encoded character past U+FFFF is written as one reference.
 
   Typing over all of a task paragraph's words replaces only those words. The task keeps its box
   and the code block or sublist under it, rather than merging their content into the paragraph.

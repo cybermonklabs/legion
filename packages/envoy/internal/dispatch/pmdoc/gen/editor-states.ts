@@ -30,11 +30,10 @@ export type TextSelectionClass = {
 /** The delimiter a strong or an emphasis mark's `marker` attribute names. */
 type Marker = "*" | "_";
 
-/** One text of the paragraph a `set-inline` edit sets: under one attention mark with its marker,
- *  or under none. */
+/** One text of the paragraph a `set-inline` edit sets, with the attention marks and markers on it. */
 export type InlineRun = {
   readonly text: string;
-  readonly mark?: { readonly type: "strong" | "emphasis"; readonly marker: Marker };
+  readonly marks?: readonly { readonly type: "strong" | "emphasis"; readonly marker: Marker }[];
 };
 
 /** One edit, made in the live editor over a seed. A word is found where it first stands. */
@@ -440,11 +439,11 @@ add(
 // each mark on it, whatever marker a writer writes.
 const bold = (text: string, marker: Marker): InlineRun => ({
   text,
-  mark: { type: "strong", marker },
+  marks: [{ type: "strong", marker }],
 });
 const italic = (text: string, marker: Marker): InlineRun => ({
   text,
-  mark: { type: "emphasis", marker },
+  marks: [{ type: "emphasis", marker }],
 });
 for (const [name, runs] of [
   ["italic Zed (`_`) then a bold space (`*`)", [italic("Zed", "_"), bold(" ", "*")]],
@@ -484,6 +483,48 @@ for (const [name, runs] of [
   ],
 ] as const)
   add(name, "X\n", { kind: "set-inline", runs });
+
+// A word mark beside a space-only mark must open and close in both readers, even when an emoji,
+// flag or ZWJ sequence stands beside its delimiter. The last row keeps Milkdown's placement of
+// the space outside the italic words when it joins the two italics.
+for (const [name, runs] of [
+  ...[
+    ["an emoji", "😀"],
+    ["a flag", "🇺🇸"],
+    ["a ZWJ sequence", "👩‍💻"],
+  ].map(
+    ([name, character]) =>
+      [
+        `A, italic ${character}Mid (${name}), a bold space and x`,
+        [{ text: "A" }, italic(`${character}Mid`, "*"), bold(" ", "*"), { text: "x" }],
+      ] as const
+  ),
+  [
+    "A, an italic space, a bold emoji and x",
+    [{ text: "A" }, italic(" ", "*"), bold("😀", "*"), { text: "x" }],
+  ],
+  [
+    "A, an italic space, a bold-italic emoji and x",
+    [
+      { text: "A" },
+      italic(" ", "*"),
+      {
+        text: "😀",
+        marks: [
+          { type: "strong", marker: "*" },
+          { type: "emphasis", marker: "*" },
+        ],
+      },
+      { text: "x" },
+    ],
+  ],
+] as const)
+  for (const [container, seed] of [
+    ["a paragraph", "X\n"],
+    ["a quote", "> X\n"],
+    ["a list item", "- X\n"],
+  ] as const)
+    add(`emoji edge: ${name}, in ${container}`, seed, { kind: "set-inline", runs });
 
 // A paragraph's final run of hard breaks, put in as nodes: one to three breaks after Zed, or in a
 // paragraph of breaks alone, at the top level and in each container; and alone in an item's first
@@ -780,8 +821,11 @@ export function makeEdit(view: View, edit: Edit, TextSelection: TextSelectionCla
       });
       if (from < 0) throw new Error("no paragraph in the editor's document");
       const { schema } = view.state;
-      const texts = edit.runs.map(({ text, mark }) =>
-        schema.text(text, mark ? [schema.marks[mark.type].create({ marker: mark.marker })] : [])
+      const texts = edit.runs.map(({ text, marks }) =>
+        schema.text(
+          text,
+          marks?.map(({ type, marker }) => schema.marks[type].create({ marker }))
+        )
       );
       view.dispatch(view.state.tr.replaceWith(from, to, texts));
       return;

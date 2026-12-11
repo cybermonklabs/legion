@@ -47,7 +47,11 @@ import (
 // another `*` mark, rather than fuse their delimiter runs (spaceOnlyMark). A character past U+FFFF
 // beside a text under a space-only strong, emphasis or strikethrough mark is written as one
 // character reference (hasSpaceOnlyDelimiter), since the browser reads one UTF-16 unit for flanking
-// where Go reads a whole rune.
+// where Go reads a whole rune. So is such a character that Go's reader counts as punctuation right
+// after a delimiter run that closes a mark over a text of spaces or tabs and opens another mark of
+// the same delimiter, as an italic over a space and the bold text after it is closed after the space
+// and opened again inside the bold (fusesAfterSpaces): the browser lets that run close only before
+// whitespace or punctuation.
 //
 // Version 8 writes a carriage return as `&#13;` in a text node outside code, in a link or image
 // title and in an image alt, where earlier versions wrote the character, which a reader that

@@ -269,6 +269,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Where two chains meet with touching word marks of two types, the later chain takes the opposite delimiter to the earlier one, its space-only marks with it, so a closing and opening delimiter run cannot merge at punctuation.
     Touching word marks of one type that then write one delimiter become one mark; word marks outside such a run keep their nodes and delimiters.
     One rule in `markdown-writer-options.ts` checks each word mark's opening and closing delimiter against its inner character and its outer neighbour; an underscore between letters cannot open or close, and neither delimiter can face inner whitespace or inner punctuation beside an outer letter.
+    It reads each edge as a whole code point and requires the delimiter to work in both readers.
+    Go reads an emoji, flag or ZWJ sequence as punctuation and the browser reads its first UTF-16 unit as a letter, so a delimiter between one and a letter requires encoding.
     A word mark whose delimiter still needs flanking encoding, including when alternation requires `_`, uses the standard handler for that call, with its selected delimiter, rather than a separate encoder; every other word mark keeps its previous handler.
     The root handler regroups the whole tree first; a tree written from another node is regrouped one parent at a time, at the first strong or emphasis call under that parent.
     Each writer state keeps its own selections, so reusing a tree and the writer options with changed delimiter options recomputes them.

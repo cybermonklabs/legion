@@ -535,7 +535,8 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 					fusesRuns(active, next, common) && writtenWith(next[common:], markDelimiter(next[common])) && first.flankingFused
 				flankFirst = !flankingNeutral(firstRune(n.Text)) &&
 					(len(next) == common && closedUnderscore || afterRun && r.closesAfterPunctuation()) ||
-					index > 0 && firstRune(n.Text) > 0xffff && hasSpaceOnlyDelimiter(nodes, index-1)
+					index > 0 && firstRune(n.Text) > 0xffff && hasSpaceOnlyDelimiter(nodes, index-1) ||
+					r.fusesAfterSpaces(nodes, index, active, next, common)
 				// A space-only run beside another asterisk mark uses the other delimiter,
 				// rather than fusing the two runs into syntax neither reader can pair.
 				after = sharedMarks(next, following)
@@ -713,6 +714,23 @@ func hasSpaceOnlyDelimiter(nodes []*Node, index int) bool {
 		}
 	}
 	return false
+}
+
+// fusesAfterSpaces reports whether the text nodes[index] begins with a character past U+FFFF that
+// Go's reader counts as punctuation, such as an emoji, right after a fused delimiter run
+// (fusesRuns) that closes the marks of active, written over a text of only spaces or tabs, and
+// opens marks of next, with whitespace or punctuation before the run (closesAfterPunctuation): the
+// character reference the text's last space or tab is written as. An italic over a space and the
+// text after it, which bold also covers, is written closed after the space and opened again inside
+// the bold, so this run closes a writing of the space alone, though the italic's whole span holds
+// more than spaces (spaceOnlyMark). Go's reader lets the run close before the character. The
+// browser reads one UTF-16 unit of it, which its flanking check counts as neither whitespace nor
+// punctuation, so the run cannot close there. Written as one character reference, the character is
+// punctuation to both readers.
+func (r *renderer) fusesAfterSpaces(nodes []*Node, index int, active, next []Mark, common int) bool {
+	first := firstRune(nodes[index].Text)
+	return index > 0 && first > 0xffff && flankingNeutral(first) && fusesRuns(active, next, common) &&
+		blankText(nodes[index-1].Text) && r.closesAfterPunctuation()
 }
 
 // endLine judges the line just written when its text began with a lineCandidate: the character is
