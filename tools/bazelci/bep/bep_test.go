@@ -203,6 +203,21 @@ func TestResultKeepsAttemptStartAndDuration(t *testing.T) {
 	}
 }
 
+// tools/bazelci/cmd/ci-test-results reads a result's race detector and Go build tags from the
+// canonical command line, where Bazel has already expanded each --config.
+func TestCanonicalOptionsAreTheOptionsTheCommandRan(t *testing.T) {
+	t.Parallel()
+	audit, cold := readShape(t, "audit"), readShape(t, "cold")
+	for shape, s := range map[string]*bep.Stream{"audit": audit, "cold": cold} {
+		if s.Canonical == nil || !slices.Contains(s.Canonical.Options, "--local_test_jobs=1") || s.Canonical.Event <= s.Started.Event {
+			t.Fatalf("%s: canonical command line %+v, want --local_test_jobs=1 after BuildStarted", shape, s.Canonical)
+		}
+	}
+	if !slices.Contains(audit.Canonical.Options, "--nocache_test_results") || slices.Contains(cold.Canonical.Options, "--nocache_test_results") {
+		t.Errorf("--nocache_test_results: audit %v, cold %v; want it in audit's command options alone", audit.Canonical.Options, cold.Canonical.Options)
+	}
+}
+
 func TestReportReferencesWithSameNameStayDistinct(t *testing.T) {
 	t.Parallel()
 	s := readShape(t, "flaky")

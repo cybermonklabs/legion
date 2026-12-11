@@ -7,6 +7,7 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
@@ -90,6 +91,14 @@ type raceInput struct {
 	PassLog      inputRef `json:"pass_log"`
 }
 
+// moveInput is one test the change moves to another package: a LOST line of the consumer's kept
+// reading that the consumer excuses as moved. Packages are named as the kept profile names them.
+type moveInput struct {
+	Test string `json:"test"`
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
 // These declarations travel unchanged with the reader result. They do not assert that a
 // consumer's allocation, fault experiment or source-closure review has been approved.
 type consumerBinding struct {
@@ -115,6 +124,7 @@ type proofManifest struct {
 	Sources    []sourceInput   `json:"sources"`
 	Reports    []reportInput   `json:"reports"`
 	Race       *raceInput      `json:"race,omitempty"`
+	Moves      []moveInput     `json:"moves,omitempty"`
 	Binding    consumerBinding `json:"binding"`
 }
 
@@ -139,9 +149,7 @@ func (m *proofManifest) validate() error {
 	if m.Schema != 1 || m.Repository != proofRepository {
 		return fmt.Errorf("schema must be 1 and repository must be %s", proofRepository)
 	}
-	switch m.Profile {
-	case "kept-go-v9", "race-api-976":
-	default:
+	if !slices.Contains(supportedProfiles, m.Profile) {
 		return fmt.Errorf("profile %q is unsupported; use profiles for the supported list", m.Profile)
 	}
 	if m.Binding.Consumer == "" || m.Binding.Population == "" {
@@ -169,6 +177,9 @@ func (m *proofManifest) validate() error {
 	}
 	if m.Binding.MeasurementCommit != "" && (m.Binding.OriginalBaseSHA == "" || m.Binding.SoleParentSHA != m.Binding.OriginalBaseSHA || m.Binding.CheckoutSHA == "") {
 		return fmt.Errorf("measurement binding needs checkout, original base and that sole parent")
+	}
+	if c := m.Binding.MeasurementCommit; c != "" && c == m.HeadSHA {
+		return fmt.Errorf("a measurement commit must differ from head_sha")
 	}
 	if len(m.Options.Base) != 0 || len(m.Options.Head) != 0 {
 		return fmt.Errorf("manifest options cannot name local report paths; use bound references")
@@ -223,10 +234,14 @@ func (m *proofManifest) validate() error {
 			return err
 		}
 	}
-	if !commitPattern.MatchString(m.HeadSHA) || len(m.Reports) == 0 {
+	if !commitPattern.MatchString(m.HeadSHA) || (len(m.Reports) == 0 && m.Profile != "runs-recorded-v1") {
 		return fmt.Errorf("comparison needs exact head_sha and nonempty reports")
 	}
-	if m.Profile == "kept-go-v9" {
+	if len(m.Moves) != 0 && m.Profile != "same-suite-v1" {
+		return fmt.Errorf("only the same-suite profile takes moves")
+	}
+	switch m.Profile {
+	case "kept-go-v9":
 		if !commitPattern.MatchString(m.BaseSHA) || m.Race != nil {
 			return fmt.Errorf("kept profile needs base_sha and no race options")
 		}
@@ -235,7 +250,7 @@ func (m *proofManifest) validate() error {
 		if _, err := readerArguments(m.Profile, o); err != nil {
 			return err
 		}
-	} else {
+	case "race-api-976":
 		if m.BaseSHA != "" || len(m.Options.Packages) != 0 || m.Race == nil || m.Race.ParallelTest == "" {
 			return fmt.Errorf("race profile needs race inputs, no base or package-list options")
 		}
@@ -244,6 +259,29 @@ func (m *proofManifest) validate() error {
 		}
 		if err := check(m.Race.PassLog); err != nil {
 			return err
+		}
+	case "same-suite-v1":
+		if !commitPattern.MatchString(m.BaseSHA) || m.Race != nil || len(m.Options.Packages) != 0 || len(m.Moves) == 0 {
+			return fmt.Errorf("same-suite profile needs base_sha and moves, and no race or package-list options")
+		}
+		moves := make(map[moveInput]bool, len(m.Moves))
+		for _, mv := range m.Moves {
+			if mv.Test == "" || strings.ContainsAny(mv.Test, "\r\n") || mv.From == "" || mv.To == "" || mv.From == mv.To || moves[mv] {
+				return fmt.Errorf("move %+v needs a test name and two distinct packages, once each", mv)
+			}
+			for _, pkg := range []string{mv.From, mv.To} {
+				if _, err := packageDirectory(pkg); err != nil {
+					return err
+				}
+			}
+			moves[mv] = true
+		}
+	case "runs-recorded-v1":
+		if !commitPattern.MatchString(m.BaseSHA) || m.BaseSHA == m.HeadSHA || m.Race != nil || len(m.Options.Packages) != 0 {
+			return fmt.Errorf("runs profile needs distinct base_sha and head_sha, and no race or package-list options")
+		}
+		if c := m.Binding.MeasurementCommit; c != "" && (c == m.HeadSHA || c == m.BaseSHA) {
+			return fmt.Errorf("a measurement commit must differ from base_sha and head_sha")
 		}
 	}
 	names := make(map[string]bool)

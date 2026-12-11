@@ -19,29 +19,30 @@ import (
 )
 
 type invocation struct {
-	Schema                 int                 `json:"schema"`
-	Mode                   string              `json:"mode"`
-	State                  string              `json:"state"`
-	Incomplete             bool                `json:"incomplete"`
-	StartedAt              string              `json:"started_at"`
-	FinishedAt             string              `json:"finished_at,omitempty"`
-	Profile                string              `json:"profile,omitempty"`
-	ExpectedManifestSHA256 string              `json:"expected_manifest_sha256,omitempty"`
-	ManifestSHA256         string              `json:"manifest_sha256,omitempty"`
-	ProviderSHA            string              `json:"provider_sha,omitempty"`
-	SourceCommit           string              `json:"source_commit,omitempty"`
-	SourcePath             string              `json:"source_path,omitempty"`
-	RunID                  string              `json:"run_id,omitempty"`
-	Attempt                string              `json:"attempt,omitempty"`
-	WorkflowRef            string              `json:"workflow_ref,omitempty"`
-	IndependentOfRun       string              `json:"independent_of_run,omitempty"`
-	Readers                []readerPin         `json:"readers,omitempty"`
-	Arguments              []string            `json:"arguments,omitempty"`
-	Sources                []sourceObservation `json:"sources,omitempty"`
-	Files                  []fileIdentity      `json:"files,omitempty"`
-	Reports                []reportObservation `json:"reports,omitempty"`
-	ExitCode               *int                `json:"reader_exit_code,omitempty"`
-	Error                  string              `json:"error,omitempty"`
+	Schema                 int                  `json:"schema"`
+	Mode                   string               `json:"mode"`
+	State                  string               `json:"state"`
+	Incomplete             bool                 `json:"incomplete"`
+	StartedAt              string               `json:"started_at"`
+	FinishedAt             string               `json:"finished_at,omitempty"`
+	Profile                string               `json:"profile,omitempty"`
+	ExpectedManifestSHA256 string               `json:"expected_manifest_sha256,omitempty"`
+	ManifestSHA256         string               `json:"manifest_sha256,omitempty"`
+	ProviderSHA            string               `json:"provider_sha,omitempty"`
+	SourceCommit           string               `json:"source_commit,omitempty"`
+	SourcePath             string               `json:"source_path,omitempty"`
+	RunID                  string               `json:"run_id,omitempty"`
+	Attempt                string               `json:"attempt,omitempty"`
+	WorkflowRef            string               `json:"workflow_ref,omitempty"`
+	IndependentOfRun       string               `json:"independent_of_run,omitempty"`
+	Readers                []readerPin          `json:"readers,omitempty"`
+	Arguments              []string             `json:"arguments,omitempty"`
+	Sources                []sourceObservation  `json:"sources,omitempty"`
+	Files                  []fileIdentity       `json:"files,omitempty"`
+	Reports                []reportObservation  `json:"reports,omitempty"`
+	AbsentBase             []absenceObservation `json:"absent_base,omitempty"`
+	ExitCode               *int                 `json:"reader_exit_code,omitempty"`
+	Error                  string               `json:"error,omitempty"`
 	output                 string
 }
 
@@ -85,7 +86,7 @@ func command(ctx context.Context, args []string) (int, error) {
 			Supported []string             `json:"supported"`
 			Pins      map[string]readerPin `json:"pins"`
 			Race      []readerPin          `json:"race_pins"`
-		}{[]string{"kept-go-v9", "race-api-976"}, readerPins, racePins})
+		}{supportedProfiles, readerPins, racePins})
 	}
 	if args[0] != "proof" && args[0] != "diagnose" {
 		return 2, fmt.Errorf("unknown command %q", args[0])
@@ -98,6 +99,7 @@ func command(ctx context.Context, args []string) (int, error) {
 	commit := flags.String("source-commit", "", "exact same-repository manifest commit (proof only)")
 	path := flags.String("source-path", "", "manifest blob path at source-commit (proof only)")
 	independent := flags.String("independent-of-run", "", "earlier invocation run id, never this run")
+	sourceRepository := flags.String("source-repository", "", "local Git directory holding the bound commits (diagnose only)")
 	if err := flags.Parse(args[1:]); err != nil {
 		return 2, err
 	}
@@ -130,10 +132,10 @@ func command(ctx context.Context, args []string) (int, error) {
 			return 1, err
 		}
 	}
-	return execute(ctx, args[0], *manifest, *capturesPath, *digest, r)
+	return execute(ctx, args[0], *manifest, *capturesPath, *sourceRepository, *digest, r)
 }
 
-func execute(ctx context.Context, mode, manifestPath, capturesPath, expectedDigest string, r *invocation) (status int, err error) {
+func execute(ctx context.Context, mode, manifestPath, capturesPath, sourceRepository, expectedDigest string, r *invocation) (status int, err error) {
 	status = 1
 	var scratch string
 	defer func() {
@@ -152,8 +154,8 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, expectedDige
 	}
 	var runID uint64
 	if mode == "proof" {
-		if manifestPath != "" || capturesPath != "" {
-			return 2, fmt.Errorf("proof refuses local manifests and diagnostic captures")
+		if manifestPath != "" || capturesPath != "" || sourceRepository != "" {
+			return 2, fmt.Errorf("proof refuses local manifests, diagnostic captures and local source repositories")
 		}
 		if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("GITHUB_REPOSITORY") != proofRepository || os.Getenv("GITHUB_EVENT_NAME") != "workflow_dispatch" || os.Getenv("GITHUB_REF") != "refs/heads/main" || r.WorkflowRef != proofRepository+"/.github/workflows/ci-proof-reader.yaml@refs/heads/main" || !commitPattern.MatchString(r.ProviderSHA) {
 			return 1, fmt.Errorf("proof requires the main-only shared Actions workflow; use diagnose for captured-input inspection")
@@ -242,12 +244,21 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, expectedDige
 	if err != nil {
 		return 1, err
 	}
-	base, head, err := prepareReports(ctx, &m, files, scratch, r)
+	src, err := newSourceRepo(ctx, scratch, sourceRepository, mode == "proof")
+	if err != nil {
+		return 1, err
+	}
+	reports, err := prepareReports(ctx, &m, files, src, scratch, r)
 	if err != nil {
 		return 1, err
 	}
 	work := filepath.Join(scratch, "reader")
-	if m.Profile == "kept-go-v9" {
+	switch m.Profile {
+	case "kept-go-v9":
+		base, head, populationErr := keptPopulation(ctx, &m, reports, src, r)
+		if populationErr != nil {
+			return 1, populationErr
+		}
 		script, writeErr := writePinnedReader(m.Profile, keptV9, work)
 		if writeErr != nil {
 			return 1, writeErr
@@ -263,8 +274,16 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, expectedDige
 			return 1, err
 		}
 		status, err = runPinnedReader(ctx, m.Profile, o, script, r.output)
-	} else {
+	case "race-api-976":
+		var head []string
+		for _, p := range reports {
+			head = append(head, p.path)
+		}
 		status, err = runRaceReader(ctx, &m, files, head, work, r.output, r)
+	case "same-suite-v1":
+		status, err = runSameSuite(ctx, &m, reports, src, r.output, r)
+	case "runs-recorded-v1":
+		status, err = runRunsRecorded(ctx, &m, files, reports, src, r.output, r)
 	}
 	if status >= 0 {
 		r.ExitCode = &status

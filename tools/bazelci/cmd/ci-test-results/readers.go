@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 )
+
+// supportedProfiles are the profiles a manifest may name, as `profiles` prints them.
+var supportedProfiles = []string{"kept-go-v9", "race-api-976", "same-suite-v1", "runs-recorded-v1"}
 
 type readerPin struct {
 	Profile  string `json:"profile"`
@@ -54,8 +58,9 @@ func readerArguments(profile string, o readerOptions) ([]string, error) {
 	if profile != "kept-go-v9" {
 		return nil, fmt.Errorf("unsupported reader profile %q", profile)
 	}
-	if len(o.Packages) == 0 || len(o.Base) == 0 || len(o.Head) == 0 {
-		return nil, fmt.Errorf("%s needs packages and nonempty base and head reports", profile)
+	// The base side is empty only when the provider found every package absent at the base.
+	if len(o.Packages) == 0 || len(o.Head) == 0 {
+		return nil, fmt.Errorf("%s needs packages and nonempty head reports", profile)
 	}
 	seen := make(map[string]bool, len(o.Packages))
 	for _, p := range o.Packages {
@@ -118,6 +123,25 @@ func writePrivate(name string, content []byte) error {
 	}
 	_, err = f.Write(content)
 	return errors.Join(err, f.Close())
+}
+
+// writeModel writes a native profile's model and its report lines, and answers the profile's exit
+// status: 0 only when nothing failed.
+func writeModel(output, kind, name string, model any, lines []string, failed int, record *invocation) (int, error) {
+	content, err := json.MarshalIndent(model, "", "  ")
+	if err != nil {
+		return -1, err
+	}
+	path := filepath.Join(output, name)
+	report := []byte(strings.Join(lines, "\n") + "\n")
+	if err := errors.Join(writePrivate(path, append(content, '\n')), writePrivate(filepath.Join(output, "report.txt"), report)); err != nil {
+		return -1, err
+	}
+	status := 0
+	if failed > 0 {
+		status = 1
+	}
+	return status, record.inventory(kind, "", name, path)
 }
 
 func childEnv(extra ...string) []string {
