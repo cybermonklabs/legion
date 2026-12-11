@@ -285,6 +285,10 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/known-sessions", class: noVersion, handler: "(*server).listKnownSessionsV2"},
 	// legion.ListAdmissionBlocks reads legion_settings and legion_current; AdmissionOf decodes stored JSON.
 	{route: "GET /api/v2/legion/admission-blocks", class: noVersion, handler: "(*server).getLegionAdmissionBlocks"},
+	// refs.LensCatalogue reads lens-kind and constraint graph_nodes and their tuples; the display trees are of the kinds' words.
+	{route: "GET /api/v2/lens-kinds", class: noVersion, handler: "(*server).listLensKindsV2"},
+	// The v1 read's readLenses (answerLenses), with the whole-chain walk over lens graph_nodes; a result node reads check_results alone (refs.loadResultNodes).
+	{route: "GET /api/v2/lenses", class: versionMetadata, handler: "(*server).listLensesV2"},
 	{route: "GET /api/v2/limit-set", class: noVersion, handler: "(*server).getLimits"},
 	{route: "GET /api/v2/machine-logins", class: noVersion, handler: "(*server).listMachineLoginsV2"},
 	{route: "GET /api/v2/me", class: noVersion, handler: "(*server).getMeV2"},
@@ -319,6 +323,8 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/references", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listReferencesV2"},
 	{route: "GET /api/v2/related-check-stats", class: noVersion, handler: "(*server).getRelatedCheckStatsV2"},
 	{route: "GET /api/v2/repositories/{owner}/{repo}/app-installation", class: noVersion, handler: "(*server).getAppInstallation"},
+	// Reads the base branch from GitHub and the pair from the conflict worker; no artifact or version.
+	{route: "GET /api/v2/repositories/{owner}/{repo}/forward-merge", class: noVersion, handler: "(*server).getForwardMerges"},
 	{route: "GET /api/v2/search-coverage", class: noVersion, handler: "(*server).searchCoverage"},
 	// Calls readSearchRecordItems -> refs.TargetNodes -> resolveNodes -> loadArtifactNodes/loadBlockNodes (v.authors, v.created_at).
 	{route: "GET /api/v2/search-records", class: versionMetadata, handler: "(*server).listSearchRecords"},
