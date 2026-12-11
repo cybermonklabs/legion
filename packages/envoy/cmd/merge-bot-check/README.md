@@ -19,9 +19,13 @@ Use `merge-bot-check --help` to list the five checks. Use
 Both help forms accept `-h` and exit successfully without reading an API.
 
 - `staging` checks a push run's SHA, two-level staging ref, complete configuration
-  plan, job set, shared-cache reads and upload scope. It reads attempt 1 only.
-  The run and every required job must complete successfully. Missing completion
-  facts give UNKNOWN. Without `--sha`, it finds the staging whose push names the run.
+  plan, job set, shared-cache reads and native Bazel writes. It reads attempt 1 only.
+  The run and every required job must complete successfully. Each Bazel job supplies
+  its own log and canonical invocation options from its attempt-1 result artifact.
+  The invocation must name a remote cache and enable `--remote_upload_local_results`.
+  Disabled cache reads or test-result reuse fail the check. Unreadable logs or
+  invocation evidence give UNKNOWN. It reads no other workflow's cache evidence.
+  Without `--sha`, it finds the staging whose push names the run.
 - `required-set` compares ruleset 12331919 with exactly `pr-title`,
   `legion-verdict` and `merge-bot`.
 - `writer` matches every queue addition and removal with a confirmed journal

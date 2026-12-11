@@ -135,16 +135,6 @@
     "7": "setup-bazel: remote cache bazel-remote",
     "8": "setup-bazel: remote cache bazel-remote"
   },
-  "upload": {
-    "run": {
-      "id": 102,
-      "display_title": "cache upload of run 101 attempt 1",
-      "run_attempt": 1,
-      "status": "completed",
-      "conclusion": "success"
-    },
-    "log": "a staging run of automation/merge-bot/*"
-  },
   "job_invocations": {
     "1": [
       {
