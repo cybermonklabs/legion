@@ -21,6 +21,8 @@
 # ci_tools_fetch_primary leaves the archive the primary served rather than that member. It also
 # runs the repository's own .github/ci-tools.yaml through the helper, so a row this file cannot
 # parse fails here rather than in a job.
+# The source word in ci_tools_served_by is held whole after each fetch entry point succeeds,
+# and a failed fetch must clear both a stale word and a preceding successful fetch's word.
 #
 # NO CASE REACHES THE NETWORK. Each case starts an HTTP origin of its own on 127.0.0.1, at a port
 # the kernel picks, serving a directory this file builds: `github/…` for the release asset,
@@ -583,8 +585,9 @@ origin() {
 }
 
 # run <function> <argument…>: the helper, sourced into a shell with errexit, nounset and pipefail
-# on, as a GitHub `run:` step has. Sets `out` to the combined output and `status` to the exit
-# code. Not a subshell, so both survive the call.
+# on, as a GitHub `run:` step has. Sets `out` to the combined output, `status` to the exit code
+# and `served_by` to the whole source word, recorded on exit even when errexit stops a failed
+# fetch before the next statement. Not a subshell, so all three survive the call.
 # Every origin here is http, so the run sets CI_TOOLS_REDIRECT_HTTP=1, the helper's one way to
 # follow a redirect to an http store; no workflow and no action sets it, so production follows
 # https alone. A case that sets `redirect_http=` runs without it. A case that sets `curl_home` to a
@@ -605,9 +608,16 @@ run() {
     ${home[@]+"${home[@]}"} \
     PATH="$work/bin:$PATH" \
     RUNNER_TEMP="$runner_temp" \
-    bash -euo pipefail -c 'source "$1"; "$2" "${@:3}"' bash "$helper" "$@" 2>&1)
+    bash -euo pipefail -c '
+      source "$1"
+      served_by_file=$2
+      record_served_by() { printf "%s\0" "$ci_tools_served_by" > "$served_by_file"; }
+      trap record_served_by EXIT
+      "${@:3}"
+    ' bash "$helper" "$work/served-by" "$@" 2>&1)
   status=$?
   set -e
+  IFS= read -r -d '' served_by < "$work/served-by"
 }
 
 run_with_mktemp() {
@@ -671,6 +681,8 @@ origin primary-serves
 dest="$work/dest/primary-serves"
 run ci_tools_fetch tarred "$dest"
 check "exits 0" "$(is "$status" 0)"
+check "SB1: a successful fetch records the primary's whole source word" \
+  "$(is "$status/$served_by" 0/github-release)"
 check "the destination holds the bytes" "$(is "$(digest_of "$dest")" "$TARRED")"
 check "names the source that served them" \
   "$(contains "$out" "^ci-tools: tarred: github-release served the bytes, sha256 $TARRED$")"
@@ -716,6 +728,8 @@ rm -- "$root/$ASSET_PATH"
 dest="$work/dest/primary-refuses"
 run ci_tools_fetch tarred "$dest"
 check "exits 0" "$(is "$status" 0)"
+check "SB2: a fetch whose primary refuses records ghcr-mirror" \
+  "$(is "$status/$served_by" 0/ghcr-mirror)"
 check "the destination holds the bytes" "$(is "$(digest_of "$dest")" "$TARRED")"
 check "says the primary did not serve them" \
   "$(contains "$out" '^ci-tools: tarred: github-release did not serve the bytes (curl exit 22); trying the second source$')"
@@ -948,6 +962,21 @@ check "names both sources and what each did" \
   "$(contains "$out" '^::error::ci-tools: tarred: no source served the bytes; github-release: curl exit 22; ghcr-mirror: the blob request failed (curl exit 22)$')"
 check "nothing is at the destination" "$(nothing_at "$dest")"
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
+run eval 'ci_tools_served_by=stale; ci_tools_fetch tarred "$RUNNER_TEMP/served-by-stale"'
+check "SB3: a fetch whose two sources refuse clears a stale source word" \
+  "$(is "$status/$served_by" 1/)"
+
+echo "case: a successful fetch followed by a refusal in the same shell"
+origin serves-then-refuses
+rm -- "$root/$CLITOOL_URL_PATH" "$root/$CLITOOL_ASSET_PATH"
+# A failure of the first fetch has its own exit, so exit 1 means the second fetch was reached.
+run eval '
+  ci_tools_fetch tarred "$RUNNER_TEMP/served-by-first" || exit 2
+  ci_tools_fetch clitool "$RUNNER_TEMP/served-by-second"
+'
+check "SB4: a failed fetch clears the preceding successful fetch's source word" \
+  "$(is "$status/$served_by" 1/)"
+rm -f -- "$runner_temp/served-by-first"
 
 echo "case: github-release — the primary's fetch cannot write the file this run gave it"
 # curl exits 23 where it could not write the file it was handed, which is a failure of this run
@@ -1043,6 +1072,8 @@ origin third-party-primary
 dest="$work/dest/third-party-primary"
 run ci_tools_fetch_fallback jjlike "$dest"
 check "the fallback exits 0" "$(is "$status" 0)"
+check "SB6: a successful fallback fetch records ghcr-mirror" \
+  "$(is "$status/$served_by" 0/ghcr-mirror)"
 check "the destination holds the bytes" "$(is "$(digest_of "$dest")" "$JJLIKE")"
 check "names the source that served them" \
   "$(contains "$out" "^ci-tools: jjlike: ghcr-mirror served the bytes, sha256 $JJLIKE$")"
@@ -1445,6 +1476,8 @@ origin fetch-primary
 dest="$work/dest/fetch-primary"
 run ci_tools_fetch_primary wheeled "$dest"
 check "exits 0" "$(is "$status" 0)"
+check "SB5: a successful primary-only fetch records the primary's whole source word" \
+  "$(is "$status/$served_by" 0/github-release)"
 check "the destination holds the archive" "$(is "$(digest_of "$dest")" "$WHEELED_TARBALL")"
 check "with the member still inside it" \
   "$(is "$(tar -xzOf "$dest" wheeled-7.0.0/wheeled | sha256sum | awk '{ print $1 }')" "$WHEELED")"
