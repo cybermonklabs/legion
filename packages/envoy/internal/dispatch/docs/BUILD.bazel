@@ -255,6 +255,7 @@ go_test(
         "edit_notice_spread_test.go",
         "edit_notices_loop_test.go",
         "edit_notices_test.go",
+        "edit_stored_text_test.go",
         "edits_test.go",
         "emptied_task_test.go",
         "excerpt_writes_test.go",

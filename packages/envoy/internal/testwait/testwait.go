@@ -31,7 +31,8 @@
 // UntilChanged asks at each change its reading's source signals, not at a pace.
 // legacy.go is the exception to this and to the bound above: it keeps main's UntilPolling,
 // WithinPolling, Holds and Bounded, which take a pace, a bound or both from their caller, for the
-// callers not yet moved off them.
+// callers not yet moved off them, and HoldsOnChange, Holds for a condition whose source signals
+// its changes, which takes a pace and a bound from its caller too.
 //
 // A wait that gives up writes "testwait: <test>: gave up waiting for <what> 30s before the test
 // binary's deadline; last read: <reading>" to stderr at once, then fails the test with the same

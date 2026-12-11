@@ -11,14 +11,13 @@ def _bun_checkout_impl(rctx):
         if root.get_child(workspace + "/node_modules").exists:
             members.append(workspace + "/node_modules")
     # An archive is a runfile of the actual install bytes, not a glob that follows
-    # node_modules' workspace links recursively. Strip host metadata from its key.
-    tar = rctx.which("tar")
-    if tar == None:
+    # node_modules' workspace links recursively. bun-checkout.sh writes it in the one canonical
+    # form that its publisher also verifies an existing install in.
+    if rctx.which("tar") == None:
         fail("bun_checkout requires GNU tar")
     result = rctx.execute(
-        [tar, "--sort=name", "--format=gnu", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "-cf", rctx.path("install.tar"), "-C", root, "--"] + members,
+        ["bash", rctx.path(rctx.attr.tool), "archive", str(root), str(rctx.path("install.tar"))] + members,
         timeout = 180,
-        environment = {"LC_ALL": "C", "TAR_OPTIONS": ""},
     )
     if result.return_code != 0:
         fail("bun_checkout: cannot archive the pinned install: " + result.stderr)
@@ -41,6 +40,7 @@ bun_checkout = repository_rule(
     implementation = _bun_checkout_impl,
     attrs = {
         "install": attr.label(default = "@bun_deps//:package.json", allow_single_file = True),
+        "tool": attr.label(default = "//bazel/tools:bun-checkout.sh", allow_single_file = True),
     },
     doc = "The complete existing Bun install, with deterministic archive metadata.",
 )

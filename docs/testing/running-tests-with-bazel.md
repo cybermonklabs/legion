@@ -35,9 +35,15 @@ The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
 
-- `bun_checkout` declares `//:bun_install_inputs` and `@bun_checkout//:install`, a deterministic archive of the existing frozen, script-free `@bun_deps` install with its member list and SHA-256.
-  The wrapper publishes missing dependency trees under a checkout-specific lock and verifies every installed tree against that archive before executing the test.
-  Verification includes file bytes, modes, links and extra entries; a stale or modified developer install is refused, not trusted or overwritten.
+- `bun_checkout` declares `//:bun_install_inputs` and `@bun_checkout//:install`, an archive of the existing frozen, script-free `@bun_deps` install, with sorted members and fixed mtimes and owners, its member list and SHA-256.
+  After Bun installs into the private `@bun_deps` tree, its creator completes missing cyclic peer-bin links from the resolved package links and their `bin` metadata.
+  It preserves existing links and refuses ambiguous providers instead of resolving dependency versions again.
+  Archive creation and verification never repair the input tree.
+  The wrapper runs `bazel/tools/bun-checkout.sh`, which publishes missing dependency trees under a checkout-specific lock and verifies every installed tree against that archive before executing the test.
+  Verification includes file bytes, links, extra entries and modes, except the directory setgid bit inherited from some build volumes.
+  It still detects executable-bit changes and setgid changes on regular files.
+  A stale or modified developer install is refused, not trusted or overwritten.
+  A workflow whose earlier steps read `node_modules` runs the same publisher first: `bazel run //bazel/tools:publish_bun_checkout` publishes the same archive into the checkout the command runs from, and refuses as the wrapper does.
 
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
   The wrapper puts it first on `PATH` and sets its `GOROOT`.

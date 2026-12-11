@@ -4,12 +4,20 @@ A caller adds tool_attributes(names).data and .env to its target; the Go test
 macros also accept tools = names. The wrapper is never a global flag. Tool
 packages and the complete SDK are runfiles. Host runtime bytes are keyed by
 LEGION_RUNNER_TOOLS and the PostgreSQL repository's resolved-library manifest.
-bun_checkout also holds //:bun_install_inputs.
+bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
+which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs
+from a workflow step.
 """
 
 TOOLS = {
     "bun": struct(path = ["@bun//:bun"]),
-    "bun_checkout": struct(files = {"LEGION_BUN_CHECKOUT_INSTALL": "@bun_checkout//:install"}, data = ["//:bun_install_inputs"]),
+    "bun_checkout": struct(
+        files = {
+            "LEGION_BUN_CHECKOUT_INSTALL": "@bun_checkout//:install",
+            "LEGION_BUN_CHECKOUT_TOOL": "//bazel/tools:bun-checkout.sh",
+        },
+        data = ["//:bun_install_inputs"],
+    ),
     "go": struct(path = ["//bazel/tools:go"]),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
 }
