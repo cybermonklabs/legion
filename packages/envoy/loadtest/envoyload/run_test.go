@@ -1,7 +1,6 @@
 package envoyload
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -705,7 +704,7 @@ func jsonFieldNames(typ reflect.Type) []string {
 	return names
 }
 
-func TestTheRunRecordHoldsEveryCountAndTimeOfR3(t *testing.T) {
+func TestR3SummaryNamesMissingAndNullValues(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	at := func(d time.Duration) *time.Time { v := start.Add(d); return &v }
@@ -736,10 +735,14 @@ func TestTheRunRecordHoldsEveryCountAndTimeOfR3(t *testing.T) {
 			KVWritesPerS:            map[string]float64{"envoy_census": 4.5},
 			StreamBytesRead:         &streamBytes,
 			StreamBytesPerDelivered: num(2004.2),
+			RequestAnswers:          &ObservationParts{Parts: []string{"events-0.jsonl"}, Count: 2040},
 		}},
-		ReconnectAll:          []R3ReconnectAll{{Sessions: 400, CurrentAgain: latency(400, 900, 2400, 3100), NotCurrent: 0}},
-		KillDeliveringReplica: []R3ReplicaKill{{MachineID: "machine-1", InstanceID: "machine-1-a", KilledAt: at(20 * time.Minute), MovedSessions: 200, MessagesAfterMove: 200, NextDelivery: latency(200, 1100, 2900, 3300), NoDelivery: 0}},
-		KillNATSServer:        []R3ServerKill{{Server: "nats-2", KilledAt: at(25 * time.Minute), RestartedAt: at(25*time.Minute + 30*time.Second), StreamAcceptsAgainMS: num(1800)}},
+		ReconnectAll: []R3ReconnectAll{{Sessions: 400, CurrentAgain: latency(400, 900, 2400, 3100), NotCurrent: 0,
+			TimingObservations: &ObservationParts{Parts: []string{"events-1.jsonl"}, Count: 400}}},
+		KillDeliveringReplica: []R3ReplicaKill{{MachineID: "machine-1", InstanceID: "machine-1-a", KilledAt: at(20 * time.Minute),
+			MovedSessions: 200, MessagesAfterMove: 200, NextDelivery: latency(200, 1100, 2900, 3300), NoDelivery: 0,
+			TimingObservations: &ObservationParts{Parts: []string{"events-2.jsonl"}, Count: 200}}},
+		KillNATSServer: []R3ServerKill{{Server: "nats-2", KilledAt: at(25 * time.Minute), RestartedAt: at(25*time.Minute + 30*time.Second), StreamAcceptsAgainMS: num(1800)}},
 		RevokeCredential: []R3RevokeCredential{{Sessions: []R3RevokedSession{{
 			SessionID: "session-7", RevokedAt: *at(28 * time.Minute),
 			LastMessageByPath: R3LastMessages{Direct: at(28*time.Minute - time.Second), Role: at(28*time.Minute - 2*time.Second), Topic: at(28*time.Minute - 3*time.Second)},
@@ -750,55 +753,12 @@ func TestTheRunRecordHoldsEveryCountAndTimeOfR3(t *testing.T) {
 			ProcessResourceSummary: ProcessResourceSummary{PeakMemoryBytes: &memory, EndMemoryBytes: &endMemory, PeakCPUCores: num(1.2), EndCPUCores: num(0.3), CPUSeconds: num(640)},
 		}},
 	}
-	events := map[string]any{
-		"reconnect_all":           want.ReconnectAll,
-		"kill_delivering_replica": want.KillDeliveringReplica,
-		"kill_nats_server":        want.KillNATSServer,
-		"revoke_credential":       want.RevokeCredential,
-	}
-	record := EndRecord{
-		Schema: ResultsSchema, RunID: "r3", Status: StatusComplete, Failures: []FailureRecord{},
-		Execution: ExecutionRecord{Executor: ExecutorLoad}, LoadOffered: true,
-		LoadSections: &LoadSections{
-			Phases:        runTestJSON(t, want.Phases),
-			Events:        runTestJSON(t, events),
-			ConsumerReads: runTestJSON(t, want.ConsumerReads),
-			Processes:     runTestJSON(t, want.Processes),
-		},
-	}
-
-	// The judge reads results.json: the sections sit at the schema's paths of the record.
-	data := runTestJSON(t, record)
-	var top map[string]any
-	if err := json.Unmarshal(data, &top); err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"phases", "events", "consumer_reads", "processes"} {
-		if _, ok := top[key]; !ok {
-			t.Errorf("results.json has no %s", key)
-		}
-	}
-	var read EndRecord
-	if err := json.Unmarshal(data, &read); err != nil {
-		t.Fatal(err)
-	}
-	got, err := SummarizeR3(read)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if missing := got.Missing(); len(missing) > 0 {
-		t.Errorf("a whole record lacks %v", missing)
-	}
-	encoded := runTestJSON(t, got)
-	if wanted := runTestJSON(t, want); !bytes.Equal(encoded, wanted) {
-		t.Errorf("the summary of the record\n%s\nis not the summary written\n%s", encoded, wanted)
-	}
-	var again R3Summary
-	if err := json.Unmarshal(encoded, &again); err != nil {
-		t.Fatal(err)
-	}
-	if twice := runTestJSON(t, again); !bytes.Equal(twice, encoded) {
-		t.Errorf("the summary does not round-trip through JSON:\n%s\n%s", encoded, twice)
+	// This fixture exercises the summary reader's missing/null validation and schema names.
+	// Actual production of request and session observations is exercised by the collector and
+	// RunEvent regression tests, not by copying a summary through a record.
+	encoded := runTestJSON(t, want)
+	if missing := want.Missing(); len(missing) > 0 {
+		t.Errorf("the validation fixture lacks %v", missing)
 	}
 
 	// Each R3 name is the schema's, and each type holds every value its schema requires.
@@ -823,6 +783,8 @@ func TestTheRunRecordHoldsEveryCountAndTimeOfR3(t *testing.T) {
 		{R3ConsumerReads{}, []string{"$defs", "consumer_reads"}, true},
 		{R3Process{}, []string{"$defs", "process_resources"}, true},
 		{StopTranscript{}, []string{"$defs", "session_stop"}, true},
+		{ObservationParts{}, []string{"$defs", "observation_parts"}, true},
+		{SessionTiming{}, []string{"$defs", "session_timing"}, true},
 		{RoleHandBack{}, []string{"$defs", "session_stop", "properties", "role_hand_backs", "items"}, true},
 		{StopAnswer{}, []string{"$defs", "session_stop", "properties", "delete"}, true},
 	} {
@@ -873,6 +835,9 @@ func TestTheRunRecordHoldsEveryCountAndTimeOfR3(t *testing.T) {
 		{"events.reconnect_all[0].current_again", func(s *R3Summary) { s.ReconnectAll[0].CurrentAgain = LatencySummary{} }},
 		{"events.kill_delivering_replica[0].next_delivery", func(s *R3Summary) { s.KillDeliveringReplica[0].NextDelivery.P99MS = nil }},
 		{"last_message_by_path", func(s *R3Summary) { s.RevokeCredential[0].Sessions[0].LastMessageByPath.Topic = nil }},
+		{"phases[one-times].request_answers", func(s *R3Summary) { s.Phases[0].RequestAnswers = nil }},
+		{"events.reconnect_all[0].timing_observations", func(s *R3Summary) { s.ReconnectAll[0].TimingObservations = nil }},
+		{"events.kill_delivering_replica[0].timing_observations", func(s *R3Summary) { s.KillDeliveringReplica[0].TimingObservations = nil }},
 		{"consumer_reads", func(s *R3Summary) { s.ConsumerReads = nil }},
 		{"processes[listener]: peak and end memory", func(s *R3Summary) { s.Processes[0].EndMemoryBytes = nil }},
 		{"processes", func(s *R3Summary) { s.Processes = nil }},

@@ -174,6 +174,90 @@
         "by_status": { "$ref": "#/$defs/counts_by_name" }
       }
     },
+    "observation_parts": {
+      "$comment": "Names of event_parts objects holding individual observations, written once. count includes explicit null observations and every completion window, not only summary samples. These additive references are absent from old captures; their absence cannot establish current full timing coverage.",
+      "type": "object",
+      "required": ["parts", "count"],
+      "properties": {
+        "parts": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^events-[0-9]+\\.jsonl$" } },
+        "count": { "$ref": "#/$defs/count" }
+      }
+    },
+    "request_answer": {
+      "$comment": "The workload transport's individual answer, including HTTP refusals and transport failures. Timestamps are taken before recording or upload. Only non-secret target identifiers are retained. Completion time selects preparation, ramp, steady or settle; only this step's [ramp_end_at, ended_at) completions contribute to answers. Unscoped preparation probes use null phase/step and outside_phase.",
+      "type": "object",
+      "required": ["request_id", "started_at", "answered_at", "request_kind", "status", "answer_ms", "phase", "step", "window", "session_id", "topic", "route", "delivery_id"],
+      "properties": {
+        "request_id": { "type": "integer", "minimum": 1 },
+        "started_at": { "$ref": "#/$defs/time" },
+        "answered_at": { "$ref": "#/$defs/time" },
+        "request_kind": { "enum": ["send_direct", "send_role", "publish", "webhook"] },
+        "status": { "type": "string", "pattern": "^([1-5][0-9][0-9]|transport_error)$" },
+        "answer_ms": { "type": "number", "minimum": 0 },
+        "phase": { "type": ["string", "null"] },
+        "step": { "type": ["integer", "null"], "minimum": 0 },
+        "window": { "enum": ["outside_phase", "preparation", "ramp", "steady", "settle"] },
+        "session_id": { "type": ["string", "null"] },
+        "topic": { "type": ["string", "null"] },
+        "route": { "type": ["string", "null"] },
+        "delivery_id": { "type": ["string", "null"] }
+      }
+    },
+    "session_timing": {
+      "$comment": "One acted-on session, including a missing observation as null observed_at/ms rather than zero or omission. A known origin_at remains present; it is null if the kill itself did not occur. current_again uses the reconnect event's started_at and its first successful registration at the assigned listener within the settle bound. next_delivery uses the actual killed_at and the session's FIRST frame received at or after it, through step end, not the storage time or only the post-move stored subset. listener_instance is a harness assignment, never a process inferred from a reply inbox.",
+      "type": "object",
+      "required": ["session_id", "listener_instance", "event_started_at", "phase", "step", "origin_at", "observed_at", "observed_through_at", "ms", "stream_seq", "stored_at"],
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1 },
+        "listener_instance": { "type": "string" },
+        "event_started_at": { "$ref": "#/$defs/time" },
+        "phase": { "type": ["string", "null"] },
+        "step": { "type": ["integer", "null"], "minimum": 0 },
+        "origin_at": { "$ref": "#/$defs/nullable_time" },
+        "observed_at": { "$ref": "#/$defs/nullable_time" },
+        "observed_through_at": { "$ref": "#/$defs/time" },
+        "ms": { "$ref": "#/$defs/nullable_number" },
+        "stream_seq": { "$ref": "#/$defs/nullable_count" },
+        "stored_at": { "$ref": "#/$defs/nullable_time" }
+      }
+    },
+    "webhook_delivery": {
+      "$comment": "A corpus replay's existing delivery observation. Additional request_id, phase, step, window, started_at, answered_at and request_kind identify its phase timing sample; these are optional for old captured lines. It is not also written as request_answer. A null status is a transport failure.",
+      "type": "object",
+      "required": ["index", "route", "event", "delivery_id", "status", "answer_ms", "outcome", "foreign_secret"],
+      "properties": {
+        "index": { "$ref": "#/$defs/count" },
+        "route": { "type": "string" },
+        "event": { "type": "string" },
+        "delivery_id": { "type": "string" },
+        "status": { "type": ["integer", "null"] },
+        "answer_ms": { "type": "number", "minimum": 0 },
+        "outcome": { "enum": ["accepted", "refused", "transport_error"] },
+        "foreign_secret": { "type": "boolean" },
+        "request_id": { "type": "integer", "minimum": 1 },
+        "phase": { "type": ["string", "null"] },
+        "step": { "type": ["integer", "null"], "minimum": 0 },
+        "window": { "enum": ["outside_phase", "preparation", "ramp", "steady", "settle"] },
+        "started_at": { "$ref": "#/$defs/time" },
+        "answered_at": { "$ref": "#/$defs/time" },
+        "request_kind": { "const": "webhook" }
+      }
+    },
+    "event_part_line": {
+      "$comment": "An event-parts JSONL envelope. Existing other kinds remain readable; current timing proof validates individual observations and their aggregates, not just this additive shape.",
+      "type": "object",
+      "required": ["at", "kind"],
+      "properties": {
+        "at": { "$ref": "#/$defs/time" },
+        "kind": { "type": "string", "minLength": 1 },
+        "value": {}
+      },
+      "allOf": [
+        { "if": { "properties": { "kind": { "const": "request_answer" } }, "required": ["kind"] }, "then": { "required": ["value"], "properties": { "value": { "$ref": "#/$defs/request_answer" } } } },
+        { "if": { "properties": { "kind": { "enum": ["current_again", "next_delivery"] } }, "required": ["kind"] }, "then": { "required": ["value"], "properties": { "value": { "$ref": "#/$defs/session_timing" } } } },
+        { "if": { "properties": { "kind": { "const": "webhook_delivery" } }, "required": ["kind"] }, "then": { "required": ["value"], "properties": { "value": { "$ref": "#/$defs/webhook_delivery" } } } }
+      ]
+    },
     "patch_ref": {
       "type": "object",
       "required": ["path", "sha256"],
@@ -504,6 +588,7 @@
       ],
       "properties": {
         "name": { "type": "string", "minLength": 1 },
+        "step": { "$ref": "#/$defs/count" },
         "profile": {
           "type": "object",
           "required": ["version", "provisional", "scale", "steps", "axes", "seed"],
@@ -536,6 +621,7 @@
         "offered": { "$ref": "#/$defs/offered" },
         "counts": { "$ref": "#/$defs/counts" },
         "answers": { "$ref": "#/$defs/answers" },
+        "request_answers": { "$ref": "#/$defs/observation_parts" },
         "kv_writes_per_s": { "$ref": "#/$defs/rates_by_name" },
         "stream_bytes_read": { "$ref": "#/$defs/nullable_count" },
         "stream_bytes_per_delivered": { "$ref": "#/$defs/nullable_number" },
@@ -928,6 +1014,7 @@
       "required": ["phase", "at_s", "started_at", "ended_at", "params", "outcome", "not_run_route", "error", "evidence"],
       "properties": {
         "phase": { "type": ["string", "null"] },
+        "step": { "$ref": "#/$defs/count" },
         "at_s": { "$ref": "#/$defs/nullable_number" },
         "started_at": { "$ref": "#/$defs/time" },
         "ended_at": { "$ref": "#/$defs/nullable_time" },
@@ -963,6 +1050,7 @@
       "required": ["sessions", "current_again", "not_current"],
       "properties": {
         "sessions": { "$ref": "#/$defs/count" },
+        "timing_observations": { "$ref": "#/$defs/observation_parts" },
         "current_again": { "$ref": "#/$defs/latency_summary" },
         "not_current": { "$ref": "#/$defs/count" }
       }
@@ -983,6 +1071,8 @@
         "machine_id": { "type": "string", "minLength": 1 },
         "instance_id": { "type": "string", "minLength": 1 },
         "killed_at": { "$ref": "#/$defs/nullable_time" },
+        "timing_observations": { "$ref": "#/$defs/observation_parts" },
+        "timing_observed_through_at": { "$ref": "#/$defs/time" },
         "moved_sessions": { "$ref": "#/$defs/count" },
         "messages_after_move": { "$ref": "#/$defs/count" },
         "next_delivery": { "$ref": "#/$defs/latency_summary" },
@@ -1615,15 +1705,6 @@
             "controls": { "type": "array", "items": { "$ref": "#/$defs/patch_ref" } }
           }
         }
-      }
-    },
-    "event_part_line": {
-      "$comment": "One line of events-<n>.jsonl: one observation of the minute that part covers. README \"Event parts\" lists each kind and its fields.",
-      "type": "object",
-      "required": ["at", "kind"],
-      "properties": {
-        "at": { "$ref": "#/$defs/time" },
-        "kind": { "type": "string", "minLength": 1 }
       }
     }
   }

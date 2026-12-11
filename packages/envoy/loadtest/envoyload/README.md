@@ -502,12 +502,12 @@ An event names the evidence outside the program under test that shows it happene
 | `register` | event | `sessions` | Registers that many new sessions, each at its assigned replica (`POST /v1/interests/subscribe`). | each registration's answer, with the listener that gave it and its `gap` | `events.register` |
 | `clean_stop` | event | `sessions` | Stops that many sessions as a client's stop does: each hands back its roles, deletes its session (`DELETE /v1/sessions/<id>`) and closes its connection. | each delete's answer | `events.clean_stop` |
 | `new_delivery_epoch` | event | `sessions` | Stops each of that many sessions as `clean_stop` does, then starts it again with a new delivery epoch and client instance. | each registration's answer | `events.new_delivery_epoch` |
-| `reconnect` | event | `sessions` | Each of that many sessions closes its connection and registers again with the same listener. | each registration's answer; frames from the same reply inbox | `events.reconnect` |
-| `reconnect_all` | event | none | Every session closes its connection at once and registers with the next replica in a fixed order. | each registration's answer; frames from the new listener's reply inbox | `events.reconnect_all` |
+| `reconnect` | event | `sessions` | Each of that many sessions closes its connection and registers again with the same listener. | each registration's answer; frames each session reads while assigned to the same listener, with their reply subjects | `events.reconnect` |
+| `reconnect_all` | event | none | Every session closes its connection at once and registers with the next replica in a fixed order. | each registration's answer; frames each session reads while assigned to its new listener, with their reply subjects | `events.reconnect_all` |
 | `slow_recipients` | event | `share` | That share of sessions answers one receipt each 10 seconds. | the transcripts | `events.slow_recipients` |
 | `absent_recipients` | event | `share` | That share of sessions stops answering; from then on each counts as intentionally absent. | the transcripts | `events.absent_recipients` |
-| `kill_delivering_replica` | event | `machine_id`, `messages_after_move` | Runs the hooks registered before a kill, then sends `SIGKILL` to that replica's process, which does not start again in the run. Each of its sessions registers with a surviving replica, and the driver stores `messages_after_move` messages to the moved sessions after the move. | the process's Wait result; registration answers at the survivors; frames from their reply inboxes | `events.kill_delivering_replica` |
-| `rolling_restart` | event | `machine_id`, `new_instance_id`, `messages_after_move` | Starts the generation `new_instance_id` with the replica's machine id, its own address and inbox prefix while the old process runs and holds the machine's binding, and waits until it answers on `/v1`. Runs the hooks registered before a `SIGTERM`, sends the old process `SIGTERM`, and moves the replica's sessions to the new address at their next registration. Waits for each moved session's registration answer within the settle bound, then stores `messages_after_move` messages to the moved sessions and records their delivery. It never waits for a frame before storing those messages. | both processes' starts and Wait results; the new process's `/v1` answer; registration answers; frames from its reply inbox | `events.rolling_restart` |
+| `kill_delivering_replica` | event | `machine_id`, `messages_after_move` | Runs the hooks registered before a kill, then sends `SIGKILL` to that replica's process, which does not start again in the run. Each of its sessions registers with a surviving replica, and the driver stores `messages_after_move` messages to the moved sessions after the move. | the process's Wait result; registration answers at the survivors; frames each moved session reads while assigned to a survivor, with their reply subjects | `events.kill_delivering_replica` |
+| `rolling_restart` | event | `machine_id`, `new_instance_id`, `messages_after_move` | Starts the generation `new_instance_id` with the replica's machine id, its own address and inbox prefix while the old process runs and holds the machine's binding, and waits until it answers on `/v1`. Runs the hooks registered before a `SIGTERM`, sends the old process `SIGTERM`, and moves the replica's sessions to the new address at their next registration. Waits for each moved session's registration answer within the settle bound, then stores `messages_after_move` messages to the moved sessions and records their delivery. It never waits for a frame before storing those messages. | both processes' starts and Wait results; the new process's `/v1` answer; registration answers; frames each moved session reads while assigned to the new generation, with their reply subjects | `events.rolling_restart` |
 | `kill_nats_server` | event | `server`, `down_for` | Kills that server's `nats-server` through its node supervisor and starts it again after `down_for`. Refused for `observer_server`. | the supervisor's kill and start; the first publish the stream accepts after the kill | `events.kill_nats_server` |
 | `revoke_credential` | event | `sessions` | Revokes the credential of each of that many sessions: the broker stand-in answers its token as revoked, and a reload of the NATS authorization drops its user's grant. | the reload's answer; the stand-in's answers; each path's last message in the session's transcript | `events.revoke_credential` |
 | `nojs_requests` | event | `share` | Sends JetStream API requests from `NOJS` as `harness-nojs`, at that share of the step's calls. Needs `audit.nojs: true`. | the `NOJS` advisories on the audit connections | `events.nojs_requests` |
@@ -549,6 +549,12 @@ Each field is scoped by session, from the step's record-period start through tha
 The move fields include the moved sessions' pre-move records as well as their records at the new listener; `post_move` describes when evidence is captured, not a time filter.
 `reconnect_all` acts on every session, so its transcript evidence includes every session.
 The phase's whole transcripts remain the source for whole-population comparisons.
+
+Each frame record keeps two observations apart: `ListenerInstance`, the listener the harness assigned the session to when the frame came, and `ReplySubject`, the reply subject the frame carried, with `ReplyInbox`, that subject without its last token.
+The harness reads no listener or process from the reply subject, and the assignment does not show which process sent the frame.
+A non-edge listener puts the reply subjects of its relay frames and connection probes under a fresh `_INBOX.` inbox, apart from its generation's `inbox_prefix` (`sessionReplyInbox` in `cmd/listener/session_relay.go`).
+An edge listener puts them under its machine's receipt family.
+API requests are still attributed to a generation by its `inbox_prefix`, but relay frames and connection probes are not.
 
 The kill and the rolling restart run the hooks registered before a kill and before a `SIGTERM`.
 Side A registers none; side B's kill fence scrapes the victim and snapshots its taps there.
@@ -758,7 +764,7 @@ Each object is written once: it is created on the condition that no object of it
 | Object | Written | Holds |
 | --- | --- | --- |
 | `started.json` | once, before any build | `$defs.started` of `testdata/results-v1.schema.json` |
-| `events-<n>.jsonl` | from `events-0.jsonl`: one part each time the driver records an observation, and after a replay its `webhook_delivery` lines, at most 1,000 a part | the observations, one `$defs.event_part_line` a line ("Event parts") |
+| `events-<n>.jsonl` | from `events-0.jsonl`: one part for an immediate observation, and bounded parts for replay deliveries and step-end request/session timings ("Event parts") | the observations, one `$defs.event_part_line` a line |
 | `reads/<sequence>-<server>-<path>` | at the end of each step, and once for the notification stream's description (`reads/<sequence>-cluster-stream-info.json`) when the cluster is prepared | each R4 read's raw answer ("Step reads"): the heap profile and its `debug=1` text, `/varz`, each `/jsz` page, `/raftz`, `memory.current`, `memory.stat` and each `/subsz` read, named by the run's six-digit read sequence, the server and the read's monitor path or cgroup file with each `/`, `?` and `&` written `_` (`reads/<sequence>-nats-0-_raftz`) |
 | `audit/<server>/…` | in the audit run | its `/subsz` readiness reads, its quiet, step and drain `/varz` reads and its system-account answer |
 | `audit-subjects.json` | at the audit run's end | the tally by whole API subject |
@@ -772,7 +778,7 @@ Each object is written once: it is created on the condition that no object of it
 | Row | State | Event | After |
 | --- | --- | --- | --- |
 | A1 | none | the driver starts | `started.json`, before any build |
-| A2 | started | the driver records an observation | one more `events-<n>.jsonl` |
+| A2 | started | the driver records an immediate observation or drains a batch of recorded observations | one more `events-<n>.jsonl` |
 | A3 | started | a build cannot be fetched (a digest that does not exist) | `failed.json` with the build's error, `status: failed` and `load_offered: false` |
 | A4 | started | the workload ends and every child output and finalizer has finished | `results.json` with `status: complete`, written once, only after the final `process_output` manifests and the finalizers' verdicts; a drain, EOF, flush or finalizer that fails or passes the bound writes `status: incomplete`, never `complete` |
 | A5 | started | the pod is killed (memory, the deadline, a lost node) | no end object; once the Job's conditions read `Complete` or `Failed`, the judge reads the attempt as killed, which fails the check |
@@ -854,22 +860,57 @@ A delivery is one pair of a stored message and one of its eligible recipients, w
 | `counts.storage_to_receipt` | the time from storage to each first receipt: p50, p99 and max |
 
 Every time is in milliseconds as `count`, `p50_ms`, `p99_ms` and `max_ms`; with no sample the three statistics are `null`, never 0.
-The value for each request, session or delivery is a line of an event part, and the record holds its summary.
+The record holds each value below, and the last column names the event-part lines that hold each value or the records it comes from ("Event parts").
+`r3_summary`, the line written when the workload ends, holds the aggregate fields of the table except `replay.answers` and `faults`, with references to the individual observations' parts.
+The harness writes each individual request or session timing once in the event parts; `results.json` keeps the aggregates and part references, not another list of those timings.
+Each session's registration answers and frames are kept whole in its phase's `registration_transcripts` and `recipient_transcripts` in `results.json` ("The session driver").
+Timing checks decode only the registration, stop and frame fields they need, once per relevant phase.
+They reconstruct the exact live session set from successful registrations and successful session deletes at the event boundary, including earlier phases for carried sessions.
+A replica kill further selects only sessions assigned to its `instance_id`; a same-count list containing another known session does not establish coverage.
+Judges that do not check timings leave the transcripts undecoded.
 
 | R3 asks for | Field | Event-part lines |
 | --- | --- | --- |
-| the offered load | `phases[].offered` | |
-| the answer time of each send and publish | `phases[].answers.send_direct`, `send_role` and `publish`, each with its answers by status | `send_answer`, `publish_answer` |
-| the time until each session is current again after a reconnect of every session | `events.reconnect_all[].current_again`, with `not_current` | `current_again` |
-| the time from a replica's kill to the next delivery to each of its recipients | `events.kill_delivering_replica[].next_delivery`, with `no_delivery` | `next_delivery` |
-| the time until the stream accepts again after a server's loss | `events.kill_nats_server[].stream_accepts_again_ms` | |
-| the answer time of each webhook delivery | `phases[].answers.webhook` and `replay.answers` | `webhook_delivery` |
-| the time of each revoked session's last message on each path | `events.revoke_credential[].sessions[].last_message_by_path` (`direct`, `role`, `topic`) | |
-| the JetStream consumers with their names every 10 seconds | `consumer_reads` (`interval_s`, `reads`, `missed`, and `max_gap_s`, the longest time between the starts of two consecutive reads of a step's schedule, which `events.consumer-reads` allows up to 10% over `interval_s` for the time a read takes to start) | `consumers` |
-| the key-value writes a second of each bucket | `phases[].kv_writes_per_s`, by bucket | |
-| the stream bytes read for each delivered message | `phases[].stream_bytes_per_delivered`, with `stream_bytes_read` | |
-| the peak and end memory and CPU of each process | `processes[]`: `peak_memory_bytes`, `end_memory_bytes`, `peak_cpu_cores`, `end_cpu_cores` and `cpu_seconds` of each program generation, each NATS server's container and the harness | `process_sample` |
-| each planted fault | `faults.<name>` | |
+| the offered load | `phases[].offered` | `r3_summary` |
+| the answer time of each send and publish | `phases[].answers.send_direct`, `send_role` and `publish`, each with its answers by status; `request_answers` names the individual observations' parts | `request_answer`; aggregates in `r3_summary` |
+| the time until each session is current again after a reconnect of every session | `events.reconnect_all[].current_again`, with `not_current`; `timing_observations` names the individual observations' parts | `current_again`; aggregates in `event` and `r3_summary` |
+| the time from a replica's kill to the next delivery to each of its recipients | `events.kill_delivering_replica[].next_delivery`, with `no_delivery`; `timing_observations` names the individual observations' parts | `next_delivery`; aggregates in `event` and `r3_summary` |
+| the time until the stream accepts again after a server's loss | `events.kill_nats_server[].stream_accepts_again_ms` | `event` (the `kill_nats_server` record), `r3_summary` |
+| the answer time of each webhook delivery | `phases[].answers.webhook` and `replay.answers` | `request_answer` for profile webhooks; `webhook_delivery` for corpus replay, never both for one delivery; aggregates in `r3_summary` and `replay.answers` |
+| the time of each revoked session's last message on each path | `events.revoke_credential[].sessions[].last_message_by_path` (`direct`, `role`, `topic`) | `event` (the `revoke_credential` record), `r3_summary` |
+| the JetStream consumers with their names every 10 seconds | `consumer_reads` (`interval_s`, `reads`, `missed`, and `max_gap_s`, the longest time between the starts of two consecutive reads of a step's schedule, which `events.consumer-reads` allows up to 10% over `interval_s` for the time a read takes to start) | `consumers`, one line for each read; `r3_summary` |
+| the key-value writes a second of each bucket | `phases[].kv_writes_per_s`, by bucket | `r3_summary` |
+| the stream bytes read for each delivered message | `phases[].stream_bytes_per_delivered`, with `stream_bytes_read` | `r3_summary` |
+| the peak and end memory and CPU of each process | `processes[]`: `peak_memory_bytes`, `end_memory_bytes`, `peak_cpu_cores`, `end_cpu_cores` and `cpu_seconds` of each program generation, each NATS server's container and the harness | `process_sample`, with the values so far at each sample; `r3_summary` |
+| each planted fault | `faults.<name>` | `event` (the fault's record) |
+
+Each phase entry has its `step` index, `started_at`, `ramp_end_at` and `ended_at`.
+Its `request_answers` has `parts`, the event-part names, and `count`, the number of observations assigned to that phase and step across preparation, ramp, steady load and settling.
+Parts can also contain unscoped preparation probes; those rows keep null `phase` and `step` and do not count toward the phase.
+Each request carries its own phase and step, so another step's answers cannot become this step's offered traffic.
+The answer aggregates use only that step's completions in `[ramp_end_at, ended_at)`, including HTTP refusals and transport failures.
+The rows outside that steady window remain available with their `window` label.
+Corpus replay uses the same recorded delivery times for its phase aggregate and `replay.answers`; the latter includes all deliveries of that replay.
+
+The transport timestamps an answer before recording it.
+It buffers at most 256 raw observations before spilling a batch to a local file; concurrent callers can each be spilling one batch.
+At step end the harness streams that file to event parts in batches of at most 256 rows, without holding the response-record mutex during file or object-storage I/O.
+It removes the local file after that drain.
+Only the numeric steady-window samples needed for the exact nearest-rank percentiles grow with the step's traffic; they are discarded after the aggregates are computed.
+Failed and partial steps drain their collected observations too.
+
+Each reconnect or replica-kill event's `timing_observations` has `parts` and `count`, including sessions with no observation.
+A `current_again` row measures from the reconnect event's `started_at` to that session's first successful registration at its assigned new listener, within the existing settle bound.
+A `next_delivery` row measures from the actual `killed_at` to that session's first frame received at or after the kill, through the step's `ended_at`.
+It includes every recipient assigned to the killed replica, not only recipients of the post-move stores.
+The harness chooses the earliest receive time in the transcript, not its append order or the frame's storage time.
+`timing_observed_through_at` on the kill event is that step-end boundary.
+The post-move stores, their waits and their failure policy are unchanged; a recipient with no qualifying frame by step end increments `no_delivery`.
+An unobserved answer or frame keeps its session identity with null `observed_at` and `ms`; its known `origin_at` remains present.
+If the kill itself did not occur, `origin_at` is null too.
+These rows describe what each session read while assigned to a listener, not which process an opaque reply inbox identifies.
+The timing verdict reads the cited parts and compares the individual observations, source transcripts, origins, boundaries and aggregates.
+Old captured summaries remain readable, but summary-only, missing-recipient or inconsistent timing evidence cannot establish full timing coverage.
 
 A value not read is `null`, never 0.
 An absent load section `replay`, `evaluator` or `audit` is written as explicit `null`, never omitted.
@@ -892,22 +933,35 @@ At a step's end the sampler's read in flight is waited for, never cut, so that w
 
 ### Event parts
 
-Each line of `events-<n>.jsonl` carries `at` and `kind`, and the fields of its kind.
+Each line of `events-<n>.jsonl` is one JSON object with `at` and `kind`.
+The load workload also writes `value`, the record of that kind; its timing kinds require the typed value in `$defs.event_part_line`.
+`at` is the time the harness wrote the line, except for `request_answer` (`answered_at`), `current_again` and `next_delivery` (`observed_through_at`), and `webhook_delivery` (the time the delivery was sent).
 `event_parts` in the record lists each part with its size, SHA-256 and generation.
+Immediate observations occupy one part each.
+Replay deliveries and step-end request/session timings use at most 1,000 lines per part (`replayLinesPerPart`), preserving observation and part order.
+The request collector separately bounds its in-memory raw buffer at 256 rows (`answerBatchSize`) and spills full buffers locally before the step-end drain.
+Every drain closes, removes and detaches its spill file, including when the final spill or upload fails, so another step cannot replay stale rows.
+Replay phase counts and steady-window summaries come directly from the same `webhook_delivery` observations; replay rows are not copied into that local spill.
+The load workload writes these kinds (`emit` and `recordReplay` in `workload.go`, and the timing-part writers in `timings.go`):
 
-| Kind | Fields |
-| --- | --- |
-| `frame` | `session_id`, `instance_id` (the listener whose reply inbox the frame names), `stream`, `stored_seq`, `delivered`, `gap`, `stored_at`, `reply_subject` |
-| `reply` | `session_id`, `stream`, `stored_seq`, `word` |
-| `registration_answer` | `session_id`, `instance_id`, `status`, `gap`, `consumer_start` |
-| `send_answer` | `session_id`, `path` (`direct` or `role`), `status`, `answer_ms` |
-| `publish_answer` | `session_id`, `topic`, `status`, `answer_ms` |
-| `current_again` | `session_id`, `ms` |
-| `next_delivery` | `session_id`, `ms` |
-| `webhook_delivery` | `index`, `route`, `event`, `delivery_id`, `status`, `answer_ms`, `outcome`, `foreign_secret` |
-| `consumers` | `server`, `consumers` (each `stream` and `name`) |
-| `process_sample` | `name`, `instance_id`, `memory_bytes`, `cpu_cores` |
-| `event` | `name`, `phase`, `state` (`started` or `ended`) |
+| Kind | Written | `value` |
+| --- | --- | --- |
+| `process_start` | for each program generation the harness starts, once it is ready | the generation's entry of `programs[]` at that time |
+| `route_probe` | once, after the first generation of each program starts | every route probe, as `routes[]` holds them |
+| `dispatch_seed` | once in a run with Dispatch, after the harness makes its `LOAD` project and seed issue | `project` and `artifact_id` |
+| `process_sample` | before the first step, at each sample of a step's sampler, before each `SIGKILL` and `SIGTERM` the harness sends a replica, and after the last step | each process's `R3Process`, as `processes[]` holds them, with its peak and end values so far |
+| `consumers` | at each sample of a step's sampler, and once more at each step's end | the read's `ConsumerReadRecord`: `at`, `values` (the consumers its last unit returned) and `error` for a missed read |
+| `request_answer` | at step end, in bounded batches, including failed and out-of-window requests | `request_id`, `started_at`, `answered_at`, `request_kind` (`send_direct`, `send_role`, `publish` or `webhook`), `status` (an HTTP status as a string, or `transport_error`), `answer_ms`, `phase`, `step`, `window` (`outside_phase`, `preparation`, `ramp`, `steady` or `settle`), and nullable target identifiers `session_id`, `topic`, `route` and `delivery_id`; no bodies or authorization headers |
+| `current_again`, `next_delivery` | at step end, one row for every session the reconnect or kill acted on, including unobserved sessions | `session_id`, `listener_instance` (the harness's assignment), `event_started_at`, `phase`, `step`, `origin_at`, `observed_at`, `observed_through_at`, `ms`, `stream_seq` and `stored_at`; the last two are null for reconnects or a missing delivery |
+| `webhook_delivery` | after a corpus replay, one line for each delivery it sent | `index`, `route`, `event`, `delivery_id`, `status` (`null` for a delivery with no HTTP answer), `answer_ms`, `outcome` (`accepted`, `refused` or `transport_error`), `foreign_secret`, `request_id`, `phase`, `step`, `window`, `started_at`, `answered_at` and `request_kind` (`webhook`) |
+| `event` | at each step's end, including failure, one line for each of its events, faults and drives, and after the run-end stop | the `EventRecord` that `events.<name>[]`, `faults.<name>[]` or `drives.<name>[]` holds; the value carries no name |
+| `step` | at each step's end | the step's `StepRecord`, as `steps[]` holds it ("Step reads") |
+| `r3_summary` | when the workload ends | the `R3Summary` that `SummarizeR3` reads from the record ("R3: counts, times and reads") |
+
+Registration answers and frames have no kind of their own: each phase's `registration_transcripts` and `recipient_transcripts` in `results.json` hold them whole, and an `event` line can hold, in its `evidence`, copies scoped to the sessions its event acts on ("The event catalogue").
+A frame record's `ListenerInstance` is the listener the session was assigned to when the frame came, not one read from its `ReplySubject`.
+Side A's own observer, `core`, writes no line.
+The recorder accepts any line with `at` and `kind` (`AttemptRecorder.WriteEventPart` in `results.go`), and another side's observer, registered with `RegisterObserverImpl`, receives that recorder in `Prepare`, so a run with such an observer can hold kinds this table does not list.
 
 ### Step reads (R4)
 

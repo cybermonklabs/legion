@@ -36,6 +36,7 @@ type eventTestSessions struct {
 	specs              map[string]SessionSpec
 	frames             []FrameTranscript
 	registrations      []RegistrationTranscript
+	stops              []StopTranscript
 	unanswered         string
 	unansweredListener string
 }
@@ -60,6 +61,8 @@ func (s *eventTestSessions) StopSession(_ context.Context, id string) error {
 		return errors.New("unknown session")
 	}
 	s.calls = append(s.calls, "stop "+id)
+	s.stops = append(s.stops, StopTranscript{SessionID: id, ListenerInstance: s.specs[id].Listener,
+		StartedAt: s.now(), Delete: StopAnswer{Status: 200, AnsweredAt: s.now()}})
 	delete(s.specs, id)
 	return nil
 }
@@ -452,4 +455,175 @@ func TestAnEventRecordsTheTranscriptsOfItsOwnSessionsFromTheStepsStart(t *testin
 			}
 		})
 	}
+}
+
+// timingTestRecoveries uses the same fake session protocol and RunEvent path as the move tests;
+// its written parts are usable by the timing reader, rather than summaries invented by a fixture.
+func timingTestRecoveries(t *testing.T, w *loadWorkload, phase map[string]any) {
+	t.Helper()
+	e, s, _ := newEventTestContext(t, 6)
+	clock := &eventTestClock{at: phase["started_at"].(time.Time).Add(time.Nanosecond)}
+	e.Now, e.Sleep = clock.Now, clock.Sleep
+	s.now = func() time.Time {
+		if err := clock.Sleep(context.Background(), time.Nanosecond); err != nil {
+			t.Fatal(err)
+		}
+		return clock.Now()
+	}
+	for i := range s.registrations {
+		s.registrations[i].At = clock.Now().Add(-time.Nanosecond)
+	}
+	timingTestRecoveryEvents(t, w, phase, e, s)
+}
+
+func timingTestRecoveryEvents(t *testing.T, w *loadWorkload, phase map[string]any, e *EventContext, s *eventTestSessions) {
+	t.Helper()
+	e.StoreMessages = func(ctx context.Context, ids []string, count int) ([]MovedMessage, error) {
+		if err := e.sleep(ctx, 2*time.Millisecond); err != nil {
+			return nil, err
+		}
+		var messages []MovedMessage
+		for i := range count {
+			id := ids[i%len(ids)]
+			message := MovedMessage{SessionID: id, Stored: StoredMessage{StreamSeq: uint64(i + 1), StoredAt: e.now()}}
+			messages = append(messages, message)
+			if err := e.sleep(ctx, time.Millisecond); err != nil {
+				return messages, err
+			}
+			s.frames = append(s.frames, FrameTranscript{SessionID: id, ListenerInstance: s.specs[id].Listener,
+				StreamSeq: message.Stored.StreamSeq, StoredAt: message.Stored.StoredAt, ReceivedAt: e.now(), ReplySubject: "_INBOX.opaque.receipt"})
+		}
+		return messages, nil
+	}
+	name, step := phase["name"].(string), phase["step"].(int)
+	for _, event := range []ScheduledEvent{
+		{Name: "reconnect_all", Phase: name},
+		{Name: "kill_delivering_replica", Phase: name, Params: map[string]any{"machine_id": "m0", "messages_after_move": 4}},
+	} {
+		if err := e.sleep(context.Background(), time.Nanosecond); err != nil {
+			t.Fatal(err)
+		}
+		record, err := RunEvent(context.Background(), e, event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		completeKillTimings(&record, s.Transcripts(), phase["ended_at"].(time.Time))
+		if err := w.writeEventRecord(context.Background(), &record, step); err != nil {
+			t.Fatal(err)
+		}
+		w.events[event.Name] = append(w.events[event.Name], record)
+	}
+	phase["events"] = []string{"reconnect_all", "kill_delivering_replica"}
+	phase["registration_transcripts"], phase["recipient_transcripts"] = s.Registrations(), s.Transcripts()
+	phase["session_stops"] = append([]StopTranscript{}, s.stops...)
+}
+
+func TestRecoveryTimesRetainEachSessionAndUseTheKillTime(t *testing.T) {
+	t.Parallel()
+	t.Run("each reconnect including an unanswered session", func(t *testing.T) {
+		t.Parallel()
+		e, s, _ := newEventTestContext(t, 3)
+		s.now = func() time.Time {
+			if err := e.sleep(context.Background(), 3*time.Millisecond); err != nil {
+				t.Fatal(err)
+			}
+			return e.now()
+		}
+		s.unanswered, s.unansweredListener = "s2", "r0"
+		record, err := RunEvent(context.Background(), e, ScheduledEvent{Name: "reconnect_all", Phase: "recovery"})
+		if err == nil || record.Outcome != "failed" {
+			t.Fatalf("the unanswered reconnect did not keep the failure policy: %+v %v", record, err)
+		}
+		w, store := timingTestWorkload(t)
+		if err := w.writeEventRecord(context.Background(), &record, 0); err != nil {
+			t.Fatal(err)
+		}
+		parts := record.Fields["timing_observations"].(*ObservationParts)
+		observed := map[string]SessionTiming{}
+		var samples []float64
+		for _, line := range timingTestLines(t, store, parts.Parts) {
+			var observation SessionTiming
+			if line.Kind != "current_again" || json.Unmarshal(line.Value, &observation) != nil {
+				t.Fatalf("no reconnect observation: %+v", line)
+			}
+			observed[observation.SessionID] = observation
+			if observation.MS != nil {
+				samples = append(samples, *observation.MS)
+			}
+		}
+		if len(observed) != 3 || parts.Count != 3 || observed["s0"].MS == nil || *observed["s0"].MS != 3 ||
+			observed["s1"].MS == nil || *observed["s1"].MS != 6 || observed["s2"].MS != nil || observed["s2"].ObservedAt != nil ||
+			!sameLatency(latencySummary(samples), record.Fields["current_again"].(LatencySummary)) || record.Fields["not_current"] != 1 {
+			t.Fatalf("the reconnect lost a session or its own timing: %+v, %+v", observed, record.Fields)
+		}
+	})
+	t.Run("kill to the first frame for every recipient through step end", func(t *testing.T) {
+		t.Parallel()
+		e, s, _ := newEventTestContext(t, 9)
+		origin := e.now()
+		e.StoreMessages = func(_ context.Context, ids []string, count int) ([]MovedMessage, error) {
+			if len(ids) != 3 || count != 1 {
+				t.Fatalf("post-move storage changed: %v %d", ids, count)
+			}
+			if err := e.sleep(context.Background(), 15*time.Millisecond); err != nil {
+				return nil, err
+			}
+			stored := StoredMessage{StreamSeq: 11, StoredAt: e.now()}
+			// Later frames are deliberately appended first. s3 is not in the post-move
+			// stored subset; s6 has no frame until after the step's boundary.
+			for _, frame := range []struct {
+				id         string
+				seq        uint64
+				at, stored time.Duration
+			}{{"s0", 11, 17 * time.Millisecond, 15 * time.Millisecond},
+				{"s0", 19, 4 * time.Millisecond, -2 * time.Millisecond},
+				{"s0", 1, -time.Millisecond, -3 * time.Millisecond},
+				{"s3", 20, 25 * time.Millisecond, 22 * time.Millisecond},
+				{"s6", 21, 35 * time.Millisecond, 32 * time.Millisecond}} {
+				s.frames = append(s.frames, FrameTranscript{SessionID: frame.id, ListenerInstance: s.specs[frame.id].Listener,
+					StreamSeq: frame.seq, ReceivedAt: origin.Add(frame.at), StoredAt: origin.Add(frame.stored), ReplySubject: "_INBOX.opaque.receipt"})
+			}
+			return []MovedMessage{{SessionID: "s0", Stored: stored}}, nil
+		}
+		record, err := RunEvent(context.Background(), e, ScheduledEvent{Name: "kill_delivering_replica", Phase: "recovery",
+			Params: map[string]any{"machine_id": "m0", "messages_after_move": 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !record.Fields["killed_at"].(time.Time).Equal(origin) {
+			t.Fatalf("kill origin moved to storage: %+v", record.Fields)
+		}
+		through := origin.Add(30 * time.Millisecond)
+		completeKillTimings(&record, s.Transcripts(), through)
+		w, store := timingTestWorkload(t)
+		if err := w.writeEventRecord(context.Background(), &record, 1); err != nil {
+			t.Fatal(err)
+		}
+		parts := record.Fields["timing_observations"].(*ObservationParts)
+		observed := map[string]SessionTiming{}
+		var samples []float64
+		for _, line := range timingTestLines(t, store, parts.Parts) {
+			var observation SessionTiming
+			if line.Kind != "next_delivery" || json.Unmarshal(line.Value, &observation) != nil {
+				t.Fatalf("no next-delivery observation: %+v", line)
+			}
+			observed[observation.SessionID] = observation
+			if observation.MS != nil {
+				samples = append(samples, *observation.MS)
+			}
+			if observation.OriginAt == nil || !observation.OriginAt.Equal(origin) || !observation.ThroughAt.Equal(through) {
+				t.Fatalf("delivery has a storage origin or an early observation boundary: %+v", observation)
+			}
+		}
+		if len(observed) != 3 || parts.Count != 3 || observed["s0"].MS == nil || *observed["s0"].MS != 4 ||
+			observed["s3"].MS == nil || *observed["s3"].MS != 25 || observed["s6"].MS != nil || observed["s6"].ObservedAt != nil ||
+			observed["s0"].StreamSeq == nil || *observed["s0"].StreamSeq != 19 ||
+			!sameLatency(latencySummary(samples), record.Fields["next_delivery"].(LatencySummary)) || record.Fields["no_delivery"] != 1 {
+			t.Fatalf("kill timings lost identities, measured storage time, or chose a later frame: %+v, %+v", observed, record.Fields)
+		}
+		data, err := json.Marshal(record)
+		if err != nil || strings.Contains(string(data), "\"origin_at\"") || strings.Contains(string(data), "\"session_id\"") {
+			t.Fatalf("the aggregate event duplicates individual observations: %s %v", data, err)
+		}
+	})
 }

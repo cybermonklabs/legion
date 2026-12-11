@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -2212,7 +2213,7 @@ func TestAnAnswerDuringAnUploadRecordsItsOwnTime(t *testing.T) {
 	w.mu.Lock()
 	answers := slices.Clone(w.answers)
 	w.mu.Unlock()
-	if len(answers) != 1 || answers[0].kind != "send_direct" || answers[0].status != "200" || answers[0].ms >= 1000 {
+	if len(answers) != 1 || answers[0].Kind != "send_direct" || answers[0].Status != "200" || answers[0].MS >= 1000 {
 		t.Errorf("the answers recorded are %+v, want the send's 200 in its own time, well under a second", answers)
 	}
 }
@@ -2630,6 +2631,381 @@ func TestServerSamplesRejectUnexpectedDeathAndLiveCorruption(t *testing.T) {
 			}
 			if *resource != before {
 				t.Errorf("a rejected read changed the last real resources: %+v", resource)
+			}
+		})
+	}
+}
+
+type timingTestTransport struct{}
+
+func (timingTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	delay, _ := time.ParseDuration(req.URL.Query().Get("delay"))
+	time.Sleep(delay)
+	if req.URL.Query().Get("status") == "transport_error" {
+		return nil, errors.New("the test transport has no HTTP answer")
+	}
+	status, _ := strconv.Atoi(req.URL.Query().Get("status"))
+	if status == 0 {
+		status = http.StatusOK
+	}
+	return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+}
+
+func timingTestWorkload(t *testing.T) (*loadWorkload, memoryStore) {
+	t.Helper()
+	store := newMemoryStore()
+	rec := startedRecorder(t, store, "individual-timings", "pod-1", time.Now().UTC(), ExecutorLoad)
+	return newLoadWorkload(&ObserverContext{Recorder: rec, WorkDir: t.TempDir()}, WorkloadRuntimeOptions{}), store
+}
+
+func timingTestRequest(t *testing.T, w *loadWorkload, ctx context.Context, path, body string) error {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://listener.invalid"+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	setWorkloadIdentity(req.Header, req.URL.Path, "must-not-be-recorded")
+	req.Header.Set("X-GitHub-Delivery", "delivery-public-test")
+	response, err := (workloadTransport{base: timingTestTransport{}, work: w}).RoundTrip(req)
+	if response != nil {
+		_ = response.Body.Close()
+	}
+	return err
+}
+
+type timingTestLine struct {
+	At    time.Time       `json:"at"`
+	Kind  string          `json:"kind"`
+	Value json.RawMessage `json:"value"`
+}
+
+func timingTestLines(t *testing.T, store ObjectReader, parts []string) []timingTestLine {
+	t.Helper()
+	var lines []timingTestLine
+	for _, part := range parts {
+		data, err := store.ReadObject(context.Background(), part, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoder := json.NewDecoder(strings.NewReader(string(data)))
+		for {
+			var line timingTestLine
+			if err := decoder.Decode(&line); errors.Is(err, io.EOF) {
+				break
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// timingTestPhase runs the real HTTP collector and part writer. Callers can keep unrelated
+// counts and faults in their fixture without inventing request timing evidence.
+func timingTestPhase(t *testing.T, w *loadWorkload, name string, index int) map[string]any {
+	t.Helper()
+	scope := answerScope{name, index}
+	ctx := context.WithValue(context.Background(), answerScopeKey{}, scope)
+	started := time.Now().UTC().Add(-time.Second)
+	for _, request := range []struct{ path, body string }{
+		{"/v1/messages/send", `{"target_session":"s0"}`},
+		{"/v1/messages/publish", `{"topic":"notifications.role.holder"}`},
+		{"/v1/messages/publish", `{"topic":"notifications.load.topic"}`},
+		{"/webhook/github", `{}`},
+	} {
+		if err := timingTestRequest(t, w, ctx, request.path, request.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ended := time.Now().UTC().Add(time.Nanosecond)
+	answers, parts, err := w.writeAnswers(ctx, &answerWindow{scope, started, started, ended})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]any{"name": name, "step": index, "started_at": started, "ramp_end_at": started,
+		"ended_at": ended, "answers": answers, "request_answers": parts}
+}
+
+func TestTheRunRetainsEachRequestAnswerAndItsOwnTime(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		w, store := timingTestWorkload(t)
+		scope := answerScope{"one-times", 2}
+		ctx := context.WithValue(context.Background(), answerScopeKey{}, scope)
+		if err := timingTestRequest(t, w, ctx, "/v1/messages/send?delay=7ms", `{"target_session":"preparing"}`); err != nil {
+			t.Fatal(err)
+		}
+		started := time.Now().UTC().Add(time.Nanosecond)
+		time.Sleep(time.Nanosecond)
+		if err := timingTestRequest(t, w, ctx, "/v1/messages/send?delay=11ms", `{"target_session":"ramping"}`); err != nil {
+			t.Fatal(err)
+		}
+		rampEnd := time.Now().UTC().Add(time.Nanosecond)
+		time.Sleep(time.Nanosecond)
+		slow := make(chan error, 1)
+		go func() {
+			slow <- timingTestRequest(t, w, ctx, "/v1/messages/send?delay=40ms", `{"target_session":"slow"}`)
+		}()
+		synctest.Wait()
+		if err := timingTestRequest(t, w, ctx, "/v1/messages/send?delay=5ms", `{"target_session":"fast"}`); err != nil {
+			t.Fatal(err)
+		}
+		for _, request := range []struct{ path, body string }{
+			{"/v1/messages/publish?delay=9ms&status=503", `{"topic":"notifications.role.holder"}`},
+			{"/v1/messages/publish?delay=13ms&status=transport_error", `{"topic":"notifications.load.topic"}`},
+			{"/webhook/github?delay=17ms&status=202", `{"secret_body":"must-not-be-recorded"}`},
+		} {
+			err := timingTestRequest(t, w, ctx, request.path, request.body)
+			if strings.Contains(request.path, "transport_error") != (err != nil) {
+				t.Fatalf("request %s: %v", request.path, err)
+			}
+		}
+		if err := <-slow; err != nil {
+			t.Fatal(err)
+		}
+		for range answerBatchSize {
+			if err := timingTestRequest(t, w, ctx, "/v1/messages/publish", `{"topic":"notifications.load.batch"}`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(w.answers) >= answerBatchSize || w.answerFile == nil {
+			t.Fatalf("raw observations did not spill in bounded batches: %d, %v", len(w.answers), w.answerFile)
+		}
+		ended := time.Now().UTC().Add(time.Nanosecond)
+		time.Sleep(2 * time.Nanosecond)
+		if err := timingTestRequest(t, w, ctx, "/v1/messages/send?delay=19ms", `{"target_session":"settling"}`); err != nil {
+			t.Fatal(err)
+		}
+		other := context.WithValue(context.Background(), answerScopeKey{}, answerScope{"previous", 1})
+		if err := timingTestRequest(t, w, other, "/v1/messages/send?delay=23ms", `{"target_session":"another-phase"}`); err != nil {
+			t.Fatal(err)
+		}
+		answers, parts, err := w.writeAnswers(ctx, &answerWindow{scope, started, rampEnd, ended})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]workloadAnswer{}
+		samples := map[string][]float64{}
+		statuses := map[string]map[string]int{}
+		seen := map[uint64]bool{}
+		lines := timingTestLines(t, store, parts.Parts)
+		for _, line := range lines {
+			var answer workloadAnswer
+			if line.Kind != "request_answer" || json.Unmarshal(line.Value, &answer) != nil || seen[answer.RequestID] {
+				t.Fatalf("missing identity or repeated observation: %s", line.Value)
+			}
+			seen[answer.RequestID] = true
+			if !line.At.Equal(answer.At) || math.Abs(float64(answer.At.Sub(answer.StartedAt))/float64(time.Millisecond)-answer.MS) > 0.001 {
+				t.Fatalf("answer has another observation's time: %+v", answer)
+			}
+			if strings.Contains(string(line.Value), "must-not-be-recorded") || strings.Contains(string(line.Value), "secret_body") {
+				t.Fatalf("request credentials or body were retained: %s", line.Value)
+			}
+			if answer.SessionID != nil {
+				got[*answer.SessionID] = answer
+			}
+			if answer.Window == "steady" && answer.Phase != nil && *answer.Phase == scope.phase {
+				samples[answer.Kind] = append(samples[answer.Kind], answer.MS)
+				if statuses[answer.Kind] == nil {
+					statuses[answer.Kind] = map[string]int{}
+				}
+				statuses[answer.Kind][answer.Status]++
+			}
+		}
+		for _, entry := range []struct {
+			kind    string
+			summary AnswerSummary
+		}{{"send_direct", answers.SendDirect}, {"send_role", answers.SendRole}, {"publish", answers.Publish}, {"webhook", answers.Webhook}} {
+			if !sameLatency(latencySummary(samples[entry.kind]), entry.summary.LatencySummary) || !maps.Equal(statuses[entry.kind], entry.summary.ByStatus) {
+				t.Errorf("%s aggregate is not computed from its written observations: %+v", entry.kind, entry.summary)
+			}
+		}
+		if len(lines) != answerBatchSize+9 || parts.Count != answerBatchSize+8 || answers.SendDirect.Count != 2 ||
+			answers.SendRole.ByStatus["503"] != 1 || answers.Publish.ByStatus["transport_error"] != 1 ||
+			got["preparing"].Window != "preparation" || got["ramping"].Window != "ramp" || got["settling"].Window != "settle" ||
+			got["fast"].MS != 5 || got["slow"].MS != 40 || !got["fast"].At.Before(got["slow"].At) ||
+			!got["slow"].StartedAt.Before(got["fast"].At) || *got["another-phase"].Phase != "previous" {
+			t.Fatalf("individual identities, boundaries, failures or concurrent answer times were lost: %+v; answers=%+v count=%d/%d", got, answers, len(lines), parts.Count)
+		}
+		if len(w.answers) != 0 || w.answerFile != nil {
+			t.Fatal("raw observations remain after their parts were written")
+		}
+		w.phases = append(w.phases, map[string]any{"name": scope.phase, "step": scope.step,
+			"started_at": started, "ramp_end_at": rampEnd, "ended_at": ended, "answers": answers, "request_answers": parts})
+		sections := w.sections(nil)
+		_, ref, err := w.oc.Recorder.FinalizeAndPublish(ctx, FinalizeConfig{Failed: true, LoadOffered: true, Load: &sections,
+			Failures: []FailureRecord{{Kind: "workload", Detail: "the test transport has no HTTP answer"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		end := storedEnd(t, store, ref.Object)
+		summary, err := SummarizeR3(end)
+		if err != nil || end.Status != StatusFailed || len(end.EventParts) != len(parts.Parts) || len(summary.Phases) != 1 ||
+			summary.Phases[0].RequestAnswers == nil || summary.Phases[0].RequestAnswers.Count != parts.Count ||
+			!sameLatency(summary.Phases[0].Answers.SendDirect.LatencySummary, answers.SendDirect.LatencySummary) {
+			t.Fatalf("the failed attempt did not retain its timing parts and aggregates: %+v, %v", end, err)
+		}
+	})
+}
+
+func TestFailedTimingSpillDoesNotLeakIntoAnotherStep(t *testing.T) {
+	t.Parallel()
+	w, store := timingTestWorkload(t)
+	scope := answerScope{"failed-step", 0}
+	ctx := context.WithValue(context.Background(), answerScopeKey{}, scope)
+	started := time.Now().UTC().Add(-time.Second)
+	for range answerBatchSize {
+		if err := timingTestRequest(t, w, ctx, "/v1/messages/send", `{"target_session":"old-step"}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w.answerFile == nil {
+		t.Fatal("the real collector did not spill its full batch")
+	}
+	path := w.answerFile.Name()
+	if err := w.answerFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Retain the real spilled rows, but make the final partial batch fail when flushed.
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	w.answerFile = file
+	if err := timingTestRequest(t, w, ctx, "/v1/messages/send", `{"target_session":"partial-old-step"}`); err != nil {
+		t.Fatal(err)
+	}
+	_, parts, err := w.writeAnswers(ctx, &answerWindow{scope, started, started, time.Now().UTC().Add(time.Nanosecond)})
+	if err == nil || len(parts.Parts) != 0 || parts.Count != 0 {
+		t.Fatalf("the failed final spill was not propagated without claiming uploaded rows: %+v, %v", parts, err)
+	}
+	if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("the failed drain left its spill descriptor open: %v", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the failed drain left its partial spill file: %v", err)
+	}
+	if w.answerFile != nil || len(w.answers) != 0 || w.answerErr != nil {
+		t.Fatal("the failed drain left state attached to the next step")
+	}
+	next := answerScope{"next-step", 1}
+	nextCtx := context.WithValue(context.Background(), answerScopeKey{}, next)
+	started = time.Now().UTC().Add(-time.Second)
+	if err := timingTestRequest(t, w, nextCtx, "/v1/messages/send?status=503", `{"target_session":"next-step-only"}`); err != nil {
+		t.Fatal(err)
+	}
+	answers, parts, err := w.writeAnswers(nextCtx, &answerWindow{next, started, started, time.Now().UTC().Add(time.Nanosecond)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := timingTestLines(t, store, parts.Parts)
+	if len(lines) != 1 || parts.Count != 1 || answers.SendDirect.Count != 1 || answers.SendDirect.ByStatus["503"] != 1 {
+		t.Fatalf("the next step replayed stale rows or inherited the spill failure: %+v, %+v, %d lines", answers, parts, len(lines))
+	}
+	var answer workloadAnswer
+	if err := json.Unmarshal(lines[0].Value, &answer); err != nil || answer.SessionID == nil || *answer.SessionID != "next-step-only" ||
+		answer.Phase == nil || *answer.Phase != next.phase || answer.Step == nil || *answer.Step != next.step {
+		t.Fatalf("the next step did not retain only its own observation: %s, %v", lines[0].Value, err)
+	}
+}
+
+func TestReplayTimingSummariesUseTheWrittenDeliveryObservations(t *testing.T) {
+	t.Parallel()
+	for _, failSecondPart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failed second part=%t", failSecondPart), func(t *testing.T) {
+			t.Parallel()
+			w, store := timingTestWorkload(t)
+			w.replay = &workloadReplay{Answers: AnswerSummary{ByStatus: map[string]int{}}}
+			scope := answerScope{"replay-times", 0}
+			started := time.Now().UTC()
+			window := &answerWindow{scope, started, started.Add(time.Second), started.Add(3 * time.Second)}
+			var deliveries []ReplayDeliveryRecord
+			for i := range replayLinesPerPart + 1 {
+				at, status := started.Add(2*time.Second), 202
+				switch i {
+				case 0:
+					at = started.Add(-time.Second)
+				case 1:
+					at = started
+				case 2:
+					status = 0
+				case 3:
+					status = 503
+				case 4:
+					at = window.ended
+				}
+				deliveries = append(deliveries, ReplayDeliveryRecord{Route: "/webhook/github", Event: "issues",
+					DeliveryID: fmt.Sprintf("delivery-%d", i), SentAt: at, Status: status, LatencyMs: float64(i + 1)})
+			}
+			if failSecondPart {
+				w.oc.Recorder.Store = finalizationStoreFunc(func(ctx context.Context, object, contentType string, data []byte) (ObjectRef, error) {
+					if object == "events-1.jsonl" {
+						return ObjectRef{}, errors.New("the second replay part cannot be stored")
+					}
+					return store.InsertOnce(ctx, object, contentType, data)
+				})
+			}
+			err := w.recordReplay(context.Background(), ReplayResult{Sent: len(deliveries), Deliveries: deliveries}, window)
+			if (err != nil) != failSecondPart {
+				t.Fatalf("recordReplay failure=%t: %v", failSecondPart, err)
+			}
+			// The drain must use the same samples even after a partial upload, without a raw
+			// replay ledger or a second write of a delivery.
+			if w.answerFile != nil || len(w.answers) != 0 {
+				t.Fatal("replay observations were copied into the request spill")
+			}
+			w.oc.Recorder.Store = store
+			answers, parts, err := w.writeAnswers(context.Background(), window)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var all, steady []float64
+			statuses := map[string]int{}
+			for _, delivery := range deliveries {
+				all = append(all, delivery.LatencyMs)
+				at := delivery.SentAt.Add(time.Duration(delivery.LatencyMs * float64(time.Millisecond)))
+				if !at.Before(window.rampEnd) && at.Before(window.ended) {
+					steady = append(steady, delivery.LatencyMs)
+					status := strconv.Itoa(delivery.Status)
+					if delivery.Status == 0 {
+						status = "transport_error"
+					}
+					statuses[status]++
+				}
+			}
+			if !sameLatency(w.replay.Answers.LatencySummary, latencySummary(all)) ||
+				!sameLatency(answers.Webhook.LatencySummary, latencySummary(steady)) || !maps.Equal(answers.Webhook.ByStatus, statuses) ||
+				parts.Count != len(deliveries) {
+				t.Fatalf("all-versus-steady replay timings changed: all=%+v steady=%+v refs=%+v", w.replay.Answers, answers.Webhook, parts)
+			}
+			lines := timingTestLines(t, store, parts.Parts)
+			wantLines := len(deliveries)
+			if failSecondPart {
+				wantLines = replayLinesPerPart
+			}
+			if len(lines) != wantLines || len(parts.Parts) != (wantLines+replayLinesPerPart-1)/replayLinesPerPart {
+				t.Fatalf("partial replay parts changed: %d lines, %+v", len(lines), parts)
+			}
+			seen := map[uint64]bool{}
+			for _, line := range lines {
+				var value struct {
+					RequestID uint64 `json:"request_id"`
+					Status    *int   `json:"status"`
+					Index     int    `json:"index"`
+				}
+				if line.Kind != "webhook_delivery" || json.Unmarshal(line.Value, &value) != nil || value.RequestID == 0 || seen[value.RequestID] {
+					t.Fatalf("a replay was duplicated or lost its identity: %+v", line)
+				}
+				seen[value.RequestID] = true
+				if want := deliveries[value.Index].Status; want == 0 && value.Status != nil || want != 0 && (value.Status == nil || *value.Status != want) {
+					t.Fatalf("a replay lost its HTTP or null status: %s", line.Value)
+				}
+			}
+			next, refs, err := w.writeAnswers(context.Background(), nil)
+			if err != nil || refs.Count != 0 || len(refs.Parts) != 0 || next.Webhook.Count != 0 {
+				t.Fatalf("replay timing state leaked into another drain: %+v, %+v, %v", next, refs, err)
 			}
 		})
 	}

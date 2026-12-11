@@ -5,8 +5,9 @@ body: |-
   stand-in servers (`envoy-node`, `envoy-broker-standin`), versioned profile
   axes (`envoy-profiles`), webhook fixture corpus generation (`envoy-corpus`),
   the workload with its signed corpus replay, ten carried drive events and
-  fault injectors (`envoy-run`), the JetStream API audit tally and v2.15.3
-  subject table, and durable result judgement (`envoy-judge`).
+  fault injectors (`envoy-run`), durable individual request and recovery
+  timings, the JetStream API audit tally and v2.15.3 subject table, and
+  durable result judgement (`envoy-judge`).
 time: 2026-12-10T08:00:00Z
 custom:
   Issue: envoy-load-harness

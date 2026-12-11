@@ -105,34 +105,45 @@ func WithWorkloadRuntimeOptions(ctx context.Context, options WorkloadRuntimeOpti
 }
 
 type loadWorkload struct {
-	oc             *ObserverContext
-	opts           WorkloadRuntimeOptions
-	secret         string
-	apiToken       string
-	webhookSecret  string
-	auth           AuthClusterSpec
-	conn           *nats.Conn
-	js             jetstream.JetStream
-	legacy         nats.JetStreamContext
-	tracker        *OfferedTracker
-	ledger         *RecipientLedger
-	broker         *BrokerStandIn
-	brokerURL      string
-	brokerFile     string
-	clients        map[string]*listenerclient.Client
-	programs       []map[string]any
-	routes         []map[string]any
-	notRun         []map[string]any
-	steps          []StepRecord
-	phases         []map[string]any
-	events         map[string][]EventRecord
-	faults         map[string][]EventRecord
-	drives         map[string][]EventRecord
-	children       map[string]*ProcessSpool
-	resources      map[string]*R3Process
-	serverSamples  map[string]*serverProcessSample
-	consumerReads  R3ConsumerReads
-	answers        []workloadAnswer
+	oc            *ObserverContext
+	opts          WorkloadRuntimeOptions
+	secret        string
+	apiToken      string
+	webhookSecret string
+	auth          AuthClusterSpec
+	conn          *nats.Conn
+	js            jetstream.JetStream
+	legacy        nats.JetStreamContext
+	tracker       *OfferedTracker
+	ledger        *RecipientLedger
+	broker        *BrokerStandIn
+	brokerURL     string
+	brokerFile    string
+	clients       map[string]*listenerclient.Client
+	programs      []map[string]any
+	routes        []map[string]any
+	notRun        []map[string]any
+	steps         []StepRecord
+	phases        []map[string]any
+	events        map[string][]EventRecord
+	faults        map[string][]EventRecord
+	drives        map[string][]EventRecord
+	children      map[string]*ProcessSpool
+	resources     map[string]*R3Process
+	serverSamples map[string]*serverProcessSample
+	consumerReads R3ConsumerReads
+	answers       []workloadAnswer
+	answerID      atomic.Uint64
+	answerFile    *os.File
+	answerFileMu  sync.Mutex
+	answerSpills  sync.WaitGroup
+	answerErr     error
+	replayParts   []string
+
+	replayAnswerSamples  []float64
+	replayAnswerStatuses map[string]int
+	replayAnswerCount    int
+
 	publishAcks    []time.Duration
 	fetchTimes     []time.Duration
 	lastEvent      *EventContext
@@ -163,13 +174,6 @@ type loadWorkload struct {
 	authReloadMu sync.Mutex
 }
 
-type workloadAnswer struct {
-	at     time.Time
-	kind   string
-	status string
-	ms     float64
-}
-
 // workloadPerson is the person every Dispatch call is made as. Dispatch takes a person's login
 // only as an email address.
 const workloadPerson = "load-person@example.invalid"
@@ -195,40 +199,37 @@ func (t workloadTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		setWorkloadIdentity(copy.Header, req.URL.Path, t.work.apiToken)
 		req = copy
 	}
+	if skipped, _ := req.Context().Value(replayAnswerKey{}).(bool); skipped {
+		return t.base.RoundTrip(req)
+	}
 	kind := ""
 	switch {
 	case strings.HasSuffix(req.URL.Path, "/messages/send"):
 		kind = "send_direct"
 	case strings.HasSuffix(req.URL.Path, "/messages/publish"):
 		kind = "publish"
-		if req.GetBody != nil {
-			body, err := req.GetBody()
-			if err == nil {
-				var message struct {
-					Topic string `json:"topic"`
-				}
-				_ = json.NewDecoder(body).Decode(&message)
-				_ = body.Close()
-				if strings.Contains(message.Topic, ".role.") {
-					kind = "send_role"
-				}
-			}
-		}
 	case strings.HasPrefix(req.URL.Path, "/webhook/"):
 		kind = "webhook"
+	}
+	answer := workloadAnswer{Kind: kind}
+	if kind != "" {
+		answer.RequestID = t.work.answerID.Add(1)
+		requestAnswerIdentity(req, &answer)
+		if kind == "publish" && answer.Topic != nil && strings.Contains(*answer.Topic, ".role.") {
+			answer.Kind = "send_role"
+		}
 	}
 	start := time.Now()
 	response, err := t.base.RoundTrip(req)
 	if kind != "" {
 		// The answer's time is taken before the lock, so a wait for the lock never adds to it.
 		end := time.Now()
-		answer := workloadAnswer{end.UTC(), kind, "transport_error", float64(end.Sub(start)) / float64(time.Millisecond)}
+		answer.StartedAt, answer.At, answer.Status = start.UTC(), end.UTC(), "transport_error"
+		answer.MS = float64(end.Sub(start)) / float64(time.Millisecond)
 		if response != nil {
-			answer.status = strconv.Itoa(response.StatusCode)
+			answer.Status = strconv.Itoa(response.StatusCode)
 		}
-		t.work.mu.Lock()
-		t.work.answers = append(t.work.answers, answer)
-		t.work.mu.Unlock()
+		t.work.recordAnswer(answer)
 	}
 	return response, err
 }
@@ -340,6 +341,7 @@ func newLoadWorkload(oc *ObserverContext, opts WorkloadRuntimeOptions) *loadWork
 		beforeCounters: map[string]bool{}, consumerReads: R3ConsumerReads{IntervalS: opts.SampleInterval.Seconds(), MaxGapS: &noGap},
 		programs: []map[string]any{}, routes: []map[string]any{}, notRun: []map[string]any{},
 		steps: []StepRecord{}, phases: []map[string]any{},
+		answers: make([]workloadAnswer, 0, answerBatchSize),
 	}
 }
 
@@ -366,17 +368,30 @@ func workloadSleep(ctx context.Context, duration time.Duration) error {
 	}
 }
 
+type workloadEventLine struct {
+	At    time.Time `json:"at"`
+	Kind  string    `json:"kind"`
+	Value any       `json:"value"`
+}
+
+// writePart advances the shared part sequence only after storage succeeds. The caller holds
+// partMu, including across all chunks of a replay.
+func (w *loadWorkload) writePart(ctx context.Context, lines []json.RawMessage) (ObjectRef, error) {
+	ref, err := w.oc.Recorder.WriteEventPart(ctx, w.part, lines)
+	if err == nil {
+		w.part++
+	}
+	return ref, err
+}
+
 func (w *loadWorkload) emit(ctx context.Context, kind string, value any) error {
-	line, err := json.Marshal(map[string]any{"at": time.Now().UTC(), "kind": kind, "value": value})
+	line, err := json.Marshal(workloadEventLine{time.Now().UTC(), kind, value})
 	if err != nil {
 		return err
 	}
 	w.partMu.Lock()
 	defer w.partMu.Unlock()
-	_, err = w.oc.Recorder.WriteEventPart(ctx, w.part, []json.RawMessage{line})
-	if err == nil {
-		w.part++
-	}
+	_, err = w.writePart(ctx, []json.RawMessage{line})
 	return err
 }
 
@@ -1397,12 +1412,16 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	defer func() {
 		out.WorkloadCutAt = time.Now().UTC()
 		out.Sections = w.sections(cluster)
-		if !time.Now().Before(reserve) && ctx.Err() == nil {
+		if !out.WorkloadCutAt.Before(reserve) && ctx.Err() == nil {
 			out.CutShort = true
 			if errors.Is(runErr, context.DeadlineExceeded) || errors.Is(runErr, context.Canceled) {
 				runErr = nil
 			}
 		}
+		endCtx, endCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		_, _, answerErr := w.writeAnswers(endCtx, nil)
+		endCancel()
+		runErr = errors.Join(runErr, answerErr)
 		summary, err := SummarizeR3(EndRecord{LoadSections: &out.Sections})
 		if err != nil {
 			runErr = errors.Join(runErr, err)
@@ -2133,7 +2152,7 @@ func (w *loadWorkload) webhookHeader(hook ProfileWebhook, id string, raw []byte,
 	return header
 }
 
-// replayLinesPerPart bounds the webhook_delivery lines of one event part.
+// replayLinesPerPart bounds replay and individual timing lines in an event part.
 const replayLinesPerPart = 1000
 
 // workloadReplay is the record's replay (R7, README "Results"): the corpus the run read back from
@@ -2266,8 +2285,10 @@ func (w *loadWorkload) replayConfig(base string, rate float64, window time.Durat
 	if err != nil {
 		return ReplayConfig{}, fmt.Errorf("load workload: knobs: %w", err)
 	}
+	client := *w.opts.HTTP
+	client.Transport = replayAnswerTransport{base: client.Transport}
 	cfg := ReplayConfig{BaseURL: base, GitHubSecret: w.webhookSecret, SlackSecret: w.webhookSecret,
-		RatePerSec: rate, Duration: window, Seed: w.oc.Run.Run.Seed, Client: w.opts.HTTP}
+		RatePerSec: rate, Duration: window, Seed: w.oc.Run.Run.Seed, Client: &client}
 	if foreign > 0 {
 		// Any secret but the run's: the listener must refuse each such delivery with 401.
 		cfg.ForeignSecret, cfg.ForeignSecretCount = rand.Text(), foreign
@@ -2278,7 +2299,7 @@ func (w *loadWorkload) replayConfig(base string, rate float64, window time.Durat
 // recordReplay keeps the answers of the replayed deliveries: the record's replay, the step's
 // offered webhook deliveries, and a webhook_delivery line of an event part for each (README
 // "Event parts"). A delivery with no HTTP answer is a transport_error.
-func (w *loadWorkload) recordReplay(ctx context.Context, result ReplayResult) error {
+func (w *loadWorkload) recordReplay(ctx context.Context, result ReplayResult, window *answerWindow) error {
 	r := w.replay
 	r.Sent = result.Sent
 	r.ForeignSecret.Sent, r.ForeignSecret.Refused = result.ForeignSecretSent, result.ForeignSecret401Count
@@ -2289,22 +2310,43 @@ func (w *loadWorkload) recordReplay(ctx context.Context, result ReplayResult) er
 	latencies := make([]float64, 0, len(result.Deliveries))
 	lines := make([]json.RawMessage, 0, len(result.Deliveries))
 	for i, delivery := range result.Deliveries {
-		var status any = delivery.Status
+		var status *int
+		if delivery.Status != 0 {
+			status = new(delivery.Status)
+		}
 		key, outcome := strconv.Itoa(delivery.Status), "accepted"
 		switch {
 		case delivery.Status == 0:
-			status, key, outcome = nil, "transport_error", "transport_error"
+			key, outcome = "transport_error", "transport_error"
 		case delivery.Status/100 != 2:
 			outcome = "refused"
 		}
 		r.Answers.ByStatus[key]++
 		latencies = append(latencies, delivery.LatencyMs)
 		at := delivery.SentAt.UTC()
+		observed := workloadAnswer{RequestID: w.answerID.Add(1), StartedAt: at,
+			At: at.Add(time.Duration(delivery.LatencyMs * float64(time.Millisecond))), Kind: "webhook",
+			Status: key, MS: delivery.LatencyMs, Phase: new(window.phase), Step: new(window.step),
+			Route: new(delivery.Route), DeliveryID: new(delivery.DeliveryID)}
+		observed.Window = window.label(observed)
+		w.replayAnswerCount++
+		if observed.Window == "steady" {
+			w.replayAnswerSamples = append(w.replayAnswerSamples, observed.MS)
+			if w.replayAnswerStatuses == nil {
+				w.replayAnswerStatuses = map[string]int{}
+			}
+			w.replayAnswerStatuses[key]++
+		}
 		w.tracker.RecordWebhookDelivery(at, strings.TrimPrefix(delivery.Route, "/webhook/"), delivery.Event)
-		line, err := json.Marshal(map[string]any{"at": at, "kind": "webhook_delivery", "value": map[string]any{
-			"index": i, "route": delivery.Route, "event": delivery.Event, "delivery_id": delivery.DeliveryID,
-			"status": status, "answer_ms": delivery.LatencyMs, "outcome": outcome, "foreign_secret": delivery.ForeignSecret,
-		}})
+		value := struct {
+			workloadAnswer
+			Index         int    `json:"index"`
+			Event         string `json:"event"`
+			HTTPStatus    *int   `json:"status"`
+			Outcome       string `json:"outcome"`
+			ForeignSecret bool   `json:"foreign_secret"`
+		}{observed, i, delivery.Event, status, outcome, delivery.ForeignSecret}
+		line, err := json.Marshal(workloadEventLine{at, "webhook_delivery", value})
 		if err != nil {
 			return err
 		}
@@ -2314,10 +2356,11 @@ func (w *loadWorkload) recordReplay(ctx context.Context, result ReplayResult) er
 	w.partMu.Lock()
 	defer w.partMu.Unlock()
 	for part := range slices.Chunk(lines, replayLinesPerPart) {
-		if _, err := w.oc.Recorder.WriteEventPart(ctx, w.part, part); err != nil {
+		ref, err := w.writePart(ctx, part)
+		if err != nil {
 			return err
 		}
-		w.part++
+		w.replayParts = append(w.replayParts, ref.Object)
 	}
 	return nil
 }
@@ -2335,33 +2378,10 @@ func (w *loadWorkload) kvSequences(ctx context.Context) (map[string]uint64, erro
 	return result, nil
 }
 
-func (w *loadWorkload) answerSummary(start, end time.Time) R3Answers {
-	result := R3Answers{}
-	answers := map[string]*AnswerSummary{"send_direct": &result.SendDirect, "send_role": &result.SendRole, "publish": &result.Publish, "webhook": &result.Webhook}
-	samples := make(map[string][]float64, len(answers))
-	for kind, answer := range answers {
-		answer.ByStatus = map[string]int{}
-		samples[kind] = []float64{}
-	}
-	// The latency summaries sort their samples after the lock is released.
-	w.mu.Lock()
-	for _, observed := range w.answers {
-		answer := answers[observed.kind]
-		if answer == nil || observed.at.Before(start) || !observed.at.Before(end) {
-			continue
-		}
-		samples[observed.kind] = append(samples[observed.kind], observed.ms)
-		answer.ByStatus[observed.status]++
-	}
-	w.mu.Unlock()
-	for kind, answer := range answers {
-		answer.LatencySummary = latencySummary(samples[kind])
-	}
-	return result
-}
-
 func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index int, profile ResolvedProfile, schedule Schedule) (stepErr error) {
 	w.publishAcks, w.fetchTimes = w.publishAcks[:0], w.fetchTimes[:0]
+	scope := answerScope{phase: phase.Name, step: index}
+	ctx = context.WithValue(ctx, answerScopeKey{}, scope)
 	replayRate := w.replayRate(phase.Name)
 	if replayRate > 0 {
 		// The corpus replays in place of the profile's webhook axis (README "replay_rate_per_s").
@@ -2541,19 +2561,6 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		registrations := sessions.recordRegistrations()
 		frames := sessions.Transcripts()
-		byKind := RegisteredEventMakers()
-		eventNames := []string{}
-		for _, record := range records {
-			destination := w.events
-			switch byKind[record.Name] {
-			case "fault":
-				destination = w.faults
-			case "drive":
-				destination = w.drives
-			}
-			destination[record.Name] = append(destination[record.Name], record)
-			eventNames = append(eventNames, record.Name)
-		}
 		stored := []StoredMessage{}
 		var bytesRead uint64
 		for _, message := range w.tracker.StoredAfter(firstSeq) {
@@ -2610,13 +2617,36 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		if ended.After(rampEnd) {
 			w.tracker.RecordGaugeSample(ended.Add(-time.Nanosecond), live, held)
 		}
+		answerCtx, answerCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		answers, answerParts, answerErr := w.writeAnswers(answerCtx, &answerWindow{scope, started, rampEnd, ended})
+		answerCancel()
+		stepErr = errors.Join(stepErr, answerErr)
+		eventCtx, eventCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		for i := range records {
+			completeKillTimings(&records[i], frames, ended)
+			stepErr = errors.Join(stepErr, w.writeEventRecord(eventCtx, &records[i], index))
+		}
+		eventCancel()
+		byKind := RegisteredEventMakers()
+		eventNames := []string{}
+		for _, record := range records {
+			destination := w.events
+			switch byKind[record.Name] {
+			case "fault":
+				destination = w.faults
+			case "drive":
+				destination = w.drives
+			}
+			destination[record.Name] = append(destination[record.Name], record)
+			eventNames = append(eventNames, record.Name)
+		}
 		w.phases = append(w.phases, map[string]any{
 			"name": phase.Name, "profile": map[string]any{"version": profile.Version, "provisional": profile.Provisional,
 				"scale": profile.Scale, "steps": profileSteps, "axes": profileAxes, "seed": schedule.Seed},
 			"prepared_at": prepared, "started_at": started, "ramp_end_at": rampEnd, "ended_at": ended, "replay_rate_per_s": replayRatePerS,
 			"sessions": cameBy,
 			"offered":  w.tracker.MeasureSteadyWindow(rampEnd, ended), "counts": counts,
-			"answers": w.answerSummary(rampEnd, ended), "kv_writes_per_s": kvRates,
+			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
 			"events": eventNames, "fault": fault, "session_stops": stops,
 			"registration_transcripts": registrations, "recipient_transcripts": frames,
@@ -2851,12 +2881,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			stopReplay()
 		}
 		done := <-replayed
-		err = errors.Join(err, done.err, w.recordReplay(ctx, done.result))
-	}
-	for _, record := range records {
-		if emitErr := w.emit(ctx, "event", record); emitErr != nil {
-			err = errors.Join(err, emitErr)
-		}
+		replayRecordCtx, replayRecordCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		err = errors.Join(err, done.err, w.recordReplay(replayRecordCtx, done.result, &answerWindow{scope, started, rampEnd, ended}))
+		replayRecordCancel()
 	}
 	if err != nil {
 		return err

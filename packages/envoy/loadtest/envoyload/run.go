@@ -1161,6 +1161,11 @@ type R3Phase struct {
 	Offered                 *OfferedMeasures         `json:"offered"`
 	Counts                  *StorageToReceiptSummary `json:"counts"`
 	Answers                 *R3Answers               `json:"answers"`
+	Step                    *int                     `json:"step,omitempty"`
+	StartedAt               *time.Time               `json:"started_at,omitempty"`
+	RampEndAt               *time.Time               `json:"ramp_end_at,omitempty"`
+	EndedAt                 *time.Time               `json:"ended_at,omitempty"`
+	RequestAnswers          *ObservationParts        `json:"request_answers,omitempty"`
 	KVWritesPerS            map[string]float64       `json:"kv_writes_per_s"`
 	StreamBytesRead         *uint64                  `json:"stream_bytes_read"`
 	StreamBytesPerDelivered *float64                 `json:"stream_bytes_per_delivered"`
@@ -1168,21 +1173,24 @@ type R3Phase struct {
 
 // R3ReconnectAll is a reconnect_all event's time until each session was current again.
 type R3ReconnectAll struct {
-	Sessions     int            `json:"sessions"`
-	CurrentAgain LatencySummary `json:"current_again"`
-	NotCurrent   int            `json:"not_current"`
+	Sessions           int               `json:"sessions"`
+	CurrentAgain       LatencySummary    `json:"current_again"`
+	NotCurrent         int               `json:"not_current"`
+	TimingObservations *ObservationParts `json:"timing_observations,omitempty"`
 }
 
 // R3ReplicaKill is a kill_delivering_replica event's time from the kill to each moved session's
 // next delivery.
 type R3ReplicaKill struct {
-	MachineID         string         `json:"machine_id"`
-	InstanceID        string         `json:"instance_id"`
-	KilledAt          *time.Time     `json:"killed_at"`
-	MovedSessions     int            `json:"moved_sessions"`
-	MessagesAfterMove int            `json:"messages_after_move"`
-	NextDelivery      LatencySummary `json:"next_delivery"`
-	NoDelivery        int            `json:"no_delivery"`
+	MachineID               string            `json:"machine_id"`
+	InstanceID              string            `json:"instance_id"`
+	KilledAt                *time.Time        `json:"killed_at"`
+	MovedSessions           int               `json:"moved_sessions"`
+	MessagesAfterMove       int               `json:"messages_after_move"`
+	NextDelivery            LatencySummary    `json:"next_delivery"`
+	NoDelivery              int               `json:"no_delivery"`
+	TimingObservations      *ObservationParts `json:"timing_observations,omitempty"`
+	TimingObservedThroughAt *time.Time        `json:"timing_observed_through_at,omitempty"`
 }
 
 // R3ServerKill is a kill_nats_server event's time until the stream accepted a publish again.
@@ -1287,9 +1295,8 @@ func SummarizeR3(rec EndRecord) (R3Summary, error) {
 	return s, nil
 }
 
-// Missing names each R3 count or time the summary lacks: a section or an event that is absent, a
-// value that is null, and a time summary with no sample. None means every R3 value is in the
-// record.
+// Missing names absent R3 aggregate values and references to individual observation parts.
+// It checks presence only; the timing verdict reads the parts and checks their observations.
 func (s R3Summary) Missing() []string {
 	var missing []string
 	need := func(ok bool, format string, args ...any) {
@@ -1310,6 +1317,7 @@ func (s R3Summary) Missing() []string {
 			need(p.Answers.Publish.sampled(), "%s.answers.publish", at)
 			need(p.Answers.Webhook.sampled(), "%s.answers.webhook", at)
 		}
+		need(p.RequestAnswers != nil && p.RequestAnswers.Count > 0 && len(p.RequestAnswers.Parts) > 0, "%s.request_answers", at)
 		need(len(p.KVWritesPerS) > 0, "%s.kv_writes_per_s", at)
 		need(p.StreamBytesRead != nil, "%s.stream_bytes_read", at)
 		need(p.StreamBytesPerDelivered != nil, "%s.stream_bytes_per_delivered", at)
@@ -1317,11 +1325,15 @@ func (s R3Summary) Missing() []string {
 	need(len(s.ReconnectAll) > 0, "events.reconnect_all")
 	for i, e := range s.ReconnectAll {
 		need(e.CurrentAgain.sampled(), "events.reconnect_all[%d].current_again", i)
+		need(e.TimingObservations != nil && e.TimingObservations.Count == e.Sessions && len(e.TimingObservations.Parts) > 0,
+			"events.reconnect_all[%d].timing_observations", i)
 	}
 	need(len(s.KillDeliveringReplica) > 0, "events.kill_delivering_replica")
 	for i, e := range s.KillDeliveringReplica {
 		need(e.KilledAt != nil, "events.kill_delivering_replica[%d].killed_at", i)
 		need(e.NextDelivery.sampled(), "events.kill_delivering_replica[%d].next_delivery", i)
+		need(e.TimingObservations != nil && e.TimingObservations.Count == e.MovedSessions && len(e.TimingObservations.Parts) > 0,
+			"events.kill_delivering_replica[%d].timing_observations", i)
 	}
 	need(len(s.KillNATSServer) > 0, "events.kill_nats_server")
 	for i, e := range s.KillNATSServer {

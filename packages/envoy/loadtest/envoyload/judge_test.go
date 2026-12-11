@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -572,6 +573,11 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 
 	t.Run("h-v-events", func(t *testing.T) {
 		t.Parallel()
+		timingWork, timingStore := timingTestWorkload(t)
+		primaryTiming := timingTestPhase(t, timingWork, "one-times", 0)
+		timingTestRecoveries(t, timingWork, primaryTiming)
+		timingPhases := map[string]map[string]any{"one-times": primaryTiming}
+		timingOptions := JudgeOptions{Attempt: timingStore}
 		event := func(fields jobj) jobj {
 			e := jobj{"phase": "one-times", "at_s": 600.0, "started_at": jt(10 * time.Minute), "ended_at": jt(11 * time.Minute), "params": jobj{},
 				"outcome": "made", "not_run_route": nil, "error": nil, "evidence": []any{}}
@@ -580,6 +586,8 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		}
 		base := func() jobj {
 			m := judgeLoad("h-v-events")
+			maps.Copy(phaseOf(m, 0), primaryTiming)
+			m["event_parts"] = slices.Clone(timingWork.oc.Recorder.eventParts)
 			phaseOf(m, 0)["events"] = jlist("reconnect_all", "kill_delivering_replica", "kill_nats_server", "revoke_credential")
 			m["events"] = jobj{
 				"reconnect_all": []any{event(jobj{"sessions": 400, "current_again": jlatency(400), "not_current": 0})},
@@ -589,10 +597,21 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				"revoke_credential": []any{event(jobj{"sessions": []any{jobj{"session_id": "s-1", "revoked_at": jt(28 * time.Minute),
 					"last_message_by_path": jobj{"direct": jt(28 * time.Minute), "role": jt(28 * time.Minute), "topic": jt(28 * time.Minute)}}}})},
 			}
+			var produced map[string]any
+			if err := json.Unmarshal(workloadRaw(timingWork.events), &produced); err != nil {
+				t.Fatal(err)
+			}
+			m["events"].(jobj)["reconnect_all"] = produced["reconnect_all"]
+			m["events"].(jobj)["kill_delivering_replica"] = produced["kill_delivering_replica"]
 			return m
 		}
 		withFault := func(m jobj, phase, fault string, record jobj) {
 			p := judgePhase(phase)
+			if timingPhases[phase] == nil {
+				timingPhases[phase] = timingTestPhase(t, timingWork, phase, 0)
+			}
+			maps.Copy(p, timingPhases[phase])
+			m["event_parts"] = slices.Clone(timingWork.oc.Recorder.eventParts)
 			p["fault"] = fault
 			m["phases"] = append(m["phases"].([]any), p)
 			faults, _ := m["faults"].(jobj)
@@ -610,7 +629,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 
 		events, _ := CheckClauseManifest("h-v-events")
 		// Side A alone gives its ten clauses verdicts; the complete check stays incomplete without side B.
-		r := judgeOK(t, sideAJudges(), "h-v-events", base(), JudgeOptions{})
+		r := judgeOK(t, sideAJudges(), "h-v-events", base(), timingOptions)
 		if r.Passed || r.Status != ReportIncomplete || len(r.Clauses) != 18 {
 			t.Fatalf("side A alone reads %s passed=%v with %d clauses", r.Status, r.Passed, len(r.Clauses))
 		}
@@ -629,7 +648,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			reg.addCheck("h-v-events", SideB, passingJudge(events, SideB, "", status))
 			return reg
 		}
-		checkJudgeRows(t, withB(ClausePass), "h-v-events", base, JudgeOptions{}, []judgeRow{
+		checkJudgeRows(t, withB(ClausePass), "h-v-events", base, timingOptions, []judgeRow{
 			{"nothing stored", fails("events.counts"), func(m jobj) { phaseOf(m, 0)["counts"].(jobj)["stored"] = 0 }},
 			{"no time the stream accepts again", fails("events.timings"), func(m jobj) {
 				m["events"].(jobj)["kill_nats_server"].([]any)[0].(jobj)["stream_accepts_again_ms"] = nil
@@ -683,7 +702,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			}
 			return out, nil
 		})
-		if r := judgeOK(t, failingB, "h-v-events", countAtSend(), JudgeOptions{}); !r.Passed || statusOf(r, "events.count-at-send") != ClausePass {
+		if r := judgeOK(t, failingB, "h-v-events", countAtSend(), timingOptions); !r.Passed || statusOf(r, "events.count-at-send") != ClausePass {
 			t.Errorf("the count-at-send control reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
 		}
 
@@ -694,7 +713,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			drop(m)
 			m["run"].(jobj)["expect_fail"] = jlist("events.drop")
 			change(m)
-			return judgeOK(t, withB(ClausePass), "h-v-events", m, JudgeOptions{})
+			return judgeOK(t, withB(ClausePass), "h-v-events", m, timingOptions)
 		}
 		if r := control(func(jobj) {}); !r.Passed || !slices.Equal(r.ExpectFail, []string{"events.drop"}) {
 			t.Errorf("the drop control reads %s (%s), expect_fail %v", r.Status, r.Error, r.ExpectFail)
@@ -710,7 +729,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		}
 		unknown := base()
 		unknown["run"].(jobj)["expect_fail"] = jlist("counters.delivered")
-		if _, err := withB(ClausePass).judge(context.Background(), "h-v-events", judgeRecordOf(t, unknown), JudgeOptions{}); err == nil {
+		if _, err := withB(ClausePass).judge(context.Background(), "h-v-events", judgeRecordOf(t, unknown), timingOptions); err == nil {
 			t.Error("the judge takes an expect_fail clause of a check the run does not serve")
 		}
 		// events.drop is a clause of h-v-event-faults and of h-v-events, h-v-event-faults first in
@@ -724,27 +743,27 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			run["checks"], run["expect_fail"] = jlist("h-v-events", "h-v-job"), jlist(expect...)
 			return m
 		}
-		if r := judgeOK(t, sideAJudges(), "h-v-job", shared("events.drop"), JudgeOptions{}); !r.Passed || len(r.ExpectFail) != 0 {
+		if r := judgeOK(t, sideAJudges(), "h-v-job", shared("events.drop"), timingOptions); !r.Passed || len(r.ExpectFail) != 0 {
 			t.Errorf("h-v-job of a run that expects h-v-events' events.drop reads %s (%s), expect_fail %v\n%s", r.Status, r.Error, r.ExpectFail, verdictText(r))
 		}
-		if r := judgeOK(t, withB(ClausePass), "h-v-events", shared("events.drop"), JudgeOptions{}); !r.Passed || !slices.Equal(r.ExpectFail, []string{"events.drop"}) {
+		if r := judgeOK(t, withB(ClausePass), "h-v-events", shared("events.drop"), timingOptions); !r.Passed || !slices.Equal(r.ExpectFail, []string{"events.drop"}) {
 			t.Errorf("h-v-events of a run that serves h-v-job too reads %s (%s), expect_fail %v", r.Status, r.Error, r.ExpectFail)
 		}
-		if _, err := sideAJudges().judge(context.Background(), "h-v-job", judgeRecordOf(t, shared("events.drop", "counters.delivered")), JudgeOptions{}); err == nil || !strings.Contains(err.Error(), `"counters.delivered"`) {
+		if _, err := sideAJudges().judge(context.Background(), "h-v-job", judgeRecordOf(t, shared("events.drop", "counters.delivered")), timingOptions); err == nil || !strings.Contains(err.Error(), `"counters.delivered"`) {
 			t.Errorf("h-v-job of a run that serves h-v-events and h-v-job takes an expect_fail of h-v-counters, which the run does not serve: %v", err)
 		}
 
 		// not_available: no pass in a normal run; on a pre_counter_baseline run side B's receipt and
 		// move comparisons read it, and the record is never a pass.
-		if r := judgeOK(t, withB(ClauseNotAvailable), "h-v-events", base(), JudgeOptions{}); r.Passed || r.Status != ReportFail {
+		if r := judgeOK(t, withB(ClauseNotAvailable), "h-v-events", base(), timingOptions); r.Passed || r.Status != ReportFail {
 			t.Errorf("not_available in a normal run reads %s (%s)", r.Status, r.Error)
 		}
 		baseline := base()
 		baseline["run"].(jobj)["variant"] = VariantPreCounterBaseline
-		if r := judgeOK(t, withB(ClauseNotAvailable), "h-v-events", baseline, JudgeOptions{}); r.Passed || r.Status != ReportNotAvailable {
+		if r := judgeOK(t, withB(ClauseNotAvailable), "h-v-events", baseline, timingOptions); r.Passed || r.Status != ReportNotAvailable {
 			t.Errorf("a pre_counter_baseline record reads %s passed=%v (%s)", r.Status, r.Passed, r.Error)
 		}
-		if r := judgeOK(t, withB(ClausePass), "h-v-events", baseline, JudgeOptions{}); r.Passed || statusOf(r, "events.receipts") != ClauseFail {
+		if r := judgeOK(t, withB(ClausePass), "h-v-events", baseline, timingOptions); r.Passed || statusOf(r, "events.receipts") != ClauseFail {
 			t.Errorf("a pre_counter_baseline record whose receipts pass reads %s, events.receipts %s", r.Status, statusOf(r, "events.receipts"))
 		}
 
@@ -756,7 +775,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			m["run"].(jobj)["checks"] = jlist("h-v-event-faults")
 			return m
 		}
-		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", faults(), JudgeOptions{}); !r.Passed || r.Status != ReportPass || len(r.Clauses) != 10 {
+		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", faults(), timingOptions); !r.Passed || r.Status != ReportPass || len(r.Clauses) != 10 {
 			t.Errorf("h-v-event-faults from side A alone reads %s passed=%v with %d clauses (%s)\n%s", r.Status, r.Passed, len(r.Clauses), r.Error, verdictText(r))
 		}
 		mustPassCount := func(excess float64) JudgeReport {
@@ -764,7 +783,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			withFault(m, "count-at-send", "count_at_send", jobj{"absent_share": 0.1, "delivered_counter": jobj{"before": 0.0, "after": 1000.0 + excess, "delta": 1000.0 + excess},
 				"distinct_receipts": 1000, "excess": excess, "snapshots": []any{jref("metrics/machine-0-a-0.prom")}})
 			m["run"].(jobj)["must_pass"] = true
-			return judgeOK(t, sideAJudges(), "h-v-event-faults", m, JudgeOptions{})
+			return judgeOK(t, sideAJudges(), "h-v-event-faults", m, timingOptions)
 		}
 		if r := mustPassCount(100); !r.Passed || statusOf(r, "events.count-at-send") != ClausePass {
 			t.Errorf("the count_at_send run with an excess of 100 reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
@@ -775,19 +794,19 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		dropControl := faults()
 		drop(dropControl)
 		dropControl["run"].(jobj)["expect_fail"] = jlist("events.drop")
-		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", dropControl, JudgeOptions{}); !r.Passed || !slices.Equal(r.ExpectFail, []string{"events.drop"}) {
+		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", dropControl, timingOptions); !r.Passed || !slices.Equal(r.ExpectFail, []string{"events.drop"}) {
 			t.Errorf("the drop control of h-v-event-faults reads %s (%s), expect_fail %v", r.Status, r.Error, r.ExpectFail)
 		}
 		receipts := faults()
 		receipts["run"].(jobj)["expect_fail"] = jlist("events.receipts")
-		if _, err := sideAJudges().judge(context.Background(), "h-v-event-faults", judgeRecordOf(t, receipts), JudgeOptions{}); err == nil {
+		if _, err := sideAJudges().judge(context.Background(), "h-v-event-faults", judgeRecordOf(t, receipts), timingOptions); err == nil {
 			t.Error("h-v-event-faults takes an expect_fail of side B's events.receipts, which it does not hold")
 		}
 		// Two consumer reads 11 seconds apart are 10% over their 10-second interval, the time a read
 		// takes to start, which passes.
 		slack := faults()
 		slack["consumer_reads"].(jobj)["max_gap_s"] = 11.0
-		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", slack, JudgeOptions{}); !r.Passed || statusOf(r, "events.consumer-reads") != ClausePass {
+		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", slack, timingOptions); !r.Passed || statusOf(r, "events.consumer-reads") != ClausePass {
 			t.Errorf("consumer reads 11 seconds apart read %s (%s), events.consumer-reads %s\n%s", r.Status, r.Error, statusOf(r, "events.consumer-reads"), verdictText(r))
 		}
 	})
@@ -1382,4 +1401,322 @@ func TestTheJudgeReadsEndedManagerJobRecords(t *testing.T) {
 	if _, err := JudgeRecord(ctx, "h-v-job", nil, JudgeOptions{RunID: run}); err == nil {
 		t.Error("the judge reads a missing end object with no ended Job record as killed")
 	}
+}
+
+func timingTestVerdict(t *testing.T, record *EndRecord, reader ObjectReader) ClauseVerdict {
+	t.Helper()
+	report, err := sideAJudges().judge(context.Background(), "h-v-event-faults", record, JudgeOptions{Attempt: reader})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, verdict := range report.Clauses {
+		if verdict.ID == "events.timings" {
+			return verdict
+		}
+	}
+	t.Fatal("the real event judge gave no timing verdict")
+	return ClauseVerdict{}
+}
+
+func TestTimingVerdictsRequireIndividualObservations(t *testing.T) {
+	t.Parallel()
+	w, store := timingTestWorkload(t)
+	phase := timingTestPhase(t, w, "one-times", 0)
+	timingTestRecoveries(t, w, phase)
+	w.phases = append(w.phases, phase)
+	w.oc.Recorder.Run.Checks = []string{"h-v-event-faults"}
+	sections := w.sections(nil)
+	_, endRef, err := w.oc.Recorder.FinalizeAndPublish(context.Background(), FinalizeConfig{LoadOffered: true, Load: &sections})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func() *EndRecord {
+		end := storedEnd(t, store, endRef.Object)
+		return &end
+	}
+	judge := func(record *EndRecord, reader ObjectReader) ClauseVerdict {
+		return timingTestVerdict(t, record, reader)
+	}
+	if verdict := judge(read(), store); verdict.Status != ClausePass {
+		t.Fatalf("real collector and RunEvent observations did not establish timing coverage: %+v", verdict)
+	}
+	t.Run("a record alone is not the individual evidence", func(t *testing.T) {
+		if verdict := judge(read(), nil); verdict.Status == ClausePass {
+			t.Fatalf("summary-only evidence passed: %+v", verdict)
+		}
+	})
+	t.Run("old captured summaries remain readable but cannot prove each timing", func(t *testing.T) {
+		end := read()
+		var phases []map[string]any
+		if err := json.Unmarshal(end.Phases, &phases); err != nil {
+			t.Fatal(err)
+		}
+		delete(phases[0], "request_answers")
+		end.Phases = workloadRaw(phases)
+		summary, err := SummarizeR3(*end)
+		if err != nil || len(summary.Phases) != 1 || summary.Phases[0].Answers.SendDirect.Count != 1 {
+			t.Fatalf("an old aggregate reader stopped working: %+v %v", summary, err)
+		}
+		if verdict := judge(end, store); verdict.Status == ClausePass {
+			t.Fatalf("an old summary without request observations passed: %+v", verdict)
+		}
+	})
+	t.Run("an aggregate inconsistent with actual answers fails", func(t *testing.T) {
+		end := read()
+		var phases []map[string]any
+		_ = json.Unmarshal(end.Phases, &phases)
+		phases[0]["answers"].(map[string]any)["send_direct"].(map[string]any)["max_ms"] = 123456
+		end.Phases = workloadRaw(phases)
+		if verdict := judge(end, store); verdict.Status != ClauseFail || !strings.Contains(verdict.Detail, "aggregate differs") {
+			t.Fatalf("an inconsistent answer aggregate passed: %+v", verdict)
+		}
+	})
+	for _, control := range []string{"drop one recipient", "use storage as the kill origin"} {
+		t.Run(control, func(t *testing.T) {
+			end := read()
+			changed := newMemoryStore()
+			dropped := false
+			var replacementSamples []float64
+			for i, ref := range end.EventParts {
+				lines := timingTestLines(t, store, []string{ref.Object})
+				var data strings.Builder
+				for _, line := range lines {
+					if line.Kind == "next_delivery" {
+						var observation SessionTiming
+						if err := json.Unmarshal(line.Value, &observation); err != nil {
+							t.Fatal(err)
+						}
+						if control == "drop one recipient" && !dropped {
+							dropped = true
+							continue
+						}
+						if control == "use storage as the kill origin" && observation.ObservedAt != nil {
+							observation.OriginAt = observation.StoredAt
+							observation.MS = new(float64(observation.ObservedAt.Sub(*observation.StoredAt)) / float64(time.Millisecond))
+							replacementSamples = append(replacementSamples, *observation.MS)
+							line.Value = workloadRaw(observation)
+						}
+					}
+					data.Write(workloadRaw(line))
+					data.WriteByte('\n')
+				}
+				replacement, err := changed.InsertOnce(context.Background(), ref.Object, "application/x-ndjson", []byte(data.String()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				end.EventParts[i] = replacement
+			}
+			if control == "use storage as the kill origin" {
+				// Make the wrong aggregate agree with the wrong individual origin: the control
+				// must fail against the actual kill and first frame, not just a summary mismatch.
+				var events map[string][]map[string]any
+				if err := json.Unmarshal(end.Events, &events); err != nil {
+					t.Fatal(err)
+				}
+				events["kill_delivering_replica"][0]["next_delivery"] = latencySummary(replacementSamples)
+				end.Events = workloadRaw(events)
+			}
+			verdict := judge(end, changed)
+			if verdict.Status != ClauseFail {
+				t.Fatalf("%s was not rejected: %+v", control, verdict)
+			}
+			if control == "drop one recipient" && (!dropped || !strings.Contains(verdict.Detail, "individual sessions")) {
+				t.Fatalf("the missing-recipient control did not exercise coverage: %+v", verdict)
+			}
+			if control == "use storage as the kill origin" && !strings.Contains(verdict.Detail, "different origin") {
+				t.Fatalf("the storage-origin control did not exercise the actual kill origin: %+v", verdict)
+			}
+		})
+	}
+	for _, field := range []string{"registration_transcripts", "recipient_transcripts", "session_stops"} {
+		t.Run("unreadable "+field+" cannot prove timing", func(t *testing.T) {
+			end := read()
+			var phases []map[string]any
+			if err := json.Unmarshal(end.Phases, &phases); err != nil {
+				t.Fatal(err)
+			}
+			phases[0][field] = map[string]any{"not": "a transcript array"}
+			end.Phases = workloadRaw(phases)
+			if verdict := judge(end, store); verdict.Status != ClauseFail || !strings.Contains(verdict.Detail, field+" timing evidence") {
+				t.Fatalf("unreadable transcript evidence established timing coverage: %+v", verdict)
+			}
+		})
+	}
+}
+
+func TestUnrelatedJudgesIgnoreTimingTranscriptShapes(t *testing.T) {
+	t.Parallel()
+	for _, check := range []string{"h-v-job", "h-v-memory", "h-v-profiles"} {
+		t.Run(check, func(t *testing.T) {
+			t.Parallel()
+			record := judgeLoad(check)
+			if check == "h-v-memory" {
+				record = judgeStepped(check, false)
+			}
+			before := judgeOK(t, sideAJudges(), check, record, JudgeOptions{})
+			for _, raw := range record["phases"].([]any) {
+				phase := raw.(jobj)
+				phase["registration_transcripts"] = jobj{"not": "a registration array"}
+				phase["recipient_transcripts"] = "not a frame array"
+				phase["session_stops"] = 42
+			}
+			report := judgeOK(t, sideAJudges(), check, record, JudgeOptions{})
+			if report.Passed != before.Passed || report.Status != before.Status || len(report.Clauses) != len(before.Clauses) {
+				t.Fatalf("irrelevant timing transcripts changed %s:\n%s", check, verdictText(report))
+			}
+			for _, verdict := range before.Clauses {
+				if got := statusOf(report, verdict.ID); got != verdict.Status {
+					t.Errorf("irrelevant timing transcripts changed %s from %s to %s:\n%s", verdict.ID, verdict.Status, got, verdictText(report))
+				}
+			}
+		})
+	}
+}
+
+func TestTimingVerdictsRejectAnotherSessionsRecord(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		w, store := timingTestWorkload(t)
+		previous := timingTestPhase(t, w, "previous", 0)
+		e, s, _ := newEventTestContext(t, 6)
+		clock := &eventTestClock{at: previous["started_at"].(time.Time).Add(time.Millisecond)}
+		e.Now, e.Sleep = clock.Now, clock.Sleep
+		s.now = func() time.Time {
+			if err := clock.Sleep(ctx, time.Nanosecond); err != nil {
+				t.Fatal(err)
+			}
+			return clock.Now()
+		}
+		for i := range s.registrations {
+			s.registrations[i].At = clock.Now()
+		}
+		previous["registration_transcripts"] = s.Registrations()
+		previous["recipient_transcripts"] = []FrameTranscript{}
+		previous["session_stops"] = []StopTranscript{}
+		// No carried session needs to heartbeat in this step before its early recovery.
+		time.Sleep(2 * time.Second)
+		current := timingTestPhase(t, w, "current", 1)
+		if err := clock.Sleep(ctx, current["started_at"].(time.Time).Sub(clock.Now())); err != nil {
+			t.Fatal(err)
+		}
+		s.registrations = nil
+		// One session does heartbeat here, then successfully stops before either recovery.
+		s.answer(s.specs["s0"])
+		if _, err := RunEvent(ctx, e, ScheduledEvent{Name: "clean_stop", Phase: "current", Params: map[string]any{"sessions": 1}}); err != nil {
+			t.Fatal(err)
+		}
+		timingTestRecoveryEvents(t, w, current, e, s)
+		// Keep a real post-kill frame from a live session of a different replica. It is valid
+		// phase evidence, but cannot stand in for one of the killed replica's recipients.
+		if _, err := e.StoreMessages(ctx, []string{"s1"}, 1); err != nil {
+			t.Fatal(err)
+		}
+		// This session first registers after both recoveries, but within the same phase.
+		if err := clock.Sleep(ctx, current["ended_at"].(time.Time).Add(-100*time.Nanosecond).Sub(clock.Now())); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.StartSession(ctx, SessionSpec{ID: "later", Listener: "r1"}); err != nil {
+			t.Fatal(err)
+		}
+		current["registration_transcripts"], current["recipient_transcripts"] = s.Registrations(), s.Transcripts()
+		current["session_stops"] = append([]StopTranscript{}, s.stops...)
+		w.phases = append(w.phases, previous, current)
+		w.oc.Recorder.Run.Checks = []string{"h-v-event-faults"}
+		sections := w.sections(nil)
+		_, ref, err := w.oc.Recorder.FinalizeAndPublish(ctx, FinalizeConfig{LoadOffered: true, Load: &sections})
+		if err != nil {
+			t.Fatal(err)
+		}
+		end := storedEnd(t, store, ref.Object)
+		if verdict := timingTestVerdict(t, &end, store); verdict.Status != ClausePass {
+			t.Fatalf("carried sessions, the successful stop and the later registration have the wrong boundaries: %+v", verdict)
+		}
+		for _, control := range []struct {
+			kind, replacement string
+		}{
+			{"next_delivery", "s1"},
+			{"next_delivery", "s0"},
+			{"next_delivery", "later"},
+			{"current_again", "s0"},
+			{"current_again", "later"},
+		} {
+			func() {
+				changedEnd := storedEnd(t, store, ref.Object)
+				changedStore := newMemoryStore()
+				replaced, count, missing := false, 0, 0
+				var samples []float64
+				for i, part := range changedEnd.EventParts {
+					var data strings.Builder
+					for _, line := range timingTestLines(t, store, []string{part.Object}) {
+						if line.Kind == control.kind {
+							var observation SessionTiming
+							if err := json.Unmarshal(line.Value, &observation); err != nil {
+								t.Fatal(err)
+							}
+							count++
+							if !replaced {
+								replaced = true
+								observation.SessionID = control.replacement
+								observation.ListenerInstance = "r1"
+								observation.ObservedAt, observation.MS = nil, nil
+								observation.StreamSeq, observation.StoredAt = nil, nil
+								if control.kind == "next_delivery" {
+									var first *FrameTranscript
+									for j := range s.frames {
+										frame := &s.frames[j]
+										if frame.SessionID == control.replacement && !frame.ReceivedAt.Before(*observation.OriginAt) &&
+											!frame.ReceivedAt.After(observation.ThroughAt) && (first == nil || frame.ReceivedAt.Before(first.ReceivedAt)) {
+											first = frame
+										}
+									}
+									if first != nil {
+										observation.ListenerInstance = first.ListenerInstance
+										observation.ObservedAt = new(first.ReceivedAt)
+										observation.MS = new(float64(first.ReceivedAt.Sub(*observation.OriginAt)) / float64(time.Millisecond))
+										observation.StreamSeq, observation.StoredAt = new(first.StreamSeq), new(first.StoredAt)
+									}
+								}
+								line.Value = workloadRaw(observation)
+							}
+							if observation.MS == nil {
+								missing++
+							} else {
+								samples = append(samples, *observation.MS)
+							}
+						}
+						data.Write(workloadRaw(line))
+						data.WriteByte('\n')
+					}
+					replacement, err := changedStore.InsertOnce(ctx, part.Object, "application/x-ndjson", []byte(data.String()))
+					if err != nil {
+						t.Fatal(err)
+					}
+					changedEnd.EventParts[i] = replacement
+				}
+				eventName, summaryName, missingName := "reconnect_all", "current_again", "not_current"
+				if control.kind == "next_delivery" {
+					eventName, summaryName, missingName = "kill_delivering_replica", "next_delivery", "no_delivery"
+				}
+				var events map[string][]map[string]any
+				if err := json.Unmarshal(changedEnd.Events, &events); err != nil {
+					t.Fatal(err)
+				}
+				event := events[eventName][0]
+				cited := int(event["timing_observations"].(map[string]any)["count"].(float64))
+				if !replaced || count != cited || len(samples)+missing != cited {
+					t.Fatalf("the control did not retain the exact original count: replaced=%t rows=%d cited=%d", replaced, count, cited)
+				}
+				// Both the count and the new summary agree with the substituted observations.
+				// Only the independently recorded live/assigned set can reject the wrong ID.
+				event[summaryName], event[missingName] = latencySummary(samples), missing
+				changedEnd.Events = workloadRaw(events)
+				verdict := timingTestVerdict(t, &changedEnd, changedStore)
+				if verdict.Status != ClauseFail || !strings.Contains(verdict.Detail, "unexpected session") ||
+					!strings.Contains(verdict.Detail, control.replacement) {
+					t.Fatalf("a same-count wrong-recipient substitution passed: %+v", verdict)
+				}
+			}()
+		}
+	})
 }
