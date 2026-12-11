@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -120,58 +119,33 @@ func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 	})
 }
 
-// TestATemplateBuildEndsAStatementCleanupShareAfterTheGiveUp checks the build's statement_timeout
-// (templateBounds, pgmigrate.Locking.StatementTimeout): a statement of a transactional migration
-// that waits on no lock ends testwait.CleanupShare after the build's give-up, with Postgres's
-// statement-timeout error naming the migration, and not at pgmigrate.MigrationStatementTimeout's
-// 5 minutes. Where the give-up is further off than those 5 minutes, a migration runs under a
-// statement_timeout past both them and its lock_timeout. Each row applies a set of its own under
-// the clock and the bounds a build takes (store.Store.MigrateSetOn). The test can wait neither 5
-// minutes nor CleanupShare, so the first row's give-up came CleanupShare less a second before the
-// build, and the second row reads the bounds its migration ran under.
-func TestATemplateBuildEndsAStatementCleanupShareAfterTheGiveUp(t *testing.T) {
+// With a give-up past five minutes, the full template runner applies a migration under exactly
+// templateBounds' lock_timeout and statement_timeout, the latter past both the former and
+// pgmigrate.MigrationStatementTimeout. The store package's
+// TestOnBoundsStatementTimeoutEndsAMigrationStatement checks cancellation separately, after
+// connection and transaction setup, so a short bound cannot cancel version-table setup.
+func TestATemplateBuildRunsStatementsUnderItsConfiguredBounds(t *testing.T) {
 	t.Parallel()
-	t.Run("a statement that waits on no lock ends CleanupShare after the give-up", func(t *testing.T) {
-		t.Parallel()
-		ctx := testwait.Context(t)
-		database := openEmpty(t)
-		giveUp := time.Now().Add(time.Second - testwait.CleanupShare)
-		lockTimeout, statementTimeout := templateBounds(giveUp, true)
-		set := fstest.MapFS{"migrations/0001_sleep.up.sql": {Data: []byte("select pg_sleep(30)")}}
-		started := time.Now()
-		err := database.MigrateSetOn(ctx, set, templateClock(giveUp, true), lockTimeout, statementTimeout)
-		returned := time.Now()
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "57014" || !strings.Contains(err.Error(), "0001_sleep.up.sql") {
-			t.Fatalf("a build whose migration sleeps 30 s returned %v after %v; want Postgres's statement timeout (SQLSTATE 57014) naming 0001_sleep.up.sql", err, returned.Sub(started))
-		}
-		if at := giveUp.Add(testwait.CleanupShare); returned.Before(at) {
-			t.Errorf("the build's statement ended %v before CleanupShare past the give-up; want it to end there", at.Sub(returned))
-		}
-	})
-	t.Run("a give-up past five minutes leaves each statement a bound past it", func(t *testing.T) {
-		t.Parallel()
-		ctx := testwait.Context(t)
-		database := openEmpty(t)
-		giveUp := time.Now().Add(2 * pgmigrate.MigrationStatementTimeout)
-		lockTimeout, statementTimeout := templateBounds(giveUp, true)
-		set := fstest.MapFS{"migrations/0001_seen.up.sql": {Data: []byte(`create table seen as select
-			(select setting::bigint from pg_settings where name = 'lock_timeout') as lock_ms,
-			(select setting::bigint from pg_settings where name = 'statement_timeout') as statement_ms`)}}
-		if err := database.MigrateSetOn(ctx, set, templateClock(giveUp, true), lockTimeout, statementTimeout); err != nil {
-			t.Fatalf("apply 0001_seen under the build's bounds: %v", err)
-		}
-		var lockMillis, statementMillis int64
-		if err := database.Pool.QueryRow(ctx, "select lock_ms, statement_ms from seen").Scan(&lockMillis, &statementMillis); err != nil {
-			t.Fatalf("read the bounds 0001_seen ran under: %v", err)
-		}
-		if lockMillis != lockTimeout.Milliseconds() || statementMillis != statementTimeout.Milliseconds() {
-			t.Errorf("0001_seen ran under lock_timeout %d ms and statement_timeout %d ms; want the build's %d ms and %d ms", lockMillis, statementMillis, lockTimeout.Milliseconds(), statementTimeout.Milliseconds())
-		}
-		if statementMillis <= pgmigrate.MigrationStatementTimeout.Milliseconds() || statementMillis <= lockMillis {
-			t.Errorf("0001_seen ran under statement_timeout %d ms; want more than MigrationStatementTimeout's %d ms and than its lock_timeout's %d ms", statementMillis, pgmigrate.MigrationStatementTimeout.Milliseconds(), lockMillis)
-		}
-	})
+	ctx := testwait.Context(t)
+	database := openEmpty(t)
+	giveUp := time.Now().Add(2 * pgmigrate.MigrationStatementTimeout)
+	lockTimeout, statementTimeout := templateBounds(giveUp, true)
+	set := fstest.MapFS{"migrations/0001_seen.up.sql": {Data: []byte(`create table seen as select
+		(select setting::bigint from pg_settings where name = 'lock_timeout') as lock_ms,
+		(select setting::bigint from pg_settings where name = 'statement_timeout') as statement_ms`)}}
+	if err := database.MigrateSetOn(ctx, set, templateClock(giveUp, true), lockTimeout, statementTimeout); err != nil {
+		t.Fatalf("apply 0001_seen under the build's bounds: %v", err)
+	}
+	var lockMillis, statementMillis int64
+	if err := database.Pool.QueryRow(ctx, "select lock_ms, statement_ms from seen").Scan(&lockMillis, &statementMillis); err != nil {
+		t.Fatalf("read the bounds 0001_seen ran under: %v", err)
+	}
+	if lockMillis != lockTimeout.Milliseconds() || statementMillis != statementTimeout.Milliseconds() {
+		t.Errorf("0001_seen ran under lock_timeout %d ms and statement_timeout %d ms; want the build's %d ms and %d ms", lockMillis, statementMillis, lockTimeout.Milliseconds(), statementTimeout.Milliseconds())
+	}
+	if statementMillis <= pgmigrate.MigrationStatementTimeout.Milliseconds() || statementMillis <= lockMillis {
+		t.Errorf("0001_seen ran under statement_timeout %d ms; want more than MigrationStatementTimeout's %d ms and than its lock_timeout's %d ms", statementMillis, pgmigrate.MigrationStatementTimeout.Milliseconds(), lockMillis)
+	}
 }
 
 // holdAsksForTemplateBuild answers a store on an empty database (Empty) migrated through version 1,

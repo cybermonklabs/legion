@@ -11,6 +11,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -352,6 +354,43 @@ func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 	}
 	if seen != "5s" {
 		t.Errorf("a migration of a Store Open returned ran under lock_timeout %q, want 5s", seen)
+	}
+}
+
+// A template's statement bound reaches its planted migration through onBounds. Connection and
+// transaction setup finish before the short bound is computed. Exec then pins the bound and runs
+// a SELECT that touches no table, so its first-lock scan needs no database read and the first
+// statement under the short bound is the sleep itself. Version-table preparation is deliberately
+// outside this cancellation proof; storetest checks the full runner with bounds past its give-up.
+func TestOnBoundsStatementTimeoutEndsAMigrationStatement(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openEmptyTestStore(t)
+	conn := connectForTest(t, ctx, database)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the planted migration: %v", err)
+	}
+	defer tx.Rollback(context.Background())
+
+	// Compress only the statement's wait: its give-up is already past, and CleanupShare
+	// after it is one second ahead. The fake never advances, so no lock-watch tick can
+	// cancel the query instead of Postgres's statement_timeout.
+	giveUp := time.Now().Add(time.Second - testwait.CleanupShare)
+	lockTimeout := testdb.LockTimeoutUntil(giveUp, true)
+	statementTimeout := testdb.LockTimeoutUntil(giveUp.Add(testwait.CleanupShare), true)
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	locking := database.onBounds(fake, lockTimeout, statementTimeout).locking
+	migration := pgmigrate.Migration{Version: 1, Name: "0001_sleep.up.sql", SQL: "select pg_sleep(30)"}
+	err = locking.Exec(ctx, tx, migration, nil)
+	returned := time.Now()
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "57014" ||
+		!strings.Contains(pgErr.Message, "statement timeout") || !strings.Contains(err.Error(), migration.Name) {
+		t.Fatalf("the planted migration returned %v; want Postgres's statement timeout (SQLSTATE 57014) naming %s", err, migration.Name)
+	}
+	if at := giveUp.Add(testwait.CleanupShare); returned.Before(at) {
+		t.Errorf("the migration ended %v before CleanupShare past the give-up", at.Sub(returned))
 	}
 }
 
