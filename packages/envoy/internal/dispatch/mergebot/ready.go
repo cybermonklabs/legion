@@ -40,7 +40,7 @@ type Readiness struct {
 	Fact   string
 }
 
-// Ready is whether the bot takes pr into a group at its current head (R1), at the pass whose
+// Ready is whether the bot takes pr into a group at its current head, at the pass whose
 // admission of pr is admission, with
 // results its issue's check results and required the repository's required checks
 // (Snapshot.RequiredChecks). Every fact is read at the head the pull request has now; nothing a
@@ -49,7 +49,7 @@ type Readiness struct {
 //
 //   - Its tree has not turned it back into a draft (LeftOutDraft), and the window frees it at this
 //     pass (admission.Kind is mergewindow.Free): those two are the explicit holds, and the bot
-//     keeps no store of holds of its own (spec, "Holds"). A head the window holds is
+//     keeps no store of holds of its own. A head the window holds is
 //     LeftOutHeld, one that waits for a place in the queue LeftOutWaitsForCap, one that waits for
 //     a lower layer of its stack LeftOutWaitsForLayer, and one the window did not judge, or did
 //     not answer in any other way, LeftOutNotJudged. A pull request in the merge queue is no part

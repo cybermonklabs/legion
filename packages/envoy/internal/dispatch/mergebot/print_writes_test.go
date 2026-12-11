@@ -262,16 +262,11 @@ func zipOf(t *testing.T, name string, data []byte) []byte {
 	return out.Bytes()
 }
 
-// Check c-no-early-writes: in print mode the bot
-// makes no GitHub write. The print path, the bot as cmd/dispatch builds it over GitHub's reads
-// through the App (mergebotgithub), is given a GitHub that records every request and takes every
-// write, and fails on any write it records, whether or not the bot journals it. Each case drives
-// the path through a point where an acting bot would write: the group a pass records, which it
-// would enter in the queue (an enqueue, journalled or not, makes this case fail); a head that left
-// the queue on its own failure, which it would remove (a dequeue); and the merge groups a queue
-// read holds, which it would post merge-bot on (a check run on a merge group). Each case also
-// requires the reads it made and the record it reached, so a path that read nothing, or stopped
-// short of the point, does not pass as one that wrote nothing.
+// Print mode records groups and outcomes without a GitHub write. The path built by cmd/dispatch
+// reads through the App adapter against a GitHub that records requests and accepts writes.
+// Cases cover a recorded group, a head removed from the queue, and observed merge-group runs.
+// Each requires the expected reads and records, so a path that stops early cannot pass merely
+// because it wrote nothing.
 func TestMergeBotPrintWritesNothing(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)

@@ -18,9 +18,9 @@ import (
 
 // botWindow is the merge window end to end (mergewindowtest.Harness) with the merge bot set as its
 // evaluator's hook, counted: #1, of issue ACME-1 at P2, opened on main at head, approved there,
-// its checks settled clean and GitHub answering it MERGEABLE, so the window frees it and every fact
-// of R1 holds at its head. The bot records on the harness's database, reads GitHub through gh,
-// and reads every issue's results from results, which passes until a test fails it.
+// its checks settled clean and GitHub answering it MERGEABLE, so the window frees it and every
+// readiness fact holds at its head. The bot records on the harness's database, reads GitHub
+// through gh, and reads every issue's results from results, which passes until a test fails it.
 type botWindow struct {
 	h       *mergewindowtest.Harness
 	bot     *mergebot.Bot

@@ -17,7 +17,7 @@ import (
 
 // GitHubReads is every read of GitHub the bot makes, and all it holds of GitHub: no method of it
 // writes, so the path that records, ModePrint's, cannot enter a pull request in the merge queue,
-// remove one or post a check run (check c-no-early-writes). mergebotgithub reads it through the
+// remove one or post a check run. mergebotgithub reads it through the
 // App.
 type GitHubReads interface {
 	// PullRequest is pull request number of repo as GitHub holds it now.

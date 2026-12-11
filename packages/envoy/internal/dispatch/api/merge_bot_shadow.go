@@ -124,7 +124,7 @@ type mergeBotShadowDifferenceV2 struct {
 	Reason string `json:"reason"`
 }
 
-// mergeBotShadowFailureV2 is one failure of Verification's print-only comparison-day predicate.
+// mergeBotShadowFailureV2 is one reason a recorded UTC comparison day cannot stand.
 type mergeBotShadowFailureV2 struct {
 	Kind   string `json:"kind" enum:"no_group,no_run,memberships_unknown,bot_ran_ci,day_not_over"`
 	Detail string `json:"detail"`
@@ -409,7 +409,7 @@ func gitHubRunsUnread(event, repo string, err error) error {
 	return &mergeBotGitHubUnread{what: fmt.Sprintf("the %s %s runs of %s", mergeBotShadowWorkflow, event, repo), err: err}
 }
 
-// shadowDayStatus keeps the approved comparison-day failures separate from coverage diagnostics.
+// shadowDayStatus keeps comparison-day failures separate from coverage diagnostics.
 // Recording a comparison is not an assertion that the bot and GitHub agreed.
 func shadowDayStatus(repo string, day, through, now time.Time, groups []mergeBotGroupV2, runs []mergeBotShadowRunV2, botRuns []mergeBotRunV2) ([]mergeBotShadowFailureV2, []mergeBotShadowDiagnosticV2) {
 	failures := []mergeBotShadowFailureV2{}
