@@ -312,6 +312,9 @@ type VersionBlocks struct {
 	Origins    text.Origins
 	Typed      TypedFacts
 	Beside     graphstore.Uncaused
+	// PublicationSeq is set only by a late index: its own publication event, rather than the
+	// indexed version's cause, supplies the position of a previously unlisted mention.
+	PublicationSeq *int64
 }
 
 // BlockIndexing is one version's block index, planned against what the index holds
@@ -321,12 +324,13 @@ type VersionBlocks struct {
 // nothing at all - no projection row and no tuple - since what it would state is what the winning
 // version already stated.
 type BlockIndexing struct {
-	artifactID    string
-	refKey        string
-	version       int
-	versionAt     time.Time
-	firstIndexing bool
-	won           bool
+	artifactID     string
+	refKey         string
+	version        int
+	versionAt      time.Time
+	firstIndexing  bool
+	publicationSeq *int64
+	won            bool
 	// form is the database's form, which every read of a stored version the pass makes goes
 	// through (textSince, respelledBlocks): as PlanBlocks took it, and versions.HeadForm for the
 	// typed-node pass's share of an index (planTies, PlanOpenedAskTies), which only the server,
@@ -374,6 +378,12 @@ type BlockIndexing struct {
 	// between an ask and a decision holds the same pair, which hangs on another node now. Each
 	// carries the node it hangs on after the move, which queueBlockRefs writes into its row.
 	rehomed []indexedLink
+	// copied is each surviving null-stamped link that took its newest tuple's positive
+	// publication position, which queueCopied writes into its row.
+	copied []indexedLink
+	// planned is each pair's link as planBlockRefs leaves it, in the order of pairs: the
+	// created_at and source_seq queueBlockRefs writes for each row it inserts.
+	planned []indexedLink
 	held    BlockIndex
 	// stated is what the pass states in the node and tuple store, held for the event that causes
 	// the write (graphstore.Uncaused).
@@ -391,8 +401,9 @@ type BlockIndexing struct {
 // It does the indexing's whole work - each block's text sum, its excerpt, the links its mentions
 // and its pointers write, and what the node and tuple store is told of them - and reads, through
 // q, only what the store itself holds of the document where the plan compares the render against
-// it: each block's parent, the document's own references on its first indexing, the store's
-// statement of the document where that is stale, and the pointer tuples at each block it states
+// it: each block's parent, the document's own references on a first or late indexing, a late
+// pass's found named rows' tuple publications, the store's statement where that is stale,
+// and the pointer tuples at each block it states
 // gone (retractGonePointers). A version writer plans the indexing in its read phase and queues it
 // in its write phase (docs.indexDocument). now is the transaction's now(), which a row the
 // indexing inserts takes from its column's default.
@@ -520,7 +531,7 @@ type BlockIndexing struct {
 // facts as they stand. A pass that loses the fence states Beside alone, and Queue writes its
 // nodes and nothing else. The zero Beside changes nothing.
 func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index BlockIndex, rule int, now time.Time, version VersionBlocks) (BlockIndexing, error) {
-	indexing := BlockIndexing{artifactID: version.ArtifactID, refKey: version.Record.RefKey, version: version.Number, versionAt: version.At, form: form, rule: rule, held: index}
+	indexing := BlockIndexing{artifactID: version.ArtifactID, refKey: version.Record.RefKey, version: version.Number, versionAt: version.At, form: form, rule: rule, held: index, publicationSeq: version.PublicationSeq}
 	beside := version.Beside
 	// The fence decides first, so a pass that loses it plans nothing and writes nothing of its own.
 	if !index.stand.admits(version.Number, rule) {
@@ -890,9 +901,11 @@ func (b BlockIndexing) Held() BlockIndex {
 // writes otherwise and no statement of it assumes the mark gone.
 //
 // A pair (block, target) that survives keeps its created version, time and source event. A new
-// pair takes this version and versionAt, and the source event QueueStamp gives it. On the
-// document's first indexing (no block rows yet), a new pair dates instead from the document's own
-// refs row for that target, when one exists.
+// pair takes this version and the date and position its plan gives it (planBlockRefs): versionAt
+// and the source event QueueStamp gives it, except where the document's own refs row for that
+// target exists and, on a late pass, no block of the document held that target before it. Then the
+// pair takes that row's created_at on the document's first indexing (no block rows yet), and that
+// row's source_seq on a first indexing or a late pass.
 func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	if !b.won {
 		graphstore.QueueNodes(batch, b.stated)
