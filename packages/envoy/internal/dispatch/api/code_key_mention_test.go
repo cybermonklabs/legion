@@ -282,9 +282,6 @@ func TestAKeyInsideCodeIsIndexedByNoConsumer(t *testing.T) {
 	requireBacklinkCount(t, handler, database, base, bare.Key, 6)
 	requireBacklinkCount(t, handler, database, base, addressed.Key, 6)
 
-	// An address keeps its edge in a code span and in an indented block as it does in a fence,
-	// and an address whose ask id is written short in code names the whole ask the resolver
-	// answers with (text.IsIDPrefix).
 	short := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+citing.Key+"/comments", map[string]any{
 		"body": "A span `dispatch://" + spanAddress.Key + "` of code.\n\n" +
 			"    open dispatch://" + indentedAddress.Key + "\n\n" +

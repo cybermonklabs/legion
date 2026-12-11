@@ -25,8 +25,6 @@ go_test(
     ],
 )
 
-# The shared key cases, which every reader of a key is held to: the Go tests of contracts, api,
-# delivery, specform, store, text and the load test, and the load test's cluster harness.
 # keep
 exports_files(
     ["testdata/cases/keys.json"],

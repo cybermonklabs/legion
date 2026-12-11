@@ -41,13 +41,12 @@ body: |-
   walking the stored text in committed batches, a batch in each pass of the drain's own loop
   until that walk records itself done, which no boot waits for and which holds no row of a
   source longer than one batch. The server drains it in one loop with the reference forms queue,
-  the Decisions page's live and bootstrap queues and the store forms queue, five queues under the
-  new lease `refs-drains`, which replaces `refs-forms` and `refs-forms-decisions`. The releases
-  before this one run their forms drains under those two names on the same interval, so a process
-  of such a release could hold every period of its lease while it serves beside this one; under a
-  name no earlier release takes, each period of this build's loop walks and drains all five
-  queues, and the edges of text written before this release follow the rules with no edit and
-  no `rebuild-refs` run.
+  the Decisions page's live and bootstrap queues, the store forms queue and the result forms queue,
+  under the lease `refs-drains`. Earlier builds use `refs-forms`, `refs-forms-decisions`,
+  `refs-forms-store` or `refs-forms-result` for their forms drains. These loops use the same
+  interval. Sharing a lease would let an earlier build serve a period without draining this
+  queue. A name no earlier build takes lets this build run its own passes. The edges of text
+  written before this release then follow the rules with no edit and no `rebuild-refs` run.
 time: 2026-12-03T01:24:09Z
 custom:
   Issue: pr6887
