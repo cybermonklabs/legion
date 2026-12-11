@@ -79,6 +79,10 @@ It changes no other flush, request or publish-window bound.
 No deployment sets this option.
 Production keeps two seconds.
 
+The core-publish window follows the client's clock (`WithClock`).
+With a fake client clock, the window also ends its confirmation flush on that clock.
+This lets a test that needs a publish answered hold both bounds while it checks another property.
+
 A test on the real clock sets `WithCorePublishWait(UntilGiveUp(t))` when it needs a core publish answered.
 This sets the publish budget to the time left when the option is made, instead of `publishBound`'s 5 s.
 A later publish reuses that duration, not the original absolute give-up.
