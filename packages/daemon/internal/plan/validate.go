@@ -716,8 +716,6 @@ func stepReasons(t Task, d Deployment, found *reasons) {
 	// One kind, acceptanceOnly, refuses a task whose only step is acceptance:owner whether it needs
 	// other tasks or none: the owner's sign-off refuses an acceptance with no step before it
 	// (workflow's acceptedRoleOn), and such a task gets no reason of no implementer beside this one.
-	// #6285 carries out the task that needs none, and whichever of this change and #6285 merges
-	// second narrows this refusal to a task that needs other tasks.
 	if len(t.Steps) == 1 && t.Steps[0].Role == "acceptance" && t.Steps[0].Key == "owner" {
 		found.yet(acceptanceOnly, t.ID, func() string {
 			return fmt.Sprintf("task %s has acceptance:owner as its only step, so its acceptance has no step before it to accept.", t.ID)

@@ -827,9 +827,10 @@ type heldFailure struct {
 // (reportGivenSource): the failure of each task that attests input, waits at its gate
 // (waitAttestation), read input at that head (readHeadOf) and failed it in the run of its step. A
 // failure no run holds is given at once, where it lands (returnAttested), so each such failure is
-// one a run again held.
+// one a run again held. A run that does not select task attestation records no attestation, so it
+// holds none, and neither does an input with no joined head.
 func (e *Engine) heldFailures(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, input record.PlanTask) ([]heldFailure, error) {
-	if input.JoinedHead == "" {
+	if !stored.TaskAttestations || input.JoinedHead == "" {
 		return nil, nil
 	}
 	evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
@@ -968,11 +969,12 @@ func (e *Engine) returnHeldReports(ctx context.Context, tx pgx.Tx, s TaskScope, 
 // held when the stop ended that run (heldFailures; R16): a stop withdraws no finding, which R17
 // keeps at the head it read, and the failed step keeps no pass, so each such failure goes with the
 // restart, its report as a return carries its report, each marked given now (carryHeld), so none is
-// given twice or dropped. It is "" where none was held, as for a task that never ran; a task a later
-// version removes starts no more, so its failures stay on record at their heads.
+// given twice or dropped. It is "" where none was held, as for a task that never ran or on a run
+// that does not select task attestation (heldFailures); a task a later version removes starts no
+// more, so its failures stay on record at their heads.
 func (e *Engine) heldAtStop(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string) (string, error) {
 	input, ok := stored.TaskOf(task)
-	if !ok {
+	if !ok || !stored.TaskAttestations {
 		return "", nil
 	}
 	held, err := e.heldFailures(ctx, tx, issue, stored, input)
@@ -1114,8 +1116,11 @@ func (e *Engine) shareRework(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	return e.enqueue(ctx, tx, issue.Key, record.CapPrompt{Role: role, Claim: token, Body: body})
 }
 
-// waitAttestation keeps the scope it refreshes, so callers can use the written
-// issue and plan without reading both again.
+// waitAttestation holds s's task at its step's gate (record.StepWaitAttestation): it names the end
+// of the run the task stands in on trigger, with row's report (nameMoveEnd), writes the wait from
+// now, and writes the issue where that wait puts it (putScope), after which s holds the issue as
+// written and the plan read again. A task that already waits at the gate is left as it stands, and
+// s as the caller read it.
 func (e *Engine) waitAttestation(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, row record.PhaseRow) error {
 	if s.walk.Wait == record.StepWaitAttestation {
 		return nil
@@ -1293,7 +1298,7 @@ func (e *Engine) rerunStale(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 
 // staleRerunReason tells the step why it runs again, which head to read, and how to
 // report. A failed own attester kept no pass; a stale pass names the earlier head.
-// Both use the task's current head and the existing no-push rerun fence.
+// Both tell the run that it pushes no commit and reports at the task's current head (JoinedHead).
 func staleRerunReason(task record.PlanTask, stale record.Attestation) string {
 	if stale.Verdict == "fail" {
 		return fmt.Sprintf("Step %d of task %s runs again: its earlier failure returned nothing because no implementation step came before it. "+

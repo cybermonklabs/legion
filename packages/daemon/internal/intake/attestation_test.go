@@ -107,21 +107,25 @@ func TestLateAttestationReportRequiresTheCurrentReviewerRun(t *testing.T) {
 	}
 }
 
-// A later commit by an attesting task does not make it its own input (R24).
-// Control: allow task's own id in AttestationReport; the own-id refusal fails.
-func TestAnAttestingTasksLaterCommitDoesNotMakeItItsOwnFailedInput(t *testing.T) {
+// AttestationReport takes a failure only of a task among the inputs the step attests: c, `tester
+// reviewer`, needs a, so its tester attests a alone; its failure naming c, which it does not attest,
+// is refused FAILED_TASK_INVALID, and its failure naming a is taken as a's.
+// Control: in AttestationReport, take a failed id whatever inputs holds (`if seen[id] {` in place
+// of `if !slices.Contains(inputs, id) || seen[id] {`); c's failure of c is taken, and the test fails
+// at "c failing c, which its step does not attest = [c], <nil>: want FAILED_TASK_INVALID".
+func TestAFailureNamingATaskTheStepDoesNotAttestIsRefused(t *testing.T) {
 	t.Parallel()
 	stored := &record.StoredPlan{TaskAttestations: true, Tasks: []record.PlanTask{
-		{Task: "a", State: record.TaskPassed, PassedHead: "implemented-a"},
-		{Task: "c", Needs: []string{"a"}, State: record.TaskRunning, PassedHead: "reviewed-c", JoinedHead: "reviewed-c", RerunsStale: true},
+		{Task: "a"},
+		{Task: "c", Needs: []string{"a"}},
 	}, Steps: map[string][]record.PlanStep{
 		"a": {{Position: 1, Role: "implementer", Type: plan.TypeImplementation}},
 		"c": {{Position: 1, Role: "tester", Type: plan.TypeTesting}, {Position: 2, Role: "reviewer", Type: plan.TypeReview}},
 	}}
 	if failed, refusal := AttestationReport(stored, "c", 1, []string{"c"}, true); refusal == nil || refusal.Code != "FAILED_TASK_INVALID" || len(failed) != 0 {
-		t.Fatalf("c failing its own later commit = %v, %+v: want FAILED_TASK_INVALID", failed, refusal)
+		t.Fatalf("c failing c, which its step does not attest = %v, %+v: want FAILED_TASK_INVALID", failed, refusal)
 	}
 	if failed, refusal := AttestationReport(stored, "c", 1, []string{"a"}, true); refusal != nil || len(failed) != 1 || failed[0] != "a" {
-		t.Fatalf("c failing its implementation input = %v, %+v: want a", failed, refusal)
+		t.Fatalf("c failing a, the input its step attests = %v, %+v: want a", failed, refusal)
 	}
 }

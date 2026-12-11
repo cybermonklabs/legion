@@ -203,6 +203,8 @@ func stopRefusal(s TaskScope) *intake.Refusal {
 // stopUnreturned stops an ordinary failed step with no implementation step to return to.
 // An own attesting step before its task's first implementation step goes on instead (R24).
 // The stop ends the step as end says and tells its owner once. It counts no return.
+// A failed step stands in the phase of its role, where a hold always stands, so the stop's
+// refusal is an error.
 func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end StepEnd) error {
 	issue, w, at := s.issue, s.walk, s.at()
 	place, _ := w.placeIn(at)

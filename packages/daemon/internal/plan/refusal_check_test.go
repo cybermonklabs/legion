@@ -132,8 +132,8 @@ func holdsCauses(t *testing.T, p Plan, got []Refusal, want []refusalCause) {
 // merge of a, which waits for ta, a cycle of the four; (7) a later version of a plan whose task a
 // is done adds to task t, which it keeps, a step tester that attests a; (8) task z has the one step
 // acceptance:owner and needs task a, `implementer tester`, and its reason names z and that this
-// release does not carry it out yet. The same refusal holds for z with no needs while the owner's
-// sign-off needs a step before the acceptance, until #6285 carries that task out. A refused plan
+// release does not carry it out yet. The same refusal holds for z with no needs, since the owner's
+// sign-off needs a step before the acceptance. A refused plan
 // holds no other reason but the one of a plan of several merges (besideTheMerges), which (5) and
 // (6) get beside their causes. Legion takes three plans, with no reason: one where a tester attests
 // the work and no reviewer does, one where a reviewer attests it and no tester does, and one where

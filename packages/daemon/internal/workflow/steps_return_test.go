@@ -479,7 +479,7 @@ func TestAFailedStepReturnsToTheLastImplementationStepBeforeIt(t *testing.T) {
 		start.Phase != phase.Implementing {
 		t.Fatalf("the implementer's start = %+v, want a start of implementing for step 2's agent step:2:a on its claim %s, in its own session", start, second)
 	}
-	if end := lastEndOfStep(t, pool, root.Key, 3); resultOf(end) != "failed" || end.ReturnedTo == nil || *end.ReturnedTo != 2 {
+	if end := lastEndOfStep(t, pool, root.Key, "a", 3); resultOf(end) != "failed" || end.ReturnedTo == nil || *end.ReturnedTo != 2 {
 		t.Fatalf("the end of step 3 = %+v, want failed, returned to 2", end)
 	}
 	pair := phase.Pair(phase.Testing, phase.Implementing)

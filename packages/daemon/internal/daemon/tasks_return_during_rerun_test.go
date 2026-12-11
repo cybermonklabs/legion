@@ -472,6 +472,18 @@ func (r *tasksRig) rerunEndedMessages(c *stepClaimant) []listenerPublish {
 	return told
 }
 
+// toldOn is each message on c's role topic that holds report.
+func (r *tasksRig) toldOn(c *stepClaimant, report string) []listenerPublish {
+	r.t.Helper()
+	var told []listenerPublish
+	for _, message := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(c.token)) {
+		if strings.Contains(message.Message, report) {
+			told = append(told, message)
+		}
+	}
+	return told
+}
+
 // taskStepRecord is the record of attempt of step place of task in read, the zero record where it
 // holds none.
 func taskStepRecord(read stepRecordsRead, task string, place, attempt int) stepRecordRead {
@@ -524,6 +536,38 @@ const (
 	rFailure = "r's reviewer finds that a.txt breaks what b.txt needs: a fails"
 )
 
+// failAByT takes the first steps of t's tester and r's reviewer, in either order, once a and b
+// passed; t's tester then fails a at the head it read, through the completion route, and ends its
+// turn. It answers r's reviewer with the step it took, and the next step the daemon gives, with its
+// agent, which the caller checks is a's implementer's return.
+func (r *tasksRig) failAByT() (reviewer *stepClaimant, reviewed taskStep, fixer *stepClaimant, fix taskStep) {
+	t := r.t
+	t.Helper()
+	var tester *stepClaimant
+	var tested taskStep
+	for tester == nil || reviewer == nil {
+		c, step := r.nextStep("t's tester and r's reviewer")
+		switch {
+		case step.task == "t" && step.place == 1 && tester == nil:
+			tester, tested = c, step
+		case step.task == "r" && step.place == 1 && reviewer == nil:
+			reviewer, reviewed = c, step
+		default:
+			t.Fatalf("once a and b passed, the daemon gave task %s's %s step %d: want t's tester and r's reviewer", step.task, step.phase, step.place)
+		}
+	}
+
+	tHead := r.repo.Head(t, tested.branch)
+	tFails := api.HandoffCompleteRequest{Summary: tFailure, Commit: tHead, Verdict: "fail", FailedTasks: []string{"a"}}
+	tFails.HandoffID, tFails.HandoffVersion = r.writeHandoff(tester.session, "test")
+	if status, body := r.complete(tester, tFails); status != http.StatusOK {
+		t.Fatalf("t's tester's failure of a at %s = %d %s, want 200", tHead, status, body)
+	}
+	tester.endTurn()
+	fixer, fix = r.nextStep("a's implementer after t's failure")
+	return reviewer, reviewed, fixer, fix
+}
+
 // A failure of a task at an old head, which lands on the rework of an earlier return of that task,
 // shares that rework (root R24), the check's fourth case. a's and b's implementers push A1 and B1;
 // t's tester and r's reviewer start and read them. t's tester fails a, and a returns to its
@@ -556,28 +600,7 @@ func TestAFailureThatLandsOnAnEarlierReturnsReworkSharesItAndReachesItsAgent(t *
 		r.workStep(starts[id].agent, step)
 	}
 	a1 := r.lasts["a"]
-	var tester, reviewer *stepClaimant
-	var tested, reviewed taskStep
-	for tester == nil || reviewer == nil {
-		c, step := r.nextStep("t's tester and r's reviewer")
-		switch {
-		case step.task == "t" && step.place == 1 && tester == nil:
-			tester, tested = c, step
-		case step.task == "r" && step.place == 1 && reviewer == nil:
-			reviewer, reviewed = c, step
-		default:
-			t.Fatalf("once a and b passed, the daemon gave task %s's %s step %d: want t's tester and r's reviewer", step.task, step.phase, step.place)
-		}
-	}
-
-	tHead := r.repo.Head(t, tested.branch)
-	tFails := api.HandoffCompleteRequest{Summary: tFailure, Commit: tHead, Verdict: "fail", FailedTasks: []string{"a"}}
-	tFails.HandoffID, tFails.HandoffVersion = r.writeHandoff(tester.session, "test")
-	if status, body := r.complete(tester, tFails); status != http.StatusOK {
-		t.Fatalf("t's tester's failure of a at %s = %d %s, want 200", tHead, status, body)
-	}
-	tester.endTurn()
-	fixer, fix := r.nextStep("a's implementer after t's failure")
+	reviewer, reviewed, fixer, fix := r.failAByT()
 	if fix.task != "a" || fix.phase != string(phase.Implementing) || fix.place != 1 || fixer.token != starts["a"].agent.token ||
 		!strings.Contains(fix.text, tFailure) {
 		t.Fatalf("after t's tester failed a, the daemon gave task %s's %s step %d by %s, told %q: want a's implementer, in its claim %s, told t's report",
@@ -602,17 +625,8 @@ func TestAFailureThatLandsOnAnEarlierReturnsReworkSharesItAndReachesItsAgent(t *
 	if rRow := r.taskRows()["r"]; rRow.state != record.TaskRunning || rRow.wait != record.StepWaitAttestation {
 		t.Fatalf("after r's reviewer failed a, r stands %+v: want it waiting at its gate", rRow)
 	}
-	shared := func() []listenerPublish {
-		var told []listenerPublish
-		for _, message := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(fixer.token)) {
-			if strings.Contains(message.Message, rFailure) {
-				told = append(told, message)
-			}
-		}
-		return told
-	}
-	testwait.Eventually(t, "a's implementer told r's report on its role topic", func() bool { return len(shared()) > 0 })
-	if told := shared(); len(told) != 1 || !strings.Contains(told[0].Message, "Legion starts no second return") {
+	testwait.Eventually(t, "a's implementer told r's report on its role topic", func() bool { return len(r.toldOn(fixer, rFailure)) > 0 })
+	if told := r.toldOn(fixer, rFailure); len(told) != 1 || !strings.Contains(told[0].Message, "Legion starts no second return") {
 		t.Fatalf("a's implementer was told %+v: want one message that holds r's report and says Legion starts no second return", told)
 	}
 
@@ -690,28 +704,7 @@ func TestAFailureThatLandsAfterTheReworkPassedItsImplementationStepReturnsTheTas
 		t.Fatalf("after a's implementer pushed %s, the daemon gave task %s's %s step %d: want a's tester at step 2", a1, aTested.task, aTested.phase, aTested.place)
 	}
 	r.workStep(aTester, aTested)
-	var tester, reviewer *stepClaimant
-	var tested, reviewed taskStep
-	for tester == nil || reviewer == nil {
-		c, step := r.nextStep("t's tester and r's reviewer")
-		switch {
-		case step.task == "t" && step.place == 1 && tester == nil:
-			tester, tested = c, step
-		case step.task == "r" && step.place == 1 && reviewer == nil:
-			reviewer, reviewed = c, step
-		default:
-			t.Fatalf("once a and b passed, the daemon gave task %s's %s step %d: want t's tester and r's reviewer", step.task, step.phase, step.place)
-		}
-	}
-
-	tHead := r.repo.Head(t, tested.branch)
-	tFails := api.HandoffCompleteRequest{Summary: tFailure, Commit: tHead, Verdict: "fail", FailedTasks: []string{"a"}}
-	tFails.HandoffID, tFails.HandoffVersion = r.writeHandoff(tester.session, "test")
-	if status, body := r.complete(tester, tFails); status != http.StatusOK {
-		t.Fatalf("t's tester's failure of a at %s = %d %s, want 200", tHead, status, body)
-	}
-	tester.endTurn()
-	fixer, fix := r.nextStep("a's implementer after t's failure")
+	reviewer, reviewed, fixer, fix := r.failAByT()
 	if fix.task != "a" || fix.phase != string(phase.Implementing) || fix.place != 1 || fixer.token != implementer.token ||
 		fixer.session != implementer.session || !strings.Contains(fix.text, tFailure) {
 		t.Fatalf("after t's tester failed a, the daemon gave task %s's %s step %d by %s in session %s, told %q: want a's implementer, in its claim %s and session %s, told t's report",
@@ -932,17 +925,8 @@ func TestAFailureARunAgainHeldSharesTheReworkOfTheReturnThatEndedThatRun(t *test
 			t.Fatalf("after a's return, %s stands %+v: want it waiting at its gate", id, row)
 		}
 	}
-	shared := func() []listenerPublish {
-		var told []listenerPublish
-		for _, message := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(implementer.token)) {
-			if strings.Contains(message.Message, zFailure) {
-				told = append(told, message)
-			}
-		}
-		return told
-	}
-	testwait.Eventually(t, "a's implementer told z's held report on its role topic", func() bool { return len(shared()) > 0 })
-	if told := shared(); len(told) != 1 || !strings.Contains(told[0].Message, "Legion starts no second return") {
+	testwait.Eventually(t, "a's implementer told z's held report on its role topic", func() bool { return len(r.toldOn(implementer, zFailure)) > 0 })
+	if told := r.toldOn(implementer, zFailure); len(told) != 1 || !strings.Contains(told[0].Message, "Legion starts no second return") {
 		t.Fatalf("a's implementer was told %+v: want one message that holds z's report and says Legion starts no second return", told)
 	}
 	testwait.Eventually(t, "a's tester told that y's return ended its run again", func() bool { return len(r.rerunEndedMessages(tester)) > 0 })
@@ -963,7 +947,7 @@ func TestAFailureARunAgainHeldSharesTheReworkOfTheReturnThatEndedThatRun(t *test
 		t.Fatalf("the walk ran a's implementer %d times, z's tester %d times and y's tester %d times: want 2, 2 and 2. The steps taken: %v",
 			implements, zTests, yTests, r.walkedLines())
 	}
-	if told := shared(); len(told) != 1 {
+	if told := r.toldOn(implementer, zFailure); len(told) != 1 {
 		t.Fatalf("by the close, a's implementer was told z's report %d times on its role topic: want once", len(told))
 	}
 }

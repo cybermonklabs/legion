@@ -670,7 +670,7 @@ func failsIn(p phase.Phase, trigger TriggerKind) bool {
 
 // returnTarget is the last implementation step before the failed step at at. With none,
 // an own attester before the task's implementation goes on with its report (R24).
-// Ordinary failures with no return target still stop the task.
+// Any other failure with no return target stops the task.
 func (w Walk) returnTarget(at record.TaskPlace) (record.TaskPlace, bool) {
 	if at.Kind != record.PlaceStep || at.Position < 1 || at.Position > len(w.Steps) {
 		return record.TaskPlace{}, false

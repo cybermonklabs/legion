@@ -81,17 +81,17 @@ func seedStepsAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64
 	standAsRows(t, pool, key)
 }
 
-// lastEndOfStep is the newest end of the step at place step in key's step records.
-func lastEndOfStep(t *testing.T, pool *pgxpool.Pool, key string, step int) record.StepRecord {
+// lastEndOfStep is the newest end of task's step at place step in key's step records.
+func lastEndOfStep(t *testing.T, pool *pgxpool.Pool, key, task string, step int) record.StepRecord {
 	t.Helper()
 	var last *record.StepRecord
 	for _, write := range stepWrites(t, pool, key) {
-		if isEnd(write) && write.Step == step {
+		if isEnd(write) && write.Task == task && write.Step == step && write.Kind == record.PlaceStep {
 			last = &write
 		}
 	}
 	if last == nil {
-		t.Fatalf("%s holds no end of step %d", key, step)
+		t.Fatalf("%s holds no end of task %s's step %d", key, task, step)
 	}
 	return *last
 }
@@ -147,7 +147,7 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 			if strings.Contains(told, testerVerdictLabel) {
 				t.Fatalf("the implementer's task = %q, want no %s: the report is the %s's", told, testerVerdictLabel, tc.role)
 			}
-			if end := lastEndOfStep(t, pool, root.Key, 2); resultOf(end) != "failed" || end.ReturnedTo == nil || *end.ReturnedTo != 1 {
+			if end := lastEndOfStep(t, pool, root.Key, "a", 2); resultOf(end) != "failed" || end.ReturnedTo == nil || *end.ReturnedTo != 1 {
 				t.Fatalf("the end of step 2 = %+v, want failed, returned to 1", end)
 			}
 
@@ -355,7 +355,7 @@ func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
 		if starts := roleStartsOf(t, pool, root.Key, "linter"); len(starts) != 1 {
 			t.Fatalf("the linter's starts = %+v, want one", starts)
 		}
-		if end := lastEndOfStep(t, pool, root.Key, 4); resultOf(end) != "failed" || end.ReturnedTo == nil || *end.ReturnedTo != 3 {
+		if end := lastEndOfStep(t, pool, root.Key, "a", 4); resultOf(end) != "failed" || end.ReturnedTo == nil || *end.ReturnedTo != 3 {
 			t.Fatalf("the end of step 4 = %+v, want failed, returned to 3", end)
 		}
 	})

@@ -1,10 +1,8 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"log/slog"
 	"slices"
 	"testing"
 	"time"
@@ -82,8 +80,7 @@ func TestAWakeOrAStopOfAnotherClaimOfTheRoleLeavesTheWorkersBackstop(t *testing.
 	for _, act := range []string{"wake", "stop"} {
 		t.Run(act, func(t *testing.T) {
 			ctx := t.Context()
-			var logs bytes.Buffer
-			runner, sup, pool := runnerIn(t, phase.Implementing, "in_progress", &outboxPublisher{}, slog.New(slog.NewTextHandler(&logs, nil)))
+			runner, sup, pool := runnerIn(t, phase.Implementing, "in_progress", &outboxPublisher{}, quietLogger())
 			runner.backstop = time.Hour
 			st := runner.trees.(*store.Store)
 			other := recordedReleasedClaim(t, runner, role).Claim()
