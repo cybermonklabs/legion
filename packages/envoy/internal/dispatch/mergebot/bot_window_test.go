@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -185,6 +186,7 @@ func TestTheMergeBotsHookHoldsNoPassWhileItsGitHubReadsWait(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	w := newBotWindow(t, mergebot.ModePrint)
+	w.bot.TimeoutClock = clocktest.New(w.h.Clock.Now())
 	now := w.h.Clock.Now()
 	queueRead(t, w.h.Store.Pool, mergewindowtest.Repo, now.Add(-time.Hour), group("g9", 1, 9))
 	queueRead(t, w.h.Store.Pool, mergewindowtest.Repo, now.Add(-59*time.Minute))
