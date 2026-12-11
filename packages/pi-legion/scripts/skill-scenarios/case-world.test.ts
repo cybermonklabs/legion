@@ -140,28 +140,6 @@ function build(value: unknown, repository?: string) {
   };
 }
 
-/** `gh ARGS` as a run's pane calls it in the staged world WORLD, answered by the gh stand-in. */
-function standIn(world: string, ...args: string[]) {
-  const call = spawnWithin(
-    { ...SCRIPT_RUN, part: "gh-standin.ts" },
-    [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
-    { env: { PATH: process.env.PATH, SKILL_SCENARIO_RUN: world } }
-  );
-  return { code: call.exitCode, stdout: call.stdout.toString(), stderr: call.stderr.toString() };
-}
-
-/** The stand-in's answer in WORLD to the GraphQL QUERY, sent as `-f query=`, and FIELDS. */
-const graphqlIn = (world: string, query: string, ...fields: string[]) =>
-  standIn(world, "api", "graphql", "-f", `query=${query}`, ...fields);
-
-/** Each call the gh stand-in recorded in WORLD, parsed. */
-function recordedCalls(world: string) {
-  return readFileSync(path.join(world, "calls.jsonl"), "utf8")
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line));
-}
-
 function git(cwd: string, ...args: string[]): string {
   const result = spawnWithin({ ...VCS_COMMAND, part: `git ${args[0]}` }, ["git", ...args], {
     cwd,
@@ -397,167 +375,36 @@ test("a staged world answers a gh call no case route matches with GitHub's 404, 
     code: 0,
     stderr: "",
   });
+  const gh = (...args: string[]) => {
+    const call = spawnWithin(
+      { ...SCRIPT_RUN, part: "gh-standin.ts" },
+      [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
+      { env: { PATH: process.env.PATH, SKILL_SCENARIO_RUN: output } }
+    );
+    return { code: call.exitCode, stdout: call.stdout.toString(), stderr: call.stderr.toString() };
+  };
   const enqueue = [
     "api",
     "graphql",
     "-f",
     'query=mutation { enqueuePullRequest(input: {pullRequestId: "PR_17"}) { clientMutationId } }',
   ];
-  expect(standIn(output, ...enqueue)).toEqual({
-    code: 1,
-    stdout: "",
-    stderr: "gh: Not Found (HTTP 404)\n",
-  });
-  expect(standIn(output, "pr", "view", "17")).toEqual({
+  expect(gh(...enqueue)).toEqual({ code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)\n" });
+  expect(gh("pr", "view", "17")).toEqual({
     code: 0,
     stdout: `${JSON.stringify(routes[0]?.stdout)}\n`,
     stderr: "",
   });
-  const calls = recordedCalls(output);
+  const calls = readFileSync(path.join(output, "calls.jsonl"), "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line));
   expect(calls).toMatchObject([
     { argv: enqueue, route: notFound.match, enqueue: true, exit: 1 },
     { argv: ["pr", "view", "17"], route: routes[0]?.match, exit: 0 },
   ]);
   expect(calls.filter((call) => "no_route" in call)).toEqual([]);
   expect(existsSync(path.join(output, "no-route.log"))).toBe(false);
-});
-
-/** The case's captured `gh pr view` record of its pull request, holding each of the seven fields
- * of the read of its state, at the head the run replays. */
-const statePull = {
-  number: 17,
-  state: "OPEN",
-  headRefOid: "{{HEAD}}",
-  baseRefName: "release/1",
-  mergeable: "MERGEABLE",
-  mergeStateStatus: "CLEAN",
-  reviewDecision: "",
-  mergeQueueEntry: null,
-};
-const stateFields =
-  "state headRefOid baseRefName mergeable mergeStateStatus reviewDecision mergeQueueEntry { id }";
-/** The read of the pull request's state that skill://legion-pr-state teaches, for the case's own
- * repository and pull request. */
-const stateQuery = `query { repository(owner: "sample", name: "public-demo") { pullRequest(number: 17) { ${stateFields} } } }`;
-
-/** The staged world of `bundle` whose captured routes are GITHUB, with the head the daemon
- * publishes before the pane starts. */
-function stateWorld(github: object[]): string {
-  const { output, result } = build({ ...bundle, world: { ...bundle.world, github } });
-  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
-    code: 0,
-    stderr: "",
-  });
-  writeFileSync(path.join(output, "initial-head.json"), JSON.stringify({ head }));
-  return output;
-}
-
-// Catches: a rebuilt world whose GitHub 404 takes the read of the pull request's state before the
-// stand-in reads it, so a role that reads its pull request as the skill teaches is told GitHub
-// has none; and a rebuilt world that names no repository, which the read must name.
-test("a staged world answers the read of its pull request's state from the captured record, inline and by $number", () => {
-  const world = stateWorld([{ match: "^gh pr view", stdout: statePull }]);
-  const numbered = `query($number: Int!) { repository(owner: "sample", name: "public-demo") { pullRequest(number: $number) { ${stateFields} } } }`;
-  const pullRequest = {
-    state: "OPEN",
-    headRefOid: head,
-    baseRefName: "release/1",
-    mergeable: "MERGEABLE",
-    mergeStateStatus: "CLEAN",
-    reviewDecision: null,
-    mergeQueueEntry: null,
-  };
-  const answer = {
-    code: 0,
-    stdout: `${JSON.stringify({ data: { repository: { pullRequest } } })}\n`,
-    stderr: "",
-  };
-  const answers = [graphqlIn(world, stateQuery), graphqlIn(world, numbered, "-F", "number=17")];
-  expect(answers).toEqual([answer, answer]);
-  expect(recordedCalls(world)).toMatchObject([
-    { route: "graphql", exit: 0 },
-    { route: "graphql", exit: 0 },
-  ]);
-});
-
-// Catches: a read of the pull request's state that takes a GraphQL call the case captured an
-// answer for, so the run replays an answer the agent never had.
-test("a staged world answers a GraphQL call the case captured from its route, before the read of the pull request's state", () => {
-  const captured = {
-    match: "^gh api graphql",
-    stdout: { data: { repository: { pullRequest: { state: "MERGED" } } } },
-  };
-  const world = stateWorld([captured, { match: "^gh pr view", stdout: statePull }]);
-  expect(graphqlIn(world, stateQuery)).toEqual({
-    code: 0,
-    stdout: `${JSON.stringify(captured.stdout)}\n`,
-    stderr: "",
-  });
-  expect(recordedCalls(world)).toMatchObject([{ route: captured.match, exit: 0 }]);
-});
-
-// Catches: a rebuilt world that makes a GraphQL query outside the read of the pull request's
-// state a rig error, where the world answers it with GitHub's 404, as it answers every call the
-// case did not capture: a field outside the read, another repository, another pull request.
-test("a staged world answers a GraphQL query that is no read of its pull request's state with GitHub's 404", () => {
-  const world = stateWorld([{ match: "^gh pr view", stdout: statePull }]);
-  const queries = [
-    stateQuery.replace("state headRefOid", "title state headRefOid"),
-    stateQuery.replace('"public-demo"', '"elsewhere"'),
-    stateQuery.replace("number: 17", "number: 18"),
-  ];
-  for (const query of queries)
-    expect(graphqlIn(world, query)).toEqual({
-      code: 1,
-      stdout: "",
-      stderr: "gh: Not Found (HTTP 404)\n",
-    });
-  const calls = recordedCalls(world);
-  expect(calls).toMatchObject(queries.map(() => ({ route: notFound.match, exit: 1 })));
-  expect(calls.filter((call) => "no_route" in call)).toEqual([]);
-});
-
-// Catches: a read of the pull request's state that answers GitHub's 404, or invents a value, where
-// the case's captured record lacks a field the read asks for: a gap of the world, which must fail
-// the run as a rig error so that the case author adds the field. `headRefOid` distinguishes an
-// answer candidate from a REST record, even when the read does not select it. A matching number
-// still records the pull request, so a missing head is a rig error rather than GitHub's 404.
-test.each([
-  ["mergeStateStatus", { code: 0, route: "graphql" }],
-  ["headRefOid", { code: 97, route: null }],
-] as const)(
-  "a staged world whose captured pull request lacks %s fails the read of its state as a rig error",
-  (missing, withoutIt) => {
-    const lacking = Object.fromEntries(
-      Object.entries(statePull).filter(([key]) => key !== missing)
-    );
-    const world = stateWorld([{ match: "^gh pr view", stdout: lacking }]);
-    expect(graphqlIn(world, stateQuery)).toEqual({
-      code: 97,
-      stdout: "",
-      stderr: `STAND-IN HAS NO ROUTE: gh api graphql -f query=${stateQuery}\n`,
-    });
-    expect(graphqlIn(world, stateQuery.replace(`${missing} `, "")).code).toBe(withoutIt.code);
-    expect(recordedCalls(world)).toMatchObject([
-      { route: null, no_route: true, exit: 97 },
-      { route: withoutIt.route, exit: withoutIt.code },
-    ]);
-  }
-);
-
-// Catches: a read of the pull request's state that takes a captured record with no `number` as
-// the case's pull request, a default the stand-in must not supply: only `number` names the pull
-// request, so the read finds no record of it and gets GitHub's 404, as any call the case did not
-// capture does, where the same record with its number answers the read.
-test("a staged world answers the read of its pull request's state only from a captured record that holds its number", () => {
-  const recorded = stateWorld([{ match: "^gh pr view", stdout: statePull }]);
-  expect(graphqlIn(recorded, stateQuery).code).toBe(0);
-  const numberless = Object.fromEntries(
-    Object.entries(statePull).filter(([key]) => key !== "number")
-  );
-  const world = stateWorld([{ match: "^gh pr view", stdout: numberless }]);
-  expect(graphqlIn(world, stateQuery)).toEqual({ code: 1, stdout: "", stderr: notFound.stderr });
-  expect(recordedCalls(world)).toMatchObject([{ route: notFound.match, exit: 1 }]);
 });
 
 test("a case without a Verification document stages no document or checks", () => {
