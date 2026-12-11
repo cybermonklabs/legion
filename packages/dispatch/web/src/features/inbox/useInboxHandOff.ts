@@ -123,6 +123,9 @@ export function useInboxHandOff({
       if (target === "scroller" && paneRef.current !== null && paneSelection.id === next) {
         return paneScroller() ?? inboxRef.current;
       }
+      // The Inbox holds the focus only until the next item's pane is drawn (`readingHandOff`
+      // below), never as the final fallback; a focus that is already there was never lost, and
+      // the list's own stop does not take it.
       clearReadingHandOff();
       const press = pressOfWrite();
       readingHandOff.current = { next, press, release: holdHandOff(press), target };

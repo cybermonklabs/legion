@@ -337,6 +337,7 @@ test("Send change keeps the focus while its change is out, held rather than disa
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(send).toHaveAttribute("aria-disabled", "true"));
     expect(send).toBeEnabled();
+    expect(send).toHaveAccessibleName(/Sending/);
     expect(send, "Send change dropped the focus while its change was out").toHaveFocus();
     await user.keyboard("{Enter}");
     await user.click(send);
