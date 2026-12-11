@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"reflect"
+	"runtime"
 	"testing"
 	"time"
 	"unsafe"
@@ -24,6 +25,30 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 		with := DeriveIndexMemory(nil, [2]int{}, true)
 		if got, want := with.RefreshBound(0, 0, 0)-without.RefreshBound(0, 0, 0), with.Retained()-without.Retained(); got != want {
 			t.Fatalf("refresh adds %d bytes for the timer and pools, want their single retained term of %d", got, want)
+		}
+	})
+	t.Run("pinned runtime select waiters and actual processor cache bound", func(t *testing.T) {
+		if unsafe.Sizeof(uintptr(0)) == 8 {
+			if got := unsafe.Sizeof(sudogLayout{}); got != 104 {
+				t.Fatalf("Go 1.27 amd64/arm64 sudog layout=%d, want 104 bytes", got)
+			}
+			if got := allocationRound(uint64(unsafe.Sizeof(sudogLayout{})), true); got != 112 {
+				t.Fatalf("rounded sudog allocation=%d, want 112 bytes", got)
+			}
+		}
+		byName := map[string]uint64{}
+		for _, term := range DeriveIndexMemory(nil, [2]int{}, true).Terms {
+			byName[term.Name] = term.Bytes
+		}
+		waiter := allocationRound(uint64(unsafe.Sizeof(sudogLayout{})), true)
+		if got, want := byName["live configured pool/root/lease select waiters"], uint64(2*(2*ConcurrentTriesPerRoute+6+2)+3)*waiter; got != want {
+			t.Errorf("live select waiters=%d, want %d", got, want)
+		}
+		if got, want := byName["runtime per-P sudog caches (128 entries per actual P)"], uint64(runtime.GOMAXPROCS(0))*128*waiter; got != want {
+			t.Errorf("per-P select caches=%d, want %d at actual GOMAXPROCS=%d", got, want, runtime.GOMAXPROCS(0))
+		}
+		if got, want := IndexMemoryUpperBound(2048)-IndexMemoryUpperBound(1024), uint64(1024)*(allocationRound(8*uint64(unsafe.Sizeof(indexEntry{})), false)+allocationRound(4*uint64(unsafe.Sizeof(handle(0))), false)); got != want {
+			t.Errorf("fixed runtime terms changed the population slope: got=%d want=%d", got, want)
 		}
 	})
 	t.Run("the pinned allocator's final classes and large boundary", func(t *testing.T) {
@@ -73,6 +98,7 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 			"concurrent receipt identity representations",
 			"refresh worker goroutine stacks",
 			"failed-scan late replies",
+			"refresh worker/request select waiters",
 		}
 		for _, name := range required {
 			if byName[name] == 0 {

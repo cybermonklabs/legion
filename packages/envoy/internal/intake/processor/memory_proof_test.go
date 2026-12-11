@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -65,6 +66,9 @@ const (
 	memoryProofBucketBytes = 2500 << 20
 	memoryProofLimit       = uint64(1503238553) // floor(0.70 * 2 GiB)
 	memoryProofCIState     = 360 << 20          // the specification's 877,000-head cache bound
+	// Churn rounds below write exactly 1,000 records. The shared one-sided
+	// bound must admit those current-round changes in addition to live records.
+	memoryProofChurnChanges = 1000
 )
 
 var memoryProofAccess held.ProofBridge
@@ -91,7 +95,7 @@ type memoryProofTerm struct {
 
 type memoryProofReading struct {
 	Operation, Error                   string
-	PID                                int
+	PID, Processors                    int
 	Count, Decodes                     int
 	Baseline, Retained                 int64
 	Layout                             held.IndexMemoryLayout
@@ -109,12 +113,203 @@ type memoryProofReading struct {
 	FirstKeys                          [2]string
 	Processed                          map[string]int64
 	Churn                              []memoryProofChurn
+	RefreshStages                      []memoryProofRefreshStage
 }
 
 type memoryProofChurn struct {
 	Round, Live, Changes, Indexed int
 	Retained                      int64
 	Bound                         uint64
+	RefreshPeak                   [2]int64
+	RequestChildrenAfterJoin      int
+}
+
+type memoryProofRefreshStage struct {
+	Stage                                       string
+	Peak                                        [2]int64
+	Heap, Stack, PendingReplies                 uint64
+	Executors, RequestChildren, AddedGoroutines int
+}
+
+func memoryProofRefreshKeys() map[string]bool {
+	keys := make(map[string]bool, 8*held.RefreshReadsPerRoute)
+	for i := range 8 * held.RefreshReadsPerRoute {
+		route := delivery.GitHub
+		if i%2 != 0 {
+			route = delivery.Slack
+		}
+		keys[string(route)+"."+bus.SenderToken(memoryProofID(0, i))] = true
+	}
+	return keys
+}
+
+func memoryProofWire(ctx context.Context, op string, sample bool) error {
+	bounded, cancel := context.WithTimeout(ctx, bus.RequestTimeout/2)
+	defer cancel()
+	request, err := http.NewRequestWithContext(bounded, http.MethodPost, os.Getenv("ENVOY_MEMORY_PROOF_WIRE")+"?op="+op+"&sample="+strconv.FormatBool(sample), nil)
+	if err != nil {
+		return err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		return fmt.Errorf("wire barrier %s: HTTP %d: %s", op, response.StatusCode, body)
+	}
+	_, err = io.Copy(io.Discard, response.Body)
+	return err
+}
+
+type memoryProofRefreshBarrier struct {
+	keys           map[string]bool
+	active, peak   [3][2]atomic.Int64
+	release        [2]chan struct{}
+	opened         [2]sync.Once
+	baseGoroutines int
+}
+
+func newMemoryProofRefreshBarrier(keys map[string]bool) *memoryProofRefreshBarrier {
+	return &memoryProofRefreshBarrier{
+		keys:           keys,
+		release:        [2]chan struct{}{make(chan struct{}), make(chan struct{})},
+		baseGoroutines: runtime.NumGoroutine(),
+	}
+}
+
+func (b *memoryProofRefreshBarrier) observe(ctx context.Context, route delivery.Route, key, point string, encoded uint64) {
+	if b.keys != nil && !b.keys[key] {
+		return
+	}
+	lane := 0
+	if route == delivery.Slack {
+		lane = 1
+	}
+	stage := 0
+	switch point {
+	case "request":
+	case "response":
+		b.active[0][lane].Add(-1)
+		stage = 1
+	case "decoded":
+		stage = 2
+	case "done":
+		if encoded == 0 {
+			b.active[0][lane].Add(-1)
+		}
+		return
+	default:
+		return
+	}
+	n := b.active[stage][lane].Add(1)
+	for previous := b.peak[stage][lane].Load(); previous < n && !b.peak[stage][lane].CompareAndSwap(previous, n); previous = b.peak[stage][lane].Load() {
+	}
+	if stage == 0 {
+		return // The external selective proxy holds the request on the wire.
+	}
+	defer b.active[stage][lane].Add(-1)
+	select {
+	case <-b.release[stage-1]:
+	case <-ctx.Done():
+	}
+}
+
+func (b *memoryProofRefreshBarrier) open(stage string) {
+	i := 0
+	if stage == "decoded" {
+		i = 1
+	}
+	b.opened[i].Do(func() { close(b.release[i]) })
+}
+
+func (b *memoryProofRefreshBarrier) sample(ctx context.Context, point string) (memoryProofRefreshStage, error) {
+	row := memoryProofRefreshStage{Stage: point}
+	stage := slices.Index([]string{"request", "response", "decoded"}, point)
+	if stage < 0 {
+		return row, fmt.Errorf("unknown refresh stage %q", point)
+	}
+	limit := int64(held.RefreshReadsPerRoute)
+	giveUp := time.NewTimer(2 * time.Second)
+	tick := time.NewTicker(time.Millisecond)
+	defer giveUp.Stop()
+	defer tick.Stop()
+	var fullSince time.Time
+observing:
+	for {
+		row.AddedGoroutines = max(row.AddedGoroutines, runtime.NumGoroutine()-b.baseGoroutines)
+		a, z := b.active[stage][0].Load(), b.active[stage][1].Load()
+		if a > limit || z > limit || row.AddedGoroutines > 4*held.RefreshReadsPerRoute+32 {
+			break
+		}
+		if a == limit && z == limit {
+			if fullSince.IsZero() {
+				fullSince = time.Now()
+			} else if time.Since(fullSince) >= 50*time.Millisecond {
+				break
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return row, ctx.Err()
+		case <-giveUp.C:
+			break observing // Report numeric occupancy, not a timeout-only failure.
+		case <-tick.C:
+		}
+	}
+	row.Heap = uint64(memoryProofHeap())
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+	row.Stack = stats.StackInuse
+	row.Peak = [2]int64{b.peak[stage][0].Load(), b.peak[stage][1].Load()}
+	row.PendingReplies = uint64(max(int64(0), b.active[0][0].Load()+b.active[0][1].Load()))
+	row.Executors, row.RequestChildren = memoryProofRefreshGoroutines()
+	return row, nil
+}
+
+func memoryProofRefreshGoroutines() (executors, requests int) {
+	stacks := make([]runtime.StackRecord, runtime.NumGoroutine()+16)
+	n, ok := runtime.GoroutineProfile(stacks)
+	for !ok {
+		stacks = make([]runtime.StackRecord, n+16)
+		n, ok = runtime.GoroutineProfile(stacks)
+	}
+	for _, stack := range stacks[:n] {
+		var executor, request bool
+		for _, pc := range stack.Stack() {
+			if fn := runtime.FuncForPC(pc); fn != nil {
+				name := fn.Name()
+				executor = executor || strings.Contains(name, "held.(*Store).refreshRoute")
+				request = request || strings.Contains(name, "bus.Bounded[") && strings.HasSuffix(name, ".func1")
+			}
+		}
+		if executor {
+			executors++
+		}
+		if request {
+			requests++
+		}
+	}
+	return executors, requests
+}
+
+func memoryProofCheckRefresh(t *testing.T, rows []memoryProofRefreshStage) {
+	t.Helper()
+	require.Len(t, rows, 3, "all three real refresh stages must be measured")
+	for _, row := range rows {
+		for lane, route := range delivery.Routes() {
+			require.LessOrEqual(t, row.Peak[lane], int64(held.RefreshReadsPerRoute), "%s %s refresh occupancy-never-exceeds-limit", row.Stage, route)
+			require.EqualValues(t, held.RefreshReadsPerRoute, row.Peak[lane], "%s %s refresh occupancy-equals-limit", row.Stage, route)
+		}
+		require.LessOrEqual(t, row.Executors, 2*(held.RefreshReadsPerRoute+1)+4, "%s bounded-worker assertion", row.Stage)
+		// Request children are independent of refresh executors. Concurrent
+		// materialization/replay reads have their own admission bounds.
+		admitted := admission.IncomingGitHubLimit + admission.HeldGitHubLimit + admission.IncomingSlackLimit + admission.HeldSlackLimit + 1
+		require.LessOrEqual(t, row.RequestChildren, 2*held.RefreshReadsPerRoute+admitted+4)
+		require.LessOrEqual(t, row.AddedGoroutines, 4*held.RefreshReadsPerRoute+2*admitted+12)
+		t.Logf("refresh stage=%s peaks=%v executors=%d request children=%d added goroutines=%d heap=%d stacks=%d pending replies=%d", row.Stage, row.Peak, row.Executors, row.RequestChildren, row.AddedGoroutines, row.Heap, row.Stack, row.PendingReplies)
+	}
 }
 
 type memoryProofChild struct {
@@ -128,8 +323,40 @@ type memoryProofChild struct {
 func memoryProofStart(t *testing.T, rig *proctest.Rig, generator string) *memoryProofChild {
 	t.Helper()
 	c := &memoryProofChild{}
+	proxy := testnats.StartProxy(t, rig.URL)
+	var wireMu sync.Mutex
+	var wireGates []*testnats.Withheld
+	wire := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		wireMu.Lock()
+		defer wireMu.Unlock()
+		switch request.URL.Query().Get("op") {
+		case "hold":
+			if len(wireGates) != 0 {
+				http.Error(w, "leader requests already held", http.StatusConflict)
+				return
+			}
+			subject := "$JS.API.STREAM.MSG.GET.KV_" + bus.IntakeHeldBucket
+			if request.URL.Query().Get("sample") == "true" {
+				for key := range memoryProofRefreshKeys() {
+					wireGates = append(wireGates, proxy.Withhold(subject, "$KV."+bus.IntakeHeldBucket+"."+key+`"`))
+				}
+			} else {
+				for _, route := range delivery.Routes() {
+					wireGates = append(wireGates, proxy.Withhold(subject, "$KV."+bus.IntakeHeldBucket+"."+string(route)+"."))
+				}
+			}
+		case "release":
+			for _, gate := range wireGates {
+				gate.Release()
+			}
+			wireGates = nil
+		default:
+			http.Error(w, "unknown wire barrier operation", http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(wire.Close)
 	c.cmd = exec.CommandContext(t.Context(), memoryProofCopy(t))
-	c.cmd.Env = append(os.Environ(), memoryProofRole+"=measure", "ENVOY_MEMORY_PROOF_URL="+rig.URL, "ENVOY_MEMORY_PROOF_GENERATOR="+generator)
+	c.cmd.Env = append(os.Environ(), memoryProofRole+"=measure", "ENVOY_MEMORY_PROOF_URL="+proxy.URL(), "ENVOY_MEMORY_PROOF_GENERATOR="+generator, "ENVOY_MEMORY_PROOF_WIRE="+wire.URL)
 	var err error
 	c.w, err = c.cmd.StdinPipe()
 	require.NoError(t, err)
@@ -178,6 +405,7 @@ func TestHeldMemoryDerivationAndDecodeOccupancy(t *testing.T) {
 			read := child.ask(t, memoryProofCommand{Op: "calibrate", Count: count})
 			fills = append(fills, read)
 			memoryProofCheckCalibration(t, read)
+			memoryProofCheckRefresh(t, read.RefreshStages)
 			fault := child.ask(t, memoryProofCommand{Op: "omitted-snapshot", Count: count})
 			require.GreaterOrEqual(t, fault.SnapshotBytes, uint64(96*count))
 			if memoryProofDistance(fault.Retained, int64(fault.Layout.Retained())) <= int64(32*count) {
@@ -255,6 +483,7 @@ func memoryProofDistance(a, b int64) int64 {
 
 func memoryProofLarger(a, b memoryProofReading) memoryProofReading {
 	a.Heap, a.Stack, a.Runtime, a.NonHeap, a.RSS = max(a.Heap, b.Heap), max(a.Stack, b.Stack), max(a.Runtime, b.Runtime), max(a.NonHeap, b.NonHeap), max(a.RSS, b.RSS)
+	a.Processors = max(a.Processors, b.Processors)
 	return a
 }
 
@@ -357,7 +586,19 @@ func memoryProofFill(t *testing.T, rig *proctest.Rig, shape string) int {
 	due := time.Date(2500, 1, 1, 0, 0, 0, 0, time.UTC)
 	count := 0
 	for {
-		r := memoryProofRecord(delivery.GitHub, memoryProofID(0, count), event, body, due)
+		route, recordEvent, recordBody := delivery.GitHub, event, body
+		// Keep a bounded Slack sample in the same full bucket, so both
+		// declared route pools can fill for either record class. The rest
+		// of the population remains the existing smallest GitHub corpus.
+		if count < 8*held.RefreshReadsPerRoute && count%2 != 0 {
+			route = delivery.Slack
+			size := len(slackBody(t, memoryProofID(0, count)))
+			if shape == "512 KiB inline" {
+				size = delivery.InlineLimit
+			}
+			recordEvent, recordBody = memoryProofWorkBody(t, route, memoryProofID(0, count), size)
+		}
+		r := memoryProofRecord(route, memoryProofID(0, count), recordEvent, recordBody, due)
 		_, err := kv.Put(held.Key(intaketest.Identity(t, r.Delivery.Route, r.Delivery.SenderID, r.Delivery.Digest)), memoryProofEncode(t, r))
 		if err != nil {
 			info, readErr := rig.JS.StreamInfo("KV_" + bus.IntakeHeldBucket)
@@ -526,6 +767,7 @@ func memoryProofMemory(read *memoryProofReading) {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 	read.PID = os.Getpid()
+	read.Processors = runtime.GOMAXPROCS(0)
 	read.Heap, read.Stack = max(read.Heap, m.HeapAlloc), max(read.Stack, m.StackSys)
 	read.Runtime = max(read.Runtime, m.MSpanSys+m.MCacheSys+m.GCSys+m.OtherSys)
 	read.NonHeap = max(read.NonHeap, m.Sys-m.HeapSys)
@@ -550,6 +792,8 @@ type memoryProofComponent struct {
 	first                  [2]string
 	registry               *metrics.Registry
 	peak                   memoryProofReading
+	refreshClock           *materializationRefreshClock
+	refresh                *memoryProofRefreshBarrier
 }
 
 type memoryProofBarrier struct {
@@ -667,6 +911,34 @@ func memoryProofRunHelper(role string) error {
 			read, err = c.churn(context.Background(), cmd.Count, cmd.Point)
 		case "all-due":
 			read, err = c.allDue(context.Background(), cmd.Count)
+		case "refresh-start":
+			if c.p == nil {
+				err = errors.New("refresh occupancy needs a running processor")
+				break
+			}
+			c.orderMu.Lock()
+			c.refresh = newMemoryProofRefreshBarrier(memoryProofRefreshKeys())
+			c.orderMu.Unlock()
+			err = memoryProofWire(context.Background(), "hold", true)
+			if err == nil {
+				for range 2 {
+					c.refreshClock.permits <- struct{}{}
+				}
+			}
+		case "refresh-sample":
+			if c.refresh == nil {
+				err = errors.New("refresh barriers not installed")
+				break
+			}
+			var sample memoryProofRefreshStage
+			sample, err = c.refresh.sample(context.Background(), cmd.Point)
+			read.RefreshStages = []memoryProofRefreshStage{sample}
+		case "refresh-open":
+			if cmd.Point == "request" {
+				err = memoryProofWire(context.Background(), "release", false)
+			} else if c.refresh != nil {
+				c.refresh.open(cmd.Point)
+			}
 		default:
 			err = fmt.Errorf("unknown command %q", cmd.Op)
 		}
@@ -684,11 +956,19 @@ func memoryProofRunHelper(role string) error {
 
 func (c *memoryProofComponent) calibrate(ctx context.Context, count int, omitted bool) (memoryProofReading, error) {
 	read := memoryProofReading{Count: count}
-	kv, err := bus.OpenKeyValue(ctx, c.client.Connection(), c.client.JS(), bus.IntakeHeldBucket)
+	// A previous calibration may have grown response maps and request caches.
+	// This fresh client has never constructed or exercised a refresh pool.
+	client, err := bus.Connect([]string{os.Getenv("ENVOY_MEMORY_PROOF_URL")}, bus.WithName("fresh held calibration"), bus.WithStreamMessageReads(),
+		bus.WithLogger(slog.New(slog.NewJSONHandler(io.Discard, nil))), bus.WithEnvironment(func(string) (string, bool) { return "", false }))
 	if err != nil {
 		return read, err
 	}
-	state, err := bus.OpenKeyValue(ctx, c.client.Connection(), c.client.JS(), bus.IntakeStateBucket)
+	defer client.Close()
+	kv, err := bus.OpenKeyValue(ctx, client.Connection(), client.JS(), bus.IntakeHeldBucket)
+	if err != nil {
+		return read, err
+	}
+	state, err := bus.OpenKeyValue(ctx, client.Connection(), client.JS(), bus.IntakeStateBucket)
 	if err != nil {
 		return read, err
 	}
@@ -698,6 +978,9 @@ func (c *memoryProofComponent) calibrate(ctx context.Context, count int, omitted
 		return read, err
 	}
 	registry := metrics.New()
+	if err := memoryProofAccess.WarmClient(ctx, kv); err != nil {
+		return read, err
+	}
 	for range 2 {
 		if err := memoryProofAccess.Warm(ctx, kv); err != nil {
 			return read, err
@@ -713,24 +996,11 @@ func (c *memoryProofComponent) calibrate(ctx context.Context, count int, omitted
 		return read, err
 	}
 	var readMu sync.Mutex
-	// Sampling at capacity/page boundaries pauses inside real decoding. It
-	// avoids millions of forced GCs, while retaining each observed maximum.
 	memoryProofAccess.AfterDecode(store, func(encoded, materialized uint64) {
 		readMu.Lock()
 		defer readMu.Unlock()
 		read.Decodes++
 		read.Encoded, read.Materialized = max(read.Encoded, encoded), max(read.Materialized, materialized)
-		n := read.Decodes
-		if n&(n-1) != 0 && n%100000 != 0 && n != count {
-			return
-		}
-		layout := memoryProofAccess.Layout(store, timer)
-		live := memoryProofHeap() - read.Baseline
-		memoryProofMemory(&read)
-		bound := layout.RefreshBound(count, encoded, materialized)
-		read.RefreshPeak = max(read.RefreshPeak, uint64(max(0, live)))
-		read.RefreshBound = max(read.RefreshBound, bound)
-		read.RefreshExcess = max(read.RefreshExcess, live-int64(bound))
 	})
 	running, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
@@ -748,10 +1018,43 @@ func (c *memoryProofComponent) calibrate(ctx context.Context, count int, omitted
 			runtime.Gosched()
 		}
 	}
-	if err := memoryProofAccess.Refresh(ctx, store); err != nil {
+	barriers := newMemoryProofRefreshBarrier(nil)
+	restore := memoryProofAccess.ReadHooks(store, barriers.observe)
+	if err := memoryProofWire(ctx, "hold", false); err != nil {
+		restore()
 		stop()
 		<-done
 		return read, err
+	}
+	refreshDone := make(chan error, 1)
+	go func() { refreshDone <- memoryProofAccess.Refresh(ctx, store) }()
+	var refreshErr error
+	for _, stage := range []string{"request", "response", "decoded"} {
+		sample, sampleErr := barriers.sample(ctx, stage)
+		refreshErr = errors.Join(refreshErr, sampleErr)
+		read.RefreshStages = append(read.RefreshStages, sample)
+		layout := memoryProofAccess.Layout(store, timer)
+		live := int64(sample.Heap) - read.Baseline
+		readMu.Lock()
+		encoded, materialized := read.Encoded, read.Materialized
+		readMu.Unlock()
+		bound := layout.RefreshBound(count, encoded, materialized)
+		read.RefreshPeak = max(read.RefreshPeak, uint64(max(int64(0), live)))
+		read.RefreshBound = max(read.RefreshBound, bound)
+		read.RefreshExcess = max(read.RefreshExcess, live-int64(bound))
+		memoryProofMemory(&read)
+		if stage == "request" {
+			refreshErr = errors.Join(refreshErr, memoryProofWire(ctx, "release", false))
+		} else {
+			barriers.open(stage)
+		}
+	}
+	refreshErr = errors.Join(refreshErr, <-refreshDone)
+	restore()
+	if refreshErr != nil {
+		stop()
+		<-done
+		return read, refreshErr
 	}
 	memoryProofAccess.AfterDecode(store, nil)
 	read.Layout = memoryProofAccess.Layout(store, timer)
@@ -795,6 +1098,8 @@ func (c *memoryProofComponent) boot(ctx context.Context) error {
 		return errors.New("processor already running")
 	}
 	c.clock = clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	c.refreshClock = newMaterializationRefreshClock(c.clock)
+	c.refresh = nil
 	c.reads, c.mapped, c.network = map[string]*memoryProofBarrier{}, map[string]*memoryProofBarrier{}, map[string]*memoryProofBarrier{}
 	c.first = [2]string{}
 	for point := range materializationLimits() {
@@ -807,10 +1112,18 @@ func (c *memoryProofComponent) boot(ctx context.Context) error {
 	logger := logging.NewWithWriter("memory-proof", io.Discard)
 	c.registry = metrics.New()
 	var err error
-	c.p, err = processor.New(processor.Config{Bus: c.client, Publisher: memoryProofPublisher{c, ghrename.Publishing(c.client, ghrename.Renames{}, logger)}, Hooks: proctest.HookList(), Holder: "memory-proof", Clock: c.clock, Logger: logger, Metrics: c.registry})
+	c.p, err = processor.New(processor.Config{Bus: c.client, Publisher: memoryProofPublisher{c, ghrename.Publishing(c.client, ghrename.Renames{}, logger)}, Hooks: proctest.HookList(), Holder: "memory-proof", Clock: c.refreshClock, Logger: logger, Metrics: c.registry})
 	if err != nil {
 		return err
 	}
+	memoryProofAccess.ReadHooks(processor.HeldStoreForTest(c.p), func(ctx context.Context, route delivery.Route, key, point string, encoded uint64) {
+		c.orderMu.Lock()
+		barriers := c.refresh
+		c.orderMu.Unlock()
+		if barriers != nil {
+			barriers.observe(ctx, route, key, point, encoded)
+		}
+	})
 	for lane, route := range delivery.Routes() {
 		gate := processor.MaterializationAdmissionForTest(c.p).Gate(route, admission.Held)
 		gate.Pause()
@@ -848,6 +1161,13 @@ func (c *memoryProofComponent) boot(ctx context.Context) error {
 func (c *memoryProofComponent) shutdown() error {
 	if c.stop == nil {
 		return nil
+	}
+	if c.refresh != nil {
+		c.refresh.open("response")
+		c.refresh.open("decoded")
+		if err := memoryProofWire(context.Background(), "release", false); err != nil {
+			return err
+		}
 	}
 	c.stop()
 	err := <-c.done
@@ -1203,6 +1523,9 @@ func memoryProofOccupancy(t *testing.T, rig *proctest.Rig, child *memoryProofChi
 			point := memoryProofPoint(route, admission.Held)
 			memoryProofAwait(t, child, "all eight held workers queued on "+string(route), func(r memoryProofReading) bool { return r.Waiting[point] == held.ConcurrentTriesPerRoute })
 		}
+		// Start the actual serving refreshers only after initial discovery and
+		// admission queues exist. Future background keys alone are gated;
+		// retry leader reads retain their separate admission limits.
 		child.ask(t, memoryProofCommand{Op: "resume"})
 		repair := fillCIEvents(t, rig)
 		for lane, route := range delivery.Routes() {
@@ -1226,11 +1549,20 @@ func memoryProofOccupancy(t *testing.T, rig *proctest.Rig, child *memoryProofChi
 			key := memoryProofPoint(point.route, point.stage)
 			memoryProofAwait(t, child, "body-read occupancy "+key, func(r memoryProofReading) bool { return r.Reads[key] == limit })
 		}
+		child.ask(t, memoryProofCommand{Op: "refresh-start"})
+		wirePeak := child.ask(t, memoryProofCommand{Op: "refresh-sample", Point: "request"})
+		child.ask(t, memoryProofCommand{Op: "refresh-open", Point: "request"})
+		responsePeak := child.ask(t, memoryProofCommand{Op: "refresh-sample", Point: "response"})
 		child.ask(t, memoryProofCommand{Op: "open-read"})
 		for point, limit := range materializationLimits() {
 			key := memoryProofPoint(point.route, point.stage)
 			memoryProofAwait(t, child, "decode/map occupancy "+key, func(r memoryProofReading) bool { return r.Mapped[key] == limit })
 		}
+		child.ask(t, memoryProofCommand{Op: "refresh-open", Point: "response"})
+		decodedPeak := child.ask(t, memoryProofCommand{Op: "refresh-sample", Point: "decoded"})
+		stages := append(append(wirePeak.RefreshStages, responsePeak.RefreshStages...), decodedPeak.RefreshStages...)
+		memoryProofCheckRefresh(t, stages)
+		t.Logf("refresh pools overlap actual materialization phase=%d: %s", phase, memoryProofJSON(stages))
 		for _, stage := range []admission.Stage{admission.Incoming, admission.Held} {
 			child.ask(t, memoryProofCommand{Op: "open-mapped", Point: memoryProofPoint(delivery.Slack, stage)})
 		}
@@ -1256,6 +1588,7 @@ func memoryProofOccupancy(t *testing.T, rig *proctest.Rig, child *memoryProofChi
 		memoryProofAwait(t, child, "one thousand due records and durable-bounded incoming work processed", func(r memoryProofReading) bool {
 			return r.Processed["github"] == githubTotal && r.Processed["slack"] == slackTotal+1
 		})
+		child.ask(t, memoryProofCommand{Op: "refresh-open", Point: "decoded"})
 		for _, route := range delivery.Routes() {
 			for i := range 500 {
 				_, err := kv.Get(string(route) + "." + bus.SenderToken(memoryProofID(2, int(route[0])*1000+i)))
@@ -1445,12 +1778,33 @@ func (c *memoryProofComponent) churn(ctx context.Context, rounds int, base strin
 				return read, fmt.Errorf("round %d Hold %d: created=%t err=%v", round, i, created, err)
 			}
 		}
+		// Both decoded cohorts are paused before any merge. Removal has one
+		// owner in this goroutine, never one writer per concurrent callback.
 		scan, cancel := context.WithCancel(ctx)
-		var removalErr error
-		memoryProofAccess.AfterDecode(store, func(uint64, uint64) { removalErr = remove(round, "remove"); cancel() })
-		err := memoryProofAccess.Refresh(scan, store)
+		barriers := newMemoryProofRefreshBarrier(nil)
+		barriers.open("response")
+		restore := memoryProofAccess.ReadHooks(store, barriers.observe)
+		refreshDone := make(chan error, 1)
+		go func() { refreshDone <- memoryProofAccess.Refresh(scan, store) }()
+		cohort, removalErr := barriers.sample(ctx, "decoded")
+		if removalErr == nil {
+			for _, peak := range cohort.Peak {
+				if peak != int64(held.RefreshReadsPerRoute) {
+					removalErr = fmt.Errorf("churn decoded occupancy-equals-limit: peaks=%v limit=%d", cohort.Peak, held.RefreshReadsPerRoute)
+				}
+			}
+		}
+		if removalErr == nil {
+			removalErr = remove(round, "remove")
+		}
 		cancel()
-		memoryProofAccess.AfterDecode(store, nil)
+		barriers.open("decoded")
+		err := <-refreshDone
+		restore()
+		_, childrenAfterJoin := memoryProofRefreshGoroutines()
+		if childrenAfterJoin > 2*held.RefreshReadsPerRoute {
+			return read, fmt.Errorf("churn round %d accumulated %d request children after refresh join, bound=%d", round, childrenAfterJoin, 2*held.RefreshReadsPerRoute)
+		}
 		if removalErr != nil {
 			return read, removalErr
 		}
@@ -1487,7 +1841,7 @@ func (c *memoryProofComponent) churn(ctx context.Context, rounds int, base strin
 			return read, err
 		}
 		retained := memoryProofHeap() - read.Baseline
-		read.Churn = append(read.Churn, memoryProofChurn{Round: round, Live: live, Changes: 1000, Indexed: memoryProofAccess.Entries(store), Retained: retained, Bound: held.IndexMemoryUpperBound(live + 1000)})
+		read.Churn = append(read.Churn, memoryProofChurn{Round: round, Live: live, Changes: memoryProofChurnChanges, Indexed: memoryProofAccess.Entries(store), Retained: retained, Bound: held.IndexMemoryUpperBound(live + memoryProofChurnChanges), RefreshPeak: cohort.Peak, RequestChildrenAfterJoin: childrenAfterJoin})
 	}
 	runtime.KeepAlive(store)
 	return read, nil
@@ -1505,7 +1859,7 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	for _, read := range fills {
 		encoded, materialized = max(encoded, read.Encoded), max(materialized, read.Materialized)
 	}
-	index := held.IndexMemoryUpperBound(int(population))
+	index := held.IndexMemoryUpperBound(int(population) + memoryProofChurnChanges)
 	// The shared one-sided bound already covers the index slots and heaps.
 	// Refresh overhead adds only the two bounded key-page walks, decoded
 	// records, and old storage during one shard growth per route (2/256).
@@ -1524,8 +1878,8 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 		Bytes      uint64
 	}
 	terms := []accountingTerm{
-		{"held index at conservative maximum population", "shared layout-derived upper bound", index},
-		{"in-place refresh, page/record decode and old-array growth", "shared refresh derivation plus conservative full-index growth allowance", refresh},
+		{"held index at conservative maximum population plus this round's 1,000 changes", "shared layout-derived upper bound; current-round changes, not lifetime writes", index},
+		{"in-place refresh, page/record decode, request children, pending replies and old-array growth", "shared refresh derivation (32 live readers and late replies) plus conservative full-index growth allowance", refresh},
 		{"simultaneous raw bodies and worst-shape decode/map across all production gates", "sum of isolated no-GC measured stage maxima", decodeTotal},
 		{"envoy_ci_state, 877,000 heads", "specification conservative cache bound, not a new measurement", memoryProofCIState},
 		{"envoy_ci_evidence, 877,000 heads", "UNMEASURED (waits on INFRA-8376)", 0},
@@ -1536,8 +1890,12 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	terms = append(terms, accountingTerm{"incoming durable messages, sender metadata and progress contexts", "existing 1,000 GitHub + 100 Slack durable bounds, worst inline body plus 4 KiB per delivery", durableBuffers})
 	clientBuffers := uint64(2*(8<<20) + (32 << 20))
 	terms = append(terms, accountingTerm{"NATS client read/write/reconnect and subscription framing buffers", "conservative 48 MiB reservation, durable payloads charged separately", clientBuffers})
-	stacks := max(uint64(64<<20), 2*observed.Stack+uint64(admission.IncomingGitHubLimit+admission.HeldGitHubLimit+admission.IncomingSlackLimit+admission.HeldSlackLimit+1)*(8<<20))
-	terms = append(terms, accountingTerm{"runtime stacks, including overlapping recursive decoding", "twice observed stack system bytes plus 8 MiB per materializing worker; at least 64 MiB", stacks})
+	// The shared refresh derivation's 16 KiB cached-stack class is NOT a
+	// maximum goroutine stack size. Keep a separate conservative reserve for
+	// all 32 refresh workers and their 32 bus.Bounded request children.
+	refreshStacks := uint64(4*held.RefreshReadsPerRoute) * (8 << 20)
+	stacks := max(uint64(64<<20), 2*observed.Stack+uint64(admission.IncomingGitHubLimit+admission.HeldGitHubLimit+admission.IncomingSlackLimit+admission.HeldSlackLimit+1)*(8<<20)) + refreshStacks
+	terms = append(terms, accountingTerm{"runtime stacks, including refresh workers/request children and recursive decoding", "existing conservative stack reserve plus 8 MiB for each refresh worker and request child; no small-stack-cache maximum assumption", stacks})
 	runtimeBytes := max(uint64(64<<20), 2*observed.Runtime)
 	terms = append(terms, accountingTerm{"runtime spans, caches, GC metadata and other runtime allocations", "twice measured runtime system allocations, at least 64 MiB", runtimeBytes})
 	nonHeap := max(uint64(64<<20), 2*observed.NonHeap)

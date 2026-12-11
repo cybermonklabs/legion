@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/intake/admission"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -90,6 +91,26 @@ type channelLayout struct {
 	receivers, senders [2]unsafe.Pointer
 	bubble             unsafe.Pointer
 	lock               uintptr
+}
+
+// Go 1.27 runtime/runtime2.go:sudog. The channel element and channel fields are
+// maybeTraceablePtr values (pointer plus uintptr), not single machine words.
+// On amd64/arm64 this is 104 bytes, rounded to the 112-byte pointerful class.
+type sudogLayout struct {
+	g, next, previous unsafe.Pointer
+	element           struct {
+		pointer unsafe.Pointer
+		address uintptr
+	}
+	acquired, released         int64
+	ticket                     uint32
+	isSelect, success          bool
+	waiters                    uint16
+	parent, waitLink, waitTail unsafe.Pointer
+	channel                    struct {
+		pointer unsafe.Pointer
+		address uintptr
+	}
 }
 type gaugeLayout struct {
 	name, help string
@@ -187,20 +208,18 @@ type respMapGroupLayout struct {
 	}
 }
 
-// refreshWorkerStackBytes bounds one refresh worker goroutine stack.
-// Go 1.27 starts goroutines at runtime.stackMin (2 KiB, fixedStack on Linux;
-// runtime/stack.go) and caches four power-of-two small-stack orders up to
-// fixedStack<<(_NumStackOrders-1) = 16 KiB (_StackCacheSize = 32 KiB,
-// _NumStackOrders = 4; runtime/malloc.go). Charging 16 KiB per worker covers
-// the JSON + gob decode and NATS leader request call stack.
+// refreshWorkerStackBytes charges the top cached small-stack class, NOT a
+// maximum goroutine stack. Go can grow beyond it. The resident proof retains
+// an additional conservative stack reserve for refresh workers and their
+// bounded I/O children, and reports actual StackInuse separately from HeapAlloc.
 const refreshWorkerStackBytes uint64 = 16 << 10
 
 // DeriveIndexMemory uses ACTUAL capacities, not an assumed corpus/population.
 // slots describes the fixed 512 shards; nil describes an empty index.
 // includeTimer includes its registrations in an initially empty registry and
 // the configured fixed pools' heap upper bound. Unit calibration starts those
-// real pools. Runtime stacks, client caches, GC and non-heap are separate terms
-// for the resident proof, never implicitly included in a count-scaled term.
+// real pools. Runtime select waiters/caches are fixed terms below. Stacks, GC,
+// other client caches and non-heap remain separate resident-proof terms.
 func DeriveIndexMemory(slots []int, heaps [2]int, includeTimer bool) IndexMemoryLayout {
 	l := IndexMemoryLayout{Terms: []MemoryTerm{
 		{Name: "Store: index directory, epochs, write locks, fixed claims and slice headers", Bytes: allocationRound(uint64(unsafe.Sizeof(Store{})), true)},
@@ -248,8 +267,29 @@ func DeriveIndexMemory(slots []int, heaps [2]int, includeTimer bool) IndexMemory
 	closureBytes := allocationRound(uint64(unsafe.Sizeof(workerClosureLayout{})), true) +
 		allocationRound(uint64(unsafe.Sizeof(waitGroupGoClosureLayout{})), true)
 	l.RunningFixed += fixedContexts*(contextBytes+closureBytes) + 3*allocationRound(uint64(unsafe.Sizeof(sync.WaitGroup{})), true)
+	// At most eight registered admissions per route: pending metadata, one
+	// Ticket/ready channel/release method per claim, and each held gate's
+	// bounded waiter heap. Incoming gates remain a processor-stage term.
+	admissionBytes := 2 * (allocationRound(uint64(unsafe.Sizeof([ConcurrentTriesPerRoute]pendingAttempt{})), true) +
+		ConcurrentTriesPerRoute*(allocationRound(uint64(unsafe.Sizeof(admission.Ticket{})), true)+header+
+			allocationRound(uint64(unsafe.Sizeof(methodLayout{})), true)) +
+		allocationRound(ConcurrentTriesPerRoute*uint64(unsafe.Sizeof(uintptr(0))), true) +
+		allocationRound(uint64(unsafe.Sizeof(admission.Gate{})), true))
+	l.RunningFixed += admissionBytes
 	if includeTimer {
 		l.Terms = append(l.Terms, MemoryTerm{Name: "configured route pools, channel buffers, closures, contexts and timers (fixed upper bound)", Bytes: l.RunningFixed})
+		// Idle workers select on two channels; dispatchers on at most six
+		// (including admission readiness); refreshers and the lease renewal
+		// sleep on two. The root waits on one route result. These live
+		// waiters are distinct from runtime P.sudogbuf's 128 cached objects
+		// per actual GOMAXPROCS. GC clears only the CENTRAL cache
+		// (runtime/mgc.go:clearpools); the per-P caches survive it.
+		waiter := allocationRound(uint64(unsafe.Sizeof(sudogLayout{})), true)
+		live := uint64(2*(2*ConcurrentTriesPerRoute+6+2) + 3)
+		l.Terms = append(l.Terms,
+			MemoryTerm{Name: "live configured pool/root/lease select waiters", Bytes: live * waiter},
+			MemoryTerm{Name: "runtime per-P sudog caches (128 entries per actual P)", Bytes: uint64(runtime.GOMAXPROCS(0)) * 128 * waiter},
+			MemoryTerm{Name: "client response map retained at bounded refresh/page/control concurrency", Bytes: responseMapBytes(2*RefreshReadsPerRoute + 4)})
 	}
 	return l
 }
@@ -321,13 +361,7 @@ func refreshRouteTermsAt(reads uint64, listed int, encoded, materialized uint64)
 	// 64 B), and an entry in Conn.respMap (map[string]chan *nats.Msg).
 	respChan := header + allocationRound(nats.RequestChanLen*uint64(unsafe.Sizeof((*nats.Msg)(nil))), true)
 	inboxString := allocationRound(64, false)
-	respGroups := uint64(1)
-	for respGroups*7 < reads {
-		respGroups *= 2
-	}
-	respMap := allocationRound(uint64(unsafe.Sizeof(swissMapHeaderLayout{})), true) +
-		2*respGroups*allocationRound(uint64(unsafe.Sizeof(respMapGroupLayout{})), true)
-	natsRequestBookkeeping := reads*(respChan+inboxString) + respMap
+	natsRequestBookkeeping := reads*(respChan+inboxString) + responseMapBytes(reads)
 
 	// Receipt identity representation held by a worker: compact identity
 	// ([16]byte + route + body) inside refreshKey plus key string, public
@@ -359,7 +393,17 @@ func refreshRouteTermsAt(reads uint64, listed int, encoded, materialized uint64)
 		{Name: "concurrent receipt identity representations", Bytes: reads * receiptIdentity},
 		{Name: "refresh worker goroutine stacks", Bytes: reads * refreshWorkerStackBytes},
 		{Name: "failed-scan late replies", Bytes: reads * lateReply},
+		{Name: "refresh worker/request select waiters", Bytes: (4*reads + 5) * allocationRound(uint64(unsafe.Sizeof(sudogLayout{})), true)},
 	}
+}
+
+func responseMapBytes(reads uint64) uint64 {
+	groups := uint64(1)
+	for groups*7 < reads {
+		groups *= 2
+	}
+	return allocationRound(uint64(unsafe.Sizeof(swissMapHeaderLayout{})), true) +
+		2*groups*allocationRound(uint64(unsafe.Sizeof(respMapGroupLayout{})), true)
 }
 
 // This page bound is for valid held-key subjects, not arbitrary legacy keys.

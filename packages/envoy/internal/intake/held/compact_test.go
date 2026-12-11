@@ -49,6 +49,26 @@ func TestTheCompactHeldIndexPreservesSchedulingAndFences(t *testing.T) {
 				t.Fatalf("not an isolated measurement of the actual population: %+v", r)
 			}
 			assertRetainedCalibration(t, r)
+			if len(r.Stages) != 3 {
+				t.Errorf("%s at %d: measured %d refresh stages, want all three", shape, count, len(r.Stages))
+			}
+			for _, row := range r.Stages {
+				for lane, route := range delivery.Routes() {
+					if row.Peak[lane] > held.RefreshReadsPerRoute {
+						t.Errorf("%s %s route=%s refresh occupancy-never-exceeds-limit: peak=%d limit=%d", shape, row.Stage, route, row.Peak[lane], held.RefreshReadsPerRoute)
+					}
+					if row.Peak[lane] != held.RefreshReadsPerRoute {
+						t.Errorf("%s %s route=%s refresh occupancy-equals-limit: peak=%d limit=%d", shape, row.Stage, route, row.Peak[lane], held.RefreshReadsPerRoute)
+					}
+				}
+				if row.ExecutorGoroutines > 2*(held.RefreshReadsPerRoute+1)+4 {
+					t.Errorf("%s %s bounded-worker assertion: refresh executors=%d bound=%d", shape, row.Stage, row.ExecutorGoroutines, 2*(held.RefreshReadsPerRoute+1)+4)
+				}
+				if row.RequestGoroutines > 2*held.RefreshReadsPerRoute+4 || row.AddedGoroutines > 4*held.RefreshReadsPerRoute+12 {
+					t.Errorf("%s %s bounded client-request/total goroutines: %+v", shape, row.Stage, row)
+				}
+				t.Logf("%s at %d refresh stage: %+v", shape, count, row)
+			}
 			// Check each decode's corresponding bound, not only a largest
 			// measurement against a possibly different sample's largest bound.
 			if r.RefreshExcess > 0 || r.Peak > r.RefreshBound {
@@ -104,6 +124,13 @@ func TestTheHeldIndexBoundsFailedScanChurn(t *testing.T) {
 	for i, round := range r.Rounds {
 		if round.Live != 0 || round.Written != 1000 || !round.Failed || !round.Recovered {
 			t.Errorf("round %d did not exercise writes, peer removal, failed scan and durable recovery: %+v", i+1, round)
+		}
+		if round.Wire.Peak != [2]int64{held.RefreshReadsPerRoute, held.RefreshReadsPerRoute} ||
+			round.Wire.PendingReplies != 2*held.RefreshReadsPerRoute ||
+			round.Wire.ExecutorsAfterJoin != 0 ||
+			round.Wire.RequestChildrenAfterJoin > 2*held.RefreshReadsPerRoute ||
+			round.Wire.RequestChildrenAfterDrain != 0 {
+			t.Errorf("round %d: outstanding leader requests/late children did not stay bounded and drain after cancellation: %+v", i+1, round.Wire)
 		}
 		// One-sided only. Zero live records does not require an empty cache.
 		// The permitted changes are THIS round, never lifetime writes.
@@ -195,16 +222,6 @@ func exerciseAbandonedScanIsolation(t *testing.T, server *heldServer) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			timer, err := held.NewTimer(held.TimerConfig{
-				Store:   store,
-				Lease:   l,
-				Clock:   clk,
-				Logger:  slog.New(slog.NewJSONHandler(io.Discard, nil)),
-				Publish: func(context.Context, delivery.Delivery) error { return bus.ErrRefused },
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
 
 			var (
 				inHook     atomic.Int64
@@ -275,7 +292,7 @@ func exerciseAbandonedScanIsolation(t *testing.T, server *heldServer) {
 				t.Fatalf("abandoned scan left %d entries in index after join and discard", entries)
 			}
 
-			// Run a following successful scan (with a clean store handle if we injected an error).
+			// Reuse the same store; the injected one-shot read error has passed.
 			if err := held.ProofRefresh(t.Context(), store); err != nil {
 				t.Fatalf("following scan failed: %v", err)
 			}
@@ -284,7 +301,6 @@ func exerciseAbandonedScanIsolation(t *testing.T, server *heldServer) {
 			}
 			// Confirm via Waiting that the sole indexed key is the survivor, not an abandoned record.
 			clk.Advance(held.Backoff(0) + time.Nanosecond)
-			held.ProofMarkRefreshed(timer, clk.Now())
 			published := make(chan string, 4)
 			checkTimer, err := held.NewTimer(held.TimerConfig{
 				Store:  store,
@@ -321,8 +337,10 @@ func abs64(n int64) int64 {
 func runCalibration(t *testing.T, url, shape string, count int, role string) calibrationRead {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), heldCopy(t))
+	// Calibration owns a declared two-P process on every CI host. The layout
+	// still reads the actual GOMAXPROCS; no runtime cache term assumes this.
 	cmd.Env = append(os.Environ(), heldHelperRole+"="+role, "ENVOY_HELD_TEST_URL="+url,
-		"ENVOY_HELD_TEST_SHAPE="+shape, fmt.Sprintf("ENVOY_HELD_TEST_COUNT=%d", count))
+		"ENVOY_HELD_TEST_SHAPE="+shape, fmt.Sprintf("ENVOY_HELD_TEST_COUNT=%d", count), "GOMAXPROCS=2")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("isolated %s: %v\n%s", role, err, out)

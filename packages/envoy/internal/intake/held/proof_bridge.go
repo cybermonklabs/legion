@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -22,13 +25,19 @@ func (ProofBridge) AfterDecode(s *Store, fn func(uint64, uint64)) { s.afterDecod
 func (ProofBridge) RefreshReads(s *Store, limit int)              { s.refreshReads = limit }
 
 func (ProofBridge) Refresh(ctx context.Context, s *Store) error {
+	scanning, cancel := context.WithCancel(ctx)
+	defer cancel()
 	var errs [2]error
+	var routes sync.WaitGroup
 	for route := uint8(1); route <= 2; route++ {
-		errs[route-1] = s.refreshRoute(ctx, route)
-		if errs[route-1] != nil {
-			break
-		}
+		routes.Go(func() {
+			errs[route-1] = s.refreshRoute(scanning, route)
+			if errs[route-1] != nil {
+				cancel()
+			}
+		})
 	}
+	routes.Wait()
 	return errors.Join(errs[:]...)
 }
 
@@ -50,6 +59,77 @@ func (ProofBridge) Entries(s *Store) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.index.live
+}
+
+// ReadHooks observes the actual leader request, the response before gob decode,
+// and Revision's post-decode/pre-merge boundary. No record or key is retained by
+// the hook. Restore only after every scan using it has joined.
+func (ProofBridge) ReadHooks(s *Store, hook func(context.Context, delivery.Route, string, string, uint64)) func() {
+	original := s.kv
+	wrapper := &bridgeReadHooks{KeyValue: original.Legacy(), kv: original, hook: hook}
+	s.kv = bus.NewKeyValue(wrapper, original.WatchHandle(), original.Streams())
+	return func() { s.kv = original }
+}
+
+type bridgeReadHooks struct {
+	nats.KeyValue
+	kv   bus.KeyValue
+	hook func(context.Context, delivery.Route, string, string, uint64)
+}
+
+func (p *bridgeReadHooks) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	prefix, _, _ := strings.Cut(key, ".")
+	route := delivery.Route(prefix)
+	p.hook(ctx, route, key, "request", 0)
+	entry, err := p.kv.NewestFromLeader(ctx, key)
+	if err != nil {
+		p.hook(ctx, route, key, "done", 0)
+		return nil, err
+	}
+	encoded := uint64(len(entry.Value()))
+	p.hook(ctx, route, key, "response", encoded)
+	return &bridgeReadEntry{KeyValueEntry: entry, ctx: ctx, route: route, encoded: encoded, hook: p.hook}, nil
+}
+
+type bridgeReadEntry struct {
+	nats.KeyValueEntry
+	ctx     context.Context
+	route   delivery.Route
+	encoded uint64
+	hook    func(context.Context, delivery.Route, string, string, uint64)
+}
+
+func (e *bridgeReadEntry) Revision() uint64 {
+	e.hook(e.ctx, e.route, e.Key(), "decoded", e.encoded)
+	e.hook(e.ctx, e.route, e.Key(), "done", e.encoded)
+	return e.KeyValueEntry.Revision()
+}
+
+// WarmClient fixes runtime goroutine-cache initialization without constructing
+// held components or pre-growing a refresh pool. The yielding workers allocate
+// no channel waiters; sudog caches are charged by the pinned-runtime layout.
+func (ProofBridge) WarmClient(ctx context.Context, kv bus.KeyValue) error {
+	if _, err := kv.ReadStreamState(ctx); err != nil {
+		return err
+	}
+	const goroutines = 32 * RefreshReadsPerRoute
+	var arrived atomic.Int64
+	var released atomic.Bool
+	var workers sync.WaitGroup
+	for range goroutines {
+		workers.Go(func() {
+			arrived.Add(1)
+			for !released.Load() {
+				runtime.Gosched()
+			}
+		})
+	}
+	for arrived.Load() != goroutines {
+		runtime.Gosched()
+	}
+	released.Store(true)
+	workers.Wait()
+	return ctx.Err()
 }
 
 // Warm reads the same stored population without creating a Store, index,
