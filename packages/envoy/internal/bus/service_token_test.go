@@ -71,10 +71,9 @@ func unsignedToken(issued, expiry time.Time) string {
 // since Dial tries its connect again after a failed try (connectTrying), which presents it once
 // more.
 //
-// After Dial the connection's handshakes wait until the test's give-up
-// (testnats.OwnConnectTimeout), not the client's 5 s connect timeout, and so do the probe's, which
-// copies the connection's timeout, so no client gives up on a handshake the server has yet to
-// answer.
+// Dial uses the test's give-up (bus.WithConnectTimeout) for its TCP/SOCKS5 dials and handshakes,
+// not the client's 5 s connect timeout. The probe inherits that bound, so no client gives up on a
+// handshake the server has yet to answer.
 func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	t.Parallel()
 
@@ -90,10 +89,11 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	var presented []string
 	services, err := config.ParseNATSServices("listener/example-hub/*="+serviceTokenAccount, boot.Settings{})
 	require.NoError(t, err)
-	service, err := natscallout.Start(t.Context(), natscallout.Settings{
+	settings := natscallout.Settings{
 		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
-	}, natscallout.Deps{
+	}
+	deps := natscallout.Deps{
 		ServiceToken: func(_ context.Context, raw string) (identity.Caller, error) {
 			mu.Lock()
 			presented = append(presented, raw)
@@ -115,7 +115,8 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 			return identity.Caller{Account: account, IssuedAt: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
 		},
 		Log: slog.New(slog.DiscardHandler),
-	})
+	}
+	service, err := natscallout.Start(t.Context(), settings, deps)
 	require.NoError(t, err)
 	t.Cleanup(service.Close)
 	// No span of its own: the service can report ready late on a loaded machine with nothing wrong.
@@ -144,13 +145,20 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	nc, err := bus.Dial("service-token-test", []string{url}, func(name string) (string, bool) {
 		value, set := environment[name]
 		return value, set
-	}, bus.WithClock(fake))
+	}, bus.WithClock(fake), bus.WithConnectTimeout(bus.UntilGiveUp(t)))
 	require.NoError(t, err)
 	defer nc.Close()
 	require.True(t, nc.IsConnected())
-	testnats.OwnConnectTimeout(t, nc)
 	dialled, err := nc.GetClientID()
 	require.NoError(t, err)
+	// Finish every decision from Dial before counting the first token. Close ends delivery and
+	// waits for every started decision, including verifications delayed past their client's
+	// failed handshake. It leaves the admitted client connected to the same server.
+	service.Close()
+	service, err = natscallout.Start(t.Context(), settings, deps)
+	require.NoError(t, err)
+	t.Cleanup(service.Close)
+	require.NoError(t, service.Ready(ready))
 	presentedByDial := count(first)
 
 	firstRenewal := firstExpiry.Add(-natscred.ServiceRenewBefore)

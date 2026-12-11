@@ -172,11 +172,13 @@ func (h *Hub) URL() string { return h.url }
 // every subject granted both ways, for what a test does beside the client under test: making a
 // stream, publishing a fixture, reading what the client sent. The connection reconnects without
 // limit, so it is back once a StopServer's StartServer has run, and is closed when the test ends.
-// Each call makes another connection.
+// Each call makes another connection. Its dial and handshake timeout is the test's wait
+// (testnats.Context), including under -timeout 0.
 func (h *Hub) Admin(t testing.TB) *nats.Conn {
 	t.Helper()
+	deadline, _ := testnats.Context(t).Deadline()
 	conn, err := nats.Connect(h.url, nats.Nkey(h.adminKey, h.adminSign), nats.Name(adminName),
-		nats.Timeout(adminConnectTimeout), nats.MaxReconnects(-1), nats.ReconnectWait(adminReconnectWait))
+		nats.Timeout(time.Until(deadline)), nats.MaxReconnects(-1), nats.ReconnectWait(adminReconnectWait))
 	if err != nil {
 		t.Fatalf("testnatscallout: connect to the hub at %s as its admin: %v", h.url, err)
 	}
@@ -187,14 +189,9 @@ func (h *Hub) Admin(t testing.TB) *nats.Conn {
 // adminName is the name each Admin connection gives the server, which /connz lists it by.
 const adminName = "testnatscallout admin"
 
-// adminConnectTimeout bounds an Admin connect's dial and handshake: the server already admits the
-// static users when Start returns, so it only leaves room for a loaded machine, as natscred's rig
-// tests leave their connects. adminReconnectWait is the wait between an Admin connection's
-// reconnects, short, so the admin is back soon after a StartServer.
-const (
-	adminConnectTimeout = 10 * time.Second
-	adminReconnectWait  = 100 * time.Millisecond
-)
+// adminReconnectWait is the wait between an Admin connection's reconnects, short, so the admin is
+// back soon after a StartServer.
+const adminReconnectWait = 100 * time.Millisecond
 
 // StaticKeys is the public key of each user the server admits by its own configuration, without
 // asking the auth service: the admin (Admin) and the service's own user, which natscallout.Start
