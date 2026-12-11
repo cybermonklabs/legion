@@ -43,12 +43,13 @@ import (
 // holds, the project's own or another project's, whose record the daemon's records do not read
 // (internal/daemon's projectRecords), so its ready drops and queues no catch-up keyed by that
 // issue — or of a child that has left the workflow or is done. A phase worker's ready is answered
-// differently: a merge forward still owed to its role is asked again at a launch later than the one
-// a row of the ask was last delivered at (askAgainAtLaunch), the worker another role's open merge
-// holds is held again (holdSentWorker), and it is given its phase's task again when it holds that
-// phase with no work pending (supervise.HoldsWork, readyWorkerTask). The ask and the task are the
-// work of the claim that works the role's step (record.WorkerClaim), read once here for both, so
-// the worker on a step is asked and given its task by the claim its row names.
+// differently: a settlement held from a worker that pushes whose wait ended unseen is told
+// (tellMissedWaitEndAtReady), a merge forward still owed to its role is asked again at a launch
+// later than the one a row of the ask was last delivered at (askAgainAtLaunch), the worker another
+// role's open merge holds is held again (holdSentWorker), and it is given its phase's task again
+// when it holds that phase with no work pending (supervise.HoldsWork, readyWorkerTask). The ask and
+// the task are the work of the claim that works the role's step (record.WorkerClaim), read once
+// here for both, so the worker on a step is asked and given its task by the claim its row names.
 //
 // The catch-up a start writes in place of a launch (intake.ClaimReady.Paced) is a wake of the
 // architect — it reads its whole context when the catch-up arrives, which is what the per-minute
@@ -105,6 +106,9 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		}
 		if !works {
 			return intake.Result{}, nil
+		}
+		if err := e.tellMissedWaitEndAtReady(ctx, tx, *issue, stored, fact.Role, ready, &workers); err != nil {
+			return intake.Result{}, err
 		}
 		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, ready, &workers); err != nil {
 			return intake.Result{}, err

@@ -182,6 +182,6 @@ func conflictNoticeRowDelivered(t *testing.T, pool *pgxpool.Pool, engine *Engine
 		if err := json.Unmarshal(payload, &row); err != nil {
 			return err
 		}
-		return ConflictNoticeEnded(ctx, engine.store, tx, "LEGION-208", *row.Conflict, claim.Token(row.Role), true, 1, 0, engine.now())
+		return ConflictNoticeEnded(ctx, engine.store, tx, PushHold{}, "LEGION-208", *row.Conflict, claim.Token(row.Role), true, 1, 0, engine.now())
 	})
 }

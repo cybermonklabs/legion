@@ -318,6 +318,27 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		completion(t, h.complete(mergerCompletion(t, merger, headSHA)))
 	})
 
+	// The implementer's ask made in reviewing while the tree waited on a person was recorded never
+	// sent (record.MergeForward.Unsent) and carried into merging, and the merger, which pushes, was
+	// sent no hold: the wait holds the hold of a worker that pushes (workflow's holdStartedWorker).
+	// The owed route reads the record's ask as any other (record.MergeForwardHolds reads no
+	// Unsent), so it answers that the merger owes nothing until the wait's end sends the hold, and
+	// the merge forward's fence does not refuse the merger's completion at the head the pull request
+	// stands at. The record is written as the wait leaves it, after the merger started.
+	t.Run("merger in merging, an unsent ask carried from reviewing", func(t *testing.T) {
+		h, _, _ := newEntryHarness(t)
+		owedIssue(t, h)
+		merger := retroIntoMerging(t, h)
+		merger.owes(t, "the merging phase of LEGION-208")
+		recordMergeForward(t, h, record.MergeForward{Head: headSHA, Base: "main", Role: claim.RoleImplementer, Phase: phase.Reviewing,
+			Why: record.ConflictRulesUnread, AskedAt: time.Now(), Unsent: true})
+		merger.owesNothing(t)
+		if queuedMergeForward(t, h, claim.RoleMerger, record.MergeForwardHold) {
+			t.Error("the merger was held, want no hold: the case's own premise is a merger the wait never told")
+		}
+		completion(t, h.complete(mergerCompletion(t, merger, headSHA)))
+	})
+
 	// A daemon before cybermonklabs/legion#4979 asked the implementer in every phase and recorded no
 	// asked role, so an ask it made in merging reads as the implementer's (record.MergeForward.Asked)
 	// and holds the merger until it lands. The merger owes merging until that ask is recorded, and

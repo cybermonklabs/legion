@@ -47,6 +47,8 @@ go_test(
     srcs = [
         "common_part_test.go",
         "controller_test.go",
+        "person_wait_held_send_statements_test.go",
+        "person_wait_pushing_role_sends_test.go",
         "prompts_test.go",
         "roles_test.go",
     ],

@@ -497,36 +497,6 @@ func (f *lookIDFixture) serve(key string, number int, head string) {
 	f.github.also[path+"/reviews"] = []any{}
 }
 
-// leaveStreamEmpty leaves the run's ENVOY_NOTIFICATIONS stream as the next fixture's proof
-// requires it at its create (testnats.CreateStream, which takes the stream that stands and fails
-// on any message or consumer it holds): once this fixture's daemon has stopped, the consumers that
-// daemon made go and the stream is purged. The stream itself stays: testnats's own empty says why
-// a delete of a stream can leave its store, and so its messages, behind for the next create.
-func (f *lookIDFixture) leaveStreamEmpty() {
-	ctx := context.Background()
-	stream, err := f.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
-	if err != nil {
-		f.t.Errorf("take the notification stream to leave it empty: %v", err)
-		return
-	}
-	listed := stream.ConsumerNames(ctx)
-	var consumers []string
-	for name := range listed.Name() {
-		consumers = append(consumers, name)
-	}
-	if err := listed.Err(); err != nil {
-		f.t.Errorf("list the notification stream's consumers: %v", err)
-	}
-	for _, name := range consumers {
-		if err := stream.DeleteConsumer(ctx, name); err != nil {
-			f.t.Errorf("delete the notification stream's consumer %s: %v", name, err)
-		}
-	}
-	if err := stream.Purge(ctx); err != nil {
-		f.t.Errorf("purge the notification stream: %v", err)
-	}
-}
-
 // seedRoot records the root as api/handoff_check_route_test.go's fixture holds it: handed to
 // Legion, in accepting, holding its tree's admission slot, its lifecycle open under the workflow,
 // and on Dispatch's board. A root in accepting had its spec approved before its children ran, so

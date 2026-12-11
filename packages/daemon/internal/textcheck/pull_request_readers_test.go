@@ -185,6 +185,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestEachRolesTaskNamesEachOpenPullRequest"},
 	{file: "internal/workflow/steps.go", fn: "Engine.taskHead"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P7",
 		test: "TestAPlannerBeforeAnyPullRequestNamesNoStartCommit"},
+	{file: "internal/workflow/person_wait.go", fn: "Engine.tellMissedWaitEndAtReady"}: {reads: []string{"TaskPullRequestRows"}, class: itsAgent, part: "P4",
+		test: "TestAHeldSettlementWhoseWaitEndedUnseenIsToldAtTheNextReady"},
 	{file: "internal/workflow/tasks.go", fn: "Engine.startReady"}: {reads: []string{"scopePullRequest"}, class: itsScope, part: "P4",
 		test: "TestAParentOfTwoTasksOfTwoRolesWaitsHoldingTheStartOfOne"},
 }

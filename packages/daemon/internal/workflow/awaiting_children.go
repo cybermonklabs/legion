@@ -238,14 +238,16 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, hold
 	// merging left in the record. The phase the issue stands in does not decide it, as it decides
 	// record.MergeForwardOwedAt, since a merger moved back may still be at work on it. The asks the
 	// clear drops on the pull requests of the other tasks are named to nobody: their queued rows end
-	// undelivered, as every row of a waiting parent's does.
+	// undelivered, as every row of a waiting parent's does. An ask the record marks never sent
+	// (record.MergeForward.Unsent, the tree's wait on a person held it) is named to nobody either:
+	// its role was never told it, so it has no ask to drop (withdrawalOwed).
 	cleared, err := e.clearMergeForward(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
 	var dropped *record.DroppedMergeForward
 	if before := pullRequestOfTaskIn(cleared, s.pullRequestTask()); before != nil {
-		if asked, open := record.OpenMergeForward(*before); open && !asked.Withdrawn {
+		if asked, open := record.OpenMergeForward(*before); open && !asked.Withdrawn && withdrawalOwed(&asked) {
 			dropped = &record.DroppedMergeForward{Head: asked.Head, Base: asked.Base, Role: asked.Asked()}
 		}
 	}
