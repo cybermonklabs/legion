@@ -15,6 +15,8 @@ create table merge_bot_tree_checks (
     state text not null,
     check_run bigint,
     ci_run bigint,
+    -- mergebot.CISendLimit bounds this dispatch count to three.
+    -- squawk-ignore prefer-bigint-over-int
     ci_sends int not null default 0,
     conclusion text,
     intended_at timestamptz not null default now(),

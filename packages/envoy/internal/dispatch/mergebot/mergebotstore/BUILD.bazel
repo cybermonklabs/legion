@@ -63,6 +63,7 @@ go_test(
         "staging_half_retirement_race_test.go",
         "staging_halves_test.go",
         "staging_members_test.go",
+        "staging_ordinal_width_test.go",
         "staging_stall_fence_test.go",
         "staging_test.go",
         "staging_told_index_test.go",
