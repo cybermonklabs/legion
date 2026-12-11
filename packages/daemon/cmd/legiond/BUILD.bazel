@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "legiond_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/daemon/cmd/legiond",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/daemon/internal/app"],
+)
+
+go_binary(
+    name = "legiond",
+    embed = [":legiond_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "legiond_test",
+    srcs = [
+        "legiond_test.go",
+        "modules_test.go",
+        "release_test.go",
+    ],
+    embed = [":legiond_lib"],
+    deps = [
+        "//packages/daemon/internal/api",
+        "//packages/daemon/internal/control",
+        "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/registry",
+        "//packages/daemon/internal/statelock",
+        "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testtmp",
+        "//packages/envoy/testcheckout",
+    ],
+)

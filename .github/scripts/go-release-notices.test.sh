@@ -31,7 +31,7 @@ printf '{"agent-secrets-client":[]}\n' > "$root/.github/agent-secrets-client-tar
 printf '{"envoy-infra":[]}\n' > "$root/.github/envoy-infra-targets.json"
 
 set +e
-out=$(CALLS="$work/calls" PACKAGES="$work/packages" "$root/.github/scripts/go-release-notices.sh" "$work/notices" 2>&1)
+CALLS="$work/calls" PACKAGES="$work/packages" "$root/.github/scripts/go-release-notices.sh" "$work/notices" >"$work/output" 2>&1
 status=$?
 set -e
 check "checks both links" "$(is "$status|$(cat "$work/calls")" $'0|link linux/amd64\nlinkd linux/amd64')"
@@ -39,7 +39,7 @@ check "notices include both commands" "$(is "$(cat "$work/packages")" './cmd/leg
 
 rm -f "$work/calls" "$work/packages"
 set +e
-out=$(CALLS="$work/calls" PACKAGES="$work/packages" FAIL_LINKD=1 "$root/.github/scripts/go-release-notices.sh" "$work/failed" 2>&1)
+CALLS="$work/calls" PACKAGES="$work/packages" FAIL_LINKD=1 "$root/.github/scripts/go-release-notices.sh" "$work/failed" >"$work/output" 2>&1
 status=$?
 set -e
 check "daemon link failure stops the wrapper" "$([ "$status" -ne 0 ] && [ ! -e "$work/packages" ] && echo true || echo false)"
