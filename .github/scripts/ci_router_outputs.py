@@ -364,11 +364,11 @@ def resolved_matrix(matrix, evaluator):
 
 
 class Evaluator:
-    def __init__(self, context, *, always=True, success=True, failure=False, cancelled=False):
+    def __init__(self, context, *, failure=False, cancelled=False):
         self.context = context
         # The status functions' values: by default those of a run where every step and job before
         # succeeded, which is the run --steps and --jobs read a called workflow for.
-        self.status = {"always": always, "success": success, "failure": failure,
+        self.status = {"always": True, "success": not (failure or cancelled), "failure": failure,
                        "cancelled": cancelled}
 
     def evaluate(self, text):

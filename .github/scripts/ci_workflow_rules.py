@@ -561,9 +561,9 @@ def path_lines(value) -> list:
     return [line.strip() for line in str(value).splitlines() if line.strip()]
 
 
-# The actions that restore a cache entry, and those that save one: actions/cache restores, and
-# registers a post-job save. Every reader of restores and saves below takes its action from these,
-# and a step's action from action_of, in any case, as GitHub reads a remote action's name.
+# The actions that restore a cache entry, and those that save one: actions/cache restores and
+# registers a post-job save.
+# Rule 14 compares a step's action, as action_of reads it, with these.
 RESTORE_ACTIONS = ("actions/cache/restore", "actions/cache")
 SAVE_ACTIONS = ("actions/cache/save", "actions/cache")
 
@@ -1249,9 +1249,12 @@ def check_pr_disk_cache_saves(disk_paths: set, problems: list) -> None:
     `disk_paths`, the fills' own Bazel disk directories, says so (disk_save_why). Its own if: is
     evaluated with the shared Actions reader for every event and head repository, at each of the
     four assignments of failure() and cancelled() (both false, failure() alone, cancelled() alone,
-    both true), since GitHub runs a save under either on a failed or cancelled run of any event;
-    always() is true at each, and success() only where both are false. The save is refused unless,
-    at every assignment, it runs only for a pull request from this repository. Same-repository
+    both true). always() is true at each, and success() only where both are false.
+    An actions/cache/save step may run on failure or cancellation, while actions/cache's post-job
+    save is gated on success(). Rule 14 deliberately evaluates both action forms at all four
+    assignments to fail closed. It can therefore refuse an actions/cache step whose post-job save
+    would not execute in that state. The save is refused unless, at every assignment, it runs only
+    for a pull request from this repository. Same-repository
     equality (`head.repo.full_name == github.repository`) is the trust boundary, so a branch of
     this repository saves even if the base repository itself is a fork, while fork PRs, deleted
     forks (null head repo), non-PR events and unmodelled contexts are refused. Each save is read as
@@ -1281,8 +1284,7 @@ def check_pr_disk_cache_saves(disk_paths: set, problems: list) -> None:
                 context = {"inputs": inputs, "github": {
                     "event_name": event, "repository": "example/project",
                     "event": {"pull_request": {"head": {"repo": {"full_name": head_repo}}}}}}
-                evaluator = Evaluator(context, always=True, success=not (failed or cancelled),
-                                      failure=failed, cancelled=cancelled)
+                evaluator = Evaluator(context, failure=failed, cancelled=cancelled)
                 if runs(step, evaluator, "Bazel disk cache save") and (
                         event != "pull_request" or head_repo != "example/project"):
                     return (f"admits event={event}, head_repo={head_repo!r} for "
