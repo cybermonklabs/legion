@@ -6143,6 +6143,25 @@ A search carrying `number_project`, `status`, `author`, `updated_since` or `keyw
 It has a path of its own because a build released before those members answers it `404 no route`, where it answers `GET /api/v1/search` with the members dropped: unnarrowed rows under the filters a person chose, which is the wrong answer rather than a refusal, and the two builds of a rolling release serve at once.
 `GET /api/v1/search` still reads all nine, so a page served by an earlier release that sends a filter there is still answered narrowed; what moved is the declared contract, and so every generated client, which offers the five on the results route alone.
 
+**A search answers only items of the projects its caller may read.**
+Every arm of every search statement, the keyword arms and the meaning arms, of the present and at a past time alike, holds its rows to the projects the caller's credential may read now: `access.Resolve` over the request's live credential, bound once as the statement's `q.viewer` and tested by `access.ProjectClause` (`searchReadable`, `internal/dispatch/api/search.go`).
+A search or related check without a resolved viewer fails before it reads, rather than silently answering no project results (`requireSearchViewer`).
+The author rule (`refs.VisibleEnd`) compares a node reserved for its author with the actor a write records, which carries no credential and holds no project, so the two are read apart: the recorded actor for the author rule, the live credential for the projects.
+Each arm tests its own row's project inside its own select, beside its project scope and before its candidate limit, so an item of a project the caller may not read takes no place in a meaning arm's candidates, in a page, in `total` or in `reachable`, and the caller reads what it would read were that project never written.
+The issue arm's walk tests the project label each vector carries, and takes labelled vectors alone; the vectors the label fill has not reached are a branch of their own that reads each one's issue and tests its project before that branch's own limit (`meaning_issue_unlabelled`), so the answer is the same whatever the fill has labelled.
+That branch reads only while the label fill has not recorded itself done or the walk came back short, so a full walk of a labelled corpus reads no other vector.
+The ask and message arms drop a window whose label names a project the caller may not read before they read its owner (`searchLabelReadable`), so a reader of fewer projects does not read every owner twice when a walk its projects no longer fill falls back to its exact read.
+Each test is written as a null test of its value (`searchPlanNeutral`), which the planner prices as passing nearly every row, and a meaning arm that joins its owner tests it on the joined row (`searchJoinedReadable`), not on the owner's scan, so a statement keeps the plan, and the index reads, it has without the tests (`TestTheProjectAccessTestsKeepEachStatementsPlan` holds each statement to them on a corpus of a few thousand rows a table).
+The issue arm also tests, over the issues it reads by key above its limit, each issue's own project, so no answer rests on a vector's label alone.
+A search naming several projects binds only those of them the caller may read (`projectArgument`), so it reads none of the rows of the others; one naming none the caller may read binds them as named, and every arm answers nothing.
+A search at a past time reads the caller's access as it stands today, never the access tables at the cut.
+The rarest-words fallback counts the statistics of those projects alone, so the words it broadens by are the ones it would choose were that project never written.
+A row of no project, a comment or an ask on an agent conversation's file, passes by its owner's rule (`access.OwnedRowClause`, the rule `access.ItemOwnerClause` states, over the owner the arm has joined: `searchOwnedReadable`): to the conversation's own session whatever project is private, and to the readers the session and content rules admit (`access.PartyClause`).
+A search at a past time reads that rule over the document as the cut gives it, and the rule's own reads, of the session's ties and projects, as they stand today.
+The present's meaning ask arm tests that rule above its candidate limit, over its candidates alone (`searchMeaningAskOwnerRule`), and inside its walk lets an ask of no project through: the rule's reads are no walk of an index, and inside the walk they kept it off `embeddings_cosine_ask_part`.
+So an ask of no project the caller may not read can take a place among the arm's candidates, though it is never answered.
+A personal token reads what its own list lets it read, and that list names no project at this release, so it reads no private project, its own person's among them.
+
 Search covers issue titles, the latest settled document text, comments, asks (questions, option labels and descriptions, free-text answers and the options an answer chose), and messages.
 An issue's own vector carries its key and its title at weight `A`, as `0088` left them, and the markdown of the latest version of its primary document at weight `C` (`20261105145242`), so an issue whose title holds none of its spec's words is still found by them, and below every issue whose key or title holds them:
 `ts_rank_cd`, which ranks every keyword arm, scores `A` at 1.0 and `C` at 0.2.
@@ -6254,6 +6273,8 @@ Each step is a statement of at most 500 rows in its own short transaction, repea
 the identity, its place and model (all three null with no embedder), and in total and per kind the searchable items, how many carry a current vector of that identity, how many lack one, how many failed for good, and how long the oldest lacking item has waited.
 The same report names, under `not_indexed`, every kind of node neither leg of search holds a row of — a component, a session, a document version, a result and a handoff — each with how many of it the database holds, read from the table that holds it.
 A kind nothing indexes is named rather than left out, so a reader cannot read it as a kind that is covered with nothing left to embed; it carries no current, lacking or failed count, and it is in no total.
+The report counts the items of every project, so it answers only a caller that may read every project, and `404 NOT_FOUND` to any other, before reading any count.
+This includes a restricted member or a login with no `people` row that cannot see every public project, even while no project is private.
 The report reads counts the writes keep, never the rows it counts, so what one call reads does not grow with the corpus (migration `20261124011834_search_coverage_counts`, `embedqueue`'s `coverageRead`).
 A count is kept for each class, a kind with a model, whether its items are matched (embedded at their current text) and whether they are dead.
 `search_coverage_counts` holds the base, and each write statement on `embeddings`, `issues`, `artifacts`, `artifact_versions`, `components`, `check_results` or `handoffs` inserts, through its table's triggers and in its own transaction, one row into `search_coverage_deltas` for each class it moved, never a counter row that every write would update.
@@ -6521,6 +6542,11 @@ The search leaves out everything the write's owner holds
 — so nothing is ever suggested that the writer already has.
 Up to three open issues take the places before any item of another kind, and everything a `done` issue owns comes last, since an issue is what a filer can act on and keyword search otherwise puts an issue already closed as a duplicate above the open issue it was closed into.
 `GET` and `POST /api/v1/projects/{key}/related` (`dispatch related`) both run the check on a title and a text and write nothing; the `POST` form answers `other_projects` and the `GET` form does not.
+The check offers only items of the projects its caller may read now, every statement of it binding that caller's viewer as search's statements do (A search answers only items of the projects its caller may read, above):
+the writer's for a write's check, read as the check's first read under its allowance and inside its time (`relatedCheckOf`, `relatedInput.viewer`; once for all of an edit's blocks), and the reader's for the related routes.
+So `other_projects` offers no answered question of a project the caller may not read, and, as the check's other statements, none reserved for its author (`refs.VisibleKind`, bound as a credential that proves no author).
+`GET` and `POST /api/v1/projects/{key}/related` and `POST /api/v2/projects/{key}/related-searches` answer a private project the caller may not read `404 PROJECT_NOT_FOUND`, with the body a project nobody holds answers, before they read anything of it.
+A write's check whose caller's access cannot be read is not made: it says the search behind it failed, or, where the read did not answer within the allowance, that the read of the caller's access did not answer within it.
 
 Every check of a write is recorded in `related_checks` (`0139`):
 its outcome, how it searched, the reason, the words, and its keyword, meaning and total milliseconds.
@@ -6559,6 +6585,7 @@ no reader of such a run could ever be served it.
 
 What the model is given is what the caller may already read:
 the hits of the server's own search of that project, and each hit's own stored text, at most 2,000 runes a hit and 30,000 in one run, after which a hit is still named to the model with no body and stays something the answer may cite.
+The run's searches read as the credential that asked: the record holds the asker as a row holds an actor, with no credential, so the run keeps the asking request's own credential and reads what it may read again at each of its searches (`goingSearch`, `access.Resolve`), and a run answers no item of a project that credential does not read, nor one its person lost while the run went on.
 The model may search twice more through one tool, the server supplying the project, the limit and the offset so it cannot widen the search, and a fourth search is refused back to the model.
 The citation rule is the server's and not the model's:
 a text frame carries plain text alone, every ASCII punctuation byte of it escaped, which closes markdown's own constructs, and every word a renderer would link on its own
