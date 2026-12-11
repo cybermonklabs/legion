@@ -455,7 +455,7 @@ func (r *owedWriteRig) boot() {
 		r.extend(&sup.deps)
 	}
 	r.t.Cleanup(sup.stop)
-	stored, err := sup.Claims(r.ctx)
+	stored, err := sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}

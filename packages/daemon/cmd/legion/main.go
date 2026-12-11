@@ -703,7 +703,7 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 func newStateCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "state",
-		Short: "print the daemon's state: admission, the project's pause, issues, pending Dispatch status writes, claims nothing will wake, the live records' repositories GitHub did not read or a GitHub App is missing from, the durable consumers' lag, the intake's open give-ups (--json for all of it)",
+		Short: "print the daemon's state: admission, the project's pause, issues, pending Dispatch status writes, the claims nothing will wake, the live records' repositories GitHub did not read or a GitHub App is missing from, the durable consumers' lag, the intake's open give-ups (--json for all of it)",
 		Args:  configOnly,
 	}
 	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names; with it the claims nothing will wake name who suspended each", stdout, stderr)
@@ -1634,12 +1634,13 @@ func strandedSuspenders(ctx context.Context, op operator, stranded []api.Strande
 	}
 	timed, cancel := context.WithTimeout(ctx, programbound.Of(&requestTimeout))
 	defer cancel()
-	status, answer, err := op.do(timed, http.MethodGet, claimsRoute, nil)
-	if err != nil || status/100 != 2 {
-		return nil
-	}
-	var list api.OperatorClaims
-	if json.Unmarshal(answer, &list) != nil {
+	// The list is read page by page to its end (everyClaimPaged), as a daemon that pages it serves
+	// it; a daemon before pages answers every claim to the first request.
+	list, ok, err := everyClaimPaged(func(path string) ([]byte, bool) {
+		status, answer, err := op.do(timed, http.MethodGet, path, nil)
+		return answer, err == nil && status/100 == 2
+	}, json.Unmarshal)
+	if !ok || err != nil {
 		return nil
 	}
 	return api.SuspendersOfOperatorClaims(list.Claims)

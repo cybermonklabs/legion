@@ -36,8 +36,27 @@ type Supervisor interface {
 	// reporting true. A claim the daemon already supervises is returned as it is, with false:
 	// what may happen to it is its machine's to decide, and its role prompt is not replaced.
 	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error)
-	// Claims is every claim the daemon supervises, as its store holds them.
-	Claims(ctx context.Context) ([]supervise.Claim, error)
+	// EveryClaimOfProject is every claim the daemon supervises, as its store holds them, read in
+	// one statement: the operator's list asked with no parameter, and nothing else of the routes.
+	EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error)
+	// ClaimsPage is one page of the daemon's claims, at most limit of them whose token sorts
+	// after after in byte order, and whether more follow: the operator's keyset page.
+	ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)
+	// ClaimOfProject is the daemon's claim of token, and false where the daemon's project holds
+	// none: the operator's request for one token.
+	ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
+	// IssueClaims is every claim of issue, in any state: the operator's request for one issue, and
+	// the placement of a caller by its pod's issue.
+	IssueClaims(ctx context.Context, issue string) ([]supervise.Claim, error)
+	// TreeLiveClaims is every claim of tree that is not retired: what an operator's close of the
+	// tree stops.
+	TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error)
+	// GrantClaim is the first claim, in token order, of issue that stands in tree and holds
+	// session: what a claim grant proves itself against.
+	GrantClaim(ctx context.Context, issue, tree, session string) (supervise.Claim, bool, error)
+	// ReadClaim is the claim of token in any state, and false where no claim holds it: the
+	// placement of a caller in the controller's pod, by the controller's claim.
+	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	// Step is one claim's step record as the store holds it: what the daemon last saw that
 	// claim's agent do. It is no part of a machine's state (supervise's putStep), so every
 	// operator answer about one claim reads it here (operatorAnswer), as the listing of them all

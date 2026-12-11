@@ -130,9 +130,9 @@ harness_test(
     data = [":files"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for dev-stack.sh,
-# parts stops and options (fakes go/psql/curl/python3/docker; no real Postgres or network): with
-# no argument the harness runs both parts, stops first.
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the credential-isolation test for
+# dev-stack.sh (fakes go/psql/curl/env/python3; no real Postgres or network), one run of the
+# driver.
 harness_test(
     name = "dev_stack_test",
     src = "dev-stack.test.sh",
@@ -316,46 +316,13 @@ go_srcs(
     ],
 )
 
-# Job envoy-e2e-local (unit envoy-e2e-local/envoy-e2e-local): the refusal test for e2e-local.sh
-# (scripts/e2e-local.test.sh). Its last case starts a whole run of the driver, which builds the
-# listener and the NATS server with the host go, imports nats from the checkout's node_modules with
-# bun -e and claims packages/envoy/out/e2e: it runs in the checkout, outside the sandbox, and holds
-# what the driver builds and reads.
-harness_test(
-    name = "e2e_local_test",
-    timeout = "long",
-    src = "e2e-local.test.sh",
-    checkout = True,
-    data = [
-        ":e2e_local_go_srcs",
-        ":files",
-        "//:bun_install_inputs",
-        "//:go_work",
-        "//packages/cipher-client:srcs",
-        "//packages/contracts:srcs",
-        "//packages/envoy-client:srcs",
-    ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# What e2e-local.sh builds with the host go: the listener and the NATS server.
-go_srcs(
-    name = "e2e_local_go_srcs",
-    deps = [
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/internal/testnats/cmd/natsd",
-    ],
-)
-
 # Job envoy-refill (unit envoy-refill/envoy-refill, step "Refill live proof"): `bash
 # packages/envoy/scripts/e2e-refill.sh --out "$TEST_TMPDIR/envoy-e2e-refill"`, every scenario of
 # the proof, from the root of the checkout, outside the sandbox: the script builds refillrig, the
-# listener and natsd with the host go, runs them on host ports and needs curl, flock, jq and setsid
-# on PATH. Its evidence directory, less the binaries it built, is kept in the target's undeclared
-# outputs, which the job's step uploads.
+# listener and natsd with the host go, and loopbackhost through lib/nats-host.sh, which it sources
+# to claim the NATS server's loopback address, runs them on host ports and needs curl, flock, jq
+# and setsid on PATH. Its evidence directory, less the binaries it built, is kept in the target's
+# undeclared outputs, which the job's step uploads.
 step_test(
     name = "e2e_refill",
     timeout = "eternal",
@@ -371,6 +338,7 @@ step_test(
     ],
     data = [
         "e2e-refill.sh",
+        "lib/nats-host.sh",
         ":e2e_refill_go_srcs",
         "//:go_work",
     ],
@@ -380,11 +348,13 @@ step_test(
     ],
 )
 
-# What e2e-refill.sh builds with the host go: the refill rig, the listener and the NATS server.
+# What e2e-refill.sh builds with the host go: the refill rig, the listener, the NATS server and,
+# through lib/nats-host.sh, loopbackhost.
 go_srcs(
     name = "e2e_refill_go_srcs",
     deps = [
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost",
         "//packages/envoy/internal/testnats/cmd/natsd",
         "//packages/envoy/internal/testnats/cmd/refillrig",
     ],
@@ -405,10 +375,28 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
+# pi-legion's skill-scenario rig (scripts/skill-scenarios/rig.sh) sources both libraries.
 filegroup(
     name = "reads_pi_legion",
-    srcs = ["lib/pg-url.sh"],
+    srcs = [
+        "lib/nats-host.sh",
+        "lib/pg-url.sh",
+    ],
     visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+# The libraries //scripts/e2e/lib:bun_test reads. scripts/e2e/lib/live-daemon-proof.sh sources
+# nats-host.sh, and the tests read it as a library of the scripts that source it
+# (script-functions.ts, sourcedLibraries). scripts/e2e/lib/rig.sh sources exec-env.sh at the first
+# start that gives a service its settings through the environment, and the scan of the e2e scripts
+# (scripts/e2e/lib/source-scan.ts) reads it through rig.sh.
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = [
+        "lib/exec-env.sh",
+        "lib/nats-host.sh",
+    ],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
 filegroup(
@@ -434,10 +422,13 @@ exports_files(
     ],
 )
 
+# The GitHub fixtures, which the tests of other packages read and envoy-e2e-local's acceptance step
+# sends (//.github/ci/jobs:envoy-e2e-local_steps).
 filegroup(
     name = "files_fixtures_github_any",
     srcs = glob(["fixtures/github/*"]),
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
     ],
@@ -485,9 +476,19 @@ exports_files(
 # runs: when go.mod moves to a version testdata/hooked has no hooks for, the script refuses it and
 # the run fails until the hooks are ported. The v2.15.3 runs hook the clustered hub's server.
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
-# cmd/listener's row runs on the linked server and v2.15.3 alone: it holds the hooked server where
+# envoy's runs on the linked server and on v2.15.3 take the hooks' own tests (hooktest), the
+# session consumers' rows (internal/bus), the naming protocol's rows (consumernames) and the
+# listener durable's (cmd/listener), with go test's -timeout at 12 minutes, since every row of
+# internal/bus and consumernames runs on one copy, an R1 cluster and R3: internal/bus took 409 s
+# on the linked server and 392 s on v2.15.3 in run 48123142241 (job 147684657931). A 12-minute
+# package deadline fits the target's 900-second bound when compilation and listing take at most
+# three minutes. If they take longer, Bazel can end the target before Go prints its timeout dump.
+# The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
+# refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
-# yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing).
+# yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing), so the rows
+# of both packages would all skip there, and forced-order.sh fails a package whose every
+# forced-order test skipped.
 # keep
 harness_test(
     name = "forced_order_daemon_test",
@@ -546,7 +547,11 @@ harness_test(
     args = [
         "-C",
         "packages/envoy",
+        "-timeout",
+        "12m",
         "./internal/testnats/hooktest/",
+        "./internal/bus/",
+        "./consumernames/",
         "./cmd/listener/",
         "./internal/dispatch/legion/",
     ],
@@ -557,6 +562,8 @@ harness_test(
         ":forced_order_linked_go_srcs",
         "//:go_work",
         "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/consumernames:all_files",
+        "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/dispatch/legion:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
@@ -577,7 +584,11 @@ harness_test(
         "packages/envoy",
         "-server",
         "2.15.3",
+        "-timeout",
+        "12m",
         "./internal/testnats/hooktest/",
+        "./internal/bus/",
+        "./consumernames/",
         "./cmd/listener/",
     ],
     checkout = True,
@@ -586,6 +597,8 @@ harness_test(
         ":forced_order_go_srcs",
         "//:go_work",
         "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/consumernames:all_files",
+        "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
@@ -611,12 +624,14 @@ harness_test(
         "-server",
         "2.10.29",
         "./internal/testnats/hooktest/",
+        "./consumernames/",
     ],
     checkout = True,
     data = [
         ":files",
         ":forced_order_go_srcs",
         "//:go_work",
+        "//packages/envoy/consumernames:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
@@ -635,6 +650,8 @@ go_srcs(
     deps = [
         "//packages/daemon/internal/testnats:testnats_test",
         "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/consumernames:consumernames_test",
+        "//packages/envoy/internal/bus:bus_test",
         "//packages/envoy/internal/testnats/hooktest:hooktest_test",
     ],
 )
@@ -690,8 +707,9 @@ all_files()
 
 # Files the step targets of //.github/ci/jobs read (the two-build job's build script, the
 # backend-count/database-skips/e2e-local step scripts, and the files
-# .github/scripts/check-ci-images.sh reads image references out of), and the database URL helper
-# the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run.
+# .github/scripts/check-ci-images.sh reads image references out of), the historical web builder
+# //packages/dispatch:e2e_data reads, and the database URL helper the browser legs of
+# //packages/dispatch and the docs site's build (//docs/site:build) run.
 # keep
 exports_files(
     [

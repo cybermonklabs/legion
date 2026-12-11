@@ -46,13 +46,16 @@ That guard reads the caller's DSN in the shell, and it reaches no further.
 The `driver` check then builds the test binary (`build_daemon_driver`, with `STAMP` when the caller gives one), or notes the one `DRIVER` names and builds nothing.
 That binary reads every DSN it builds from `LEGION_TEST_PG_DSN` back with pgx before anything connects or creates, which is the second of the two frames that hold the run to the server its caller named.
 `DatabaseURL` in `packages/daemon/internal/testpg/testdb/testdb.go` is where that frame is written, and the comment above `require_loopback_dsn` in [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh) is where this one is.
-On any exit it stops the `nats-server`, removes the work directory and prints its last line through [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh).
+The `broker` check starts the `nats-server` on a loopback address the run claims ([`packages/envoy/scripts/lib/nats-host.sh`](../../../../packages/envoy/scripts/lib/nats-host.sh), 127.0.0.1 off Linux) and hands the driver `LEGION_E2E_NATS_URL` on that address; this file sources that helper while `root` is still this checkout, so a base tree from before it still runs.
+On any exit it stops the `nats-server`, releases that address, removes the work directory and prints its last line through [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh).
 That line is `LABEL e2e: PASS in <n>s (evidence: <dir>)` only when `live_daemon_proof` reached its own last statement, `run_end`, and the shell exits 0.
 Every other exit prints `LABEL e2e: FAIL at <check> after <n>s (evidence: <dir>)` on stderr.
 A run that ended before its last check with status 0 says so on the line before, and exits 1, or with the signal's status when a signal (TERM, INT or HUP) ended it: bash runs the exit trap with status 0 then, so the status alone would read such a run as a pass.
 After the PASS or FAIL line, the run's last, a run that exits on its own waits until the transcript's `tee` has written that line and every line before it ([`lib/transcript.sh`](./transcript.md#libtranscriptsh)'s `transcript_close`), and then exits with the status `run_verdict` gave.
 So a script that makes the run in a subshell, or in a shell of its own as [`plan-guidance.sh`](../plan-guidance.md#plan-guidancesh) makes its control, prints its own next line after all of the run's.
 A run that a signal ended does not wait, so there the script's next line can come before the run's last lines.
+The report that bash writes for a job that a signal ended, such as the `Hangup` line that a group HUP leaves for the proof's pipeline, never follows the PASS or FAIL line.
+bash writes that report at the end of the wait that reaps the job, and the exit trap's one wait after that line, its wait for the verdict subshell, writes its reports to `/dev/null` while the subshell writes the verdict to the run's stderr.
 
 | argument | is |
 | :--- | :--- |
